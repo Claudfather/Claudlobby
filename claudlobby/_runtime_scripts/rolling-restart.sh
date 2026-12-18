@@ -170,7 +170,8 @@ rr_process_fleet() {
 
         echo "$(ts_iso) RESTART: $bot_id" >> "$LOG"
         ceiling="$(rr_bot_ceiling "$bot_dir")"
-        if claudlobby_cli --root "$CLAUDLOBBY_ROOT" --fleet "$fleet" \
+        # The restart records its cause, rolling, in bot_session_started.
+        if CLAUDLOBBY_START_CAUSE=rolling claudlobby_cli --root "$CLAUDLOBBY_ROOT" --fleet "$fleet" \
                 bot restart "$bot_id" --ceiling "$ceiling" --json >> "$LOG" 2>&1; then
             echo "$(ts_iso) READY: $bot_id" >> "$LOG"; RESTARTED=$((RESTARTED + 1))
         else

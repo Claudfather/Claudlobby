@@ -438,9 +438,10 @@ SHELL_CALLS = {("subprocess", "getoutput"), ("subprocess", "getstatusoutput"), (
 SPAWN_CALLS = {("os", "spawn" + suffix) for suffix in EXEC_SUFFIXES}
 # Other callables that take a command first: counted when given an argv literal.
 LIKELY = {"run", "Popen", "check_output", "check_call", "call", "which", "_sh", "_run", "create_subprocess_exec"}
-# Tools that run the command after their options (and, for some, one argument).
-WRAPPERS = {"timeout": 1, "flock": 1, "with_timeout": 1, "setsid": 0, "nice": 0, "env": 0, "stdbuf": 0,
-            "nohup": 0, "command": 0, "exec": 0, "xargs": 0}
+# Tools that run the command after their options (and, for some, one or more arguments).
+# supervisor.sh's _svc_noted_start takes a bot directory and a cause before the start call.
+WRAPPERS = {"timeout": 1, "flock": 1, "with_timeout": 1, "_svc_noted_start": 2, "setsid": 0, "nice": 0, "env": 0,
+            "stdbuf": 0, "nohup": 0, "command": 0, "exec": 0, "xargs": 0}
 TOOL = re.compile(r"/?[A-Za-z_][\w.+/-]*")
 
 
@@ -911,7 +912,8 @@ SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/selfstart-snapshot.sh": ["$r_cmp"],
     "claudlobby/_runtime_scripts/setup-github-app.sh": ["$MINT", "$dep"],
     "claudlobby/_runtime_scripts/start-bot.sh": ["$CLAUDE", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON"],
-    "claudlobby/_runtime_scripts/supervisor.sh": ["$before_action", "$cli", "$launchctl_command", "$logger"],
+    # $@: _svc_noted_start runs its caller's start call; WRAPPERS reads that call where it is made.
+    "claudlobby/_runtime_scripts/supervisor.sh": ["$@", "$before_action", "$cli", "$launchctl_command", "$logger"],
     "claudlobby/_runtime_scripts/update-claude-code.sh": ["$CLAUDLOBBY_CLI", "$_npm"],
     "claudlobby/_runtime_scripts/update-siblings.sh": ["$CLAUDLOBBY_CLI"],
 }
