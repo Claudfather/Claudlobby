@@ -808,12 +808,13 @@ EOF
     esac
 }
 
-# First adoption uses the existing session handoff and exact private tmux
-# server. The coordinator supplies paths/socket from frozen, verified unit
+# bot handoff asks the running session for a handoff on its exact private tmux
+# server; the session keeps running. Its one mode is explicit: there is no stop
+# mode. The coordinator supplies paths/socket from frozen, verified unit
 # ownership; no fleet walk or process-table search occurs.
 svc_activation_handoff() (
-    local bot_dir="$1" expected="$2" tmpdir="$3" mode="${4:-stop}" actual session sessions declared_tmpdir
-    case "$mode" in stop|explicit) ;; *) return 3 ;; esac
+    local bot_dir="$1" expected="$2" tmpdir="$3" mode="${4:-}" actual session sessions declared_tmpdir
+    [ "$mode" = explicit ] || return 3
     [ -d "$bot_dir" ] || return 3
     case "$tmpdir" in /*) ;; *) return 3 ;; esac
     case "$tmpdir" in *$'\n'*|*$'\t'*) return 3 ;; esac
@@ -826,11 +827,7 @@ svc_activation_handoff() (
     session=$(tmux_session_name "$bot_dir") || return 3
     sessions=$(bot_tmux "$expected" list-sessions -F '#{session_name}' 2>/dev/null) || return 3
     [ "$sessions" = "$session" ] || return 3
-    if [ "$mode" = explicit ]; then
-        "$_SUPERVISOR_LIB_DIR/pre-stop-handoff.sh" "$bot_dir" --explicit
-    else
-        "$_SUPERVISOR_LIB_DIR/pre-stop-handoff.sh" "$bot_dir"
-    fi
+    "$_SUPERVISOR_LIB_DIR/pre-stop-handoff.sh" "$bot_dir" --explicit
 )
 
 svc_activation_stop_private_server() (

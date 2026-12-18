@@ -281,7 +281,9 @@ def _pre_stop_handoff(tmp_path, bot_dir, *mode, cli=None, **extra_env):
                           env=env, capture_output=True, text=True, timeout=60)
 
 
-def test_explicit_handoff_keeps_running_session_env_while_stop_cleans_it(tmp_path, test_cli):
+def test_explicit_handoff_keeps_the_running_sessions_env(tmp_path, test_cli):
+    """The handoff leaves the running session in place, and so its launch-time
+    secret file: on a recent handoff, and with no session to ask."""
     bot_dir = _worker_bot_dir(tmp_path)
     _checkpointed(bot_dir, refreshed=datetime.now(timezone.utc), captured=datetime.now(timezone.utc), field=None)
     secret_env = bot_dir / ".tmux-env"
@@ -290,19 +292,31 @@ def test_explicit_handoff_keeps_running_session_env_while_stop_cleans_it(tmp_pat
     assert explicit.returncode == 0, explicit.stderr
     assert explicit.stdout.strip() == "handoff-skipped:recent"
     assert secret_env.read_text() == "private launch values\n"
-    stopping = _pre_stop_handoff(tmp_path, bot_dir, cli=test_cli)
-    assert stopping.returncode == 0, stopping.stderr
-    assert not secret_env.exists()
-    # A handoff older than 300 s and no session to send one to: that explicit
-    # exit keeps the file as well. The stop above, on the fresh handoff, took
-    # its early exit and removed the file, so it is written again.
-    secret_env.write_text("private launch values\n")
+    # A handoff older than 300 s and no session to send one to: that exit
+    # keeps the file as well.
     written = datetime.now(timezone.utc).timestamp() - 400
     os.utime(bot_dir / ".claude/session.md", (written, written))
     no_session = _pre_stop_handoff(tmp_path, bot_dir, "--explicit")
     assert no_session.returncode == 0, no_session.stderr
     assert no_session.stdout.strip() == "handoff-skipped:no-session"
     assert secret_env.exists(), "the explicit no-session exit deleted the launch-time secret file"
+    assert secret_env.read_text() == "private launch values\n"
+
+
+@pytest.mark.parametrize("mode", [(), ("--stop",)], ids=["no-mode", "another-mode"])
+def test_a_handoff_without_explicit_is_refused(tmp_path, test_cli, mode):
+    """The stop mode, which ran without --explicit and deleted the launch-time
+    secret file, is gone: nothing called it. A call without the flag is refused
+    before it reads or sends anything, here on a handoff it would have taken as
+    recent."""
+    bot_dir = _worker_bot_dir(tmp_path)
+    _checkpointed(bot_dir, refreshed=datetime.now(timezone.utc), captured=datetime.now(timezone.utc), field=None)
+    secret_env = bot_dir / ".tmux-env"
+    secret_env.write_text("private launch values\n")
+    refused = _pre_stop_handoff(tmp_path, bot_dir, *mode, cli=test_cli)
+    assert refused.returncode == 2, refused.stderr
+    assert refused.stdout == ""
+    assert "--explicit is required" in refused.stderr
     assert secret_env.read_text() == "private launch values\n"
 
 
@@ -455,16 +469,6 @@ def test_the_recent_check_needs_no_interpreter_beside_the_cli(tmp_path, test_cli
     explicit = _pre_stop_handoff(tmp_path, bot_dir, "--explicit", cli=launcher)
     assert explicit.returncode == 0, explicit.stderr
     assert explicit.stdout.strip() == "handoff-skipped:recent", explicit.stderr
-
-
-def test_stop_skips_by_the_age_of_the_capture_below_the_refresh_envelope(tmp_path, test_cli):
-    """The stop path names the capture's age, not the file's: written now, 30 s old."""
-    bot_dir = _handoff_below_envelope(tmp_path, "references_refreshed", 30, 0)
-    stopping = _pre_stop_handoff(tmp_path, bot_dir, cli=test_cli)
-    assert stopping.returncode == 0, stopping.stderr
-    said = stopping.stdout.strip()
-    assert said.startswith("Recent handoff exists (") and said.endswith(" seconds old), skipping"), said
-    assert 30 <= int(said.split("(", 1)[1].split()[0]) < 300, said
 
 
 @pytest.mark.parametrize("stalled, late_witness", [
