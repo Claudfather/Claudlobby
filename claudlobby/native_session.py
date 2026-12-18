@@ -516,11 +516,36 @@ def require_provider(context):
         raise NativeSessionError("native continuation requires Claude Code >= 2.1.257 (--system-prompt-snapshot off); configured provider is " + version.version)
 
 
+def _record_refused(root, context, label, reason):
+    """Record a refused capture on the plane as `native_capture_refused` (#2697).
+
+    The hook's error shows only on the bot's pane, and a refused /clear or /resume
+    leaves the receipt naming the conversation the next restart reopens. The row
+    names the bot once its committed configuration was read, else the host. A
+    locked plane stages it for replay. Returns why it was not recorded, or None.
+    """
+    try:
+        import socket
+        from .plane.emit_api import emit_batch
+        from .plane.fleet_events import fleet_event_request
+        if context is not None:
+            fleet, kind, subject = context.fleet.name, "actor", f"bot:{context.fleet.name}/{context.bot_id}"
+        else:
+            fleet, kind, subject = "_host", "host", socket.gethostname()
+        emit_batch(root, [fleet_event_request("native_capture_refused", fleet=fleet, subject_kind=kind,
+                                              subject=subject, source="native-session",
+                                              data={"label": label, "reason": reason})])
+    except Exception as exc:  # noqa: BLE001 - recording a refusal must not raise past it
+        return str(exc) or type(exc).__name__
+    return None
+
+
 def entry(args):
     """Private short-lived CLI entry; no update lock or model/tool invocation."""
     import sys
     from .resources import get_resources
     from .supervision_inventory import Adapter
+    context = None
     try:
         package = get_resources()
         root, bot_dir = Path(args.root), Path(args.directory)
@@ -546,4 +571,8 @@ def entry(args):
         return 75
     except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
         print("native continuation unavailable: " + str(exc), file=sys.stderr)
+        if args.action == "capture":
+            unrecorded = _record_refused(Path(args.root), context, args.label, str(exc))
+            if unrecorded is not None:
+                print("native_capture_refused not recorded: " + unrecorded, file=sys.stderr)
         return 6

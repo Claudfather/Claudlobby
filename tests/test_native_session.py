@@ -236,6 +236,93 @@ def test_session_outside_or_redirected_in_the_bot_directory_is_refused_before_ob
     assert len(b.adapter.calls) == calls
 
 
+def _capture_entry(b, monkeypatch, payload, *, context):
+    """The composed SessionStart hook's `_native-session capture`, through the private CLI entry."""
+    import io
+    import sys
+    from claudlobby import resources, supervision_inventory
+    monkeypatch.setattr(resources, "get_resources", lambda: b.adapter.package)
+    monkeypatch.setattr(supervision_inventory, "Adapter", lambda _package: b.adapter)
+    monkeypatch.setattr(native, "_context", context)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    args = SimpleNamespace(root=b.bot.parent, directory=b.bot, label=b.label, tmpdir=b.tmpdir, action="capture")
+    return native.entry(args)
+
+
+def _refusals(root):
+    from claudlobby.plane.db import connect, db_path
+    conn = connect(db_path(root))
+    try:
+        return [{**dict(row), "detail": json.loads(row["detail"])} for row in conn.execute(
+            "SELECT severity, emitter, subject_kind, subject_alias, detail FROM events"
+            " WHERE kind = 'system' AND event = 'native_capture_refused'")]
+    finally:
+        conn.close()
+
+
+def test_a_refused_capture_is_recorded_for_its_bot_not_only_shown_on_the_pane(bound, monkeypatch, capsys):
+    from tests.plane_setup import initialize_plane
+    b = bound
+    initialize_plane(b.bot.parent)
+    context = SimpleNamespace(paths=object(), fleet=SimpleNamespace(name="example"), bot_id="worker")
+    before = (b.bot / "data" / native.NAME).read_bytes()
+    b.adapter.pid += 1  # a SessionStart from another process than the recorded one
+    payload = session_start(b.bot, b.account, OTHER, source="clear")
+    assert _capture_entry(b, monkeypatch, payload, context=lambda *_: (context, b.account)) == 6
+    assert "does not belong to the recorded native process" in capsys.readouterr().err
+    assert (b.bot / "data" / native.NAME).read_bytes() == before
+    (row,) = _refusals(b.bot.parent)
+    assert (row["severity"], row["emitter"]) == ("notice", "native-session")
+    assert (row["subject_kind"], row["subject_alias"]) == ("actor", "bot:example/worker")
+    assert row["detail"]["data"] == {"label": b.label,
+                                     "reason": "SessionStart does not belong to the recorded native process"}
+    # A capture that binds records nothing.
+    b.adapter.pid -= 1
+    Path(payload["transcript_path"]).write_bytes(b"the conversation now on screen\n")
+    assert _capture_entry(b, monkeypatch, payload, context=lambda *_: (context, b.account)) == 0
+    assert len(_refusals(b.bot.parent)) == 1
+
+
+def test_a_capture_refused_before_its_bot_is_known_is_recorded_for_the_host(bound, monkeypatch, capsys):
+    from tests.plane_setup import initialize_plane
+    b = bound
+    initialize_plane(b.bot.parent)
+
+    def unknown(*_):
+        raise native.NativeSessionError("native session target is not in committed configuration")
+    payload = session_start(b.bot, b.account, b.receipt["session_id"], source="compact")
+    assert _capture_entry(b, monkeypatch, payload, context=unknown) == 6
+    assert "not in committed configuration" in capsys.readouterr().err
+    (row,) = _refusals(b.bot.parent)
+    assert (row["severity"], row["subject_kind"]) == ("notice", "host")
+    assert row["detail"]["data"] == {"label": b.label,
+                                     "reason": "native session target is not in committed configuration"}
+
+
+def test_a_refusal_the_plane_cannot_take_says_so_on_the_pane(bound, monkeypatch, capsys):
+    b = bound  # no plane is initialized under this root
+    context = SimpleNamespace(paths=object(), fleet=SimpleNamespace(name="example"), bot_id="worker")
+    b.adapter.reject_caller = True
+    payload = session_start(b.bot, b.account, b.receipt["session_id"])
+    assert _capture_entry(b, monkeypatch, payload, context=lambda *_: (context, b.account)) == 6
+    err = capsys.readouterr().err
+    assert "native continuation unavailable: native process/session observation is unavailable" in err
+    assert "native_capture_refused not recorded: " in err
+
+
+def test_only_the_capture_records_a_refusal(bound, monkeypatch):
+    from claudlobby import resources, supervision_inventory
+    from claudlobby.plane import emit_api
+    b = bound
+    monkeypatch.setattr(resources, "get_resources", lambda: b.adapter.package)
+    monkeypatch.setattr(supervision_inventory, "Adapter", lambda _package: b.adapter)
+    monkeypatch.setattr(emit_api, "emit_batch", lambda *a, **k: pytest.fail("recorded a refusal"))
+    (b.bot / "data" / native.NAME).write_bytes(b"invalid receipt")
+    for action in ("confirm", "launch"):
+        args = SimpleNamespace(root=b.bot.parent, directory=b.bot, label=b.label, tmpdir=b.tmpdir, action=action)
+        assert native.entry(args) == 6
+
+
 @pytest.mark.parametrize("drift", ["account", "label", "tmpdir", "transcript"])
 def test_continuation_refuses_binding_drift_without_overwriting_receipt(bound, drift):
     b = bound

@@ -333,6 +333,10 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # process the caller did not start (the kinds of target, never the
     # command). The record, never a page.
     "signal_guard_refused": "notice",
+    # #2697: a SessionStart the native-session capture refused to bind to the bot's
+    # receipt (data.reason, data.label), until then only a line on the pane. A
+    # headless session's hook is refused by design. The record, never a page.
+    "native_capture_refused": "notice",
     # FLEET ALERTs (emit_failure_alert): each records its caller's own type and
     # pages the manager and Telegram. Where each row lands is in the
     # fleet-observability protocol's table. From the host jobs: disk-monitor,
