@@ -6,9 +6,11 @@
 # a bot unit's ExecStop only stops the bot's private tmux server.
 #
 # Usage: pre-stop-handoff.sh /path/to/bot/dir --explicit
-# --explicit is required, and a call without it is refused (rc 2). The stop
-# mode the name comes from, which ran without it, is gone. One marker on
-# stdout is the answer bot handoff reads: handoff-saved,
+# --explicit is required: given a bot directory without it, the script refuses
+# (rc 2). The stop mode the name comes from, which ran without it, is gone.
+# A setup failure (no bot directory argument, no bot.conf, a tmux socket it
+# cannot resolve) exits 1 with no marker. Once setup succeeds, one marker on
+# stdout is the handoff outcome bot handoff reads: handoff-saved,
 # handoff-skipped:recent, handoff-skipped:capability and
 # handoff-skipped:no-session exit 0; handoff-timeout and handoff-unavailable
 # exit 3.
