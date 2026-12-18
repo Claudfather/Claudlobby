@@ -80,12 +80,15 @@ def native_state_refusal(subject: str, exc: Exception, data: dict) -> CommandFai
     return CommandFailure("unavailable", message, data={**data, "cause": cause})
 
 
-def still_exiting_failure(exc, action: str, bot: str, reason: str | None, data: dict) -> CommandFailure:
+def still_exiting_failure(exc, action: str, bot: str, reason: str | None, data: dict,
+                          flags: tuple[str, ...] = ()) -> CommandFailure:
     """A stopped bot's session still in its unit's cgroup after the quiet check (#2981).
 
     A stop that ran made every native step and the unit is gone; only the session
     it started had not exited when the stop's wait ended. The answer says so,
-    counts what is left, and names the wait and the command to run again.
+    counts what is left, and names the wait and the command to run again, with
+    the ``flags`` it was run with, so the hint run as written does what was asked
+    (#2713: `bot start BOT --fresh`).
     """
     data.update(native_outcome="unknown" if exc.effect_attempted else "unattempted",
                 release_id=exc.release_id, target=exc.target, session="exiting",
@@ -102,7 +105,7 @@ def still_exiting_failure(exc, action: str, bot: str, reason: str | None, data: 
                 "every other lifecycle door refuse this bot before any effect and say so")
     else:
         message = f"{bot}'s stopped session is still exiting: {left}; this is temporary"
-        hint = exiting_hint(f"bot {action} {bot}")
+        hint = exiting_hint(" ".join(("bot", action, bot, *flags)))
     return CommandFailure("unavailable", message, data=data, release_id=exc.release_id,
                           retryable=True, hint=hint)
 
@@ -189,7 +192,9 @@ def dispatch(args) -> CommandOutput:
             raise CommandFailure("conflict", str(exc), data=data, retryable=True,
                                  hint="retry after the running bot lifecycle operation finishes") from exc
         if isinstance(exc, SessionStillExiting):
-            raise still_exiting_failure(exc, action, args.bot_id, reason, data) from exc
+            flags = ((f"--ceiling {ceiling}",) if ceiling is not None else ()) + (
+                ("--fresh",) if getattr(args, "fresh", False) else ())
+            raise still_exiting_failure(exc, action, args.bot_id, reason, data, flags) from exc
         if exc.effect_attempted:
             data["native_outcome"] = "unknown"
             data["release_id"] = exc.release_id
@@ -288,8 +293,9 @@ def dispatch(args) -> CommandOutput:
         kind = " into a fresh session" if result.handoff == "fresh_session" else ""
         lines = (f"{result.fleet}/{result.bot}: self restart{kind} requested; "
                  f"request={result.request_id}; final outcome in {result.log_path}.",)
-    elif action == "restart" and result.handoff == "fresh_session":
-        lines = (f"{result.fleet}/{result.bot}: restarted into a fresh session; readiness="
+    elif result.handoff == "fresh_session":
+        verb = "restarted" if action == "restart" else "started"
+        lines = (f"{result.fleet}/{result.bot}: {verb} into a fresh session; readiness="
                  f"{result.readiness}; it resumes from the saved handoff when that is recent "
                  "enough (the RESUME line in its startup.log says which).",)
     elif action == "restart":
