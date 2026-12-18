@@ -183,6 +183,31 @@ def test_unknown_stop_is_observed_without_resending(tmp_path, scoped):
     assert sum(call[0] == "svc_activation_pause" for call in native.calls) == 1
 
 
+def test_recorder_pause_cut_records_only_observed_edges_across_entries(tmp_path, monkeypatch):
+    row = intent(tmp_path)
+    row.update(phase="ingest", saved_native="enabled loaded active", restore_native="enabled loaded active")
+    store, native = Store(tmp_path, row), Native()
+    native.state = row["saved_native"]
+    declarations(monkeypatch, row)
+    key = row["target"]
+    store.record.update(request_id="request", job_dispatch={"attempt": 1},
+                        runner_progress={"request_id": "request", "attempt": 1, "entry_seq": 1, "entered": {}})
+    services.record_coverage(store.record, "fenced")
+    native.fail_pause = True
+    with pytest.raises(RuntimeError, match="native observation failed"):
+        services.quiesce_consumer(store, key, native)
+    assert set(store.record["coverage"]["units"][key]) == {"pausing"}
+    native.state = "masked-runtime masked inactive"
+    store.record["runner_progress"]["entry_seq"] += 1
+    services.quiesce_consumer(store, key, native)
+    services.restore_consumer(store, key, native, {})
+    observations = store.record["coverage"]["units"][key]
+    assert {name: value["entry_seq"] for name, value in observations.items()} == {
+        "pausing": 1, "quiet": 2, "resuming": 2, "restored": 2}
+    assert sum(name == "svc_activation_pause" for name, _ in native.calls) == 1
+    assert store.record["scope"] == services.consumer_scope([row])
+
+
 @pytest.mark.parametrize("frozen,observed", [("stopped", "ready"), ("running", "absent")])
 def test_bot_session_drift_refuses_before_parking_or_stop(tmp_path, frozen, observed):
     row = intent(tmp_path)

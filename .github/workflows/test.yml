@@ -520,9 +520,9 @@ jobs:
 
   harness:
     runs-on: ubuntu-latest
-    # The serial canaries and the final shell harness exceeded 40 minutes
-    # on Ubuntu with both retry profiles (#2120). Keep all cases together.
-    timeout-minutes: 50
+    # On #3543 pytest finished in 49m37s, then the 50-minute job expired.
+    # Allow time for setup and artifact upload around the full serial run.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
