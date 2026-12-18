@@ -11,8 +11,9 @@ for, so a retry refused for the same reason raises nothing, and a launch that
 succeeds removes it.
 
 The launch runs here from start-bot.sh's own text, from its comment through the
-line that adds the session flag, with lib-common sourced as the start sources
-it. Stubbed: the claudlobby CLI (it refuses with the reason the case names, or
+line that adds the session flag, with lib-common sourced and the ERR trap
+installed as the start installs it (a failing command raises a critical
+script_error). Stubbed: the claudlobby CLI (it refuses with the reason the case names, or
 launches), the manager's session check and the two calls beneath the
 manager-pane send. The alert's plane event lands on a served scratch plane and
 its Telegram send on the tg-post stub.
@@ -49,6 +50,7 @@ printf 'fresh\t%s\n' "$SID"
 PRELUDE = r"""
 . "$NATIVE/lib-common.sh"
 set -Eeuo pipefail
+install_error_trap "$BOT_DIR"
 check_tmux_session() { return 0; }
 bot_tmux() { return 0; }
 pane_send_verified() { printf 'pane %s %s: %s\n' "$1" "$2" "$3" >> "$RECORD"; }
@@ -77,9 +79,10 @@ def _rig(tmp_path):
     return root, worker, cli
 
 
-def _starts(tmp_path, scratch_plane_env, cases):
+def _starts(tmp_path, scratch_plane_env, cases, tail=""):
     """Run the launch once per case: a refusal's reason, "" for a launch that
-    succeeds, or None for one that prints nothing. Returns each run, the record of
+    succeeds, or None for one that prints nothing, then ``tail`` after a launch
+    that succeeds. Returns each run, the record of
     pane sends, the plane's native_launch_refused events and their severities,
     the Telegram capture and the marker after each run."""
     root, worker, cli = _rig(tmp_path)
@@ -95,7 +98,7 @@ def _starts(tmp_path, scratch_plane_env, cases):
                 RECORD=record, TG_CAPTURE=tmp_path / "tg-capture", CLI_CALLS=tmp_path / "cli-calls",
                 SID=SID, TMUX_SOCKET="worker-socket", TMUX_TMPDIR=tmp_path / "tmux",
                 **({"LAUNCH_SILENT": "1"} if case is None else {"LAUNCH_REFUSES": case} if case else {}))
-            runs.append(subprocess.run(["bash", "-c", PRELUDE + _launch_text()], env=env, cwd=worker,
+            runs.append(subprocess.run(["bash", "-c", PRELUDE + _launch_text() + tail], env=env, cwd=worker,
                                        capture_output=True, text=True, timeout=120))
             markers.append(marker.read_text() if marker.exists() else None)
     conn = connect_ro(root / "state" / "plane" / "plane.db")
@@ -151,3 +154,20 @@ def test_a_launch_that_prints_no_reason_still_pages(tmp_path, scratch_plane_env)
     assert markers == [reason + "\n"] * 2
     assert [e["data"] for e in alerts] == [{"reason": _alert(reason)}]
     assert len(sent.splitlines()) == 1
+
+
+def test_a_refused_launch_raises_its_alert_and_no_script_error(tmp_path, scratch_plane_env):
+    """A refusal is an expected outcome, never a script fault. The ERR trap is inherited
+    into a command substitution and fires there even when an || outside handles the
+    failure (measured on bash 3.2), so neither the launch nor the marker read may fail
+    inside one: each would add a critical script_error to every refused retry. The first
+    refusal after a clean launch finds no marker. A real fault after the launch line
+    still raises its script_error: the start keeps its trap."""
+    adoption = "older bot needs explicit native session adoption"
+    runs, _record, alerts, _severities, _sent, markers = _starts(
+        tmp_path, scratch_plane_env, ["", adoption], tail="sh -c 'exit 7'\n")
+    assert [run.returncode for run in runs] == [7, 3]
+    assert markers == [None, f"native continuation unavailable: {adoption}\n"]
+    assert len(alerts) == 1
+    events = [json.loads(line) for line in read_fleet_events(tmp_path / "root").splitlines()]
+    assert [e["data"]["exit_code"] for e in events if e["type"] == "script_error"] == [7]

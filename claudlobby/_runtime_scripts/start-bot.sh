@@ -235,7 +235,9 @@ TMUX_SOCKET="$(tmux_socket_for_bot "$BOT_DIR")" || {
 _launch_refused="$BOT_DIR/data/.launch-refused"
 _launch_err=$(safe_mktemp)
 _launch_rc=0
-_native_launch=$("$CLAUDLOBBY_CLI" --root "$CLAUDLOBBY_ROOT" _native-session launch "$BOT_DIR" "$TMUX_SOCKET" "$TMUX_TMPDIR" 2>"$_launch_err") || _launch_rc=$?
+# trap - ERR: the inherited ERR trap fires inside the substitution even though the
+# || outside handles the failure, so every refused retry would add a critical script_error.
+_native_launch=$(trap - ERR; "$CLAUDLOBBY_CLI" --root "$CLAUDLOBBY_ROOT" _native-session launch "$BOT_DIR" "$TMUX_SOCKET" "$TMUX_TMPDIR" 2>"$_launch_err") || _launch_rc=$?
 [ ! -s "$_launch_err" ] || cat "$_launch_err" >&2 || true
 if [ "$_launch_rc" -ne 0 ]; then
     _launch_reason=$(sed -n '/[^[:space:]]/p' "$_launch_err" | tail -n 1 | cut -c1-300) || true
