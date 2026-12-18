@@ -3623,7 +3623,7 @@ def _mission_status_cli(installation, argv):
     return error[2] if error else 0
 
 
-_PLAN_SECONDS = 5.0
+_PLAN_SECONDS = 8.0
 
 
 @contextmanager

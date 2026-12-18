@@ -444,6 +444,52 @@ def equip_grammar(root: Path) -> Path:
     return dest
 
 
+def connector_launcher():
+    """The repo's real `connector-launch.py`, loaded as a module (#3399, 1d).
+
+    Loaded from this checkout's native files, never a stub: the composer, doctor
+    and warm-cache all ask this one file how a server starts, so a test of any
+    of them that read a copy would pass exactly when the two had diverged.
+    """
+    from claudlobby.paths import load_lib_module
+
+    repo = Path(__file__).resolve().parent.parent
+    mod = load_lib_module(repo / "claudlobby" / "_runtime_scripts", "connector-launch.py")
+    assert mod is not None, "claudlobby/_runtime_scripts/connector-launch.py did not load"
+    return mod
+
+
+def write_npm_package(
+    pkg_dir: Path,
+    *,
+    name: str,
+    version: str = "1.2.3",
+    bin_field=None,
+    entry: str = "dist/index.js",
+    first_line: str = "#!/usr/bin/env node",
+) -> Path:
+    """Lay out an installed package the way npm leaves one; return its entry script."""
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    if bin_field is None:
+        bin_field = {name.rsplit("/", 1)[-1]: entry}
+    (pkg_dir / "package.json").write_text(
+        json.dumps({"name": name, "version": version, "bin": bin_field})
+    )
+    path = pkg_dir / entry
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(first_line + "\nconsole.log('server')\n")
+    return path
+
+
+def install_pinned_copy(root: Path, spec: str, **kw) -> Path:
+    """A runnable copy of the exact pin ``spec`` where the connector launcher
+    looks under the data ``root``: its own `package_dir`, so the layout is
+    written down once. Returns the copy's entry script."""
+    bare, _, version = spec.rpartition("@")
+    pkg_dir = connector_launcher().package_dir(root, bare, version)
+    return write_npm_package(pkg_dir, name=bare, version=version, **kw)
+
+
 def constructed_env(**overrides):
     """Minimal CONSTRUCTED child env (#846): built from nothing, never from an
     os.environ copy. Inheriting ambient env makes isolation a denylist — every
@@ -863,8 +909,11 @@ def fleet_dir(tmp_path: Path) -> Path:
     return root
 
 
-def equip_bot_with_mcp(fleet_dir: Path, fragments: dict[str, dict]) -> Path:
+def equip_bot_with_mcp(fleet_dir: Path, fragments: dict[str, dict | None]) -> Path:
     """Write each MCP fragment into the fleet library and equip the lead bot.
+
+    A fragment given as None is equipped by name only, so the shipped
+    library's file is the one composed.
 
     The replace below is coupled to MINIMAL_FLEET_YAML's indentation, which is
     why it asserts: a silent no-op leaves the fleet with no MCP servers at all,
@@ -873,6 +922,8 @@ def equip_bot_with_mcp(fleet_dir: Path, fragments: dict[str, dict]) -> Path:
     template breaks one place, and the failure text says which.
     """
     for name, server in fragments.items():
+        if server is None:
+            continue
         (fleet_dir / "library" / "mcp" / f"{name}.json").write_text(
             json.dumps({name: server})
         )

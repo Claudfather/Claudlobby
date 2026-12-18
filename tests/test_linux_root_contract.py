@@ -868,6 +868,8 @@ CONSUMERS = {"python3-venv": ("claudlobby/git_update.py", '"-m", "venv"'),
 # the tool it runs classified above.
 UNRESOLVED = {
     "claudlobby/_runtime_scripts/bot-subreaper.py": 1, "claudlobby/_runtime_scripts/compact-guard.py": 2,
+    # the server's own command, from the composed entry: npx, node or its global binary
+    "claudlobby/_runtime_scripts/connector-launch.py": 1,
     "claudlobby/_runtime_scripts/github-app-mcp-wrapper.py": 2,
     "claudlobby/_runtime_scripts/heavy-slot-managed.py": 4, "claudlobby/_runtime_scripts/heavy-slot.py": 3,
     "claudlobby/bootstrap.py": 1,
@@ -875,7 +877,7 @@ UNRESOLVED = {
     "claudlobby/commands/core.py": 1, "claudlobby/commands/host_github_app.py": 2,
     "claudlobby/commands/host_owner.py": 1, "claudlobby/commands/host_owner_setup.py": 5,
     "claudlobby/commands/lessons_migrate.py": 1, "claudlobby/commands/plane.py": 2,
-    "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1, "claudlobby/composer.py": 2,
+    "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1, "claudlobby/composer.py": 1,
     "claudlobby/conformance.py": 1, "claudlobby/doctor.py": 1,
     "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1,
     "claudlobby/git_update.py": 4,  # plan also runs the installed environment's Python for inspection

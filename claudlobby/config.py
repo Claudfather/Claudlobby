@@ -1069,10 +1069,6 @@ class BotConfig:
     # arming is additionally gated at compose time on the installed CLI exposing
     # `brief --boot` (composed settings outlive installs on this estate).
     brief_on_start: bool = False
-    # #1604, opt-in per bot: launch each exactly pinned npx MCP server as
-    # `node <entry>` from the copy warm-cache installs under state/mcp/npm,
-    # with no resident `npm exec` wrapper (composer.compose_mcp_json).
-    mcp_direct_launch: bool = False
     # #1686, opt-in per bot: run the bot's heavy Bash commands under the host's
     # heavy-job slot, a PreToolUse hook composed for this bot only
     # (composer._with_heavy_slot_hook).
@@ -1881,6 +1877,17 @@ _RETIRED_BOT_KEYS: dict[str, str] = {
     "runtime": "agent_cli",
 }
 
+#: Keys a bot stanza or `defaults:` may still set whose job moved elsewhere,
+#: each with what does it now. Loaded, never refused (an old fleet.yaml must
+#: load), and reported by the validator (`retired-key`) as doing nothing.
+_RETIRED_BOT_NOTES: dict[str, str] = {
+    # #3399, 1d: every bot's npx servers start from the pinned copy now.
+    "mcp_direct_launch": (
+        "every bot's local servers start through the connector launcher, which runs "
+        "an npx server from its pinned copy whenever `host cache warm` installed one (#3399)"
+    ),
+}
+
 # Keys that once meant something and now have no reader. `observability.reap_days`
 # aged the per-bot event files (fleet-pulse's reap_events, keepalive's own
 # reaper); the F18 closure (#1467) removed the files and the reapers with them,
@@ -2401,7 +2408,9 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         agent_cli=_parse_enum(
             "agent_cli", _select_bot_scalar(raw, defaults, "agent_cli")[0], KNOWN_AGENT_CLIS,
         ) or "claude",
-        retired_keys={key: raw[key] for key in _RETIRED_BOT_KEYS if key in raw},
+        retired_keys={
+            key: raw[key] for key in (*_RETIRED_BOT_KEYS, *_RETIRED_BOT_NOTES) if key in raw
+        },
         remote_control=_role_bool("remote_control"),
         dangerously_skip_permissions=_bool("dangerously_skip_permissions", False),
         permission_mode=_parse_enum(
@@ -2515,10 +2524,6 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         briefing=_coerce_briefing(raw.get("briefing")),
         system_defaults=_coerce_bot_system_defaults(raw.get("system_defaults"), name),
         brief_on_start=_parse_brief(raw.get("brief", defaults.get("brief"))),
-        mcp_direct_launch=_strict_bool(
-            "'mcp_direct_launch'",
-            raw.get("mcp_direct_launch", defaults.get("mcp_direct_launch", False)),
-        ),
         heavy_slot=_strict_bool(
             "'heavy_slot'",
             raw.get("heavy_slot", defaults.get("heavy_slot", False)),
