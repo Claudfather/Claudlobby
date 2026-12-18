@@ -597,14 +597,17 @@ def _validate(installation, record):
     return record
 
 
+def _quiet_receipt_matches(receipt, identity):
+    return (type(receipt) is dict and receipt.get("identity") == identity
+            and isinstance(receipt.get("evidence_sha256"), str)
+            and _SHA.fullmatch(receipt["evidence_sha256"]) is not None)
+
+
 def _require_quiet(record):
     if set(record["quiet"]) != set(record["scope"]):
         raise UpdateError("exact frozen consumer scope lacks quiet receipts")
     for name, identity in record["scope"].items():
-        receipt = record["quiet"][name]
-        if (type(receipt) is not dict or receipt.get("identity") != identity
-                or not isinstance(receipt.get("evidence_sha256"), str)
-                or not _SHA.fullmatch(receipt["evidence_sha256"])):
+        if not _quiet_receipt_matches(record["quiet"][name], identity):
             raise UpdateError("quiet receipt differs from its frozen consumer identity")
 
 
@@ -2598,10 +2601,12 @@ def _unfinished_text(root, record, failure):
         cause = f"{len(errors)} unit(s) reported a health error; {first}: {clip(errors[first])}"
     else:
         cause = "it stopped before it finished"
-    return (f"FLEET ALERT: host update {record['request_id']} did not finish "
+    request = record["request_id"]
+    pin = f" --expected-request {request}" if _canonical_request_id(request) else ""
+    return (f"FLEET ALERT: host update {request} did not finish "
             f"(root {root}, phase {record['phase']}): {cause}. Whatever it stopped and has not "
             "restored stays down: read claudlobby host update status, then run claudlobby host "
-            "update continue from a shell outside any bot session.")
+            f"update continue{pin} from a shell outside any bot session.")
 
 
 def _notice_door(store, record):
@@ -2685,7 +2690,7 @@ def _send_notice(store, door, text):
 
 
 def _notify(store, subject, compose):
-    """Post `compose(record)` through the alert door and say so on stderr; it never raises (#2702)."""
+    """Post through the alert door. Return True only for carrier acceptance. Never raise (#2702)."""
     note = None
     try:
         record = store.load()
@@ -2699,9 +2704,38 @@ def _notify(store, subject, compose):
     note = f"; {note}" if note else ""
     if status == "carrier_accepted":
         print(f"claudlobby update: posted that {subject} ({detail}{note})", file=sys.stderr)
-    else:
-        print(f"claudlobby update: nobody was told that {subject}: {status}"
-              + (f": {detail}" if detail else "") + note, file=sys.stderr)
+        return True
+    print(f"claudlobby update: nobody was told that {subject}: {status}"
+          + (f": {detail}" if detail else "") + note, file=sys.stderr)
+
+
+def _schedule_pause_notice(store, record):
+    """One observed group for the host alert route, independent of who carries the notice."""
+    prior = record.get("schedule_pause_notice")
+    if not record.get("coverage") or prior and prior.get("carrier_accepted") is True:
+        return
+    facts = record["runner_progress"]
+    if (not store._runner_entry or store._runner_entry != _entry_identity(record)
+            or facts["request_id"] != record["request_id"] or facts["phase"] != record["phase"]
+            or facts["attempt"] != record["job_dispatch"]["attempt"]
+            or record["job_dispatch"]["state"] != "finished" or facts["outcome"] != record["job_outcome"]):
+        return
+    # A refused send can be retried with the original entry's evidence. A
+    # later entry cannot supply a missing pause or quiet observation for it.
+    owner = prior or facts
+    if not (0 < owner["attempt"] <= facts["attempt"] and 0 < owner["entry_seq"] <= facts["entry_seq"]):
+        return
+    rows = {key: item for key, item in _frozen_consumers(record).items()
+            if item["intent"]["installed"] and _active_schedule(key, item["intent"])
+            and _quiet_receipt_matches(record["quiet"].get(key), record["scope"][key])}
+    view = _coverage_view({**record, "consumers": rows}, owner, _point(), entered=owner["entered"])
+    if not view or not view["fenced_at"] or not view["schedules"]["quieted"]:
+        return
+    notice = dict(request_id=record["request_id"], reason="scheduled_pause", audience="host",
+                  count=view["schedules"]["quieted"], attempt=owner["attempt"],
+                  entry_seq=owner["entry_seq"], entered=owner["entered"])
+    if prior is None or prior == notice:
+        return notice
 
 
 def _notify_unfinished(store, failure):
@@ -2713,7 +2747,36 @@ def _notify_unfinished(store, failure):
     Telegram, which nothing the update stops carries. The notice never changes
     the run's own outcome.
     """
-    _notify(store, "this update did not finish", lambda record: _unfinished_text(store.root, record, failure))
+    pending = None
+
+    def compose(record):
+        nonlocal pending
+        text = _unfinished_text(store.root, record, failure)
+        if text:
+            try:
+                notice = _schedule_pause_notice(store, record)
+            except Exception:
+                return text  # Optional context must never silence the incident.
+            if notice:
+                pending = record, notice
+                count = notice["count"]
+                text += (f" The updater confirmed a planned pause for {count} schedule{'s' if count != 1 else ''}."
+                         " Check the next scheduled runs after recovery.")
+        return text
+
+    accepted = _notify(store, "this update did not finish", compose)
+    if pending:
+        record, notice = pending
+        if accepted:
+            notice["carrier_accepted"] = True
+        if notice == record.get("schedule_pause_notice"):
+            return
+        try:
+            if store.load() != record:
+                raise UpdateError("update changed during notice")
+            store.save({**record, "schedule_pause_notice": notice})
+        except Exception as exc:
+            print(f"claudlobby update: schedule pause notice was not recorded: {type(exc).__name__}", file=sys.stderr)
 
 
 def _record_outcome(store, *, returned, entered):
