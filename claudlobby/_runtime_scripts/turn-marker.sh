@@ -1,30 +1,40 @@
 #!/bin/bash
 # turn-marker.sh — UserPromptSubmit, Stop and StopFailure hook (#1053): the
-# bot's own record of when input last reached its session and when its last
-# turn ended. Composed for every bot by claudlobby/system.yaml:
+# bot's own record of when input last reached its session, when its last turn
+# ended, and whether a turn is open. Composed for every bot by
+# claudlobby/system.yaml:
 #
 #   UserPromptSubmit   writes data/.turn-input   a prompt was submitted to the
 #                                                session (typed, or sent
 #                                                through its pane)
+#                      creates data/.turn-open   a turn is open
 #   Stop, StopFailure  writes data/.turn-ended   the turn ended: normally, or
 #                                                on an error (a usage limit,
 #                                                an API error)
+#                      removes data/.turn-open   no turn is open
 #
 # The fact is the file's modification time. Its one line names the event that
-# last wrote it, and each write replaces it. keepalive's compaction executor
-# (keepalive.sh, compact_tick; #1053 build PR 4) reads them, beside
-# data/.last-tool-call (bot-vitals.sh), to tell a finished turn from a running one. A reader compares all three: a
-# Stop that another Stop hook blocks lets the turn go on, so .turn-ended alone
-# can be older than the turn's next tool call. They outlive a session restart:
+# last wrote it, and each write replaces it. They outlive a session restart:
 # nothing removes them, and data-sweep.sh does not match their names.
+#
+# data/.turn-open is the one answer to "is a turn open": its presence, never
+# its time. bot-vitals.sh creates it too, on every PreToolUse: a Stop that
+# another Stop hook blocks lets the turn go on, and its next tool call opens the
+# flag again. keepalive's compaction executor (keepalive.sh, compact_tick;
+# #1053) types no /compact while it is present, and reads .turn-ended's time
+# for its settle delay. start-bot.sh reads it before a session starts: present
+# at a resumed start, a restart cut off a turn, and keepalive sends that bot
+# one recovery prompt once it is idle (data/.interrupted). start-bot.sh removes
+# it on every start. A Stop removes it after .turn-ended is written, so a
+# reader that finds no flag finds the turn's own end time.
 #
 # stdout stays empty and every path exits 0: a UserPromptSubmit hook's stdout
 # is added to the model's context, a Stop hook's can be read as a decision, and
 # exit 2 from either would block the prompt or the stop. No -e for that reason.
 # Refuses without an absolute BOT_DIR (never a cwd write: a bot's working
 # directory is its project, #874), and writes nothing when data/ is missing.
-# Nothing here starts a process but cat: the payload is read whole, as a pipe
-# must be, and the marker is written by a shell builtin.
+# Nothing here starts a process but cat, and rm at a turn's end: the payload is
+# read whole, as a pipe must be, and each marker is written by a shell builtin.
 
 set -uo pipefail
 # Read first, on every path: the writer must not meet a closed pipe. A closed
@@ -48,4 +58,10 @@ case "$event" in
 esac
 # A read-only data/ (or marker) fails the write; the hook still exits 0.
 { printf '%s\n' "$event" >"$BOT_DIR/data/$marker"; } 2>/dev/null || true
+# The turn-open flag, after .turn-ended (see the header).
+if [ "$marker" = .turn-input ]; then
+    { : >"$BOT_DIR/data/.turn-open"; } 2>/dev/null || true
+else
+    rm -f "$BOT_DIR/data/.turn-open" 2>/dev/null || true
+fi
 exit 0
