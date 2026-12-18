@@ -3393,6 +3393,102 @@ def _browser_status_v2(record, frame):
     return result
 
 
+def _job_result(path, record, row, expected, now):
+    """Read one invocation. A zero exit, an old summary or a prefix is not a result."""
+    with os.fdopen(os.open(_plain(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                or info.st_mode & 0o077 or info.st_size > _PROGRESS_BYTES):
+            return None
+        lines = stream.read(_PROGRESS_BYTES + 1)
+        if len(lines) != info.st_size or not os.path.samestat(path.stat(), info):
+            return None
+    header, *members, end, newline = lines.decode().split("\n")
+    request, attempt, entry, fingerprint, source, at, monotonic = json.loads(header)
+    facts = record["runner_progress"]
+    if (end != "done" or newline or not members or request != record["request_id"]
+            or type(attempt) is not int or type(entry) is not int
+            or (attempt, entry) != (facts["attempt"], facts["entry_seq"])
+            or fingerprint != record["candidate_config"]["fingerprint"] or source != row["source"]):
+        return None
+    _elapsed(dict(at=at, monotonic=monotonic), now, facts["stage_started"])
+    if not at <= int(info.st_mtime) <= now["at"]:
+        return None
+    if len(members) != len(expected) or {name.removeprefix("+") for name in members} != expected:
+        return None
+    return "output" if any(name.startswith("+") for name in members) else "checked"
+
+
+def _job_summary(installation, record, now):
+    """Counts of complete, post-restore invocations. No native calls or schedule inference."""
+    # The caller verified a healthy final entry. A continuation can finish
+    # restore without proving the duration of the preceding pause.
+    _require_quiet(record)
+    restored = {key for key, item in record["consumers"].items()
+                if _active_schedule(key, item["intent"]) and item.get("stop") == "done"
+                and _unit_done(item, "restore")}
+    if not restored or record["coverage"]["request_id"] != record["request_id"]:
+        return None
+    policy = _installation_policy()
+    snapshot = policy._committed_snapshot(installation)
+    if snapshot != record["candidate_config"] or snapshot["revision"] != record["target"]:
+        return None
+    placement = snapshot["supervision"]
+    units = {row["source"]: row for row in snapshot["units"] if row["platform"] == placement["manager"]}
+    consumers = record["consumers"]
+    keys, labels = {}, {}
+    for key, item in consumers.items():
+        intent = item["intent"]
+        declaration = intent["declaration"]
+        keys[declaration["source"]] = key
+        if intent["bot_binding"]:
+            labels[declaration["fleet"], declaration["bot"]] = intent["bot_binding"][1]
+    summary = {}
+    for source, row in units.items():
+        job = policy.recovery_job(installation, row)
+        if not job or not row["enroll"]:
+            continue
+        counts = summary.setdefault(job, {"expected": 0, "verified": 0, "empty": 0})
+        counts["expected"] += 1
+        try:
+            schedule = source
+            if placement["manager"] == "Linux":
+                schedule = str(Path(source).with_suffix(".timer"))
+                if units[schedule]["service"] != Path(source).name:
+                    continue
+            if keys[schedule] not in restored or not _unit_done(consumers[keys[source]], "restore"):
+                continue
+            fleet = row["fleet"]
+            expected = set(snapshot["identities"]["fleets"][fleet]["bots"])
+            if job in ("keepalive", "fleet-pulse"):
+                excluded = set()
+                for key, witness in record["coverage"].get("stops", {}).items():
+                    intent = consumers[key]["intent"]
+                    if intent["installed"] or intent["declaration"]["fleet"] != fleet:
+                        continue
+                    try:
+                        bot = _plain(Path(intent["bot_binding"][0]))
+                        stopped = _plain(bot / "data/.stopped").lstat()
+                    except (OSError, RuntimeError, UpdateError):
+                        continue  # No exemption. A restarted bot must appear in the sweep.
+                    unit = Path(placement["directory"]) / Path(intent["declaration"]["source"]).name
+                    if [stopped.st_ino, stopped.st_ctime_ns] == witness and _record_stamp(unit) is None:
+                        excluded.add(intent["declaration"]["bot"])
+                if job == "keepalive":
+                    expected -= excluded
+                else:
+                    expected = {f"{bot}:{labels[fleet, bot]}" + (":stopped" if bot in excluded else "")
+                                for bot in expected}
+            result = _job_result(policy.recovery_file(installation.data_root, row), record, row, expected, now)
+            if result == "checked" and job == "session-export":
+                counts["empty"] += 1
+            elif result == ("output" if job == "session-export" else "checked"):
+                counts["verified"] += 1
+        except _READ_ERRORS:
+            continue
+    return summary or None
+
+
 def _read_progress(installation, expected, bind=None, *, browser=False):
     store = UpdateStore(installation)  # Never entered: no directories, locks, dispatch or attachment.
 
@@ -3418,9 +3514,17 @@ def _read_progress(installation, expected, bind=None, *, browser=False):
             observation = _observe_progress(store, record)
         except _READ_ERRORS:
             pass
-    if stamp != update_record_stamp(installation):
-        record, observation, summary, stamp = read(), None, None, None
     frame = progress_view(record, observation, _point(), summary=summary)
+    if not browser and frame["state"] == "healthy":
+        try:
+            jobs = _job_summary(installation, record, _point())
+            if jobs:
+                frame["schedules"]["jobs"] = jobs
+        except _READ_ERRORS:
+            pass  # Work evidence can disappear independently of the update.
+    if stamp != update_record_stamp(installation):
+        record, stamp = read(), None
+        frame = progress_view(record, None, _point())
     if stamp:
         frame["record_written_at"] = _utc(stamp[2] // 1_000_000_000)
     return _browser_status_v2(record, frame) if browser else frame
@@ -3458,7 +3562,14 @@ def _progress_text(frame):
         parts.append(f'No stage progress for {frame["stage_inactive_s"]}s.')
     if frame["schedules"]:
         schedules = frame["schedules"]
-        parts.append(f'{schedules["held"]} schedules held, {schedules["restored"]} restored. Next run unverified.')
+        parts.append(f'{schedules["held"]} schedules held, {schedules["restored"]} restored.')
+        if jobs := schedules.get("jobs"):
+            parts.append("Latest recorded checks after restore (verified fleets): " + ", ".join(
+                f'{name} {row["verified"]}/{row["expected"]}' +
+                (f' (empty polls: {row["empty"]})' if row["empty"] else "")
+                for name, row in sorted(jobs.items())) + ".")
+        else:
+            parts.append("Next run unverified.")
     coverage = frame["coverage"]
     if coverage and coverage["schedules"]:
         schedules = coverage["schedules"]

@@ -16,7 +16,7 @@ import time
 
 from .config import FLEET_PULSE_TIMEOUT_RANGE
 from .context import native_environment
-from .installation import UNIT_STARTED_ENV
+from .installation import UNIT_STARTED_ENV, job_descriptor
 from .operation_context import resolve_operation_scope
 from .runtime_admission import mutation_admission, runtime_release_id, runtime_provenance, bound_runtime_release
 
@@ -164,7 +164,11 @@ def _sweep(command: list[str], env: dict[str, str], *, timeout_s: int | None = N
         raise FleetPulseError(f"private fleet pulse skipped its sweep: no time was left of its run ({why})",
                               code="timeout", effect_attempted=False)
     with tempfile.TemporaryFile() as warnings:
+        descriptor = job_descriptor(env)
+        if descriptor is None:
+            env.pop("CLAUDLOBBY_JOB_FD", None)
         child = subprocess.Popen(command, env=env, stdout=subprocess.PIPE,
+                                 pass_fds=(descriptor,) if descriptor else (),
                                  stderr=warnings, start_new_session=True)
         try:
             stdout, _ = child.communicate(timeout=timeout)

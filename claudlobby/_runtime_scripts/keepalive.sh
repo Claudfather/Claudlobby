@@ -1029,7 +1029,7 @@ usage_limit_tick() {
 # marker. The pane is captured on every tick all the same, a busy one included,
 # because the input box is read on every tick (#2854, "The input box" below).
 _pane_read=0
-if pane_content=$(bot_tmux "$TMUX_SOCKET" capture-pane -t "$TMUX_SESSION" -p 2>/dev/null); then
+if pane_content=$(bot_tmux "$TMUX_SOCKET" capture-pane -t "=${TMUX_SESSION}:" -p 2>/dev/null); then
     _pane_read=1
 else
     pane_content=""
@@ -1102,6 +1102,8 @@ esac
 # it changes neither marker; it does end the empty stamp below, which only a
 # readable capture renews.
 if [ "$_pane_read" = 1 ]; then
+    # An unreadable pane can still emit UNKNOWN, but cannot verify the sweep.
+    job_observation "${BOT_DIR##*/}"
     if pane_is_held "$pane_content" || pane_box_end_held "$pane_content"; then
         if pane_is_busy "$pane_content"; then
             touch "$BOT_DIR/data/.held-turn"
