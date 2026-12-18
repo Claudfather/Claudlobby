@@ -467,6 +467,34 @@ def test_private_listener_preserves_unrecorded_dead_and_recorded_live_sockets(so
     assert socket_path.stat().st_ino == stamp.st_ino
 
 
+def test_private_listener_reclaims_its_dead_socket_after_a_reboot_renumbers_the_volume(socket_path):
+    # macOS assigns a volume's st_dev when it mounts, so after a reboot a recorded dead socket keeps its
+    # inodes but not its device number (#3488). The inodes still name it; an inode the record does not
+    # name is still refused.
+    lease = socket_path.with_name(socket_path.name + ".lock")
+    with socket.socket(socket.AF_UNIX) as dead:
+        dead.bind(str(socket_path))
+    socket_path.chmod(0o600)
+    stamp, parent = socket_path.stat(), socket_path.parent.stat()
+
+    def record(socket_inode):
+        lease.write_text(json.dumps({"version": 1, "parent": [parent.st_dev + 1, parent.st_ino],
+                                     "socket": [stamp.st_dev + 1, socket_inode]}))
+        lease.chmod(0o600)
+
+    record(stamp.st_ino + 1)
+    with pytest.raises(OwnerServerConfigurationError, match="path exists"):
+        with private_listener(socket_path):
+            pytest.fail("reclaimed a socket the record does not name")
+    assert socket_path.stat().st_ino == stamp.st_ino
+    record(stamp.st_ino)
+    with private_listener(socket_path) as listener:
+        with socket.socket(socket.AF_UNIX) as client:
+            client.connect(str(socket_path))
+            listener.accept()[0].close()
+    assert not socket_path.exists()
+
+
 def test_private_listener_refuses_invalid_or_shared_lock_record(socket_path):
     lease = socket_path.with_name(socket_path.name + ".lock")
     lease.write_text('{"version":1,"version":1,"parent":[1,2],"socket":[3,4]}')
