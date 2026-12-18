@@ -333,6 +333,10 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # process the caller did not start (the kinds of target, never the
     # command). The record, never a page.
     "signal_guard_refused": "notice",
+    # #2697: a SessionStart the native-session capture refused to bind to the bot's
+    # receipt (data.reason, data.label), until then only a line on the pane. A
+    # headless session's hook is refused by design. The record, never a page.
+    "native_capture_refused": "notice",
     # #3399, 1d: the connector launcher, at each start of a local MCP server.
     # A server not started because a key it cannot work without is empty is
     # critical: the bot runs without that service until someone sets the key,
