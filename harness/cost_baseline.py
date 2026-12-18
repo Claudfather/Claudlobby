@@ -1,5 +1,8 @@
 """One sample of each #3070 path on a fresh offline canary. No root argument.
 
+The separate --inventory SPEC scenario reads pre-provisioned disposable
+installations only. See documentation/discovery-benchmark.md.
+
 Run with the prepared export's .venv/bin/python. stdout is JSON Lines. Hook
 sets replay the recorded, de-identified inputs in cost_hook_samples.json in
 settings order. Measurement excludes setup and teardown. For each set, sum
@@ -93,9 +96,9 @@ def hook_sets(settings, directory, recordings):
 
 def prime_recipient(cli, env, root):
     """Wait for the first real receiver proof without retrying the send."""
-    def call(*args):
+    def call(*args, timeout=60):
         run = subprocess.run([*cli, "message", *args], env=env, cwd=root,
-                             text=True, capture_output=True, timeout=60)
+                             text=True, capture_output=True, timeout=timeout)
         return json.loads(run.stdout)
 
     response = call("send", "--to", "manager", "--text", "Canary receipt control",
@@ -103,18 +106,35 @@ def prime_recipient(cli, env, root):
     if response["ok"] and response["data"]["delivery"] == "received":
         return
     data = response["data"] or {}
-    if (response["error"]["code"] != "delivery_unknown" or data.get("delivery") != "submitted"
+    code = (response["error"] or {}).get("code")
+    if (code != "delivery_unknown" or data.get("delivery") != "submitted"
             or data.get("receipt_observation") != "no_history"):
-        raise RuntimeError("canary control was not submitted")
+        # A send can be submitted but lack proof. Report the public outcome
+        # without dumping the request, the installation or the CLI output.
+        fields = ("recording", "delivery", "transport_reason", "receipt_observation", "integrity_verdict")
+        details = [f"code={code}"]
+        details.extend(f"{key}={data[key]!r}" for key in fields if data.get(key) is not None)
+        raise RuntimeError(f"canary control send unverified ({', '.join(details)})")
     deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        observed = call("receipt", data["message_id"])
+    # No history returns immediately. Once the hook stages its proof,
+    # let the public read wait for ingest within the same observation window.
+    reason = "timeout"
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            observed = call("receipt", data["message_id"], "--wait", str(remaining), timeout=remaining)
+        except subprocess.TimeoutExpired:
+            break
+        left = deadline - time.monotonic()
+        if left <= 0:
+            break
         if observed["ok"] and observed["data"]["integrity_verdict"] == "delivered":
             return
-        if observed["error"]["code"] != "receipt_unobservable":
+        code = (observed["error"] or {}).get("code", "unverified")
+        if code != "receipt_unobservable":
+            reason = code
             break
-        time.sleep(0.25)
-    raise RuntimeError("canary control lacks a verified receipt")
+        time.sleep(min(0.25, left))
+    raise RuntimeError(f"canary control lacks a verified receipt ({reason})")
 
 
 def samples(fixture):
@@ -161,8 +181,11 @@ def lifecycle(*args):
 
 
 def main():
+    if sys.argv[1:2] == ["--inventory"] and len(sys.argv) == 3:
+        from cost_inventory import benchmark
+        return benchmark(Path(sys.argv[2]))
     if len(sys.argv) != 1:
-        raise SystemExit("usage: python harness/cost_baseline.py")
+        raise SystemExit("usage: python harness/cost_baseline.py [--inventory SPEC]")
     fixture = lifecycle("up")
     failed = False
     try:

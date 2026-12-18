@@ -775,6 +775,7 @@ def test_a_shard_step_lists_and_runs_its_suite_in_one_environment(
     # made it: macOS's ignores TMPDIR and uses its own temp dir, so the step's
     # tree is removed below when it lies outside tmp_path.
     scratch = Path(calls[0]["env"]["HOME"]).parent
+    listed = ran = None  # bound before any assertion, so the cleanup below never hides one that fails
     try:
         assert proc.returncode == step_rc, proc.stdout + proc.stderr
         assert (tmp_path / "pytest.rc").read_text() == f"{step_rc}\n"
@@ -792,7 +793,7 @@ def test_a_shard_step_lists_and_runs_its_suite_in_one_environment(
             assert listed["env"] == ran["env"]
             assert (tmp_path / "collected.txt").read_text() == listing.split("\n\n")[0] + "\n"
     finally:
-        if run_rc is not None and lane == MACOS_SHARDS:
+        if ran is not None and lane == MACOS_SHARDS:
             base = Path(ran["argv"][ran["argv"].index("--basetemp") + 1])
             if base.parent == Path("/tmp") and base.name.startswith("pt."):
                 shutil.rmtree(base, ignore_errors=True)
