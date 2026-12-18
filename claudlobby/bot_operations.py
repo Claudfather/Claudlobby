@@ -1575,10 +1575,10 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     except (RuntimeEvidenceError, OSError) as exc:
                         raise BotLifecycleError("stopped bot session cannot be proved quiet",
                                                 unavailable=True) from exc
-                elif manager == "Linux" and props.get("ActiveState") == "activating":
+                elif props.get("ActiveState") == "activating":
                     if not fresh:
                         raise BotLifecycleError(f"bot native state is {props['ActiveState']}; use bot stop, then bot start")
-                    stop_first = True  # a start systemd keeps retrying (#2713)
+                    stop_first = True  # a start its service manager keeps retrying (#2713)
                 else:
                     raise BotLifecycleError(f"bot native state is {props.get('ActiveState') or 'unknown'}; wait or inspect the exact unit",
                                             unavailable=True)

@@ -1003,7 +1003,7 @@ _DARWIN_DIAGNOSTICS = {
 }
 
 
-def _darwin_print(text: str, target: str, *, restore_pending: bool = False, expected_pid=None) -> dict[str, str]:
+def _darwin_print(text: str, target: str, *, expected_pid=None) -> dict[str, str]:
     """Parse the observed tab-indented print projection without shell evaluation.
 
     Values/arguments containing controls or ambiguous surrounding whitespace are
@@ -1050,8 +1050,11 @@ def _darwin_print(text: str, target: str, *, restore_pending: bool = False, expe
         active = "active"
     elif scalar["state"] == "not running" and "pid" not in scalar:
         active = "inactive"
-    elif restore_pending and scalar["state"] == "spawn scheduled" and "pid" not in scalar:
-        active = "activating"  # Binding only; never evidence of a restored running resident.
+    elif scalar["state"] == "spawn scheduled" and "pid" not in scalar:
+        # launchd waits to relaunch a job that exited (its throttle, 10 s by default):
+        # what systemd shows as activating (auto-restart). Never evidence of a running
+        # process, and launchctl list shows the job with no PID (#2713).
+        active = "activating"
     else:
         raise InventoryError("unknown or transitional launchd state")
     if expected_pid is not None and scalar.get("pid", "-") != expected_pid:
@@ -1273,8 +1276,7 @@ def validate_darwin_unit(adapter, target: str, *, source: bytes, installed_path:
     if len(state) != 3 or state[0] != "unchanged" or state[1] not in ("loaded", "unloaded") or state[2] not in ("active", "inactive"):
         raise InventoryError("unknown launchd activation state")
     disabled = _darwin_disabled(adapter.read("svc_inventory_disabled", target.rsplit("/", 1)[0]))
-    props = _darwin_print(adapter.read("svc_inventory_properties", target), target,
-                          restore_pending=restore_pending) if state[1] == "loaded" else {}
+    props = _darwin_print(adapter.read("svc_inventory_properties", target), target) if state[1] == "loaded" else {}
     props = _darwin_binding(target.rsplit("/", 1)[1] + ".plist", source, installed_path,
                             working_directory, environment, props, state[1] == "loaded", disabled)
     pending_binding = restore_pending and props["ActiveState"] == "activating" and state[2] == "inactive"
@@ -1590,7 +1592,10 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                     missing_foreign.add(name)
                     continue
                 properties[name] = observed_props
-                if name in expected and observed_props["ActiveState"] != loaded[name]:
+                # A job launchd waits to relaunch has no PID in the list and reads
+                # activating in its print; every other disagreement refuses.
+                if name in expected and observed_props["ActiveState"] != loaded[name] and (
+                        (observed_props["ActiveState"], loaded[name]) != ("activating", "inactive")):
                     raise InventoryError("launchd list/print activity changed")
             except CatalogChanged as exc:
                 issues.append(_ChangedIssue(exc))

@@ -12,6 +12,7 @@ refuses, as before.
 
 import os
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,9 +28,22 @@ def _older_bot(bot_dir):
     (bot_dir / "data/.spawn").touch()
 
 
-def _launchd(worker, monkeypatch):
-    """The worker as a launchd job, whose session is ready once the enroll starts it."""
-    native = worker.native
+def _launchd(worker, monkeypatch, between):
+    """The worker as a launchd job that relaunches on every failed exit, with no session
+    ready until the enroll starts it. ``between`` is where the relaunch loop is:
+    "running" (start-bot.sh is refusing), "not running", or "waiting to relaunch",
+    whose list row has no PID (inactive) while the inventory reads its print, spawn
+    scheduled, as activating (#2713)."""
+    native, host = worker.native, worker.host
+
+    def observed(_root, _declarations, _adapter, target, installed_path):
+        assert target == native.target
+        rows = (SimpleNamespace(path=str(installed_path)),) if installed_path.exists() else ()
+        active = host.states[target].split()[-1]
+        if between == "waiting to relaunch" and rows and active == "inactive":
+            active = "activating"
+        return SimpleNamespace(installed=rows, properties=(("ActiveState", active),))
+    monkeypatch.setattr(bot_operations, "_observed", observed)
     from claudlobby.operation_context import resolve_operation_scope
     destination, _ = resolve_operation_scope(root=worker.root, fleet="example")
     original = bot_operations._current_bot_binding(
@@ -49,6 +63,9 @@ def _launchd(worker, monkeypatch):
             native.session = "ready"
         return result
     native.call = started
+    host.states[native.target] = ("unchanged loaded active" if between == "running"
+                                  else "unchanged loaded inactive")
+    native.session = "unknown"
 
 
 @pytest.mark.parametrize("left", ["stopped", "failed", "activating", "relaunching"])
@@ -83,25 +100,27 @@ def test_a_fresh_start_of_a_bot_that_is_down_starts_a_new_session(
     assert worker.host.states[target] == "enabled loaded active"
 
 
-@pytest.mark.parametrize("between", ["running", "waiting to relaunch"])
+@pytest.mark.parametrize("between", ["running", "not running", "waiting to relaunch"])
 def test_a_fresh_start_of_a_relaunching_launchd_job_stops_it_then_starts_fresh(
         cold, monkeypatch, capsys, between):  # noqa: F811
-    """launchd relaunches the job on every failed exit, so it reads loaded and running
-    (start-bot.sh is refusing) or loaded and not running, and no session is ready
-    in either. A fresh start stops it as bot stop does, then starts the new session;
-    a plain start of the same job still refuses as indeterminate, before any effect."""
+    """No session is ready anywhere in launchd's relaunch loop. A fresh start stops the
+    job as bot stop does, then starts the new session. A plain start of the same job
+    still refuses before any effect: indeterminate while it reads running or not
+    running, and activating, use bot stop then bot start, while it waits to relaunch."""
     worker = _worker_cli(cold, monkeypatch, capsys)
-    _launchd(worker, monkeypatch)
+    _launchd(worker, monkeypatch, between)
     native = worker.native
     bot_dir = worker.root / "runtime/bots/worker"
-    worker.host.states[native.target] = ("unchanged loaded active" if between == "running"
-                                         else "unchanged loaded inactive")
-    native.session = "unknown"
     receipt = native_session._path(bot_dir).read_bytes()
     original = native_session.read(bot_dir)["session_id"]
 
-    refused = worker.call("bot", "start", "worker", expected=6)
-    assert refused["error"]["code"] == "unavailable"
+    if between == "waiting to relaunch":
+        refused = worker.call("bot", "start", "worker", expected=4)
+        assert refused["error"]["code"] == "conflict"
+        assert "activating; use bot stop, then bot start" in refused["error"]["message"]
+    else:
+        refused = worker.call("bot", "start", "worker", expected=6)
+        assert refused["error"]["code"] == "unavailable"
     assert native.actions == []
     assert native_session._path(bot_dir).read_bytes() == receipt
 
@@ -112,6 +131,20 @@ def test_a_fresh_start_of_a_relaunching_launchd_job_stops_it_then_starts_fresh(
     renewed = native_session.read(bot_dir)
     assert renewed["session_id"] != original and renewed["pending"] is False
     assert native_session.predecessor(bot_dir, renewed["session_id"]) == original
+
+
+def test_bot_stop_boots_out_a_launchd_job_waiting_to_relaunch(cold, monkeypatch, capsys):  # noqa: F811
+    """The inventory reads the waiting job as activating, and the stop takes it out as
+    for any loaded job; a fresh start afterwards starts the bot that is down."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    _launchd(worker, monkeypatch, "waiting to relaunch")
+    native = worker.native
+    stopped = worker.call("bot", "stop", "worker")["data"]
+    assert stopped["state"] == "stopped" and stopped["changed"] is True
+    assert native.actions == ["stop"]
+    assert worker.host.states[native.target] == "not-found not-found inactive"
+    started = worker.call("bot", "start", "worker", "--fresh")["data"]
+    assert started["handoff"] == "fresh_session" and native.actions == ["stop", "start"]
 
 
 def test_the_fresh_start_says_it_started_a_fresh_session(cold, monkeypatch, capsys):  # noqa: F811
