@@ -181,6 +181,38 @@ halved is a different story from the same spike at steady load.
 If a rollup command fails, report the failure verbatim and continue with the
 rest. Never synthesise a rollup you did not get.
 
+### Restarts per bot, by cause
+
+A standing measure. Every session a bot starts records one `bot_session_started`
+event, whose `data.cause` says why: `watchdog`, `operator`, `rolling`, `weekly`,
+`update`, `retry` (systemd retrying a failed start), `boot` or `unattributed`.
+Read them over Step 2's window the way Step 2 reads its rows:
+
+```bash
+: > /tmp/starts.jsonl
+cursor=""; starts_failed=0
+while :; do
+  if [ -n "$cursor" ]; then
+    out="$(claudlobby --json event list --type bot_session_started --since "${DAYS}d" --limit 1000 --cursor "$cursor")"; rc=$?
+  else
+    out="$(claudlobby --json event list --type bot_session_started --since "${DAYS}d" --limit 1000)"; rc=$?
+  fi
+  if [ "$rc" -ne 0 ]; then starts_failed=1; break; fi
+  printf '%s\n' "$out" | jq -c --arg since "$SINCE" \
+    '.data.items[] | select((.occurred_at // "")[0:10] >= $since) | {fleet, bot, cause: (.data.cause // "unrecorded")}' \
+    >> /tmp/starts.jsonl
+  cursor="$(printf '%s\n' "$out" | jq -r '.data.next_cursor // empty')"
+  [ -n "$cursor" ] || break
+done
+jq -s 'group_by([.fleet, .bot]) | map({fleet: .[0].fleet, bot: .[0].bot, starts: length,
+  by_cause: (group_by(.cause) | map({(.[0].cause): length}) | add)})' /tmp/starts.jsonl
+```
+
+With `starts_failed=1` the count is unknown, not zero: report `UNREACHABLE`.
+Report `unattributed` as it is; never assign those starts a cause. A bot with no
+row started no session in the window, or runs a runtime that does not record
+the event yet.
+
 ## Step 6 — Bound the output
 
 Budget at **≈4 characters per token** (planning estimate only — use
@@ -218,6 +250,9 @@ FRICTION THEMES (each with citable session_ids)
 
 ROLLUPS
   uptime / utilization / fleet report highlights, or the verbatim failure
+
+RESTARTS (per bot, by cause)
+  <bot>: <starts> starts — <cause> <N> · <cause> <N> ...   (or UNREACHABLE)
 
 UNRESOLVED
   anything the digests could not answer — a gap here is a finding for /fleet-observe
