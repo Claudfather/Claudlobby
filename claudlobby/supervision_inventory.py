@@ -1594,8 +1594,8 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                 properties[name] = observed_props
                 # A job launchd waits to relaunch has no PID in the list and reads
                 # activating in its print; every other disagreement refuses.
-                if name in expected and observed_props["ActiveState"] != loaded[name] and (
-                        (observed_props["ActiveState"], loaded[name]) != ("activating", "inactive")):
+                if name in expected and observed_props["ActiveState"] != loaded[name] and not (
+                        observed_props["ActiveState"] == "activating" and loaded[name] == "inactive"):
                     raise InventoryError("launchd list/print activity changed")
             except CatalogChanged as exc:
                 issues.append(_ChangedIssue(exc))

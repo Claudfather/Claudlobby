@@ -236,10 +236,12 @@ _launch_refused="$BOT_DIR/data/.launch-refused"
 _launch_err=$(safe_mktemp)
 _launch_rc=0
 _native_launch=$("$CLAUDLOBBY_CLI" --root "$CLAUDLOBBY_ROOT" _native-session launch "$BOT_DIR" "$TMUX_SOCKET" "$TMUX_TMPDIR" 2>"$_launch_err") || _launch_rc=$?
-cat "$_launch_err" >&2 || true
+[ ! -s "$_launch_err" ] || cat "$_launch_err" >&2 || true
 if [ "$_launch_rc" -ne 0 ]; then
     _launch_reason=$(sed -n '/[^[:space:]]/p' "$_launch_err" | tail -n 1 | cut -c1-300) || true
     [ -n "$_launch_reason" ] || _launch_reason="the launch exited $_launch_rc and printed no reason"
+    # Not $(cat ...): bash 3.2 runs the ERR trap (a critical script_error) inside a
+    # command substitution whose command fails, and the marker is absent at first.
     _launch_seen=""
     if [ -f "$_launch_refused" ]; then IFS= read -r _launch_seen < "$_launch_refused" || true; fi
     if [ "$_launch_seen" != "$_launch_reason" ]; then
