@@ -1314,7 +1314,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
     fi
     if [ "$_stopped" -eq 1 ]; then
         job_observation "$bot_id:$BOT_SERVICE:stopped"
-    elif [ "$_svc_checked" -eq 1 ] && [ "$_member_observed" -eq 1 ]; then
+    elif [ "$_session_alive" -eq 1 ] && [ "$_svc_checked" -eq 1 ] && [ "$_member_observed" -eq 1 ]; then
         job_observation "$bot_id:$BOT_SERVICE"
     fi
 done

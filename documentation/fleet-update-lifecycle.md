@@ -97,9 +97,11 @@ trigger a catch-up from this display.
 * Keepalive requires a verdict for every member except a verified, unchanged
   stop with no installed unit. Pulse names each published service, and a
   stopped verdict requires the same proof. A stop file alone can suppress
-  an alert but cannot verify work. Pulse must finish its overdue, failed-unit and critical-event
-  reads. A refused task escalation, idle-worker or browser scan also leaves
-  the sweep unverified. Detecting an actual fault still counts as work.
+  an alert but cannot verify work. Other members require successful session
+  and pane reads. A failed tmux lookup cannot distinguish a missing session
+  from a refused query. Pulse must finish its overdue, failed-unit and
+  critical-event reads. A refused task escalation, idle-worker or browser scan also leaves
+  the sweep unverified. An observed service fault can still count as work.
 * Session export checks every member, including stopped ones. It needs
   acknowledged committed or duplicate output. `empty` counts complete polls
   without output. Skips, refusals and spooled work remain unverified.

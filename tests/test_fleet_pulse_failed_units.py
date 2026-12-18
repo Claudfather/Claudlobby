@@ -229,7 +229,7 @@ def test_an_unbound_sweep_refuses_before_any_read_or_effect(host):
 
 
 @pytest.mark.parametrize("refused", [None, "--escalation", "--escalated", "missing_conf", "all_stopped", "unknown_stop", "service_read",
-                                       "route", "window", "no_route", "pane", "blank", "socket"])
+                                       "route", "window", "no_route", "pane", "blank", "socket", "session"])
 def test_pulse_completion_requires_managed_members_and_readers(host, refused):
     """A dark reader still pages and exits cleanly, but cannot verify work."""
     directory, suffix = (("Library/LaunchAgents", "plist") if platform.system() == "Darwin"
@@ -246,10 +246,13 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
         common.write(f'service_is_active() {{ [ "$1" != "{failure}" ]; }}\n')
         if refused == "socket":
             common.write("tmux_socket_for_bot() { return 1; }\n")
-        elif refused in ("pane", "blank"):
-            common.write("check_tmux_session() { return 0; }\n")
-            common.write("bot_tmux() { return " + ("1" if refused == "pane" else "0") + "; }\n")
-    if refused in ("pane", "blank", "socket"):
+        # Model an observable live session, except for declared stops or a refused query.
+        if refused not in ("all_stopped", "unknown_stop"):
+            common.write(f"check_tmux_session() {{ return {1 if refused == 'session' else 0}; }}\n")
+            common.write(f"bot_tmux() {{ return {1 if refused == 'pane' else 0}; }}\n")
+        elif refused == "unknown_stop":
+            common.write('check_tmux_session() { [ "$1" = b2 ]; }\nbot_tmux() { return 0; }\n')
+    if refused in ("pane", "blank", "socket", "session"):
         host.sweep("F")
         members = ["b1:com.t.b1", "b2:com.t.b2"] if refused == "blank" else []
         assert observed.read_text().splitlines() == [*members, "done"]
