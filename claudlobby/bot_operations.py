@@ -1361,13 +1361,15 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     _expected_provenance=None, fresh: bool = False) -> BotLifecycleResult:
     """Start, stop or restart one exact selected bot; prove native effects.
 
-    A restart continues the exact native session unless ``fresh`` asks for a
-    new one, which resumes from the bot's saved handoff (#2696).
+    A start or restart continues the exact native session unless ``fresh`` asks
+    for a new one, which resumes from the bot's saved handoff (#2696). A start
+    takes it as a restart does: the way out for a bot whose start refuses to
+    continue its session (#2713).
     """
     if restart and not running:
         raise BotLifecycleError("restart requires a running target")
-    if fresh and not restart:
-        raise BotLifecycleError("only a restart chooses a fresh session")
+    if fresh and not running:
+        raise BotLifecycleError("a stop chooses no session")
     if reason is not None and running:
         raise BotLifecycleError("a reason is recorded only for a stop")
     try:
@@ -1504,7 +1506,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 if native_state not in {"active", "inactive"}:
                     raise BotLifecycleError(f"bot native state is {native_state or 'unknown'}; wait or inspect the exact unit",
                                             unavailable=True)
-            handoff = "not_applicable"
+            handoff = "fresh_session" if fresh else "not_applicable"
             restart_checkpoint = None
             if restart:
                 session = _native(adapter, "svc_bot_session_observe", spec.bot_dir,
@@ -1545,6 +1547,9 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     session = _native(adapter, "svc_bot_session_observe", spec.bot_dir,
                                       spec.label, spec.environment["TMUX_TMPDIR"])
                     if session == "ready":
+                        if fresh:
+                            raise BotLifecycleError("bot is running its current session; "
+                                                    "bot restart --fresh replaces it")
                         _confirm_running(adapter, installed, entry["target"], manager,
                                          session_ready=True)
                         recording, kept = _started(root, destination.fleet.name, bot, spec.bot_dir,
@@ -1566,7 +1571,11 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                         raise BotLifecycleError("stopped bot session cannot be proved quiet",
                                                 unavailable=True) from exc
                 elif manager == "Linux" and props.get("ActiveState") == "activating":
-                    raise BotLifecycleError(f"bot native state is {props['ActiveState']}; use bot stop, then bot start")
+                    if not fresh:
+                        raise BotLifecycleError(f"bot native state is {props['ActiveState']}; use bot stop, then bot start")
+                    # A start that keeps failing, as a refused launch leaves it (#2713):
+                    # the enroll restarts the unit at once, and its launch starts the
+                    # identity renewed just before it.
                 else:
                     raise BotLifecycleError(f"bot native state is {props.get('ActiveState') or 'unknown'}; wait or inspect the exact unit",
                                             unavailable=True)

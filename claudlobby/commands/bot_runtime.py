@@ -288,8 +288,9 @@ def dispatch(args) -> CommandOutput:
         kind = " into a fresh session" if result.handoff == "fresh_session" else ""
         lines = (f"{result.fleet}/{result.bot}: self restart{kind} requested; "
                  f"request={result.request_id}; final outcome in {result.log_path}.",)
-    elif action == "restart" and result.handoff == "fresh_session":
-        lines = (f"{result.fleet}/{result.bot}: restarted into a fresh session; readiness="
+    elif result.handoff == "fresh_session":
+        verb = "restarted" if action == "restart" else "started"
+        lines = (f"{result.fleet}/{result.bot}: {verb} into a fresh session; readiness="
                  f"{result.readiness}; it resumes from the saved handoff when that is recent "
                  "enough (the RESUME line in its startup.log says which).",)
     elif action == "restart":
