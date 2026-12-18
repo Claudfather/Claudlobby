@@ -18,6 +18,7 @@ import pytest
 
 from claudlobby import bot_operations, native_session
 from claudlobby.__main__ import main
+from claudlobby.supervision_runtime import RuntimeEvidenceError
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_bot_operations import _worker_cli
 
@@ -131,6 +132,37 @@ def test_a_fresh_start_of_a_relaunching_launchd_job_stops_it_then_starts_fresh(
     renewed = native_session.read(bot_dir)
     assert renewed["session_id"] != original and renewed["pending"] is False
     assert native_session.predecessor(bot_dir, renewed["session_id"]) == original
+
+
+def test_a_fresh_start_whose_stop_leaves_the_session_exiting_answers_as_the_stop_door(
+        cold, monkeypatch, capsys):  # noqa: F811
+    """The stop-first leg removed the unit, but processes its session started are still
+    in the unit's cgroup when the stop's wait ends (#2981). The answer is the stop
+    door's own, temporary and retryable, and its hint names the command as it was run,
+    --fresh included, so run as written it does what was asked. Nothing was renewed or
+    started; once the session has gone, the same command starts the fresh session."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    native = worker.native
+    bot_dir = worker.root / "runtime/bots/worker"
+    worker.host.states[native.target] = "enabled loaded activating"
+    receipt = native_session._path(bot_dir).read_bytes()
+
+    def quiet_refuses(*_args, **kwargs):
+        raise RuntimeEvidenceError("svc_activation_quiet", kwargs["target"], "native refusal (3)")
+    monkeypatch.setattr(bot_operations, "assert_quiescent", quiet_refuses)
+    native.cgroup_members = 2
+    left = "worker's stopped session is still exiting: 2 processes left in its unit's cgroup; this is temporary"
+    for outcome in ("unknown", "unattempted"):  # the stop-first leg, then a run again too soon
+        body = worker.call("bot", "start", "worker", "--fresh", expected=6)
+        error, data = body["error"], body["data"]
+        assert (error["code"], error["retryable"], error["message"]) == ("unavailable", True, left)
+        assert "then run bot start worker --fresh again" in error["hint"]
+        assert (data["session"], data["remaining_processes"], data["native_outcome"]) == ("exiting", 2, outcome)
+        assert native.actions == ["stop"]
+        assert native_session._path(bot_dir).read_bytes() == receipt
+    monkeypatch.setattr(bot_operations, "assert_quiescent", lambda *_a, **_k: None)
+    started = worker.call("bot", "start", "worker", "--fresh")["data"]
+    assert started["handoff"] == "fresh_session" and native.actions == ["stop", "start"]
 
 
 def test_bot_stop_boots_out_a_launchd_job_waiting_to_relaunch(cold, monkeypatch, capsys):  # noqa: F811

@@ -1614,6 +1614,13 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                      effect_attempted=True, settle_s=_STOP_SETTLE_S)
                     if _observed(root, declarations, adapter, entry["target"], installed).installed:
                         raise BotLifecycleError("bot unit remains installed")
+                except SessionStillExiting as exc:
+                    # The stop door's own answer (#2981): the unit is gone and only its
+                    # session outlasted the wait. Nothing was renewed or started yet.
+                    raise SessionStillExiting(exc.processes, settle_s=exc.settle_s,
+                                              effect_attempted=True,
+                                              release_id=_release_id(release), **_provenance(release),
+                                              target=entry["target"]) from exc
                 except (BotLifecycleError, RuntimeEvidenceError, InventoryError, OSError) as exc:
                     stage = str(exc) if isinstance(exc, BotLifecycleError) else type(exc).__name__
                     raise BotLifecycleError(
