@@ -11,6 +11,7 @@ import sys
 
 from .application_result import ApplicationOutcome
 from .command_result import CommandFailure
+from .phase_timing import phase
 
 _RECEIPT_WAIT_S = 10
 # Allow the box read (5s), compaction (60s), native send (30s), receipt,
@@ -86,6 +87,7 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
                                      bind_task_context)
     from .plane.migrations import DowngradeError
     from .plane.schema_state import PendingMigrationError
+    from .planned_restart import HELD_CODE, bot_of, describe
 
     package = route.selected.paths.package
     release_id = route.release_id
@@ -99,21 +101,23 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
 
     trusted_tiers, tiers_available = _alert_tiers(route)
     # The box just before the send, for the chip repair (#2105).
-    box_before = read_recipient_box(route, package)
+    with phase("box read"):
+        box_before = read_recipient_box(route, package)
     if report is not None:
         outcome = send_unlinked_report(route, package, report,
                                        request_id=request_id,
                                        retry_uncertain=retry_uncertain,
                                        trusted_tiers=trusted_tiers)
     else:
-        outcome = send_message(route, package, body,
-                               request_id=request_id,
-                               kind="answer" if parent_message_id is not None else kind,
-                               parent_message_id=parent_message_id,
-                               retry_uncertain=retry_uncertain,
-                               require_durable_request=require_durable_request, replay_only=replay_only,
-                               trusted_tiers=trusted_tiers, provenance=provenance,
-                               **({} if emitter is None else {"emitter": emitter}))
+        with phase("record and submit"):
+            outcome = send_message(route, package, body,
+                                   request_id=request_id,
+                                   kind="answer" if parent_message_id is not None else kind,
+                                   parent_message_id=parent_message_id,
+                                   retry_uncertain=retry_uncertain,
+                                   require_durable_request=require_durable_request, replay_only=replay_only,
+                                   trusted_tiers=trusted_tiers, provenance=provenance,
+                                   **({} if emitter is None else {"emitter": emitter}))
     data = _data(route, outcome, parent_message_id=parent_message_id)
     if report is not None:
         data["report_status"] = report.status
@@ -132,6 +136,11 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
         raise _effect_failure("recording_degraded",
                              "message recording is degraded; inspect the request before retrying",
                              data=data, request_id=request_id, release_id=release_id)
+    if outcome.code == HELD_CODE:
+        # The recipient is restarting for an update: the restore delivers this once. Not a failure,
+        # nothing to resend, and nothing for anyone to decide.
+        data["delivery_note"] = describe(bot_of(route.peer.alias)) + "; this message reaches it then"
+        return ApplicationOutcome(data, release_id=release_id)
     # rc 3 (#1236): the box never showed the payload, so the transport
     # withheld its Enter. The text can still land; the receipt wait and
     # the held-box repair below decide (#2105).
@@ -146,18 +155,20 @@ def deliver_bound_message(route, *, body=None, report=None, request_id,
     try:
         ctx = (caller_context if caller_context is not None else
                bind_task_context(route.selected, origin=route.origin))
-        observed = receipt(ctx, outcome.message_id, destination=route.peer.alias,
-                           wait=_RECEIPT_WAIT_S)
+        with phase("receipt wait"):
+            observed = receipt(ctx, outcome.message_id, destination=route.peer.alias,
+                               wait=_RECEIPT_WAIT_S)
         # A strict owner replay only inspects retained evidence. Even an Enter
         # repair is a native effect and must not follow a repeated request UUID.
         if not (require_durable_request and outcome.replayed):
-            repair, observed = repair_held_delivery(
-                route, package, outcome.message_id, first=observed,
-                box_before=box_before,
-                observe=lambda wait: receipt(ctx, outcome.message_id,
-                                             destination=route.peer.alias, wait=wait))
-            if repair is not None:
-                data["enter_repair"] = repair.as_dict()
+            with phase("repair check"):
+                repair, observed = repair_held_delivery(
+                    route, package, outcome.message_id, first=observed,
+                    box_before=box_before,
+                    observe=lambda wait: receipt(ctx, outcome.message_id,
+                                                 destination=route.peer.alias, wait=wait))
+                if repair is not None:
+                    data["enter_repair"] = repair.as_dict()
     except (OperationContextUnavailableError, OperationContextError,
             MessageQueryError, PendingMigrationError, DowngradeError,
             OSError, sqlite3.Error) as exc:

@@ -105,8 +105,8 @@ def remote(args):
         params = {"request_id": request_id, "fleet": fleet, "recipient": pointer.recipient if pointer else None}
         reply = remote_operation(host, "request.show", params, binding=binding)
         message = _validated(reply, binding, params, sending=False)
-        lines = ("{request_id}  {sender} -> {recipient}  recording={recording}  proof={recording_proof}  transport={transport}  "
-                 "receipt={receipt_observation}  integrity={integrity_verdict}".format(**message),)
+        from .request_read import message_line
+        lines = (f"{request_id}  {message_line(message)}",)
         cleanup = (lambda: pending.complete(pointer)) if pointer and message["confirmed"] else None
         return CommandOutput({"host": host, "fleet": fleet, "message": message}, lines=lines,
                              after_flush=cleanup)

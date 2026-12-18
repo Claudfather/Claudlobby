@@ -163,16 +163,41 @@ def test_a_launchd_job_whose_last_exit_was_zero_is_not_listed(selected):
 
 @pytest.mark.parametrize("text, message", [
     ("", "named no manager"),
+    ("Linux\n", "named no manager"),
+    ("manager\tLinux", "named no manager"),
     ("manager\tSunOS\n", "named no manager"),
     ("manager\tLinux\nId=a.service\nActiveState\n", "ambiguous native unit properties"),
     ("manager\tLinux\nId=a.service\nId=b.service\nActiveState=failed\n", "ambiguous native unit properties"),
     ("manager\tLinux\nResult=exit-code\nId=a.service\n", "no Id or ActiveState"),
+    (_systemd(_unit("com.t.creds-check.service ", "failed", "dead")), "invalid systemd"),
+    (_systemd(_unit("com.t.creds-check.service", "failed", "dead")).rstrip(), "incomplete"),
+    ("manager\tDarwin\nPID\tStatus\tLabel", "incomplete"),
+    ("manager\tDarwin\nPID\tStatus\tLabel\n-\t1\tcom.t.creds-chec", "incomplete"),
+    (_systemd(_unit("com.t.creds-check.service", "unknown", "dead")), "unknown.*ActiveState"),
+    ("manager\tDarwin\n-\t1\tcom.t.creds-check\nPID\tStatus\tLabel\n", "header"),
     ("manager\tDarwin\n-\t1\tcom.t.creds-check\n", "printed no header"),
     ("manager\tDarwin\nPID\tStatus\tLabel\n-\tx\tcom.t.creds-check\n", "unknown launchctl list row"),
 ])
 def test_output_it_cannot_read_refuses_rather_than_reading_as_nothing_failed(selected, text, message):
     with pytest.raises(InventoryError, match=message):
         _read(text)
+
+
+def test_failed_job_and_failed_notification_remain_distinct_during_quiesce(selected, tmp_path):
+    # The failed-unit adapter names neither the invocation nor the update.
+    # Even a 75 and a 6 on the same job family cannot prove an expected pause.
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state/update.json").write_text('{"schema":1,"phase":"quiesce","maintenance":false}')
+    service = "com.t.creds-check.service"
+    alert = f"com.t.job-failed@{service}.service"
+    adapter = FakeAdapter(_systemd(
+        _unit(service, "failed", "failed", "exit-code", 75),
+        _unit(alert, "failed", "failed", "exit-code", 6),
+        _unit("unowned.service", "unknown", "dead")))
+    adapter.package.installation = Installation(Path("/installation"), tmp_path)
+    rows = read_failed_units(tmp_path, adapter=adapter)["units"]
+    assert [(row["unit"], row["state"], row["template"]) for row in rows] == [
+        (service, "failed", None), (alert, "failed", "com.t.job-failed@.service")]
 
 
 def test_an_unmanaged_host_has_no_current_unit_authority(selected):

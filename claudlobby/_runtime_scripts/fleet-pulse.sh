@@ -700,6 +700,11 @@ for bot_dir in "$BOTS_DIR"/*/; do
     [ -d "$bot_dir" ] || continue
     bot_id=$(basename "$bot_dir")
     bot_in_fleet "$bot_id" "$declared_bots" || continue   # skip undeclared (stale/cross-fleet) dirs
+    # An update stopping this bot to bring it back is not an outage: nothing to judge or push.
+    if bot_planned_restart "$bot_dir"; then
+        echo "fleet-pulse: $bot_id: restarting for an update; back on its own" >&2
+        continue
+    fi
     _current_bot_dir="$bot_dir"
     # Who the debounced pushes below would reach, resolved once per bot. A
     # restart mid-episode changes this, which is what re-arms the alert.
@@ -1819,6 +1824,10 @@ _summary_tmp=$(safe_mktemp)
         [ -d "$_s_bot_dir" ] || continue
         _s_bid=$(basename "$_s_bot_dir")
         bot_in_fleet "$_s_bid" "$declared_bots" || continue
+        if bot_planned_restart "$_s_bot_dir"; then
+            printf "%-12s %-8s %-18s %s\n" "$_s_bid" "restart" "restarting" "restarting for an update; back on its own"
+            continue
+        fi
 
         _s_session_status="up"
         _s_session_name=$(tmux_session_name "$_s_bot_dir")

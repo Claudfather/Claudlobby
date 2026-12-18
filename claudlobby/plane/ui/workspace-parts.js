@@ -32,12 +32,18 @@ export const CLAUDE_TEXT = Object.freeze({
 // Stop waiting (B11) is offered only once a wait has lasted this long. The setup page answers every request, so it is
 // rarely needed, and until then nothing takes Link Claude's place: a double-click cannot press it.
 export const STOP_AFTER_MS = 10000;
-// A team start the computer moves on by itself (planning, launching) is read again this often while the view is visible.
+// A team start the computer moves on by itself is read again this often while it is planning or a project change runs
+// (launching and settling are read faster, below), while the view is visible.
 export const FOLLOW_MS = 15000;
+// A team start in flight (launching) is read this often, so the view says the goal went and the team runs within a few
+// seconds of it, and a started team whose bots are not seen up yet this often (the computer looks for a new team's bots
+// at once when asked, so this is the whole wait). Neither is a global poll: both end with the start.
+export const START_FOLLOW_MS = 5000;
+export const SETTLE_FOLLOW_MS = 3000;
 const MOVING = Object.freeze(['planning','launching']);
 // A started team whose bots the computer's live poll has not seen up yet (team.start.live sampling or down) is read again
-// as often, this many times per start: the poll looks for a new team's bots once a minute.
-export const SETTLE_READS = 8;
+// as often, this many times per start (two minutes in all at SETTLE_FOLLOW_MS, as before).
+export const SETTLE_READS = 40;
 const SETTLING = Object.freeze(['sampling','down']);
 // A change to the team's projects is read again as often, at most this many times (about 10 minutes) from a press, a
 // focus refresh or a new connection: a computer that never says the change ended, or whose reads keep failing, is not
@@ -158,12 +164,17 @@ export const requestWords = row => row.kind === 'merge' ? REQUEST_TEXT.merge(row
 // The Claude part (section "The Claude part" of the plan). mode: the browser carrier's frame mode ('setup', 'saved' or
 // 'workspace', connected-workspace.js frameMode), null for a view opened straight from the computer. The setup frame and
 // the workspace page can run what the view asks (pageRuns), the only places Link Claude can be asked. request(run) asks
-// that page, with run 'link', 'update' or 'team' (with the goal, or none to send the goal of a team that runs), and says
-// whether it was sent; the view only ever calls it from a press. runEnded(message) takes the page's answer.
-// The Bots step (team-start.js) offers Link Claude, then the goal and Start team, only on the workspace page, and only
-// for a computer whose core can start a team there: its link marker and its team.start. teamKey: where the step keeps
-// the goal's draft in this browser's storage for this computer (null: nowhere).
-export function createWorkspaceParts({client, name, names = null, key, hold = () => false, riding = () => false, onChange = () => {},
+// that page, with run 'link', 'update' or 'team' (with no goal: the computer starts a team, or finishes one that runs,
+// by its own state), and says whether it was sent; the view only ever calls it from a press. runEnded(message) takes
+// the page's answer.
+// The Bots step (team-start.js) offers Start team, once Claude is linked, only on the workspace page, and only for a
+// computer whose core can start a team there: its link marker and its team.start. Link Claude is always the Claude
+// part's own (the Connectors tab). teamKey: where the step keeps a launch's first sight in this browser's storage for
+// this computer (null: nowhere).
+// onStartHanded: this view's Start team was approved, so the computer has the start (the page goes to Rooms, where the
+// team's lead will ask what to work on).
+export function createWorkspaceParts({client, name, names = null, key, hold = () => false, riding = () => false, onChange = () => {}, onStartFinished = () => {},
+  onStartHanded = () => {},
   mode = null, request = () => false, teamKey = null, now = () => Date.now()/1000, visible = () => true,
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout,
   copyText = text => globalThis.navigator.clipboard.writeText(text)}) {
@@ -189,6 +200,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
   let projects = null, projectsToken = 0, projectsFor = null, projectsSeen = null, approvedChange = false, approvedFrom = null, approvedToken = 0,
     projectReads = PROJECT_READS;
   let followTimer = null; // the next read of a team start under way
+  let startSeen; // how the last read showed the start (undefined: none read yet); a change into running tells the page (onStartFinished)
   let settle = {id:undefined, left:0}; // the reads left for a started team whose bots are not seen up yet
   // The Claude part. waiting: this view pressed Link Claude and the page has not answered (Stop waiting only ends the
   // line, a later answer still lands); stopShown: the wait has lasted STOP_AFTER_MS, so Stop waiting is offered (its
@@ -260,7 +272,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
       }
       if (value && force) projectReads = PROJECT_READS;
       else if (current?.epoch !== epoch) { current = null; dropSignin(); }
-      if (value) { syncSignin(); if (value.link !== null) noOffer = false; }
+      if (value) { syncSignin(); if (value.link !== null) noOffer = false; announceStart(value.start); }
       // No team and no Launch under way: read the starter team once for this connection (again on a focus refresh).
       if (value && wantsTeam()) void chart?.load({force});
       else if (value) chart?.clear();
@@ -281,23 +293,31 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     }
   }
   // A team start under way is read again after FOLLOW_MS, while the view is visible: hidden, it is read once it is shown
-  // again (refresh), and followed on from there. So is a started team whose bots are not seen up yet, SETTLE_READS times.
+  // again (refresh), and followed on from there. So is a started team whose bots are not seen up yet, SETTLE_READS times, at SETTLE_FOLLOW_MS.
   // A change to the team's projects is followed the same way while it runs: its bots restart, and the list shows each
   // bot's copy as it is made.
+  // The page is told once when a start it saw under way reaches running (its goal is recorded and its team has rooms), so
+  // its chat and rooms read again now, not at their next timer. A first read, or a start already running, tells nothing.
+  function announceStart(start) {
+    const seen = start ? `${stateKind(start)}/${start.request_id ?? ''}/${start.goal?.state ?? ''}` : null, before = startSeen;
+    startSeen = seen;
+    if (before !== undefined && seen !== before && stateKind(start) === 'running') onStartFinished();
+  }
   function follow() {
     clearTimeout(followTimer); followTimer = null;
     if (disposed || !current) return;
     const start = current.start, kind = stateKind(start), starting = MOVING.includes(kind);
     const change = !starting && projectsChanging() && projectReads > 0, moving = starting || change;
+    let delay = kind === 'launching' ? START_FOLLOW_MS : FOLLOW_MS;
     if (!moving && kind === 'running' && SETTLING.includes(start.live)) {
       if (settle.id !== start.request_id) settle = {id:start.request_id, left:SETTLE_READS};
       if (settle.left === 0) return;
-      settle.left -= 1;
+      settle.left -= 1; delay = SETTLE_FOLLOW_MS;
     } else if (!moving) return;
     followTimer = setTimeout(() => {
       followTimer = null;
       if (!disposed && visible()) { if (change) projectReads -= 1; void read(); }
-    }, FOLLOW_MS);
+    }, delay);
   }
   const signinKey = () => current?.signin ? `${current.signin.generation}/${current.signin.phase}/${current.signin.attempt_id}` : null;
   function dropSignin() {
@@ -517,8 +537,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
   }
   const canLink = () => pageRuns && !linkNotHere;
   // The Bots step (team-start.js): a started computer with no team and no Launch or team approval, on the workspace
-  // page, for a core that can start a team there. It offers Link Claude itself (the Claude part then offers none) and,
-  // once Claude is linked, the goal and Start team.
+  // page, for a core that can start a team there. Once Claude is linked it offers Start team.
   const botsStep = () => current.teams === 0 && current.team === 'none' && stateKind(current.start) === 'none';
   const startsHere = () => workspacePage && current.link === 'available' && !!current.start;
   function pressLink() {
@@ -552,7 +571,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     chart?.dispose(); team?.dispose();
     chart = createTeamChart({document, client, variant:'parts', accepts:acceptsParts, enabled:wantsTeam, onChange:() => { if (!disposed) onChange(); }});
     chart.root.className += ' part-team';
-    team = createTeamStart({storageKey:teamKey, request:goal => request('team', goal), onLink:pressLink, copyText, now,
+    team = createTeamStart({storageKey:teamKey, request:() => request('team', null), onHanded:() => onStartHanded(), copyText, now,
       stopAfter:STOP_AFTER_MS, setTimeout, clearTimeout, onChange:() => { if (!disposed) onChange(); }});
     rows.bots.row.append(team.build(document, chart.root));
     projects?.dispose(); projectsFor = null;
@@ -582,7 +601,8 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     if (!mount) return;
     const {root,rows} = mount, shown = visible && started();
     root.hidden = !shown;
-    if (!shown) return;
+    // The request bar may sit above the chat (phone-layout.js), out from under root: it hides with the view.
+    if (!shown) { mount.asks.hidden = true; return; }
     const set = (part, label, state, text) => {
       const {row,label:node,status} = rows[part];
       if (node.textContent !== label) node.textContent = label;
@@ -595,19 +615,18 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     const linked = current.provider === 'linked' || sg?.module.state() === 'connected'; // the step's own answer counts before a read says it
     set('provider', names?.provider ?? PART_TEXT.provider, linked ? 'linked' : current.provider, linked ? PART_TEXT.linked : PART_TEXT.notLinked);
     // The Bots step shows even where the starter team read is refused.
-    const step = botsStep(), here = startsHere(), claude = claudeView();
+    const step = botsStep(), here = startsHere();
     const kind = stateKind(current.start);
     const starting = kind !== 'none' && (kind !== 'running' || seenRunning(current.start)) ? TEAM_STATUS[kind] : null;
     const starter = wantsTeam() && !!chart?.shown(), named = starter || step && here;
     set('bots', names?.bots ?? PART_TEXT.bots, starting ? kind : current.teams ? 'teams' : named ? 'starter' : 'none',
       starting ?? (current.teams === 1 ? PART_TEXT.oneTeam : current.teams ? '' : named ? PART_TEXT.starter : PART_TEXT.none));
     if (chart && !starter) chart.root.hidden = true;
-    // Once Claude is linked the starter team folds to one line (Show opens it), so the goal sits near the top.
+    // Once Claude is linked the starter team folds to one line (Show opens it), so Start team sits near the top.
     chart?.collapse(linked && step && here);
     root.dataset.teams = String(current.teams);
-    team?.render({start:current.start, teams:current.teams, step, offerLink:!!claude.bots, linked, canRun:here, live:ready(),
-      chart:starter, linkDisabled:busy || waiting || !!settling});
-    renderClaude(claude);
+    team?.render({start:current.start, teams:current.teams, step, linked, canRun:here, live:ready(), chart:starter});
+    renderClaude(claudeView());
     renderRequests();
     projects?.render({shown:wantsProjects(), live:ready(), changing:approvedChange || current.projectsChange?.state === 'changing',
       failed:current.projectsChange?.state === 'failed'});
@@ -702,7 +721,7 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     if (!pageRuns) return {line:CLAUDE_TEXT.elsewhere};
     if (linkNotHere) return {};
     if (waiting || settling) return waitingView;
-    return botsStep() && startsHere() ? {bots:true} : {button:'link'}; // bots: the Bots step offers Link Claude instead
+    return {button:'link'};
   }
   // view: claudeView()'s answer for this render.
   function renderClaude(view) {
@@ -741,6 +760,9 @@ export function createWorkspaceParts({client, name, names = null, key, hold = ()
     // and the panel must not say "nothing runs yet" there either. It only hides that line and holds the panel.
     // A team start the computer reports (team.start) is not such a Launch: the parts show it.
     launchUnfinished:() => live() && current.team === 'launch_unfinished' && stateKind(current.start) === 'none',
+    // The answer held says a change that restarts the team is under way: a team start moving on, or its projects
+    // changing. Kept through a ride, so the entry can say the team is restarting rather than that it lost the computer.
+    restarting:() => live() && (MOVING.includes(stateKind(current.start)) || projectsChanging()),
     get root() { return mount?.root ?? null; },
     dispose() { projects?.dispose(); projects = null; dropSignin(); clearTimeout(answerTimer); clearTimeout(stopTimer); clearTimeout(followTimer); stopTimer = followTimer = null; disposed = true; current = null; chart?.dispose(); chart = null;
       team?.dispose(); team = null; mount = null; }});

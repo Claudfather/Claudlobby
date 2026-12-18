@@ -175,6 +175,7 @@ def test_recorder_retry_uses_all_issues_before_display_truncation(monkeypatch, t
     with pytest.raises(InventoryError) as failure:
         EnrollmentInventory(tmp_path, "Darwin", "catalog", (), (), (), issues).require_complete()
     _gate_stand_ins(monkeypatch, tmp_path, [failure.value])
+    _clock(monkeypatch)  # the unobservable jobs are read again: no real waits
     with pytest.raises(CommandFailure) as refused:
         require_operator_context(tmp_path)
     result = refused.value
@@ -183,6 +184,138 @@ def test_recorder_retry_uses_all_issues_before_display_truncation(monkeypatch, t
         "ok": False, "command": "host.supervision.stop", "data": result.data,
         "error": {"code": result.error.code, "message": result.error.message}})
     assert refusal.transient_recorder_inventory() is (other is None)
+
+
+def _unobservable_refusal(tmp_path, other=None):
+    """What a read's ``require_complete`` raises when its issues are loaded jobs that could not be
+    observed (``UnobservableLoadedJobs``), or, with ``other``, when one more issue is beside them."""
+    from claudlobby.supervision_inventory import EnrollmentInventory, InventoryError, _UnobservableJob
+
+    issues = tuple(_UnobservableJob(f"transient.{n}.plist: loaded ownership remained unobservable")
+                   for n in range(3))
+    if other:
+        issues += (other,)
+    with pytest.raises(InventoryError) as failure:
+        EnrollmentInventory(tmp_path, "Darwin", "catalog", (), (), (), issues).require_complete()
+    return failure.value
+
+
+def test_the_gate_reads_again_when_loaded_jobs_are_unobservable_and_a_later_read_is_clean(monkeypatch, tmp_path):
+    from claudlobby.supervision_inventory import UnobservableLoadedJobs
+    refusal = _unobservable_refusal(tmp_path)
+    assert isinstance(refusal, UnobservableLoadedJobs)
+    reads = _gate_stand_ins(monkeypatch, tmp_path, [refusal, refusal, None])
+    waits = _clock(monkeypatch)
+    require_operator_context(tmp_path)
+    assert len(reads) == 3 and waits == [1.0, 2.0]
+
+
+def test_the_gate_gives_up_after_bounded_rereads_of_unobservable_jobs(monkeypatch, tmp_path):
+    """The refusal keeps its message and data, so the canary's own check still reads it; its hint names every
+    job and the number of reads."""
+    from claudlobby.canary import _Refusal
+    from claudlobby.commands.operator_context import UNOBSERVABLE_REREAD_S, UNOBSERVABLE_REREADS
+    refusal = _unobservable_refusal(tmp_path)
+    reads = _gate_stand_ins(monkeypatch, tmp_path, [refusal])
+    waits = _clock(monkeypatch)
+    with pytest.raises(CommandFailure) as refused:
+        require_operator_context(tmp_path)
+    failure = refused.value
+    assert failure.error.code == "unavailable" and failure.error.retryable is False
+    assert failure.error.message == f"operator ancestry could not be verified: {failure.data['cause']}"
+    assert failure.data.keys() == {"cause", "loaded_ownership_unobservable"}
+    assert failure.data["loaded_ownership_unobservable"] is True
+    assert failure.__cause__ is refusal
+    assert "4 reads" in failure.error.hint
+    for n in range(3):
+        assert f"transient.{n}.plist: loaded ownership remained unobservable" in failure.error.hint
+    assert UNOBSERVABLE_REREADS == 3 and UNOBSERVABLE_REREAD_S == 5.0
+    assert len(reads) == 4 and len(waits) == 3 and sum(waits) <= UNOBSERVABLE_REREAD_S
+    assert waits == [1.0, 2.0, 2.0]
+    canary = _Refusal("host supervision", {
+        "ok": False, "command": "host.supervision.stop", "data": failure.data,
+        "error": {"code": failure.error.code, "message": failure.error.message}})
+    assert canary.transient_recorder_inventory() is True
+
+
+def test_the_gate_never_reads_again_when_another_issue_is_beside_the_unobservable_jobs(monkeypatch, tmp_path):
+    refusal = _unobservable_refusal(tmp_path, other="worker.service: loaded data/fleet/release identity differs")
+    reads = _gate_stand_ins(monkeypatch, tmp_path, [refusal])
+    waits = _clock(monkeypatch)
+    with pytest.raises(CommandFailure) as refused:
+        require_operator_context(tmp_path)
+    assert refused.value.error.hint is None
+    assert len(reads) == 1 and waits == []
+
+
+def _slow_reads(monkeypatch, seconds):
+    """The settled read's clock, moved by its waits and by ``seconds`` for each whole read of the gate (after
+    ``_gate_stand_ins``); returns the time (a one-item list), the waits and the time each read starts."""
+    from claudlobby import supervision_inventory
+    now, starts = [0.0], []
+    waits = settle_clock(monkeypatch, now)
+    collect = supervision_inventory.collect_enrollment
+
+    def slow(*args, **kwargs):
+        starts.append(now[0])
+        now[0] += seconds
+        return collect(*args, **kwargs)
+    monkeypatch.setattr(supervision_inventory, "collect_enrollment", slow)
+    return now, waits, starts
+
+
+def test_the_unobservable_rereads_stop_at_their_window_when_reads_take_time(monkeypatch, tmp_path):
+    """Each read takes 2 s: the window runs from the first refusal, each wait is cut to the time left, and
+    a refusal once the window is spent stands."""
+    from claudlobby.commands.operator_context import UNOBSERVABLE_REREAD_S
+    refusal = _unobservable_refusal(tmp_path)
+    reads = _gate_stand_ins(monkeypatch, tmp_path, [refusal])
+    now, waits, starts = _slow_reads(monkeypatch, 2.0)
+    with pytest.raises(CommandFailure) as refused:
+        require_operator_context(tmp_path)
+    assert "3 reads" in refused.value.error.hint
+    assert len(reads) == 3 and waits == [1.0, 2.0] and sum(waits) <= UNOBSERVABLE_REREAD_S
+    assert starts == [0.0, 3.0, 7.0] and now[0] == 9.0
+
+
+def test_a_caller_s_settle_budget_bounds_the_unobservable_rereads(monkeypatch, tmp_path):
+    """Each read takes 2 s and the caller passes 5 s, as the owner action gate does: no re-read starts once those
+    are spent, though the window from the first refusal has time left, so the refusal comes at 5 s, within the
+    budget plus one read."""
+    refusal = _unobservable_refusal(tmp_path)
+    reads = _gate_stand_ins(monkeypatch, tmp_path, [refusal])
+    now, waits, starts = _slow_reads(monkeypatch, 2.0)
+    with pytest.raises(CommandFailure) as refused:
+        require_operator_context(tmp_path, settle_s=5)
+    assert "2 reads" in refused.value.error.hint
+    assert len(reads) == 2 and waits == [1.0] and starts == [0.0, 3.0] and now[0] == 5.0
+
+
+def test_a_moving_catalog_and_unobservable_jobs_share_one_settle_budget(monkeypatch, tmp_path):
+    """The catalog moves for the whole budget, then the read at its end finds only unobservable jobs: that
+    refusal stands at once, at the budget plus that one read, and no re-read starts after the budget."""
+    from claudlobby.supervision_inventory import CatalogChanged
+    changed = CatalogChanged("incomplete enrollment inventory: installed/loaded catalog changed during inventory")
+    refusal = _unobservable_refusal(tmp_path)
+    reads = _gate_stand_ins(monkeypatch, tmp_path, [changed, changed, changed, refusal])
+    now, waits, starts = _slow_reads(monkeypatch, 0.5)
+    with pytest.raises(CommandFailure) as refused:
+        require_operator_context(tmp_path, settle_s=5)
+    assert refused.value.__cause__ is refusal and "could not be observed" in refused.value.error.hint
+    assert len(reads) == 4 and waits == [1.0, 2.0, 0.5] and starts == [0.0, 1.5, 4.0, 5.0] and now[0] == 5.5
+
+
+def test_a_moving_catalog_still_takes_the_settled_reads_path_through_the_gate(monkeypatch):
+    from claudlobby.commands import operator_context
+    from claudlobby.supervision_inventory import SETTLE_S
+    from tests.settle_clock import moving_catalog_gate
+    reads, waits = moving_catalog_gate(monkeypatch, moves=2)
+    operator_context.require_operator_context()
+    assert len(reads) == 3 and waits == [1.0, 2.0]
+    reads, waits = moving_catalog_gate(monkeypatch, moves=None)
+    with pytest.raises(CommandFailure):
+        operator_context.require_operator_context()
+    assert sum(waits) == SETTLE_S and len(reads) == len(waits) + 1
 
 
 def test_the_gate_reads_again_while_only_the_catalog_changes(monkeypatch, tmp_path):

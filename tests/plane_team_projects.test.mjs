@@ -61,7 +61,10 @@ test('the words are the owner\'s approved list, with the view\'s apostrophes', (
   assert.equal(PROJECT_TEXT.github('shop'), 'shop · on GitHub');
   assert.equal(PROJECT_TEXT.githubFixed, 'Projects on GitHub can’t be changed here yet.');
   assert.equal(PROJECT_TEXT.copying, 'Each bot gets its copy as it restarts.');
-  assert.equal(PROJECT_TEXT.noCopy(['engineer','reviewer']), 'No copy yet for engineer, reviewer.');
+  assert.equal(PROJECT_TEXT.noCopy(['engineer','lead','reviewer']), 'Getting ready for engineer, lead and reviewer.');
+  assert.equal(PROJECT_TEXT.noCopy(['engineer','reviewer']), 'Getting ready for engineer and reviewer.');
+  assert.equal(PROJECT_TEXT.noCopy(['lead']), 'Getting ready for lead.');
+  assert.equal(PROJECT_TEXT.next, 'Continue');
   assert.deepEqual([PROJECT_TEXT.create, PROJECT_TEXT.add, PROJECT_TEXT.remove], ['New project','Add a project','Remove']);
   assert.equal(PROJECT_TEXT.here, 'Projects on this computer');
   assert.equal(PROJECT_TEXT.noneHere, 'No other projects are on this computer.');
@@ -138,7 +141,7 @@ test('the list: one line per project, where it is kept, its copies, and New proj
     project('shop', {origin:{github:'example-org/shop'}, removable:false, why:'github_project'})]})]})));
   v.draw();
   assert.equal(v.root.hidden, false);
-  assert.deepEqual(lines(v.root), ['Projects','first-project · on this computer','notes · on this computer','No copy yet for engineer, reviewer.',
+  assert.deepEqual(lines(v.root), ['Projects','first-project · on this computer','notes · on this computer','Getting ready for engineer and reviewer.',
     'shop · on GitHub','Projects on GitHub can’t be changed here yet.']);
   assert.deepEqual(labels(v.root), ['Remove','Remove','New project','Add a project'], 'no Remove for a GitHub project');
   assert.ok(buttons(v.root).every(b => /\bpill\b/.test(b.className)), 'real buttons');
@@ -186,28 +189,46 @@ test('while a change runs the view says so in place and offers nothing; from the
   assert.deepEqual(labels(v.root), ['Remove','Remove','New project','Add a project']);
 });
 
-test('New project: the first press opens the field, a name outside the rule asks nothing, a good one asks once', () => {
+test('New project: the press opens the field with a visible Continue; a name outside the rule asks nothing, a good one asks once', () => {
   const v = view();
   v.m.set(projectsRead(answer())); v.draw();
   const field = descendants(v.root).find(n => n.tagName === 'INPUT');
   assert.equal(visible(field), false);
+  assert.equal(labels(v.root).includes('Continue'), false, 'no Continue before the field opens');
   press(v.root, 'New project'); v.draw();
   assert.equal(visible(field), true); assert.equal(v.document.activeElement, field);
   assert.ok(lines(v.root).includes('Project name'));
+  assert.deepEqual(labels(v.root), ['Remove','Remove','New project','Add a project','Continue'], 'Continue sits under the field');
   assert.equal(v.asks.length, 0);
   for (const bad of ['', 'Notes', '1notes', 'a'.repeat(41), 'my notes']) {
-    field.value = bad; press(v.root, 'New project'); v.draw();
+    field.value = bad; press(v.root, 'Continue'); v.draw();
     assert.equal(v.asks.length, 0, bad);
     assert.equal(descendants(v.root).find(n => n.className === 'part-projects-hint').dataset.invalid, 'true');
   }
   field.handlers.input(); v.draw();
   assert.equal(descendants(v.root).find(n => n.className === 'part-projects-hint').dataset.invalid, 'false', 'typing clears the mark');
-  field.value = ' recipes '; field.handlers.keydown({key:'Enter', preventDefault() {}});
+  field.value = ' recipes '; press(v.root, 'Continue');
   assert.deepEqual(v.asks, [{intent:'new_project', fleet:'web-app', name:'recipes'}]);
   v.draw();
   assert.ok(lines(v.root).includes('Waiting for your OK on this page…'));
   assert.ok(buttons(v.root).every(b => b.disabled || b.textContent === 'Stop waiting'), 'one press at a time');
-  press(v.root, 'New project'); assert.equal(v.asks.length, 1, 'a second press asks nothing more');
+  press(v.root, 'Continue'); field.handlers.keydown({key:'Enter', preventDefault() {}});
+  assert.equal(v.asks.length, 1, 'a second press asks nothing more');
+});
+
+test('New project: Enter sends as Continue does; pressing New project again closes the field and keeps the name', () => {
+  const v = view();
+  v.m.set(projectsRead(answer())); v.draw();
+  const field = descendants(v.root).find(n => n.tagName === 'INPUT');
+  press(v.root, 'New project'); v.draw();
+  field.value = 'draft';
+  press(v.root, 'New project'); v.draw();
+  assert.equal(visible(field), false); assert.equal(labels(v.root).includes('Continue'), false);
+  assert.equal(v.asks.length, 0, 'closing asks nothing');
+  press(v.root, 'New project'); v.draw();
+  assert.equal(field.value, 'draft', 'the name typed stays');
+  field.value = 'recipes'; field.handlers.keydown({key:'Enter', preventDefault() {}});
+  assert.deepEqual(v.asks, [{intent:'new_project', fleet:'web-app', name:'recipes'}]);
 });
 
 test('Add a project lists the computer\'s other projects as buttons, or says there are none; a pick asks once', () => {
@@ -263,10 +284,11 @@ test('an approved run closes the field and clears the name; a declined one keeps
   const v = view();
   v.m.set(projectsRead(answer())); v.draw();
   press(v.root, 'New project'); const field = descendants(v.root).find(n => n.tagName === 'INPUT');
-  field.value = 'recipes'; press(v.root, 'New project');
+  field.value = 'recipes'; press(v.root, 'Continue'); v.draw();
   v.m.runEnded({run:'project', outcome:'declined', reason:null}); v.draw();
   assert.equal(visible(field), true); assert.equal(field.value, 'recipes');
-  press(v.root, 'New project');
+  assert.equal(v.document.activeElement, field, 'the name has focus again for another try');
+  press(v.root, 'Continue');
   v.m.runEnded({run:'project', outcome:'approved', reason:null}); v.draw();
   assert.equal(visible(field), false); assert.equal(field.value, '');
 });

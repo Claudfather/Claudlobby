@@ -49,7 +49,7 @@ mkdir -p "$ROOT/state" "$ROOT/lib" "$BIN" "$VAULT"
 
 # Scenario 5 observes DELIVERY, so it needs real manager sessions -- on private
 # sockets under a throwaway TMUX_TMPDIR, so this can neither see nor touch a live
-# fleet's server (the rehearse-debounce-recipient.sh isolation, #846).
+# fleet's server (#846).
 export TMUX_TMPDIR="$WS/tmx"; mkdir -p "$TMUX_TMPDIR"
 DECOY_SOCK="rvsd$$"; TARGET_SOCK="rvst$$"
 
@@ -307,11 +307,8 @@ ev_ctl="$(plane_events vault_sync)"
 #
 # What CAN answer is where the alert ARRIVED. A real manager session per fleet,
 # each on that fleet's own socket (bot.conf MANAGER_TMUX_SOCKET), makes the
-# resolved recipient observable. That is the instrument
-# tests/test_alert_recipient.sh reaches for at unit level ("the only way to see
-# which manager a correct, silent resolution picked") and that
-# rehearse-debounce-recipient.sh reaches for on real tmux; this is the same
-# method one layer out, through the real job in its own process.
+# resolved recipient observable. As in tests/test_alert_recipient.sh, observe
+# which manager actually received the alert, here through the real job.
 #
 # TWO ARMS, and arm B is not an extra scenario -- it is arm A's positive
 # control, twice over. A decoy pane reading 0 is equally consistent with
