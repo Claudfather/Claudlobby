@@ -14,6 +14,8 @@ Pins the plan's contracts:
 - Refresh rotates the token (the second child sees a NEW ghs_).
 - E2: a crash-looping child reuses the young token — no mint-per-crash.
 - The respawn pause throttles a crash loop (observed via elapsed time).
+- #3399, 1a: no path starts the server on GITHUB_PAT. A failed App login
+  waits, names the fix once, and never hands the decoy to the child.
 """
 
 import os
@@ -62,10 +64,12 @@ printf 'ghs_MINT%s' "$n"
 
 
 def _stub_npx(bindir: Path, behavior: str = "sleep") -> None:
-    """Child stub: logs the token it received, then sleeps or exits."""
+    """Child stub: logs the token it received and any GITHUB_PAT it inherited,
+    then sleeps or exits."""
     _write_exec(
         bindir / "npx",
         f"""#!/bin/bash
+printf '%s\\n' "${{GITHUB_PAT:-}}" >> "$STUB_DIR/child-pat.log"
 printf '%s\\n' "$GITHUB_PERSONAL_ACCESS_TOKEN" >> "$STUB_DIR/spawns.log"
 case "{behavior}" in
   sleep) printf '%s\\n' "$$" >> "$STUB_DIR/pids.log"; exec sleep 300 ;;
@@ -91,9 +95,18 @@ def _env(bindir: Path, mint: Path, **overrides):
     )
 
 
-def _spawns(bindir: Path):
-    log = bindir / "spawns.log"
+def _log_lines(bindir: Path, name: str):
+    log = bindir / name
     return log.read_text().splitlines() if log.exists() else []
+
+
+def _spawns(bindir: Path):
+    return _log_lines(bindir, "spawns.log")
+
+
+def _child_pats(bindir: Path):
+    """The GITHUB_PAT each spawned child inherited: '' when it had none."""
+    return _log_lines(bindir, "child-pat.log")
 
 
 def _pids(bindir: Path):
@@ -142,13 +155,14 @@ class TestOneShot:
     def test_execs_child_with_minted_token(self, tmp_path):
         mint = _stub_mint(tmp_path)
         _stub_npx(tmp_path, behavior="exit3")
-        env = _env(tmp_path, mint, GITHUB_MCP_ONE_SHOT="1")
+        env = _env(tmp_path, mint, GITHUB_MCP_ONE_SHOT="1", GITHUB_PAT="ghp_DECOYOWNERTOKEN")
         r = subprocess.run(
             ["python3", str(WRAPPER)], env=env, capture_output=True, text=True, timeout=30
         )
         # execvp replaces the wrapper: the child's exit code IS the result.
         assert r.returncode == 3
         assert _spawns(tmp_path) == ["ghs_MINT1"]
+        assert _child_pats(tmp_path) == [""], "GITHUB_PAT reached the server"
 
 
 class TestRefreshLoop:
@@ -185,11 +199,15 @@ class TestRefreshLoop:
         mint = _stub_mint(tmp_path)
         _stub_npx(tmp_path)
         # Mint 1 succeeds; every later mint fails — several refresh cycles
-        # must all keep the ORIGINAL child serving (D12).
+        # must all keep the ORIGINAL child serving (D12). The decoy pins the
+        # #1283 finding, measured before the fix: with GITHUB_PAT set, a failed
+        # refresh KILLED the healthy App child every cycle and respawned it as
+        # the owner. No path reads GITHUB_PAT any more (#3399, 1a).
         env = _env(
             tmp_path,
             mint,
             FAIL_AFTER="1",
+            GITHUB_PAT="ghp_DECOYOWNERTOKEN",
             GITHUB_MCP_REFRESH_SECONDS="0.3",
             GITHUB_MCP_REFRESH_RETRY_SECONDS="0.2",
         )
@@ -227,78 +245,56 @@ class TestRefreshLoop:
         finally:
             _stop(proc)
 
-    def test_pat_fallback_when_mint_cannot(self, tmp_path):
+    def test_a_failed_app_login_waits_and_never_starts_as_the_owner(self, tmp_path):
+        # #3399, 1a: a failed App login used to start the server on GITHUB_PAT,
+        # so the bot posted as the owner. Now the server waits for the App
+        # login, says how to fix it once, and starts as the App when it works.
+        # The decoy never reaches the server.
+        heal = tmp_path / "heal"
         mint = _stub_mint(tmp_path)
         _stub_npx(tmp_path)
         env = _env(
             tmp_path,
             mint,
-            FAIL_FIRST="999999",
-            GITHUB_PAT="ghp_FALLBACKPAT",
+            FAIL_UNTIL=str(heal),
+            GITHUB_PAT="ghp_DECOYOWNERTOKEN",
             GITHUB_MCP_REFRESH_SECONDS="600",
         )
         proc = _start(env)
         try:
+            assert _wait_for(lambda: _mints(tmp_path) >= 3, timeout=15)
+            assert _spawns(tmp_path) == [], "no server may start while the App login fails"
+            assert proc.poll() is None
+            heal.write_text("ok")
             assert _wait_for(lambda: _spawns(tmp_path) != [], timeout=15)
-            assert _spawns(tmp_path) == ["ghp_FALLBACKPAT"]
-            # The bridge is LOUD and typed — a silent identity flip is the
-            # class the #1283 review consensus banned.
+            assert _spawns(tmp_path) == [f"ghs_MINT{_mints(tmp_path)}"]
+            assert set(_child_pats(tmp_path)) == {""}, "GITHUB_PAT reached the server"
             proc.send_signal(signal.SIGTERM)
             proc.wait(timeout=10)
-            assert "identity=operator-pat" in proc.stderr.read()
+            err = proc.stderr.read()
+            assert err.count("restart this bot") == 1, err
+            assert "ghp_DECOYOWNERTOKEN" not in err
         finally:
             _stop(proc)
 
-    def test_failed_refresh_never_downgrades_an_app_child_to_pat(self, tmp_path):
-        # The #1283 three-reviewer consensus finding, measured pre-fix: with
-        # GITHUB_PAT set, a failing refresh returned the PAT truthy and the
-        # healthy App child was KILLED every cycle and respawned as the
-        # operator identity. Rotation may only move toward app.
+    def test_a_crashed_child_with_an_aged_token_never_respawns_as_the_owner(self, tmp_path):
+        # The other path that used to reach GITHUB_PAT: a child dies after its
+        # token aged out and the fresh mint fails. The wrapper now waits for
+        # the App login rather than respawning on the decoy.
         mint = _stub_mint(tmp_path)
-        _stub_npx(tmp_path)
+        _stub_npx(tmp_path, behavior="exit3")
         env = _env(
             tmp_path,
             mint,
             FAIL_AFTER="1",
-            GITHUB_PAT="ghp_FALLBACKPAT",
-            GITHUB_MCP_REFRESH_SECONDS="0.3",
-            GITHUB_MCP_REFRESH_RETRY_SECONDS="0.2",
+            GITHUB_PAT="ghp_DECOYOWNERTOKEN",
+            GITHUB_MCP_REFRESH_SECONDS="1",  # the floor: the token ages out fast
         )
         proc = _start(env)
         try:
-            assert _wait_for(lambda: _spawns(tmp_path) != [], timeout=15)
             assert _wait_for(lambda: _mints(tmp_path) >= 3, timeout=15)
-            assert _spawns(tmp_path) == ["ghs_MINT1"], (
-                "a failed App refresh must never rotate the child onto the PAT"
-            )
-            assert proc.poll() is None
-        finally:
-            _stop(proc)
-
-    def test_pat_bridge_upgrades_to_app_when_minting_heals(self, tmp_path):
-        # Boot inside the Pi clock window with a PAT: serve the bridge NOW,
-        # then rotate up to App identity at the short cadence — not 50min of
-        # wrong attribution. Minting heals once the bridge has logged its
-        # token: a heal on a retry count can land before the bridge child
-        # runs, and the upgrade then stops a child that never logs its spawn.
-        mint = _stub_mint(tmp_path)
-        _stub_npx(tmp_path)
-        env = _env(
-            tmp_path,
-            mint,
-            FAIL_UNTIL=str(tmp_path / "spawns.log"),
-            GITHUB_PAT="ghp_FALLBACKPAT",
-            GITHUB_MCP_REFRESH_SECONDS="600",
-            GITHUB_MCP_REFRESH_RETRY_SECONDS="0.2",
-        )
-        proc = _start(env)
-        try:
-            assert _wait_for(lambda: len(_spawns(tmp_path)) >= 2, timeout=15), (
-                f"no App child after the bridge: spawns {_spawns(tmp_path)}, "
-                f"{_mints(tmp_path)} mints, wrapper exit {proc.poll()}"
-            )
-            # The healed mint is the last one: the App child refreshes in 600s.
-            assert _spawns(tmp_path) == ["ghp_FALLBACKPAT", f"ghs_MINT{_mints(tmp_path)}"]
+            assert set(_spawns(tmp_path)) == {"ghs_MINT1"}, _spawns(tmp_path)
+            assert set(_child_pats(tmp_path)) == {""}
         finally:
             _stop(proc)
 

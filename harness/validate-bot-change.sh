@@ -3326,6 +3326,14 @@ printf '%s' "$_gm" | grep -q '`worker-2`' && r=yes || r=no
 harness_check "an mcp__github__* body is rewritten too (backticks are safe in JSON)" "$r"
 printf '%s' "$_gm" | grep -q '@worker-2' && r=no || r=yes
 harness_check "  ...no @mention survives in the MCP payload" "$r"
+# #3399, 1a: the App's own server is named github-app, and the guard once
+# matched only mcp__github__, so its posts went out untouched.
+_gm=$(gm_run '{"tool_name":"mcp__github-app__add_issue_comment","tool_input":{"owner":"o","repo":"r","body":"@worker-2 found it"}}')
+[[ "$_gm" == *'`worker-2`'* ]] && r=yes || r=no
+harness_check "the App's mcp__github-app__* body is rewritten too" "$r"
+_gm=$(gm_run '{"tool_name":"Bash","tool_input":{"command":"echo \"mcp__github-app__x\"; gh pr comment 1 --body \"thanks @worker-2\""}}')
+[[ "$_gm" == *'thanks worker-2'* ]] && r=yes || r=no
+harness_check "  ...and a Bash gh write whose text names a GitHub server is still rewritten as Bash" "$r"
 
 # --- what must NOT be touched ---
 [ -z "$(gm_run '{"tool_name":"Bash","tool_input":{"command":"tg-post.sh \"done @worker-3\""}}')" ] && r=yes || r=no

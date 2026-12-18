@@ -14,7 +14,9 @@ long-lived `${GITHUB_PAT}`. Reference via `mcp: [github-app]`; tools are
 `mcp__github-app__*`. The token refresh wrapper (`claudlobby/_runtime_scripts/github-app-mcp-wrapper.py`)
 re-mints and respawns the server every ~50 minutes — token expiry never requires a bot
 restart, and in-flight MCP requests fail for ~2s during a respawn (retry on transient
-MCP errors).
+MCP errors). When the App's login fails, these tools wait for it: they never run as
+`${GITHUB_PAT}` or any other login. If your `mcp__github-app__*` tools did not start, say
+so; the fix is the App's key, then a restart of this bot.
 
 Setup: run `claudlobby host github-app setup` once per host (validates the App credentials end
 to end and prints the fleet `.env` names), then set `GITHUB_APP_ID`,

@@ -36,8 +36,8 @@
 # ---------------------------------------------------------------------------
 # TWO SURFACES, TWO REPLACEMENTS — the asymmetry is a safety property
 # ---------------------------------------------------------------------------
-#   mcp__github__*  ->  @vera becomes `vera`   (backticks; safe in a JSON field)
-#   Bash `gh …`     ->  @vera becomes vera     (bare; NEVER backticks)
+#   mcp__*github*__*  ->  @vera becomes `vera`   (backticks; safe in a JSON field)
+#   Bash `gh …`       ->  @vera becomes vera     (bare; NEVER backticks)
 #
 # A comment body normally sits inside a double-quoted shell string, where a
 # backtick is COMMAND SUBSTITUTION. Verified: the naive backtick rewrite makes
@@ -52,7 +52,7 @@
 # a payload with no `@` in it at all — must cost nothing:
 #
 #   1. literal `@` test on the raw payload   (bash builtin, ZERO forks)
-#   1b. literal `Bash`/`mcp__github__` test  (bash builtin, ZERO forks)
+#   1b. literal `Bash`/`mcp__…github` test   (bash builtin, ZERO forks)
 #   2. tool_name / surface check             (jq only)
 #   3. the Python rewriter                   (only if 1 and 2 both pass)
 #
@@ -94,11 +94,14 @@ esac
 # jq costs ~40ms per invocation on a Pi and it is the dominant cost once the `@`
 # test passes — emails, decorators and file paths make that path common. This
 # rejects ONLY when it is certain: a payload containing neither the literal
-# `Bash` nor `mcp__github__` anywhere cannot be a Bash or GitHub-MCP call, so
+# `Bash` nor both `mcp__` and `github` cannot be a Bash or GitHub-MCP call, so
 # there are no false negatives. Note the direction — it is a fast REJECT, never
 # a fast accept; anything that might match falls through to the real jq check.
+# Two plain tests, not one `*mcp__*github*` glob: that glob backtracks from
+# every `mcp__`, which cost 324ms on a 168KB payload.
 case "$payload" in
-*Bash* | *mcp__github__*) ;;
+*Bash*) ;;
+*mcp__*) case "$payload" in *github*) ;; *) _allow ;; esac ;;
 *) _allow ;;
 esac
 
@@ -127,21 +130,22 @@ ALLOW_FILE="${GH_MENTION_ALLOWLIST_FILE:-$HOST_DIR/mention-allowlist}"
 [ -r "$BOTS_FILE" ] || _bail "no bot-handles manifest at $BOTS_FILE (run: claudlobby --root <data-root> host update apply FULL_COMMIT_SHA)"
 
 # --- step 2: is this tool call GitHub-bound? --------------------------------
-# ONE jq on the common path. The Bash branch does not verify tool_name first:
-# extracting .tool_input.command from a non-Bash payload simply yields empty,
-# the writer patterns below then fail, and the call is allowed — the same
-# answer a tool_name check would give, for one fork instead of two. Only the
-# rarer MCP branch pays the extra lookup.
-case "$payload" in
-*'"mcp__github__'*)
-    tool="$(jq -r '.tool_name // empty' <<<"$payload" 2>/dev/null)" || _bail "unparseable hook payload"
-    case "$tool" in
-    mcp__github__*) surface="mcp" ;;
-    *) _allow ;;
-    esac
-    ;;
+# ONE jq on every path, reading the tool's name and its command together (a
+# tool name never holds a tab). The surface is decided by tool_name, never by
+# payload text: a Bash command whose text contains `"mcp__github-app__x` is
+# still a Bash call, and its gh write is still rewritten (#3399, 1a).
+#
+# Every GitHub server counts: `github`, the App's `github-app`, a plugin's
+# `plugin_github_github`. Matching only `mcp__github__` left the App's tools
+# unguarded. Any other tool goes to the Bash branch, where a non-Bash payload
+# has no command and is allowed.
+fields="$(jq -r '"\(.tool_name // "")\t\(.tool_input.command // "")"' <<<"$payload" 2>/dev/null)" \
+    || _bail "unparseable hook payload"
+tool=${fields%%$'\t'*}
+case "$tool" in
+mcp__*github*__*) surface="mcp" ;;
 *)
-    cmd="$(jq -r '.tool_input.command // empty' <<<"$payload" 2>/dev/null)" || _bail "unparseable hook payload"
+    cmd=${fields#*$'\t'}
     [ -n "$cmd" ] || _allow
     # A backslash-newline continues a line, and grep tests one line at a time:
     # unjoined, `gh api … \` and the `--input FILE` or `body=` on the next line

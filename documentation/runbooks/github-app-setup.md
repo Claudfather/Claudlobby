@@ -259,7 +259,7 @@ To revoke access entirely, uninstall the App from the org (immediate) or delete 
 | `claudlobby host github-app setup` | one-time validation + config write + prints fleet values via packaged native script |
 | `claudlobby/_runtime_scripts/git-credential-github-app` | the git credential helper (mints the token) |
 | `claudlobby host github-app token` | prints a token for deliberate per-call `gh` use via the private mint helper |
-| `claudlobby/_runtime_scripts/github-app-mcp-wrapper.py` | keeps the GitHub MCP server on a fresh token |
+| `claudlobby/_runtime_scripts/github-app-mcp-wrapper.py` | keeps the GitHub MCP server on a fresh token; a failed App login waits and never starts it as `GITHUB_PAT` (fix the key, then restart the bot) |
 | `library/mcp/github-app.json` | the `mcp: [github-app]` fragment |
 | `library/integrations/github-app.md` | App-mode integration guidance |
 | `documentation/examples/prevent-main-push-ruleset.json` | the branch-protection ruleset |
