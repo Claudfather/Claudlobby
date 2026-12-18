@@ -243,12 +243,10 @@ bot_tmux "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
 # conversation gets its startup prompt instead, so a fresh start drops any
 # prompt still owed. Every start then removes the flag: the old turn is over
 # either way, and a stale flag must not hold compaction.
-if [ "$_native_mode" = resume ]; then
-    if [ -e "$BOT_DIR/data/.turn-open" ]; then
-        { : >"$BOT_DIR/data/.interrupted"; } 2>/dev/null || true
-    fi
-else
+if [ "$_native_mode" != resume ]; then
     rm -f "$BOT_DIR/data/.interrupted" 2>/dev/null || true
+elif [ -e "$BOT_DIR/data/.turn-open" ]; then
+    { : >"$BOT_DIR/data/.interrupted"; } 2>/dev/null || true
 fi
 rm -f "$BOT_DIR/data/.turn-open" 2>/dev/null || true
 
