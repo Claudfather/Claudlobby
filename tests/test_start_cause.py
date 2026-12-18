@@ -38,7 +38,7 @@ from tests.conftest import constructed_env
 REPO = Path(__file__).resolve().parent.parent
 LIB = REPO / "claudlobby" / "_runtime_scripts"
 START_BOT = LIB / "start-bot.sh"
-BOOT = "0b6d9245-3414-4048-a8cc-7a0c32ef31b8"
+BOOT = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 OTHER_BOOT = "11111111-2222-3333-4444-555555555555"
 HOST = platform.system()
 

@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory(prefix='supervisor-callers-') as temp:
 check_tmux_session() { [ "${PROBE_CONTEXT:-}" = bridge ]; }
 # The probed platform need not be this host's, whose own boot ID would then
 # be unreadable: the start-cause note refuses to write without one.
-host_boot_id() { printf 0b6d9245-3414-4048-a8cc-7a0c32ef31b8; }
+host_boot_id() { printf aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee; }
 if [ "${PROBE_CONTEXT:-}" = bridge ]; then
     _FLOCK_BIN=""
     marker_age_within() { return 1; }
