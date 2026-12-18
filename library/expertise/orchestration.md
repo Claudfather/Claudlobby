@@ -59,13 +59,12 @@ Bots accumulate context; bad context degrades output. Proactively manage:
 - **Before assigning:** follow the `context-management` rule. A worker staying
   on the same project whose context is too big gets a compaction first
   (`claudlobby --json bot compact WORKER`); one that has reported
-  `context-degraded` gets a fresh session (Restart, below). No count of
-  completed work is a reason on its own. Do
+  `context-degraded` gets a fresh session (Restart, below). Do
   NOT ask a worker for a context percentage — no bot can measure one
   (`context-management`), so asking only invites a fabricated number you would
   then route on.
 - **Between unrelated tasks:** when a fresh session is needed, preserve a fresh handoff and use `bot restart WORKER --fresh` (Restart, below).
-- **Reviewers:** the same rule as every worker (`context-management`). No number of reviews is a reason on its own; respect operator holds and never interrupt an active review.
+- **Reviewers:** the same rule as every worker (`context-management`); respect operator holds and never interrupt an active review.
 - **Restart:** honor operator holds and the safe-worker-restart protocol. A plain
   `claudlobby --json bot restart WORKER` continues the worker's exact conversation
   and reads no handoff. A restart to shed context, anywhere in this role (the
