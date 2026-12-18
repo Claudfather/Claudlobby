@@ -11,6 +11,7 @@ refuses, as before.
 """
 
 import os
+import subprocess
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -163,6 +164,36 @@ def test_a_fresh_start_whose_stop_leaves_the_session_exiting_answers_as_the_stop
     monkeypatch.setattr(bot_operations, "assert_quiescent", lambda *_a, **_k: None)
     started = worker.call("bot", "start", "worker", "--fresh")["data"]
     assert started["handoff"] == "fresh_session" and native.actions == ["stop", "start"]
+
+
+def test_a_fresh_start_whose_stop_is_refused_says_why_and_names_the_way_out(
+        cold, monkeypatch, capsys):  # noqa: F811
+    """The stop-first leg is refused before any effect. The answer keeps that reason, as a
+    refused stop does, and its hint names bot stop, then bot start --fresh, not bot
+    restart, which refuses the failed or activating unit a refusing start leaves. Nothing
+    was stopped, and the receipt was not renewed."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    native = worker.native
+    bot_dir = worker.root / "runtime/bots/worker"
+    worker.host.states[native.target] = "enabled loaded activating"
+    receipt = native_session._path(bot_dir).read_bytes()
+    call = native.call
+
+    def disenroll_refused(function, *args, **kwargs):
+        if function == "svc_bot_disenroll_exact":  # refused before its bootout or stop
+            return subprocess.CompletedProcess([function], 3, "", "")
+        return call(function, *args, **kwargs)
+    native.call = disenroll_refused
+    body = worker.call("bot", "start", "worker", "--fresh", expected=6)
+    error = body["error"]
+    assert (error["code"], error["retryable"]) == ("unavailable", False)
+    assert error["message"] == ("bot start --fresh could not first stop the job that has no ready "
+                                "session: svc_bot_disenroll_exact refused before a native effect (rc 3)")
+    assert "bot stop worker, then bot start worker --fresh" in error["hint"]
+    assert "use bot restart" not in error["hint"]
+    assert body["data"]["native_outcome"] == "unattempted"
+    assert native.actions == []
+    assert native_session._path(bot_dir).read_bytes() == receipt
 
 
 def test_bot_stop_boots_out_a_launchd_job_waiting_to_relaunch(cold, monkeypatch, capsys):  # noqa: F811

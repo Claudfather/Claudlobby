@@ -242,12 +242,16 @@ def dispatch(args) -> CommandOutput:
                       "so --check has no request to read")) from exc
         if exc.unavailable:
             # A refused stop or restart says why (#2748): a restart refusal is often a
-            # checkpoint refusal, and the generic line hid which.
-            message = (str(exc) if action in {"stop", "restart"}
+            # checkpoint refusal, and the generic line hid which. So does a fresh start,
+            # the way out of a start that refuses (#2713), and its hint does not name bot
+            # restart, which refuses the failed or activating unit such a start leaves.
+            fresh = action == "start" and getattr(args, "fresh", False)
+            message = (str(exc) if action in {"stop", "restart"} or fresh
                        else "bot native or session readiness cannot be established")
-            raise CommandFailure("unavailable", message,
-                                 data=data,
-                                 hint="inspect the exact private session; use bot restart for an intentional bounce") from exc
+            hint = (f"inspect the exact bot's native unit and private session; the way out is "
+                    f"bot stop {args.bot_id}, then bot start {args.bot_id} --fresh" if fresh
+                    else "inspect the exact private session; use bot restart for an intentional bounce")
+            raise CommandFailure("unavailable", message, data=data, hint=hint) from exc
         raise CommandFailure("conflict", str(exc), data=data) from exc
     except InvalidPathSelector as exc:
         raise CommandFailure("invalid_argument", "invalid bot root or fleet selector", data=data) from exc
