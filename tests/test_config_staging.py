@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
 import json
 import os
 import re
@@ -14,7 +16,7 @@ import shutil
 import pytest
 
 from claudlobby import composer, config, config_staging, context, env_tiers, releases
-from claudlobby.config_plan import PlanError, read_rendered
+from claudlobby.config_plan import ConfigInputChanged, ConfigPlanBuilder, PlanError, read_rendered
 from claudlobby.active_config import snapshot_from_plan
 from claudlobby.installation import Installation
 from claudlobby.config_units import current_git_declarations, staged_git_declarations
@@ -234,6 +236,99 @@ def test_stage_validates_and_renders_retained_bytes_when_authoring_changes_durin
     assert validated_managers == ["primary-manager"]
     worker_conf = plan.content(_changes(plan)[staging_case.paths.bot_runtime("primary-worker") / "bot.conf"])
     assert b"export MANAGER_TMUX=primary-manager\n" in worker_conf
+
+
+@pytest.mark.parametrize("projects", [None, b"projects: {}\n"])
+def test_staged_guards_and_provenance_use_captured_declarations(staging_case, monkeypatch, projects):
+    """A concurrent save can be undone before the final freshness check."""
+    case = staging_case
+    manifest, registry = case.paths.fleet_yaml, case.paths.projects_yaml
+    original = manifest.read_bytes()
+    if projects is not None:
+        registry.write_bytes(projects)
+    validate = config_staging.validate
+    reopened = []
+    real_open = io.open
+
+    def observe_open(file, mode="r", *args, **kwargs):
+        if isinstance(file, (str, Path)) and Path(file) in (manifest, registry) and "r" in mode:
+            reopened.append(file)
+        return real_open(file, mode, *args, **kwargs)
+
+    def edit_after_validation(*args, **kwargs):
+        result = validate(*args, **kwargs)
+        manifest.write_bytes(original.replace(b"primary-worker", b"other-worker")
+                             .replace(b"primary-human", b"other-human"))
+        if projects is None:
+            registry.write_bytes(b"projects: {}\n")
+        else:
+            registry.unlink()
+        # Both Path.open and the provenance hasher's built-in open.
+        patch.setattr(io, "open", observe_open)
+        patch.setattr("builtins.open", observe_open)
+        return result
+
+    builder = ConfigPlanBuilder(case.root, effects={})
+    with monkeypatch.context() as patch:
+        patch.setattr(config_staging, "validate", edit_after_validation)
+        config_staging._render_configuration(
+            [case.paths], builder, root=case.root, package=case.package,
+            log=lambda message: None, validation_warning=None, declaration_edit=None)
+    with pytest.raises(ConfigInputChanged, match="input changed"):
+        builder.freeze(case.package.source_revision)
+    assert not (case.root / "state/update-work/render").exists()
+    manifest.write_bytes(original)
+    if projects is None:
+        registry.unlink()
+    else:
+        registry.write_bytes(projects)
+    plan = builder.freeze(case.package.source_revision)
+    changes = _changes(plan)
+    host = case.root / "runtime/_host"
+    assert plan.content(changes[host / "bot-handles"]) == b"primary-manager\nprimary-worker\n"
+    assert plan.content(changes[host / "mention-allowlist"]) == b"primary-human\n"
+    files = json.loads(plan.content(changes[case.paths.runtime / "composed.json"]))["files"]
+    for path, content in ((manifest, original), (registry, projects)):
+        assert files[path.name] == {"path": str(path), "present": content is not None,
+                                    "sha256": hashlib.sha256(content).hexdigest() if content is not None else None}
+    assert reopened == []
+    plan.check_fresh()
+
+
+def test_template_cannot_change_an_aliased_host_allowlist(staging_case):
+    case = staging_case
+    manifest = case.paths.fleet_yaml
+    captured = (manifest.read_text().replace("mention_allowlist: [primary-human]",
+                                             "mention_allowlist: &shared [stage-skill]")
+                .replace("channels: []", "channels: []\n    skills: *shared"))
+    manifest.write_text(captured)
+    _write(case.paths.overlay_templates / "claude.md.j2",
+           "{% set _ = fleet.defaults.skills.append('temporary') %}{{ fleet.defaults.skills | join(',') }}")
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    changes = _changes(plan)
+    assert b"temporary" in plan.content(changes[case.paths.bot_runtime("primary-worker") / "CLAUDE.md"])
+    assert plan.content(changes[case.root / "runtime/_host/mention-allowlist"]) == b"stage-skill\n"
+    assert manifest.read_text() == captured
+    plan.check_fresh()
+
+
+def test_host_guards_include_the_reviewed_replacement(staging_case):
+    case = staging_case
+    _publish_mission_snapshot(case)
+    shutil.rmtree(case.root / "state/update-work/render")
+    manifest = case.paths.fleet_yaml
+    original = manifest.read_bytes()
+    replacement = original.replace(b"primary-worker", b"reviewed-worker").replace(
+        b"primary-human", b"reviewed-human")
+    plan = config_staging.render_git_configuration(
+        [case.paths], revision=case.package.source_revision,
+        declaration_edit=(manifest, original, replacement))
+    changes = _changes(plan)
+    host = case.root / "runtime/_host"
+    assert plan.content(changes[host / "bot-handles"]) == b"primary-manager\nreviewed-worker\n"
+    assert plan.content(changes[host / "mention-allowlist"]) == b"reviewed-human\n"
+    assert manifest.read_bytes() == original
+    plan.check_fresh()
 
 
 @pytest.mark.parametrize("line", ["agent_cli: codex", "runtime: codex"])
@@ -458,6 +553,202 @@ def test_each_skill_link_beside_its_directory_resolves_in_a_bot_copy(staging_cas
     assert checked, "no skill links a file beside its own directory, so this checked nothing"
     assert outside == [("bootstrap/SKILL.md", "../../../documentation/getting-started.md")] * 2, (
         f"a link out of library/skills/ names nothing in a bot's copy (#2633): {outside}")
+
+
+@pytest.mark.parametrize("edit", ["bytes", "mode", "membership", "partial"])
+def test_skill_copy_uses_the_files_and_modes_it_fingerprinted(staging_case, monkeypatch, edit):
+    """A save and restore between capture and freeze must never reach a bot."""
+    case = staging_case
+    skills = case.root / "library/skills"
+    source = skills / "stage-skill"
+    item = source / "scripts/run.sh"
+    extra = source / "scripts/transient"
+    if edit == "partial":
+        source = item = _write(skills / "_shared.md", "Shared steps.\n")
+        item.chmod(0o600)
+    captured, mode = item.read_bytes(), item.stat().st_mode & 0o777
+    record, stage = ConfigPlanBuilder.input, ConfigPlanBuilder.tree
+    pending = False
+    copies = 0
+
+    def save_after_capture(builder, path, **kwargs):
+        nonlocal pending
+        result = record(builder, path, **kwargs)
+        if path == source:
+            pending = True
+            if edit == "bytes":
+                item.write_bytes(b"#!/bin/sh\necho changed\n")
+            elif edit == "membership":
+                extra.write_bytes(b"transient")
+            else:
+                item.chmod(0o700)
+        return result
+
+    def restore_before_freeze(builder, target, files):
+        nonlocal pending, copies
+        if pending:
+            item.write_bytes(captured)
+            item.chmod(mode)
+            extra.unlink(missing_ok=True)
+            pending = False
+            copies += 1
+        stage(builder, target, files)
+
+    monkeypatch.setattr(ConfigPlanBuilder, "input", save_after_capture)
+    monkeypatch.setattr(ConfigPlanBuilder, "tree", restore_before_freeze)
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    assert copies == (2 if edit == "partial" else 1)
+    plan.check_fresh()
+    change = _skills_copy(case, plan)
+    name = item.relative_to(skills).as_posix()
+    assert _files(plan, change)[name] == captured
+    assert change.after["files"][name]["mode"] == mode
+    assert "stage-skill/scripts/transient" not in change.after["files"]
+
+
+def test_skill_copy_keeps_link_names_and_reads_the_recorded_target(staging_case):
+    case = staging_case
+    source = case.root / "library/skills/stage-skill"
+    (source / "alias").symlink_to("scripts")
+    (source / "linked.sh").symlink_to("alias/run.sh")
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    change = _skills_copy(case, plan)
+    files = _files(plan, change)
+    for name in ("stage-skill/alias/run.sh", "stage-skill/linked.sh"):
+        assert files[name] == files["stage-skill/scripts/run.sh"]
+        assert change.after["files"][name]["mode"] == 0o755
+
+
+@pytest.mark.parametrize("direct_first", [False, True])
+def test_selected_skill_binds_the_destination_of_a_nested_link(tmp_path, direct_first):
+    # The relay sits outside the skill tree. Only the resolved location
+    # changes, which determines whether staging preserves a committed mode.
+    skill = tmp_path / "library/skill"
+    inside = _write(skill / "run.sh", "same")
+    outside = _write(tmp_path / "other.sh", "same")
+    relay = tmp_path / "relay"
+    relay.symlink_to(outside)
+    (skill / "alias").symlink_to(relay)
+    builder = ConfigPlanBuilder(tmp_path, effects={})
+    if direct_first:
+        builder.input_asset(skill / "alias")
+    linked = builder.input_assets(skill)["alias"]
+    assert linked.resolved == outside
+    # The same link can also be selected separately as a shared partial.
+    assert builder.input_asset(skill / "alias") == linked
+    plan = builder.freeze("a" * 40)
+    # The predecessor compares these recursive nodes exactly before cutover.
+    nested = plan.inputs[str(skill)]["state"]["node"]["entries"]["alias"]
+    assert set(nested) == {"kind", "target", "content"}
+    assert plan.inputs[str(skill / "alias")]["state"]["resolved"] == str(outside)
+    plan.check_fresh()
+    relay.unlink()
+    relay.symlink_to(inside)
+    with pytest.raises(ConfigInputChanged):
+        plan.check_fresh()
+    relay.unlink()
+    relay.symlink_to(outside)
+    plan.check_fresh()
+
+
+def test_selected_root_link_cannot_record_one_origin_and_read_another(tmp_path, monkeypatch):
+    first = _write(tmp_path / "first.md", "same")
+    second = _write(tmp_path / "second.md", "same")
+    relay = tmp_path / "relay"
+    relay.symlink_to(first)
+    source = tmp_path / "partial.md"
+    source.symlink_to(relay)
+    resolve = Path.resolve
+
+    def retarget(node, *args, **kwargs):
+        target = resolve(node, *args, **kwargs)
+        if node == source and target == first:
+            relay.unlink()
+            relay.symlink_to(second)
+        return target
+
+    monkeypatch.setattr(Path, "resolve", retarget)
+    with pytest.raises(ConfigInputChanged, match="link changed during capture"):
+        ConfigPlanBuilder(tmp_path, effects={}).input_asset(source)
+
+
+def test_selected_partial_records_the_parent_opened_before_a_redirect(tmp_path, monkeypatch):
+    first = _write(tmp_path / "first/_shared.md", "same")
+    second = _write(tmp_path / "second/_shared.md", "same")
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    (overlay / "skills").symlink_to(first.parent)
+    builder = ConfigPlanBuilder(tmp_path, effects={})
+    builder.input(overlay)
+    fdopen = os.fdopen
+
+    def redirect(fd, *args, **kwargs):
+        first.parent.rename(tmp_path / "saved")
+        first.parent.symlink_to(second.parent)
+        return fdopen(fd, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fdopen", redirect)
+        asset = builder.input_asset(overlay / "skills/_shared.md")
+    assert asset.resolved == first and asset.content == second.read_bytes()
+    with pytest.raises(ConfigInputChanged):
+        builder.freeze("a" * 40)
+
+
+def test_capture_refuses_redirected_parent_of_resolved_target(tmp_path, monkeypatch):
+    source = tmp_path / "skill"
+    source.mkdir()
+    selected = _write(tmp_path / "library/scripts/run.sh", "same")
+    other = _write(tmp_path / "external/scripts/run.sh", "same")
+    (source / "alias").symlink_to(selected)
+    library = tmp_path / "library"
+    saved = tmp_path / "saved"
+    lstat = Path.lstat
+
+    def redirect_before_stat(node):
+        if node == selected and not saved.exists():
+            library.rename(saved)
+            library.symlink_to(other.parents[1])
+        return lstat(node)
+
+    monkeypatch.setattr(Path, "lstat", redirect_before_stat)
+    with pytest.raises(PlanError):
+        ConfigPlanBuilder(tmp_path, effects={}).input_assets(source)
+    assert saved.exists()
+
+
+def test_asset_capture_refuses_a_replacement_even_with_matching_bytes(tmp_path, monkeypatch):
+    asset = _write(tmp_path / "skill.md", "Shared instructions.\n")
+    replacement = _write(tmp_path / "new.md", asset.read_text())
+    lstat = Path.lstat
+
+    def replace_after_stat(node):
+        info = lstat(node)
+        if node == asset:
+            replacement.replace(asset)
+        return info
+
+    monkeypatch.setattr(Path, "lstat", replace_after_stat)
+    with pytest.raises(ConfigInputChanged, match="changed during capture"):
+        ConfigPlanBuilder(tmp_path, effects={}).input_asset(asset)
+
+
+def test_replaced_partial_is_rejected_before_reading_a_directory(staging_case, monkeypatch):
+    case = staging_case
+    directory = case.root.parent / "replaced"
+    unexpected = _write(directory / "unexpected", "Not a partial.\n")
+    link = case.root.parent / "_partial.md"
+    link.symlink_to(directory)
+    monkeypatch.setattr(Paths, "skill_partials", lambda paths: {link.name: link})
+    read = Path.read_bytes
+
+    def guarded(path):
+        assert path.resolve() != unexpected.resolve()
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", guarded)
+    with pytest.raises(ConfigInputChanged, match="changed type"):
+        config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
 
 
 def test_every_bot_copy_holds_every_shared_partial(staging_case):
@@ -693,6 +984,7 @@ def test_team_mission_requires_every_template_to_render_the_edit(staging_case, l
 
 @pytest.mark.parametrize(("initial_mask", "edit_mask", "other_edit"), [
     (0o077, 0o022, None), (0o022, 0o077, None),
+    (0o077, 0o022, "partial_link"), (0o077, 0o022, "skill_link"), (0o077, 0o022, "link_target"),
     (0o077, 0o022, "overlay"), (0o077, 0o022, "overlay_mode"), (0o077, 0o022, "unit"),
 ])
 def test_mission_candidate_renders_proposed_bytes_without_writing_sources(
@@ -753,6 +1045,54 @@ def test_mission_candidate_renders_proposed_bytes_without_writing_sources(
         assert preview_mission(case.package, "primary", mission)["new"] == mission
         with pytest.raises(MissionError, match="unpublished instruction changes"):
             preview_mission(case.package, "primary", mission, target="team")
+    elif other_edit == "partial_link":
+        partial = package_files[1]
+        outside = _write(case.root.parent / "outside.md", partial.read_text())
+        parked = case.root.parent / "saved.md"
+        record, stage = ConfigPlanBuilder.input, ConfigPlanBuilder.tree
+
+        def swap_after_capture(builder, source, **kwargs):
+            result = record(builder, source, **kwargs)
+            if source == partial:
+                partial.rename(parked)
+                partial.symlink_to(outside)
+            return result
+
+        def restore_after_copy(builder, target, files):
+            if parked.exists():
+                partial.unlink()
+                parked.rename(partial)
+            stage(builder, target, files)
+
+        monkeypatch.setattr(ConfigPlanBuilder, "input", swap_after_capture)
+        monkeypatch.setattr(ConfigPlanBuilder, "tree", restore_after_copy)
+    elif other_edit in {"skill_link", "link_target"}:
+        skill = package_files[0]
+        if other_edit == "link_target":
+            skill = skill.rename(library / "linked.md")
+            package_files[0].symlink_to(skill)
+        outside = _write(case.root.parent / "outside.md", skill.read_text())
+        parked = case.root.parent / "saved.md"
+        resolve = Path.resolve
+
+        def swap_during_resolve(node, *args, **kwargs):
+            if node != skill:
+                return resolve(node, *args, **kwargs)
+            # Only origin lookup sees the link. The regular file is back before the read.
+            skill.rename(parked)
+            skill.symlink_to(outside)
+            try:
+                return resolve(node, *args, **kwargs)
+            finally:
+                skill.unlink()
+                parked.rename(skill)
+
+        monkeypatch.setattr(Path, "resolve", swap_during_resolve)
+        if other_edit == "link_target":
+            with pytest.raises(ConfigInputChanged, match="link changed during capture"):
+                render(edit_mask, declaration_edit=(path, original, proposed))
+            assert _tree(case.root) == before
+            return
     elif other_edit == "overlay_mode":
         (case.root / "library/skills/stage-skill/scripts/run.sh").chmod(0o700)
     elif other_edit == "unit":

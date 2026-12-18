@@ -2924,9 +2924,20 @@ def load_fleet_snapshot(fleet_yaml: Path, fleet_content: bytes,
     No mutable source is read. System defaults remain owned by the executing
     sealed package; callers must bind that package to the active plan.
     """
-    return _fleet_document(fleet_yaml, yaml.safe_load(fleet_content), lambda: _project_document(
+    return decode_fleet_snapshot(fleet_yaml, fleet_content, projects_content)[0]
+
+
+def decode_fleet_snapshot(fleet_yaml: Path, fleet_content: bytes, projects_content: bytes | None):
+    """Return the loaded model and its original document from a single parse.
+
+    Host guards need declaration fields such as github.mention_allowlist that
+    are intentionally absent from FleetConfig.
+    """
+    document = yaml.safe_load(fleet_content)
+    model = _fleet_document(fleet_yaml, document, lambda: _project_document(
         fleet_yaml.parent / "projects.yaml",
         yaml.safe_load(projects_content) if projects_content is not None else None))
+    return model, document
 
 
 def _fleet_document(fleet_yaml: Path, doc, projects_reader) -> tuple[FleetConfig, dict]:
