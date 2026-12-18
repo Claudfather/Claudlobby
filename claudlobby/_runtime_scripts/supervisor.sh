@@ -181,11 +181,10 @@ svc_kick() {
     else
         printf '%s\n' "$desc" || return $?
     fi
-    svc_start_cause_note "$bot_dir" "${CLAUDLOBBY_START_CAUSE:-}"
     rc=0
     case "$kind" in
-        systemd) systemctl --user restart "$target" || rc=$? ;;
-        launchd) launchctl kickstart -k "$target" || rc=$? ;;
+        systemd) _svc_noted_start "$bot_dir" "${CLAUDLOBBY_START_CAUSE:-}" systemctl --user restart "$target" || rc=$? ;;
+        launchd) _svc_noted_start "$bot_dir" "${CLAUDLOBBY_START_CAUSE:-}" launchctl kickstart -k "$target" || rc=$? ;;
     esac
     return "$rc"
 }
@@ -193,11 +192,12 @@ svc_kick() {
 # svc_start_cause_note <bot_dir> <cause>
 # A unit runs start-bot.sh with its own fixed environment, so the
 # CLAUDLOBBY_START_CAUSE of whoever asked for the start never reaches it. The
-# verb about to start the unit writes the cause, with this boot's ID
-# (host_boot_id), into data/.start-cause, and start-bot.sh reads and removes
-# it (start_cause_take). An empty cause writes nothing. A cause that is not one
-# lowercase word, or a write that fails, is said on stderr and never stops the
-# start: that start then records the cause it can prove, or unattributed.
+# verb that starts the unit writes the cause, with this boot's ID
+# (host_boot_id), into data/.start-cause just before its start call
+# (_svc_noted_start), and start-bot.sh reads and removes it (start_cause_take).
+# An empty cause writes nothing. A cause that is not one lowercase word, or a
+# write that fails, is said on stderr and never stops the start: that start
+# then records the cause it can prove, or unattributed.
 svc_start_cause_note() {
     local bot_dir="$1" cause="$2"
     [ -n "$cause" ] || return 0
@@ -211,6 +211,27 @@ svc_start_cause_note() {
         printf 'start cause %s not recorded in %s/data/.start-cause\n' "$cause" "$bot_dir" >&2
     fi
     return 0
+}
+
+# _svc_noted_start <bot_dir> <cause> <command...>
+# Run the command that starts a bot's unit with CAUSE noted for its start-bot.sh
+# just before it, and remove the note when that command fails, so a note never
+# outlives a start that did not happen. An empty BOT_DIR or CAUSE runs the
+# command alone. A note that cannot be removed is said on stderr. Returns the
+# command's rc.
+_svc_noted_start() {
+    local bot_dir="$1" cause="$2" rc=0
+    shift 2
+    if [ -z "$bot_dir" ] || [ -z "$cause" ]; then
+        "$@"
+        return $?
+    fi
+    svc_start_cause_note "$bot_dir" "$cause"
+    "$@" || rc=$?
+    if [ "$rc" -ne 0 ] && ! rm -f "$bot_dir/data/.start-cause" 2>/dev/null; then
+        printf 'start cause note left in %s/data/.start-cause after a failed start\n' "$bot_dir" >&2
+    fi
+    return "$rc"
 }
 
 # Request one already-loaded, inactive host timer's service. The selected
@@ -411,8 +432,10 @@ svc_disenroll() {
 # saved installed placement and target from the active activation journal after
 # checking the complete native inventory. These verbs never discover a label
 # from mutable bot.conf and never remove a differently owned definition.
+# SOURCE INSTALLED TARGET [BOT_DIR CAUSE]: the call that starts the unit notes
+# CAUSE for its start-bot.sh (_svc_noted_start).
 svc_bot_enroll_exact() {
-    local source="$1" installed="$2" target="$3" state
+    local source="$1" installed="$2" target="$3" bot_dir="${4:-}" cause="${5:-}" state
     case "$source" in /*) ;; *) return 3 ;; esac
     case "$installed" in /*) ;; *) return 3 ;; esac
     [ "${source##*/}" = "${installed##*/}" ] || return 3
@@ -435,18 +458,19 @@ svc_bot_enroll_exact() {
     case "$_OS:$state" in
         Linux:*' loaded active')
             systemctl --user enable "$target" || return $?
-            systemctl --user restart "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user restart "$target" || return $?
             ;;
         Linux:*' loaded inactive')
-            systemctl --user enable --now "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now "$target" || return $?
             ;;
         Linux:*' loaded failed')
             systemctl --user reset-failed "$target" || return $?
-            systemctl --user enable --now "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now "$target" || return $?
             ;;
-        Darwin:'unchanged unloaded inactive') launchctl bootstrap "${target%/*}" "$installed" || return $? ;;
-        Darwin:'unchanged loaded inactive') launchctl kickstart -k "$target" || return $? ;;
-        Darwin:'unchanged loaded active') launchctl kickstart -k "$target" || return $? ;;
+        Darwin:'unchanged unloaded inactive')
+            _svc_noted_start "$bot_dir" "$cause" launchctl bootstrap "${target%/*}" "$installed" || return $? ;;
+        Darwin:'unchanged loaded inactive'|Darwin:'unchanged loaded active')
+            _svc_noted_start "$bot_dir" "$cause" launchctl kickstart -k "$target" || return $? ;;
         *) return 3 ;;
     esac
 }
@@ -1181,8 +1205,10 @@ svc_activation_pause() {
     case "$_OS:$SVC_ACT_LOAD" in Linux:masked|Darwin:unloaded) return 0 ;; *) return 3 ;; esac
 }
 
+# FILE TARGET SAVED [BOT_DIR CAUSE]: the call that starts a bot's unit notes
+# CAUSE for its start-bot.sh (_svc_noted_start).
 svc_activation_resume() {
-    local file="$1" target="$2" saved="$3"
+    local file="$1" target="$2" saved="$3" bot_dir="${4:-}" cause="${5:-}"
     [ -f "$file" ] || { _svc_activation_unknown "restore installed file before resume: $file"; return 3; }
     _svc_activation_saved "$saved" || return 3
     _svc_activation_read "$file" "$target" || return 3
@@ -1193,11 +1219,13 @@ svc_activation_resume() {
             esac
             _svc_activation_read "$file" "$target" || return 3
             [ "$SVC_ACT_FILE_STATE $SVC_ACT_LOAD" = "$SVC_ACT_OLD_FILE $SVC_ACT_OLD_LOAD" ] || return 3
-            if [ "$SVC_ACT_OLD_ACTIVE" = active ]; then systemctl --user start "$target" || return $?; fi
+            if [ "$SVC_ACT_OLD_ACTIVE" = active ]; then
+                _svc_noted_start "$bot_dir" "$cause" systemctl --user start "$target" || return $?
+            fi
             ;;
         Darwin)
             if [ "$SVC_ACT_OLD_LOAD" = loaded ] && [ "$SVC_ACT_LOAD" = unloaded ]; then
-                launchctl bootstrap "${target%/*}" "$file" || return $?
+                _svc_noted_start "$bot_dir" "$cause" launchctl bootstrap "${target%/*}" "$file" || return $?
             fi
             ;;
     esac
@@ -1211,8 +1239,10 @@ svc_activation_resume() {
 # Exact candidate start after the publication owner verified bytes and quiet
 # ownership. The coordinator holds EX and arms the release-bound unit grant.
 # No enable/install/discovery: timers are started by their exact .timer target.
+# FILE TARGET [BOT_DIR CAUSE]: the call that starts a bot's unit notes CAUSE
+# for its start-bot.sh (_svc_noted_start).
 svc_activation_start() {
-    local file="$1" target="$2"
+    local file="$1" target="$2" bot_dir="${3:-}" cause="${4:-}"
     [ -f "$file" ] || { _svc_activation_unknown "missing candidate: $file"; return 3; }
     case "$_OS" in
         Linux)
@@ -1235,16 +1265,16 @@ svc_activation_start() {
             }
             _svc_activation_read "$file" "$target" || return 3
             [ "$SVC_ACT_LOAD $SVC_ACT_ACTIVE" = 'loaded inactive' ] || return 3
-            systemctl --user start "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user start "$target" || return $?
             ;;
         Darwin)
             _svc_activation_read "$file" "$target" || return 3
             [ "$SVC_ACT_ACTIVE" = inactive ] || return 3
             if [ "$SVC_ACT_LOAD" = unloaded ]; then
                 # RunAtLoad is allowed only inside the already-armed scope.
-                launchctl bootstrap "${target%/*}" "$file" || return $?
+                _svc_noted_start "$bot_dir" "$cause" launchctl bootstrap "${target%/*}" "$file" || return $?
             else
-                launchctl kickstart "$target" || return $?
+                _svc_noted_start "$bot_dir" "$cause" launchctl kickstart "$target" || return $?
             fi
             ;;
         *) return 3 ;;
@@ -1352,12 +1382,9 @@ EOF
 
 # Reuse the restart owner's readiness policy without invoking its fleet walk.
 # Source only inside these cold activation calls, never the per-tool hot path.
-# ROOT BOT_DIR [CEILING [CAUSE]]: an empty CEILING keeps the bot's own. Every
-# owned start (bot start and restart, the host update's restore) fences just
-# before it starts the unit, so the fence also notes the start's CAUSE.
 svc_activation_bot_fence() (
     export CLAUDLOBBY_ROOT="$1"
-    local bot_dir="$2" ceiling token override="${3:-}" cause="${4:-}"
+    local bot_dir="$2" ceiling token override="${3:-}"
     [ -d "$bot_dir" ] && [ -r "$bot_dir/bot.conf" ] || return 3
     . "$_SUPERVISOR_LIB_DIR/rolling-restart.sh" || return 3
     if [ -n "$override" ]; then
@@ -1370,7 +1397,6 @@ svc_activation_bot_fence() (
     case "$ceiling" in ''|*[!0-9]*) return 3 ;; esac
     token=$(bridge_fence_write "$bot_dir") || return 3
     [ -n "$token" ] && grep -Fq -- "$token" "$bot_dir/logs/startup.log" || return 3
-    svc_start_cause_note "$bot_dir" "$cause"
     printf '%s\t%s\n' "$ceiling" "$token"
 )
 

@@ -3,11 +3,12 @@
 start-bot.sh records one `bot_session_started` per session it starts, with
 `cause` and `conversation` (`resume` or `fresh`). A unit runs start-bot.sh with
 its own fixed environment, so the CLAUDLOBBY_START_CAUSE of whoever asked for
-the start never reaches it that way: the supervisor door that starts the unit
-writes the cause, with this boot's ID, into data/.start-cause
-(svc_start_cause_note), and start-bot.sh takes it from there
-(start_cause_take). With no cause, a systemd retry records `retry`, a start
-under a new boot ID records `boot`, and any other start `unattributed`.
+the start never reaches it that way: the supervisor verb that starts the unit
+writes the cause, with this boot's ID, into data/.start-cause just before its
+start call and removes it if that call fails (_svc_noted_start), and
+start-bot.sh takes it from there (start_cause_take). With no cause, a systemd
+retry records `retry`, a start under a new boot ID records `boot`, and any
+other start `unattributed`.
 
 Boot IDs come from `host_boot_id`, the one reader; it is stubbed here except
 where the real reader is the subject. NRestarts comes from a `systemctl` stub
@@ -234,21 +235,12 @@ class TestTheDoorNotesTheCause:
         assert token
         return bot, ceiling, proc.stderr
 
-    @pytest.mark.skipif(HOST not in ("Linux", "Darwin"), reason="a supported host")
-    def test_the_fence_notes_the_cause_it_is_given(self, tmp_path):
-        boot = _bash(tmp_path, "host_boot_id", os_name=HOST, boot=None).stdout
-        bot, ceiling, _ = self._fence(tmp_path, "", "operator")
-        assert ceiling == "121"  # an empty ceiling keeps the bot's own
-        assert (bot / "data/.start-cause").read_text() == f"operator {boot}\n"
-
-    def test_the_fence_with_no_cause_notes_nothing(self, tmp_path):
+    def test_the_fence_notes_no_cause(self, tmp_path):
+        # `bot start` and `bot restart` can still refuse after the fence (the
+        # checkpoint and fresh-session checks), so only the call that starts
+        # the unit notes a cause.
         bot, ceiling, _ = self._fence(tmp_path, "37")
         assert ceiling == "37"
-        assert not (bot / "data/.start-cause").exists()
-
-    def test_the_fence_still_fences_on_a_bad_cause(self, tmp_path):
-        bot, _, stderr = self._fence(tmp_path, "", "Operator")
-        assert "not one lowercase word" in stderr
         assert not (bot / "data/.start-cause").exists()
 
     @pytest.mark.skipif(HOST not in ("Linux", "Darwin"), reason="a supported host")
@@ -259,6 +251,82 @@ class TestTheDoorNotesTheCause:
         taken = _bash(tmp_path, 'start_cause_take "$BOT"', BOT=bot, os_name=HOST, boot=None)
         assert taken.stdout == "update"
         assert not (bot / "data/.start-cause").exists()
+
+
+# A systemctl that records each call with what the unit's start-bot.sh would
+# read at that moment, and answers $FAIL to the call that starts the unit.
+TRACED_SYSTEMCTL = """
+systemctl() {
+    printf '%s|%s\\n' "$*" "$(cat "$BOT/data/.start-cause" 2>/dev/null)" >> "$TRACE"
+    case "$*" in *daemon-reload*|*unmask*) return 0 ;; esac
+    return "$FAIL"
+}
+"""
+
+# Each verb that starts a bot's unit: the call, the cause it carries, and the
+# systemctl call that starts the unit. Native reads are stubbed to the state
+# that leads to that call.
+STARTING_VERBS = {
+    "svc_kick": (
+        'CLAUDLOBBY_START_CAUSE=watchdog svc_kick "$BOT" "" fixture-worker worker >/dev/null',
+        "watchdog", "--user restart fixture-worker.service"),
+    "svc_bot_enroll_exact": (
+        'svc_inventory_state() { printf "enabled loaded inactive\\n"; }\n'
+        'svc_bot_enroll_exact "$UNITS/fixture-worker.service" "$INSTALLED/fixture-worker.service" '
+        'fixture-worker.service "$BOT" operator',
+        "operator", "--user enable --now fixture-worker.service"),
+    "svc_activation_start": (
+        "_svc_activation_read() { SVC_ACT_FILE_STATE=enabled SVC_ACT_LOAD=loaded SVC_ACT_ACTIVE=inactive; }\n"
+        'svc_activation_start "$INSTALLED/fixture-worker.service" fixture-worker.service "$BOT" update >/dev/null',
+        "update", "--user start fixture-worker.service"),
+    "svc_activation_resume": (
+        "_svc_activation_read() { SVC_ACT_FILE_STATE=enabled SVC_ACT_LOAD=loaded SVC_ACT_ACTIVE=active; }\n"
+        'svc_activation_resume "$INSTALLED/fixture-worker.service" fixture-worker.service '
+        '"enabled loaded active" "$BOT" update',
+        "update", "--user start fixture-worker.service"),
+}
+
+
+def _starting(tmp_path: Path, script: str, *, fail: int) -> tuple[subprocess.CompletedProcess, Path, list[str]]:
+    bot = _bot(tmp_path)
+    units, installed = tmp_path / ".config/systemd/user", tmp_path / "installed"
+    units.mkdir(parents=True)
+    installed.mkdir()
+    for directory in (units, installed):
+        (directory / "fixture-worker.service").write_text("[Service]\n")
+    trace = tmp_path / "trace"
+    proc = _bash(tmp_path, TRACED_SYSTEMCTL + script, BOT=bot, TRACE=trace, FAIL=str(fail),
+                 UNITS=units, INSTALLED=installed, XDG_RUNTIME_DIR=tmp_path / "run")
+    return proc, bot, trace.read_text().splitlines()
+
+
+@pytest.mark.parametrize("verb", list(STARTING_VERBS))
+@pytest.mark.parametrize("fail", [0, 1], ids=["started", "failed"])
+def test_the_call_that_starts_the_unit_notes_its_cause_and_drops_it_if_that_call_fails(tmp_path, verb, fail):
+    script, cause, start = STARTING_VERBS[verb]
+    proc, bot, calls = _starting(tmp_path, script, fail=fail)
+    assert proc.returncode == fail, proc.stderr
+    # The note stands when systemctl is asked to start the unit, and not before.
+    assert calls[-1] == f"{start}|{cause} {BOOT}"
+    assert all(call.endswith("|") for call in calls[:-1]), calls
+    if fail:
+        # A start that did not happen leaves no note for a later start in this
+        # boot to take as its own.
+        assert not (bot / "data/.start-cause").exists()
+    else:
+        # The unit's start-bot.sh takes it (start_cause_take).
+        assert (bot / "data/.start-cause").read_text() == f"{cause} {BOOT}\n"
+    assert "start cause" not in proc.stderr
+
+
+def test_a_start_that_names_no_cause_notes_nothing(tmp_path):
+    script = ('svc_inventory_state() { printf "enabled loaded inactive\\n"; }\n'
+              'svc_bot_enroll_exact "$UNITS/fixture-worker.service" "$INSTALLED/fixture-worker.service" '
+              "fixture-worker.service")
+    proc, bot, calls = _starting(tmp_path, script, fail=0)
+    assert proc.returncode == 0, proc.stderr
+    assert calls[-1] == "--user enable --now fixture-worker.service|"
+    assert not (bot / "data/.start-cause").exists()
 
 
 def _start_slices() -> tuple[str, str]:

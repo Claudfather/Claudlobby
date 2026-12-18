@@ -305,7 +305,16 @@ def test_a_service_that_only_gone_down_passes_the_stop_and_restores_as_frozen(tm
     services.restore_consumer(store, key, native, {})
     resumes = [call for call in native.calls if call[0] == "svc_activation_resume"]
     assert len(resumes) == 1 and resumes[0][1][2] == "enabled loaded active"
+    # Not a bot: its start notes no start cause.
+    assert resumes[0][1][3:] == ()
     assert native.state == "enabled loaded active"
+
+
+def test_only_a_call_that_starts_a_bot_carries_the_updates_start_cause(tmp_path):
+    bot = {"bot_binding": [str(tmp_path), "example", str(tmp_path / "tmux")]}
+    assert services._start_cause(bot, True) == (str(tmp_path), "update")
+    assert services._start_cause(bot, False) == ()
+    assert services._start_cause({"bot_binding": None}, True) == ()
 
 
 @pytest.mark.parametrize("observed", ["enabled loaded inactive", "enabled loaded failed"])
@@ -731,8 +740,12 @@ def test_launchd_bot_waits_for_original_readiness_without_replaying_start(tmp_pa
     assert result["restore"] == "done"
     assert sum(name == "svc_activation_resume" for name, _ in native.calls) == 1
     assert sum(name == "svc_activation_bot_fence" for name, _ in native.calls) == 1
-    # The bot's own ceiling, and the start's cause for the unit's start-bot.sh.
-    assert [args[2:] for name, args in native.calls if name == "svc_activation_bot_fence"] == [("", "update")]
+    # The fence keeps the bot's own ceiling and notes nothing. The bootstrap that
+    # starts the bot (it launches at load) carries the bot and the start's cause
+    # for the unit's start-bot.sh.
+    assert [args[2:] for name, args in native.calls if name == "svc_activation_bot_fence"] == [()]
+    assert [args[3:] for name, args in native.calls if name == "svc_activation_resume"] == [
+        (str(tmp_path), "update")]
     assert not any(name == "svc_activation_start" for name, _ in native.calls)
     ready = [args for name, args in native.calls if name == "svc_activation_bot_ready"]
     assert ready == [(str(tmp_path), str(tmp_path), "210", "RR_FENCE_original", str(tmp_path / "tmux"))] * (2 if interrupted else 1)

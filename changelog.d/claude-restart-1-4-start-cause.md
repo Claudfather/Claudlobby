@@ -10,7 +10,7 @@ Most starts are named by their caller:
 - the weekly worker restart records `weekly`
 - the host update's restore records `update`
 
-A unit runs `start-bot.sh` with its own environment, so the caller's `CLAUDLOBBY_START_CAUSE` never reaches it there. Instead, the supervisor door writes the cause and the current boot ID into a one-shot `data/.start-cause` just before it starts the unit (`svc_kick`, and the fourth argument of `svc_activation_bot_fence`). `start-bot.sh` reads that file and removes it.
+A unit runs `start-bot.sh` with its own environment, so the caller's `CLAUDLOBBY_START_CAUSE` never reaches it there. Instead, the supervisor verb that starts the unit (`svc_kick`, `svc_bot_enroll_exact`, `svc_activation_resume` or `svc_activation_start`) writes the cause and the current boot ID into a one-shot `data/.start-cause` just before its start call, and removes it if that call fails. `start-bot.sh` reads that file and removes it. A start refused before that call, such as a checkpoint or `--fresh` restart refused after its readiness fence, leaves no note.
 
 A start that no caller names records one of three causes:
 

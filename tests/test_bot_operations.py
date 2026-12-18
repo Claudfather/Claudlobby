@@ -595,6 +595,7 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
             self.run_script = None
             self.readiness = "bridge-ready"
             self.fence_args = []
+            self.enroll_args = []
             self.target = "com.example.worker.service"
             self.manager = "Linux"
             self.enroll_needs_s = 0
@@ -651,6 +652,7 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
                 value = ""
             elif function == "svc_bot_enroll_exact":
                 self.actions.append("start")
+                self.enroll_args.append(args)
                 Path(args[1]).write_bytes(Path(args[0]).read_bytes())
                 host.states[target] = ("unchanged loaded inactive" if self.manager == "Darwin"
                                        else "enabled loaded active")
@@ -906,7 +908,10 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
     assert call("bot", "stop", "worker")["data"]["state"] == "stopped"
     started = call("bot", "start", "worker")["data"]
     assert started["changed"] is True and started["readiness"] == "bridge_ready"
-    assert native.fence_args[-1][2:] == ("", "operator")
+    # The call that starts the unit carries the bot and the start's cause; the
+    # fence before it carries neither.
+    assert native.enroll_args[-1][3:] == (root / "runtime/bots/worker", "operator")
+    assert native.fence_args[-1][2:] == ()
     assert host.states[native.target] == "unchanged loaded inactive"
     assert native.actions == ["start", "stop", "start", "stop", "start"]
 
@@ -963,9 +968,8 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
     assert call("bot", "restart", "worker", "--ceiling", "0", expected=2)["error"]["code"] == "invalid_argument"
     before = len(native.actions)
     assert call("bot", "restart", "worker", "--ceiling", "37")["data"]["readiness"] == "bridge_ready"
-    # The fence carries the ceiling, then the start's cause: a plain restart is
-    # the operator's.
-    assert native.fence_args[-1][2:] == ("37", "operator")
+    # The fence carries the ceiling; a plain restart is the operator's.
+    assert native.fence_args[-1][2:] == ("37",) and native.enroll_args[-1][4] == "operator"
     assert len(native.actions) == before + 1
 
     # The generated weekly timer carries fleet/root scope, not BOT_ID. Run the
@@ -975,13 +979,14 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
         monkeypatch.delenv(key)
     monkeypatch.setenv("CLAUDLOBBY_FLEET", "example")
     monkeypatch.setenv("FLEET_ROOT", str(root))
-    # The weekly restart names its cause; the fence passes it to the unit.
+    # The weekly restart names its cause; the start passes it to the unit.
     monkeypatch.setenv("CLAUDLOBBY_START_CAUSE", "weekly")
     before = len(native.actions)
     timer_bounce = call("bot", "restart", "worker", "--ceiling", "37")["data"]
     monkeypatch.delenv("CLAUDLOBBY_START_CAUSE")
     assert timer_bounce["readiness"] == "bridge_ready"
-    assert len(native.actions) == before + 1 and native.fence_args[-1][2:] == ("37", "weekly")
+    assert len(native.actions) == before + 1 and native.fence_args[-1][-1] == "37"
+    assert native.enroll_args[-1][4] == "weekly"
     native.readiness = "session-ready"
     assert call("bot", "restart", "worker")["data"]["readiness"] == "session_ready"
     native.readiness = "unexpected"
@@ -2060,6 +2065,27 @@ def test_a_fresh_restart_refused_before_its_effect_keeps_the_retained_session(co
     failed = worker.call("bot", "restart", "worker", "--fresh", expected=6)
     assert failed["error"]["code"] == "unavailable" and worker.native.actions == []
     assert native_session.read(bot_dir) == receipt
+
+
+@pytest.mark.parametrize("refusal, flags", [("verify_live", ()), ("renew", ("--fresh",))],
+                         ids=["checkpoint", "fresh"])
+def test_a_restart_refused_after_its_fence_notes_no_start_cause(
+        cold, monkeypatch, capsys, refusal, flags):  # noqa: F811
+    """Only the call that starts the unit notes the start's cause, and drops it
+    if that call fails (tests/test_start_cause.py). A checkpoint or fresh
+    restart refused between the fence and that call never reaches it, so no
+    note is left for a later start in this boot to take as the operator's."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    bot_dir = worker.root / "runtime/bots/worker"
+
+    def refuse(*_args, **_kwargs):
+        raise native_session.NativeSessionError(f"{refusal} refused")
+    monkeypatch.setattr(native_session, refusal, refuse)
+    failed = worker.call("bot", "restart", "worker", *flags, expected=6)
+    assert failed["error"]["code"] == "unavailable"
+    assert [args[2:] for args in worker.native.fence_args] == [()]
+    assert "svc_bot_enroll_exact" not in worker.native.calls and worker.native.actions == []
+    assert not (bot_dir / "data/.start-cause").exists()
 
 
 def test_a_fresh_restart_is_unverified_unless_the_renewed_session_started(cold, monkeypatch, capsys):  # noqa: F811
