@@ -17,6 +17,7 @@ The [fleet equipment canary](fleet-canary/README.md) measures installed equipmen
 - `cost_hook_samples.json` — redacted provider inputs for the six hook paths in the cost baseline
 - `compose.py` — runs the compositor for these instruments without selecting or activating a release
 - `freshbox-boot-gate.sh` — boots a bot on a fresh config dir; checks composed permissions hold
+- `freshbox_boot_gate.py` — checks composed permissions and the two freshbox transcripts
 - `naked-bot-observe.py` — records what a bot gets from a fleet that declares nothing
 - `boot-strand-sampler.sh` — real-boot sampler for startup prompts left unsubmitted
 - `reliability_baseline.py` — summarize a saved uptime read and canary observations with missing coverage
