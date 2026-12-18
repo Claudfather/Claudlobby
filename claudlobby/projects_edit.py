@@ -395,13 +395,31 @@ def check_candidate(current, candidate, rendered, edit, *, package, candidate_so
         raise MissionConflict("the reviewed projects change cannot be proven; recompose refused") from exc
 
 
+def _as_git_keeps(node):
+    """A package input's state as Git keeps it: kinds, names, contents, link targets and each file's
+    executable bit. The rest of a mode is the umask of whoever made the checkout: the installed one
+    the installer's, a candidate worktree the updater caller's. Git never sets the setuid, setgid or
+    sticky bits, so any of those still counts as a change. Absent paths and unfollowed links carry no
+    mode and compare whole."""
+    if node["kind"] == "file":
+        return {"kind": "file", "executable": bool(node["mode"] & 0o100), "special": node["mode"] & 0o7000,
+                "sha256": node["sha256"]}
+    if node["kind"] == "directory":
+        return {"kind": "directory", "special": node["mode"] & 0o7000,
+                "entries": {name: _as_git_keeps(child) for name, child in node["entries"].items()}}
+    if node["kind"] == "symlink" and "content" in node:
+        return {**node, "content": _as_git_keeps(node["content"])}
+    return node
+
+
 def _same_inputs(prior, rendered, source, candidate):
     """Whether the candidate read exactly the inputs this stage's render read, in the same state.
 
     The one expected difference: this stage reads the package's own files (its library, templates
     and scripts) from its own checkout ``source``, and the candidate may read them from its
     ``candidate`` checkout of the same revision. Such a file is matched by its place in the
-    checkout and its content. No other input may be missing or extra.
+    checkout and its state as Git keeps it (``_as_git_keeps``): the two checkouts were made under
+    different umasks. No other input may be missing or extra.
     """
     moved = source is not None and candidate is not None and candidate != source
     matched = set()
@@ -415,7 +433,7 @@ def _same_inputs(prior, rendered, source, candidate):
         theirs_key = str(candidate / path.relative_to(source))
         theirs = rendered.inputs.get(theirs_key)
         if (theirs is None or theirs["follow_links"] != state["follow_links"]
-                or theirs["state"]["node"] != state["state"]["node"]):
+                or _as_git_keeps(theirs["state"]["node"]) != _as_git_keeps(state["state"]["node"])):
             return False
         matched.add(theirs_key)
     return matched == set(rendered.inputs)

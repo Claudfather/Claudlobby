@@ -1,0 +1,3 @@
+### Changed — the workspace view's projects list says when it could not read or a change did not finish
+
+For a computer with one team, the projects list in the workspace view now draws a plain line where it drew nothing: "Couldn’t read this team’s projects just now." when the projects read failed and there is no list to show (while the first read is still loading it draws nothing, and a list already shown stays), and "That change didn’t finish. Nothing changed." when a projects change ended failed. A computer with more than one team still draws nothing. The renderer files `team-projects.js` and `workspace-parts.js` changed; the stylesheet did not.

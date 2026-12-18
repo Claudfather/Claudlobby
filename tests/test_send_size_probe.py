@@ -32,6 +32,7 @@ from pathlib import Path
 
 import pytest
 
+from harness import send_size_probe as probe
 from tests.conftest import call_script_fn, constructed_env
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -52,18 +53,18 @@ class TestProbePayload:
     def test_payload_is_exactly_the_requested_byte_count(self, size):
         # The whole instrument is a comparison against a byte cliff. A payload
         # that is "about" N bytes measures the wrong side of it.
-        out = _fn("probe_payload", str(size), "TOK123")
+        out = probe.probe_payload(size, "TOK123")
         assert len(out.encode()) == size
 
     def test_markers_sit_at_both_ends(self):
-        out = _fn("probe_payload", "500", "TOK123")
+        out = probe.probe_payload(500, "TOK123")
         assert out.startswith("TOK123H")
         assert out.endswith("TTOK123")
 
     def test_a_head_loss_still_leaves_the_tail_marker(self):
         # The reason there are two markers: the record has to be findable when
         # the head is gone, which is the #1493 symptom.
-        out = _fn("probe_payload", "2100", "TOK123")
+        out = probe.probe_payload(2100, "TOK123")
         assert "TTOK123" in out[1024:]
 
     def test_the_varied_filler_repeats_no_long_identical_run(self):
@@ -72,7 +73,7 @@ class TestProbePayload:
         # drops one of those (macOS, 2.1.263 — see probe_payload's header). That
         # is a recipient-side defect, not the pty race under test, and an
         # instrument whose own payload trips a different bug measures that bug.
-        out = _fn("probe_payload", "2100", "TOK123")
+        out = probe.probe_payload(2100, "TOK123")
         assert "z" * 200 not in out
         # every offset names itself, so a loss is localisable rather than just
         # counted
@@ -81,7 +82,7 @@ class TestProbePayload:
     def test_the_repeat_filler_is_still_reachable(self):
         # Kept so the recipient-side finding can be re-measured against a future
         # binary instead of becoming folklore.
-        out = _fn("probe_payload", "2100", "TOK123", "repeat")
+        out = probe.probe_payload(2100, "TOK123", "repeat")
         assert "z" * 1500 in out
         assert len(out.encode()) == 2100
 
@@ -99,7 +100,7 @@ class TestProbePayload:
         is offset by the marker's length and no two 900-byte windows align —
         which would make the filler certify a shape it never produced.
         """
-        out = _fn("probe_payload", str(size), "TOK123", "ident2")
+        out = probe.probe_payload(size, "TOK123", "ident2")
         assert len(out.encode()) == size
         assert out[:900] == out[900:1800]
         assert out.startswith("TOK123H") and out.endswith("TTOK123")
@@ -110,17 +111,17 @@ class TestProbePayload:
         run of this filler: the positive control came back `tail-lost` on a
         100-byte payload, a shape no pty queue can produce."""
         for size in (100, 900, 2100, 4200):
-            assert "\n" not in _fn("probe_payload", str(size), "TOK123", "ident2")
+            assert "\n" not in probe.probe_payload(size, "TOK123", "ident2")
 
     @pytest.mark.parametrize("size", [100, 500, 900, 1024, 2100, 4200])
     def test_the_repeat_filler_is_also_exact(self, size):
-        assert len(_fn("probe_payload", str(size), "TOK123", "repeat").encode()) == size
+        assert len(probe.probe_payload(size, "TOK123", "repeat").encode()) == size
 
     def test_a_payload_too_small_for_its_markers_is_refused(self):
         # Not silently shortened: a short payload would be compared against a
         # cliff it never reached.
         r = subprocess.run(
-            ["bash", "-c", f'. "{PROBE}"; probe_payload 5 TOK123'],
+            ["python3", "-I", "-S", probe.__file__, "payload", "5", "TOK123", "varied"],
             capture_output=True,
             text=True,
             timeout=30,
@@ -135,14 +136,14 @@ class TestProbePayload:
 
 class TestClassifyArrival:
     def test_identical_is_whole(self):
-        assert _fn("classify_arrival", "abcdef", "abcdef") == "whole"
+        assert probe.classify_arrival("abcdef", "abcdef") == "whole"
 
     def test_a_strict_suffix_is_head_lost(self):
         # THE #1493 symptom: the recipient kept what followed the flushed queue.
-        assert _fn("classify_arrival", "abcdef", "def") == "head-lost"
+        assert probe.classify_arrival("abcdef", "def") == "head-lost"
 
     def test_a_strict_prefix_is_tail_lost(self):
-        assert _fn("classify_arrival", "abcdef", "abc") == "tail-lost"
+        assert probe.classify_arrival("abcdef", "abc") == "tail-lost"
 
     def test_neither_prefix_nor_suffix_is_other(self):
         # Never rounded into the nearest bucket. A shape nobody predicted is the
@@ -150,16 +151,16 @@ class TestClassifyArrival:
         # IDENTICAL filler bytes loses a whole chunk out of its middle inside
         # the TUI, which reads as `other` and would have been invisible if a
         # mid-drop had been filed as head-lost.
-        assert _fn("classify_arrival", "abcdef", "abef") == "other"
+        assert probe.classify_arrival("abcdef", "abef") == "other"
 
     def test_whole_wins_over_the_suffix_test(self):
         # Every string is a suffix of itself; the equality branch has to come
         # first or a clean send is reported as a loss.
-        assert _fn("classify_arrival", "aaa", "aaa") == "whole"
+        assert probe.classify_arrival("aaa", "aaa") == "whole"
 
     def test_a_repeated_payload_still_classifies_by_position(self):
         # Degenerate filler is exactly where prefix/suffix tests get delicate.
-        assert _fn("classify_arrival", "zzzzz", "zzz") == "head-lost"
+        assert probe.classify_arrival("zzzzz", "zzz") == "head-lost"
 
 
 # --------------------------------------------------------------------------
@@ -182,56 +183,125 @@ def _framed(text: str) -> str:
 def pay() -> str:
     # The real builder: its filler names its own offset, so a framed block is
     # found at exactly one place in the payload.
-    return _fn("probe_payload", "1800", "TOK")
+    return probe.probe_payload(1800, "TOK")
 
 
 class TestPasteSpans:
     def test_an_unframed_record_has_no_span(self, pay):
-        assert _fn("paste_spans", pay, pay) == "-"
+        assert probe.paste_spans(pay, pay) == "-"
 
     def test_a_wholly_framed_burst(self, pay):
         # live: one 900-byte write -> a 958-byte record
-        assert _fn("paste_spans", pay[:900], _framed(pay[:900])) == "0-900"
+        assert probe.paste_spans(pay[:900], _framed(pay[:900])) == "0-900"
 
     def test_the_first_chunk_framed_and_the_tail_typed(self, pay):
         # live: 1094 bytes at cap 900 -> a 1153-byte record; the issue's shape
         p = pay[:1094]
         rec = _framed(p[:900]) + "\n" + p[900:]
-        assert _fn("paste_spans", p, rec) == "0-900"
+        assert probe.paste_spans(p, rec) == "0-900"
 
     def test_a_typed_head_then_a_framed_burst(self, pay):
         # live: 1800 typed bytes, then a 3000-byte write -> a 4858-byte record
         rec = pay[:1000] + _framed(pay[1000:])
-        assert _fn("paste_spans", pay, rec) == "1000-1800"
+        assert probe.paste_spans(pay, rec) == "1000-1800"
 
     def test_every_framed_chunk_is_its_own_span(self, pay):
         # live: 1800 bytes at cap 900 -> a 1916-byte record. Both chunks cross
         # the threshold, the second into a box that is NOT empty, and each is
         # framed on its own.
         rec = _framed(pay[:900]) + _framed(pay[900:])
-        assert _fn("paste_spans", pay, rec) == "0-900,900-1800"
+        assert probe.paste_spans(pay, rec) == "0-900,900-1800"
 
     def test_a_framed_text_the_payload_does_not_hold_is_disclosed(self, pay):
         # Never dropped: a block the probe cannot place still says how big it was.
-        assert _fn("paste_spans", pay, _framed("not from this payload")) == "?+21"
+        assert probe.paste_spans(pay, _framed("not from this payload")) == "?+21"
 
 
 class TestPasteUnwrap:
     def test_an_unframed_record_is_unchanged(self, pay):
-        assert _fn("paste_unwrap", pay) == pay
+        assert probe.paste_unwrap(pay) == pay
 
     def test_the_framing_and_its_newlines_are_removed(self, pay):
         p = pay[:1094]
-        assert _fn("paste_unwrap", _framed(p[:900]) + "\n" + p[900:]) == p
+        assert probe.paste_unwrap(_framed(p[:900]) + "\n" + p[900:]) == p
 
     def test_a_typed_head_survives(self, pay):
-        assert _fn("paste_unwrap", pay[:1000] + _framed(pay[1000:])) == pay
+        assert probe.paste_unwrap(pay[:1000] + _framed(pay[1000:])) == pay
 
     def test_the_verdict_is_taken_on_the_unframed_bytes(self, pay):
         # A framed arrival of every byte is WHOLE, not `other`: the framing is
         # recorded in its own column rather than read as a loss.
         rec = _framed(pay[:900]) + "\n" + pay[900:]
-        assert _fn("classify_arrival", pay, _fn("paste_unwrap", rec)) == "whole"
+        assert probe.classify_arrival(pay, probe.paste_unwrap(rec)) == "whole"
+
+
+def test_scoring_the_record_keeps_foreign_bytes_and_empty_blocks_visible():
+    assert probe.measure("abc", _framed("é") + _framed("")) == ("other", 2, "?+2,?+0")
+    assert probe.measure("abc", _framed("")) == ("other", 0, "?+0")
+
+
+def test_positive_control_rejects_framing(pay):
+    result = subprocess.run(
+        ["python3", "-I", "-S", probe.__file__, "control", pay],
+        input=_framed(pay), capture_output=True, text=True, check=True, timeout=10,
+    )
+    assert result.stdout == "other\n"
+
+
+def test_measure_framed_record_through_the_driver(pay):
+    result = subprocess.run(
+        ["python3", "-I", "-S", probe.__file__, "measure", pay],
+        input=_framed(pay[:900]) + "\n" + pay[900:],
+        capture_output=True, text=True, check=True, timeout=10,
+    )
+    assert result.stdout == "whole\t1800\t0-900\n"
+
+
+@pytest.mark.parametrize(("sender_rc", "expected"), [(0, 0), (3, 0), (4, 3), (75, 3)])
+def test_only_a_pre_send_refusal_invalidates_the_trial(tmp_path, sender_rc, expected):
+    result = subprocess.run(
+        ["bash", "-c", """
+            . "$1"
+            PROBE_BASE=$2
+            pane_send_verified() { return "$status"; }
+            send_one test-socket test-session data 400
+        """, "probe", str(PROBE), str(tmp_path)],
+        env=constructed_env(status=str(sender_rc)), capture_output=True, text=True, timeout=10,
+    )
+    assert result.returncode == expected, result.stderr
+
+
+def test_duplicate_sizes_and_arms_have_separate_receivers_and_markers(tmp_path):
+    # Only the input/output endpoints are fake. Exercise the actual matrix,
+    # payload generator and scorer without starting a provider or tmux.
+    lib = tmp_path / "claudlobby" / "_runtime_scripts" / "lib-common.sh"
+    lib.parent.mkdir(parents=True)
+    lib.write_text(
+        "_PANE_SEND_CHUNK_BYTES_DEFAULT=400\n_PANE_SEND_CHUNK_SETTLE_DEFAULT=0.2\n"
+        "measure_claude_version() { CLAUDE_VERSION=2.1.0; }\n"
+    )
+    out = call_script_fn(
+        PROBE,
+        r"""probe_cleanup() { :; }
+        tmux() { return 1; }
+        start_receiver() { trial_id=$1; }
+        send_one() { recorded=$3; }
+        await_record() {
+            if [ "$trial_id" != control ]; then
+                printf '%s %s\n' "$trial_id" "$2" >> "$TMPDIR/trials"
+            fi
+            printf '%s' "$recorded"
+        }
+        main""",
+        "--n", "1", "--sizes", "500 500", "--arm", "chunked,chunked",
+        env=constructed_env(CLAUDLOBBY_SRC=str(tmp_path), CLAUDE_BIN="true",
+                            SEND_PROBE_REAL="1", TMPDIR=str(tmp_path)),
+    )
+    assert out.count("bytes -> whole") == 4
+    rows = (tmp_path / "trials").read_text().splitlines()
+    assert len(rows) == 4
+    receivers, markers = zip(*(row.split() for row in rows), strict=True)
+    assert len(set(receivers)) == len(set(markers)) == 4
 
 
 class TestAwaitRecord:
@@ -362,26 +432,26 @@ class TestRenderTable:
         raise AssertionError(f"no row for size {size} in:\n{out}")
 
     def test_only_the_named_arm_is_counted(self, rows):
-        out = _fn("render_table", "chunked", str(rows))
+        out = probe.render_table("chunked", rows)
         assert self._row(out, "1100")[1:] == ["2", "2", "0", "0", "0", "0", "-", "0", "-"]
         assert " 2100 " not in out  # unchunked-only size
 
     def test_each_verdict_lands_in_its_own_column(self, rows):
-        out = _fn("render_table", "unchunked", str(rows))
+        out = probe.render_table("unchunked", rows)
         # size n whole head-lost tail-lost absent other median wrapped pasted
         assert self._row(out, "2100")[1:] == ["3", "0", "0", "1", "1", "1", "-", "0", "-"]
 
     def test_median_arrived_covers_head_lost_only(self, rows):
-        out = _fn("render_table", "unchunked", str(rows))
+        out = probe.render_table("unchunked", rows)
         assert self._row(out, "1100")[7] == "78"  # median of 56, 78, 478
 
     def test_framed_rows_are_counted_and_the_commonest_span_shown(self, rows):
-        out = _fn("render_table", "cap900", str(rows))
+        out = probe.render_table("cap900", rows)
         assert self._row(out, "1800")[8:] == ["3", "0-900,900-1800"]
         assert self._row(out, "300")[8:] == ["0", "-"]
 
     def test_sizes_are_ordered_numerically(self, rows):
-        out = _fn("render_table", "unchunked", str(rows))
+        out = probe.render_table("unchunked", rows)
         seen = [f.split()[0] for f in out.splitlines()[1:] if f.split()]
         assert seen == ["500", "1100", "2100"]
 
@@ -550,7 +620,8 @@ class TestReap:
         (tmp_path / "sendprobe5678").write_text("")
         keep = tmp_path / "ari"          # a real bot's socket, same directory
         keep.write_text("")
-        out = _fn("probe_reap", str(tmp_path))
+        out = call_script_fn(PROBE, "probe_reap", str(tmp_path),
+                             env=constructed_env(TMUX_TMPDIR=str(tmp_path)))
         assert "reaped 2 leftover probe server(s)" in out
         assert keep.exists(), "the reaper took a socket that was not its own"
         assert not (tmp_path / "sendprobe1234").exists()
@@ -602,11 +673,11 @@ class TestCli:
         assert r.returncode == 2
         assert "--filler must be" in r.stderr
 
-    def test_reap_needs_no_gate(self):
+    def test_reap_needs_no_gate(self, tmp_path):
         """It exists for the run that did NOT finish, so it must not sit behind
         SEND_PROBE_REAL or a dependency check that run may have been waiting
         on. It destroys only this harness's own litter."""
-        r = self._run("--reap")
+        r = self._run("--reap", TMUX_TMPDIR=str(tmp_path))
         assert r.returncode == 0, r.stderr
         assert "reaped" in r.stdout
 

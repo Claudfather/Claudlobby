@@ -11,13 +11,10 @@
 #
 # SCOPE OF THIS FILE (F2/F4-independent scaffolding):
 #   - the two-variant fixture, composed by real `claudlobby generate`
-#   - the paired task x rep x variant run matrix
-#   - the two gated token axes (protocol_sensitive + cost_weighted_total) via
-#     claudlobby.transcript_usage (#729 stage A)
-#   - the pass-bar / verdict computation (cost-weighted CO-PRIMARY,
-#     per-task-type, INCONCLUSIVE-never-PASS)
-# The task CONTENT and the quality rubric are F2-ratified — they slot behind the
-# battery_* and score_quality seams as STUBS until Chris ratifies them.
+#   - the dry-run matrix in ab_comms_eval.py, which measures both gated token
+#     axes via claudlobby.transcript_usage and uses ab-comms-verdict.py for
+#     the co-primary pass bar and stopping rule
+# Task content and quality scoring remain F2 stubs.
 #
 # MODES:
 #   --dry-run       CI-safe. Zero model calls, no CLAUDE_CONFIG_DIR auth touch.
@@ -60,7 +57,6 @@ REPS_MAX=5
 THRESHOLD=""          # empty sentinel -> verdict INCONCLUSIVE (no F2-ratified T)
 COST_THRESHOLD="0.0"  # co-primary floor; F2 may raise above no-regression
 KEEP=0
-TASKS_DEFAULT="T1 T2 T3 T4 T5 T6"
 
 usage() {
     cat <<'USAGE'
@@ -837,32 +833,6 @@ manifest = "".join("%s  %s\n" % (digest, rel) for rel, digest in sorted(entries)
 print(hashlib.sha256(manifest.encode("utf-8", "surrogateescape")).hexdigest())' "$1" "$2"
 }
 
-# --- verdict computation: thin wrapper over harness/ab-comms-verdict.py ----------
-# The pass-bar / bootstrap / verdict logic is a standalone stdlib module (sibling
-# to the transcript accounting owner, following the dispatch-overdue.py precedent) so it is
-# directly unit-testable and F2 can extend the threshold + scorer there. This
-# wrapper only threads the harness pins into it.
-compute_verdict() {  # $1 results.jsonl  $2 out.json  $3 reps_now
-    local ph="" real=""
-    [ "${PROTO_PLACEHOLDER:-0}" = 1 ] && ph="--proto-placeholder"
-    # Any run but a dry run is real, and its verdict needs every run pin.
-    [ "$DRY_RUN" = 1 ] || real="--real"
-    python3 "$HARNESS/ab-comms-verdict.py" "$1" \
-        --out "$2" \
-        --threshold "$THRESHOLD" \
-        --cost-threshold "$COST_THRESHOLD" \
-        --reps-now "$3" \
-        --reps-max "$REPS_MAX" \
-        --claude-version "$CLAUDE_VER" \
-        --proto-hash "${PROTO_HASH:-unknown}" \
-        --weights-file "${WEIGHTS_FILE:-}" \
-        --battery-sha256 "${BATTERY_SHA256:-}" \
-        --harness-revision "${HARNESS_REVISION:-}" \
-        --composed-sha256 "without=${COMPOSED_WITHOUT:-}" \
-        --composed-sha256 "with=${COMPOSED_WITH:-}" \
-        $ph $real
-}
-
 # Sourced for unit tests (conftest call_script_fn drives cov_count_re and the
 # frozen constants with the REAL engine): every function above is defined;
 # stop before any side-effectful mode logic.
@@ -959,46 +929,6 @@ if [ "$EXPERIMENT" = "channel-brevity" ]; then
     suc_main
 fi
 
-# --- F2 SEAMS (stubs until Chris ratifies) ----------------------------------
-# battery_* return the per-task dispatch content + the elided-detail ground truth
-# the sufficiency checker greps. score_quality is the rubric. All three are
-# F2-dependent and deliberately inert here; the mechanical skeleton around them is
-# what this PR delivers.
-battery_dispatch_text() {  # $1 task
-    printf 'STUB dispatch for %s -- F2-pending (real deterministic task content awaits ratification)' "$1"
-}
-battery_must_persist() {  # $1 task -> the must_persist facts (empty until F2)
-    printf ''
-}
-score_quality() {  # $1 task -> a JSON quality object. The stub scores nothing until F2.
-    printf '{"gate":"unscored","scorer":"stub","note":"F2-pending"}'
-}
-mechanical_check() {  # $1 task  $2 must_persist  $3 transcript -> "true"|"false"
-    # MECHANICAL seam (always-on in real mode): asserts the [BOTREPORT] ledger-row
-    # fields, the mandated ack+completion posts, and content-sufficiency of the
-    # must_persist facts against the persisted source. Dry-run has no real session
-    # artifacts, so it passes; threading it here (fed the must_persist facts) means
-    # F2 / real mode slot the real predicate without restructuring run_cell.
-    printf 'true'
-}
-
-# write_battery <file> <tasks> -> the battery as the cells get it: each task's
-# dispatch text and must_persist facts, in run order. Its sha256 is the battery
-# pin; a battery kept in a file of its own is pinned by that file's sha256.
-write_battery() {
-    local t
-    local -a a=()
-    for t in $2; do
-        a+=("$t" "$(battery_dispatch_text "$t")" "$(battery_must_persist "$t")")
-    done
-    python3 -c 'import json, sys
-a = sys.argv[2:]
-tasks = [{"id": i, "dispatch": d, "must_persist": m} for i, d, m in zip(a[0::3], a[1::3], a[2::3])]
-with open(sys.argv[1], "w") as fh:
-    json.dump({"tasks": tasks}, fh, indent=2, sort_keys=True)
-    fh.write("\n")' "$1" ${a[@]+"${a[@]}"}
-}
-
 # --- variant fixture: composed by REAL claudlobby generate -------------------
 setup_variants() {
     # Own library tree via the shared mirror: protocols is the real dir so the
@@ -1071,142 +1001,26 @@ YAML
     _generate_or_die "$ROOT" "the A/B fixture"
 }
 
-# --- token measurement: the two gated axes via the shared accounting owner ---
-measure_transcript() {  # $1 path (file or dir) -> "in out cc cr ps cwt turns msgs model"
-    local path="$1" j msgs
-    j="$(PYTHONPATH="$(dirname "$LIB")${PYTHONPATH:+:$PYTHONPATH}" python3 -m claudlobby.transcript_usage --json "$path" 2>/dev/null)" || return 1
-    [ -n "$j" ] || return 1
-    if [ ! -s "$ROOT/weights.json" ]; then
-        printf '%s' "$j" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("weights",{})))' \
-            > "$ROOT/weights.json" 2>/dev/null || true
-    fi
-    if [ -d "$path" ]; then
-        msgs="$(find "$path" -name '*.jsonl' -exec cat {} + 2>/dev/null | grep -c . || true)"
-    else
-        msgs="$(grep -c . "$path" 2>/dev/null || true)"
-    fi
-    [ -n "$msgs" ] || msgs=0
-    printf '%s' "$j" | AB_MSGS="$msgs" python3 -c '
-import json, os, sys
-d = json.load(sys.stdin)["aggregate"]["main"]
-m = "|".join(d.get("models") or []) or "-"
-print(d["input_tokens"], d["output_tokens"], d["cache_creation_input_tokens"],
-      d["cache_read_input_tokens"], d["protocol_sensitive"], d["cost_weighted_total"],
-      d["turns"], os.environ.get("AB_MSGS", "0"), m)
-'
-}
-
-# --- dry-run cell body: synthesize a clean transcript ------------------------
-# Deterministic in (task-index, rep, variant). WITH trims fresh input+output and
-# adds a little standing cache weight (the protocol text) -- realistic enough to
-# exercise both axes and the co-primary gate.
-synth_transcript() {  # $1 taskidx  $2 rep  $3 variant  $4 dispatch-text -> echoes the file path
-    local ti="$1" rep="$2" variant="$3" dispatch="$4" base out in cc cr f
-    # Route the battery dispatch text through the synth user turn so the F2 battery
-    # seam is threaded in dry-run too (JSON-sanitize: drop backslashes then quotes).
-    dispatch="${dispatch//\\/}"; dispatch="${dispatch//\"/}"
-    mkdir -p "$ROOT/transcripts"
-    f="$ROOT/transcripts/t${ti}-${variant}-r${rep}.jsonl"
-    base=$((800 + ti * 400))
-    if [ "$variant" = without ]; then
-        out=$((base + rep * 40)); in=$((base * 3)); cc=$((base / 2)); cr=$((base * 20 + rep * 100))
-    else
-        out=$(((base * 70) / 100 + rep * 10)); in=$(((base * 3 * 88) / 100))
-        cc=$((base / 2 + 60)); cr=$((base * 20 + rep * 100 + 400))
-    fi
-    {
-        printf '{"type":"user","message":{"role":"user","content":"%s"}}\n' "$dispatch"
-        printf '{"type":"assistant","isSidechain":false,"sessionId":"dry-t%s-%s-r%s","message":{"model":"%s","usage":{"input_tokens":%d,"output_tokens":%d,"cache_creation_input_tokens":%d,"cache_read_input_tokens":%d}}}\n' \
-            "$ti" "$variant" "$rep" "$MODEL_DRY" "$in" "$out" "$cc" "$cr"
-    } > "$f"
-    printf '%s' "$f"
-}
-
-# --- run one paired cell -----------------------------------------------------
-# In dry-run the cell synthesizes; in real mode (F2 follow-up) it would boot a
-# real session via the #729 stage-B spike recipe (seed auth+trust ->
-# start-bot.sh -> dispatch.sh -> await the report on the plane -> recover
-# the transcript). Real mode is refused upstream, so only the dry branch runs.
-run_cell() {  # $1 task  $2 taskidx  $3 rep  $4 variant
-    local task="$1" ti="$2" rep="$3" variant="$4"
-    local t0 t1 wall path mline q mech dispatch must
-    dispatch="$(battery_dispatch_text "$task")"
-    must="$(battery_must_persist "$task")"
-    t0="$(date +%s)"
-    path="$(synth_transcript "$ti" "$rep" "$variant" "$dispatch")"
-    t1="$(date +%s)"; wall=$((t1 - t0))
-    if ! mline="$(measure_transcript "$path")"; then
-        die "measurement failed for $task/$variant/rep$rep"
-    fi
-    local in out cc cr ps cwt turns msgs model
-    read -r in out cc cr ps cwt turns msgs model <<<"$mline"
-    q="$(score_quality "$task")"
-    mech="$(mechanical_check "$task" "$must" "$path")"
-    printf '{"task":"%s","variant":"%s","rep":%d,"input_tokens":%s,"output_tokens":%s,"cache_creation_input_tokens":%s,"cache_read_input_tokens":%s,"protocol_sensitive":%s,"cost_weighted_total":%s,"turns":%s,"messages":%s,"wall_s":%d,"model":"%s","quality":%s,"mech_ok":%s}\n' \
-        "$task" "$variant" "$rep" "$in" "$out" "$cc" "$cr" "$ps" "$cwt" "$turns" "$msgs" "$wall" "$model" "$q" "$mech" \
-        >> "$RESULTS"
-}
-
-# --- resolve the task battery -----------------------------------------------
-resolve_tasks() {
-    if [ -z "$TASKS_ARG" ]; then printf '%s' "$TASKS_DEFAULT"; return; fi
-    if printf '%s' "$TASKS_ARG" | grep -qE '^[0-9]+$'; then
-        local n="$TASKS_ARG" i=0 out=""
-        for t in $TASKS_DEFAULT; do
-            i=$((i + 1)); [ "$i" -le "$n" ] && out="$out $t"
-        done
-        printf '%s' "${out# }"
-    else
-        printf '%s' "$TASKS_ARG" | tr ',' ' '
-    fi
-}
-
-# --- main --------------------------------------------------------------------
-# CLAUDE_VER resolved once above the experiment dispatch.
+# --- token-efficiency dry matrix --------------------------------------------
 printf '=== ab-comms-eval (dry-run): compose A/B fixture ===\n'
 setup_variants
-WEIGHTS_FILE="$ROOT/weights.json"
-
-RESULTS="$ROOT/results.jsonl"; : > "$RESULTS"
+RESULTS="$ROOT/results.jsonl"
 VERDICT="$ROOT/verdict.json"
-TASKS="$(resolve_tasks)"
-printf 'tasks: %s   reps: %s (max %s)   threshold: %s\n' "$TASKS" "$REPS" "$REPS_MAX" "${THRESHOLD:-<none: INCONCLUSIVE>}"
 
-# The run pins, taken before any cell: the battery the cells get, the commit the
-# harness runs at, and what each arm's session reads.
-write_battery "$ROOT/battery.json" "$TASKS" || die "could not write the battery file"
-BATTERY_SHA256="$(_sha256 "$ROOT/battery.json")"
+# Pin the revision and what each arm reads before the first cell. The matrix
+# pins its battery and uses this checkout's accounting owner in the same process.
 HARNESS_REVISION="$(harness_revision "$SRC")"
 COMPOSED_WITHOUT="$(composed_sha256 "$ROOT/runtime/bots/ab-without" "$(basename "$ROOT")")" \
     || die "could not pin what the WITHOUT arm reads"
 COMPOSED_WITH="$(composed_sha256 "$ROOT/runtime/bots/ab-with" "$(basename "$ROOT")")" \
     || die "could not pin what the WITH arm reads"
-
-# Run the paired matrix; extend one rep at a time to reps-max while any task
-# straddles the bar (the stopping rule). With the default (no threshold) every
-# task is INCONCLUSIVE immediately, so this settles in a single round.
-reps_done=0; R="$REPS"
-while :; do
-    for ((rep = reps_done + 1; rep <= R; rep++)); do
-        ti=0
-        for task in $TASKS; do
-            ti=$((ti + 1))
-            for variant in without with; do
-                run_cell "$task" "$ti" "$rep" "$variant"
-            done
-        done
-    done
-    reps_done="$R"
-    verdict_out="$(compute_verdict "$RESULTS" "$VERDICT" "$reps_done")"
-    any_straddle="$(printf '%s\n' "$verdict_out" | sed -n 's/^ANY_STRADDLE=//p' | tail -1)"
-    if [ "${any_straddle:-0}" = 1 ] && [ "$R" -lt "$REPS_MAX" ]; then
-        R=$((R + 1)); continue
-    fi
-    break
-done
-
-printf '\n=== verdict (reps=%s) ===\n' "$reps_done"
-printf '%s\n' "$verdict_out" | grep -v '^ANY_STRADDLE='
+PYTHONPATH="$SRC${PYTHONPATH:+:$PYTHONPATH}" python3 "$HARNESS/ab_comms_eval.py" "$ROOT" \
+    --tasks="$TASKS_ARG" --reps="$REPS" --reps-max="$REPS_MAX" \
+    --threshold="$THRESHOLD" --cost-threshold="$COST_THRESHOLD" \
+    --model="$MODEL_DRY" --claude-version="$CLAUDE_VER" \
+    --proto-hash="$PROTO_HASH" --proto-placeholder="$PROTO_PLACEHOLDER" \
+    --harness-revision="$HARNESS_REVISION" \
+    --composed-without="$COMPOSED_WITHOUT" --composed-with="$COMPOSED_WITH"
 
 # --- scaffolding wiring asserts (what --dry-run proves) ----------------------
 printf '\n=== scaffolding checks ===\n'

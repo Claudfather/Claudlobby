@@ -55,7 +55,7 @@ class _Box:
 
     @property
     def submitted(self):
-        return self.verdict in ("text", "chip") and self.enters >= self.needs
+        return self.verdict in ("text", "chip", "tail") and self.enters >= self.needs
 
     def read_box(self, package, destination, *, timeout=5, runner=None):
         return self.before
@@ -64,7 +64,7 @@ class _Box:
               runner=None):
         self.expects.append(expect)
         self.befores.append(before)
-        if self.verdict not in ("text", "chip"):
+        if self.verdict not in ("text", "chip", "tail"):
             return SimpleNamespace(verdict=self.verdict, pressed=False, match=None, reason=None)
         if self.submitted:
             return SimpleNamespace(verdict="not-held", pressed=False, match=None, reason=None)
@@ -260,6 +260,22 @@ def test_the_repair_is_a_fleet_event_with_its_match_and_every_look(active, monke
     assert data["receipt"] == "received"
 
 
+def test_a_tail_press_is_recorded_with_its_own_match(active, monkeypatch, capsys):
+    """A box taller than the pane (#3041): the repair is recorded as "tail", not as text."""
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    box = _Box(verdict="tail", match="tail")
+    _held(monkeypatch, box)
+    out = _send(capsys, root, expected=0)
+    repair = out["data"]["enter_repair"]
+    assert (repair["pressed"], repair["match"], repair["recording"]) == (1, "tail", "committed")
+    with sqlite3.connect(db_file(root)) as conn:
+        [(detail,)] = conn.execute("SELECT detail FROM events WHERE event = 'delivery_enter_repaired'"
+                                   ).fetchall()
+    data = json.loads(detail)["data"]
+    assert (data["match"], data["enters"]) == ("tail", 1)
+
+
 def test_the_repair_fact_is_listed_where_an_operator_looks(tmp_path):
     """`event list --type delivery_enter_repaired` shows the fact on the recipient,
     with its match and both looks. The door reads the plane through the active
@@ -306,6 +322,19 @@ LIVE_BUSY = _frame(f"[Claudlobby ordinary message] Message: {MSG} body", f"⟦pl
                    above=("✻ Transmogrifying…",))
 CHIP3 = _frame("[Pasted text #3 +2 lines]")
 EMPTY = _frame("")
+
+# A box taller than the pane (#3041): a "↑ N more" border stands in place of its first
+# rows, the prompt line among them; the rows in view are the message's tail.
+MARK = "─── ↑ 22 more " + "─" * 30 + " NAME-20261126-1600 ─"
+
+
+def _marked(*rows, above=("● Done.", "")):
+    return "\n".join([*above, MARK, *(f"  {row}" for row in rows), RULE, "",
+                      "  ⏵⏵ auto mode on · 3 shells"]) + "\n"
+
+
+TAIL = _marked("xxxx xxxx xx xxx.", f"the rest of the message ⟦plane:{MSG}⟧")
+TAIL_UNDER_PROMPT = _marked("xxxx", f"end ⟦plane:{MSG}⟧", above=(f"❯{NBSP}", ""))
 
 
 @contextmanager
@@ -441,6 +470,30 @@ def test_a_lone_chip_is_pressed_only_when_the_box_was_empty_before_the_send(befo
         assert log.read_bytes() == b""
 
 
+@pytest.mark.parametrize("expect", [None, "tail"], ids=["first-look", "second-look"])
+def test_the_native_look_presses_the_tail_of_a_box_taller_than_the_pane(expect):
+    """Its first rows out of view, the box ends with this message's trailer, the only
+    one in view, and was empty before the send: one Enter, the match "tail"."""
+    with _stub_pane(TAIL) as (destination, log, package):
+        outcome = message_transport.press_held_enter(package, destination(), message_id=MSG,
+                                                     expect=expect, before="empty", timeout=10)
+        time.sleep(0.5)
+        assert (outcome.verdict, outcome.pressed, outcome.match) == ("tail", True, "tail"), outcome
+        assert log.read_bytes() == b"\r"
+
+
+@pytest.mark.parametrize("before", ["held", "unknown", None])
+def test_a_tail_is_pressed_only_when_the_box_was_empty_before_the_send(before):
+    """The rows above the border are out of view, so, as for a chip, the look presses
+    only when the owner's read just before its send found the box empty."""
+    with _stub_pane(TAIL) as (destination, log, package):
+        outcome = message_transport.press_held_enter(package, destination(), message_id=MSG,
+                                                     before=before, timeout=10)
+        time.sleep(0.5)
+        assert (outcome.verdict, outcome.pressed) == ("tail-unproven", False), outcome
+        assert log.read_bytes() == b""
+
+
 def test_the_native_look_reads_only_the_exact_session():
     """vera's (b): asked for `work` while only `worker` exists, the look reads and
     presses nothing; a target matched by prefix would read the other pane."""
@@ -452,7 +505,9 @@ def test_the_native_look_reads_only_the_exact_session():
         assert log.read_bytes() == b""
 
 
-@pytest.mark.parametrize(("frame", "state"), [(HELD, "held"), (EMPTY, "empty")], ids=["held", "empty"])
+@pytest.mark.parametrize(("frame", "state"), [
+    (HELD, "held"), (EMPTY, "empty"), (TAIL, "held"), (TAIL_UNDER_PROMPT, "held"),
+], ids=["held", "empty", "tall-box", "tall-box-under-an-empty-prompt-line"])
 def test_read_box_says_whether_the_box_holds_text_before_a_send(frame, state):
     with _stub_pane(frame) as (destination, log, package):
         assert message_transport.read_box(package, destination(), timeout=10) == state

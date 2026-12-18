@@ -81,6 +81,23 @@ def test_a_box_held_under_a_running_turn_is_marked_from_its_first_tick(tmp_path)
     assert log.count("BUSY — ") == 3 and " HELD " not in log, log
 
 
+def test_held_input_defers_reload_without_typing(tmp_path):
+    """#2070. An old tool call does not make an unsubmitted draft idle."""
+    r = _rig(tmp_path)
+    _show(r, "input-held-cr.txt")
+    _age(r.data(".last-tool-call"), int(time.time()), HOUR)
+    pending = r.data(".reload-pending")
+    pending.touch()
+
+    r.tick()
+
+    assert " HELD " in r.log()
+    assert r.data(".held").is_file()
+    assert not r.data(".idle").exists()
+    assert pending.is_file()
+    assert r.keys() == []
+
+
 def test_a_hold_keeps_its_start_while_a_turn_begins_and_ends(tmp_path):
     """The hold is the box's, not the verdict's: text held with no turn
     running (HELD, no .held-turn), then a turn runs with the text still there

@@ -295,7 +295,8 @@ def _send_channels(context: Context, package: PackageResources,
                    trusted_tiers: Mapping[str, str], episode: str,
                    at: datetime, component: str, request_id: str,
                    timeout_per_channel: float, runner=None,
-                   label: str = "fleet-notify") -> RecordingAlertOutcome:
+                   label: str = "fleet-notify",
+                   channels: tuple[str, ...] = ("manager", "telegram")) -> RecordingAlertOutcome:
     """One exact, independent manager/Telegram carrier path for fleet alerts."""
     env, sender = _environment(context, manager, trusted_tiers)
     if sender is not None and sender.manager_why:
@@ -326,6 +327,9 @@ def _send_channels(context: Context, package: PackageResources,
             str(package.native / "lib-common.sh"), str(state), context.fleet.name]
     outcomes = []
     for channel in ("manager", "telegram"):
+        if channel not in channels:
+            outcomes.append(ChannelOutcome("unconfigured", None, "not_requested"))
+            continue
         deadline = time.monotonic() + timeout_per_channel
         fd, lock_state = _acquire_episode_lock(state, context.fleet.name, channel, deadline,
                                                 episode)
@@ -359,8 +363,10 @@ def _send_channels(context: Context, package: PackageResources,
 def send_fleet_notification(context: Context, package: PackageResources,
                             manager: TransportDestination, *, message: str,
                             event: str, request_id: str, at: datetime,
-                            trusted_tiers: Mapping[str, str], runner=None) -> RecordingAlertOutcome:
-    """Public fleet signal through the same recording-independent carriers."""
+                            trusted_tiers: Mapping[str, str], runner=None,
+                            channels: tuple[str, ...] = ("manager", "telegram")) -> RecordingAlertOutcome:
+    """Public fleet signal through the same recording-independent carriers; ``channels``
+    narrows it to the manager's pane for a notice the owner need not hear."""
     import hashlib
 
     _validate(context, package, manager)
@@ -375,7 +381,7 @@ def send_fleet_notification(context: Context, package: PackageResources,
     return _send_channels(context, package, manager, message=message,
                           trusted_tiers=trusted_tiers, episode=episode, at=at,
                           component=event, request_id=request_id,
-                          timeout_per_channel=8, runner=runner)
+                          timeout_per_channel=8, runner=runner, channels=channels)
 
 
 def clear_recording_degraded(context: Context, package: PackageResources,

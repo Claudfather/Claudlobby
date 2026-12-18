@@ -8,7 +8,7 @@ nightly on main, and on a push to main whose PR has no passing macOS result,
 as `supported (macos-latest, py3.11)`
 ([PR rules](test-suite.md)); and Ubuntu with
 Python 3.11 as `pytest`, on push to main only (#1945). Each supported
-platform's suite runs in four shards,
+platform's suite runs in shards (four on Linux, two on macOS, which runs three tests at a time),
 behind a gate job that carries its check name ([test-suite.md](test-suite.md)).
 These platforms do not expand our support promise.
 The only default-suite deselection remains the existing hook-command case
@@ -48,7 +48,7 @@ passed all three lanes at `6ff6ddff4133e2d7dda01a69e3003f6e9dcf037d`.
 The historical mutation driver remains available in that commit; it is not
 part of recurring CI. Each current checkout still runs the complete suite,
 including native cleanup regressions and the seven-case JUnit gate, across its
-shards, each within its job's limit (40 minutes on both platforms).
+shards, each within its job's limit (40 minutes on Linux and 50 on macOS).
 
 The checks must pass in the PR and then be selected as required checks in the
 repository's default-branch ruleset. Adding jobs alone does not enforce that

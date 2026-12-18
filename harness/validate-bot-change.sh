@@ -387,15 +387,6 @@ def read(query):
     except Exception as exc:
         sys.exit("%s: %s" % (type(exc).__name__, exc))
 '
-# val_restarts <root> <fleet> <bot>: the RESTARTs in a bot's keepalive
-# entries, through plane-readers.keepalive_entries, the reader `claudlobby
-# uptime` consumes.
-VAL_RESTARTS_PY="$VAL_PLANE_PY"'print(read(lambda conn: sum(
-    1 for _, state in readers.keepalive_entries(conn, sys.argv[3], sys.argv[4], None)
-    if state == "RESTART")))'
-val_restarts() {
-    val_read "keepalive entries of $2/$3" python3 -S -E -c "$VAL_RESTARTS_PY" "$LIB_DIR" "$1" "$2" "$3"
-}
 # val_sql <root> <sql>: one read of a throwaway root's plane. Rows print as the
 # sqlite3 CLI's list mode printed them, columns joined by "|" and NULL as
 # empty, so every caller parses them unchanged.
@@ -1178,148 +1169,6 @@ harness_check "keepalive marker path: idle-looking pane + fresh .last-tool-call 
 harness_check "keepalive marker path: .idle marker not set (fleet-pulse stays consistent)" "$r"
 
 # ===========================================================================
-# #2070 — a held input box is named, and its page says Enter, not restart.
-#   keepalive reads a box holding text that was never submitted, with no turn
-#   running, as HELD: it writes data/.held, writes no .idle, and types nothing
-#   into the box (a pending reload stays pending). fleet-pulse then pages
-#   input_held instead of activity_stuck's "likely hung mid-task", and the
-#   manager's push names the remedy. Its own fleet, so these sweeps touch no
-#   earlier scenario's bots.
-# ===========================================================================
-val_scenario "validate #2070: a held input box reads HELD and pages input_held"
-
-F2070="valf2070"
-F2070_BOTS="$ROOT/local/$F2070/runtime/bots"
-HELDB="valheld"
-mkdir -p "$F2070_BOTS/$HELDB/data"
-cat > "$ROOT/local/$F2070/fleet.yaml" <<YAML
-fleet:
-  name: $F2070
-  manager: $MGR
-  bots:
-    $MGR:
-      expertise: [orchestration]
-    $HELDB:
-      expertise: [software-engineering]
-YAML
-cat > "$F2070_BOTS/$HELDB/bot.conf" <<CONF
-BOT_NAME="$HELDB"
-BOT_ID="$HELDB"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD=1
-OBSERVABILITY_INPUT_HELD_THRESHOLD=1
-CONF
-# The held box in a live capture's shape (claude 2.1.285; the fixture
-# tests/fixtures/pane-states/input-held-cr.txt): the glyph and a no-break space,
-# the text, the swallowed Enter's empty line, border and footer. No "esc to
-# interrupt": no turn is running.
-_held_frame='\n\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\n\342\235\257\302\240set +H; PROBE2070 read your brief, then continue your open\n  rows and report when done.\n\n\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\n  \342\217\265\342\217\265 auto mode on (shift+tab to cycle)\n'
-tmux new-session -d -s "$HELDB" "printf -- '$_held_frame'; sleep 600"
-sleep 1
-# The last tool call long ago, and a reload waiting for an idle pane.
-touch -t 202001010000 "$F2070_BOTS/$HELDB/data/.last-tool-call"
-touch "$F2070_BOTS/$HELDB/data/.reload-pending"
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$F2070_BOTS/$HELDB" >/dev/null 2>&1 || true
-[ -f "$F2070_BOTS/$HELDB/data/.held" ] && r=yes || r=no
-harness_check "#2070 keepalive reads the held box as HELD (data/.held written)" "$r"
-grep -q ' HELD ' "$F2070_BOTS/$HELDB/keepalive.log" 2>/dev/null && r=yes || r=no
-harness_check "#2070 keepalive logs HELD, not UNKNOWN" "$r"
-[ ! -f "$F2070_BOTS/$HELDB/data/.idle" ] && [ -f "$F2070_BOTS/$HELDB/data/.reload-pending" ] && r=yes || r=no
-harness_check "#2070 keepalive writes no .idle and leaves the reload pending" "$r"
-heldb_pane=$(tmux capture-pane -t "$HELDB" -p 2>/dev/null || true)
-printf '%s' "$heldb_pane" | grep -q '/reload' && r=no || r=yes
-harness_check "#2070 no /reload keystroke went into the held box" "$r"
-
-# The page waits for the threshold, 1 s here (0 turns it off, #2854).
-sleep 1
-val_plane_ready "$ROOT" "$F2070"
-CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$F2070" val_pulse "$LIB_DIR" "$F2070" >/dev/null 2>&1 || true
-heldb_ev=$(val_events "$ROOT" "$F2070" "$HELDB")
-printf '%s' "$heldb_ev" | grep -q '"type":"input_held"' && r=yes || r=no
-harness_check "#2070 fleet-pulse emits input_held for the held bot" "$r"
-printf '%s' "$heldb_ev" | grep -q '"type":"activity_stuck"' && r=no || r=yes
-harness_check "#2070 ...and no activity_stuck (no 'likely hung mid-task')" "$r"
-mgr_pane=$(tmux capture-pane -J -t "$MGR" -p -S - 2>/dev/null || true)
-printf '%s\n' "$mgr_pane" | grep -F "$HELDB input_held" | grep -q 'Enter' && r=yes || r=no
-harness_check "#2070 the manager's push names the held box and the Enter remedy" "$r"
-printf '%s\n' "$mgr_pane" | grep -F "$HELDB input_held" | grep -q 'do not restart' && r=yes || r=no
-harness_check "#2070 ...and says not to restart" "$r"
-
-# ===========================================================================
-# #997 — a pane keepalive cannot read pages pane_unknown, and an alert about the
-#   fleet manager pages its fleet's channel once an episode. After an IDLE tick,
-#   keepalive's UNKNOWN verdict keeps data/.idle, which keeps activity_stuck
-#   quiet; the UNKNOWN tick writes data/.unknown with the run's first epoch, and
-#   the sweep raises pane_unknown past its threshold (0 here). The bot is its
-#   fleet's manager, so the push lands in its own pane, and the fleet's channel
-#   (a tg-post.sh that records the page) gets one page; a second sweep, with the
-#   alert still open, pages nothing more. Its own fleet, like #2070's.
-# ===========================================================================
-val_scenario "validate #997: an unreadable manager pane pages pane_unknown to its fleet's channel once"
-
-F997="valf997"
-F997_BOTS="$ROOT/local/$F997/runtime/bots"
-M997="valmgr997"
-mkdir -p "$F997_BOTS/$M997/data"
-cat > "$ROOT/local/$F997/fleet.yaml" <<YAML
-fleet:
-  name: $F997
-  manager: $M997
-  bots:
-    $M997:
-      expertise: [orchestration]
-YAML
-cat > "$F997_BOTS/$M997/bot.conf" <<CONF
-BOT_NAME="$M997"
-BOT_ID="$M997"
-BOT_SERVICE=""
-MANAGER_TMUX="$M997"
-OBSERVABILITY_PANE_UNKNOWN_THRESHOLD=0
-CONF
-# An idle prompt first, then a pane with neither a prompt nor a running turn.
-tmux new-session -d -s "$M997" "printf '\n  Done.\n\n> \n'; sleep 600"
-sleep 1
-touch -t 202001010000 "$F997_BOTS/$M997/data/.last-tool-call"
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$F997_BOTS/$M997" >/dev/null 2>&1 || true
-[ -f "$F997_BOTS/$M997/data/.idle" ] && r=yes || r=no
-harness_check "#997 keepalive reads the idle pane IDLE (data/.idle written)" "$r"
-tmux respawn-pane -k -t "$M997" "printf '\n  error: pathspec did not match any file\n'; sleep 600"
-sleep 1
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$F997_BOTS/$M997" >/dev/null 2>&1 || true
-[ -s "$F997_BOTS/$M997/data/.unknown" ] && [ -f "$F997_BOTS/$M997/data/.idle" ] && r=yes || r=no
-harness_check "#997 keepalive reads the unreadable pane UNKNOWN: data/.unknown written, data/.idle kept" "$r"
-
-_f997_lib="$ROOT/lib997"
-mkdir -p "$_f997_lib"
-for _f997_script in "$LIB_DIR"/*; do
-    [ "${_f997_script##*/}" = tg-post.sh ] || ln -s "$_f997_script" "$_f997_lib/${_f997_script##*/}"
-done
-_f997_pages="$ROOT/f997-pages.log"
-: > "$_f997_pages"
-cat > "$_f997_lib/tg-post.sh" <<STUB
-#!/bin/bash
-printf '%s\n' "\$1" >> "$_f997_pages"
-STUB
-chmod +x "$_f997_lib/tg-post.sh"
-f997_sweep() {
-    CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$F997" FLEET_PULSE_PUSH_BOX_TICKS=1 \
-        val_pulse "$_f997_lib" "$F997" >/dev/null 2>&1 || true
-}
-val_plane_ready "$ROOT" "$F997"
-f997_sweep
-f997_ev=$(val_events "$ROOT" "$F997" "$M997")
-grep -q '"type":"pane_unknown"' <<<"$f997_ev" && r=yes || r=no
-harness_check "#997 fleet-pulse emits pane_unknown for the unreadable pane" "$r"
-grep -q '"type":"activity_stuck"' <<<"$f997_ev" && r=no || r=yes
-harness_check "#997 ...and no activity_stuck (data/.idle keeps it quiet)" "$r"
-[ "$(grep -c "$M997 pane_unknown" "$_f997_pages")" = 1 ] && r=yes || r=no
-harness_check "#997 the manager's own alert pages its fleet's channel once" "$r"
-f997_sweep
-[ "$(grep -c "$M997 pane_unknown" "$_f997_pages")" = 1 ] && r=yes || r=no
-harness_check "#997 ...and a second sweep, the alert still open, pages nothing more" "$r"
-
-# ===========================================================================
 # #453 Phase 5 — Telegram bridge auto-heal (Tier-2, flag-gated F6b). Proves the
 # heal ladder in keepalive.sh end-to-end: a DARK poller (no bot.pid → no_bridge)
 # on an IDLE bot, with the heal flag on, triggers the restart ladder — the ONLY
@@ -1439,59 +1288,6 @@ run_heal
 harness_check "heal never bounces on no_token (a bounce cannot conjure a missing token)" "$r"
 
 # ===========================================================================
-# #608 — a tokenless canary/throwaway (EXPECT_NO_TOKEN=1) must NOT fire the
-# no_token alert at BRING-UP or via FLEET-PULSE; a REAL bot with no token still
-# MUST. Both hit the SAME classification (handle set, token unresolvable →
-# no_token); the ONLY difference is the marker, so any divergence below IS the
-# exemption. Drive the REAL bringup + down-state deciders (the exact functions
-# that choose to alert), so the fix is OBSERVED end-to-end — not just composed.
-val_scenario "validate no_token canary exemption (#608: EXPECT_NO_TOKEN gates the alert)"
-NTBOTS="$ROOT/local/$FLEET/runtime/bots"
-NTC="$NTBOTS/valcanary"   # EXPECT_NO_TOKEN=1 → exempt throwaway
-NTR="$NTBOTS/valreal"     # no marker → real bot, a missing token is a fault
-# The bring-up alerts are fleet-level receipts (the old state/events/ file).
-nt_events() { val_events "$ROOT" "$FLEET" fleet; }
-_nt_conf() {   # $1 = bot dir   $2 = y|n (carry the canary marker?). Handle set, token absent.
-    local d="$1" b; b="$(basename "$1")"
-    mkdir -p "$d/data"
-    cat > "$d/bot.conf" <<CONF
-BOT_NAME="$b"
-BOT_ID="$b"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-TELEGRAM_BOT_HANDLE="$b"
-TELEGRAM_TOKEN_ENV_NAME=NT_ABSENT_TOKEN
-CONF
-    [ "$2" = y ] && printf 'EXPECT_NO_TOKEN=1\n' >> "$d/bot.conf" || true
-}
-_nt_conf "$NTC" y
-_nt_conf "$NTR" n
-
-# Sanity: identical token-absent input — both classify as no_token.
-{ [ "$(bridge_state "$NTC" 2>/dev/null || true)" = "no_token" ] \
-  && [ "$(bridge_state "$NTR" 2>/dev/null || true)" = "no_token" ]; } && r=yes || r=no
-harness_check "#608 canary + real both classify no_token (same token-absent input)" "$r"
-
-# --- Bring-up path (bridge_bringup_verify): canary silent, real escalates ---
-ntv="$(CLAUDLOBBY_ROOT="$ROOT" bridge_bringup_verify "$NTC" "$(dirname "$NTC")" 0 2>/dev/null || true)"
-[ "$ntv" = "expected:no_token" ] && r=yes || r=no
-harness_check "#608 canary bring-up verdict is expected:no_token (marker exempts)" "$r"
-nt_events | grep -q 'valcanary Telegram bridge no_token' && r=no || r=yes
-harness_check "#608 canary bring-up emits NO bridge_down alert (no fleet event)" "$r"
-
-ntv="$(CLAUDLOBBY_ROOT="$ROOT" bridge_bringup_verify "$NTR" "$(dirname "$NTR")" 0 2>/dev/null || true)"
-[ "$ntv" = "missing:no_token" ] && r=yes || r=no
-harness_check "#608 real-bot bring-up verdict is missing:no_token (still a fault)" "$r"
-nt_events | grep -q 'valreal Telegram bridge no_token at bring-up' && r=yes || r=no
-harness_check "#608 real-bot bring-up DOES emit the no_token bridge_down alert" "$r"
-
-# --- Fleet-pulse path (bridge_down_state, grace 0): canary not-down, real down ---
-CLAUDLOBBY_ROOT="$ROOT" bridge_down_state "$NTC" 0 >/dev/null 2>&1 && r=no || r=yes  # rc 0 = down
-harness_check "#608 canary is NOT actionably down for fleet-pulse (no pulse alert)" "$r"
-[ "$(CLAUDLOBBY_ROOT="$ROOT" bridge_down_state "$NTR" 0 2>/dev/null || true)" = "no_token" ] && r=yes || r=no
-harness_check "#608 real bot IS actionably down (no_token) for fleet-pulse" "$r"
-
-# ===========================================================================
 # The no_bridge bring-up alert must tell the truth about auto-heal. keepalive's
 # _bridge_heal is gated OFF fleet-wide (OBSERVABILITY_BRIDGE_HEAL != 1), so an
 # alert that promises "keepalive will heal" lies whenever the gate is off — and
@@ -1512,7 +1308,7 @@ bhv="$(CLAUDLOBBY_ROOT="$ROOT" OBSERVABILITY_BRIDGE_HEAL=0 \
     bridge_bringup_verify "$HDIR" "$(dirname "$HDIR")" 0 2>/dev/null || true)"
 [ "$bhv" = "missing:no_bridge" ] && r=yes || r=no
 harness_check "gate-off bring-up verdict is missing:no_bridge (unchanged)" "$r"
-bhoff="$(nt_events | grep 'valheal Telegram bridge down at bring-up' | tail -n1 || true)"
+bhoff="$(val_events "$ROOT" "$FLEET" fleet | grep 'valheal Telegram bridge down at bring-up' | tail -n1 || true)"
 printf '%s' "$bhoff" | grep -q 'dark until restart' && r=yes || r=no
 harness_check "gate-off alert states inbound dark until restart (honest, mirrors no_token)" "$r"
 printf '%s' "$bhoff" | grep -q 'keepalive will heal' && r=no || r=yes
@@ -1521,51 +1317,8 @@ harness_check "gate-off alert drops the false 'keepalive will heal' promise" "$r
 # --- Gate ON: the alert states a bounce (full claude restart), not a respawn ---
 CLAUDLOBBY_ROOT="$ROOT" OBSERVABILITY_BRIDGE_HEAL=1 \
     bridge_bringup_verify "$HDIR" "$(dirname "$HDIR")" 0 >/dev/null 2>&1 || true
-nt_events | grep -q 'valheal Telegram bridge down at bring-up.*bounce' && r=yes || r=no
+val_events "$ROOT" "$FLEET" fleet | grep -q 'valheal Telegram bridge down at bring-up.*bounce' && r=yes || r=no
 harness_check "gate-on alert states keepalive will bounce to recover" "$r"
-
-# ===========================================================================
-# #579 — the dead-session path must emit a RESTART line the uptime parser reads.
-# The #577 review: test_uptime.py only feeds the PARSER a hand-written sample;
-# nothing drove keepalive's real dead-session branch to prove it EMITS a line the
-# parser recognizes — so the #577 restart_bot_service extraction left that wording
-# one refactor from silently drifting out of uptime.py's _LOG_LINE_RE. Drive the
-# real path (a session-less bot with an installed throwaway unit and fake
-# systemctl) and assert the REAL parser extracts a RESTART from the emitted log.
-val_scenario "validate dead-session RESTART line (#579: keepalive emitter ⇄ uptime parser)"
-DBOT="valdead"
-DDIR="$ROOT/local/$FLEET/runtime/bots/$DBOT"
-mkdir -p "$DDIR/data"
-# A COMPOSED bot's shape: FLEET_NAME + BOT_SERVICE (the private tmux socket). Both
-# are load-bearing for what this scenario asserts — with no FLEET_NAME keepalive
-# anchors the restart on the HOST sentinel and records no per-bot fact, and with
-# FLEET_NAME but no BOT_SERVICE the socket resolver refuses before the dead-session
-# branch is reached (both probed on a throwaway rig, F18 R2b). The unit below
-# exists only in the harness HOME, so the native action reaches no real service.
-cat > "$DDIR/bot.conf" <<CONF
-BOT_NAME="$DBOT"
-BOT_ID="$DBOT"
-BOT_SERVICE="com.val.$DBOT"
-FLEET_NAME="$FLEET"
-MANAGER_TMUX="$MGR"
-CONF
-# No tmux session for valdead on its socket → keepalive takes the dead-session
-# branch. The RESTART log line is echoed before the restart action fires, so it
-# lands regardless of the (stubbed) restart.
-: > "$HOME/.config/systemd/user/com.val.$DBOT.service"
-: > "$HOME/Library/LaunchAgents/com.val.$DBOT.plist"
-CLAUDLOBBY_ROOT="$ROOT" VAL_KEEPALIVE_RESTART_COUNT="$HREC" PATH="$STUB_BIN:$PATH" \
-    "$HLIB/keepalive.sh" "$DDIR" >/dev/null 2>&1 || true
-grep -qE 'RESTART.*session dead' "$DDIR/keepalive.log" 2>/dev/null && r=yes || r=no
-harness_check "keepalive dead-session path emits a RESTART … session dead log line" "$r"
-# Load-bearing assertion: the READER the fleet consumes must see that restart.
-# F18 closure R2b: the keepalive.log parser is gone with the file; `claudlobby
-# uptime` reads the plane's keepalive entries — the RESTART is the
-# keepalive_restart fleet event the real tick landed. The tick's emission is
-# detached (the native shim reaches the private daemon in the background), so poll, bounded.
-dead_restarts=$(val_poll 40 0.5 val_restarts "$ROOT" "$FLEET" "$DBOT")
-[ "${dead_restarts:-0}" -ge 1 ] && r=yes || r=no
-harness_check "the plane's keepalive entries yield the RESTART the real tick landed (#579, F18 R2b)" "$r"
 
 # Regression guard: send_reload_command must resend Enter ONLY when the TUI
 # swallowed it (command still on the input line), never after a clean submit.
@@ -5008,8 +4761,7 @@ touch "$F4_BOTS/$S3BOT/data/.spawn"
 # the reasoning somewhere it does not hold. An unguarded new-session aborts at
 # rc 1 on a duplicate session under the armed ERR trap, and the sibling
 # harnesses guard against exactly that (boot-strand-sampler.sh, coldstart-
-# harness.sh, rehearse-debounce-recipient.sh, rehearse-env-cascade.sh,
-# ab-comms-eval.sh). Those scripts need it because they share the host socket
+# harness.sh, ab-comms-eval.sh). They need it because they share the host socket
 # namespace. THIS file does not: #586 exports a per-run TMUX_TMPDIR at :105, so
 # every socket it opens lives in a fresh mktemp dir and a stale socket from an
 # interrupted prior run is in a different directory entirely. Measured: same

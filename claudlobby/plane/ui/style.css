@@ -103,6 +103,8 @@ h2 .hint { text-transform: none; letter-spacing: 0; }
 .msg .who time { color: var(--dim); font-size: 11px; margin-left: auto; }
 .msg .body { white-space: pre-wrap; word-break: break-word; font-size: 13px;
              color: var(--ink); }
+.msg .body ul.md-list { margin: 4px 0; padding-left: 18px; white-space: normal; }
+.msg .body code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .msg .body.redacted { color: var(--dim); font-style: italic; }
 .msg .report-status { font-size: 12px; font-weight: 600; margin: 5px 0; }
 .report-status.completed { color: var(--ok); }
