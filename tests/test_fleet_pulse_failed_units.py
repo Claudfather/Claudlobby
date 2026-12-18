@@ -228,7 +228,8 @@ def test_an_unbound_sweep_refuses_before_any_read_or_effect(host):
     assert host.recorded() == [] and host.pages() == [] and host.keys("F.units_failed") == []
 
 
-@pytest.mark.parametrize("refused", [None, "--escalation", "--escalated", "missing_conf", "all_stopped", "unknown_stop", "service_read"])
+@pytest.mark.parametrize("refused", [None, "--escalation", "--escalated", "missing_conf", "all_stopped", "unknown_stop", "service_read",
+                                       "route", "window", "no_route"])
 def test_pulse_completion_requires_managed_members_and_readers(host, refused):
     """A dark reader still pages and exits cleanly, but cannot verify work."""
     directory, suffix = (("Library/LaunchAgents", "plist") if platform.system() == "Darwin"
@@ -243,6 +244,19 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
         # The global failed-unit read still succeeds if one live lookup fails.
         failure = "com.t.b1" if refused == "service_read" else ""
         common.write(f'service_is_active() {{ [ "$1" != "{failure}" ]; }}\n')
+    if refused in ("route", "window", "no_route"):
+        configured = refused != "no_route"
+        if refused == "window":
+            clock = host.bin / "date"
+            clock.write_text('#!/bin/sh\ncase "$*" in *"17 minutes"*|*"-v-17M"*) exit 1 ;; esac\nexec /bin/date "$@"\n')
+            clock.chmod(0o755)
+        result = Host.sweep(host, "F", FLEET_PULSE_ESCALATION_WINDOW="17",
+                            FLEET_PULSE_ESCALATION_CHAT_ID="-1001234567890" if configured else "",
+                            FLEET_PULSE_ESCALATION_STATE_DIR=str(host.tmp / "sender") if refused == "window" else "")
+        if refused == "route":
+            assert "target REFUSED" in result.stderr
+        assert ("done" in observed.read_text().splitlines()) == (not configured)
+        return
     if refused == "all_stopped":
         for bot in ("b1", "b2"):
             (units / f"com.t.{bot}.{suffix}").unlink()

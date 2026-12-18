@@ -650,6 +650,7 @@ fi
 # holds; cleared the moment the pair resolves.
 _target_refused_page() { emit_failure_alert "$BOTS_DIR" "alert_target_refused" "$1"; }
 if [ -n "${_alert_refusal:-}" ]; then
+    unset CLAUDLOBBY_JOB_FD
     debounce_notify "$state_dir" "$fleet" alert_target_refused _target_refused_page \
         "fleet-pulse escalation for ${fleet}: ${_alert_refusal}" "" 86400 || true
 else
@@ -1708,6 +1709,9 @@ if [ -n "$_ESCALATION_CHAT_ID" ]; then
                 fi
             done
         fi
+    else
+        # A later summary read cannot stand in for the escalation window.
+        unset CLAUDLOBBY_JOB_FD
     fi
 fi
 
