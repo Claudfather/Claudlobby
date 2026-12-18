@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import call_script_fn
+from tests.conftest import call_script_fn, constructed_env, load_lib_module
 
 
 REPO_DIR = Path(__file__).resolve().parent.parent
@@ -193,24 +193,94 @@ def _sourced_fn(call, **values):
     return call_script_fn(SCRIPT, call, env={**os.environ, **values}).strip()
 
 
+def test_real_token_efficiency_refused_before_composition_or_version_probe(tmp_path):
+    claude = tmp_path / "claude"
+    claude.write_text('#!/bin/sh\ntouch "$HOME/claude-called"\nexit 97\n')
+    claude.chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(SCRIPT)], capture_output=True, text=True,
+        env=constructed_env(
+            AB_EVAL_REAL="1", HOME=tmp_path, PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+        ),
+    )
+    assert result.returncode == 1
+    assert "real mode (AB_EVAL_REAL=1) is REFUSED" in result.stderr
+    assert "compose A/B fixture" not in result.stdout
+    assert not (tmp_path / "claude-called").exists()
+
+
+def test_straddling_matrix_extends_by_one_pair_until_cap(tmp_path, monkeypatch):
+    matrix = load_lib_module("ab_comms_eval", directory="harness")
+    compute = matrix.verdict.compute
+    rounds = []
+
+    # Supply scores only to the judge. These synthetic pairs straddle 17.3%
+    # through four reps, exercising both extension and the terminal decision.
+    def scored_verdict(rows, **kwargs):
+        rounds.append(kwargs["reps_now"])
+        scored = [dict(row, quality={"gate": "pass"}) for row in rows]
+        return compute(scored, **kwargs)
+
+    monkeypatch.setattr(matrix.verdict, "compute", scored_verdict)
+    (tmp_path / ".claudlobby-harness-root").write_text(str(tmp_path.resolve()))
+    matrix.main([
+        str(tmp_path), "--tasks", "1", "--reps", "2", "--reps-max", "4",
+        "--threshold", "0.173", "--cost-threshold", "0", "--model", "dry",
+        "--claude-version", "dry-run", "--proto-hash", "test", "--proto-placeholder", "1",
+        "--harness-revision", "", "--composed-without", "one", "--composed-with", "two",
+    ])
+    assert rounds == [2, 3, 4]
+    rows = (tmp_path / "results.jsonl").read_text().splitlines()
+    assert [(r["rep"], r["variant"]) for r in map(json.loads, rows)] == [
+        (rep, arm) for rep in range(1, 5) for arm in ("without", "with")
+    ]
+    doc = json.loads((tmp_path / "verdict.json").read_text())
+    assert doc["pins"]["reps"] == 4
+    assert doc["overall"] == "INCONCLUSIVE"
+    assert doc["per_task"][0]["reason"] == "CI straddles the bar at reps-max"
+
+
 @pytest.mark.usefixtures("_selected_built_cli")
 class TestDryRun:
     def test_exits_zero_all_checks_pass_verdict_inconclusive(self):
-        r = _run("--dry-run", "--keep", "--tasks", "2", "--reps", "2")
+        r = _run("--dry-run", "--keep", "--tasks", "T4,T1", "--reps", "2")
         assert r.returncode == 0, r.stderr + r.stdout
         assert "ALL SCAFFOLDING CHECKS PASSED" in r.stdout
         assert " FAIL " not in r.stdout  # every scaffolding check passed
         assert "no CLAUDE_CONFIG_DIR auth touched (zero model calls)" in r.stdout
-        root = _kv(r.stdout, "ROOT")
+        root = Path(_kv(r.stdout, "ROOT"))
         results = Path(_kv(r.stdout, "RESULTS"))
         verdict = Path(_kv(r.stdout, "VERDICT"))
         try:
             body = results.read_text()
             assert '"variant":"with"' in body and '"variant":"without"' in body
+            rows = [json.loads(line) for line in body.splitlines()]
+            assert [(row["rep"], row["task"], row["variant"]) for row in rows] == [
+                (rep, task, variant) for rep in (1, 2) for task in ("T4", "T1")
+                for variant in ("without", "with")
+            ]
+            assert [(row["protocol_sensitive"], row["cost_weighted_total"]) for row in rows] == [
+                (4840, 12960), (4018, 10693), (6440, 17210), (5354, 14199),
+                (4880, 13170), (4028, 10753), (6480, 17420), (5364, 14259),
+            ]
+            battery = json.loads((root / "battery.json").read_text())["tasks"]
+            assert [task["id"] for task in battery] == ["T4", "T1"]
+            for row in rows:
+                index = 1 if row["task"] == "T4" else 2
+                cell = f"t{index}-{row['variant']}-r{row['rep']}"
+                path = root / "transcripts" / f"{cell}.jsonl"
+                user, assistant = map(json.loads, path.read_text().splitlines())
+                assert user["message"]["content"] == battery[index - 1]["dispatch"]
+                assert assistant["sessionId"] == f"dry-{cell}"
+                assert assistant["message"]["model"] == row["model"] == "claude-opus-4-8-DRYRUN"
+                assert (row["messages"], row["turns"], row["mech_ok"]) == (2, 1, True)
+                assert row["quality"] == {"gate": "unscored", "scorer": "stub", "note": "F2-pending"}
             d = json.loads(verdict.read_text())
             # INCONCLUSIVE by construction; both axes + pins present; no ratified T.
             assert d["overall"] == "INCONCLUSIVE"
             assert d["pins"]["threshold"] is None
+            assert d["pins"]["claude_version"] == "dry-run"
+            assert d["pins"]["weights"] == json.loads((root / "weights.json").read_text())
             assert d["pins"]["weights"]["output"] == 5.0
             axes = d["per_task"][0]
             assert "protocol_sensitive" in axes and "cost_weighted_total" in axes

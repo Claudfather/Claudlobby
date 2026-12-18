@@ -12,8 +12,13 @@
 <header>
   <h1>Claudfather</h1>
   <nav id="view-nav" aria-label="Workspace views">
-    <button class="pill ghost on" data-view="channel" type="button">Rooms</button>
-    <button class="pill ghost" data-view="tasks" type="button">Tasks</button>
+    <button class="pill ghost on" data-view="channel" id="tab-rooms" type="button">Rooms</button>
+    <button class="pill ghost" data-view="tasks" id="tab-tasks" type="button">Tasks</button>
+    <button class="pill ghost" id="tab-fleets" type="button">Fleets</button>
+    <button class="pill ghost" id="tab-hosts" type="button">Hosts<span class="tab-attention" hidden> · Check</span></button>
+    <button class="pill ghost" id="tab-projects" type="button">Projects</button>
+    <button class="pill ghost" id="tab-bots" type="button">Bots</button>
+    <button class="pill ghost" id="tab-connectors" type="button">Connectors</button>
     <details class="workspace-tools"><summary>More</summary>
       <button class="pill ghost" data-view="grid" type="button">All agents</button>
       <button class="pill ghost" data-view="fleet" type="button">Team details</button>
@@ -62,10 +67,15 @@
         <button id="mission-status" type="button" hidden>Check operation status</button>
         <button id="mission-close" type="button">Close</button>
       </dialog>
-      <button id="room-options" class="pill ghost" type="button">Filters &amp; teams</button>
+      <button id="room-options" class="pill ghost" type="button">Filter<span class="room-options-arrow"> ▾</span></button>
       <span class="room-latest"><span id="room-latest-status" role="status"></span><button id="room-latest" type="button" class="pill ghost" hidden>Jump to latest</button></span>
       <input id="search" type="search" placeholder="Search recorded activity…" aria-label="search the channel" autocomplete="off">
     </div>
+    <section id="tab-page" aria-labelledby="tab-page-title" hidden>
+      <h2 id="tab-page-title"></h2>
+      <p id="tab-page-lede"></p>
+      <p id="tab-page-empty" role="status" hidden></p>
+    </section>
     <div id="room-history-status" role="status"></div>
     <div id="room-focus"></div>
     <div class="scroll" id="search-results" hidden></div>

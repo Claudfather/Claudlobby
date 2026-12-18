@@ -85,6 +85,7 @@ def _code(text: str) -> str:
 # Each shell writer and the argument (1-based) that carries its type.
 SHELL_WRITERS = {
     "emit_fleet_event": 1,
+    "fleet_event_commit": 1,
     "emit_failure_alert": 2,
     "emit_fleet_notice": 2,
     "notify_currency": 2,
@@ -111,6 +112,7 @@ VARIABLE_TYPES = {
 # scanned too, so the type is checked where it is written as a literal.
 FORWARDED_TYPES = {
     (RS + "lib-common.sh", "emit_fleet_event", '"$event_type"'): ("_emit_fleet_signal",),
+    (RS + "lib-common.sh", "emit_fleet_event", '"$@"'): ("fleet_event_commit",),
     (RS + "lib-common.sh", "_emit_fleet_signal", '"$2"'):
         ("emit_failure_alert", "emit_fleet_notice"),
     (RS + "lib-common.sh", "emit_fleet_notice", '"$etype"'): ("notify_currency",),
