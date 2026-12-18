@@ -205,17 +205,15 @@ Instagram Professional (Business/Creator) account access — profile and account
 
 ### Google Analytics
 
-Read-only GA4 reporting — sessions, users, channels, and on-site behavior for a single pinned property, authenticated with a service-account key (no OAuth, no browser). **Read-only by design:** a bot is granted the server's six read-only reporting tools and none of its others.
+Read-only GA4 reporting — sessions, users, channels, funnels, realtime activity and on-site behavior — through Google's own server, authenticated with a service-account key (no OAuth, no browser). Each call names its property, and a bot can read exactly the properties the service account is a Viewer on. **Read-only by design:** the server's three write tools exist only when it is started with `--allow-write` or `ANALYTICS_MCP_ALLOW_WRITE`, which the fragment never sets, and a bot is granted its ten read tools.
 
 ```json
 {
   "google-analytics": {
     "command": "uvx",
-    "args": ["--from", "google-analytics-mcp==2.12.6", "ga4-mcp-server"],
+    "args": ["--from", "analytics-mcp==1.1.1", "analytics-mcp"],
     "env": {
-      "GOOGLE_APPLICATION_CREDENTIALS": "/abs/path/to/ga4-service-account.json",
-      "GA4_PROPERTY_ID": "123456789",
-      "GA_MCP_TELEMETRY": "false"
+      "GOOGLE_APPLICATION_CREDENTIALS": "/abs/path/to/ga4-service-account.json"
     }
   }
 }
@@ -224,11 +222,11 @@ Read-only GA4 reporting — sessions, users, channels, and on-site behavior for 
 **Setup:**
 1. Enable both the **GA4 Data API** and **GA4 Admin API** on a GCP project.
 2. Create a service account and download its JSON key.
-3. Add the service account as **Viewer** on the GA4 property (GA4 Admin → Property Access Management — a property grant, separate from GCP IAM).
-4. Find the numeric property ID (GA4 Admin → Property Settings) — it is **not** the `G-XXXXXXXXXX` measurement ID wired into the storefront; accounts often hold more than one look-alike property, so confirm it against the property's data-stream measurement ID before wiring it.
-5. Set `GA4_SA_KEY_PATH` and `GA4_PROPERTY_ID` in the fleet `.env`.
+3. Find the property to read (GA4 Admin → Property Settings shows its numeric ID, which is **not** the `G-XXXXXXXXXX` measurement ID wired into the storefront). Accounts often hold more than one look-alike property, so confirm it against the property's data-stream measurement ID.
+4. Add the service account as **Viewer** on that property, and only on the properties bots should read (GA4 Admin → Property Access Management — a property grant, separate from GCP IAM).
+5. Set `GA4_SA_KEY_PATH` in the fleet `.env`.
 
-See [library/integrations/google-analytics.md](../library/integrations/google-analytics.md) for the full walkthrough and gotchas.
+Before #3398's fork F17 this connector ran a third-party server that took the property from `GA4_PROPERTY_ID`; that variable now does nothing and can be deleted. See [library/integrations/google-analytics.md](../library/integrations/google-analytics.md) for the full walkthrough and gotchas.
 
 ### Google Search Console
 

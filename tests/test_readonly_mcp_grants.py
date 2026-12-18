@@ -398,8 +398,21 @@ class TestShippedLibraryContent:
             "search_hashtag",
             "business_discovery",
         },
-        # GA4: keyword schema search over dimension/metric names (read).
-        "google-analytics": {"search_schema"},
+        # GA4 (analytics-mcp 1.1.1): four reports. Each confirmed read-only in
+        # the pinned wheel's source, where each tool is annotated readOnlyHint
+        # and only calls the GA4 Data API's report methods:
+        #   run_report             -> data_v1beta.BetaAnalyticsDataClient.run_report
+        #   run_realtime_report    -> data_v1beta.BetaAnalyticsDataClient.run_realtime_report
+        #   run_conversions_report -> data_v1alpha.AlphaAnalyticsDataClient.run_report
+        #   run_funnel_report      -> data_v1alpha.AlphaAnalyticsDataClient.run_funnel_report
+        # The server asks Google only for the analytics.readonly scope unless
+        # started with --allow-write, which the fragment never passes.
+        "google-analytics": {
+            "run_report",
+            "run_realtime_report",
+            "run_funnel_report",
+            "run_conversions_report",
+        },
         # posthog uses <resource>-<action> naming; none fit get_*/list_*.
         "posthog": {
             "organizations-get",

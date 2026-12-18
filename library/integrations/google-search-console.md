@@ -86,7 +86,7 @@ Never set `GSC_ALLOW_DESTRUCTIVE=true`, and never add a write tool to a bot's
   JSON key. Keep it **outside git** (e.g. `local/<fleet>/.secrets/<name>.json`,
   `chmod 600`). **Never commit the key or print its contents.** To reuse the GA4
   service account, point `GSC_SA_KEY_PATH` at the *same* file as `GA4_SA_KEY_PATH`.
-- **No property env var.** Unlike GA4, the property is not pinned by env — each tool
+- **No property env var.** As with GA4, the property is not pinned by env — each tool
   call takes a `site_url` argument (`https://example.com/` for a URL-prefix property,
   or `sc-domain:example.com` for a domain property). The SA only sees properties it
   was added to, which is the natural guardrail on which sites a bot can read.
