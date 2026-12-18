@@ -101,8 +101,9 @@ rr_list_fleets() {
 # this driver automatically when that policy moves.
 #
 # The +120 margin covers what happens between the restart instant (when this
-# window starts) and the launcher's poll: pre-stop-handoff, spin-up, the tmux
-# session spawn, and the poller's own settle after the poll returns.
+# window starts) and the launcher's poll: spin-up, the tmux session spawn, and
+# the poller's own settle after the poll returns. No handoff runs in it: bot
+# restart takes its native checkpoint before the window starts.
 # --ceiling still wins: an operator who names a number means it.
 rr_bot_ceiling() {
     local bot_dir="$1" rc_s
