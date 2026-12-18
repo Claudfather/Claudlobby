@@ -422,7 +422,7 @@ def capture(bot_dir, label, tmpdir, account, adapter, payload, *, caller):
     # The payload names the session's current directory, which follows its shell
     # into a checkout. The receipt keeps the bot directory a resume starts in.
     if (not isinstance(payload, dict) or payload.get("hook_event_name") != "SessionStart"
-            or payload.get("source") not in {"startup", "resume", "clear", "compact"}
+            or payload.get("source") not in {"startup", "resume", "clear", "compact", "fork"}
             or not _uuid(payload.get("session_id")) or not _inside(payload.get("cwd"), bot_dir)):
         raise NativeSessionError("unsupported native SessionStart identity")
     current = observe(adapter, bot_dir, label, tmpdir, caller=caller)
@@ -430,7 +430,10 @@ def capture(bot_dir, label, tmpdir, account, adapter, payload, *, caller):
     if prior["pending"]:
         if payload["session_id"] != prior["session_id"]:
             raise NativeSessionError("SessionStart does not match the retained launch identity")
-    elif prior["process"] != current["process"] or (payload["source"] != "clear" and payload["session_id"] != prior["session_id"]):
+    # The recorded process may change its own conversation (/clear, an in-pane
+    # /resume, a fork), and the receipt follows it (#2697); a compaction never does.
+    elif (prior["process"] != current["process"]
+          or (payload["source"] in {"startup", "compact"} and payload["session_id"] != prior["session_id"])):
         raise NativeSessionError("SessionStart does not belong to the recorded native process")
     from .isolation import transcript_slug
     transcript = account / "projects" / transcript_slug(bot_dir) / (payload["session_id"] + ".jsonl")

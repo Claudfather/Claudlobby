@@ -138,9 +138,13 @@ def test_exact_session_continues_despite_newer_decoy_and_requires_matching_captu
     assert all(args[3:] != ("", "start") for _, args in b.adapter.calls)
 
 
-def test_clear_rotates_identity_only_inside_the_recorded_process(bound):
+@pytest.mark.parametrize("source", ["clear", "resume", "fork"])
+def test_clear_resume_or_fork_rotates_identity_only_inside_the_recorded_process(bound, source):
+    # An in-pane /clear, /resume or fork changes the conversation on screen. The
+    # receipt follows it, so the next plain restart continues that one (#2697).
     b = bound
-    payload = session_start(b.bot, b.account, OTHER, source="clear")
+    payload = session_start(b.bot, b.account, OTHER, source=source)
+    Path(payload["transcript_path"]).write_bytes(b"the conversation now on screen\n")
     native.capture(b.bot, b.label, b.tmpdir, b.account, b.adapter, payload, caller=123)
     assert native.read(b.bot)["session_id"] == OTHER
     assert b.adapter.calls[-1][1][-1] == "123"
@@ -148,8 +152,21 @@ def test_clear_rotates_identity_only_inside_the_recorded_process(bound):
     b.adapter.pid += 1
     with pytest.raises(native.NativeSessionError, match="recorded native process"):
         native.capture(b.bot, b.label, b.tmpdir, b.account, b.adapter,
-                       session_start(b.bot, b.account, SID, source="clear"), caller=123)
+                       session_start(b.bot, b.account, SID, source=source), caller=123)
     assert (b.bot / "data" / native.NAME).read_bytes() == before
+    assert native.launch(b.bot, b.label, b.tmpdir, b.account) == ("resume", OTHER)
+
+
+@pytest.mark.parametrize("source", ["compact", "startup"])
+def test_a_compaction_or_startup_never_changes_the_recorded_identity(bound, source):
+    b = bound
+    payload = session_start(b.bot, b.account, OTHER, source=source)
+    Path(payload["transcript_path"]).write_bytes(b"another conversation\n")
+    before = (b.bot / "data" / native.NAME).read_bytes()
+    with pytest.raises(native.NativeSessionError, match="recorded native process"):
+        native.capture(b.bot, b.label, b.tmpdir, b.account, b.adapter, payload, caller=123)
+    assert (b.bot / "data" / native.NAME).read_bytes() == before
+    assert native.launch(b.bot, b.label, b.tmpdir, b.account) == ("resume", b.receipt["session_id"])
 
 
 def test_headless_or_foreign_hook_cannot_replace_retained_identity(bound):
@@ -191,18 +208,24 @@ def test_session_working_below_the_bot_directory_is_captured_and_resumed(bound, 
 
 
 @pytest.mark.parametrize("where", ["parent", "another bot", "name-prefix sibling", "unrelated",
-                                   "dot-dot escape", "symlink out", "relative", "missing", "nul byte"])
-def test_session_outside_the_bot_directory_is_refused_before_observation(bound, tmp_path, where):
+                                   "dot-dot escape", "symlink out", "relative", "missing", "nul byte",
+                                   "dot-dot inside", "symlink inside"])
+def test_session_outside_or_redirected_in_the_bot_directory_is_refused_before_observation(bound, tmp_path, where):
+    # The bot directory or one below it, named without redirection: a `..` or a
+    # symlink is refused even where it stays inside (#2697).
     b = bound
     elsewhere, another = tmp_path / "elsewhere", b.bot.parent / "another-bot"
-    for directory in (elsewhere, another, b.bot / "projects", Path(str(b.bot) + "-two")):
+    for directory in (elsewhere, another, b.bot / "projects", Path(str(b.bot) + "-two"), b.bot / "memory"):
         directory.mkdir(exist_ok=True)
     (b.bot / "projects" / "link").symlink_to(elsewhere, target_is_directory=True)
+    (b.bot / "projects" / "inner").symlink_to(b.bot / "memory", target_is_directory=True)
     cwd = {"parent": str(b.bot.parent), "another bot": str(another),
            "name-prefix sibling": str(b.bot) + "-two", "unrelated": str(elsewhere),
            "dot-dot escape": str(b.bot / "projects" / ".." / ".." / "another-bot"),
            "symlink out": str(b.bot / "projects" / "link"), "relative": "projects",
-           "missing": None, "nul byte": str(b.bot / "projects") + "\0"}[where]
+           "missing": None, "nul byte": str(b.bot / "projects") + "\0",
+           "dot-dot inside": str(b.bot / "projects" / ".." / "memory"),
+           "symlink inside": str(b.bot / "projects" / "inner")}[where]
     payload = {**session_start(b.bot, b.account, b.receipt["session_id"], source="compact"), "cwd": cwd}
     if cwd is None:
         del payload["cwd"]
