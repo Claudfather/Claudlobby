@@ -1258,16 +1258,6 @@ def _validate_bots(
                         f"run claudlobby host github-app setup (its config-file fallback "
                         f"covers operator/cron shells only, never bot sessions)"
                     )
-                if var_name in bot.env:
-                    report.warn(
-                        "github-app",
-                        f"bot '{bot_name}': bot-tier env overrides {var_name} — "
-                        f"all bots on this host share ONE git credential-cache "
-                        f"daemon keyed only by URL, so a per-bot installation "
-                        f"override can cross-serve another installation's cached "
-                        f"token with zero symptoms (D4); App credentials are "
-                        f"fleet-tier in v1"
-                    )
             if bool(app.slug) != bool(app.bot_user_id):
                 have, need = (
                     ("slug", "bot_user_id") if app.slug else ("bot_user_id", "slug")

@@ -806,8 +806,10 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths, fleet_name: str | None =
     and GitHub App routing (``github_app``, App-auth P3 #1273). The App block
     references ``claudlobby/_runtime_scripts/git-credential-github-app`` by BAKED ABSOLUTE PATH (the
     same precedent as the operator-gitconfig include and the resolved gh
-    fallback — gitconfig files do not expand env vars), layers ``cache
-    --timeout=3000`` in front so a mint is amortized across git operations,
+    fallback — gitconfig files do not expand env vars), with no storing helper
+    in front of it: each git connection mints its own token, as ``gh`` already
+    does at each call, so no token is kept and one bot is never handed another
+    App's token (#3399, 1c; #1286). It also
     adds the ssh→https ``insteadOf`` rewrite (App tokens are HTTPS-only; an
     ssh remote would silently bypass the helper), and — iff ``slug`` AND
     ``bot_user_id`` are both declared — overrides the commit identity to
@@ -854,12 +856,7 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths, fleet_name: str | None =
     that follows it. That read-then-strip order is a git *internal*, though, where
     the two semantics above are documented; setting ``useHttpPath`` turns the one
     undocumented dependency in this design into a configured guarantee. Its actual
-    effect is to forward ``path=`` to the helper. In App mode that is no longer
-    free of consequence: the ``cache`` layer IS a storage-backed helper, and
-    with the path forwarded it keys one cached entry per repo — so the mint
-    amortization is per-repo, not per-host (D3). Accepted: correctness is
-    unchanged (every entry is a valid token) and the extra mints are bounded
-    by repo count per 50-minute window.
+    effect is to forward ``path=`` to the helper, which reads only ``host``.
 
     The helper embeds ``$VAR``, never a token: the value is read from the
     process env at push time, so this file carries no secret.
@@ -902,15 +899,15 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths, fleet_name: str | None =
         # insteadOf rewrites are for.
         scopes = sorted(app.orgs) or [None]
         out += """
-# GitHub App routing: cache amortizes the ~1h installation-token mint across
-# git operations; the helper is referenced by absolute path so nothing needs
-# to be on PATH. On hard failure it emits quit=1 (loud, never a fall-through
-# to another identity).
+# GitHub App routing: the helper mints a token for each git connection and
+# nothing stores it, so a replaced key counts at once and no bot is handed
+# another App's token. It is referenced by absolute path so nothing needs to
+# be on PATH. On hard failure it emits quit=1 (loud, never a fall-through to
+# another identity).
 """
         for org in scopes:
             target = f"https://github.com/{org}" if org else "https://github.com"
             out += f"""[credential "{target}"]
-\thelper = cache --timeout=3000
 \thelper = {app_helper}
 """
         if app.composes_identity:
