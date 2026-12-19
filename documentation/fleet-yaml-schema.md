@@ -506,23 +506,27 @@ overridable per bot; the merge is per-field, and a bot may opt out of a fleet de
 fleet:
   defaults:
     github_app:
-      slug: my-fleet-app          # App URL slug — with bot_user_id, commits become <slug>[bot]
+      slug: my-fleet-app          # App URL slug — with bot_user_id, commits carry the App's email
       bot_user_id: 1234567        # the App BOT USER id (not the App id); from host github-app setup
       # orgs: [MyOrg]             # optional: route only these orgs via the App
 ```
 
 **What it composes.** An App section in the per-bot `.gitconfig` (`GIT_CONFIG_GLOBAL`): the
 `claudlobby/_runtime_scripts/git-credential-github-app` helper by absolute path, with nothing that stores its tokens (each git connection mints its own), the
-ssh→https `insteadOf` rewrite (App tokens are HTTPS-only), the `<slug>[bot]` commit identity when
-both identity fields are set, and a composed `tools/gh` shim (on PATH ahead of system `gh`) so
-per-call App minting is mechanical.
+ssh→https `insteadOf` rewrite (App tokens are HTTPS-only), the App commit identity when
+both identity fields are set, and per-call minting in the bot's `tools/gh` wrapper (on PATH
+ahead of system `gh`), so a `gh` call uses the App without anyone remembering to.
+
+**The App commit identity** is the bot's name with the App's noreply email
+(`<bot_user_id>+<slug>[bot]@users.noreply.github.com`). GitHub attributes the commit to the App
+by its email, and `git log` says which bot made it.
 
 **Commit identity is PER-ORG when `orgs:` is scoped** (#1300). With `orgs:` declared, the
-`<slug>[bot]` identity applies only in repos whose **remote** is one of those orgs (via a
+App identity applies only in repos whose **remote** is one of those orgs (via a
 `includeIf "hasconfig:remote.*.url:…"` pulling in a sibling `.gitconfig-github-app-id` fragment,
 git ≥ 2.36); every other repo keeps the operator identity from the include. So a bot that
-commits to *both* the App's org and other orgs authors as `<slug>[bot]` on the App's repos and
-as the operator elsewhere — and the App never needs access to those other orgs (their pushes use
+commits to *both* the App's org and other orgs carries the App's email on the App's repos and
+authors as the operator elsewhere — and the App never needs access to those other orgs (their pushes use
 the host default helper). A host-generic App (no `orgs:`) sets the identity globally instead.
 The match is on the raw remote URL across all three spellings (https, `git@github.com:`,
 `ssh://`) and is **case-sensitive** on the org segment — a remote cloned with non-canonical

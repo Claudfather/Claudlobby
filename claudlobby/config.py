@@ -858,7 +858,7 @@ class GithubAppConfig:
     ``github-app`` MCP fragment declares (fleet tier); this field only decides
     whether and how the composed per-bot gitconfig routes git auth through the
     App helper. ``slug`` + ``bot_user_id`` together arm the composed commit
-    identity (F-identity variant a: ``<slug>[bot]`` +
+    identity (F-identity variant a: the bot's name +
     ``<id>+<slug>[bot]@users.noreply.github.com``); omitting either keeps the
     operator identity flowing through the include (variant b) — one field
     pair, no code fork. ``orgs`` scopes the App helper (and the ssh→https

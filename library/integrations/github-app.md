@@ -47,8 +47,8 @@ installation tokens are stable across team changes and short-lived, and branch p
 can bind the bot specifically (the operator's admin bypass does not extend to it).
 
 This is the **MCP server's** identity — one App token, for the `mcp__github-app__*` tools. The
-**git commit** identity is a separate axis: whether the bot commits as `<slug>[bot]` or as the
-operator, and whether that is scoped per org (bot on the App's org, you on your company's org —
+**git commit** identity is a separate axis: whether the bot commits under its own name with the
+App's email or as the operator, and whether that is scoped per org (bot on the App's org, you on your company's org —
 the App needing no access to the latter), is configured in `github_app:` — see the runbook's
 "Choosing the identity"
 ([`../../documentation/runbooks/github-app-setup.md`](../../documentation/runbooks/github-app-setup.md))
