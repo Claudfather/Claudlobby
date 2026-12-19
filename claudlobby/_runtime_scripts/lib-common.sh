@@ -2492,7 +2492,7 @@ emit_fleet_event() {
     # The fleet: a session's FLEET_NAME, else the timer units' CLAUDLOBBY_FLEET
     # (the composer stamps that one; resolve_bots_dir reads the same pair),
     # else — for a bot-anchored call — the bot's own bot.conf.
-    # A hand-run pre-stop hook carries the bot dir and nothing else.
+    # A door run by hand can carry the bot dir and nothing else.
     local _fleet="${FLEET_NAME:-${CLAUDLOBBY_FLEET:-}}" _kind _subj
     if [ -z "$_fleet" ] && [ -n "$bot_dir" ] && [ -d "$bot_dir" ] && [ "$bot_id" != "fleet" ]; then
         _fleet="$(bot_conf_get "$bot_dir" FLEET_NAME "" 2>/dev/null || true)"
@@ -3054,12 +3054,13 @@ _PANE_PASTE_COLLAPSE_MARKER='[Pasted text'
 # gate: a send is only ever LOST into a pane whose TUI has not drawn, and the
 # only caller that injects into a possibly-undrawn TUI is start-bot on a cold
 # boot. Every other caller of pane_send_verified — report-back/dispatch via
-# bot_tmux_send, keepalive's reload, pre-stop-handoff — targets an already
-# running bot whose box exists by definition, so for them the wait is pure
-# downside: an empty capture (a stubbed tmux, a session dying mid-send) is
-# indistinguishable from pre-draw, and waiting it out would block a worker's
-# report-back for the whole budget. Measured the hard way — defaulting this ON
-# put a 45s block on report-back.sh and timed out its contract test.
+# bot_tmux_send, keepalive's reload, bot handoff via pre-stop-handoff.sh
+# --explicit — targets an already running bot whose box exists by definition,
+# so for them the wait is pure downside: an empty capture (a stubbed tmux, a
+# session dying mid-send) is indistinguishable from pre-draw, and waiting it
+# out would block a worker's report-back for the whole budget. Measured the
+# hard way — defaulting this ON put a 45s block on report-back.sh and timed
+# out its contract test.
 _PANE_READY_POLL_S=0.5
 _PANE_READY_TICKS_BOOT=90
 
@@ -6197,6 +6198,81 @@ service_is_crash_looping() {
     fi
     CRASH_LOOP_VERDICT=starting
     return 1
+}
+
+# host_boot_id
+# Prints this boot's ID, or nothing when it cannot be read: the kernel's
+# boot_id on Linux (as host-health-check.sh reads it), kern.bootsessionuuid on
+# macOS through sysctl_bin, because a launchd unit's PATH has no /usr/sbin. The
+# one reader for the supervisor door that notes a start's cause and for
+# start-bot.sh, which compares it with the ID the bot's last start left in
+# data/.spawn. Two IDs are compared for equality only, never by time, so a
+# clock that is wrong at boot cannot make a new boot look old. Always rc 0.
+host_boot_id() {
+    local id="" bin
+    case "$_OS" in
+    Linux) read -r id 2>/dev/null </proc/sys/kernel/random/boot_id || id="" ;;
+    Darwin) bin=$(sysctl_bin 2>/dev/null) && id=$("$bin" -n kern.bootsessionuuid 2>/dev/null) || id="" ;;
+    esac
+    case "$id" in "" | *[!0123456789abcdefABCDEF-]*) return 0 ;; esac
+    printf '%s' "$id"
+}
+
+# start_cause_take <bot_dir>
+# Prints why this start of the bot happened, for start-bot.sh to record in
+# bot_session_started, and removes data/.start-cause. In this order:
+#   1. CLAUDLOBBY_START_CAUSE, when the caller ran start-bot.sh directly, or
+#      the cause the supervisor door wrote into data/.start-cause, when it
+#      carries this boot's ID: a unit runs start-bot.sh with its own fixed
+#      environment, so a caller's variable never reaches it that way;
+#   2. retry, when systemd is retrying a failed start (NRestarts above 0;
+#      Linux only, launchd keeps no such counter);
+#   3. boot, when data/.spawn holds a boot ID other than this one. An empty
+#      or missing one, as the first start after this change leaves it, is not
+#      a boot;
+#   4. unattributed. Never a guess.
+# A cause is one lowercase word; anything else is not a cause. Always rc 0.
+start_cause_take() {
+    local bot_dir="$1" boot noted="" noted_boot="" last_boot="" nr
+    boot=$(host_boot_id)
+    if [ -f "$bot_dir/data/.start-cause" ]; then
+        read -r noted noted_boot 2>/dev/null <"$bot_dir/data/.start-cause" || true
+        rm -f "$bot_dir/data/.start-cause" 2>/dev/null || true
+    fi
+    if _start_cause_word "${CLAUDLOBBY_START_CAUSE:-}"; then
+        printf '%s' "$CLAUDLOBBY_START_CAUSE"
+        return 0
+    fi
+    if [ -n "$boot" ] && [ "$noted_boot" = "$boot" ] && _start_cause_word "$noted"; then
+        printf '%s' "$noted"
+        return 0
+    fi
+    if [ "$_OS" = Linux ] && [ -n "${BOT_SERVICE:-}" ]; then
+        _unit_start_facts "$BOT_SERVICE"
+        nr=$_USF_NRESTARTS
+        case "$nr" in "" | *[!0123456789]*) nr=0 ;; esac
+        if [ "$((10#$nr))" -gt 0 ]; then
+            printf retry
+            return 0
+        fi
+    fi
+    if [ -f "$bot_dir/data/.spawn" ]; then
+        read -r last_boot 2>/dev/null <"$bot_dir/data/.spawn" || true
+    fi
+    if [ -n "$boot" ] && [ -n "$last_boot" ] && [ "$last_boot" != "$boot" ]; then
+        printf boot
+        return 0
+    fi
+    printf unattributed
+    return 0
+}
+
+# _start_cause_word <value>: rc 0 iff <value> is one lowercase ASCII word. The
+# letters are listed, not given as a range: bash 3.2 matches a range in the
+# collation order of the locale.
+_start_cause_word() {
+    case "$1" in "" | *[!abcdefghijklmnopqrstuvwxyz]*) return 1 ;; esac
+    return 0
 }
 
 # systemd_user_bus_available
