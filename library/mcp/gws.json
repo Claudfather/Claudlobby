@@ -50,7 +50,6 @@
       "get_events",
       "manage_event",
       "list_calendars",
-      "create_calendar",
       "query_freebusy",
       "manage_focus_time",
       "manage_out_of_office",
