@@ -868,7 +868,8 @@ CONSUMERS = {"python3-venv": ("claudlobby/git_update.py", '"-m", "venv"'),
 # the tool it runs classified above.
 UNRESOLVED = {
     "claudlobby/_runtime_scripts/bot-subreaper.py": 1, "claudlobby/_runtime_scripts/compact-guard.py": 2,
-    # the server's own command, from the composed entry: npx, node or its global binary
+    # the server's own command, from the composed entry: npx, uvx, node, its global
+    # binary or a uv copy's Python
     "claudlobby/_runtime_scripts/connector-launch.py": 1,
     "claudlobby/_runtime_scripts/github-app-mcp-wrapper.py": 2,
     "claudlobby/_runtime_scripts/heavy-slot-managed.py": 4, "claudlobby/_runtime_scripts/heavy-slot.py": 3,

@@ -40,5 +40,6 @@
       "NOTION_TOKEN": "${TOKEN}"
     }
   },
+  "_resolve_as_of": "2026-05-09",
   "_global_binary": "notion-mcp-server"
 }

@@ -1,9 +1,10 @@
-"""#3399, 1d: every local MCP server starts through one launcher.
+"""#3399, 1d and 1e: every local MCP server starts through one launcher.
 
 `claudlobby/_runtime_scripts/connector-launch.py` is the command of every
 composed `.mcp.json` entry that runs on the computer. The entry's arguments name
 the server, the variables it reads (names only), the ones it cannot work
-without, and its fragment's global binary. At each start the launcher:
+without, its fragment's global binary, and (1e) the day its pin was last
+checked. At each start the launcher:
 
 * starts nothing when a REQUIRED key is empty (not set, set empty, or the
   `${NAME}` Claude Code leaves when it cannot fill one), says why on stderr
@@ -13,6 +14,10 @@ without, and its fragment's global binary. At each start the launcher:
 * runs an npx server's exact pin from the copy `host cache warm` installs under
   `state/mcp/npm/`, else the fragment's global binary, else npx, and records a
   fall back to npx with its reason;
+* with a date, runs the copy installed as of that day (an npm copy under
+  `state/mcp/npm/<date>/`, a uv virtual environment under
+  `state/mcp/uv/<date>/`), else npx or uvx given the same date, and records
+  the fall back with its reason;
 * replaces itself with the server: same process, same environment, the
   server's own exit status.
 
@@ -53,6 +58,14 @@ BARE = "@scope/demo-mcp"
 VERSION = "1.2.3"
 NPX = {"command": "npx", "args": ["-y", SPEC, "--flag"], "env": {"TOKEN": "${TOKEN}"}}
 
+# 1e: a dated uvx pin, and the date both are installed as of.
+AS_OF = "2026-05-09"
+CUTOFF = "2026-05-09T23:59:59Z"
+UV_SPEC = "demo-uv==1.0.0"
+UV_BARE = "demo-uv"
+UV_VERSION = "1.0.0"
+UVX = {"command": "uvx", "args": ["--from", UV_SPEC, UV_BARE, "--flag"]}
+
 
 @pytest.fixture(autouse=True)
 def _equip_grammar(fleet_dir):
@@ -73,8 +86,44 @@ def g(launch):
     return grammar
 
 
-def _package_dir(root: Path, bare: str = BARE, version: str = VERSION) -> Path:
-    return connector_launcher().package_dir(root, bare, version)
+def _package_dir(root: Path, bare: str = BARE, version: str = VERSION, as_of: str = "") -> Path:
+    return connector_launcher().package_dir(root, bare, version, as_of)
+
+
+def _uv_copy_dir(root: Path, as_of: str = AS_OF) -> Path:
+    return connector_launcher().uv_copy_dir(root, UV_BARE, UV_VERSION, as_of)
+
+
+#: The command a uv copy holds: records how it was run, in place of a server.
+_UV_SERVER = """import json, os, sys
+with open(os.environ["SERVER_OUT"], "w") as fh:
+    json.dump({"argv": sys.argv[1:], "pid": os.getpid(), "script": sys.argv[0],
+               "env": {k: os.environ.get(k) for k in ("KEEP", "TOKEN", "HA_URL")}}, fh)
+"""
+
+
+def _write_uv_copy(copy: Path, *, entry: str | None = UV_BARE, python: Path | None = None) -> Path:
+    """Lay out a uv copy as `uv venv` and `uv pip install` leave one: its
+    `pyvenv.cfg`, `bin/python` linked to a Python, and (unless ``entry`` is
+    None) the command's script, whose shebang names the temporary directory it
+    was built in. The Python is a stand-in that runs this test's interpreter;
+    ``python`` names another link target instead, which need not exist (a
+    Python uv has since removed). Returns the script's path."""
+    bin_dir = copy / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    (copy / "pyvenv.cfg").write_text("home = /managed/python/bin\nrelocatable = true\n")
+    if python is None:
+        python = copy / ".stand-in-python"
+        python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        python.chmod(0o755)
+    link = bin_dir / "python"
+    if link.is_symlink() or link.exists():
+        link.unlink()
+    link.symlink_to(python)
+    script = bin_dir / (entry or UV_BARE)
+    if entry is not None:
+        script.write_text(f"#!/tmp/.{UV_BARE}@{UV_VERSION}.build/venv/bin/python\n" + _UV_SERVER)
+    return script
 
 
 def _write_package(pkg_dir: Path, **kw) -> Path:
@@ -98,6 +147,20 @@ def _write_composed(fleet_dir: Path, bot: str = "lead") -> Path:
     return target
 
 
+def _shipped_as_of(name: str) -> str:
+    """A shipped fragment's date, read from the library, so a pin move that
+    moves its date (1e) needs no edit here."""
+    return json.loads((REPO / "library" / "mcp" / f"{name}.json").read_text())["_resolve_as_of"]
+
+
+def _equip_dated(fleet_dir: Path, servers: dict[str, dict], as_of: str = AS_OF) -> None:
+    """A fleet's own fragment per server, each dated, equipped on the lead bot."""
+    for name, server in servers.items():
+        (fleet_dir / "library" / "mcp" / f"{name}.json").write_text(
+            json.dumps({name: server, "_resolve_as_of": as_of}))
+    equip_bot_with_mcp(fleet_dir, dict.fromkeys(servers))
+
+
 # --- what the composer writes ------------------------------------------------
 
 
@@ -109,7 +172,8 @@ class TestTheComposerWrapsEveryLocalServer:
             make_paths(fleet_dir).package.runtime_native / "connector-launch.py"
         )
         assert server["args"] == [
-            "slack", "--needs", "SLACK_TOKEN", "--required", "SLACK_TOKEN", "--",
+            "slack", "--needs", "SLACK_TOKEN", "--required", "SLACK_TOKEN",
+            "--as-of", _shipped_as_of("slack"), "--",
             "npx", "-y", "slack-mcp-server@1.2.3", "--transport", "stdio",
         ]
         assert server["env"]["SLACK_MCP_XOXP_TOKEN"] == "${SLACK_TOKEN}", "env is unchanged"
@@ -118,10 +182,11 @@ class TestTheComposerWrapsEveryLocalServer:
         # Home Assistant reads a URL (not secret) and a token (secret).
         equip_bot_with_mcp(fleet_dir, dict.fromkeys(["homeassistant"]))
         args = _compose(fleet_dir)["homeassistant"]["args"]
-        assert args[:6] == [
-            "homeassistant", "--needs", "HA_TOKEN,HA_URL", "--required", "HA_TOKEN", "--",
+        assert args[:8] == [
+            "homeassistant", "--needs", "HA_TOKEN,HA_URL", "--required", "HA_TOKEN",
+            "--as-of", _shipped_as_of("homeassistant"), "--",
         ]
-        assert args[6:] == ["uvx", "--from", "hass-mcp==0.6.0", "hass-mcp"]
+        assert args[8:] == ["uvx", "--from", "hass-mcp==0.6.0", "hass-mcp"]
 
     def test_a_fleets_own_fragment_names_its_keys_but_requires_none(self, fleet_dir: Path):
         # A fleet's own fragment may declare a key it does not need, so an empty
@@ -156,7 +221,7 @@ class TestTheComposerWrapsEveryLocalServer:
         server = _compose(fleet_dir)["homeassistant"]
         assert launch.parse(server["args"]) == launch.Entry(
             "homeassistant", ("HA_TOKEN", "HA_URL"), ("HA_TOKEN",), "",
-            "uvx", ("--from", "hass-mcp==0.6.0", "hass-mcp"),
+            "uvx", ("--from", "hass-mcp==0.6.0", "hass-mcp"), _shipped_as_of("homeassistant"),
         )
 
     def test_no_server_starts_any_other_way(self, fleet_dir: Path):
@@ -175,6 +240,98 @@ class TestTheComposerWrapsEveryLocalServer:
         for name, server in composed.items():
             assert Path(server["command"]).name == "connector-launch.py", name
             assert server["args"][0] == name and "--" in server["args"], name
+
+
+class TestTheComposerDatesEachLocalServer:
+    """1e: the entry carries its fragment's `_resolve_as_of`, beside --needs and
+    --binary, so the launcher starts the copy installed as of that day."""
+
+    def test_every_dated_shipped_fragment_composes_its_date(self, fleet_dir: Path):
+        dated = {}
+        for path in sorted((REPO / "library" / "mcp").glob("*.json")):
+            frag = json.loads(path.read_text())
+            if frag.get("_resolve_as_of"):
+                dated[path.stem] = frag["_resolve_as_of"]
+        assert len(dated) >= 12, dated  # a negative that asserts nothing is no evidence
+        # The fixture fleet's own github.json (`gh mcp`) would shadow the shipped one.
+        (fleet_dir / "library" / "mcp" / "github.json").unlink()
+        equip_bot_with_mcp(fleet_dir, dict.fromkeys(dated))
+        composed = _compose(fleet_dir)
+        for name, as_of in dated.items():
+            args = composed[name]["args"]
+            before = args[:args.index("--")]
+            assert before[-2:] == ["--as-of", as_of], (name, args)
+
+    def test_a_fleets_own_fragment_with_no_date_composes_as_before(self, fleet_dir: Path):
+        equip_bot_with_mcp(fleet_dir, {"demo": NPX, "uvdemo": UVX})
+        composed = _compose(fleet_dir)
+        for name in ("demo", "uvdemo"):
+            assert "--as-of" not in composed[name]["args"], composed[name]["args"]
+
+    def test_a_fleets_own_dated_fragment_composes_its_date(self, fleet_dir: Path, launch):
+        _equip_dated(fleet_dir, {"uvdemo": UVX})
+        entry = launch.parse(_compose(fleet_dir)["uvdemo"]["args"])
+        assert entry.as_of == AS_OF and entry.command == "uvx"
+
+    def test_a_date_that_is_not_one_is_left_out_and_said(self, fleet_dir: Path, caplog):
+        _equip_dated(fleet_dir, {"demo": NPX}, as_of="2026-02-30")
+        with caplog.at_level(logging.WARNING):
+            args = _compose(fleet_dir)["demo"]["args"]
+        assert "--as-of" not in args, "the launcher would refuse the entry"
+        assert "_resolve_as_of '2026-02-30' is not a YYYY-MM-DD date" in caplog.text
+
+    def test_only_npx_and_uvx_carry_a_date(self, fleet_dir: Path):
+        # Nothing else resolves a package, so a date would mean nothing.
+        _equip_dated(fleet_dir, {"mine": {"command": "python3", "args": ["server.py"]}})
+        assert _compose(fleet_dir)["mine"]["args"] == ["mine", "--", "python3", "server.py"]
+
+
+class TestEveryShippedLocalServerIsPinnedAndDated:
+    """1e's library rule: each shipped fragment whose server npx or uvx fetches
+    names an exact pin a copy can run from, and the day that pin was last
+    checked. Moving a pin moves its date with it."""
+
+    @staticmethod
+    def lacks(frag: dict, launch, g) -> list[str]:
+        out = []
+        local = [(k, v) for k, v in g.servers_in(frag) if v.get("command") in g.WARM_RUNTIMES]
+        for key, server in local:
+            # Any date will do here: it asks only whether the pin has a copy.
+            if launch.copy_pin(g, server["command"], server.get("args", []), "2000-01-01") is None:
+                out.append(f"{key}: no exact pin a copy can run from")
+        if local and not launch.is_date(frag.get("_resolve_as_of")):
+            out.append("no _resolve_as_of date")
+        return out
+
+    SHIPPED = sorted(
+        p.name for p in (REPO / "library" / "mcp").glob("*.json")
+        if any(isinstance(v, dict) and v.get("command") in ("npx", "uvx")
+               for k, v in json.loads(p.read_text()).items() if not k.startswith("_"))
+    )
+
+    def test_the_sweep_sees_the_shipped_servers(self):
+        assert len(self.SHIPPED) >= 12, self.SHIPPED
+
+    @pytest.mark.parametrize("name", SHIPPED)
+    def test_each_has_an_exact_pin_and_a_date(self, name, launch, g):
+        frag = json.loads((REPO / "library" / "mcp" / name).read_text())
+        assert self.lacks(frag, launch, g) == []
+
+    @pytest.mark.parametrize("frag, lacking", [
+        ({"s": {"command": "npx", "args": ["-y", "pkg@1.0.0"]}}, ["no _resolve_as_of date"]),
+        ({"s": {"command": "npx", "args": ["-y", "pkg"]}, "_resolve_as_of": AS_OF},
+         ["s: no exact pin a copy can run from"]),
+        ({"s": {"command": "uvx", "args": ["pkg", "--x"]}, "_resolve_as_of": AS_OF},
+         ["s: no exact pin a copy can run from"]),
+        ({"s": {"command": "uvx", "args": ["--from", "pkg>=1", "pkg"]}, "_resolve_as_of": AS_OF},
+         ["s: no exact pin a copy can run from"]),
+        ({"s": {"command": "uvx", "args": ["--from", "pkg==1.0", "pkg"]}, "_resolve_as_of": "2026-5-9"},
+         ["no _resolve_as_of date"]),
+        ({"s": {"command": "uvx", "args": ["--from", "pkg==1.0", "pkg"]}, "_resolve_as_of": AS_OF}, []),
+        ({"s": {"command": "/bin/sh", "args": ["-c", "exec x"]}}, []),
+    ], ids=["no-date", "npx-unpinned", "uvx-unpinned", "uvx-range", "bad-date", "both", "not-fetched"])
+    def test_the_rule_fails_a_fragment_without_them(self, frag, lacking, launch, g):
+        assert self.lacks(frag, launch, g) == lacking
 
 
 # --- the parse ------------------------------------------------------------------
@@ -196,6 +353,30 @@ class TestTheArgumentsAreTheComposersShape:
     def test_options_are_optional(self, launch):
         assert launch.parse(["s", "--", "cmd", "a b", "--x"]) == launch.Entry(
             "s", (), (), "", "cmd", ("a b", "--x"))
+
+    def test_the_date_is_read_back(self, launch):
+        entry = launch.parse(["s", "--binary", "b", "--as-of", AS_OF, "--", "npx", "-y", SPEC])
+        assert (entry.binary, entry.as_of, entry.command) == ("b", AS_OF, "npx")
+
+    @pytest.mark.parametrize("bad", ["2026-02-30", "2026-5-9", "20260509", "2026-05-09T00:00", "soon"])
+    def test_a_date_that_is_not_one_is_refused(self, launch, bad):
+        with pytest.raises(launch.UsageError):
+            launch.parse(["s", "--as-of", bad, "--", "npx"])
+
+    @pytest.mark.parametrize("value", [AS_OF, "2024-02-29", "2026-02-30", "2026-5-9", "20260509",
+                                       "2026-05-09T00:00", "", 20260509, None])
+    def test_the_composer_and_the_launcher_agree_on_a_date(self, launch, value):
+        from claudlobby.mcp_direct import fragment_as_of
+
+        frag = {} if value is None else {"_resolve_as_of": value}
+        assert bool(fragment_as_of(frag)) == launch.is_date(value)
+
+    def test_the_cutoff_is_the_end_of_the_day_in_utc(self, launch):
+        # npm reads a bare date as the START of the day; uv as its end, locally.
+        assert launch.cutoff(AS_OF) == CUTOFF
+        assert launch.dated("npx", AS_OF) == [f"--before={CUTOFF}"]
+        assert launch.dated("uvx", AS_OF) == ["--exclude-newer", CUTOFF]
+        assert launch.dated("npx", "") == [] and launch.dated("python3", AS_OF) == []
 
 
 # --- how a server starts ----------------------------------------------------------
@@ -304,6 +485,85 @@ class TestWhichScriptACopyRuns:
         assert path is None and why.startswith("unreadable package.json")
 
 
+class TestHowADatedServerStarts:
+    """1e: a date picks the copy installed as of that day, and is given to npx
+    or uvx when no copy runs."""
+
+    NPX_ARGS = ["-y", SPEC, "--flag"]
+    UVX_ARGS = UVX["args"]
+
+    def test_the_npm_copy_for_its_date_runs(self, tmp_path: Path, launch, g):
+        entry = _write_package(_package_dir(tmp_path, as_of=AS_OF))
+        how = launch.resolve("npx", self.NPX_ARGS, tmp_path, g, as_of=AS_OF)
+        assert (how.argv, how.how) == (["node", str(entry), "--flag"], "pinned")
+        assert str(tmp_path / "state" / "mcp" / "npm" / AS_OF) in str(entry)
+
+    def test_a_copy_for_another_date_is_not_its_copy(self, tmp_path: Path, launch, g):
+        _write_package(_package_dir(tmp_path))                       # 1d's, undated
+        _write_package(_package_dir(tmp_path, as_of="2026-01-01"))   # another day's
+        how = launch.resolve("npx", self.NPX_ARGS, tmp_path, g, as_of=AS_OF)
+        assert how.how == "npx" and how.reason == launch.NOT_INSTALLED
+
+    def test_without_its_copy_npx_runs_as_of_the_date_never_the_global_binary(self, tmp_path: Path, launch, g):
+        how = launch.resolve("npx", self.NPX_ARGS, tmp_path, g, "demo-mcp",
+                             which=lambda _n: "/usr/local/bin/demo-mcp", as_of=AS_OF)
+        assert how.argv == ["npx", f"--before={CUTOFF}", *self.NPX_ARGS]
+        assert (how.how, how.reason) == ("npx", launch.NOT_INSTALLED)
+
+    def test_the_uv_copy_runs_its_command_on_its_own_python(self, tmp_path: Path, launch, g):
+        copy = _uv_copy_dir(tmp_path)
+        script = _write_uv_copy(copy)
+        how = launch.resolve("uvx", self.UVX_ARGS, tmp_path, g, as_of=AS_OF)
+        assert how.argv == [str(copy / "bin" / "python"), str(script), "--flag"]
+        assert (how.how, how.spec) == ("pinned", UV_SPEC)
+        assert copy == tmp_path / "state" / "mcp" / "uv" / AS_OF / "demo-uv@1.0.0"
+
+    def test_without_its_copy_uvx_runs_as_of_the_date(self, tmp_path: Path, launch, g):
+        how = launch.resolve("uvx", self.UVX_ARGS, tmp_path, g, as_of=AS_OF)
+        assert how.argv == ["uvx", "--exclude-newer", CUTOFF, *self.UVX_ARGS]
+        assert (how.how, how.reason) == ("uvx", launch.NOT_INSTALLED)
+
+    def test_a_copy_whose_python_is_gone_runs_uvx(self, tmp_path: Path, launch, g):
+        _write_uv_copy(_uv_copy_dir(tmp_path), python=tmp_path / "removed" / "python3.12")
+        how = launch.resolve("uvx", self.UVX_ARGS, tmp_path, g, as_of=AS_OF)
+        assert (how.how, how.reason) == ("uvx", launch.PYTHON_GONE)
+        assert launch.PYTHON_GONE in launch.WARM_FIXES
+
+    def test_a_copy_without_the_command_runs_uvx_and_warm_cannot_fix_it(self, tmp_path: Path, launch, g):
+        _write_uv_copy(_uv_copy_dir(tmp_path), entry=None)
+        how = launch.resolve("uvx", self.UVX_ARGS, tmp_path, g, as_of=AS_OF)
+        assert how.how == "uvx" and how.reason == "the copy has no 'demo-uv' command"
+        assert how.reason not in launch.WARM_FIXES
+
+    @pytest.mark.parametrize("args, reason", [
+        (["--from", "demo-uv>=1", "demo-uv"], "not an exact version pin"),
+        (["--from", "demo-uv[extra]==1.0.0", "demo-uv"], "not an exact version pin"),
+        (["demo-uv"], "not an exact version pin"),
+        (["--python", "3.12", "--from", UV_SPEC, "demo-uv"], "names no package"),
+    ], ids=["range", "extras", "bare-unpinned", "uv-options-first"])
+    def test_what_no_copy_can_run_says_why(self, tmp_path: Path, launch, g, args, reason):
+        how = launch.resolve("uvx", args, tmp_path, g, as_of=AS_OF)
+        assert (how.argv, how.how, how.reason) == (
+            ["uvx", "--exclude-newer", CUTOFF, *args], "uvx", reason)
+
+    def test_the_bare_shape_runs_the_command_named_after_the_package(self, tmp_path: Path, launch, g):
+        script = _write_uv_copy(_uv_copy_dir(tmp_path))
+        how = launch.resolve("uvx", [UV_SPEC, "--tools", "x"], tmp_path, g, as_of=AS_OF)
+        assert how.how == "pinned" and how.argv[1:] == [str(script), "--tools", "x"]
+
+    def test_a_uvx_server_with_no_date_starts_as_composed(self, tmp_path: Path, launch, g):
+        _write_uv_copy(_uv_copy_dir(tmp_path))
+        how = launch.resolve("uvx", self.UVX_ARGS, tmp_path, g)
+        assert (how.argv, how.how) == (["uvx", *self.UVX_ARGS], "as-composed")
+
+    def test_which_servers_have_a_copy(self, launch, g):
+        assert launch.copy_pin(g, "npx", self.NPX_ARGS) == (SPEC, BARE, VERSION)
+        assert launch.copy_pin(g, "npx", self.NPX_ARGS, AS_OF) == (SPEC, BARE, VERSION)
+        assert launch.copy_pin(g, "uvx", self.UVX_ARGS, AS_OF) == (UV_SPEC, UV_BARE, UV_VERSION)
+        assert launch.copy_pin(g, "uvx", self.UVX_ARGS) is None, "no date, no uv copy"
+        assert launch.copy_pin(g, "python3", ["x.py"], AS_OF) is None
+
+
 # --- the launcher as a bot runs it -----------------------------------------------
 
 
@@ -330,7 +590,7 @@ class _Bot:
         self.server = tmp_path / "server.py"
         self.server.write_text(_SERVER)
         self.server.chmod(0o755)
-        for name in ("node", "npx"):
+        for name in ("node", "npx", "uvx"):
             stub = self.bin / name
             stub.write_text(f"#!/bin/sh\nexec {sys.executable} {self.server} {name} \"$@\"\n")
             stub.chmod(0o755)
@@ -447,6 +707,75 @@ class TestTheLauncherAtStart:
         assert proc.returncode == 2 and "Usage:" in err and bot.started() is None
 
 
+class TestTheLauncherStartsADatedCopy:
+    """1e, as a bot runs it: the copy for the entry's date, in the launcher's
+    own process, else npx or uvx as of that date, recorded with why."""
+
+    UV_ARGV = ["uvdemo", "--as-of", AS_OF, "--", "uvx", *UVX["args"]]
+
+    def test_a_uv_copy_runs_in_the_launchers_own_process(self, tmp_path: Path):
+        bot = _Bot(tmp_path)
+        script = _write_uv_copy(_uv_copy_dir(bot.root))
+        proc, _out, err = bot.run(self.UV_ARGV)
+        started = bot.started()
+        assert proc.returncode == 0
+        assert started["pid"] == proc.pid, "no uv process, and no launcher, beside the server"
+        assert started["script"] == str(script) and started["argv"] == ["--flag"]
+        assert started["env"]["KEEP"] == "kept", "the environment is the bot's own"
+        assert bot.recorded() == [] and err == ""
+
+    def test_with_the_copy_missing_it_runs_uvx_as_of_the_date_and_says_why(self, tmp_path: Path):
+        bot = _Bot(tmp_path)
+        proc, _out, err = bot.run(self.UV_ARGV)
+        assert proc.returncode == 0
+        assert bot.started()["argv"] == ["uvx", "--exclude-newer", CUTOFF, *UVX["args"]]
+        [event] = bot.recorded()
+        assert event["type"] == "connector_uvx_fallback"
+        assert event["data"]["package"] == UV_SPEC and event["data"]["as_of"] == AS_OF
+        assert event["data"]["reason"] == "not installed"
+        assert "host cache warm" in event["data"]["fix"] and "host cache warm" in err
+
+    def test_with_its_python_gone_it_runs_uvx_and_says_why(self, tmp_path: Path):
+        bot = _Bot(tmp_path)
+        _write_uv_copy(_uv_copy_dir(bot.root), python=tmp_path / "removed" / "python3.12")
+        proc, _out, err = bot.run(self.UV_ARGV)
+        assert proc.returncode == 0
+        assert bot.started()["argv"][:3] == ["uvx", "--exclude-newer", CUTOFF]
+        [event] = bot.recorded()
+        assert event["type"] == "connector_uvx_fallback"
+        assert event["data"]["reason"] == "its Python is gone"
+        assert "its Python is gone" in err and "host cache warm" in err
+
+    def test_a_uvx_server_with_no_date_starts_as_composed(self, tmp_path: Path):
+        bot = _Bot(tmp_path)
+        proc, _out, _err = bot.run(["uvdemo", "--", "uvx", *UVX["args"]])
+        assert proc.returncode == 0 and bot.started()["argv"] == ["uvx", *UVX["args"]]
+        assert bot.recorded() == []
+
+    def test_a_dated_npm_copy_runs_under_node(self, tmp_path: Path):
+        bot = _Bot(tmp_path)
+        entry = _write_package(_package_dir(bot.root, as_of=AS_OF))
+        proc, _out, _err = bot.run(["demo", "--as-of", AS_OF, "--", "npx", "-y", SPEC, "--flag"])
+        assert proc.returncode == 0
+        assert bot.started()["argv"] == ["node", str(entry), "--flag"]
+        assert bot.recorded() == []
+
+    def test_a_dated_npx_server_without_its_copy_runs_npx_as_of_the_date(self, tmp_path: Path):
+        """Not the global binary (whatever version someone installed), and not
+        the copy 1d installed with no date."""
+        bot = _Bot(tmp_path)
+        _write_package(_package_dir(bot.root))
+        binary = bot.bin / "demo-mcp"
+        binary.write_text("#!/bin/sh\nexit 99\n")
+        binary.chmod(0o755)
+        proc, _out, _err = bot.run(
+            ["demo", "--binary", "demo-mcp", "--as-of", AS_OF, "--", "npx", "-y", SPEC, "--flag"])
+        assert proc.returncode == 0
+        assert bot.started()["argv"] == ["npx", f"--before={CUTOFF}", "-y", SPEC, "--flag"]
+        [event] = bot.recorded()
+        assert event["type"] == "connector_npx_fallback" and event["data"]["as_of"] == AS_OF
+
+
 class TestNoKeyReachesTheReportingProcess:
     def test_the_event_shell_gets_neither_the_key_nor_a_copy_of_it(self, tmp_path: Path):
         """The report runs in a shell this file starts. It is given the bot's
@@ -521,6 +850,37 @@ class TestMissingCopies:
         r = self._ask(tmp_path, f, torn, tmp_path / "absent" / ".mcp.json")
         assert (r.returncode, r.stdout) == (0, "")
 
+    def _dated(self, name: str, *command) -> dict:
+        server = self._wrapped(name, *command)
+        server["args"] = [name, "--as-of", AS_OF, *server["args"][1:]]
+        return server
+
+    def test_a_dated_pin_is_named_with_its_date(self, tmp_path: Path):
+        _write_package(_package_dir(tmp_path))  # 1d's undated copy is not this one
+        f = self._composed(tmp_path, {
+            "demo": self._dated("demo", "npx", "-y", SPEC),
+            "uvdemo": self._dated("uvdemo", "uvx", *UVX["args"]),
+        })
+        r = self._ask(tmp_path, f)
+        assert (r.returncode, r.stdout.splitlines()) == (
+            0, [f"{SPEC} as of {AS_OF}", f"{UV_SPEC} as of {AS_OF}"])
+
+    def test_a_uv_copy_whose_python_is_gone_is_named(self, tmp_path: Path):
+        _write_uv_copy(_uv_copy_dir(tmp_path), python=tmp_path / "removed-python")
+        f = self._composed(tmp_path, {"uvdemo": self._dated("uvdemo", "uvx", *UVX["args"])})
+        assert self._ask(tmp_path, f).stdout == f"{UV_SPEC} as of {AS_OF}\n"
+
+    def test_present_uv_copies_and_undated_uvx_servers_are_not(self, tmp_path: Path):
+        _write_uv_copy(_uv_copy_dir(tmp_path))
+        _write_uv_copy(_uv_copy_dir(tmp_path, as_of="2026-01-01"), entry=None)  # cannot run
+        f = self._composed(tmp_path, {
+            "uvdemo": self._dated("uvdemo", "uvx", *UVX["args"]),
+            "other": {**self._dated("other", "uvx", *UVX["args"]),
+                      "args": ["other", "--as-of", "2026-01-01", "--", "uvx", *UVX["args"]]},
+            "undated": self._wrapped("undated", "uvx", "--from", "x==1.0", "x"),
+        })
+        assert self._ask(tmp_path, f).stdout == ""
+
     def test_without_an_absolute_data_root_it_cannot_answer(self, tmp_path: Path):
         f = self._composed(tmp_path, {"demo": self._wrapped("demo", "npx", "-y", SPEC)})
         e = constructed_env()
@@ -588,6 +948,44 @@ class TestTheCacheProbeCountsAMissingCopy:
         assert r.returncode == 0, r.stdout + r.stderr
         (root / "fleet.yaml").write_text("fleet:\n  bots:\n    lead:\n      expertise: [x]\n")
         assert self._run(tmp_path, root).returncode == 1, "a declared bot still counts"
+
+    # --- 1e: a dated uv pin counts as an npm one does ---
+
+    def _uv_root(self, tmp_path: Path) -> Path:
+        root = self._root(tmp_path)
+        (root / "library" / "mcp" / "uvdemo.json").write_text(
+            json.dumps({"uvdemo": UVX, "_resolve_as_of": AS_OF}))
+        # Cached for uvx, so only the copy can fail the probe.
+        (tmp_path / "uvcache" / "wheels-v5" / "pypi" / UV_BARE).mkdir(parents=True)
+        f = root / "runtime" / "bots" / "lead" / ".mcp.json"
+        f.parent.mkdir(parents=True)
+        f.write_text(json.dumps({"mcpServers": {"uvdemo": {
+            "command": str(LAUNCHER),
+            "args": ["uvdemo", "--as-of", AS_OF, "--", "uvx", *UVX["args"]]}}}))
+        return root
+
+    def _run_uv(self, tmp_path: Path, root: Path):
+        env = constructed_env(CLAUDLOBBY_ROOT=root, CLAUDLOBBY_LIBRARY_DIR=root / "library",
+                              NPX_CACHE_DIR=tmp_path / "_npx", NPM_GLOBAL_ROOT=tmp_path / "global",
+                              UV_CACHE_DIR=tmp_path / "uvcache")
+        return subprocess.run(["bash", str(CHECKER)], capture_output=True, text=True, env=env)
+
+    def test_a_bot_started_uv_pin_with_no_copy_fails_it(self, tmp_path: Path):
+        root = self._uv_root(tmp_path)
+        r = self._run_uv(tmp_path, root)
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert f"{UV_SPEC} as of {AS_OF}" in r.stdout
+        assert "packages MISSING" not in r.stdout, "the uv cache itself is warm"
+        assert "Fix: claudlobby host cache warm" in r.stdout
+
+    def test_the_uv_copy_passes_it_and_one_whose_python_is_gone_does_not(self, tmp_path: Path):
+        root = self._uv_root(tmp_path)
+        _write_uv_copy(_uv_copy_dir(root))
+        r = self._run_uv(tmp_path, root)
+        assert r.returncode == 0, r.stdout + r.stderr
+        _write_uv_copy(_uv_copy_dir(root), python=tmp_path / "removed-python")
+        r = self._run_uv(tmp_path, root)
+        assert r.returncode == 1 and f"{UV_SPEC} as of {AS_OF}" in r.stdout, r.stdout + r.stderr
 
 
 # --- warm-cache installs the copies -----------------------------------------------
@@ -703,6 +1101,188 @@ class TestWarmCacheInstallsTheCopies:
         assert "no pinned copy was installed" in caplog.text
 
 
+class _FakeUv(_FakeNpm):
+    """`npm` as `_FakeNpm`, and `uv` as uv lays a copy out: `uv venv ... <dir>`
+    makes the environment, its `bin/python` linked to ``python`` (outside it,
+    as uv links one of its managed Pythons); `uv pip install --python <py> ...`
+    adds the command's script. `fail=True` makes `uv pip install` exit 1;
+    `help_rc` is every `npx`/`uvx --help` child's exit status. Each call's
+    working directory is kept in `cwds`."""
+
+    def __init__(self, python: Path, *, fail: bool = False, help_rc: int = 0):
+        super().__init__()
+        self.python = python
+        self.uv_fail = fail
+        self.help_rc = help_rc
+        self.cwds: list[tuple[list[str], object]] = []
+
+    def __call__(self, argv, *a, **kw):
+        self.cwds.append((list(argv), kw.get("cwd")))
+        if argv[0] in ("npx", "uvx"):
+            self.calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, self.help_rc, "", "Error: no API key set")
+        if argv[:2] == ["uv", "venv"]:
+            self.calls.append(list(argv))
+            if not self.python.exists():
+                self.python.parent.mkdir(parents=True, exist_ok=True)
+                self.python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+                self.python.chmod(0o755)
+            _write_uv_copy(Path(argv[-1]), entry=None, python=self.python)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        if argv[:3] == ["uv", "pip", "install"]:
+            self.calls.append(list(argv))
+            if self.uv_fail:
+                return subprocess.CompletedProcess(
+                    argv, 1, "", "error: No solution found when resolving dependencies")
+            venv = Path(argv[argv.index("--python") + 1]).parent.parent
+            _write_uv_copy(venv, python=self.python)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return super().__call__(argv, *a, **kw)
+
+
+class TestWarmInstallsEachCopyAsOfItsDate:
+    """1e: with the fragment's date, warm passes npm `--before` and uv
+    `--exclude-newer`, installs a copy per date, and is judged by the copies
+    it installs rather than by what a server does with `--help` (#3496)."""
+
+    def _run(self, fleet_dir: Path, monkeypatch, fake: _FakeUv, *, dry_run=False, summary=None) -> int:
+        monkeypatch.setattr(subprocess, "run", fake)
+        return cmd_warm_cache(warm_cache_args(fleet_dir, dry_run=dry_run), summary=summary)
+
+    @staticmethod
+    def _uv(fake: _FakeUv, verb: str) -> list[list[str]]:
+        return [c for c in fake.argv_for("uv") if c[1] == verb]
+
+    def test_an_npm_copy_installs_before_the_end_of_its_date(
+        self, fleet_dir: Path, tmp_path: Path, monkeypatch, launch, g
+    ):
+        _equip_dated(fleet_dir, {"demo": NPX})
+        fake = _FakeUv(tmp_path / "managed" / "python3")
+        assert self._run(fleet_dir, monkeypatch, fake) == 0
+        [call] = [c for c in fake.argv_for("npm") if c[1:2] == ["install"]]
+        assert call[-1] == SPEC and f"--before={CUTOFF}" in call
+        assert "--prefer-offline" not in call, (
+            "a cached packument without publish times would let --before match every version")
+        prefix = Path(call[call.index("--prefix") + 1])
+        assert prefix.parent == launch.install_dir(fleet_dir, BARE, VERSION, AS_OF).parent
+        assert (_package_dir(fleet_dir, as_of=AS_OF) / "package.json").is_file()
+        assert not _package_dir(fleet_dir).exists(), "the undated copy is another copy"
+        assert ["npx", f"--before={CUTOFF}", "-y", SPEC, "--help"] in fake.argv_for("npx")
+        assert launch.resolve("npx", NPX["args"], fleet_dir, g, as_of=AS_OF).how == "pinned"
+
+    def test_a_uv_copy_is_built_as_of_its_date_and_renamed_into_place(
+        self, fleet_dir: Path, tmp_path: Path, monkeypatch, launch, g
+    ):
+        _equip_dated(fleet_dir, {"uvdemo": UVX})
+        fake = _FakeUv(tmp_path / "managed" / "python3")
+        assert self._run(fleet_dir, monkeypatch, fake) == 0
+        final = _uv_copy_dir(fleet_dir)
+        [venv] = self._uv(fake, "venv")
+        built = Path(venv[-1])
+        assert venv == ["uv", "venv", "--managed-python", "--relocatable", str(built)]
+        assert built.parent.parent == final.parent and built.parent != final, (
+            "uv must build in a sibling of the final dir, never the final dir")
+        [pip] = self._uv(fake, "pip")
+        assert pip == ["uv", "pip", "install", "--python", str(built / "bin" / "python"),
+                       "--exclude-newer", CUTOFF, UV_SPEC]
+        assert {str(cwd) for argv, cwd in fake.cwds if argv[0] == "uv"} == {str(final.parent)}, (
+            "uv runs from the copies' directory, so no project where warm runs changes it")
+        assert ["uvx", "--exclude-newer", CUTOFF, "--from", UV_SPEC, UV_BARE, "--help"] in (
+            fake.argv_for("uvx"))
+        assert launch.uv_copy_state(final) == "" and (final / "bin" / UV_BARE).is_file()
+        assert not built.parent.exists(), "the temporary build dir was left behind"
+        started = launch.resolve("uvx", UVX["args"], fleet_dir, g, as_of=AS_OF)
+        assert (started.how, started.argv[:2]) == (
+            "pinned", [str(final / "bin" / "python"), str(final / "bin" / UV_BARE)])
+
+    def test_a_copy_for_another_date_is_left_and_this_dates_is_installed_beside_it(
+        self, fleet_dir: Path, tmp_path: Path, monkeypatch
+    ):
+        """A copy is per date: a running server may have the other date's open,
+        so it is not rewritten, and nothing starts from it for this date."""
+        old_npm = _package_dir(fleet_dir, as_of="2026-01-01")
+        _write_package(old_npm)
+        old_uv = _uv_copy_dir(fleet_dir, as_of="2026-01-01")
+        _write_uv_copy(old_uv)
+        _equip_dated(fleet_dir, {"demo": NPX, "uvdemo": UVX})
+        fake = _FakeUv(tmp_path / "managed" / "python3")
+        assert self._run(fleet_dir, monkeypatch, fake) == 0
+        assert [c for c in fake.argv_for("npm") if c[1:2] == ["install"]], "npm installed"
+        assert self._uv(fake, "venv") and self._uv(fake, "pip"), "uv installed"
+        assert (_package_dir(fleet_dir, as_of=AS_OF) / "package.json").is_file()
+        assert (_uv_copy_dir(fleet_dir) / "bin" / UV_BARE).is_file()
+        assert (old_npm / "package.json").is_file() and (old_uv / "bin" / UV_BARE).is_file()
+
+    def test_a_uv_copy_whose_python_is_gone_is_replaced(self, fleet_dir: Path, tmp_path: Path, monkeypatch, launch):
+        _equip_dated(fleet_dir, {"uvdemo": UVX})
+        _write_uv_copy(_uv_copy_dir(fleet_dir), python=tmp_path / "removed-python")
+        fake = _FakeUv(tmp_path / "managed" / "python3")
+        assert self._run(fleet_dir, monkeypatch, fake) == 0
+        assert len(self._uv(fake, "venv")) == 1
+        assert launch.uv_copy_state(_uv_copy_dir(fleet_dir)) == ""
+
+    def test_a_present_uv_copy_is_not_reinstalled(self, fleet_dir: Path, tmp_path: Path, monkeypatch):
+        _equip_dated(fleet_dir, {"uvdemo": UVX})
+        _write_uv_copy(_uv_copy_dir(fleet_dir))
+        fake = _FakeUv(tmp_path / "managed" / "python3")
+        assert self._run(fleet_dir, monkeypatch, fake) == 0
+        assert fake.argv_for("uv") == []
+
+    def test_a_failed_uv_install_leaves_no_copy_and_fails_the_warm(
+        self, fleet_dir: Path, tmp_path: Path, monkeypatch, caplog
+    ):
+        _equip_dated(fleet_dir, {"uvdemo": UVX})
+        summary = {}
+        with caplog.at_level(logging.WARNING):
+            assert self._run(fleet_dir, monkeypatch,
+                             _FakeUv(tmp_path / "managed" / "python3", fail=True),
+                             summary=summary) == 1
+        assert summary["failed"] == [f"{UV_SPEC} as of {AS_OF}"]
+        final = _uv_copy_dir(fleet_dir)
+        assert not final.exists() and list(final.parent.iterdir()) == [], (
+            "a torn install was left on disk")
+        assert "No solution found" in caplog.text
+
+    def test_a_server_that_exits_non_zero_on_help_does_not_fail_a_warm_its_copy_passes(
+        self, fleet_dir: Path, tmp_path: Path, monkeypatch
+    ):
+        """#3496: many servers start on `--help`, find no key and exit 1 after
+        the download succeeded. With a copy, the copy's install decides."""
+        _equip_dated(fleet_dir, {"demo": NPX, "uvdemo": UVX})
+        summary = {}
+        fake = _FakeUv(tmp_path / "managed" / "python3", help_rc=1)
+        assert self._run(fleet_dir, monkeypatch, fake, summary=summary) == 0, summary
+        assert fake.argv_for("npx") and fake.argv_for("uvx"), "the --help warms still ran"
+
+    def test_without_a_copy_a_non_zero_help_still_fails_the_warm(
+        self, fleet_dir: Path, tmp_path: Path, monkeypatch
+    ):
+        ranged = {**NPX, "args": ["-y", "@scope/demo-mcp@^1.2.0"]}
+        _equip_dated(fleet_dir, {"demo": ranged})
+        summary = {}
+        fake = _FakeUv(tmp_path / "managed" / "python3", help_rc=1)
+        assert self._run(fleet_dir, monkeypatch, fake, summary=summary) == 1
+        assert summary["failed"] == ["@scope/demo-mcp@^1.2.0"]
+
+    def test_an_undated_uvx_server_gets_no_copy(self, fleet_dir: Path, tmp_path: Path, monkeypatch):
+        equip_bot_with_mcp(fleet_dir, {"uvdemo": UVX})
+        fake = _FakeUv(tmp_path / "managed" / "python3")
+        assert self._run(fleet_dir, monkeypatch, fake) == 0
+        assert fake.argv_for("uv") == []
+        assert fake.argv_for("uvx") == [["uvx", "--from", UV_SPEC, UV_BARE, "--help"]]
+
+    def test_a_dry_run_names_each_dated_install_and_runs_nothing(
+        self, fleet_dir: Path, tmp_path: Path, monkeypatch, caplog
+    ):
+        _equip_dated(fleet_dir, {"demo": NPX, "uvdemo": UVX})
+        fake = _FakeUv(tmp_path / "managed" / "python3")
+        with caplog.at_level(logging.INFO):
+            assert self._run(fleet_dir, monkeypatch, fake, dry_run=True) == 0
+        assert fake.calls == []
+        assert f"{SPEC} as of {AS_OF}: would install" in caplog.text
+        assert f"{UV_SPEC} as of {AS_OF}: would install" in caplog.text
+
+
 # --- validate says what an empty key does -------------------------------------------
 
 
@@ -748,7 +1328,7 @@ class TestDoctorNamesWhatWouldStartThroughNpx:
         return [c for c in report.checks if c.name == "mcp-launch"]
 
     def test_a_missing_copy_warns_with_the_fix(self, fleet_dir: Path):
-        equip_bot_with_mcp(fleet_dir, {"demo": NPX})
+        _equip_dated(fleet_dir, {"demo": NPX})
         _write_composed(fleet_dir)
         [check] = self._checks(fleet_dir)
         assert check.status == "warn"
@@ -757,15 +1337,53 @@ class TestDoctorNamesWhatWouldStartThroughNpx:
 
     def test_a_range_warns_without_a_fix_warm_cannot_give(self, fleet_dir: Path):
         ranged = {**NPX, "args": ["-y", "@scope/demo-mcp@^1.2.0"]}
-        equip_bot_with_mcp(fleet_dir, {"demo": ranged})
+        _equip_dated(fleet_dir, {"demo": ranged})
         _write_composed(fleet_dir)
         [check] = self._checks(fleet_dir)
         assert check.status == "warn" and "not an exact version pin" in check.detail
         assert "host cache warm" not in check.detail
 
-    def test_all_servers_from_copies_passes(self, fleet_dir: Path):
-        equip_bot_with_mcp(fleet_dir, {"demo": NPX})
+    # --- 1e ---
+
+    def test_a_missing_uv_copy_warns_with_the_fix(self, fleet_dir: Path):
+        _equip_dated(fleet_dir, {"uvdemo": UVX})
+        _write_composed(fleet_dir)
+        [check] = self._checks(fleet_dir)
+        assert check.status == "warn"
+        assert "lead/uvdemo (uvx demo-uv==1.0.0: not installed)" in check.detail
+        assert "host cache warm" in check.detail
+
+    def test_a_uv_copy_whose_python_is_gone_warns_with_the_fix(self, fleet_dir: Path, tmp_path: Path):
+        _equip_dated(fleet_dir, {"uvdemo": UVX})
+        _write_uv_copy(_uv_copy_dir(fleet_dir), python=tmp_path / "removed-python")
+        _write_composed(fleet_dir)
+        [check] = self._checks(fleet_dir)
+        assert check.status == "warn" and "its Python is gone" in check.detail
+        assert "host cache warm" in check.detail
+
+    def test_a_uv_copy_counts_as_an_npm_one_does(self, fleet_dir: Path):
+        _equip_dated(fleet_dir, {"uvdemo": UVX, "demo": NPX})
+        _write_uv_copy(_uv_copy_dir(fleet_dir))
+        _write_package(_package_dir(fleet_dir, as_of=AS_OF))
+        _write_composed(fleet_dir)
+        [check] = self._checks(fleet_dir)
+        assert check.status == "pass" and "2 local server(s)" in check.detail
+
+    def test_a_server_with_no_date_is_named(self, fleet_dir: Path):
+        """A fleet's own fragment with no date composes as before 1e, and
+        doctor names it, npx and uvx alike."""
+        equip_bot_with_mcp(fleet_dir, {"demo": NPX, "uvdemo": UVX})
         _write_package(_package_dir(fleet_dir))
+        _write_composed(fleet_dir)
+        [check] = self._checks(fleet_dir)
+        assert check.status == "warn" and "have no date" in check.detail
+        assert "lead/demo" in check.detail and "lead/uvdemo" in check.detail
+        assert "_resolve_as_of" in check.detail
+
+    def test_all_servers_from_copies_passes(self, fleet_dir: Path):
+        # Dated (1e): an undated npx or uvx server is named, so no pass.
+        _equip_dated(fleet_dir, {"demo": NPX})
+        _write_package(_package_dir(fleet_dir, as_of=AS_OF))
         _write_composed(fleet_dir)
         [check] = self._checks(fleet_dir)
         assert check.status == "pass" and "1 local server(s)" in check.detail
@@ -800,6 +1418,7 @@ def test_the_events_are_registered_with_their_severity():
     assert SYSTEM_EVENT_SEVERITY["connector_not_started"] == "critical"
     assert SYSTEM_EVENT_SEVERITY["connector_key_empty"] == "notice"
     assert SYSTEM_EVENT_SEVERITY["connector_npx_fallback"] == "notice"
+    assert SYSTEM_EVENT_SEVERITY["connector_uvx_fallback"] == "notice"
 
 
 def test_the_launcher_is_executable_and_python39_stdlib():

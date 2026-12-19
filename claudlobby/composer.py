@@ -269,6 +269,7 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
             continue
         contract = frag.pop("_env_contract", {})
         global_binary = frag.pop("_global_binary", None)
+        as_of = mcp_direct.fragment_as_of(frag, frag_path)
         # Operator-supplied variables, by canonical name: composer-provided ones
         # (the install's own paths) are not the operator's to fill in.
         required = {
@@ -315,6 +316,11 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
                     launch += ["--required", ",".join(must)]
                 if global_binary and command == "npx":
                     launch += ["--binary", global_binary]
+                # The day the pin was last checked (#3399, 1e): the launcher
+                # runs the copy installed as of that day. Only npx and uvx
+                # resolve anything, so no other command carries a date.
+                if as_of and command in ("npx", "uvx"):
+                    launch += ["--as-of", as_of]
                 instance_config["command"] = launcher
                 instance_config["args"] = [*launch, "--", command, *instance_config.get("args", [])]
 

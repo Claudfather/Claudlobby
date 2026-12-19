@@ -117,6 +117,31 @@ class TestOneParseServesBothConsumers:
         assert g.warm_prefix("npx", args)[0] == g.split_npx_args(args)[0]
 
 
+class TestTheUvxSplitNamesWhatACopyRuns:
+    """#3399, 1e: the launcher runs a dated uvx pin from its copy, so it needs
+    the package, the command uvx would run, and what goes to the server."""
+
+    def test_from_gives_the_spec_the_entry_and_the_rest(self):
+        assert g.split_uvx_args(["--from", "hass-mcp==0.6.0", "hass-mcp", "--x", "y"]) == (
+            "hass-mcp==0.6.0", "hass-mcp", ["--x", "y"])
+
+    def test_the_bare_shape_runs_the_command_named_after_the_package(self):
+        assert g.split_uvx_args(["workspace-mcp==2.0.0", "--tools", "gmail"]) == (
+            "workspace-mcp==2.0.0", "workspace-mcp", ["--tools", "gmail"])
+        assert g.split_uvx_args(["demo[extra]==1.0"]) == ("demo[extra]==1.0", "demo", [])
+
+    def test_a_uv_option_before_the_package_has_no_split(self):
+        """It changes what uvx installs, which a copy would not honour."""
+        assert g.split_uvx_args(["--python", "3.12", "--from", "x==1.0", "x"]) is None
+        assert g.split_uvx_args(["--from", "x==1.0"]) is None
+        assert g.split_uvx_args(["--from", "x==1.0", "--flag"]) is None
+        assert g.split_uvx_args([]) is None
+
+    def test_it_agrees_with_the_warm_on_the_package(self):
+        for args in (["--from", "ga-mcp==2.8.1", "ga4-mcp-server"], ["workspace-mcp", "--t"]):
+            assert g.split_uvx_args(args)[0] == g.warm_prefix("uvx", args)[0]
+
+
 class TestTheProbeNameIsNotTheWarmName:
     """A cache is keyed by NAME; a warm should fetch exactly what the server
     runs. Collapsing the two would either warm an unpinned package or probe for

@@ -99,6 +99,29 @@ def split_npx_args(args: list[str]) -> tuple[str | None, list[str]]:
     return pkg, rest
 
 
+def split_uvx_args(args: list[str]) -> tuple[str, str, list[str]] | None:
+    """`uvx --from <spec> <entry> <rest...>` or `uvx <spec> <rest...>` ->
+    (package spec, the command uvx runs, rest), else None.
+
+    The connector launcher runs a dated copy from this (#3399, 1e): the copy
+    holds the package, the entry is the command it runs, and the rest goes to
+    the server. In the bare shape uvx runs the command named after the package,
+    which is the spec without its version or extras, as written.
+
+    Stricter than `warm_prefix`: anything before `--from` is one of uv's own
+    options (`--python 3.12`, `--with x`), which changes what uvx installs and
+    which a copy would not honour, so that shape has no split.
+    """
+    if args[:1] == ["--from"]:
+        if len(args) >= 3 and args[1] and args[2] and not args[2].startswith("-"):
+            return args[1], args[2], list(args[3:])
+        return None
+    if args and args[0] and not args[0].startswith("-"):
+        entry = _PYPI_VERSION_SUFFIX.sub("", args[0]).strip()
+        return (args[0], entry, list(args[1:])) if entry else None
+    return None
+
+
 def warm_prefix(command: str, args: list[str]) -> tuple[str, list[str]] | None:
     """Reduce (command, args) to (display name, the argv that fetches it).
 

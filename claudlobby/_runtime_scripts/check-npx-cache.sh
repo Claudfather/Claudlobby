@@ -208,15 +208,18 @@ while IFS=$'\t' read -r rt spec bare; do
     [ $found -eq 0 ] && MISSING+=("$rt:$spec")
 done <<< "$TARGETS"
 
-# The pinned copies (#3399, 1d): every bot's npx servers start from the copy
-# `host cache warm` installs under state/mcp/npm, so a missing one counts here
-# and the daily reload installs it. npx still works without it; the copy is
-# what removes the npm process npx keeps beside each server. Asked of the
-# declared bots' composed files, not the library above: warm installs only
-# the pins a declared bot uses, so a pin no bot uses, or one only a leftover
-# bot directory holds, must not keep this probe failing. The launcher answers,
-# by its own rule, so this probe holds no copy of it. An empty roster reads
-# every directory, as root mode does (bot_in_fleet); this only reads.
+# The pinned copies (#3399, 1d and 1e): every bot's npx servers, and its dated
+# uvx servers, start from the copy `host cache warm` installs under
+# state/mcp/npm or state/mcp/uv, so a missing one counts here, as does a uv
+# copy whose Python is gone, and the daily reload installs it. npx and uvx
+# still work without it; the copy is what removes the npm or uv process they
+# keep beside each server, and what fixes a dated server to its date. Asked
+# of the declared bots' composed files, not the library above: warm installs
+# only the pins a declared bot uses, so a pin no bot uses, or one only a
+# leftover bot directory holds, must not keep this probe failing. The
+# launcher answers, by its own rule, so this probe holds no copy of it. An
+# empty roster reads every directory, as root mode does (bot_in_fleet); this
+# only reads.
 if [ -n "$_fleet_dir" ]; then
     BOTS_DIR="$_fleet_dir/runtime/bots"
 else
@@ -260,7 +263,7 @@ _report_extra() {
 _extra_n=$(( ${#GLOBAL[@]} + ${#TOOLED[@]} ))
 _report_no_copy() {
     [ ${#NO_COPY[@]} -eq 0 ] && return 0
-    echo "check-npx-cache: ${#NO_COPY[@]} pinned cop$([ ${#NO_COPY[@]} -eq 1 ] && echo y || echo ies) MISSING (its servers start through npx until installed):"
+    echo "check-npx-cache: ${#NO_COPY[@]} pinned cop$([ ${#NO_COPY[@]} -eq 1 ] && echo y || echo ies) MISSING (their servers start through npx or uvx until installed):"
     for _n in "${NO_COPY[@]}"; do
         echo "  - $_n"
     done

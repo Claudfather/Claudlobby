@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""connector-launch.py: start one of a bot's local MCP servers (#3399, 1d).
+"""connector-launch.py: start one of a bot's local MCP servers (#3399, 1d and 1e).
 
 Every server a bot runs on this computer starts through this file. The
 composer writes each `.mcp.json` entry as
 
     command: <native dir>/connector-launch.py
-    args:    [<server>, --needs A,B, --required A, --binary NAME, --, <command>, <args>...]
+    args:    [<server>, --needs A,B, --required A, --binary NAME, --as-of DATE,
+              --, <command>, <args>...]
 
 so the entry itself says which variables the server reads (names only, never
-values), which of them it cannot work without, and the global binary its
-fragment allows. The options are left out when empty.
+values), which of them it cannot work without, the global binary its
+fragment allows, and the day its pin was last checked (the fragment's
+`_resolve_as_of`, for an npx or uvx server). The options are left out when
+empty.
 
 At each start it:
 
@@ -29,7 +32,19 @@ At each start it:
    resident beside the server for the server's whole life: measured on the
    Pi, 2026-09-29, 41 of them held 45 MB private and 1,388 MB of swap. A fall
    back to `npx` is recorded with its reason.
-3. Replaces itself with the server (`exec`), so it adds no process, leaves
+3. With a date (1e), runs the copy installed as of that day: for `npx`, under
+   `state/mcp/npm/<date>/`; for `uvx`, a virtual environment under
+   `state/mcp/uv/<date>/`, whose Python this file runs on the entry's command
+   itself, so no `uv` process stays beside the server. An exact pin fixes only
+   its own package; the date fixes everything under it, so a new release of a
+   dependency cannot change what runs (`mcp` 2.0 broke two pinned servers that
+   way, #3494). When the copy is missing or its Python is gone, the server
+   starts through `npx --before=<cutoff>` or `uvx --exclude-newer <cutoff>`,
+   which resolve as of the same day, and the fall back is recorded with its
+   reason. A dated server never runs the global binary: that is whatever
+   version someone installed. A `uvx` server with no date starts as composed,
+   as it did before 1e.
+4. Replaces itself with the server (`exec`), so it adds no process, leaves
    the environment as it found it, and the server's exit status is the
    server's own. It puts no key on a command line. PostHog's bridge still
    carries its key in its own args, until phase 4 reaches PostHog by address.
@@ -57,13 +72,20 @@ from pathlib import Path
 FILENAME = "connector-launch.py"
 GRAMMAR_FILENAME = "mcp-package-grammar.py"
 
-#: Under the data root. Per version, so a pin bump never rewrites a copy a
-#: running server has open.
+#: Under the data root. Per version, and per date for a dated pin, so neither
+#: a pin bump nor a date bump ever rewrites a copy a running server has open:
+#: the new copy is installed beside the old one.
 INSTALL_ROOT = ("state", "mcp", "npm")
+UV_INSTALL_ROOT = ("state", "mcp", "uv")
 
-#: The one reason `host cache warm` can fix. Every other reason is about the
-#: package.
+#: The reasons `host cache warm` can fix. Every other reason is about the
+#: package or the fragment.
 NOT_INSTALLED = "not installed"
+PYTHON_GONE = "its Python is gone"
+WARM_FIXES = frozenset({NOT_INSTALLED, PYTHON_GONE})
+
+#: `_resolve_as_of`: a calendar date, YYYY-MM-DD.
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 #: A plain node script, so `node <path>` runs exactly what npx's `sh -c <bin>`
 #: does. A shebang with arguments (`env -S node --flag`) would lose them under
@@ -74,13 +96,14 @@ class UsageError(ValueError):
     """The arguments are not the shape the composer writes."""
 
 
-#: One composed entry, read back from its arguments.
-Entry = namedtuple("Entry", "server needs required binary command args")
+#: One composed entry, read back from its arguments. ``as_of`` is last so an
+#: entry composed before 1e reads back the same, with no date.
+Entry = namedtuple("Entry", "server needs required binary command args as_of", defaults=("",))
 
 #: How a server starts: the argv to exec, and how it was chosen. ``how`` is
 #: ``pinned`` (the installed copy), ``global`` (the fragment's binary on PATH),
-#: ``npx`` (with ``reason`` saying why neither ran) or ``as-composed`` (any
-#: server that is not npx's).
+#: ``npx`` or ``uvx`` (with ``reason`` saying why no copy ran) or
+#: ``as-composed`` (any other server, and a uvx one with no date).
 Launch = namedtuple("Launch", "argv how spec reason")
 
 #: Why a server with a command is not read back: its file predates this one.
@@ -96,7 +119,7 @@ def parse(argv) -> Entry:
     if not argv or not argv[0] or argv[0].startswith("-"):
         raise UsageError("the first argument is the server's name")
     server, rest = argv[0], argv[1:]
-    found = {"--needs": "", "--required": "", "--binary": ""}
+    found = {"--needs": "", "--required": "", "--binary": "", "--as-of": ""}
     while rest and rest[0] != "--":
         if rest[0] not in found or len(rest) < 2:
             raise UsageError(f"unexpected {rest[0]!r} before --")
@@ -111,20 +134,66 @@ def parse(argv) -> Entry:
     needs, required = names(found["--needs"]), names(found["--required"])
     if not set(required) <= set(needs):
         raise UsageError("every --required name is also a --needs name")
-    return Entry(server, needs, required, found["--binary"], rest[1], tuple(rest[2:]))
+    if found["--as-of"] and not is_date(found["--as-of"]):
+        raise UsageError(f"--as-of {found['--as-of']!r} is not a YYYY-MM-DD date")
+    return Entry(server, needs, required, found["--binary"], rest[1], tuple(rest[2:]),
+                 found["--as-of"])
+
+
+def is_date(text) -> bool:
+    """Whether ``text`` is a real calendar date written YYYY-MM-DD. The composer
+    (`claudlobby/mcp_direct.py::fragment_as_of`) holds the same rule, so it never
+    writes a date this file refuses."""
+    if not isinstance(text, str) or not _DATE.fullmatch(text):
+        return False
+    import datetime
+
+    try:
+        datetime.date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
+# --- the date ---------------------------------------------------------------------
+
+
+def cutoff(as_of: str) -> str:
+    """The last second of the as-of day, in UTC: the one instant npm's `--before`
+    and uv's `--exclude-newer` are both given.
+
+    Not the bare date. npm reads `2026-05-09` as the START of that day in UTC
+    (`new Date("2026-05-09")`), which would leave out a pin published that day;
+    uv reads it as the END of that day in the computer's own time zone. One UTC
+    instant gives every computer the same tree, the point of the date."""
+    return f"{as_of}T23:59:59Z"
+
+
+def dated(command: str, as_of: str) -> list[str]:
+    """The options that make `npx` or `uvx` resolve as of ``as_of``: none
+    without a date, or for any other command."""
+    if not as_of:
+        return []
+    if command == "npx":
+        return [f"--before={cutoff(as_of)}"]
+    if command == "uvx":
+        return ["--exclude-newer", cutoff(as_of)]
+    return []
 
 
 # --- the pinned copy ------------------------------------------------------------
 
 
-def install_dir(root: Path, bare: str, version: str) -> Path:
-    """The prefix one pinned package installs into."""
-    return Path(root).joinpath(*INSTALL_ROOT) / f"{bare}@{version}"
+def install_dir(root: Path, bare: str, version: str, as_of: str = "") -> Path:
+    """The prefix one pinned package installs into: ``<name>@<version>``, under
+    its date when it has one."""
+    base = Path(root).joinpath(*INSTALL_ROOT)
+    return (base / as_of if as_of else base) / f"{bare}@{version}"
 
 
-def package_dir(root: Path, bare: str, version: str) -> Path:
+def package_dir(root: Path, bare: str, version: str, as_of: str = "") -> Path:
     """The installed package itself, inside its prefix."""
-    return install_dir(root, bare, version) / "node_modules" / bare
+    return install_dir(root, bare, version, as_of) / "node_modules" / bare
 
 
 def pinned(g, spec: str | None) -> tuple[str, str] | None:
@@ -181,6 +250,75 @@ def entry_point(pkg_dir: Path, bare: str) -> tuple[Path | None, str]:
     return path, ""
 
 
+# --- the uv copy (1e) -------------------------------------------------------------
+
+#: A PEP 508 name with no extras: the copy holds exactly this package.
+_PYPI_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
+
+
+def uv_copy_dir(root: Path, bare: str, version: str, as_of: str) -> Path:
+    """The virtual environment one dated uvx pin installs into."""
+    return Path(root).joinpath(*UV_INSTALL_ROOT) / as_of / f"{bare}@{version}"
+
+
+def uv_pinned(g, spec: str | None) -> tuple[str, str] | None:
+    """``(bare, version)`` for a plain ``name==version`` pin, else None: a
+    range is whatever the index serves today, and extras would make two pins
+    of one version different copies."""
+    if not spec or not g.is_pinned("uvx", spec):
+        return None
+    name, _sep, version = spec.partition("==")
+    name, version = name.strip(), version.lstrip("=").strip()
+    if not _PYPI_NAME.fullmatch(name) or not version:
+        return None
+    return g.bare_name("uvx", name), version
+
+
+def uv_copy_state(copy: Path) -> str:
+    """"" when ``copy`` is a virtual environment whose Python is still there,
+    else why not. Its `bin/python` links to one of uv's managed Pythons, so the
+    copy lasts only as long as that Python does."""
+    if not (Path(copy) / "pyvenv.cfg").is_file():
+        return NOT_INSTALLED
+    if not (Path(copy) / "bin" / "python").exists():  # follows the link
+        return PYTHON_GONE
+    return ""
+
+
+def uv_entry(copy: Path, entry: str) -> tuple[list[str] | None, str]:
+    """The argv that runs ``entry`` from a uv copy, or why it cannot.
+
+    The copy's own Python runs the command's script, so the shebang written
+    while the copy sat in its temporary directory never matters."""
+    state = uv_copy_state(copy)
+    if state:
+        return None, state
+    if Path(entry).name != entry or entry in (".", ".."):
+        return None, f"{entry!r} is not a command name"
+    script = Path(copy) / "bin" / entry
+    if not script.is_file():
+        return None, f"the copy has no {entry!r} command"
+    return [str(Path(copy) / "bin" / "python"), str(script)], ""
+
+
+def copy_pin(g, command: str, args, as_of: str = "") -> tuple[str, str, str] | None:
+    """``(spec, bare, version)`` of the copy a server runs from, or None when it
+    runs from none (`resolve` says why). An `npx` exact pin has a copy, dated
+    or not; a `uvx` exact pin has one only with a date. `host cache warm` and
+    the cache probe ask this, so they install and count exactly what starts."""
+    args = list(args)
+    if command == "npx":
+        spec = g.split_npx_args(args)[0]
+        pin = pinned(g, spec)
+    elif command == "uvx" and as_of:
+        split = g.split_uvx_args(args)
+        spec = split[0] if split else None
+        pin = uv_pinned(g, spec)
+    else:
+        return None
+    return (spec, *pin) if pin else None
+
+
 def resolve(
     command: str,
     args,
@@ -188,42 +326,61 @@ def resolve(
     g,
     binary: str = "",
     which: Callable[[str], str | None] | None = None,
+    as_of: str = "",
 ) -> Launch:
-    """How a server starts on this computer, and if it keeps npx, why.
+    """How a server starts on this computer, and if it keeps npx or uvx, why.
 
-    Only an `npx` server is changed. Its exact pin runs from the installed
-    copy first: a global binary is whatever version someone installed, and the
-    copy is the fragment's own pin. The fragment's global binary comes next,
-    and npx last. ``g`` is the package grammar, or None when it could not be
-    read; ``root`` the data root, or None when it is not known.
+    An `npx` server's exact pin runs from its installed copy first, the copy
+    for its date when it has one: a global binary is whatever version someone
+    installed, and the copy is the fragment's own pin. With no date the
+    fragment's global binary comes next, and npx last. A `uvx` server with a
+    date runs its exact pin from its copy, then uvx. npx and uvx are given the
+    date, so they resolve as of the same day. Every other server, and a uvx one
+    with no date, starts as composed. ``g`` is the package grammar, or None
+    when it could not be read; ``root`` the data root, or None when it is not
+    known.
     """
     args = list(args)
-    if command != "npx":
+    if command not in ("npx", "uvx") or (command == "uvx" and not as_of):
         return Launch([command, *args], "as-composed", "", "")
+    fallback = [command, *dated(command, as_of), *args]
     if g is None:
-        return Launch([command, *args], "npx", "", f"{GRAMMAR_FILENAME} beside this file is unreadable")
-    spec, rest = g.split_npx_args(args)
+        return Launch(fallback, command, "", f"{GRAMMAR_FILENAME} beside this file is unreadable")
+    if command == "npx":
+        spec, rest = g.split_npx_args(args)
+        entry = ""
+    else:
+        spec, entry, rest = g.split_uvx_args(args) or ("", "", [])
     if not spec:
-        # Nothing is known to drop from the args, so no binary can stand in.
-        return Launch([command, *args], "npx", "", "names no package")
+        # Nothing is known to drop from the args, so no copy or binary can stand in.
+        return Launch(fallback, command, "", "names no package")
     if root is None:
         reason = "CLAUDLOBBY_ROOT is not set, so the installed copy cannot be found"
-    else:
+    elif command == "npx":
         pin = pinned(g, spec)
         if pin is None:
             reason = "not an exact version pin"
         else:
-            entry, reason = entry_point(package_dir(root, *pin), pin[0])
-            if entry is not None:
-                return Launch(["node", str(entry), *rest], "pinned", spec, "")
-    if which is None:
-        import shutil
+            script, reason = entry_point(package_dir(root, *pin, as_of), pin[0])
+            if script is not None:
+                return Launch(["node", str(script), *rest], "pinned", spec, "")
+    else:
+        pin = uv_pinned(g, spec)
+        if pin is None:
+            reason = "not an exact version pin"
+        else:
+            argv, reason = uv_entry(uv_copy_dir(root, *pin, as_of), entry)
+            if argv is not None:
+                return Launch([*argv, *rest], "pinned", spec, "")
+    if command == "npx" and not as_of and binary:
+        if which is None:
+            import shutil
 
-        which = shutil.which
-    found = which(binary) if binary else None
-    if found:
-        return Launch(["node", found, *rest], "global", spec, reason)
-    return Launch([command, *args], "npx", spec, reason)
+            which = shutil.which
+        found = which(binary)
+        if found:
+            return Launch(["node", found, *rest], "global", spec, reason)
+    return Launch(fallback, command, spec, reason)
 
 
 # --- reporting ------------------------------------------------------------------
@@ -319,15 +476,17 @@ def local_servers(servers):
 
 
 def missing_copies(files, root: Path, g) -> list[str]:
-    """The exact npx pins the bots' composed ``files`` start, with no copy
-    under ``state/mcp/npm/``.
+    """The copies the bots' composed ``files`` start from that `host cache warm`
+    would install: an exact npx pin with no copy under ``state/mcp/npm/``, and
+    a dated exact uvx pin whose copy under ``state/mcp/uv/`` is missing or
+    whose Python is gone. A dated pin is named with its date.
 
     Read from what the bots launch, not from the library: a pin no bot uses is
     never installed, and counting it would keep the probe failing for good. A
-    copy that installed but cannot run (its entry point is a shell script, say)
-    is there: `install` keeps it so its reason lasts, and asking again would
-    never change the answer. A file that cannot be read is skipped; doctor
-    names it.
+    copy that installed but cannot run (its entry point is a shell script, say,
+    or it has no script by the entry's name) is there: `install` keeps it so
+    its reason lasts, and asking again would never change the answer. A file
+    that cannot be read is skipped; doctor names it.
     """
     out = set()
     for name in files:
@@ -336,12 +495,18 @@ def missing_copies(files, root: Path, g) -> list[str]:
         except (OSError, ValueError, AttributeError):
             continue
         for _name, entry, _why in local_servers(servers):
-            if entry is None or entry.command != "npx":
+            if entry is None:
                 continue
-            spec, _rest = g.split_npx_args(list(entry.args))
-            pin = pinned(g, spec)
-            if pin and entry_point(package_dir(root, *pin), pin[0])[1] == NOT_INSTALLED:
-                out.add(spec)
+            pin = copy_pin(g, entry.command, entry.args, entry.as_of)
+            if pin is None:
+                continue
+            spec, bare, version = pin
+            if entry.command == "npx":
+                why = entry_point(package_dir(root, bare, version, entry.as_of), bare)[1]
+            else:
+                why = uv_copy_state(uv_copy_dir(root, bare, version, entry.as_of))
+            if why in WARM_FIXES:
+                out.add(f"{spec} as of {entry.as_of}" if entry.as_of else spec)
     return sorted(out)
 
 
@@ -375,7 +540,7 @@ def main(argv=None) -> int:
         entry = parse(argv)
     except UsageError as exc:
         _say(f"{exc}. Usage: {FILENAME} <server> [--needs A,B] [--required A] "
-             "[--binary NAME] -- <command> [args...]")
+             "[--binary NAME] [--as-of YYYY-MM-DD] -- <command> [args...]")
         return 2
 
     empty = [n for n in entry.needs if is_empty(n)]
@@ -394,15 +559,18 @@ def main(argv=None) -> int:
                 f"Set {', '.join(empty)} if this server needs it. `{_validate_line()}` lists "
                 "every empty key.", empty=empty)
 
-    g = _load_grammar() if entry.command == "npx" else None
-    launch = resolve(entry.command, entry.args, _data_root(), g, entry.binary)
-    if launch.how == "npx":
-        _report("connector_npx_fallback", entry,
-                f"{entry.server} starts through npx ({launch.spec or 'no package'}: {launch.reason}).",
+    g = _load_grammar() if entry.command in ("npx", "uvx") else None
+    launch = resolve(entry.command, entry.args, _data_root(), g, entry.binary, as_of=entry.as_of)
+    if launch.how in ("npx", "uvx"):
+        keeps = "an npm process" if launch.how == "npx" else "a uv process"
+        dated_as = {"as_of": entry.as_of} if entry.as_of else {}
+        _report("connector_npx_fallback" if launch.how == "npx" else "connector_uvx_fallback", entry,
+                f"{entry.server} starts through {launch.how} "
+                f"({launch.spec or 'no package'}: {launch.reason}).",
                 "Run `claudlobby host cache warm`; the daily reload also runs it."
-                if launch.reason == NOT_INSTALLED else
-                "It keeps npx, which works but leaves an npm process resident beside it.",
-                package=launch.spec, reason=launch.reason)
+                if launch.reason in WARM_FIXES else
+                f"It keeps {launch.how}, which works but leaves {keeps} resident beside it.",
+                package=launch.spec, reason=launch.reason, **dated_as)
     try:
         os.execvp(launch.argv[0], launch.argv)
     except OSError as exc:

@@ -74,5 +74,6 @@
       "HA_URL": "${HA_URL}",
       "HA_TOKEN": "${HA_TOKEN}"
     }
-  }
+  },
+  "_resolve_as_of": "2026-10-08"
 }

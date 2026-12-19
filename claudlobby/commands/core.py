@@ -181,6 +181,14 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
     bot, because the connector launcher starts every bot's npx servers from
     that copy when it is there (#3399, 1d). Where the copy lives and what makes
     it runnable are the launcher's own rules, loaded through `mcp_direct`.
+
+    A fragment's ``_resolve_as_of`` date (1e) fixes everything under its pin:
+    its npx copy installs with ``npm install --before``, its exact uvx pin gets
+    a virtual environment under ``state/mcp/uv/`` built with
+    ``uv pip install --exclude-newer``, and its ``--help`` warm resolves as of
+    the same day. The warm of a package that gets a copy succeeds when the copy
+    installs, whatever the server does with ``--help`` (#3496): many start, find
+    no key and exit 1 after the download succeeded.
     """
     paths = paths if paths is not None else _resolve_paths(args)
     _load_env(paths)
@@ -204,9 +212,14 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
     # is the shape three of the four shipped uvx fragments use.
     targets: dict[tuple[str, tuple[str, ...]], str] = {}
     unreadable: set[str] = set()
-    # spec -> (bare, version) for the copies the connector launcher starts
-    # npx servers from, for every bot (#3399, 1d).
-    copies: dict[str, tuple[str, str]] = {}
+    # (runtime, spec, as_of) -> (bare, version) for the copies the connector
+    # launcher starts servers from, for every bot (#3399, 1d and 1e). Which
+    # server has a copy is the launcher's `copy_pin`, so warm installs exactly
+    # what a start looks for.
+    copies: dict[tuple[str, str, str], tuple[str, str]] = {}
+    # The --help warms of packages with a copy: their exit status is not the
+    # warm's, the copy's install is (#3496).
+    with_copy: set[tuple[str, tuple[str, ...]]] = set()
     for bot in fleet.bots.values():
         for entry in bot.mcp:
             frag_path = paths.find_library_file("mcp", entry.name, ".json")
@@ -216,6 +229,7 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
                 frag = _json.loads(frag_path.read_text())
             except _json.JSONDecodeError:
                 continue
+            as_of = mcp_direct.fragment_as_of(frag, frag_path)
             for k, v in g.servers_in(frag):
                 runtime = v.get("command")
                 if runtime not in g.WARM_RUNTIMES or "args" not in v:
@@ -225,11 +239,15 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
                     unreadable.add(f"{entry.name}:{k}")
                     continue
                 pkg, prefix = target
-                targets[(runtime, tuple(prefix))] = pkg
-                if runtime == "npx" and launch is not None:
-                    pin = launch.pinned(g, pkg)
-                    if pin is not None:
-                        copies[pkg] = pin
+                if launch is not None:
+                    prefix = [*launch.dated(runtime, as_of), *prefix]
+                key = (runtime, tuple(prefix))
+                targets[key] = pkg
+                pin = launch.copy_pin(g, runtime, v["args"], as_of) if launch is not None else None
+                if pin is not None:
+                    spec, bare, version = pin
+                    copies[(runtime, spec, as_of)] = (bare, version)
+                    with_copy.add(key)
 
     if unreadable:
         # Coverage honesty: these servers are NOT warmed and will pay the cold
@@ -259,9 +277,13 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
         log.info("  %s (%s)", pkg, runtime)
         if args.dry_run:
             continue
+        # A package with a copy is judged by the copy's install below (#3496):
+        # the --help child still fills the cache a fall back would start from.
+        counts = (runtime, prefix) not in with_copy
         if runtime in missing_runtimes:
             # Already reported below; an absent toolchain is not per-package news.
-            failed.append(pkg)
+            if counts:
+                failed.append(pkg)
             continue
         # Run the package's own --help: enough to force the download without
         # starting the server.
@@ -282,10 +304,12 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
             # diagnostic from repeating once per package.
             log.error("%s not found — %s", runtime, g.WARM_RUNTIMES[runtime])
             missing_runtimes.add(runtime)
-            failed.append(pkg)
+            if counts:
+                failed.append(pkg)
         except (subprocess.SubprocessError, OSError) as e:
             log.warning("  failed to warm %s: %s", pkg, e)
-            failed.append(pkg)
+            if counts:
+                failed.append(pkg)
         else:
             # Nothing above fires when the child simply exits non-zero: run()
             # without check=True does not raise, so without this branch a failed
@@ -293,35 +317,47 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
             # the diagnostic that explains it -- report it rather than discard it.
             if proc.returncode != 0:
                 out = (proc.stderr or proc.stdout or "").strip().splitlines()
-                log.warning(
-                    "  %s exited %d: %s",
-                    pkg,
-                    proc.returncode,
-                    out[-1].strip() if out else "(no output)",
-                )
-                failed.append(pkg)
+                last = out[-1].strip() if out else "(no output)"
+                if counts:
+                    log.warning("  %s exited %d: %s", pkg, proc.returncode, last)
+                    failed.append(pkg)
+                else:
+                    log.info("  %s exited %d on --help (%s); its copy decides this warm",
+                             pkg, proc.returncode, last)
 
-    # The pinned copies, after the npx warm: with `--prefer-offline` the
-    # install resolves from the tarballs that warm left.
+    # The pinned copies, after the npx warm: with `--prefer-offline` an
+    # undated install resolves from the tarballs that warm left. A dated one
+    # lives under its date, so a copy for another date is left as it is (a
+    # running server may have it open) and the copy for this date is
+    # installed beside it.
     install_failed: list[str] = []
     if copies:
         log.info("pinned copies for %d package(s):", len(copies))
-    for spec, (bare, version) in sorted(copies.items()):
+    for (runtime, spec, as_of), (bare, version) in sorted(copies.items()):
+        label = f"{spec} as of {as_of}" if as_of else spec
         if args.dry_run:
-            there = launch.entry_point(launch.package_dir(paths.root, bare, version), bare)[0]
-            log.info("  %s: %s", spec, "present" if there else "would install")
+            if runtime == "npx":
+                there = launch.entry_point(
+                    launch.package_dir(paths.root, bare, version, as_of), bare)[0]
+            else:
+                there = not launch.uv_copy_state(
+                    launch.uv_copy_dir(paths.root, bare, version, as_of))
+            log.info("  %s: %s", label, "present" if there else "would install")
             continue
-        outcome, detail = mcp_direct.install(launch, paths.root, bare, version)
+        if runtime == "npx":
+            outcome, detail = mcp_direct.install(launch, paths.root, bare, version, as_of)
+        else:
+            outcome, detail = mcp_direct.install_uv(launch, paths.root, spec, bare, version, as_of)
         if outcome == "failed":
-            log.warning("  failed to install a pinned copy of %s: %s", spec, detail)
-            install_failed.append(spec)
+            log.warning("  failed to install a pinned copy of %s: %s", label, detail)
+            install_failed.append(label)
         elif outcome == "unusable":
             # Not a failed warm: the npx start still works, it only keeps
             # its wrapper. Said, so the forgone saving is visible.
             log.warning("  %s cannot run from a pinned copy (%s); its servers keep npx",
-                        spec, detail)
+                        label, detail)
         else:
-            log.info("  %s: %s", spec, outcome)
+            log.info("  %s: %s", label, outcome)
 
     if args.dry_run:
         log.info("(dry run — no downloads)")

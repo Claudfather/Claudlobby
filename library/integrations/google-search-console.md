@@ -256,9 +256,9 @@ low-CTR queries → `get_advanced_search_analytics` to see which page ranks for 
   `sc-domain:example.com` form (no scheme, no slash). A mismatch returns "not found"
   even when the SA has access.
 - **`uvx` / `uv` + Python required** (same prerequisite as `google-analytics`). The
-  host needs `uv` on PATH. The `npx` cache-warmer (`check-npx-cache.sh`) does **not**
-  cover uvx packages — pre-warm the uv cache separately so first bot start isn't a
-  cold download.
+  host needs `uv` on PATH. `claudlobby host cache warm` installs the package, as of
+  the fragment's `_resolve_as_of` date, into a copy under `state/mcp/uv/` that bots
+  start it from, so first bot start isn't a cold download.
 - **A freshly-verified property returns `200` but ~zero rows for 24–48h.** Search
   Console backfills a new property over a day or two. An authenticated `200` proves
   *access*; rows prove *data*, and the data lags. Access-proven ≠ data-yet — say so,
