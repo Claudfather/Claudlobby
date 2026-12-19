@@ -459,6 +459,18 @@ class TestCoerceBot:
         assert bot.bot_id == "worker-2"
         assert bot.name == "Worker-2"
 
+    def test_role(self):
+        bot = _coerce_bot("worker", {"expertise": ["eng"], "role": " reviewer "}, {"role": "lead"})
+        assert bot.role == "reviewer"
+        # A bot's own line only: a role in `defaults:` would name every bot alike.
+        assert _coerce_bot("worker", {"expertise": ["eng"]}, {"role": "lead"}).role is None
+        assert _coerce_bot("worker", {"expertise": ["eng"], "role": ""}, {}).role is None
+
+    @pytest.mark.parametrize("role", [["reviewer"], 7, "reviewer\n<!-- x -->"])
+    def test_role_must_be_one_line_of_text(self, role):
+        with pytest.raises(ValueError, match="bot 'worker': role"):
+            _coerce_bot("worker", {"expertise": ["eng"], "role": role}, {})
+
     def test_reports_to(self):
         bot = _coerce_bot("worker", {"expertise": ["eng"], "reports_to": "lead"}, {})
         assert bot.reports_to == "lead"

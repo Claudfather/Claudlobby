@@ -1,0 +1,609 @@
+"""#3405, 7a: every GitHub post a bot makes with `gh` is signed and recorded.
+
+The composed `tools/gh` wrapper, the real `gh-post.sh`, the real signer and a real
+Plane daemon; only `gh` and GitHub are fake (tests/fixtures/fake-gh-posts.py), and
+the fake keeps what it receives. Nothing here opens a network connection.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+import claudlobby.composer as comp
+from claudlobby.config import BotConfig, FleetConfig, GithubAppConfig, GitProject, McpEntry
+from claudlobby.plane.daemon import PlaneDaemon
+from tests.conftest import _write_exec, constructed_env, load_lib_module, make_paths
+from tests.plane_fixtures import _dispatch
+from tests.plane_setup import initialize_plane
+
+REPO = Path(__file__).resolve().parent.parent
+NATIVE = REPO / "claudlobby" / "_runtime_scripts"
+FAKE = REPO / "tests" / "fixtures" / "fake-gh-posts.py"
+FLEET = "f"
+MARK = re.compile(r"<!-- claudlobby:(gp_[0-9a-f]{32}) -->")
+ENDS = re.compile(r"\n\n— Laura, worker\n<!-- claudlobby:gp_[0-9a-f]{32} -->\Z")
+TEXT = "The reader drops the last line.\n\nSee `reader.py`."
+
+
+def fleet_of(bot: BotConfig, manager: str = "lead") -> FleetConfig:
+    lead = BotConfig(bot_id="lead", name="Lead", expertise=["eng"])
+    return FleetConfig(manager=manager, name=FLEET, service_prefix="p", bots={"lead": lead, bot.bot_id: bot})
+
+
+class Bot:
+    """One bot with GitHub, its composed wrapper, and a GitHub that stores posts."""
+
+    def __init__(self, tmp: Path, plane_env: dict, *, native: Path = NATIVE, **fields):
+        self.root, self.state = Path(plane_env["CLAUDLOBBY_ROOT"]), tmp / "github"
+        self.work, fake_bin = tmp / "work", tmp / "bin"
+        for d in (self.state, self.work, fake_bin):
+            d.mkdir(exist_ok=True)
+        _write_exec(fake_bin / "gh", f"#!/bin/sh\nexec {sys.executable} -S {FAKE} \"$@\"\n")
+        for args in (["init", "-q"], ["remote", "add", "origin", "https://github.com/octo/repo.git"]):
+            subprocess.run(["git", "-C", self.work, *args], check=True, env=constructed_env())
+        self.native, self.plane_env, self.fake_bin = native, plane_env, fake_bin
+        host = self.root / "runtime" / "_host"
+        host.mkdir(parents=True, exist_ok=True)
+        (host / "bot-handles").write_text("w1\nlaura\n")
+        (host / "mention-allowlist").write_text("octoteam\n")
+        self.be("w1", **{"name": "Laura", **fields})
+
+    def be(self, bot_id: str, *, manager: str = "lead", **fields) -> None:
+        """Compose this bot's wrapper. A second call is a second bot on the computer."""
+        fields.setdefault("mcp", [McpEntry("github")])
+        bot = BotConfig(bot_id=bot_id, expertise=["eng"], **{"name": bot_id, **fields})
+        self.dir = self.root / "bots" / bot_id
+        self.dir.mkdir(parents=True, exist_ok=True)
+        comp.compose_tools(bot, fleet_of(bot, manager), make_paths(self.root), self.dir)
+        self.env = constructed_env(
+            PATH=f"{self.dir / 'tools'}:{self.fake_bin}:{os.environ['PATH']}", **self.plane_env,
+            CLAUDLOBBY_NATIVE_DIR=self.native, FAKE_GITHUB=self.state, BOT_ID=bot_id,
+            FLEET_NAME=FLEET, BOT_DIR=self.dir)
+
+    def gh(self, *args: str, stdin: str | None = None, **env) -> subprocess.CompletedProcess:
+        return subprocess.run(["gh", *args], cwd=self.work, capture_output=True, text=True, timeout=120,
+                              env={**self.env, **{k: str(v) for k, v in env.items()}},
+                              **({"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}))
+
+    def posts(self) -> list[dict]:
+        path = self.state / "posts.json"
+        return json.loads(path.read_text()) if path.exists() else []
+
+    def seed(self, body: str, kind: str = "issue", on: int | None = None, login: str = "owner") -> dict:
+        n = len(self.posts()) + 1
+        what = {"comment": f"#issuecomment-{n}", "review": f"#pullrequestreview-{n}",
+                "review comment": f"#discussion_r{n}"}.get(kind, "")
+        page = "issues" if kind in ("issue", "comment") else "pull"
+        post = {"n": n, "kind": kind, "repo": "octo/repo", "on": on, "title": "Old title", "body": body,
+                "login": login, "html_url": f"https://github.com/octo/repo/{page}/{on or n}{what}"}
+        (self.state / "posts.json").write_text(json.dumps(self.posts() + [post]))
+        return post
+
+    def calls(self) -> list[dict]:
+        path = self.state / "calls.jsonl"
+        return [json.loads(ln) for ln in path.read_text().splitlines()] if path.exists() else []
+
+    def rows(self, event: str) -> list[dict]:
+        readers = load_lib_module("plane-readers")
+        try:
+            conn = readers.connect(str(self.root))
+            return [r["data"] for r in readers.fleet_events(conn, FLEET, event_type=event)]
+        except (readers.PlaneUnreachable, sqlite3.Error):
+            return []
+
+    def wait_for(self, event: str, count: int = 1) -> list[dict]:
+        """The rows of one kind, once the process that writes them has finished."""
+        end = time.monotonic() + 30
+        while len(rows := self.rows(event)) < count and time.monotonic() < end:
+            time.sleep(0.05)
+        assert len(rows) == count, (event, rows)
+        return rows
+
+
+class Plane:
+    def __init__(self, root: Path, socket: Path):
+        self.root, self.socket = root, socket
+        self.daemon = self.thread = None
+
+    def start(self) -> None:
+        self.daemon = PlaneDaemon(self.root, socket_override=self.socket, drain_interval=0.2)
+        self.thread = threading.Thread(target=lambda: self.daemon.serve(install_signals=False), daemon=True)
+        self.thread.start()
+        end = time.monotonic() + 10
+        while not self.socket.exists() and time.monotonic() < end:
+            time.sleep(0.02)
+        assert self.socket.exists(), "the test's Plane daemon did not start"
+
+    def stop(self) -> None:
+        if self.daemon:
+            self.daemon.stop()
+            self.thread.join(timeout=10)
+            self.daemon = None
+
+
+@pytest.fixture
+def stopped_plane(tmp_path, scratch_plane_env):
+    root = tmp_path / "root"
+    (root / "state" / "plane").mkdir(parents=True)
+    (root / "state" / "plane" / "capture.json").write_text('{"*": "full"}')
+    initialize_plane(root)
+    plane = Plane(root, scratch_plane_env.socket_dir() / "s")
+    plane.env = scratch_plane_env(root, socket=plane.socket)
+    yield plane
+    plane.stop()
+
+
+@pytest.fixture
+def plane(stopped_plane):
+    stopped_plane.start()
+    return stopped_plane
+
+
+@pytest.fixture
+def bot(tmp_path, plane):
+    return Bot(tmp_path, plane.env)
+
+
+def seeded(bot: Bot) -> None:
+    """Issue 1, pull request 2, and on them a comment 3, a review 4 and a review comment 5."""
+    for args in (("", "issue"), ("", "pr"), ("", "comment", 1), ("", "review", 2), ("", "review comment", 2)):
+        bot.seed(*args)
+
+
+# --- every form carries one signature and has one record ------------------------------------
+
+R = "repos/octo/repo"
+# (arguments, kind of post, standard input); @BODY is a file holding TEXT, @JSON one holding a request
+FORMS = [
+    (["pr", "create", "--title", "T", "--body", TEXT], "pr create", None),
+    (["pr", "new", "-t", "T", "-b", TEXT], "pr create", None),
+    (["-R", "octo/repo", "pr", "create", "-t", "T", f"-b{TEXT}"], "pr create", None),
+    (["pr", "-R", "octo/repo", "create", "-t", "T", f"-db={TEXT}"], "pr create", None),
+    (["pr", "create", "-t", "T", "--body-file", "@BODY"], "pr create", None),
+    (["pr", "create", "-t", "T", "--body-file", "-"], "pr create", TEXT),
+    (["issue", "create", "-t", "T", f"--body={TEXT}"], "issue create", None),
+    (["issue", "create", "-t", "T", "-F", "@BODY"], "issue create", None),
+    (["issue", "create", "-t", "T", "-F-"], "issue create", TEXT),
+    (["issue", "comment", "1", "--body", TEXT], "comment", None),
+    (["issue", "comment", "https://github.com/octo/repo/issues/1", "--body-file=@BODY"], "comment", None),
+    (["issue", "comment", "1", "-F", "-"], "comment", TEXT),
+    (["pr", "comment", "2", "-b", TEXT], "comment", None),
+    (["pr", "comment", "2", "-F@BODY"], "comment", None),
+    (["pr", "comment", "2", "--body-file=-"], "comment", TEXT),
+    (["pr", "review", "2", "--comment", "-b", TEXT], "review", None),
+    (["pr", "review", "2", "-r", "-F", "@BODY"], "review", None),
+    (["pr", "review", "2", "-aF", "-"], "review", TEXT),
+    (["api", f"{R}/issues", "-f", "title=T", "-f", f"body={TEXT}"], "issue create", None),
+    (["api", f"{R}/pulls", "-ftitle=T", "-F", "body=@@BODY", "-f", "head=side", "-f", "base=main"], "pr create", None),
+    (["api", "repos/{owner}/{repo}/issues/1/comments", f"--raw-field=body={TEXT}"], "comment", None),
+    (["api", "-X", "POST", f"/{R}/issues/1/comments", "-F", "body=@-"], "comment", TEXT),
+    (["api", f"https://api.github.com/{R}/issues/1/comments", "--field", "body=@@BODY"], "comment", None),
+    (["api", f"{R}/pulls/2/reviews", "--input", "@JSON"], "review", None),
+    (["api", f"{R}/pulls/2/reviews", "--input", "-"], "review", json.dumps({"event": "COMMENT", "body": TEXT})),
+    (["api", f"{R}/pulls/2/comments", "-f", f"body={TEXT}", "-f", "path=a.py"], "review comment", None),
+    (["api", f"{R}/pulls/2/comments/5/replies", "-f", f"body={TEXT}"], "review comment", None),
+]
+
+
+def files(bot: Bot, args: list[str]) -> list[str]:
+    (bot.work / "body.md").write_text(TEXT)
+    (bot.work / "request.json").write_text(json.dumps({"event": "COMMENT", "body": TEXT}))
+    return [a.replace("@BODY", "body.md").replace("@JSON", "request.json") for a in args]
+
+
+@pytest.mark.parametrize("args, kind, stdin", FORMS, ids=lambda v: " ".join(v)[:48] if isinstance(v, list) else "")
+def test_each_form_carries_one_signature_and_has_one_record(bot, args, kind, stdin):
+    seeded(bot)
+    p = bot.gh(*files(bot, args), stdin=stdin)
+    assert p.returncode == 0 and p.stderr == "", p.stderr
+    assert len(bot.posts()) == 6
+    post = bot.posts()[-1]
+    assert post["body"].startswith(TEXT) and ENDS.search(post["body"]), post["body"]
+    assert post["body"] == TEXT + ENDS.search(post["body"])[0]
+    assert (post["title"] == "T") == kind.endswith("create")
+    hidden, = MARK.findall(post["body"])
+    sent, = bot.wait_for("github_post_sent")
+    recorded, = bot.rows("github_post")
+    assert recorded == {"id": hidden, "kind": kind, "repo": "octo/repo", "tasks": []}
+    assert sent == {"id": hidden, "link": post["html_url"]}
+    assert bot.rows("github_post_unsigned") == []
+    if kind != "review" or args[0] == "api":  # `gh pr review` prints no link, with or without this
+        assert post["html_url"] in p.stdout
+
+
+EDITS = [
+    (["pr", "edit", "2", "--body", TEXT], 2, "pr edit", None),
+    (["pr", "edit", "--body-file", "@BODY"], 2, "pr edit", None),  # this branch's pull request
+    (["pr", "edit", "https://github.com/octo/repo/pull/2", "-F", "-"], 2, "pr edit", TEXT),
+    (["issue", "edit", "1", "-t", "T", "-b", TEXT], 1, "issue edit", None),
+    (["issue", "comment", "1", "--edit-last", "-b", TEXT], 3, "comment edit", None),
+    (["api", "-X", "PATCH", f"{R}/pulls/2", "-f", f"body={TEXT}"], 2, "pr edit", None),
+    (["api", "-XPATCH", f"{R}/issues/1", "--input", "@JSON"], 1, "issue edit", None),
+    (["api", "--method=PATCH", f"{R}/issues/comments/3", "-F", "body=@-"], 3, "comment edit", TEXT),
+    (["api", "-X", "PUT", f"{R}/pulls/2/reviews/4", "-f", f"body={TEXT}"], 4, "review edit", None),
+    (["api", f"{R}/pulls/2/reviews/4/events", "-f", "event=COMMENT", "-f", f"body={TEXT}"], 4, "review edit", None),
+    (["api", "-X", "PATCH", f"{R}/pulls/comments/5", "-F", "body=@@BODY"], 5, "review comment edit", None),
+]
+
+
+@pytest.mark.parametrize("args, n, kind, stdin", EDITS, ids=lambda v: " ".join(v)[:48] if isinstance(v, list) else "")
+def test_an_edit_by_another_bot_keeps_the_first_signature_and_adds_none(bot, args, n, kind, stdin):
+    first = "— Robin, reviewer\n<!-- claudlobby:gp_" + "0" * 32 + " -->"
+    for kind_, on in (("issue", None), ("pr", None), ("comment", 1), ("review", 2), ("review comment", 2)):
+        bot.seed(f"Robin's text\n\n{first}", kind_, on)
+    p = bot.gh(*files(bot, args), stdin=stdin)
+    assert p.returncode == 0 and p.stderr == "", p.stderr
+    post = bot.posts()[n - 1]
+    assert post["body"] == f"{TEXT}\n\n{first}" and post["edited_by"] == "owner"
+    assert [x for x in bot.posts() if "edited_by" in x] == [post]
+    recorded, = bot.rows("github_post")
+    sent, = bot.wait_for("github_post_sent")
+    assert (recorded["kind"], recorded["edits"]) == (kind, "gp_" + "0" * 32)
+    assert recorded["id"] != recorded["edits"]
+    assert sent == {"id": recorded["id"], "link": post["html_url"]}
+
+
+def test_an_edit_given_the_old_text_with_its_signature_still_has_one(bot):
+    bot.gh("issue", "create", "-t", "T", "-b", "First.")
+    old = bot.posts()[0]["body"]
+    bot.be("w2", name="Robin")
+    bot.gh("issue", "edit", "1", "-b", old.replace("First.", "Second."))
+    assert bot.posts()[0]["body"] == old.replace("First.", "Second.")
+
+
+def test_an_edit_of_a_post_without_a_signature_adds_none(bot):
+    bot.seed("A person wrote this.")
+    assert bot.gh("issue", "edit", "1", "-b", "Better words.").returncode == 0
+    assert bot.posts()[0]["body"] == "Better words."
+    recorded, = bot.rows("github_post")
+    assert recorded["edits"] is None
+    bot.wait_for("github_post_sent")
+
+
+# --- bodies a signature could break ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("given, before", [
+    ("Run it:\n\n```sh\nmake\n```\n", "Run it:\n\n```sh\nmake\n```"),
+    ("Run it:\n\n  ~~~~sh\nmake", "Run it:\n\n  ~~~~sh\nmake\n  ~~~~"),  # a code block left open is closed
+    ("> — Robin, worker\n> <!-- claudlobby:gp_" + "1" * 32 + " -->\n\nI agree.",) * 2,
+    ("```\n— Robin, worker\n<!-- claudlobby:gp_" + "1" * 32 + " -->\n```\n\nThat is the form.",) * 2,
+    ("最後の行が消えます。\n\nالسطر الأخير يختفي 🧵",) * 2,
+    ("One\r\ntwo\r\n", "One\r\ntwo"),
+    ("Pasted.\n\n— Robin, worker\n<!-- claudlobby:gp_" + "1" * 32 + " -->\n", "Pasted."),
+], ids=["code block", "open code block", "quoted signature", "signature in code", "other scripts", "crlf", "pasted signature"])
+@pytest.mark.parametrize("by", ["flag", "file", "stdin"])
+def test_a_body_keeps_its_text_and_ends_in_one_signature(bot, by, given, before):
+    bot.seed("")
+    (bot.work / "body.md").write_bytes(given.encode())
+    source = {"flag": ["-b", given], "file": ["-F", "body.md"], "stdin": ["-F", "-"]}[by]
+    p = bot.gh("issue", "comment", "1", *source, stdin=given if by == "stdin" else None)
+    assert p.returncode == 0 and p.stderr == "", p.stderr
+    body = bot.posts()[-1]["body"]
+    assert ENDS.search(body) and body[: ENDS.search(body).start()] == before
+
+
+@pytest.mark.parametrize("args", [["pr", "create", "-t", "T", "-b", ""], ["issue", "create", "-t", "T", "-F", "-"],
+                                  ["pr", "review", "1", "--approve"],
+                                  ["api", f"{R}/issues", "-f", "title=T"]])
+def test_an_empty_body_becomes_the_signature_alone(bot, args):
+    bot.seed("", "pr")
+    assert bot.gh(*args, stdin="").returncode == 0
+    assert ENDS.fullmatch("\n\n" + bot.posts()[-1]["body"])
+
+
+def test_a_blank_comment_is_still_refused(bot):
+    """GitHub refuses it without this file, so a signature must not turn it into a post."""
+    bot.seed("")
+    p = bot.gh("issue", "comment", "1", "-b", " ")
+    assert p.returncode == 1 and "cannot be blank" in p.stderr and "signature" not in p.stderr
+    assert len(bot.posts()) == 1 and bot.rows("github_post") == []
+
+
+def test_at_the_length_limit_the_post_goes_out_whole_and_says_it_has_no_signature(bot):
+    room = 65536 - len("\n\n— Laura, worker\n<!-- claudlobby:gp_ -->") - 32
+    assert bot.gh("issue", "create", "-t", "T", "-F", "-", stdin="é" * room).returncode == 0
+    assert len(bot.posts()[0]["body"]) == 65536 and ENDS.search(bot.posts()[0]["body"])
+    p = bot.gh("issue", "create", "-t", "T", "-F", "-", stdin="é" * (room + 1))
+    assert p.returncode == 0 and p.stderr.count("\n") == 1 and "65536 characters" in p.stderr
+    assert bot.posts()[1]["body"] == "é" * (room + 1)
+    sent, unsigned = bot.wait_for("github_post_sent", 2)[-1], bot.wait_for("github_post_unsigned")[0]
+    assert sent["id"] == unsigned["id"] == bot.rows("github_post")[-1]["id"]
+    assert unsigned["link"] == sent["link"] == bot.posts()[1]["html_url"]
+
+
+# --- who signs -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("fields, line", [
+    ({"role": "reviewer"}, "— Laura, reviewer"),
+    ({"manager": "w1"}, "— Laura, manager"),
+    ({}, "— Laura, worker"),
+    ({"name": "data-eng"}, "— data-eng, worker"),
+    ({"name": "w1"}, "— W1, worker"),
+])
+def test_the_signature_names_the_bot_and_its_role(bot, fields, line):
+    bot.be("w1", **{"name": "Laura", **fields})
+    bot.gh("issue", "create", "-t", "T", "-b", "x")
+    assert bot.posts()[0]["body"].splitlines()[-2] == line
+
+
+@pytest.mark.parametrize("fields", [
+    {"mcp": [McpEntry("github")]}, {"mcp": [McpEntry("github-app")]},
+    {"mcp": [], "github_app": GithubAppConfig()},
+    {"mcp": [], "projects": (GitProject("site", github="octo/site"),)},
+])
+def test_every_bot_that_has_github_gets_the_wrapper(tmp_path, fields):
+    bot = BotConfig(bot_id="w1", name="Laura", expertise=["eng"], **fields)
+    comp.compose_tools(bot, fleet_of(bot), make_paths(tmp_path), tmp_path)
+    assert os.access(tmp_path / "tools" / "gh", os.X_OK)
+    identity = tmp_path / "tools" / comp.GITHUB_SIGNATURE_FILENAME
+    assert json.loads(identity.read_text()) == {"bot": "w1", "fleet": FLEET, "name": "Laura", "role": "worker"}
+    assert not os.access(identity, os.X_OK)
+    minted = "mint-github-token.sh" in (tmp_path / "tools" / "gh").read_text()
+    assert minted == bool(bot.github_app), "only an App bot mints: every other keeps the login it has"
+
+
+def test_a_bot_without_github_gets_no_wrapper(tmp_path):
+    bot = BotConfig(bot_id="w1", name="Laura", expertise=["eng"], mcp=[McpEntry("notion")],
+                    projects=(GitProject("site", local="/srv/site.git"),))
+    assert comp.compose_tool_outputs(bot, fleet_of(bot), make_paths(tmp_path), tmp_path) == {}
+
+
+# --- the record -----------------------------------------------------------------------------------
+
+
+def test_the_record_holds_the_task_and_none_of_the_text(bot, test_cli):
+    task, _assignment = _dispatch(bot.root, 1, "t-1", "2026-12-18T10:00:00Z", bot="w1")
+    assert bot.gh("issue", "create", "-R", "octo/repo", "-t", "Secret title", "-b", "Secret words").returncode == 0
+    recorded, = bot.rows("github_post")
+    assert recorded["tasks"] == [task]
+    bot.wait_for("github_post_sent")
+    body = bot.posts()[0]["body"]
+    assert task not in body and "t-1" not in body and FLEET not in body.splitlines()[-2].split()
+    with sqlite3.connect(bot.root / "state" / "plane" / "plane.db") as conn:
+        rows = conn.execute("SELECT detail FROM events WHERE event LIKE 'github_post%'").fetchall()
+    assert len(rows) == 2 and not any("Secret" in detail for detail, in rows)
+
+
+def test_the_hidden_id_finds_the_record(bot):
+    """`claudlobby event show ev_<the same digits>` reads this row."""
+    bot.gh("issue", "create", "-t", "T", "-b", "x")
+    hidden, = MARK.findall(bot.posts()[0]["body"])
+    readers = load_lib_module("plane-readers")
+    conn = readers.connect(str(bot.root))
+    row, = readers.fleet_events(conn, FLEET, event_id=hidden.replace("gp_", "ev_"))
+    assert row["type"] == "github_post" and row["bot"] == "w1" and row["data"]["id"] == hidden
+
+
+@pytest.mark.parametrize("args", [
+    ["issue", "create", "-R", "octo/repo", "-t", "T", "-b", "x"], ["pr", "create", "-t", "T", "-b", "x"],
+    ["issue", "comment", "1", "-b", "x"], ["pr", "review", "2", "--approve", "-b", "x"],
+    ["api", f"{R}/pulls/2/comments", "-f", "body=x"],
+])
+def test_after_a_lost_reply_the_record_still_gets_the_link(bot, args):
+    """GitHub stored the post and the answer never came: gh fails, and the post is found
+    by its hidden ID."""
+    seeded(bot)
+    p = bot.gh(*args, FAKE_GH_LOSE_REPLY=1)
+    assert p.returncode == 1 and "connection reset" in p.stderr
+    post = bot.posts()[-1]
+    sent, = bot.wait_for("github_post_sent")
+    assert sent == {"id": MARK.findall(post["body"])[0], "link": post["html_url"]}
+    writes = [c for c in bot.calls() if "x" in c["args"] or "body=@-" in c["args"] or "--body-file" in c["args"]]
+    assert len(writes) == 1, "the command must not be sent twice"
+
+
+def test_a_call_that_reached_nothing_has_a_record_without_a_link(bot):
+    p = bot.gh("issue", "create", "-t", "T", "-b", "x", FAKE_GH_OFFLINE=1)
+    assert p.returncode == 1 and bot.posts() == []
+    assert len(bot.rows("github_post")) == 1
+    end = time.monotonic() + 30
+    while len(bot.calls()) < 2 and time.monotonic() < end:  # the call itself, then the lookup
+        time.sleep(0.05)
+    assert len(bot.calls()) == 2 and bot.rows("github_post_sent") == []
+
+
+@pytest.mark.parametrize("login", ["owner", "app"])
+def test_with_the_plane_stopped_the_post_goes_out_signed_and_its_record_waits(tmp_path, stopped_plane, login):
+    bot = Bot(tmp_path, stopped_plane.env)
+    p = bot.gh("issue", "create", "-t", "T", "-b", "x", **({"GH_TOKEN": "placeholder"} if login == "app" else {}))
+    assert p.returncode == 0 and ENDS.search(bot.posts()[0]["body"])
+    assert p.stderr.count("\n") == 1 and "record" in p.stderr, p.stderr
+    assert bot.posts()[0]["login"] == login
+    stopped_plane.start()
+    assert bot.wait_for("github_post")[0]["id"] == MARK.findall(bot.posts()[0]["body"])[0]
+    bot.wait_for("github_post_sent")
+
+
+# --- a broken signer ------------------------------------------------------------------------------
+
+
+def broken_native(tmp_path: Path, old: str, new: str) -> Path:
+    """A copy of the installed files with one line of the signer broken."""
+    package = tmp_path / "release" / "claudlobby"
+    shutil.copytree(REPO / "claudlobby", package, ignore=shutil.ignore_patterns("__pycache__", "_resources", "static"))
+    signer = package / "github_signature.py"
+    text = signer.read_text()
+    assert text.count(old) == 1, old
+    signer.write_text(text.replace(old, new))
+    return package / "_runtime_scripts"
+
+
+@pytest.mark.parametrize("login", ["owner", "app"])
+@pytest.mark.parametrize("old, new", [
+    ("import functools  # noqa: E402\n", "import functools, no_such_module\n"),
+    ("        is_post = post.read()\n", "        is_post = post.read()\n        raise RuntimeError('broken')\n"),
+    ("    code, reply = _run(gh, sent, stream)\n", "    os.abort()\n"),
+], ids=["at start", "after reading the text", "just before gh"])
+def test_when_the_signer_crashes_the_post_goes_out_as_typed_and_is_reported_once(tmp_path, plane, login, old, new):
+    bot = Bot(tmp_path, plane.env, native=broken_native(tmp_path, old, new))
+    given = "Words from standard input.\n\n"
+    p = bot.gh("issue", "create", "-t", "T", "-F", "-", stdin=given,
+               **({"GH_TOKEN": "placeholder"} if login == "app" else {}))
+    assert p.returncode == 0 and p.stderr.count("gh: signing failed") == 1, p.stderr
+    post, = bot.posts()
+    assert post["body"] == given and post["login"] == login and post["html_url"] in p.stdout
+    report, = bot.wait_for("script_error")
+    assert report["script"] == "gh-post.sh" and "went out as typed" in report["message"]
+    assert len([c for c in bot.calls() if "create" in c["args"]]) == 1
+
+
+def test_without_its_identity_file_the_post_still_goes_out(bot):
+    (bot.dir / "tools" / comp.GITHUB_SIGNATURE_FILENAME).unlink()
+    assert bot.gh("issue", "create", "-t", "T", "-b", "x").returncode == 0
+    assert bot.posts()[0]["body"] == "x"
+    bot.wait_for("script_error")
+
+
+def test_a_crash_after_the_post_does_not_change_its_answer(tmp_path, plane):
+    """The post is out, so its exit code stands and it is not sent again."""
+    bot = Bot(tmp_path, plane.env, native=broken_native(
+        tmp_path, "                link = post.find()\n", "                raise RuntimeError('broken')\n"))
+    bot.seed("", "pr")
+    assert bot.gh("pr", "review", "1", "--approve", "-b", "x").returncode == 0
+    report, = bot.wait_for("script_error")
+    assert "its link was not recorded" in report["message"]
+    assert len(bot.posts()) == 2
+
+
+# --- what is not a post, and what cannot be read --------------------------------------------------
+
+
+@pytest.mark.parametrize("args", [
+    ["pr", "view", "2", "--json", "body"], ["issue", "edit", "1", "--add-label", "bug"],
+    ["pr", "create", "--dry-run", "-t", "T", "-b", "x"], ["issue", "comment", "1", "--delete-last", "--yes"],
+    ["api", f"{R}/issues/1"], ["api", "-X", "GET", f"{R}/issues", "-f", "state=all"],
+    ["api", "-X", "PATCH", f"{R}/issues/1", "-f", "state=closed"], ["api", "graphql", "-f", "query={ viewer { login } }"],
+])
+def test_a_command_that_posts_nothing_runs_as_typed_with_no_record(bot, args):
+    seeded(bot)
+    p = bot.gh(*args)
+    assert p.returncode == 0 and p.stderr == "", p.stderr
+    assert bot.calls() == [{"args": args, "login": "owner"}]
+    assert not any(bot.rows(e) for e in ("github_post", "github_post_sent", "github_post_unsigned"))
+
+
+@pytest.mark.parametrize("args, why", [
+    (["api", "graphql", "-f", "query=mutation { addComment(input: $i) { url } }", "-f", "body=x"], "GraphQL"),
+    (["issue", "edit", "1", "3", "-b", "x"], "several posts"),
+    (["api", f"{R}/issues/1/comments", "-F", "body=in {repo}"], "placeholder"),
+])
+def test_a_form_that_cannot_be_read_goes_out_as_typed_and_is_reported(bot, args, why):
+    for _ in range(3):
+        bot.seed("old")
+    p = bot.gh(*args)
+    assert p.returncode == 0, p.stderr
+    assert p.stderr.count("\n") == 1 and "without a signature" in p.stderr and why in p.stderr
+    assert bot.calls() == [{"args": args, "login": "owner"}]
+    report, = bot.wait_for("github_post_unsigned")
+    assert why in report["reason"] and bot.rows("github_post") == []
+
+
+# --- the guards see the final text ----------------------------------------------------------------
+
+
+def test_fill_is_read_from_the_commits_then_checked_and_signed(bot):
+    """`gh pr create --fill` (#1037): no hook sees this text, because it is not in the command."""
+    p = bot.gh("pr", "create", "--fill")
+    assert p.returncode == 0, p.stderr
+    post, = bot.posts()
+    assert post["title"] == "Add the reader"
+    assert post["body"].startswith("Reads the file.\n\nThanks `octofriend` for the report\n\n— Laura, worker\n")
+
+
+def test_the_mention_rule_is_applied_to_the_final_text(bot):
+    """By standard input, which the hook cannot read; the allowlist and code hold as in the hook."""
+    given = "@laura and @stranger, not @octoteam\n\n```\n@decorator\n```"
+    bot.gh("issue", "create", "-t", "For @laura", "-F", "-", stdin=given)
+    post, = bot.posts()
+    assert post["title"] == "For `laura`"
+    assert post["body"].startswith("`laura` and `stranger`, not @octoteam\n\n```\n@decorator\n```\n\n— Laura")
+
+
+@pytest.fixture
+def guarded(bot, tmp_path):
+    terms = tmp_path / "terms"
+    bot.be("w1", name="Laura", public_write_guard=True)
+    bot.env["PUBLIC_WRITE_GUARD_TERMS"] = str(terms)
+    return bot, terms
+
+
+def test_the_public_write_guard_refuses_listed_words_in_the_final_text(guarded):
+    bot, terms = guarded
+    terms.write_text("reads the file\n")
+    p = bot.gh("pr", "create", "-R", "octo/repo", "--fill")
+    assert p.returncode == 1 and bot.posts() == [] and bot.rows("github_post") == []
+    assert "was not sent" in p.stderr and "octo/repo, which is public" in p.stderr and "reads the file" not in p.stderr
+    p = bot.gh("pr", "create", "-R", "octo/ours", "--fill", FAKE_GH_VISIBILITY="private")
+    assert p.returncode == 0 and len(bot.posts()) == 1
+
+
+def test_a_listed_word_in_the_signature_costs_the_signature_and_not_the_post(guarded):
+    bot, terms = guarded
+    terms.write_text("laura\n")
+    p = bot.gh("issue", "create", "-R", "octo/repo", "-t", "T", "-b", "Plain words")
+    assert p.returncode == 0 and bot.posts()[0]["body"] == "Plain words"
+    assert "without a signature" in p.stderr and "laura" not in p.stderr.lower()
+    bot.wait_for("github_post_unsigned")
+
+
+# --- what the wrapper's children are given ----------------------------------------------------------
+
+
+def test_no_token_reaches_the_recording_programs(tmp_path, plane):
+    native = broken_native(tmp_path, "import functools  # noqa: E402\n", "import functools  # noqa: E402 \n")
+    recorder, seen = native / "plane-emit.sh", tmp_path / "seen"
+    _write_exec(recorder, f'#!/bin/bash\ncat >/dev/null\necho "${{GH_TOKEN-none}} ${{GITHUB_TOKEN-none}}" >> {seen}\n')
+    bot = Bot(tmp_path, plane.env, native=native)
+    assert bot.gh("issue", "create", "-t", "T", "-b", "x", GH_TOKEN="placeholder").returncode == 0
+    end = time.monotonic() + 30
+    while seen.read_text().count("\n") < 2 and time.monotonic() < end:
+        time.sleep(0.05)
+    assert seen.read_text() == "none none\n" * 2
+    assert {c["login"] for c in bot.calls()} == {"app"}
+
+
+@pytest.mark.skipif(not Path("/usr/bin/python3").exists(), reason="no system python3")
+def test_it_runs_on_the_systems_own_python(bot, tmp_path):
+    """The oldest python3 a supported Mac has."""
+    first = tmp_path / "system"
+    first.mkdir()
+    (first / "python3").symlink_to("/usr/bin/python3")
+    bot.env["PATH"] = f"{bot.dir / 'tools'}:{first}:{bot.env['PATH']}"
+    p = bot.gh("issue", "create", "-t", "T", "-b", "x")
+    assert p.returncode == 0 and p.stderr == "" and ENDS.search(bot.posts()[0]["body"])
+
+
+# --- the reader it shares with the public-write guard -------------------------------------------------
+
+
+@pytest.mark.parametrize("args, group, verb, words, body", [
+    (["pr", "create", "-dFbody.md"], "pr", "create", [], ("file", "body.md")),
+    (["issue", "comment", "5", "-b=x"], "issue", "comment", ["5"], ("text", "x")),
+    (["-R", "o/r", "pr", "comment", "--body", "a", "5", "--body=b"], "pr", "comment", ["5"], ("text", "b")),
+    (["pr", "comment", "5", "--", "-b"], "pr", "comment", ["5", "-b"], None),
+    (["pr", "review", "5", "--comment", "--body-file", "-"], "pr", "review", ["5"], ("stdin", "-")),
+    (["issue", "edit", "5", "--add-label", "-b", "-b", "x"], "issue", "edit", ["5"], ("text", "x")),
+])
+def test_the_shared_reader_takes_arguments_as_gh_does(args, group, verb, words, body):
+    command = load_lib_module("gh-command").read(args)
+    assert (command.group, command.verb, [w for _, w in command.words]) == (group, verb, words)
+    assert command.body() == body
+
+
+def test_the_shared_reader_rebuilds_only_what_it_is_asked_to():
+    command = load_lib_module("gh-command").read(["-R", "o/r", "pr", "create", "-dbold", "-t", "T", "--head", "b"])
+    assert command.rebuilt(command.given("body"), ["--body-file", "-"]) == [
+        "-R", "o/r", "pr", "create", "--body-file", "-", "-d", "-t", "T", "--head", "b"]

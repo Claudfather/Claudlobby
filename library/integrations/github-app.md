@@ -31,7 +31,7 @@ export, the token dies in about an hour:
 GH_TOKEN=$("$CLAUDLOBBY_NATIVE_DIR"/mint-github-token.sh) gh pr list
 ```
 
-The composed `tools/gh` shim makes this mechanical inside a bot session: `gh` on an
+The composed `tools/gh` wrapper makes this mechanical inside a bot session: `gh` on an
 App bot already mints and runs as the App, so a bare `gh pr list` is enough there. The
 explicit native mint above is for skills that build their own env. From an
 operator shell, use `GH_TOKEN=$(claudlobby host github-app token) gh pr list`;

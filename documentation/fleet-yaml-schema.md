@@ -72,6 +72,7 @@ fleet:
     <bot-name>:
       name: <display-name>              # OPTIONAL — defaults to dict key
       expertise: [<list>]               # REQUIRED — area(s) of expertise from library/expertise/
+      role: <string>                    # OPTIONAL — what it does, in its GitHub signature
       voice: voices/<file>.md           # OPTIONAL — personality overlay from library/voices/
       mission: <string>                 # OPTIONAL — one-paragraph charter
       reports_to: <bot-name>            # OPTIONAL — organizational reporting metadata
@@ -395,6 +396,31 @@ Available out of the box:
 - `business-operations` — order management, supplier coordination, daily summaries
 
 Add new ones by dropping markdown files in `library/expertise/`. Combine: `expertise: [software-engineering, data-engineering]` produces a bot fluent in both.
+
+### `bots.<name>.role`
+
+What the bot does, in a word or a few: `role: reviewer`. One line of text, set per bot. It
+signs the bot's GitHub posts, and is public wherever the bot posts. Without it the bot signs
+as "manager" (the bot `fleet.manager` names) or "worker". It changes no routing or permission.
+
+**The signature.** A bot that has GitHub (the `github` or `github-app` server, a `github_app`
+block, or a project with a `github:` origin) gets a composed `tools/gh` wrapper, ahead of the
+system `gh` on its PATH. A pull request, issue, comment or review it writes with `gh` ends in:
+
+```text
+— Laura, reviewer
+<!-- claudlobby:gp_3f9c... -->
+```
+
+The second line is hidden on GitHub. Its ID is random, and the Plane holds a record under it:
+the bot, its open tasks, the repository, the kind of post, the time and the link, never the
+text. With the same digits, `claudlobby --fleet <fleet> event show ev_3f9c...` reads it. An
+edit keeps the first author's signature, and the record says who made the edit. It is a label,
+not cryptographic proof: anyone can type one. Each call keeps the login it has today, and a
+post is never lost to signing: what cannot be signed goes out as typed, with one line for the
+bot and one event on the Plane (`github_post_unsigned`, or `script_error` for a bug). Not
+signed yet: posts made with the GitHub server's tools, a comment given to `close` or `reopen`,
+merge messages, and releases.
 
 ### `bots.<name>.voice`
 

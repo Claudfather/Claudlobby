@@ -148,6 +148,7 @@ fleet:
 
     eng-1:
       expertise: [software-engineering]
+      role: engineer                           # signs its GitHub posts; default: manager or worker
       mission: "Implement features and fix bugs in fleet repos. Branch + PR. Tests pass before report-back."
       reports_to: lead                         # bot_id of manager (generates Org Structure section)
       telegram:
@@ -156,6 +157,7 @@ fleet:
 
     reviewer-1:
       expertise: [code-review]
+      role: reviewer
       mission: "Review PRs the manager dispatches. Mutation-test assertions. Verdict-first comments. No commits, no merges."
       model: sonnet                            # reviewers run hot — Sonnet is enough
       protocols: [review-flow]

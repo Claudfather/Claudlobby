@@ -932,6 +932,7 @@ class BotConfig:
     bot_id: str  # dict key — immutable system slug
     name: str  # display name (defaults to bot_id)
     expertise: list[str]  # list of library/expertise/<name>.md
+    role: str | None = None  # signs its GitHub posts; None = "manager" or "worker"
     voice: str | None = None
     mission: str | None = None  # one-paragraph charter
     reports_to: str | None = None  # bot_id this bot reports to
@@ -1082,6 +1083,16 @@ class BotConfig:
     # .env tiers and the install's code (composer.compose_settings_local).
     isolation: IsolationConfig = field(default_factory=IsolationConfig)
     claudna: ClaudnaConfig = field(default_factory=ClaudnaConfig)
+
+    @property
+    def uses_github(self) -> bool:
+        """Whether this bot has GitHub today: the server, an App block or a GitHub
+        project. Each such bot gets the ``gh`` wrapper (#3405)."""
+        return bool(
+            self.github_app
+            or any("github" in entry.name for entry in self.mcp)
+            or any(project.github for project in self.projects)
+        )
 
 
 @dataclass
@@ -2319,6 +2330,14 @@ def _check_claudna(cfg: ClaudnaConfig, where: str) -> ClaudnaConfig:
     return cfg
 
 
+def _bot_role(raw: Any, *, bot: str) -> str | None:
+    """A bot's own ``role`` line. It ends up in public text, on one line of it."""
+    role = _shaped(f"bot '{bot}': role", raw, str, "reviewer").strip()
+    if not role.isprintable():
+        raise ValueError(f"bot '{bot}': role must be one line of text (e.g. reviewer)")
+    return role or None
+
+
 def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> BotConfig:
     raw = raw or {}
     tg_defaults = defaults.get("telegram", {}) or {}
@@ -2372,6 +2391,7 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         expertise=_merge_lists(
             _as_list(defaults.get("expertise")), _as_list(expertise_raw)
         ),
+        role=_bot_role(raw.get("role"), bot=name),
         voice=raw.get("voice"),
         mission=raw.get("mission") or defaults.get("mission"),
         reports_to=raw.get("reports_to"),
@@ -2889,7 +2909,7 @@ _EXPLAIN_BOT_INHERITED_SCALARS = frozenset({
     "prompt_suggestions", "disable_nonessential_traffic", "spinner_tips_enabled",
     "preferred_notif_channel", "prefers_reduced_motion", "auto_compact_window",
 })
-_EXPLAIN_BOT_LOCAL_SCALARS = frozenset({"name", "voice", "reports_to", "startup_prompt"})
+_EXPLAIN_BOT_LOCAL_SCALARS = frozenset({"name", "role", "voice", "reports_to", "startup_prompt"})
 # Inherited scalars whose built-in default follows the bot's role, which
 # `fleet.manager` decides (FleetConfig.__post_init__).
 _EXPLAIN_BOT_ROLE_DEFAULTS = frozenset({"remote_control"})

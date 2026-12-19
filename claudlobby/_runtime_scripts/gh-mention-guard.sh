@@ -354,11 +354,11 @@ if [ "$surface" = "bash" ]; then
         _deny "$(printf '%s carries @-mentions that would notify real GitHub accounts (#1019):\n%s\nEvery fleet bot name is a real account, and so are handles like Botfather, latest and 216. Edit the text the request body is built from to use backticks (`name`), rebuild it, and retry: the file is NOT modified for you.' "$_f" "$_hits")"
     done <<<"$(_refpaths '--input[=[:space:]]+')"
 
-    # (c) NOT COVERED, stated rather than pretended: `gh pr create --fill` takes
-    # the body from commit messages, which is scannable via git log but is more
-    # machinery than this belongs in. Declaring the gap is the honest move; a
-    # guard that silently misses a path it appears to cover is the defect this
-    # whole issue is about. Filed separately.
+    # (c) NOT READ HERE: `gh pr create --fill` takes its text from the commits,
+    # which are not in the command. The bot's own tools/gh wrapper asks gh for
+    # that text and applies this rule to it before the post goes out
+    # (claudlobby/github_signature.py, #1037). This hook covers the commands
+    # that do not go through the wrapper.
 fi
 
 # --- step 3: rewrite ---------------------------------------------------------

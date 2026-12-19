@@ -882,6 +882,8 @@ UNRESOLVED = {
     "claudlobby/conformance.py": 1, "claudlobby/doctor.py": 1,
     "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1,
     "claudlobby/git_update.py": 4,  # plan also runs the installed environment's Python for inspection
+    # gh, as the bot's wrapper found it, and the installed plane-emit.sh and public-write-guard.sh
+    "claudlobby/github_signature.py": 4,
     "claudlobby/host_update_operations.py": 1, "claudlobby/infra/spec.py": 2,
     "claudlobby/installation.py": 8,  # inspection reads through the same Git supplied by the card
     # openssl, found on a fixed search path, and gh, as check_fleet is handed it
@@ -896,6 +898,8 @@ UNRESOLVED = {
 # above. A quoted word that is not one variable alone is not read at all.
 SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/fleet-pulse.sh": ["$_summary_tmp", "$limit_marker"],
+    # $@: _run gives python3, and the gh the bot's wrapper found, the standard input gh was given.
+    "claudlobby/_runtime_scripts/gh-post.sh": ["$@"],
     "claudlobby/_runtime_scripts/git-credential-github-app": ["$dep"],
     "claudlobby/_runtime_scripts/keepalive-all.sh": ["$KEEPALIVE"],
     "claudlobby/_runtime_scripts/keepalive.sh": ["$pidf"],

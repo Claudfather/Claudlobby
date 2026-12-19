@@ -708,7 +708,12 @@ def _validate_bots(
     # dataclass / MCP-fragment leaves via audit_bot_sources, and the grant paths
     # (which live in the composed settings.local.json allow-list, not on BotConfig)
     # via compose_settings_local — the same pure builder generate raises from (#704).
-    from .composer import _load_bot_fragments, _mcp_deprecation, compose_settings_local
+    from .composer import (
+        GITHUB_SIGNATURE_FILENAME,
+        _load_bot_fragments,
+        _mcp_deprecation,
+        compose_settings_local,
+    )
     from .path_audit import audit_bot_sources
 
     # Findings raised per bot whose cause is shared, emitted once after the
@@ -1175,15 +1180,15 @@ def _validate_bots(
                 )
             else:
                 tool_targets[target] = tool_entry.name
-            # Mirror the generate-time gh-shim collision as a validate error so
-            # `validate` ≡ `generate` (the contract this function stands on): an
-            # App bot composes a tools/gh shim, so a declared tool also
-            # rendering 'gh' would only fail at generate otherwise.
-            if target == "gh" and bot.github_app:
+            # Mirror the generate-time gh-wrapper collision as a validate error so
+            # `validate` ≡ `generate` (the contract this function stands on): a
+            # bot with GitHub gets these from the composer, so a declared tool
+            # also rendering one would only fail at generate otherwise.
+            if target in ("gh", GITHUB_SIGNATURE_FILENAME) and bot.uses_github:
                 report.errors.append(
-                    f"bot '{bot_name}': tool '{tool_entry.name}' renders 'gh', "
-                    "but github_app composes a tools/gh shim — rename the tool "
-                    "or disable github_app for this bot"
+                    f"bot '{bot_name}': tool '{tool_entry.name}' renders '{target}', "
+                    f"but a bot with GitHub gets a tools/{target} from the composer — "
+                    "rename the tool"
                 )
             for var in manifest.get("env") or []:
                 if not _env_has_value(effective_env, var):
@@ -1283,11 +1288,11 @@ def _validate_bots(
                     report.warn(
                         "github-app",
                         f"bot '{bot_name}': {shadow} is set in a .env tier while "
-                        f"github_app is declared — the composed tools/gh shim "
+                        f"github_app is declared — the composed tools/gh wrapper "
                         f"mints only when neither GH_TOKEN nor GITHUB_TOKEN is "
                         f"set, so an ambient value silently makes `gh` run as "
                         f"THAT identity, not the App (the silent operator-"
-                        f"identity substitution the shim exists to stop)"
+                        f"identity substitution the wrapper exists to stop)"
                     )
             if reverse_insteadof_problem:
                 shared.add(

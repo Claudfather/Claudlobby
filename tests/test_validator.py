@@ -1741,6 +1741,30 @@ class TestSourceGuardParity:
         report = validate(fleet, _make_paths(fleet_dir))
         assert not any("/opt/tool/bin/run" in e for e in report.errors)
 
+    @pytest.mark.parametrize("target", ["gh", "github-signature.json"])
+    def test_a_tool_named_like_the_github_wrapper_is_an_error_as_in_generate(
+        self, fleet_dir, monkeypatch, target
+    ):
+        from claudlobby.composer import compose_tool_outputs
+        from claudlobby.config import GithubAppConfig, ToolEntry
+
+        self._env_patch(monkeypatch)
+        tool_dir = fleet_dir / "library" / "tools" / "mine"
+        tool_dir.mkdir(parents=True)
+        (tool_dir / "tool.yaml").write_text("type: script\n")
+        (tool_dir / f"{target}.j2").write_text("mine\n")
+        fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
+        bot, paths = fleet.bots["lead"], _make_paths(fleet_dir)
+        bot.tools = [ToolEntry(name="mine", params={})]
+        bot.github_app = GithubAppConfig()
+        assert any(f"renders '{target}'" in e for e in validate(fleet, paths).errors)
+        with pytest.raises(ValueError, match="rename the tool"):
+            compose_tool_outputs(bot, fleet, paths, fleet_dir)
+        # Without GitHub the bot gets no wrapper, so the name is the tool's.
+        bot.github_app, bot.mcp = None, []
+        assert not any(f"renders '{target}'" in e for e in validate(fleet, paths).errors)
+        assert compose_tool_outputs(bot, fleet, paths, fleet_dir) == {target: "mine\n"}
+
 
 class TestMissionFileAbsolute:
     """fleet.mission_file is composed into every bot's CLAUDE.md, so an absolute
@@ -2374,7 +2398,7 @@ class TestGithubAppWarnings:
         return [
             w
             for w in report.warnings
-            if "github_app" in w or "shim exists to stop" in w
+            if "github_app" in w or "wrapper exists to stop" in w
         ]
 
     def test_unset_app_vars_warn_never_fail(self, fleet_dir, tmp_path, monkeypatch):
@@ -2432,7 +2456,7 @@ class TestGithubAppWarnings:
             fleet_dir, monkeypatch, GithubAppConfig(),
             operator=op, env={"GH_TOKEN": "ghp_operatorpat"},
         )
-        assert any("shim exists to stop" in w for w in report.warnings)
+        assert any("wrapper exists to stop" in w for w in report.warnings)
 
     def test_no_app_declaration_means_no_app_warnings(self, fleet_dir, tmp_path, monkeypatch):
         report = self._report(fleet_dir, monkeypatch, None)

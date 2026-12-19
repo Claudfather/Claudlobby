@@ -694,6 +694,9 @@ COMPOSED_INVARIANT_ENV = frozenset({"CLAUDNA_STATE_DIR"})
 # App declares `orgs:` + an identity (#1300). Kept separate because includeIf
 # includes a FILE; referenced relatively so no absolute path is baked.
 GH_APP_IDENTITY_FILENAME = ".gitconfig-github-app-id"
+# The name and role a bot signs its GitHub posts with, beside its tools/gh
+# wrapper. claudlobby/github_signature.py reads it on each post.
+GITHUB_SIGNATURE_FILENAME = "github-signature.json"
 
 # GitHub ignores the username when the password is a PAT; this is its documented
 # placeholder. Hardcoding a real login here would be both PII and wrong for any
@@ -712,8 +715,13 @@ def _resolve_gh_executable() -> str | None:
     ``gh`` because this lands in a gitconfig consulted by a non-login git
     process, where an unresolvable helper is a silent auth failure — omitting
     the fallback line entirely is the honest degradation.
+
+    A bot's own tools/gh wrapper comes first on its PATH, so a fleet composed
+    from a bot's session passes over it: the composed file names the real gh.
     """
-    return shutil.which("gh")
+    folders = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    return shutil.which("gh", path=os.pathsep.join(
+        d for d in folders if not os.path.exists(os.path.join(d, GITHUB_SIGNATURE_FILENAME))))
 
 
 def _operator_gitconfig() -> Path:
@@ -1480,10 +1488,11 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
         # start-bot.sh clones each missing copy into projects/<name> (clone_project_copies).
         sources = " ".join(f"{project.name}={project.clone_url}" for project in bot.projects)
         lines.append(f"export CLAUDLOBBY_PROJECTS={_shq(sources)}")
-    if bot.github_app:
-        # The composed tools/gh shim must SHADOW the system gh so per-call
-        # App minting is mechanical, not remembered (#1283 R6).
-        lines.append("# tools/gh shim shadows system gh — per-call App minting")
+    if bot.uses_github:
+        # The composed tools/gh wrapper must SHADOW the system gh so signing a
+        # post, and per-call App minting (#1283 R6), are mechanical, not remembered.
+        lines.append("# tools/gh wrapper shadows system gh — signed posts"
+                     + (", per-call App minting" if bot.github_app else ""))
         lines.append('export PATH="$BOT_DIR/tools:$PATH"')
 
     lines.append("")
@@ -1960,35 +1969,46 @@ def compose_tool_outputs(
             ) from None
         outputs[target_name] = content
 
-    # App-mode gh shim (App-auth P3, #1283 R6): per-call minting must be
-    # MECHANICAL, not remembered — a forgotten GH_TOKEN prefix on an App bot
-    # silently rides the operator PAT otherwise. Composer-owned content (like
+    # The gh wrapper of every bot that has GitHub (#3405): it signs the posts and,
+    # for an App bot, mints the App's token per call. Both must be MECHANICAL, not
+    # remembered: a forgotten GH_TOKEN prefix on an App bot silently rides the
+    # operator PAT otherwise (App-auth P3, #1283 R6). Composer-owned content (like
     # the gitconfig), injected here so tools/ reconciliation manages its
-    # lifecycle: rendered while github_app is declared, reaped when dropped.
-    if bot.github_app:
-        if "gh" in outputs:
-            raise ValueError(
-                f"bot '{bot.bot_id}': github_app composes a tools/gh shim, but a "
-                "declared tool also renders 'gh' — rename the tool or disable "
-                "github_app for this bot"
-            )
-        outputs["gh"] = _GH_APP_SHIM
+    # lifecycle: rendered while the bot has GitHub, reaped when it does not.
+    if bot.uses_github:
+        for name in ("gh", GITHUB_SIGNATURE_FILENAME):
+            if name in outputs:
+                raise ValueError(
+                    f"bot '{bot.bot_id}': a bot with GitHub gets a tools/{name} from the "
+                    f"composer, but a declared tool also renders '{name}' — rename the tool"
+                )
+        outputs["gh"] = _GH_FIND + (_GH_APP_MINT if bot.github_app else "") + _GH_RUN
+        outputs[GITHUB_SIGNATURE_FILENAME] = json.dumps({
+            "bot": bot.bot_id,
+            "fleet": fleet.name,
+            "name": commit_title(bot.bot_id, bot.name),
+            "role": bot.role or ("manager" if bot.bot_id == fleet.manager else "worker"),
+            **({"public_write_guard": True} if bot.public_write_guard else {}),
+        }, indent=2, ensure_ascii=False) + "\n"
     return outputs
 
 
-# The composed tools/gh shim. Runtime-only logic (no Jinja): the mint CLI
-# resolves through $CLAUDLOBBY_ROOT (always exported first in bot.conf), and
-# the REAL gh is found by stripping this shim's own directory from PATH.
-# Mint failure is LOUD (exit 1) — falling through to gh's own keychain auth
-# would be the silent operator-identity substitution the helper's quit=1
-# exists to stop, one surface over.
-_GH_APP_SHIM = """#!/bin/bash
+def _rendered_tools(outputs: dict[str, str]) -> dict[str, RenderedFile]:
+    """Each tool with its mode: all are programs but the signature's data file."""
+    return {name: RenderedFile(content, 0o644 if name == GITHUB_SIGNATURE_FILENAME else 0o755)
+            for name, content in outputs.items()}
+
+
+# The composed tools/gh wrapper. Runtime-only logic (no Jinja): the native
+# scripts resolve through $CLAUDLOBBY_NATIVE_DIR (exported in bot.conf), and
+# the REAL gh is found by stripping this wrapper's own directory from PATH.
+_GH_FIND = """#!/bin/bash
 # Generated by claudlobby — do not hand-edit (replaced by a staged config plan and host activation).
-# gh with the App identity, mechanically (App-auth P3). Mints per call (F5):
-# the token dies in about an hour, so nothing is exported at boot.
+# gh, with this bot's signature on what it posts. Each call keeps the login it
+# would have without this file.
 set -euo pipefail
 # Real gh resolved at RUNTIME, deliberately not the composer-baked path the
-# gitconfig fallback uses (_resolve_gh_executable): the shim only ever runs
+# gitconfig fallback uses (_resolve_gh_executable): this file only ever runs
 # after being FOUND via PATH, so PATH is the full session PATH by
 # construction — and a bake would go dead (or compose no shim at all) on a
 # host that installs gh after generate, while runtime resolution self-heals.
@@ -2001,15 +2021,44 @@ _clean="$(printf '%s' "$PATH" | tr ':' '\\n' | grep -v -F -x "$_self_dir" | tr '
 _clean="${_clean%:}"
 _real="$(PATH="$_clean" command -v gh || true)"
 if [ -z "$_real" ]; then
-    printf 'gh (App shim): no real gh on PATH beyond this shim\\n' >&2
+    printf 'gh (bot wrapper): no real gh on PATH beyond this wrapper\\n' >&2
     exit 127
 fi
+"""
+
+# Mint failure is LOUD (exit 1) — falling through to gh's own keychain auth
+# would be the silent operator-identity substitution the helper's quit=1
+# exists to stop, one surface over.
+_GH_APP_MINT = """# The App identity, mechanically (App-auth P3). Mints per call (F5): the
+# token dies in about an hour, so nothing is exported at boot.
 if [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
     if ! GH_TOKEN="$("$CLAUDLOBBY_NATIVE_DIR/mint-github-token.sh")"; then
-        printf 'gh (App shim): mint failed — refusing to fall through to another identity; see stderr above\\n' >&2
+        printf 'gh (App wrapper): mint failed — refusing to fall through to another identity; see stderr above\\n' >&2
         exit 1
     fi
     export GH_TOKEN
+fi
+"""
+
+# The filter only has to let every posting form through: a command it passes on
+# for nothing costs the signer's start, and the signer then runs it as typed.
+_GH_RUN = """# A command that may post goes through the signer; every other one straight to gh.
+_group='' _posts=''
+for _arg in "$@"; do
+    case "$_group:$_arg" in
+    :pr | :issue | :api) _group="$_arg" ;;
+    pr:create | pr:new | pr:edit | pr:comment | pr:review) _posts=1 ;;
+    issue:create | issue:new | issue:edit | issue:comment) _posts=1 ;;
+    api:--field* | api:--raw-field* | api:--input* | api:--method*) _posts=1 ;;
+    api:--*) ;;
+    api:-*[fFX]*) _posts=1 ;;
+    esac
+done
+if [ -n "$_posts" ]; then
+    if [ -x "${CLAUDLOBBY_NATIVE_DIR:-}/gh-post.sh" ]; then
+        exec "$CLAUDLOBBY_NATIVE_DIR/gh-post.sh" "$_real" "$_self_dir" "$@"
+    fi
+    printf 'gh (bot wrapper): no gh-post.sh in CLAUDLOBBY_NATIVE_DIR, so this runs as typed and adds no signature\\n' >&2
 fi
 exec "$_real" "$@"
 """
@@ -2024,11 +2073,7 @@ def compose_tools(
     detached tools are removed on every generate; a tool's runtime outputs
     (snapshots, ledgers) belong in data/, which this never touches.
     """
-    outputs = {
-        name: RenderedFile(content, 0o755)
-        for name, content in compose_tool_outputs(bot, fleet, paths, bot_dir).items()
-    }
-    _write_tool_outputs(bot_dir, outputs)
+    _write_tool_outputs(bot_dir, _rendered_tools(compose_tool_outputs(bot, fleet, paths, bot_dir)))
 
 
 def _write_tool_outputs(bot_dir: Path, outputs: dict[str, RenderedFile]) -> None:
@@ -3669,8 +3714,8 @@ def render_bot_files(
     ):
         files[name] = RenderedFile(content) if content is not None else None
     files.update({
-        f"tools/{name}": RenderedFile(content, 0o755)
-        for name, content in compose_tool_outputs(bot, fleet, paths, bot_dir).items()
+        f"tools/{name}": rendered
+        for name, rendered in _rendered_tools(compose_tool_outputs(bot, fleet, paths, bot_dir)).items()
     })
     for name in files:
         paths.assert_writable(bot_dir / name)

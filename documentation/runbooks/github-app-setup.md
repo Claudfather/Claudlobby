@@ -122,7 +122,7 @@ revoked key vs clock skew) with a key-fingerprint recipe.
    (`mcp: [github-app]`). See [`../../library/integrations/github-app.md`](../../library/integrations/github-app.md).
 
 4. Apply the reviewed commit with `host update apply FULL_COMMIT` from an operator shell, using the stable installation CLI, and inspect it with `host update status` ([Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)). The composed `.gitconfig`,
-   `bot.conf`, and the `tools/gh` shim reach a running bot only at its next restart.
+   `bot.conf`, and the `tools/gh` wrapper reach a running bot only at its next restart.
 
 ## Choosing the identity: App, operator, or both
 
@@ -185,7 +185,7 @@ root and fleet tiers, not a bot's own values. There is **no single host-level `g
 
 Run these on the host, as the bot would. `git` and `gh` on an App bot resolve the App
 identity automatically (the composed gitconfig routes credentials through the App helper; the
-`tools/gh` shim mints per call).
+`tools/gh` wrapper mints per call).
 
 ```bash
 # 1. The bot can push a branch to a repo the App is installed on.
@@ -217,7 +217,7 @@ installation token and reads the installation's repositories (`works`).
 The fork this ported from **banned `gh` on the box** because gh's own credential helper (via
 the OS keychain) would shadow the App helper. Claudlobby does **not** need that ban: the
 composed per-bot `.gitconfig` resets the credential-helper list inside bot contexts, and the
-composed `tools/gh` shim (on the bot's PATH ahead of system `gh`) mints an App token per call.
+composed `tools/gh` wrapper (on the bot's PATH ahead of system `gh`) mints an App token per call.
 So `gh` works normally on an App bot and runs as the App identity.
 
 Outside a bot session (your own shell, cron), mint per call and never export at boot — the
