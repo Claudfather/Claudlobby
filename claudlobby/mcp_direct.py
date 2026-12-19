@@ -84,8 +84,11 @@ def fragment_wrapper(frag: dict, paths: Paths, where: object = "") -> str:
     that command as its arguments. The GitHub App's token refresher,
     `github-app-mcp-wrapper.py`, runs the GitHub server that way, so it starts
     from the same copy as `github.json` (#3399, 1e). A value that is not a
-    plain file name stops the composition: a server meant to start inside its
-    wrapper must never start without it.
+    plain file name, or names no file among the release's runtime scripts,
+    stops the composition: a server meant to start inside its wrapper must
+    never start without it. The file is looked for in the scripts this
+    composition reads (``paths.lib``), which are the ones that land at the
+    path written.
     """
     value = frag.get(WRAPPER_KEY) if isinstance(frag, dict) else None
     if value is None:
@@ -98,6 +101,11 @@ def fragment_wrapper(frag: dict, paths: Paths, where: object = "") -> str:
         raise ValueError(
             f"{where}: {WRAPPER_KEY} {value!r} is not the file name of one of the "
             "install's runtime scripts"
+        )
+    if not (paths.lib / value).is_file():
+        raise ValueError(
+            f"{where}: {WRAPPER_KEY} {value!r} names no file among the install's "
+            f"runtime scripts ({paths.lib / value} is missing)"
         )
     return str(paths.package.runtime_native / value)
 

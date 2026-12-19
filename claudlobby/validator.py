@@ -447,6 +447,33 @@ def _warn_grant_shapes(
             )
 
 
+#: The GitHub App token wrapper. Since #3399 1e the connector launcher starts it
+#: (a fragment's `_wrapper`) and hands it the server's command.
+GITHUB_APP_WRAPPER = "github-app-mcp-wrapper.py"
+
+
+def _starts_the_app_wrapper_itself(frag_path: Path) -> bool:
+    """Whether a fragment's server names the GitHub App token wrapper in its
+    ``command`` or ``args``: github-app.json's shape before 1e
+    (``/bin/sh -c 'exec .../github-app-mcp-wrapper.py'``). The wrapper now
+    takes the server's command from the launcher, so started that way it gets
+    none and exits at every start. False on missing or malformed JSON."""
+    try:
+        frag = json.loads(frag_path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(frag, dict):
+        return False
+    for key, server in frag.items():
+        if key.startswith("_") or not isinstance(server, dict):
+            continue
+        args = server.get("args")
+        words = [server.get("command"), *(args if isinstance(args, list) else [])]
+        if any(isinstance(w, str) and GITHUB_APP_WRAPPER in w for w in words):
+            return True
+    return False
+
+
 def _mcp_contract(frag_path: Path) -> dict:
     """An MCP fragment's ``_permissions_contract`` (``{}`` on missing/malformed).
 
@@ -853,6 +880,17 @@ def _validate_bots(
                     f"bot '{bot_name}': mcp fragment '{mcp.name}.json' not found — server will not be configured{hint}"
                 )
             else:
+                if _starts_the_app_wrapper_itself(frag_path):
+                    # A fleet's own copy of github-app.json from before 1e.
+                    shared.add(
+                        "github-app",
+                        f"mcp fragment '{frag_path}' starts {GITHUB_APP_WRAPPER} itself, "
+                        "but the wrapper now takes the server's command from the connector "
+                        "launcher, so started this way it exits at every start. Give the "
+                        "fragment the shipped shape: the npx server plus "
+                        f'"_wrapper": "{GITHUB_APP_WRAPPER}" (library/mcp/README.md)',
+                        bot_name,
+                    )
                 note = _mcp_deprecation(paths, mcp.name)
                 if note is not None:
                     # One fragment, one line: every bot that lists it folds in. Its

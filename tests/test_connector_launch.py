@@ -531,7 +531,7 @@ class TestHowADatedServerStarts:
     def test_without_the_grammar_a_dated_server_still_runs_as_of_its_date(self, tmp_path: Path, launch):
         how = launch.resolve("npx", self.NPX_ARGS, tmp_path, None, as_of=AS_OF)
         assert (how.argv, how.how) == (["npx", f"--before={CUTOFF}", *self.NPX_ARGS], "npx")
-        assert "unreadable" in how.reason
+        assert "cannot be loaded" in how.reason
 
     def test_the_npm_copy_for_its_date_runs(self, tmp_path: Path, launch, g):
         entry = _write_package(_package_dir(tmp_path, as_of=AS_OF))
@@ -788,6 +788,43 @@ class TestTheLauncherStartsADatedCopy:
         assert event["data"]["reason"] == "its Python is gone"
         assert "its Python is gone" in err and "host cache warm" in err
 
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a directory whatever its mode")
+    def test_a_copy_it_cannot_read_runs_uvx_and_says_why(self, tmp_path: Path):
+        """No traceback, and not a reason warm fixes: warm would replace a copy
+        it cannot read."""
+        bot = _Bot(tmp_path)
+        copy = _uv_copy_dir(bot.root)
+        _write_uv_copy(copy)
+        copy.chmod(0)
+        try:
+            proc, _out, err = bot.run(self.UV_ARGV)
+        finally:
+            copy.chmod(0o755)
+        assert proc.returncode == 0, err
+        assert bot.started()["argv"] == ["uvx", "--exclude-newer", CUTOFF, *UVX["args"]]
+        [event] = bot.recorded()
+        assert event["type"] == "connector_uvx_fallback"
+        assert event["data"]["reason"] == "copy unreadable (PermissionError)"
+        assert "host cache warm" not in event["data"]["fix"]
+
+    def test_a_grammar_that_fails_as_it_loads_still_starts_the_server(self, tmp_path: Path):
+        """A grammar that raises as it loads takes a missing grammar's path: the
+        dated fall back, recorded, rather than a traceback and no server."""
+        bot = _Bot(tmp_path)
+        scripts = tmp_path / "scripts"
+        scripts.mkdir()
+        launcher = scripts / LAUNCHER.name
+        launcher.write_text(LAUNCHER.read_text())
+        (scripts / "mcp-package-grammar.py").write_text('raise RuntimeError("broken on purpose")\n')
+        proc = subprocess.run(
+            [sys.executable, str(launcher), "demo", "--as-of", AS_OF, "--", "npx", "-y", SPEC, "--flag"],
+            env=bot.env(), capture_output=True, text=True, timeout=60)
+        assert proc.returncode == 0 and "Traceback" not in proc.stderr, proc.stderr
+        assert bot.started()["argv"] == ["npx", f"--before={CUTOFF}", "-y", SPEC, "--flag"]
+        [event] = bot.recorded()
+        assert event["type"] == "connector_npx_fallback"
+        assert "mcp-package-grammar.py beside this file cannot be loaded" in event["data"]["reason"]
+
     def test_a_uvx_server_with_no_date_starts_as_composed(self, tmp_path: Path):
         bot = _Bot(tmp_path)
         proc, _out, _err = bot.run(["uvdemo", "--", "uvx", *UVX["args"]])
@@ -901,6 +938,15 @@ class TestAServerStartsInsideItsWrapper:
         equip_bot_with_mcp(fleet_dir, {"wrapped": None})
         with pytest.raises(ValueError, match="_wrapper"):
             _compose(fleet_dir)
+
+    def test_a_wrapper_that_names_no_runtime_script_stops_the_composition(self, fleet_dir: Path):
+        # A typo would compose a path the launcher cannot exec at every start.
+        frag = fleet_dir / "library" / "mcp" / "wrapped.json"
+        frag.write_text(json.dumps({"wrapped": NPX, "_wrapper": "github-app-mcp-wraper.py"}))
+        equip_bot_with_mcp(fleet_dir, {"wrapped": None})
+        with pytest.raises(ValueError, match="github-app-mcp-wraper.py") as raised:
+            _compose(fleet_dir)
+        assert "wrapped.json" in str(raised.value) and "is missing" in str(raised.value)
 
 
 class TestNoKeyReachesTheReportingProcess:
@@ -1459,6 +1505,36 @@ class TestValidateSaysWhatAnEmptyKeyDoes:
         equip_bot_with_mcp(fleet_dir, {"mine": None})
         lines = self._lines(fleet_dir, "mcp/mine requires TOKEN")
         assert lines and all("ANONYMOUSLY" in m for m in lines), lines
+
+
+class TestValidateWarnsOfTheOldGithubAppShape:
+    """A fleet's own github-app.json from before 1e starts the token wrapper
+    itself, and the wrapper now exits at every start without the command the
+    launcher hands it. `config validate` warns, never fails, so the operator
+    sees it before the update reaches a bot."""
+
+    OLD = {"github-app": {"command": "/bin/sh",
+                          "args": ["-c", 'exec "${CLAUDLOBBY_NATIVE_DIR}/github-app-mcp-wrapper.py"']}}
+
+    @staticmethod
+    def _found(fleet_dir: Path) -> tuple[list[str], list[str]]:
+        from claudlobby.validator import validate
+
+        report = validate(load_test_fleet(fleet_dir), make_paths(fleet_dir))
+        warned = [m for kind, m in report.categorized()
+                  if kind == "github-app" and "github-app-mcp-wrapper.py" in m]
+        return warned, [e for e in report.errors if "github-app-mcp-wrapper.py" in e]
+
+    def test_a_fleets_own_fragment_in_the_old_shape_warns(self, fleet_dir: Path):
+        (fleet_dir / "library" / "mcp" / "github-app.json").write_text(json.dumps(self.OLD))
+        equip_bot_with_mcp(fleet_dir, {"github-app": None})
+        warned, errors = self._found(fleet_dir)
+        assert len(warned) == 1 and '"_wrapper": "github-app-mcp-wrapper.py"' in warned[0], warned
+        assert "library/mcp/README.md" in warned[0] and errors == []
+
+    def test_the_shipped_fragment_does_not(self, fleet_dir: Path):
+        equip_bot_with_mcp(fleet_dir, {"github-app": None})
+        assert self._found(fleet_dir) == ([], [])
 
 
 # --- doctor reads what the bots launch ----------------------------------------------

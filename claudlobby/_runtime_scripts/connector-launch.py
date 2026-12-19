@@ -70,6 +70,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import sys
 from collections import namedtuple
 from collections.abc import Callable
@@ -83,7 +84,7 @@ GRAMMAR_FILENAME = "mcp-package-grammar.py"
 #: the new copy is installed beside the old one.
 #: An npx pin's copy is an npm prefix; a uvx pin's, a virtual environment.
 #: Its keys are the grammar's `WARM_RUNTIMES` (a test holds them equal), named
-#: here too so a start whose grammar cannot be read still knows a dated server.
+#: here too so a start whose grammar cannot be loaded still knows a dated server.
 COPY_ROOTS = {"npx": ("state", "mcp", "npm"), "uvx": ("state", "mcp", "uv")}
 
 #: What each runtime leaves resident beside a server it starts.
@@ -295,14 +296,35 @@ def uv_pinned(g, spec: str | None) -> tuple[str, str] | None:
     return (g.bare_name("uvx", name), version) if _PYPI_NAME.fullmatch(name) else None
 
 
+def _mode(path: Path) -> int | None:
+    """The mode of what ``path`` names, following links, or None when nothing
+    is there. Any other failure (a directory on the way this user cannot
+    search) raises OSError: pathlib's `is_file` and `exists` swallow that on
+    some Pythons and raise it on others, so this asks `os.stat` itself."""
+    try:
+        return os.stat(path).st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+
+
+def _unreadable(exc: OSError) -> str:
+    """Why a copy this user cannot read does not run. Not a reason warm fixes:
+    it would replace a copy it cannot read."""
+    return f"copy unreadable ({exc.__class__.__name__})"
+
+
 def uv_copy_state(copy: Path) -> str:
     """"" when ``copy`` is a virtual environment whose Python is still there,
     else why not. Its `bin/python` links to one of uv's managed Pythons, so the
     copy lasts only as long as that Python does."""
-    if not (Path(copy) / "pyvenv.cfg").is_file():
-        return NOT_INSTALLED
-    if not (Path(copy) / "bin" / "python").exists():  # follows the link
-        return PYTHON_GONE
+    try:
+        cfg = _mode(Path(copy) / "pyvenv.cfg")
+        if cfg is None or not stat.S_ISREG(cfg):
+            return NOT_INSTALLED
+        if _mode(Path(copy) / "bin" / "python") is None:  # follows the link
+            return PYTHON_GONE
+    except OSError as exc:
+        return _unreadable(exc)
     return ""
 
 
@@ -317,7 +339,11 @@ def uv_entry(copy: Path, entry: str) -> tuple[list[str] | None, str]:
     if Path(entry).name != entry or entry in (".", ".."):
         return None, f"{entry!r} is not a command name"
     script = Path(copy) / "bin" / entry
-    if not script.is_file():
+    try:
+        mode = _mode(script)
+    except OSError as exc:
+        return None, _unreadable(exc)
+    if mode is None or not stat.S_ISREG(mode):
         return None, f"the copy has no {entry!r} command"
     return [str(Path(copy) / "bin" / "python"), str(script)], ""
 
@@ -377,7 +403,7 @@ def resolve(
     date runs its exact pin from its copy, then uvx. npx and uvx are given the
     date, so they resolve as of the same day. Every other server, and a uvx one
     with no date, starts as composed. ``g`` is the package grammar, or None
-    when it could not be read; ``root`` the data root, or None when it is not
+    when it could not be loaded; ``root`` the data root, or None when it is not
     known.
     """
     args = list(args)
@@ -385,7 +411,7 @@ def resolve(
         return Launch([command, *args], "as-composed", "", "")
     fallback = [command, *dated(command, as_of), *args]
     if g is None:
-        return Launch(fallback, command, "", f"{GRAMMAR_FILENAME} beside this file is unreadable")
+        return Launch(fallback, command, "", f"{GRAMMAR_FILENAME} beside this file cannot be loaded")
     spec, entry, rest = _split(g, command, args)
     if not spec:
         # Nothing is known to drop from the args, so no copy or binary can stand in.
@@ -470,7 +496,9 @@ def _validate_line() -> str:
 
 
 def _load_grammar():
-    """The package grammar beside this file, or None when it cannot be read."""
+    """The package grammar beside this file, or None when it cannot be read or
+    fails as it loads. Any failure at all: a start without the grammar falls
+    back loudly, and a traceback here would start no server."""
     import importlib.util
 
     path = Path(__file__).resolve().parent / GRAMMAR_FILENAME
@@ -481,7 +509,7 @@ def _load_grammar():
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
-    except (OSError, SyntaxError, ImportError):
+    except Exception:
         return None
 
 
