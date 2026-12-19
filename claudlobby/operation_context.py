@@ -11,6 +11,7 @@ is operation provenance, deliberately not an input to this identity resolver.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import closing
 import os
 from pathlib import Path
@@ -22,7 +23,7 @@ from typing import TYPE_CHECKING
 from .active_config import resolve_active_context
 from .context import Context, generated_selectors
 from .plane.db import connect_ro, db_file
-from .plane.ids import ID_PATTERNS, derive_uid, read_host_uid
+from .plane.ids import ID_PATTERNS, derive_session_uid, derive_uid, read_host_uid
 from .plane.registry_read import current_entities
 from .plane.schema_state import require_current_schema
 from .resources import PackageResources
@@ -30,6 +31,19 @@ from .task_queries import TaskQueryError
 
 if TYPE_CHECKING:
     from .task_operations import TaskActor, TaskOperationContext
+
+
+def caller_session_uid(environ: Mapping[str, str] | None = None) -> str | None:
+    """Identify a generated caller's session for attribution only (#2145).
+
+    Legacy profiles omit the runtime. Explicit blank or unknown runtimes
+    stay unattributed. Claude's child marker also appears on main-thread tools.
+    """
+    env = os.environ if environ is None else environ
+    if env.get("CLAUDLOBBY_AGENT_CLI", "claude") != "claude":
+        return None
+    raw = env.get("CLAUDE_CODE_SESSION_ID", "")
+    return derive_session_uid(raw) if raw and raw == raw.strip() else None
 
 
 class OperationContextError(TaskQueryError):
@@ -153,7 +167,8 @@ def bind_task_context(destination: Context, *, origin: Context | None = None,
                 caller = callers[origin.bot_id]
             if _host_uid(root) != host_uid:
                 raise OperationContextError("host identity changed during operation resolution")
-            return TaskOperationContext(destination, host_uid, fleet_uid, caller, bots, caller_fleet_uid)
+            return TaskOperationContext(destination, host_uid, fleet_uid, caller, bots, caller_fleet_uid,
+                                        session_uid=caller_session_uid() if origin is not None else None)
     except (OSError, sqlite3.Error) as exc:
         raise OperationContextUnavailableError("existing Plane identity registry is unavailable") from exc
 
