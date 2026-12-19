@@ -4,7 +4,7 @@
 # Use when:
 #   - Worker is dispatched via tmux (no inbound Telegram to "reply" to)
 #   - Plugin reply tool is flaking
-#   - An env-less / host-timer job needs to deliver (creds-check, fleet-pulse escalation)
+#   - An env-less / host-timer job needs to deliver (a fleet alert, fleet-pulse escalation)
 #
 # Reads TELEGRAM_BOT_TOKEN from the bot's per-bot channel state dir.
 # Posts to TELEGRAM_GROUP_CHAT_ID (env) or the default in bot.conf.
@@ -44,7 +44,8 @@ fi
 # quoted token built a bot"<token>" URL and every timer send was a 404 while the
 # bots themselves worked (#1771). The telegram plugin's own .env loader keeps a
 # value verbatim, so a quoted channel file is still one it could not read.
-# creds-check certifies the same token through the same reader.
+# The key check (key_checks.py) certifies the same token from the same file,
+# through the Python .env reader, which strips one outer quote pair the same way.
 # shellcheck disable=SC2031  # channel_state_token scopes its read to a subshell by design
 TOKEN="${TELEGRAM_BOT_TOKEN:-$(channel_state_token "$STATE_DIR")}"
 if [ -z "$TOKEN" ]; then
@@ -64,7 +65,7 @@ printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TOKEN" > "$URL_C
 # token or a bad chat returns HTTP 200 with {"ok":false,...}, so `curl -s`
 # succeeds and the delivery failure lives ONLY in the body — an HTTP 200 does
 # NOT imply delivery. Piping to jq (its exit becoming the script exit) surfaces
-# exit 0 on a REJECTED send, so env-less callers (creds-check, host timers) log
+# exit 0 on a REJECTED send, so env-less callers (fleet alerts, host timers) log
 # a false success on an alert that never went out. Parse `.ok` and exit NON-ZERO
 # on failure so the caller can escalate a genuinely undelivered alert instead of
 # trusting a silent drop.

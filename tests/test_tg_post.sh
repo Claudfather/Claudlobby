@@ -2,7 +2,7 @@
 # tests/test_tg_post.sh — tg-post delivery-outcome contract.
 # Real jq + a stub curl (emits a canned API body): asserts tg-post exits 0 on
 # ok:true and NON-ZERO on a rejected / empty / non-JSON send, so env-less callers
-# (creds-check, host timers) stop logging a false success on a dead token.
+# (fleet alerts, host timers) stop logging a false success on a dead token.
 # Standalone bash (not pytest-collected); runs under macOS /bin/bash (3.2).
 set -euo pipefail
 

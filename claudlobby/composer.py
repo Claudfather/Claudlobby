@@ -31,7 +31,7 @@ import jinja2
 import yaml
 from jinja2.sandbox import SandboxedEnvironment
 
-from . import defaults, dotenv, tool_resolve
+from . import defaults, dotenv, mcp_direct, tool_resolve
 from . import switches as _switches
 from .boot import BootPolicy, bot_conf_lines, resolve_boot_policy
 from .context import native_environment
@@ -79,10 +79,11 @@ from .loader import (
 from .mcp_resolve import (
     ExpandedMcp,
     expand_mcp_entries,
+    is_shipped_fragment,
     iter_operator_contract_vars,
+    referenced_vars,
     resolve_placeholders,
 )
-from .mcp_grammar import grammar
 from .paths import Paths, _iter_fleet_dirs
 from .supervision import build_supervision_spec, render_launchd_plist, render_systemd_unit
 from .runtime_admission import (
@@ -207,11 +208,17 @@ def _load_mcp_fragment(name: str, paths: Paths) -> dict | None:
     (which wires the servers) and the L1 source guard (which classifies the
     fragment's leaves before any output is written). Malformed JSON is a hard
     error: a fragment that will not parse cannot compose."""
+    found = _find_mcp_fragment(name, paths)
+    return None if found is None else found[1]
+
+
+def _find_mcp_fragment(name: str, paths: Paths) -> tuple[Path, dict] | None:
+    """:func:`_load_mcp_fragment`, with the file it came from."""
     frag_path = paths.find_library_file("mcp", name, ".json")
     if frag_path is None:
         return None
     try:
-        return json.loads(frag_path.read_text())
+        return frag_path, json.loads(frag_path.read_text())
     except (json.JSONDecodeError, OSError, UnicodeDecodeError) as e:
         raise ValueError(f"invalid JSON in MCP fragment {frag_path}: {e}") from e
 
@@ -236,54 +243,40 @@ def _load_bot_fragments(bot: BotConfig, paths: Paths) -> dict[str, dict]:
     }
 
 
+#: The fields of a server entry that may hold ``${VAR}`` placeholders.
+_MCP_VALUE_FIELDS = ("env", "url", "args", "headers")
+
+
 def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
     """Compose one bot's .mcp.json from its merged MCP fragments; returns the config dict.
 
-    An armed bot's servers that must keep npx (#1604) are named in ONE warning,
-    so the saving it forgoes is visible during config planning."""
-    from . import mcp_direct
-
-    merged, npx_fallbacks = mcp_launch_plan(bot, paths)
-    if npx_fallbacks:
-        listed = "; ".join(
-            f"{name} ({spec + ': ' if spec else ''}{why})" for name, spec, why in npx_fallbacks
-        )
-        fix = (
-            " Run `claudlobby --fleet <fleet> host cache warm`, then stage and activate a new config plan."
-            if any(why == mcp_direct.NOT_INSTALLED for _n, _s, why in npx_fallbacks)
-            else ""
-        )
-        _log.warning(
-            "%s: mcp_direct_launch is on, but %d MCP server(s) still launch through npx: %s.%s",
-            bot.bot_id, len(npx_fallbacks), listed, fix,
-        )
-    return merged
-
-
-def mcp_launch_plan(bot: BotConfig, paths: Paths) -> tuple[dict, list[tuple[str, str, str]]]:
-    """The composed .mcp.json, and for an ARMED bot every npx server that could
-    not launch directly, as ``(server, spec, reason)``.
-
-    The one plan config staging and `doctor` both read (#1604), so the two cannot
-    disagree about which servers still carry an npm wrapper."""
-    import shutil
-
-    from . import mcp_direct
-
+    A server that runs on the computer (one with a ``command``) starts through
+    the connector launcher (#3399, 1d), by its absolute path in the install, so
+    starting one needs no variable from the session. The launcher's header says
+    what the arguments written here carry and what it does with them. A server
+    reached by address (``url``) is written as it is.
+    """
+    launcher = str(paths.package.runtime_native / mcp_direct.LAUNCHER_FILENAME)
     merged: dict = {"mcpServers": {}}
-    # (server, spec, reason) for every npx server an ARMED bot could not
-    # launch directly, reported once below so the forgone saving is visible.
-    npx_fallbacks: list[tuple[str, str, str]] = []
     identities = _mcp_identities_by_fragment(bot)
     for entry in bot.mcp:
-        frag = _load_mcp_fragment(entry.name, paths)
-        if frag is None:
+        found = _find_mcp_fragment(entry.name, paths)
+        if found is None:
             continue
+        frag_path, frag = found
         instances = identities.pop(entry.name, None)
         if instances is None:
             continue
         contract = frag.pop("_env_contract", {})
         global_binary = frag.pop("_global_binary", None)
+        # Operator-supplied variables, by canonical name: composer-provided ones
+        # (the install's own paths) are not the operator's to fill in.
+        required = {
+            var.canonical_name: var.required
+            for var in iter_operator_contract_vars(
+                contract, entry, shipped=is_shipped_fragment(frag_path, paths)
+            )
+        }
 
         # Find the server config (the non-underscore key)
         server_key = None
@@ -302,55 +295,32 @@ def mcp_launch_plan(bot: BotConfig, paths: Paths) -> tuple[dict, list[tuple[str,
 
             instance_config = copy.deepcopy(server_config)
 
-            # #1604, opt-in per bot: the pinned package runs as `node <entry>`
-            # from the copy warm-cache installed, so no `npm exec` wrapper
-            # stays resident beside the server. It goes FIRST: a PATH-global
-            # binary is whatever version someone installed, the copy is the
-            # fragment's exact pin. Anything that cannot launch directly keeps
-            # npx, which cannot break a server, only forgo the saving.
-            direct_why: tuple[str, str] | None = None
-            if bot.mcp_direct_launch and instance_config.get("command") == "npx":
-                direct, spec, why = mcp_direct.direct_launch(
-                    instance_config, paths.root, grammar(paths)
-                )
-                if direct is not None:
-                    instance_config = direct
-                else:
-                    direct_why = (spec, why)
-
-            # Use global binary if available (saves ~0.8s npx overhead per server)
-            resolved_binary = shutil.which(global_binary) if global_binary else None
-            if resolved_binary and instance_config.get("command") == "npx":
-                # DELIBERATELY npx-only, and not an oversight to be tidied up
-                # later: this swap exists because a global `node` binary can
-                # stand in for `npx`, and uvx has no equivalent shape — there
-                # is no already-resolved interpreter path that replaces a uv
-                # tool invocation. What IS shared with uvx is the arg grammar
-                # below, which is why that moved out and this test did not.
-                instance_config["command"] = "node"
-                # [-y, pkg, ...rest] -> [binary, ...rest]. The split is
-                # `claudlobby/_runtime_scripts/mcp-package-grammar.py`'s: warm-cache wants the package
-                # this discards, so one parse decides the boundary for both.
-                _pkg, rest_args = grammar(paths).split_npx_args(
-                    instance_config.get("args", [])
-                )
-                instance_config["args"] = [resolved_binary] + rest_args
-
-            # Only a server still on npx is a fallback: the global-binary swap
-            # above also removes the wrapper, just not at the pinned version.
-            if direct_why is not None and instance_config.get("command") == "npx":
-                npx_fallbacks.append((output_name, *direct_why))
-
             # Resolve ${VAR} placeholders (instance-scoped vars get prefixed)
-            for field in ["env", "url", "args", "headers"]:
+            for field in _MCP_VALUE_FIELDS:
                 if field in instance_config:
                     instance_config[field] = resolve_placeholders(
                         instance_config[field], contract, entry, identity.instance
                     )
 
+            command = instance_config.get("command")
+            if command:
+                needs = sorted(
+                    referenced_vars([instance_config.get(f) for f in _MCP_VALUE_FIELDS])
+                    & required.keys()
+                )
+                launch = [output_name]
+                if needs:
+                    launch += ["--needs", ",".join(needs)]
+                if must := [name for name in needs if required[name]]:
+                    launch += ["--required", ",".join(must)]
+                if global_binary and command == "npx":
+                    launch += ["--binary", global_binary]
+                instance_config["command"] = launcher
+                instance_config["args"] = [*launch, "--", command, *instance_config.get("args", [])]
+
             merged["mcpServers"][output_name] = instance_config
 
-    return merged, npx_fallbacks
+    return merged
 
 
 def _load_mcp_contract(paths: Paths, name: str) -> dict | None:
@@ -836,8 +806,10 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths, fleet_name: str | None =
     and GitHub App routing (``github_app``, App-auth P3 #1273). The App block
     references ``claudlobby/_runtime_scripts/git-credential-github-app`` by BAKED ABSOLUTE PATH (the
     same precedent as the operator-gitconfig include and the resolved gh
-    fallback — gitconfig files do not expand env vars), layers ``cache
-    --timeout=3000`` in front so a mint is amortized across git operations,
+    fallback — gitconfig files do not expand env vars), with no storing helper
+    in front of it: each git connection mints its own token, as ``gh`` already
+    does at each call, so no token is kept and one bot is never handed another
+    App's token (#3399, 1c; #1286). It also
     adds the ssh→https ``insteadOf`` rewrite (App tokens are HTTPS-only; an
     ssh remote would silently bypass the helper), and — iff ``slug`` AND
     ``bot_user_id`` are both declared — overrides the commit identity to
@@ -884,12 +856,7 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths, fleet_name: str | None =
     that follows it. That read-then-strip order is a git *internal*, though, where
     the two semantics above are documented; setting ``useHttpPath`` turns the one
     undocumented dependency in this design into a configured guarantee. Its actual
-    effect is to forward ``path=`` to the helper. In App mode that is no longer
-    free of consequence: the ``cache`` layer IS a storage-backed helper, and
-    with the path forwarded it keys one cached entry per repo — so the mint
-    amortization is per-repo, not per-host (D3). Accepted: correctness is
-    unchanged (every entry is a valid token) and the extra mints are bounded
-    by repo count per 50-minute window.
+    effect is to forward ``path=`` to the helper, which reads only ``host``.
 
     The helper embeds ``$VAR``, never a token: the value is read from the
     process env at push time, so this file carries no secret.
@@ -932,15 +899,15 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths, fleet_name: str | None =
         # insteadOf rewrites are for.
         scopes = sorted(app.orgs) or [None]
         out += """
-# GitHub App routing: cache amortizes the ~1h installation-token mint across
-# git operations; the helper is referenced by absolute path so nothing needs
-# to be on PATH. On hard failure it emits quit=1 (loud, never a fall-through
-# to another identity).
+# GitHub App routing: the helper mints a token for each git connection and
+# nothing stores it, so a replaced key counts at once and no bot is handed
+# another App's token. It is referenced by absolute path so nothing needs to
+# be on PATH. On hard failure it emits quit=1 (loud, never a fall-through to
+# another identity).
 """
         for org in scopes:
             target = f"https://github.com/{org}" if org else "https://github.com"
             out += f"""[credential "{target}"]
-\thelper = cache --timeout=3000
 \thelper = {app_helper}
 """
         if app.composes_identity:
@@ -1213,19 +1180,6 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # signal `bridge_state`'s `no_handle` and #901's gate contract rest on.
     if tg_channel_handle:
         lines.append(f"export TELEGRAM_BOT_HANDLE={_shq(tg_channel_handle)}")
-
-    # The DECLARED BotFather @username — emitted ONLY when the fleet spelled a
-    # handle out, and deliberately a separate variable from TELEGRAM_BOT_HANDLE.
-    # The handle is channel identity (a state-dir slug that now defaults to
-    # bot_id); a slug is not a username. creds-check's cross-wire check compares
-    # getMe's answer against a username, so it must read a value that is absent
-    # when we were never told one — otherwise it compares a slug and declares a
-    # correctly-wired bot cross-wired, edge-alerting once per bot (#1095).
-    # "Was a username declared?" is a fact known here; making bash re-derive it
-    # by comparing the handle against BOT_ID would couple it to this default,
-    # and silently resume false-paging if the default ever moved.
-    if bot.telegram.handle:
-        lines.append(f"export TELEGRAM_BOT_USERNAME={_shq(bot.telegram.handle)}")
 
     # Model strategy — config-driven model escalation / compaction / subagent models.
     if bot.model_strategy:
@@ -3015,12 +2969,14 @@ def _resolve_fleet_ops_grants(bot: BotConfig, fleet: FleetConfig) -> list[str]:
             grants.append(f"Bash(claudlobby --json bot restart {target} --ceiling *)")
             grants.append(f"Bash(claudlobby --json bot restart {target} --fresh)")
     # Any generated bot can request only its own restart: continuing its session,
-    # or into a fresh one that resumes from its saved handoff (#2696).
+    # or into a fresh one that resumes from its saved handoff (#2696), and only its
+    # own compaction, which records a request and types nothing (#1053).
     grants.append(f"Bash(claudlobby --json bot session {bot.bot_id})")
     grants.append(f"Bash(claudlobby --json bot logs {bot.bot_id})")
     grants.append(f"Bash(claudlobby --json bot logs {bot.bot_id} --lines *)")
     grants.append(f"Bash(claudlobby --json bot restart {bot.bot_id})")
     grants.append(f"Bash(claudlobby --json bot restart {bot.bot_id} --fresh)")
+    grants.append(f"Bash(claudlobby --json bot compact {bot.bot_id} --request-id *)")
     return grants
 
 

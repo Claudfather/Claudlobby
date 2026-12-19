@@ -92,7 +92,7 @@ echo "=== rr_bot_ceiling — the driver ceiling follows the composed one ==="
 # came up in the 180..200 band halted the whole roll with a
 # rolling_restart_stalled FLEET ALERT. The budget is derived per bot from
 # bot.conf (F4: bot.conf is the carrier) plus the margin for
-# pre-stop-handoff + spin-up + the poller settle.
+# spin-up + the tmux session spawn + the poller settle.
 CEIL_BOT="$T/ceiling-bot"; mkdir -p "$CEIL_BOT"
 printf 'BOT_ID=ceil\nRC_READY_TIMEOUT_S=200\n' > "$CEIL_BOT/bot.conf"
 assert_eq "composed RC_READY_TIMEOUT_S=200 → 320s budget (200 + 120 margin)" \
@@ -162,7 +162,11 @@ printf 'BOT_ID=bbb-worker-2\nBOT_SERVICE=rr-bbb-worker-2\nMANAGER_TMUX=zzz-manag
 printf 'BOT_ID=zzz-manager\nBOT_SERVICE=rr-zzz-manager\nMANAGER_TMUX=zzz-manager\n' > "$MGR_BOTS_DIR/zzz-manager/bot.conf"
 touch "$HOME/.config/systemd/user/rr-zzz-manager.service" "$HOME/Library/LaunchAgents/rr-zzz-manager.plist"
 
-claudlobby_cli() { printf '%s\n' "$*" >> "$T/restart-cli-calls"; return 0; }
+claudlobby_cli() {
+    printf '%s\n' "$*" >> "$T/restart-cli-calls"
+    printf '%s\n' "${CLAUDLOBBY_START_CAUSE:-}" >> "$T/restart-cli-causes"
+    return 0
+}
 
 # rr_process_fleet and its lib-common dependents are already in this shell.
 LOG="$T/rolling-restart-managers-only.log"
@@ -185,6 +189,9 @@ assert_eq "--managers-only skip count is 2 (both workers)" "2" "$SKIPPED"
 assert_eq "--managers-only restarted count is 1 (the manager)" "1" "$RESTARTED"
 assert_eq "manager restart uses one canonical CLI call with override" "1" \
     "$(grep -c -- '--fleet mgrfleet bot restart zzz-manager --ceiling 1 --json' "$T/restart-cli-calls")"
+assert_eq "the rolling restart names its cause for the start it asks for" "rolling" \
+    "$(cat "$T/restart-cli-causes")"
+assert_eq "the cause does not outlive the restart call" "" "${CLAUDLOBBY_START_CAUSE:-}"
 
 # Removing only the private installed definition models a deliberate bot stop.
 # A later fleet roll must not invoke spin-up and enroll it again.
@@ -300,6 +307,7 @@ touch "$HOME/.config/systemd/user/rr-weekly-manager.service" "$HOME/Library/Laun
 cat > "$T/selected-cli" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$RR_CLI_LOG"
+printf '%s\n' "${CLAUDLOBBY_START_CAUSE:-}" >> "$RR_CLI_LOG.cause"
 SH
 chmod +x "$T/selected-cli"
 export RR_CLI_LOG="$T/weekly-cli-calls"
@@ -308,6 +316,8 @@ CLAUDLOBBY_CLI="$T/selected-cli" PLANE_EMIT_DISABLED=1 \
 assert_eq "weekly worker uses the selected CLI once with decimal timeout" \
     "--root $T --fleet weeklyfleet bot restart worker --ceiling 210 --json" \
     "$(cat "$RR_CLI_LOG")"
+assert_eq "the weekly restart names its cause for the start it asks for" "weekly" \
+    "$(cat "$RR_CLI_LOG.cause")"
 assert_eq "weekly manager remains exempt" "true" \
     "$(grep -q 'RESTART skip (manager): manager' "$T/state/weekly-worker-restart.log" && echo true || echo false)"
 assert_eq "weekly restart calls canonical bot restart" "true" \

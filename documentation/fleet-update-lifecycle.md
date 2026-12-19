@@ -802,8 +802,11 @@ checkpoint or invoke a restore Skill. Claude Code continuously persists the
 conversation; the lifecycle owner records its exact native session identity in
 `data/native-session.json`. A composed SessionStart hook binds that identity to
 the configured account, bot working directory, private tmux process and transcript.
-A `/clear` hook replaces the UUID only for that same native process. Headless
-child sessions cannot replace the bot's receipt.
+A `/clear`, an in-pane `/resume` or a fork replaces the UUID only for that same
+native process, so the next restart continues the conversation that was on
+screen; a compaction never changes it. Headless child sessions cannot replace
+the bot's receipt. A capture the hook refuses records a `native_capture_refused`
+event (notice) with its reason, as well as the line on the pane.
 
 Before a planned stop, the shared owner waits within its existing bounded wait
 for an empty idle prompt, without sending a message. Identity or account drift
