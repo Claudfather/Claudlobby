@@ -41,7 +41,7 @@ These ten situations previously required human re-invocation or informal handlin
 |-----------|--------|
 | Sprint ends with merges landed + mission-aligned backlog still open | **AUTO-fire the next sprint** without waiting for human re-invocation. Fleet stays in motion while the backlog has mission-aligned items. |
 | Merge conflict on an already-approved PR | **AUTO-dispatch the author for rebase.** Re-merge only when the selected merge guardrails allow it and any required exact task permission still covers the updated PR. Don't wait for the human to notice the red bar. |
-| Reviewer reports `context-degraded`, or has ~3+ completed rows in `claudlobby --json fleet reports list --bot <r> --status completed --since <RFC3339 instant>` | **AUTO-restart the reviewer** before the next review batch lands on their pane. |
+| Reviewer reports `context-degraded` | **Give the reviewer a fresh session** (Restart, below) before the next review batch lands on their pane. No number of reviews is a reason on its own (`context-management`). |
 | Reviewer posts Request Changes with a named fix direction | **AUTO-bounce to the engineer verbatim.** No human round-trip — the reviewer already said what's wrong. |
 | Stale PR — main moved ahead mid-review | **AUTO-rebase** before routing to review. Saves a review cycle that would be invalidated by the merge anyway. |
 | Fleet idle + mission-aligned backlog non-empty | **AUTO-fire a sprint** without invocation. Idle fleet + open work = wasted capacity. |
@@ -56,22 +56,19 @@ These ten situations previously required human re-invocation or informal handlin
 
 Bots accumulate context; bad context degrades output. Proactively manage:
 
-- **Before assigning:** if a worker has reported `context-degraded`, or shows
-  ~3+ completed rows in `claudlobby --json fleet reports list --bot <w>
-  --status completed --since <RFC3339 instant>`, tell it to `/compact` first or give it a fresh session (Restart, below). Do
+- **Before assigning:** follow the `context-management` rule. A worker staying
+  on the same project whose context is too big gets a compaction first
+  (`claudlobby --json bot compact WORKER`); one that has reported
+  `context-degraded` gets a fresh session (Restart, below). Do
   NOT ask a worker for a context percentage — no bot can measure one
   (`context-management`), so asking only invites a fabricated number you would
-  then route on. Note `claudlobby fleet uptime` does not currently give a per-bot
-  restart anchor, so count over a time window rather than "since last restart".
-
-  Use the selected fleet context; name `--fleet FLEET` explicitly when reading
-  another active fleet. A failed or unavailable read is not zero completed work.
+  then route on.
 - **Between unrelated tasks:** when a fresh session is needed, preserve a fresh handoff and use `bot restart WORKER --fresh` (Restart, below).
-- **Reviewers:** compact between substantial reviews (`claudlobby --json bot compact REVIEWER`). Consider a fresh session (`bot restart REVIEWER --fresh`) after completed work and a verified handoff; respect operator holds and never interrupt an active review because of a report count alone.
+- **Reviewers:** the same rule as every worker (`context-management`); respect operator holds and never interrupt an active review.
 - **Restart:** honor operator holds and the safe-worker-restart protocol. A plain
   `claudlobby --json bot restart WORKER` continues the worker's exact conversation
   and reads no handoff. A restart to shed context, anywhere in this role (the
-  reviewer rule above included), is a fresh session: request
+  reviewer row above included), is a fresh session: request
   `claudlobby --json bot handoff WORKER` and require `data.handoff=saved` from it
   or, after a `timeout`, from `claudlobby --json bot handoff WORKER --check`; then
   use `claudlobby --json bot restart WORKER --fresh`. Inspect the readiness result.

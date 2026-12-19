@@ -281,7 +281,9 @@ def _pre_stop_handoff(tmp_path, bot_dir, *mode, cli=None, **extra_env):
                           env=env, capture_output=True, text=True, timeout=60)
 
 
-def test_explicit_handoff_keeps_running_session_env_while_stop_cleans_it(tmp_path, test_cli):
+def test_explicit_handoff_keeps_the_running_sessions_env(tmp_path, test_cli):
+    """The handoff leaves the running session in place, and so its launch-time
+    secret file: on a recent handoff, and with no session to ask."""
     bot_dir = _worker_bot_dir(tmp_path)
     _checkpointed(bot_dir, refreshed=datetime.now(timezone.utc), captured=datetime.now(timezone.utc), field=None)
     secret_env = bot_dir / ".tmux-env"
@@ -290,19 +292,31 @@ def test_explicit_handoff_keeps_running_session_env_while_stop_cleans_it(tmp_pat
     assert explicit.returncode == 0, explicit.stderr
     assert explicit.stdout.strip() == "handoff-skipped:recent"
     assert secret_env.read_text() == "private launch values\n"
-    stopping = _pre_stop_handoff(tmp_path, bot_dir, cli=test_cli)
-    assert stopping.returncode == 0, stopping.stderr
-    assert not secret_env.exists()
-    # A handoff older than 300 s and no session to send one to: that explicit
-    # exit keeps the file as well. The stop above, on the fresh handoff, took
-    # its early exit and removed the file, so it is written again.
-    secret_env.write_text("private launch values\n")
+    # A handoff older than 300 s and no session to send one to: that exit
+    # keeps the file as well.
     written = datetime.now(timezone.utc).timestamp() - 400
     os.utime(bot_dir / ".claude/session.md", (written, written))
     no_session = _pre_stop_handoff(tmp_path, bot_dir, "--explicit")
     assert no_session.returncode == 0, no_session.stderr
     assert no_session.stdout.strip() == "handoff-skipped:no-session"
     assert secret_env.exists(), "the explicit no-session exit deleted the launch-time secret file"
+    assert secret_env.read_text() == "private launch values\n"
+
+
+@pytest.mark.parametrize("mode", [(), ("--stop",)], ids=["no-mode", "another-mode"])
+def test_a_handoff_without_explicit_is_refused(tmp_path, test_cli, mode):
+    """The stop mode, which ran without --explicit and deleted the launch-time
+    secret file, is gone: nothing called it. A call without the flag is refused
+    before it reads or sends anything, here on a handoff it would have taken as
+    recent."""
+    bot_dir = _worker_bot_dir(tmp_path)
+    _checkpointed(bot_dir, refreshed=datetime.now(timezone.utc), captured=datetime.now(timezone.utc), field=None)
+    secret_env = bot_dir / ".tmux-env"
+    secret_env.write_text("private launch values\n")
+    refused = _pre_stop_handoff(tmp_path, bot_dir, *mode, cli=test_cli)
+    assert refused.returncode == 2, refused.stderr
+    assert refused.stdout == ""
+    assert "--explicit is required" in refused.stderr
     assert secret_env.read_text() == "private launch values\n"
 
 
@@ -457,16 +471,6 @@ def test_the_recent_check_needs_no_interpreter_beside_the_cli(tmp_path, test_cli
     assert explicit.stdout.strip() == "handoff-skipped:recent", explicit.stderr
 
 
-def test_stop_skips_by_the_age_of_the_capture_below_the_refresh_envelope(tmp_path, test_cli):
-    """The stop path names the capture's age, not the file's: written now, 30 s old."""
-    bot_dir = _handoff_below_envelope(tmp_path, "references_refreshed", 30, 0)
-    stopping = _pre_stop_handoff(tmp_path, bot_dir, cli=test_cli)
-    assert stopping.returncode == 0, stopping.stderr
-    said = stopping.stdout.strip()
-    assert said.startswith("Recent handoff exists (") and said.endswith(" seconds old), skipping"), said
-    assert 30 <= int(said.split("(", 1)[1].split()[0]) < 300, said
-
-
 @pytest.mark.parametrize("stalled, late_witness", [
     pytest.param(False, False, id="False"),
     pytest.param(True, False, id="True"),
@@ -595,6 +599,7 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
             self.run_script = None
             self.readiness = "bridge-ready"
             self.fence_args = []
+            self.enroll_args = []
             self.target = "com.example.worker.service"
             self.manager = "Linux"
             self.enroll_needs_s = 0
@@ -651,6 +656,7 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
                 value = ""
             elif function == "svc_bot_enroll_exact":
                 self.actions.append("start")
+                self.enroll_args.append(args)
                 Path(args[1]).write_bytes(Path(args[0]).read_bytes())
                 host.states[target] = ("unchanged loaded inactive" if self.manager == "Darwin"
                                        else "enabled loaded active")
@@ -906,6 +912,10 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
     assert call("bot", "stop", "worker")["data"]["state"] == "stopped"
     started = call("bot", "start", "worker")["data"]
     assert started["changed"] is True and started["readiness"] == "bridge_ready"
+    # The call that starts the unit carries the bot and the start's cause; the
+    # fence before it carries neither.
+    assert native.enroll_args[-1][3:] == (root / "runtime/bots/worker", "operator")
+    assert native.fence_args[-1][2:] == ()
     assert host.states[native.target] == "unchanged loaded inactive"
     assert native.actions == ["start", "stop", "start", "stop", "start"]
 
@@ -962,7 +972,8 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
     assert call("bot", "restart", "worker", "--ceiling", "0", expected=2)["error"]["code"] == "invalid_argument"
     before = len(native.actions)
     assert call("bot", "restart", "worker", "--ceiling", "37")["data"]["readiness"] == "bridge_ready"
-    assert native.fence_args[-1][-1] == "37"
+    # The fence carries the ceiling; a plain restart is the operator's.
+    assert native.fence_args[-1][2:] == ("37",) and native.enroll_args[-1][4] == "operator"
     assert len(native.actions) == before + 1
 
     # The generated weekly timer carries fleet/root scope, not BOT_ID. Run the
@@ -972,10 +983,14 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
         monkeypatch.delenv(key)
     monkeypatch.setenv("CLAUDLOBBY_FLEET", "example")
     monkeypatch.setenv("FLEET_ROOT", str(root))
+    # The weekly restart names its cause; the start passes it to the unit.
+    monkeypatch.setenv("CLAUDLOBBY_START_CAUSE", "weekly")
     before = len(native.actions)
     timer_bounce = call("bot", "restart", "worker", "--ceiling", "37")["data"]
+    monkeypatch.delenv("CLAUDLOBBY_START_CAUSE")
     assert timer_bounce["readiness"] == "bridge_ready"
     assert len(native.actions) == before + 1 and native.fence_args[-1][-1] == "37"
+    assert native.enroll_args[-1][4] == "weekly"
     native.readiness = "session-ready"
     assert call("bot", "restart", "worker")["data"]["readiness"] == "session_ready"
     native.readiness = "unexpected"
@@ -2078,6 +2093,27 @@ def test_a_fresh_restart_refused_before_its_effect_keeps_the_retained_session(co
     failed = worker.call("bot", "restart", "worker", "--fresh", expected=6)
     assert failed["error"]["code"] == "unavailable" and worker.native.actions == []
     assert native_session.read(bot_dir) == receipt
+
+
+@pytest.mark.parametrize("refusal, flags", [("verify_live", ()), ("renew", ("--fresh",))],
+                         ids=["checkpoint", "fresh"])
+def test_a_restart_refused_after_its_fence_notes_no_start_cause(
+        cold, monkeypatch, capsys, refusal, flags):  # noqa: F811
+    """Only the call that starts the unit notes the start's cause, and drops it
+    if that call fails (tests/test_start_cause.py). A checkpoint or fresh
+    restart refused between the fence and that call never reaches it, so no
+    note is left for a later start in this boot to take as the operator's."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    bot_dir = worker.root / "runtime/bots/worker"
+
+    def refuse(*_args, **_kwargs):
+        raise native_session.NativeSessionError(f"{refusal} refused")
+    monkeypatch.setattr(native_session, refusal, refuse)
+    failed = worker.call("bot", "restart", "worker", *flags, expected=6)
+    assert failed["error"]["code"] == "unavailable"
+    assert [args[2:] for args in worker.native.fence_args] == [()]
+    assert "svc_bot_enroll_exact" not in worker.native.calls and worker.native.actions == []
+    assert not (bot_dir / "data/.start-cause").exists()
 
 
 def test_a_fresh_restart_is_unverified_unless_the_renewed_session_started(cold, monkeypatch, capsys):  # noqa: F811

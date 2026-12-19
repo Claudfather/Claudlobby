@@ -15,6 +15,12 @@ load_bot_conf "$BOT_DIR"
 native_admission start-bot
 install_error_trap "$BOT_DIR"
 
+# Why this start happened (start_cause_take, lib-common.sh), recorded as
+# bot_session_started once the session is spawned. The caller's variable goes
+# here too, so the session never passes it on to a start it asks for itself.
+_start_cause="$(start_cause_take "$BOT_DIR")"
+unset CLAUDLOBBY_START_CAUSE
+
 # Verify before consent writes, boot locks or tmux work. Keep the required
 # plugin list intact; this policy never installs or refreshes account plugins.
 _sb_plugin_startup_policy="${FLEET_PLUGIN_STARTUP_POLICY:-manage}"
@@ -442,8 +448,11 @@ bot_session_spawn "$TMUX_SOCKET" "$TMUX_SESSION" "$CLAUDE_CMD"
 # Spawn marker — its mtime is this bot's last session (re)start. fleet-pulse
 # reads it to grace the Telegram bridge poller while it spins up, so a (re)start
 # — including a fleet-wide restart — doesn't trip a spurious bridge_down alert.
+# It holds this boot's ID (host_boot_id), which the next start compares, for
+# equality only, to tell a start after a reboot (start_cause_take). Its time
+# and its existence mean what they did; nothing else reads its content.
 mkdir -p "$BOT_DIR/data" 2>/dev/null || true
-touch "$BOT_DIR/data/.spawn" 2>/dev/null || true
+printf '%s\n' "$(host_boot_id)" 2>/dev/null >"$BOT_DIR/data/.spawn" || true
 # A new session's pane is not the last one's. keepalive's markers about the
 # pane, data/.held (its box holds text) and data/.unknown (keepalive cannot read
 # it), carry the epoch of the run they first saw, and a restart ends that run,
@@ -451,6 +460,10 @@ touch "$BOT_DIR/data/.spawn" 2>/dev/null || true
 # restart as hours old (#997). data/.limit stays: a usage limit belongs to the
 # account, and it outlives a restart.
 rm -f "$BOT_DIR/data/.held" "$BOT_DIR/data/.unknown" 2>/dev/null || true
+# One record per session started: why (taken at the top) and whether it
+# continues the retained conversation or opens a fresh one.
+emit_fleet_event "bot_session_started" "startup" \
+    "{\"cause\":\"$_start_cause\",\"conversation\":\"$_native_mode\"}"
 
 # Wait for initialization with observability. The readiness ceiling is
 # RC_READY_TIMEOUT_S: composed from host.boot into bot.conf since #1573

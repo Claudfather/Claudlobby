@@ -971,7 +971,8 @@ Mac while Spotlight indexes) is read again too, at most 3 times within 5 s of
 the first such refusal. Both share the gate's settle time, `SETTLE_S` (120 s)
 from its start: no re-read starts after it, so the gate answers within 120 s
 plus one read. Any other refusal stands at once, and so does any other
-inventory refusal in a read whose catalog held still. A read whose catalog changed is read again even when it
+inventory refusal in a read whose catalog held still. A read whose catalog
+changed is read again even when it
 also found per-unit issues (they may be the same movement); only a later
 complete read passes, and nothing from an earlier read is trusted. In that
 mode the finish's line in the log carries neither the name nor the goal. One

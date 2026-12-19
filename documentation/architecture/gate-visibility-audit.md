@@ -67,7 +67,7 @@ arming steps or runtime state. Those remain in `claudlobby/switches.py`.
 | Work loop | `task-recheck`, `manager-checkin`, `worker-unassigned`, `code-audit-sweep` |
 | Plane and recording | `plane-expire`, `plane-recording`, `plane-daemon`, `plane-view`, `plane-owner`, `plane-host-probe`, `plane-prune`, `plane-prune-system-events`, `registry-scan` |
 | Lifecycle and transport | `pane-send-chunking`, `spindown-receipt`, `claude-staged-update`, `boot-capture`, `boot-capture-stamp`, `keepalive-limit-resume`, `weekly-worker-restart` |
-| Integration and policy | `mcp-package-probe`, `vault-sync`, `update-siblings`, `shared-config-isolation`, `mcp-direct-launch`, `heavy-slot`, `public-write-guard` |
+| Integration and policy | `mcp-package-probe`, `vault-sync`, `update-siblings`, `shared-config-isolation`, `heavy-slot`, `public-write-guard` |
 
 ## Validation and limits
 

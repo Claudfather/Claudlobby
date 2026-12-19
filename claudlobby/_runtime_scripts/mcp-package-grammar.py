@@ -77,7 +77,7 @@ def split_npx_args(args: list[str]) -> tuple[str | None, list[str]]:
     """`npx [-y] <pkg> <rest...>` -> (package, rest).
 
     Both halves are real consumers: `warm-cache` wants the package, the
-    composer's binary swap wants the rest. Returning both from one parse is
+    connector launcher wants the rest. Returning both from one parse is
     what stops them disagreeing about where the boundary is.
 
     The package is the first token after `-y`. `rest` is everything else with
@@ -254,9 +254,9 @@ def servers_in(fragment: dict) -> list[tuple[str, dict]]:
     stand and are named rather than quietly left: `composer.py`'s
     `compose_mcp_json` (which `break`s at the first server where this returns
     all — latent only because every shipped fragment holds exactly one) and
-    `doctor.py`'s fragment walk. Routing those through here widens the
-    refusal in `mcp_grammar` from the binary swap to ALL composition, which
-    is a rollout decision rather than a tidy-up, so it is a follow-up."""
+    `doctor.py`'s fragment walk. Routing those through here would make ALL
+    composition load this file, which `mcp_grammar` refuses rather than
+    falling back on, so it is a rollout decision and a follow-up."""
 
     return [
         (k, v) for k, v in fragment.items() if not k.startswith("_") and isinstance(v, dict)

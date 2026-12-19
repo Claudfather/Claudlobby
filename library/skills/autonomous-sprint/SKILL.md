@@ -141,19 +141,16 @@ For each issue, sequentially:
      - Mechanical: auto-dispatch back to engineer (max 3 cycles)
      - Ambiguous: flag the user, pause this issue, move to next
 
-3. **After merge**: engineer runs `/compact` before next issue
+3. **After merge**: when the engineer's context is too big for the next issue
+   on the same project, run `claudlobby --json bot compact ENGINEER`
+   (`context-management`)
 
 4. **Between issues**: check the engineer's reported state — NOT a context
    percentage, which no bot can measure (`context-management`)
-   - If it reported `context-degraded`, or shows ~3+ completed reports in a
-     verified 24-hour window, give the bot a fresh session before the next
-     issue: `claudlobby --json bot restart BOT --fresh` once its handoff reads
-     `saved` (a plain restart continues the same conversation). Read
-     `claudlobby --fleet "$FLEET_NAME" --json fleet reports list --bot BOT
-     --since "$CUTOFF"`, deriving `CUTOFF` as an offset-bearing RFC3339
-     instant 24 hours before now. Inspect `ok`, follow every `next_cursor`,
-     and count `completed` statuses. Keep `--fleet` for the intended fleet;
-     unreadable or incomplete pages are unknown, not zero.
+   - If it reported `context-degraded`, give the bot a fresh session before the
+     next issue: `claudlobby --json bot restart BOT --fresh` once its handoff
+     reads `saved` (a plain restart continues the same conversation). No number
+     of completed reports is a reason on its own.
    - Otherwise: dispatch next issue
 
 **Step 8: Sprint summary**

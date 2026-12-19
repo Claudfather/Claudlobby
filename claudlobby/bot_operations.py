@@ -434,8 +434,9 @@ def _fresh_self_handoff(bot_dir: Path, *, observed_capture: bool = False,
                         not_before: int | None = None, max_age_s: int = _HANDOFF_FRESH_S) -> float:
     """Require a fresh owned handoff; explicit capture already witnessed its write.
 
-    Returns the capture's age in seconds. pre-stop-handoff.sh asks this check
-    whether a handoff below the refresh envelope is recent (#2119).
+    Returns the capture's age in seconds. bot handoff's pre-stop-handoff.sh
+    --explicit, its only mode, asks this check through the `_handoff-files
+    recent` door whether a handoff below the refresh envelope is recent (#2119).
     An optional request time in epoch nanoseconds also binds the verified
     file write and the capture's second-resolution timestamp to that request.
     Take that time with `_handoff_clock_ns`, never time.time_ns() (#2528).
@@ -1618,9 +1619,14 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                     checkpoint_account(spec.bot_dir, spec.label, adapter))
                 except (NativeSessionError, InventoryError, OSError, subprocess.SubprocessError) as exc:
                     raise BotLifecycleError(str(exc), unavailable=True) from exc
+            # Why this start happens, for the unit's start-bot.sh: the rolling or
+            # weekly restart's cause, else operator. The enroll verb notes it
+            # just before the call that starts the unit, and drops it if that
+            # call fails, so a refusal above leaves no note.
+            cause = os.environ.get("CLAUDLOBBY_START_CAUSE") or "operator"
             try:
                 _native(adapter, "svc_bot_enroll_exact", declaration.source, installed, entry["target"],
-                        timeout=enroll_budget)
+                        spec.bot_dir, cause, timeout=enroll_budget)
                 _observed(root, declarations, adapter, entry["target"], installed)
                 readiness = _native(adapter, "svc_activation_bot_ready", root, spec.bot_dir,
                                     fence[0], fence[1], spec.environment["TMUX_TMPDIR"], timeout=int(fence[0]) + 30)

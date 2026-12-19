@@ -6,47 +6,57 @@ env_contract:
     description: Absolute path to the GA4 service-account JSON key file (gitignored)
     default_tier: fleet
     secret: true
-  GA4_PROPERTY_ID:
-    description: Numeric GA4 property ID of the store property (not the G-XXXX measurement ID)
-    default_tier: fleet
-    secret: false
 tool_grants:
-  - "mcp__google-analytics__get_ga4_data"
-  - "mcp__google-analytics__search_schema"
-  - "mcp__google-analytics__get_property_schema"
-  - "mcp__google-analytics__list_metric_categories"
-  - "mcp__google-analytics__list_dimension_categories"
-  - "mcp__google-analytics__get_troubleshooting_guide"
+  - "mcp__google-analytics__get_account_summaries"
+  - "mcp__google-analytics__get_property_details"
+  - "mcp__google-analytics__get_custom_dimensions_and_metrics"
+  - "mcp__google-analytics__list_key_events"
+  - "mcp__google-analytics__list_property_annotations"
+  - "mcp__google-analytics__list_google_ads_links"
+  - "mcp__google-analytics__run_report"
+  - "mcp__google-analytics__run_realtime_report"
+  - "mcp__google-analytics__run_funnel_report"
+  - "mcp__google-analytics__run_conversions_report"
 ---
 
 # Google Analytics
 
-Read-only GA4 reporting via the **Google Analytics 4 Data API**. Backed by the
-`google-analytics-mcp` server (surendranb) — <https://github.com/surendranb/google-analytics-mcp>
-(PyPI + npm: `google-analytics-mcp`) — launched with `uvx`. Bots pull
-sessions / users / channels / on-site behavior for a single **pinned** GA4 property
-using a service-account key: no OAuth dance, no browser.
+Read-only GA4 reporting via the **Google Analytics Data and Admin APIs**. Backed by
+Google's own server, `analytics-mcp` —
+<https://github.com/googleanalytics/google-analytics-mcp> (PyPI: `analytics-mcp`) —
+launched with `uvx`. Bots pull sessions / users / channels / funnels / realtime
+activity using a service-account key: no OAuth dance, no browser. Each call names
+its property; the properties the service account can read are the ones a bot can
+read.
 
-**Server choice:** picked over Google's official `analytics-mcp`
-(<https://github.com/googleanalytics/google-analytics-mcp> — experimental, pre-1.0,
-no property-ID pinning) and the archived `ruchernchong/mcp-server-google-analytics`.
-It is the most actively maintained of the field, runs first-class via `uvx`/`npx`,
-authenticates with a service-account **key file**, and — critically — pins the
-property via a `GA4_PROPERTY_ID` env var so a bot can never query the wrong property.
-Trade-off: no realtime report (batch only). If you need realtime, use Google's
-official server instead.
+**Server choice:** Google's server since 2026-12-16 (#3398, fork F17). It is
+published by Google Analytics' own GitHub organization, read-only unless started with
+`--allow-write` or `ANALYTICS_MCP_ALLOW_WRITE` (the fragment sets neither, so its
+three write tools do not exist), asks Google only for the `analytics.readonly`
+scope, and talks to no one but Google: no telemetry, no update check. It replaced
+`google-analytics-mcp` (surendranb), which reported usage to its author's gateway
+unless turned off, added an update notice no setting could turn off, and pinned one
+property through `GA4_PROPERTY_ID`. Trade-off: it is heavier, with 64 packages
+including Google's Agent Development Kit, and about 210 MB of memory at start against
+135 MB for the old server (measured offline, 2026-12-16).
 
 ## Auth model
 
-- **Service account, Viewer role.** A GCP service account with a JSON key, granted
-  **Viewer** on the GA4 *property*. No user OAuth.
+- **Service account, Viewer on exactly the properties a bot should read.** A GCP
+  service account with a JSON key, granted **Viewer** on each GA4 *property* a bot
+  may read, and on nothing else. No user OAuth. **That grant is the boundary:**
+  there is no property setting in `.env`, so a service account that can read five
+  properties gives every bot equipped with it all five.
 - **`GA4_SA_KEY_PATH`** → the server's `GOOGLE_APPLICATION_CREDENTIALS`: absolute path
-  to the JSON key. Keep it **outside git** (e.g. `local/<fleet>/.secrets/<name>.json`,
-  `chmod 600`). **Never commit the key or print its contents.**
-- **`GA4_PROPERTY_ID`** → the server's `GA4_PROPERTY_ID`: the numeric property ID
-  (bare number). Both are fleet-tier `.env` vars.
+  to the JSON key, a fleet-tier `.env` var. Keep it **outside git** (e.g.
+  `local/<fleet>/.secrets/<name>.json`, `chmod 600`). **Never commit the key or print
+  its contents.**
 - **Rotate** by replacing the key file at `GA4_SA_KEY_PATH` (path unchanged) and
   restarting the bot; revoke the old key in GCP IAM.
+- **Coming from the old server:** `GA4_PROPERTY_ID` no longer does anything; delete it
+  from the fleet `.env`. Before the update, check the service account's grants in
+  GA4 Admin → Property Access Management, and remove any property its bots should
+  not read: the env var used to narrow it, and nothing narrows it now.
 
 ## Setup walkthrough (full, generalized)
 
@@ -54,9 +64,9 @@ official server instead.
    project the service account and API quota live in.
 2. **Enable BOTH GA4 APIs on that project** (APIs & Services → Library, or
    `gcloud services enable`):
-   - `analyticsdata.googleapis.com` — **GA4 Data API** (required for reporting).
-   - `analyticsadmin.googleapis.com` — **GA4 Admin API** (required to *discover /
-     verify* the numeric property ID in step 5, and for property metadata).
+   - `analyticsdata.googleapis.com` — **GA4 Data API** (every `run_*` report).
+   - `analyticsadmin.googleapis.com` — **GA4 Admin API** (`get_account_summaries`,
+     `get_property_details` and the `list_*` tools).
 
    > **Gotcha (bites everyone):** if an API is not enabled, every call 403s with
    > `SERVICE_DISABLED` — *"… API has not been used in project N … before or it is
@@ -67,34 +77,27 @@ official server instead.
    e.g. `svc@your-project.iam.gserviceaccount.com`.
 4. **Download its JSON key** (Keys → Add key → JSON). Store it gitignored
    (`local/<fleet>/.secrets/<name>.json`, `chmod 600`) — never commit it.
-5. **Add the service account as Viewer on the GA4 property** (GA4 Admin → Property
-   Access Management → add `svc@your-project.iam.gserviceaccount.com` with the
-   **Viewer** role). This is a *GA4 property* grant, separate from GCP IAM.
-6. **Get the numeric property ID — and make sure it's the RIGHT property.** This is
-   the #1 GA4 wall: an account often holds several look-alike properties (a real
-   store property and a dead one auto-created by a link-in-bio tool), and the wrong
-   Measurement ID gets wired first. The property ID is **not** the `G-XXXXXXXXXX`
-   measurement ID (see gotchas). Find and confirm it:
+5. **Find the RIGHT property.** This is the #1 GA4 wall: an account often holds
+   several look-alike properties (a real store property and a dead one auto-created
+   by a link-in-bio tool), and the wrong one gets wired first. The property ID is
+   **not** the `G-XXXXXXXXXX` measurement ID (see gotchas). Find and confirm it:
    - **Read the ID:** GA4 **Admin → Property Settings → Property details** shows the
-     numeric property ID, or list every property via the Admin API once enabled:
-     `GET https://analyticsadmin.googleapis.com/v1beta/accountSummaries`
-     (each `propertySummaries[].property` = `properties/<numericId>`).
+     numeric property ID.
    - **Confirm it's the store's, by data stream:** GA4 **Admin → Data Streams →** the
      web stream **→** its **Measurement ID**. The right property is the one whose
      stream Measurement ID equals the `G-XXXXXXXXXX` **actually installed on the live
-     store** (view the storefront's gtag, or check the theme / tag config). Via the
-     API: GET `…/v1beta/{property}/dataStreams` and match `webStreamData.measurementId`.
-   - **Still unsure?** Query the Data API with the `hostName` dimension — the real
-     property reports your storefront domain; the junk one reports the link-in-bio
-     domain.
-7. **Set the two `.env` vars** (fleet `.env`, gitignored): `GA4_SA_KEY_PATH`,
-   `GA4_PROPERTY_ID`.
+     store** (view the storefront's gtag, or check the theme / tag config).
+6. **Add the service account as Viewer on that property, and only on the properties
+   bots should read** (GA4 Admin → Property Access Management → add
+   `svc@your-project.iam.gserviceaccount.com` with the **Viewer** role). This is a
+   *GA4 property* grant, separate from GCP IAM.
+7. **Set the one `.env` var** (fleet `.env`, gitignored): `GA4_SA_KEY_PATH`.
 8. **Wire the MCP** — add `google-analytics` to a bot's `mcp:` list, then the operator's `host update apply` (see *Equipping a bot*). The first `uvx` run downloads the package into
    the uv cache — warm it once so first bot use isn't slow.
 
 ## Navigating the GCP Console (service-account setup)
 
-Steps 1–5 span the Google Cloud Console (<https://console.cloud.google.com>) and
+Steps 1–6 span the Google Cloud Console (<https://console.cloud.google.com>) and
 the GA4 Admin UI, both easy to get lost in — everything in the Cloud Console is
 **per-project**, so watch the project selector.
 
@@ -103,10 +106,10 @@ misplace any one and you get a `403` whose message usually names the missing ste
 ("API has not been used…", "permission denied on the property"):
 
 1. **Enable the API(s)** — GA4 needs **two**: the **Data API**
-   (`analyticsdata.googleapis.com`) for reporting *and* the **Admin API**
-   (`analyticsadmin.googleapis.com`) to discover/verify the property ID. Enabling one
-   and missing the other is the classic trap. (GSC needs the Search Console API;
-   PostHog and Meta Ads need none of this — just a token, no console at all.)
+   (`analyticsdata.googleapis.com`) for reports *and* the **Admin API**
+   (`analyticsadmin.googleapis.com`) for the property tools. Enabling one and missing
+   the other is the classic trap. (GSC needs the Search Console API; PostHog and Meta
+   Ads need none of this — just a token, no console at all.)
 2. **Create the service account**, and **download its JSON key**.
 3. **Grant the SA on the property** — GA4 **Admin → Property Access Management**, add
    its `client_email` as **Viewer**. This is a GA4-property grant, *not* GCP IAM, and
@@ -128,22 +131,29 @@ misplace any one and you get a `403` whose message usually names the missing ste
 
 ## Common operations
 
-The server exposes **6 read-only tools**:
+The server offers 10 tools (1.1.1), all marked read-only, and the fragment grants all
+10. Every tool but `get_account_summaries` takes a `property_id`: `123456789` or
+`properties/123456789`.
 
-- **`get_ga4_data`** — the workhorse: run a report with dimensions, metrics, date
-  ranges, and optional filters (e.g. last-28-day `sessions` / `activeUsers`, or
-  `sessionDefaultChannelGroup` × `conversions`).
-- **`search_schema`** — keyword-search 200+ GA4 dimension/metric API names. Use this
-  *before* building a report so you don't guess field names.
-- **`get_property_schema`** — list the dimensions/metrics available on THIS property
-  (including custom ones).
-- **`list_metric_categories`** / **`list_dimension_categories`** — browse the catalog
-  by category (User, Session, Revenue, Event / Geography, Traffic Source, Device).
-- **`get_troubleshooting_guide`** — self-healing guide for IAM / setup / filter-syntax
-  errors.
+- **`get_account_summaries`** — the accounts and properties the service account can
+  read, with their IDs. Start here when the task doesn't name the property.
+- **`get_property_details`** — a property's settings: name, time zone, currency.
+- **`get_custom_dimensions_and_metrics`** — the property's own custom fields, to use
+  beside GA4's standard dimension and metric names.
+- **`run_report`** — the workhorse: dimensions, metrics, date ranges, filters,
+  ordering and limits (e.g. last-28-day `sessions` / `activeUsers` by
+  `sessionDefaultChannelGroup`).
+- **`run_realtime_report`** — activity in the last 30 minutes.
+- **`run_funnel_report`** — step-by-step drop-off through a sequence of events or
+  pages.
+- **`run_conversions_report`** — a report over key events (conversions).
+- **`list_key_events`** / **`list_property_annotations`** / **`list_google_ads_links`**
+  — the property's key events, its annotations (launches, outages, campaigns) and its
+  linked Google Ads accounts.
 
-Typical flow: `search_schema` or `get_property_schema` to find exact field names →
-`get_ga4_data` for the report.
+Typical flow: `get_account_summaries` for the property ID (or take it from the
+task) → `get_custom_dimensions_and_metrics` if the report needs a custom field →
+`run_report`.
 
 ## Gotchas
 
@@ -155,22 +165,29 @@ Typical flow: `search_schema` or `get_property_schema` to find exact field names
   with a nearly identical display name — e.g. a real store property AND a junk
   secondary property auto-created by a link-in-bio tool (hoo.be, Linktree, etc.),
   both under the same account ("Property of …"). **Display name is not reliable.**
-  Confirm the property by its data stream's `measurementId` matching your store's
-  `G-XXXXXXXXXX` (Admin API `dataStreams`, or GA4 Admin → Data Streams). If you can
-  query the Data API but aren't sure, run `get_ga4_data` with the `hostName`
-  dimension — the store property reports your storefront domain; the junk one reports
-  the link-in-bio domain. Pinning the wrong property = a bot reporting on junk
-  traffic that looks plausible. The mirror-image failure is wiring the wrong
-  `G-XXXXXXXXXX` into the *storefront itself* — analytics then looks configured but
-  the intended property never populates; confirm the installed measurement ID
-  against the stream you pinned.
-- **Both APIs must be enabled** (see setup). The Admin API is easy to forget because
-  *reporting* only needs the Data API — but you need Admin to *find / verify* the
-  property ID.
-- **Prefer `uvx` over `npx`.** The package is Python (`requires-python >=3.10`); the
-  `npx` form is a Node shim that bootstraps Python under the hood and doesn't declare
-  the Python prereq. `uvx --from google-analytics-mcp==2.8.1 ga4-mcp-server` is
-  explicit and hermetic. Host needs `uv`/`uvx` + Python ≥3.10.
+  Grant the service account only the store's property, confirmed by its data
+  stream's `measurementId` (setup step 5), so a bot cannot pick the other. If
+  `get_account_summaries` still lists more than one, run `run_report` with the
+  `hostName` dimension — the store property reports your storefront domain; the junk
+  one reports the link-in-bio domain. Reporting on the wrong property = a bot
+  reporting on junk traffic that looks plausible. The mirror-image failure is wiring
+  the wrong `G-XXXXXXXXXX` into the *storefront itself* — analytics then looks
+  configured but the intended property never populates; confirm the installed
+  measurement ID against the stream of the property you granted.
+- **Both APIs must be enabled** (see setup). With only the Data API, reports work but
+  `get_account_summaries` and the other property tools 403.
+- **Prefer `uvx`.** The package is Python (`requires-python >=3.10`);
+  `uvx --from analytics-mcp==1.1.1 analytics-mcp` is explicit. Host needs `uv`/`uvx`
+  + Python ≥3.10.
+- **The pin fixes this package, not what it pulls in.** A server that sets no upper
+  bound on `mcp` can stop starting when `mcp` publishes a new major release, with
+  nothing changed here: the server this replaced did exactly that (#3494). 1.1.1
+  requires `mcp>=2.3.0,<3`. On a bump, start the new pin from an empty uv cache, list
+  its tools, and check that each one is still marked read-only before moving the
+  fragment.
+- **Never set `ANALYTICS_MCP_ALLOW_WRITE`.** It adds three write tools (create a key
+  event, a custom dimension, an annotation) and asks Google for the edit scope. A
+  bot that needs one of those changes asks a person to make it in GA4 Admin.
 - **Consent-gating → near-zero data is normal right after go-live.** GA4 collection
   fires only after cookie consent, and only once the stream is live — a fresh
   property returns small/empty reports. A successful authenticated `200` is the proof
@@ -178,11 +195,10 @@ Typical flow: `search_schema` or `get_property_schema` to find exact field names
 - **The gtag is client-injected — don't verify it from raw HTML, and expect a
   backfill lag.** The `G-XXXXXXXXXX` tag loads client-side (and only post-consent),
   so it is **not** in the page's raw HTML — "View Source" or a plain `curl` won't
-  find it, and that absence does *not* mean it's broken. To actually prove the tag
-  fires, watch a **Realtime** view during a consented visit (open the store, accept
-  cookies): GA4 UI **Reports → Realtime**, or Google's official realtime MCP — **this
-  batch server has no realtime tool** (it is Data-API only). Historical `get_ga4_data`
-  reports then lag ~24–48h while GA backfills, which is normal, not a failure.
+  find it, and that absence does *not* mean it's broken. To prove the tag fires, run
+  `run_realtime_report` during a consented visit (open the store, accept cookies), or
+  watch GA4 UI **Reports → Realtime**. Historical `run_report` results then lag
+  ~24–48h while GA backfills, which is normal, not a failure.
 
 ## Failure modes
 
@@ -190,18 +206,19 @@ Typical flow: `search_schema` or `get_property_schema` to find exact field names
   disabled"*) → the Data and/or Admin API isn't enabled on the project. Enable it,
   wait a few minutes.
 - **`403 PERMISSION_DENIED`** (not service-disabled) → the service account lacks
-  Viewer on the property, or you're querying a property it can't see. Re-check
-  Property Access Management and that `GA4_PROPERTY_ID` is a property the SA was
-  granted.
+  Viewer on the property the bot named, or the bot named a property it can't see.
+  `get_account_summaries` lists the properties it can read; re-check Property Access
+  Management.
+- **`get_account_summaries` returns nothing** → the service account has no property
+  grant yet (setup step 6).
 - **Empty / mismatched data** → likely the wrong property (same-name trap), or
   genuinely no traffic yet.
 - **`uvx: command not found` / Python errors** → host missing `uv` or Python ≥3.10.
 
 ## When NOT to use this
 
-- **Realtime dashboards** → Google's official `analytics-mcp` (`run_realtime_report`).
-- **Editing GA4 config** (streams, custom dimensions) → this server is read-only by
-  design; use the GA4 Admin UI/API directly.
+- **Editing GA4 config** (streams, custom dimensions, key events) → this connector is
+  read-only by design; use the GA4 Admin UI/API directly.
 - **Orders / revenue that already live in Shopify** → the Shopify MCP's sales and
   conversion reports are the source of truth for commerce numbers; GA4 is for
   traffic, acquisition channels, and on-site behavior.
@@ -216,14 +233,15 @@ bots:
     mcp: [github, shopify, google-analytics]
 ```
 
-Set the two fleet `.env` vars (gitignored — real values live only there):
+Set the fleet `.env` var (gitignored — the real value lives only there):
 
 ```
 GA4_SA_KEY_PATH=/abs/path/to/local/<fleet>/.secrets/<name>.json
-GA4_PROPERTY_ID=123456789
 ```
 
 Then the operator applies the reviewed change with `claudlobby host update apply FULL_COMMIT`
-from a shell outside any bot session. The 6 read-only tools compose in as auto-allowed
-`mcp__google-analytics__*` reads (no write tools, so nothing prompts unattended).
-`claudlobby host doctor` flags either `.env` var if missing.
+from a shell outside any bot session. The 10 read-only tools compose in as auto-allowed
+`mcp__google-analytics__*` reads; the server's write tools do not exist without
+`--allow-write`, which the fragment never passes. `claudlobby host doctor` flags
+`GA4_SA_KEY_PATH` if missing. Give a bot the property ID in its brief or task when the
+service account can read more than one property.

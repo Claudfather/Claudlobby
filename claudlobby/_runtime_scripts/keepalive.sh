@@ -222,8 +222,9 @@ restart_bot_service() {
     fi
     # Distinguish a failed output redirect from the selected action status:
     # if the log cannot open, svc_kick never ran and must not license fallback.
+    # Both starts below carry their cause, watchdog, into bot_session_started.
     {
-        svc_kick "$BOT_DIR" _keepalive_before_restart "${BOT_SERVICE:-}" "$BOT_NAME" || rc=$?
+        CLAUDLOBBY_START_CAUSE=watchdog svc_kick "$BOT_DIR" _keepalive_before_restart "${BOT_SERVICE:-}" "$BOT_NAME" || rc=$?
     } 3>&1 4>&2 >>"$LOG" 2>&1 || output_rc=$?
     if [ "$output_rc" -ne 0 ]; then return "$output_rc"; fi
     if [ "$SVC_KICK_SELECTED" -eq 0 ]; then
@@ -233,7 +234,7 @@ restart_bot_service() {
         fi
         echo "$(ts_iso) RESTART — $_keepalive_restart_reason, falling back to start-bot.sh $BOT_DIR" >> "$LOG"
         emit_keepalive_event "RESTART" "$_keepalive_restart_reason, falling back to start-bot.sh"
-        "$LIB_DIR/start-bot.sh" "$BOT_DIR" >>"$LOG" 2>&1
+        CLAUDLOBBY_START_CAUSE=watchdog "$LIB_DIR/start-bot.sh" "$BOT_DIR" >>"$LOG" 2>&1
     else
         # Unguarded return restores the caller's errexit/ERR-trap boundary
         # after the status capture above; a failed restart remains script_error.

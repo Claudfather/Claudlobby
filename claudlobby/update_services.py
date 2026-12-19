@@ -333,6 +333,14 @@ def _prepare_bot_readiness(store, record, progress, row, adapter, root):
         store.save(record)
 
 
+def _start_cause(row, starts):
+    """The bot directory and the start's cause, update, for a native verb whose
+    call *starts* a bot's unit. The verb notes the cause for the unit's
+    start-bot.sh just before that call and drops it if the call fails. Nothing
+    for a call that starts no bot."""
+    return (row["bot_binding"][0], "update") if row["bot_binding"] and starts else ()
+
+
 def _wait_bot_readiness(progress, row, adapter, root, installed):
     """Observe the original fenced start using the shared lifecycle's full budget."""
     fence = progress.get("readiness")
@@ -788,12 +796,14 @@ def restore_consumer(store, key, adapter, current_snapshot):
     restored["declaration"] = dict(row["declaration"])
     restored["declaration"]["environment"] = getattr(declaration, "environment", row["declaration"]["environment"])
     defer_load = row.get("defer_native_load", False)
+    launches_at_load = False
     if row["manager"] == "Darwin" and not row["scheduled"]:
         import plistlib
         policy = plistlib.loads(candidate)
         was_stopped = (row["disposition"] == "stopped" if row["bot_binding"]
                        else row["saved_native"].endswith(" inactive"))
-        defer_load = was_stopped and bool(policy.get("RunAtLoad") or policy.get("KeepAlive"))
+        launches_at_load = bool(policy.get("RunAtLoad") or policy.get("KeepAlive"))
+        defer_load = was_stopped and launches_at_load
     if defer_load:
         _darwin(adapter, restored)
         observed = _native(adapter, row, "svc_inventory_state", source, key)
@@ -818,7 +828,11 @@ def restore_consumer(store, key, adapter, current_snapshot):
         record_coverage(record, "resuming", key)
         progress["restore"] = "pending"
         store.save(record)
+        # The resume starts a running bot on Linux (its unit saved active) and
+        # on launchd when the definition launches at load.
+        running = bool(row["bot_binding"]) and row["disposition"] == "running"
         _native(adapter, row, "svc_activation_resume", source, key, desired,
+                *_start_cause(row, running and (row["manager"] == "Linux" or launches_at_load)),
                 timeout=unit_start_budget(source, source.read_bytes()))
         if held:
             _await_held_elapse(adapter, row, held)
@@ -829,7 +843,7 @@ def restore_consumer(store, key, adapter, current_snapshot):
                 and observed.endswith(" inactive")):
             progress["start"] = "pending"
             store.save(record)
-            _native(adapter, row, "svc_activation_start", source, key,
+            _native(adapter, row, "svc_activation_start", source, key, *_start_cause(row, running),
                     timeout=unit_start_budget(source, source.read_bytes()))
             observed = _native(adapter, row, "svc_activation_snapshot", source, key)
     if held:
@@ -1149,14 +1163,17 @@ def _restore_added(store, record, progress, row, adapter, snapshot):
         store.save(record)
         if row["manager"] == "Darwin" and row["enabled"]:
             _native(adapter, row, "svc_activation_resume", installed, row["target"], "unchanged loaded inactive",
+                    *_start_cause(row, should_start and row["run_at_load"]),
                     timeout=unit_start_budget(source, content))
         elif should_start:
-            _native(adapter, row, "svc_activation_start", installed, row["target"], timeout=unit_start_budget(source, content))
+            _native(adapter, row, "svc_activation_start", installed, row["target"], *_start_cause(row, True),
+                    timeout=unit_start_budget(source, content))
         observed = _native(adapter, row, "svc_inventory_state", installed, row["target"])
     if row["manager"] == "Darwin" and should_start and not row["scheduled"] and not row["run_at_load"] and observed == "unchanged loaded inactive":
         if progress.get("start") is None:
             progress["start"] = "pending"; store.save(record)
-            _native(adapter, row, "svc_activation_start", installed, row["target"], timeout=unit_start_budget(source, content))
+            _native(adapter, row, "svc_activation_start", installed, row["target"], *_start_cause(row, True),
+                    timeout=unit_start_budget(source, content))
             observed = _native(adapter, row, "svc_inventory_state", installed, row["target"])
     expected = (observed.endswith(" active") if should_start and not row["scheduled"] else
                 observed.startswith("unchanged loaded ") if row["manager"] == "Darwin" and row["enabled"] else

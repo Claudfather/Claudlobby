@@ -13,8 +13,8 @@ boot-storm contention is not needed, which is what refines the framing in #1497.
 The four shipped uvx fragments have two arg shapes and neither is npx's:
 
     gws                     ["workspace-mcp", "--tools", "gmail", "calendar"]
-    google-analytics        ["--from", "google-analytics-mcp==2.8.1", "ga4-mcp-server"]
-    google-search-console   ["--from", "mcp-search-console==0.3.2", "mcp-search-console"]
+    google-analytics        ["--from", "analytics-mcp==1.1.1", "analytics-mcp"]
+    google-search-console   ["--from", "mcp-search-console==0.6.0", "mcp-search-console"]
     homeassistant           ["--from", "hass-mcp==0.6.0", "hass-mcp"]
 
 The `--from` shape is the load-bearing one: the package to download and the
@@ -38,6 +38,7 @@ from tests.package_fixtures import source_package
 from tests.conftest import (
     SubprocessRecorder,
     equip_bot_with_mcp,
+    install_pinned_copy,
     load_lib_module,
     warm_cache_args,
 )
@@ -126,6 +127,9 @@ class TestTheNpxPathIsUnchanged:
         self, fleet_dir: Path, monkeypatch, caplog
     ):
         equip_bot_with_mcp(fleet_dir, {"npxdemo": NPX})
+        # The exact pin's copy is already installed (#3399, 1d), so the warm is
+        # the npx child alone; installing the copy is test_connector_launch's.
+        install_pinned_copy(fleet_dir, NPXPKG)
         rec = SubprocessRecorder()
         monkeypatch.setattr(subprocess, "run", rec)
         with caplog.at_level(logging.INFO):

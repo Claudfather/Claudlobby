@@ -1,0 +1,74 @@
+# How each key is tested with its provider (#3400). Read by key_checks.py,
+# the one module that contacts a provider to test a key.
+#
+# Rows sit under the service that declares the key (an MCP fragment or an
+# integration doc in library/) and under the key's own short name, the name
+# its contract declares. Phase 4 moves each service's rows into its
+# connector.yaml unchanged, so keep this shape.
+#
+#   per_instance  true when the key exists once per instance, as Linear's
+#                 API_KEY does (LINEAR_WORK_API_KEY for an instance `work`).
+#   check.kind    http, graphql or github.
+#   check.request "METHOD URL". ${NAME} is a value the bot's .env levels
+#                 supply, by its short name; any value but the key itself is
+#                 another value the check reads, named when it is missing or
+#                 at fault.
+#   check.send    request headers, with the same ${NAME}s. The key only ever
+#                 travels here, from Python: never on a command line.
+#   check.query   graphql only: the query, whose answer must carry data.
+#   check.rejected, check.lacks_permission
+#                 HTTP statuses that mean the key is not valid, or valid but
+#                 unable to do what the bot needs. Defaults [401] and [403].
+#   check.wrong_value
+#                 {status: NAME}: the key works and NAME is at fault.
+#   check.status_page
+#                 {url, component}: the provider's status page, and the
+#                 component (a name prefix) the request depends on. During an
+#                 open incident on it a refusal is no answer, not a verdict.
+#   check.needs   what the bot does with the key, which the request tests
+#                 (#1400): not only whose key it is.
+#
+# A key with no row reads "Not checked". Every key the library declares has a
+# row here or a written reason for having none (phase 2, part 2d).
+
+github:
+  GITHUB_PAT:
+    per_instance: false
+    check:
+      kind: github
+      login: token
+      needs: read and write the repositories the GitHub server works on
+
+github-app:
+  GITHUB_APP_PRIVATE_KEY_PATH:
+    per_instance: false
+    check:
+      kind: github
+      login: app
+      reads: [GITHUB_APP_ID, GITHUB_APP_INSTALLATION_ID]
+      needs: sign as the App and reach the repositories its installation covers
+
+railway:
+  RAILWAY_PERSONAL_TOKEN:
+    per_instance: false
+    check:
+      kind: graphql
+      # An account token answers `me`; measured against the live API on
+      # 2026-08-31. The query matches the token's scope, so an account token
+      # replaced by a workspace one is caught too.
+      request: POST https://backboard.railway.app/graphql/v2
+      send: {Authorization: "Bearer ${RAILWAY_PERSONAL_TOKEN}"}
+      query: "query{me{email}}"
+      status_page: {url: "https://status.railway.com/api/status", component: API}
+      needs: act on the account's projects
+  RAILWAY_PERSONAL_PROJECT_TOKEN:
+    per_instance: false
+    check:
+      kind: graphql
+      # A workspace token cannot answer `me` by construction; it answers
+      # `projects` (same measurement).
+      request: POST https://backboard.railway.app/graphql/v2
+      send: {Authorization: "Bearer ${RAILWAY_PERSONAL_PROJECT_TOKEN}"}
+      query: "query{projects{edges{node{id}}}}"
+      status_page: {url: "https://status.railway.com/api/status", component: API}
+      needs: act on the workspace's projects

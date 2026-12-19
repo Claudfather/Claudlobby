@@ -35,8 +35,9 @@ FLEETS = (
 )  # sorted, so slots 0-3; host jobs take slot 4
 ACCURACY_S = 1  # every anchored timer's AccuracySec=
 # job: (interval, OnCalendar= of fleet-a .. fleet-d) as composed on this four-fleet host. A band
-# is 12 s; in each fleet's band keepalive takes +0 s, the pulse +2, check-in +4, summary export +6,
-# recheck +8 and log rotation +10. A job longer than a minute runs one minute after the previous fleet's copy.
+# is 12 s; in each fleet's band keepalive takes +0 s, the pulse +1, check-in +2, summary export +3,
+# the key check +4, recheck +5 and log rotation +6. A job longer than a minute runs one minute after
+# the previous fleet's copy.
 EXPECTED = {
     "keepalive": (
         60,
@@ -50,46 +51,55 @@ EXPECTED = {
     "fleet-pulse": (
         300,
         [
-            "*-*-* *:00/5:02 UTC",
-            "*-*-* *:01/5:14 UTC",
-            "*-*-* *:02/5:26 UTC",
-            "*-*-* *:03/5:38 UTC",
+            "*-*-* *:00/5:01 UTC",
+            "*-*-* *:01/5:13 UTC",
+            "*-*-* *:02/5:25 UTC",
+            "*-*-* *:03/5:37 UTC",
         ],
     ),
     "manager-checkin": (
         900,
         [
-            "*-*-* *:10/15:04 UTC",
-            "*-*-* *:11/15:16 UTC",
-            "*-*-* *:12/15:28 UTC",
-            "*-*-* *:13/15:40 UTC",
+            "*-*-* *:10/15:02 UTC",
+            "*-*-* *:11/15:14 UTC",
+            "*-*-* *:12/15:26 UTC",
+            "*-*-* *:13/15:38 UTC",
         ],
     ),
     "session-export": (
         900,
         [
-            "*-*-* *:12/15:06 UTC",
-            "*-*-* *:13/15:18 UTC",
-            "*-*-* *:14/15:30 UTC",
-            "*-*-* *:00/15:42 UTC",
+            "*-*-* *:12/15:03 UTC",
+            "*-*-* *:13/15:15 UTC",
+            "*-*-* *:14/15:27 UTC",
+            "*-*-* *:00/15:39 UTC",
+        ],
+    ),
+    "creds-check": (
+        3600,
+        [
+            "*-*-* *:25:04 UTC",
+            "*-*-* *:26:16 UTC",
+            "*-*-* *:27:28 UTC",
+            "*-*-* *:28:40 UTC",
         ],
     ),
     "task-recheck": (
         21600,
         [
-            "*-*-* 00/6:15:08 UTC",
-            "*-*-* 00/6:16:20 UTC",
-            "*-*-* 00/6:17:32 UTC",
-            "*-*-* 00/6:18:44 UTC",
+            "*-*-* 00/6:15:05 UTC",
+            "*-*-* 00/6:16:17 UTC",
+            "*-*-* 00/6:17:29 UTC",
+            "*-*-* 00/6:18:41 UTC",
         ],
     ),
     "log-rotation": (
         86400,
         [
-            "*-*-* 00:20:10 UTC",
-            "*-*-* 00:21:22 UTC",
-            "*-*-* 00:22:34 UTC",
-            "*-*-* 00:23:46 UTC",
+            "*-*-* 00:20:06 UTC",
+            "*-*-* 00:21:18 UTC",
+            "*-*-* 00:22:30 UTC",
+            "*-*-* 00:23:42 UTC",
         ],
     ),
 }
@@ -305,7 +315,7 @@ def test_an_anchored_unit_says_so(host):
 
 def test_calendar_jobs_without_a_slot_are_left_as_declared(host):
     _, timers = host
-    for job in ("creds-check", "data-sweep", "weekly-worker-restart"):
+    for job in ("data-sweep", "weekly-worker-restart"):
         sections = {tuple(_timer(timers[name], f"com.{name}.{job}")) for name in FLEETS}
         assert len(sections) == 1, (job, sections)
         (section,) = sections
@@ -422,7 +432,7 @@ def test_a_fleet_with_no_place_under_local_takes_slot_0(tmp_path, where):
     ]
     assert _timer(timers, "com.outside.task-recheck") == [
         ANCHORED,
-        "OnCalendar=*-*-* 00/6:15:08 UTC",
+        "OnCalendar=*-*-* 00/6:15:05 UTC",
         "AccuracySec=1",
     ]
 
