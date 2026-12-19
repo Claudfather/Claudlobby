@@ -208,6 +208,41 @@ class TestCheckEnvVars:
         assert "GITHUB_PAT (mcp/github, set only in your shell)" in row.detail
         assert "ghp_" not in row.detail
 
+    def test_a_token_env_token_only_the_channels_env_holds_is_present(self, doctor_fleet,
+                                                                      tmp_path, monkeypatch):
+        """No level sets the `token_env` variable, but the channel's own .env
+        holds a token: the channel runs with it and the key check tests it
+        (`key_checks.channel_token`), so this rung agrees and names the
+        source, never the value. Without that file it is missing; a file
+        that cannot be read says so."""
+        root, _, paths = doctor_fleet
+        text = (root / "fleet.yaml").read_text().replace(
+            "handle: w_bot\n", "handle: w_bot\n        token_env: WORKER_TG_TOKEN\n")
+        (root / "fleet.yaml").write_text(text)
+        fleet, _md = load_fleet(root / "fleet.yaml")
+        home = self._home(tmp_path, monkeypatch)
+        (home / ".env").write_text("export GITHUB_PAT=ghp_xxxxxxxxxxxxxxxxxxxx\n")
+        monkeypatch.delenv("WORKER_TG_TOKEN", raising=False)
+        channel = home / ".claude" / "channels" / "telegram-w_bot"
+
+        row = self._run(fleet, paths)
+        assert (row.status, row.detail) == (
+            "fail", "1 missing: WORKER_TG_TOKEN (telegram/worker) (for worker)")
+
+        channel.mkdir(parents=True)
+        (channel / ".env").write_bytes(b"\xff\xfe not text")  # it cannot be read as text
+        row = self._run(fleet, paths)
+        assert (row.status, row.detail) == (
+            "fail", "1 missing: WORKER_TG_TOKEN (telegram/worker, its channel's .env cannot be read) "
+                    "(for worker)")
+
+        (channel / ".env").write_text("TELEGRAM_BOT_TOKEN=8888888:AAAAAAAAAAAAAAAAAAAA\n")
+        row = self._run(fleet, paths)
+        assert (row.status, row.detail) == (
+            "pass", "2 contracted vars present for 1 bot(s); 1 token(s) read from the channel's "
+                    "own .env: WORKER_TG_TOKEN (for worker)")
+        assert "8888888" not in row.detail and "AAAA" not in row.detail
+
     def test_levels_that_cannot_be_read_warn_and_never_read_as_missing(self, doctor_fleet,
                                                                        monkeypatch):
         from claudlobby.env_tiers import ResolverUnavailable
@@ -1062,6 +1097,14 @@ class TestTheCredentialsRungReadsTheKeyCheck:
                                    deliver=lambda *a: "recorded")
 
     @staticmethod
+    def _plan(monkeypatch, *pairs):
+        """The key check's plan asks for exactly these (bot, key) pairs."""
+        from types import SimpleNamespace
+
+        monkeypatch.setattr("claudlobby.key_checks.plan_fleet",
+                            lambda paths, fleet, **kw: SimpleNamespace(pairs=set(pairs)))
+
+    @staticmethod
     def _rung(fleet, paths, **kwargs):
         from claudlobby.doctor import check_credentials
 
@@ -1081,8 +1124,9 @@ class TestTheCredentialsRungReadsTheKeyCheck:
         self._record(root, *self._run_answers())
         job = self._record(root, *self._run_answers(), at=self.T0.replace(minute=45))
         self._no_network(monkeypatch)
-        monkeypatch.setattr("claudlobby.key_checks.plan_fleet", lambda *a, **k: pytest.fail(
-            "a recorded answer needs no plan"))
+        # The plan, which sends nothing, asks no more than the record answers.
+        self._plan(monkeypatch, ("worker", "LINEAR_API_KEY"), ("writer", "LINEAR_API_KEY"),
+                   ("manager", "RAILWAY_TOKEN"), ("manager", "SHOP_ID"))
 
         row = self._rung(SimpleNamespace(name="f"), SimpleNamespace(root=root), declared=self.NOTHING)
 
@@ -1103,9 +1147,62 @@ class TestTheCredentialsRungReadsTheKeyCheck:
         root = plane_root(tmp_path, initialize=True)
         self._record(root, self._run_answers()[2])
         self._no_network(monkeypatch)
+        self._plan(monkeypatch, ("manager", "RAILWAY_TOKEN"))
         row = self._rung(SimpleNamespace(name="f"), SimpleNamespace(root=root), declared=self.NOTHING)
         assert row.status == "pass"
         assert row.detail.endswith(" ago): 1 work, 0 not checked")
+
+    def test_a_declared_key_the_record_does_not_answer_warns_and_names_it(self, tmp_path,
+                                                                          monkeypatch):
+        """A bot or key added since the run, or the hourly job off: the record
+        cannot vouch for what it never asked, however recent it is."""
+        from types import SimpleNamespace
+
+        from claudlobby.key_checks import ALERT_CHAT
+        from tests.plane_fixtures import plane_root
+
+        root = plane_root(tmp_path, initialize=True)
+        self._record(root, self._run_answers()[2])
+        self._no_network(monkeypatch)
+        self._plan(monkeypatch, ("manager", "RAILWAY_TOKEN"), ("worker", "NEW_KEY"),
+                   ("writer", "NEW_KEY"), ("manager", ALERT_CHAT))
+        row = self._rung(SimpleNamespace(name="f"), SimpleNamespace(root=root), declared=self.NOTHING)
+        assert row.status == "warn"
+        assert row.detail.endswith(
+            " ago): 1 work, 0 not checked; 2 declared key(s) not in this record: NEW_KEY (for worker, "
+            "writer), The fleet's Telegram alert chat (for manager); `claudlobby --fleet f host doctor "
+            "--live` checks now, `host credentials check` checks and records")
+
+    def test_a_failing_record_that_misses_a_key_still_fails(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+
+        from tests.plane_fixtures import plane_root
+
+        root = plane_root(tmp_path, initialize=True)
+        self._record(root, *self._run_answers()[:2])
+        self._no_network(monkeypatch)
+        self._plan(monkeypatch, ("worker", "LINEAR_API_KEY"), ("writer", "LINEAR_API_KEY"),
+                   ("worker", "NEW_KEY"))
+        row = self._rung(SimpleNamespace(name="f"), SimpleNamespace(root=root), declared=self.NOTHING)
+        assert row.status == "fail"
+        assert "; 1 declared key(s) not in this record: NEW_KEY (for worker); " in row.detail
+
+    def test_a_record_whose_coverage_cannot_be_told_warns(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+
+        from tests.plane_fixtures import plane_root
+
+        def broken(paths, fleet, **kw):
+            raise RuntimeError("the table cannot be read")
+
+        root = plane_root(tmp_path, initialize=True)
+        self._record(root, self._run_answers()[2])
+        self._no_network(monkeypatch)
+        monkeypatch.setattr("claudlobby.key_checks.plan_fleet", broken)
+        row = self._rung(SimpleNamespace(name="f"), SimpleNamespace(root=root), declared=self.NOTHING)
+        assert row.status == "warn"
+        assert (" ago): 1 work, 0 not checked; whether it covers the fleet's current keys cannot be "
+                "told: the key check could not be planned (RuntimeError); ") in row.detail
 
     def test_no_record_warns_and_names_the_live_check(self, doctor_fleet, tmp_path, monkeypatch):
         """The fleet needs GITHUB_PAT and nothing has checked it: a warning,

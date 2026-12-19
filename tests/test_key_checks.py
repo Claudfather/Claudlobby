@@ -338,6 +338,14 @@ class TestGithubApp:
         github_app(fake, pub, tmp_path)
         needs, levels = app_needs(key)
         estate.add("manager", *needs, levels=levels)
+        # The plan's pairs are the job's grouping: the ID and installation
+        # are the private key's (``part_of``), so they are not pairs of their own.
+        fleet = FleetConfig(name="f", manager="manager", service_prefix="t", bots=estate.bots)
+        keys = {key for _bot, key in kc.plan_fleet(
+            SimpleNamespace(), fleet, endpoints=endpoints(fake), table=table(fake),
+            resolve=estate.resolve, gh=None).pairs}
+        assert "GITHUB_APP_PRIVATE_KEY_PATH" in keys
+        assert not keys & {"GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID"}
         found = estate.check()
         main = one(found, "GITHUB_APP_PRIVATE_KEY_PATH")
         assert main.result == "works" and "reaches 3 repositories" in main.detail
@@ -626,9 +634,11 @@ class TestAlertChat:
         plan = kc.plan_fleet(SimpleNamespace(), fleet, endpoints=endpoints(fake), table=table(fake),
                              resolve=estate.resolve, gh=None)
         assert plan.targets == [] and not plan.answers_nothing
+        assert plan.pairs == {("manager", kc.ALERT_CHAT)}
         assert plan.hosts == (fake.base.removeprefix("http://"),) and fake.seen == []
         found = plan.run()
         assert (found.route.source, found.route.answer.result) == ("tiers", "works")
+        assert {(r.bot, r.key) for r in found.results} == plan.pairs
         assert fake.count(r"/tg/bot.+/getChat") == 1
 
 

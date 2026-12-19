@@ -124,8 +124,14 @@ def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport,
     one (`credentials.unset`, the key check's own rule). The operator's shell
     is not a level, since no bot reads it, so a value only there is still
     missing and the line says where it is.
+
+    A channel bot's `token_env` token that no level sets counts as present
+    when the channel's own `.env` holds one, since the channel and the key
+    check both read it there (`key_checks.channel_token`). The line names that
+    source, never the value.
     """
     from .credentials import unset
+    from .key_checks import channel_token
 
     declared = declared if declared is not None else _read_declared(fleet, paths)
     if declared.read is None:
@@ -133,24 +139,33 @@ def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport,
         return
     names: set[str] = set()
     found: dict[str, dict[str, list[str]]] = {"missing": {}, "empty": {}}
+    from_channel: dict[str, list[str]] = {}
     for bot_id, (declarations, values) in declared.read.items():
         for decl in declarations:
             names.add(decl.name)
             res = values.get(decl.name)
             state = unset(res)
+            unread = ""
+            if state and decl.origin == f"telegram/{bot_id}" and bot_id in fleet.bots:
+                token = channel_token(fleet.bots[bot_id])
+                if token:
+                    from_channel.setdefault(decl.name, []).append(bot_id)
+                    continue
+                unread = ", its channel's .env cannot be read" if token is None else ""
             if state == "missing":
                 shell = ", set only in your shell" if os.environ.get(decl.name) else ""
-                found[state].setdefault(f"{decl.name} ({decl.origin}{shell})", []).append(bot_id)
+                found[state].setdefault(f"{decl.name} ({decl.origin}{shell}{unread})", []).append(bot_id)
             elif state == "empty":
                 where = f"bot {bot_id}" if res.tier == "bot" else res.tier
-                found[state].setdefault(f"{decl.name} ({decl.origin}, set empty at the {where} level)",
+                found[state].setdefault(f"{decl.name} ({decl.origin}, set empty at the {where} level{unread})",
                                         []).append(bot_id)
     listed = [_listed(state, keys) for state, keys in found.items() if keys]
+    channel = [_listed("token(s) read from the channel's own .env", from_channel)] if from_channel else []
     if listed:
-        report.add("env-vars", "fail", "; ".join(listed))
+        report.add("env-vars", "fail", "; ".join(listed + channel))
     else:
-        report.add("env-vars", "pass",
-                   f"{len(names)} contracted vars present for {len(declared.read)} bot(s)")
+        report.add("env-vars", "pass", "; ".join(
+            [f"{len(names)} contracted vars present for {len(declared.read)} bot(s)"] + channel))
 
 
 # ----------------------------------------------------------------------
@@ -524,6 +539,17 @@ def _plan_keys(fleet: FleetConfig, paths: Paths, declared: _Declared | None):
         return None, f"the key check could not be planned ({type(exc).__name__})"
 
 
+def _not_recorded(planned, run) -> str:
+    """The plan's (bot, key) pairs the recorded run has no answer for, as
+    ``N declared key(s) not in this record: KEY (for bots)``, or ""."""
+    from .key_checks import key_label
+
+    by_key: dict[str, list[str]] = {}
+    for bot, key in sorted(planned.pairs - {(r.bot, r.key) for r in run.results}):
+        by_key.setdefault(key_label(key), []).append(bot)
+    return _listed("declared key(s) not in this record", by_key) if by_key else ""
+
+
 def check_credentials(fleet: FleetConfig, paths: Paths, report: DoctorReport, *,
                       live: bool = False, declared: _Declared | None = None) -> None:
     """The fleet's keys, as the one key check answers them (#3400, part 2c).
@@ -531,9 +557,10 @@ def check_credentials(fleet: FleetConfig, paths: Paths, report: DoctorReport, *,
     By default this reads what the newest check recorded in the Plane, the
     hourly `creds-check` job's or a `host credentials check` run by hand, and
     contacts no provider. The rung shows that run's own answers, grouped as the
-    job groups them, and when it ran. With no record it reads the check's plan,
-    which sends nothing, so a fleet with no key to check passes and any other
-    warns.
+    job groups them, and when it ran. It also reads the check's plan, which
+    sends nothing: a declared key the record has no answer for warns, naming
+    it, however recent the run. With no record a fleet with no key to check
+    passes and any other warns.
 
     With `live` it runs the key check now. It first prints the addresses it
     may contact to stderr, then tests only the keys the fleet's bots declare,
@@ -571,12 +598,21 @@ def check_credentials(fleet: FleetConfig, paths: Paths, report: DoctorReport, *,
         run, why = None, f"the key check's record cannot be read ({exc})"
     except Exception as exc:  # noqa: BLE001 - a health command never crashes
         run, why = None, f"the key check's record cannot be read ({type(exc).__name__})"
+    planned, unplanned = _plan_keys(fleet, paths, declared)
     if run is not None:
         status, detail = _key_rung(group_results(run.results))
         age = _fmt_duration(max(0.0, (datetime.now(timezone.utc) - run.at).total_seconds()))
-        report.add("credentials", status, f"recorded {_when(run.at)} ({age} ago): {detail}")
+        detail = f"recorded {_when(run.at)} ({age} ago): {detail}"
+        gap = _not_recorded(planned, run) if planned is not None else (
+            f"whether it covers the fleet's current keys cannot be told: {unplanned}")
+        if gap:
+            # A bot or key added since that run, or the hourly job off: the
+            # record cannot vouch for what it never asked (no time threshold).
+            status = "fail" if status == "fail" else "warn"
+            detail += (f"; {gap}; `claudlobby --fleet {fleet.name} host doctor --live` checks now, "
+                       "`host credentials check` checks and records")
+        report.add("credentials", status, detail)
         return
-    planned, unplanned = _plan_keys(fleet, paths, declared)
     if planned is not None and planned.answers_nothing:
         report.add("credentials", "pass", "no bot of this fleet needs a key the key check answers, "
                                           "and the fleet names no alert chat")

@@ -393,8 +393,9 @@ _LAST_RUN_SQL = (
 def last_run(root, fleet: str) -> LastRun | None:
     """What the newest key check recorded for ``fleet``, by hand or hourly: one
     ``KeyResult`` per sample, or None when no check has recorded one. Raises
-    ``RecordUnusable`` when the Plane cannot answer, never reading that as no
-    run. ``host doctor`` reads it, so it shows the job's own answers."""
+    ``RecordUnusable`` when the Plane cannot answer, or none of the newest
+    run's samples can be read, never reading either as no run or an empty one.
+    ``host doctor`` reads it, so it shows the job's own answers."""
     def read(conn):
         uid = _fleet_uid(conn, fleet)
         return conn.execute(_LAST_RUN_SQL, (uid, uid)).fetchall() if uid else []
@@ -409,11 +410,19 @@ def last_run(root, fleet: str) -> LastRun | None:
         except (ValueError, KeyError, TypeError):
             continue  # not a sample this module wrote
         at_fault, part_of = data.get("at_fault"), data.get("part_of")
+        # A sample written before `checked` was recorded: its "Not checked"
+        # rows are the ones that read `unknown`.
+        checked = data["checked"] is not False if "checked" in data else result != "unknown"
         results.append(KeyResult(
             str(alias).removeprefix(prefix), key, str(data.get("service") or ""), level, result,
             str(data.get("detail") or ""), at_fault if isinstance(at_fault, str) else None,
-            data.get("checked") is not False, part_of if isinstance(part_of, str) else None))
-    return LastRun(_parse(rows[0][1]), tuple(results)) if rows else None
+            checked, part_of if isinstance(part_of, str) else None))
+    if not rows:
+        return None
+    if not results:
+        # Read as a run with no answers, the record would pass as "0 work".
+        raise RecordUnusable(f"none of the newest key check's {len(rows)} sample(s) can be read")
+    return LastRun(_parse(rows[0][1]), tuple(results))
 
 
 def _event_data(notice: Notice, fleet: str) -> dict:

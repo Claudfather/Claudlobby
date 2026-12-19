@@ -102,6 +102,11 @@ class Answer:
     at_fault: str | None = None
 
 
+def key_label(key: str) -> str:
+    """A key's name as a reader sees it: the variable, or what the key is."""
+    return {SIGN_IN: SIGN_IN_LABEL, ALERT_CHAT: ALERT_CHAT_LABEL}.get(key, key)
+
+
 @dataclass(frozen=True)
 class KeyResult:
     """One key as one bot uses it: one ``env.key_state`` row."""
@@ -125,7 +130,7 @@ class KeyResult:
 
     @property
     def label(self) -> str:
-        return {SIGN_IN: SIGN_IN_LABEL, ALERT_CHAT: ALERT_CHAT_LABEL}.get(self.key, self.key)
+        return key_label(self.key)
 
     @property
     def where(self) -> str:
@@ -699,6 +704,18 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
     return target
 
 
+def channel_token(bot) -> str | None:
+    """The token a channel bot's own channel ``.env`` holds, which the channel
+    reads when no ``token_env`` value is exported: "" when it holds none or
+    the bot is not a channel bot, None when it cannot be read. ``host
+    doctor``'s ``env-vars`` rung asks it too, so both doors agree about a
+    token that lives only there."""
+    handle = telegram_handle(bot)
+    if handle is None:
+        return ""
+    return _channel_token(str(Path.home() / telegram_channel_rel(handle)))
+
+
 def _telegram_target(session: _Session, bot_id: str, bot, values: dict) -> tuple[str, _Target] | None:
     """The token the bot's channel runs with, and its target: the variable
     ``token_env`` names, as ``start-bot.sh`` exports it, else the token the
@@ -711,7 +728,7 @@ def _telegram_target(session: _Session, bot_id: str, bot, values: dict) -> tuple
     res = values.get(name)
     token, level = ("", _level(res)) if unset(res) else (res.value, res.tier)
     if not token:
-        token = _channel_token(str(Path.home() / telegram_channel_rel(handle)))
+        token = channel_token(bot)
         level = "channel" if token else level
     target = _Target(bot_id, name, "telegram", level)
     if token is None:
@@ -841,9 +858,19 @@ class FleetPlan:
         return tuple(sorted(hosts))
 
     @property
+    def pairs(self) -> set[tuple[str, str]]:
+        """The (bot, key) pairs the run answers, as the job groups them: a key
+        another key's check tests (``part_of``) is that key's, and the alert
+        chat's row is the manager's (``FleetPlan.run``)."""
+        pairs = {(t.bot, t.key) for t in self.targets if t.part_of is None}
+        if _alert_chat(self.fleet, self.manager_values) is not None:
+            pairs.add((self.fleet.manager, ALERT_CHAT))
+        return pairs
+
+    @property
     def answers_nothing(self) -> bool:
         """No bot needs a key the check answers, and the fleet names no alert chat."""
-        return not self.targets and _alert_chat(self.fleet, self.manager_values) is None
+        return not self.pairs
 
     def run(self) -> FleetCheck:
         """Send each distinct request once, then test the alert chat, whose row

@@ -250,6 +250,39 @@ class TestTheLastRun:
         assert set(found.results) == set(newest.results) and len(found.results) == 5
         assert kp.group_results(found.results) == list(job.groups)
 
+    @staticmethod
+    def _write(root, *values, now):
+        """Samples written as an older or a foreign writer left them."""
+        from claudlobby.plane.emit_api import emit_batch
+
+        bots = ("worker", "writer")[:len(values)]
+        raws = kp.samples(FLEET, check(*(row(bot=bot) for bot in bots)).results, now)
+        for raw, value in zip(raws, values):
+            raw["payload"]["value"] = value
+        emit_batch(root, raws, require_commit=True)
+
+    def test_a_sample_from_before_checked_was_recorded_reads_unknown_as_not_checked(self, run):
+        """Samples written before this change carry no `checked`, `service`
+        or `detail`; their "Not checked" rows are the ones that read
+        `unknown`, so they do not read as checks that gave no answer."""
+        old = {"level": "fleet", "at_fault": None, "problem": None}
+        self._write(run.root, {"key": "SHOP_ID", "result": "unknown", **old},
+                    {"key": "LINEAR_API_KEY", "result": "works", **old}, now=at())
+        found = kp.last_run(run.root, FLEET)
+        assert [(r.bot, r.key, r.checked, r.service, r.detail) for r in found.results] == [
+            ("worker", "SHOP_ID", False, "", ""), ("writer", "LINEAR_API_KEY", True, "", "")]
+        assert [g.state for g in kp.group_results(found.results)] == ["works", "unchecked"]
+        # A sample that records `checked` is read as it says.
+        run(check(row(result="unknown", detail="the check failed (OSError)")), at(hours=1))
+        (newest,) = kp.last_run(run.root, FLEET).results
+        assert newest.checked
+
+    def test_a_run_none_of_whose_samples_can_be_read_is_unusable_never_empty(self, run):
+        """Read as a run with no answers, it would pass as "0 work"."""
+        self._write(run.root, {"name": "LINEAR_API_KEY"}, {"key": "X"}, now=at())
+        with pytest.raises(kp.RecordUnusable, match="none of the newest key check's 2 sample"):
+            kp.last_run(run.root, FLEET)
+
     def test_another_fleets_run_is_not_read(self, run, tmp_path):
         run(check(row(result="rejected")), at())
         other = Run(run.root)

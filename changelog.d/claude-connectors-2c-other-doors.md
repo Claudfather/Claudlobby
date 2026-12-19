@@ -1,12 +1,12 @@
 ### Changed — `host doctor` reads the key check and contacts no provider (#3400)
 
-`claudlobby host doctor` no longer calls GitHub or Railway itself. Its `credentials` rung shows what the newest key check recorded for the fleet (the hourly `creds-check` job, or `host credentials check` run by hand), grouped as the job groups it, and when that run happened. `host doctor --live` runs the key check now: it first prints the addresses it will contact, then tests only the keys the fleet's bots declare, so a token that is only in your shell is never sent (#1377). It records nothing and sends no message.
+`claudlobby host doctor` no longer calls GitHub or Railway itself. Its `credentials` rung shows what the newest key check recorded for the fleet (the hourly `creds-check` job, or `host credentials check` run by hand), grouped as the job groups it, and when that run happened. If the fleet now declares a key that run did not check (a bot or key added since, or the hourly job turned off), the rung warns and names each such key and its bots. `host doctor --live` runs the key check now: it first prints the addresses it will contact, then tests only the keys the fleet's bots declare, so a token that is only in your shell is never sent (#1377). It records nothing and sends no message.
 
 **What to do:** nothing. If doctor says no key answer is recorded yet, wait for the hourly job or run `claudlobby --fleet <fleet> host doctor --live`.
 
 ### Fixed — `host doctor` reports missing and empty keys from every `.env` level (#1661, #1662)
 
-The `env-vars` rung reads all four `.env` levels a bot starts with (computer, root, fleet and the bot's own), so a key set only in `~/.env` is no longer reported missing. Missing and empty keys are listed in the same run, each with the bots that need it, and either fails the rung, since a bot cannot use an empty key any more than a missing one (the key check reads them the same way). A value that is only in your shell is named as such.
+The `env-vars` rung reads all four `.env` levels a bot starts with (computer, root, fleet and the bot's own), so a key set only in `~/.env` is no longer reported missing. Missing and empty keys are listed in the same run, each with the bots that need it, and either fails the rung, since a bot cannot use an empty key any more than a missing one (the key check reads them the same way). A value that is only in your shell is named as such. A Telegram token named by `token_env` that no level sets counts as present when the channel's own `.env` holds one, since the channel and the key check both read it there; the line names that file, never the token.
 
 ### Fixed — `config validate` no longer crashes on an unknown credential source (#1817)
 
