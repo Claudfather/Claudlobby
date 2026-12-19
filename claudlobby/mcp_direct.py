@@ -11,20 +11,18 @@ falling back: a local copy of the rules would be consulted exactly when the two
 had diverged.
 
 What stays here is what a bot never does at start: reading a fragment's date
-(`fragment_as_of`) for the composer and warm, and installing copies. `install`
-puts a pinned npm package under ``state/mcp/npm/[<date>/]<name>@<version>/``,
-and `install_uv` a dated uvx pin's virtual environment under
-``state/mcp/uv/<date>/<name>@<version>/`` (1e). Those directories are
+(`fragment_as_of`) for the composer and warm, and installing copies
+(`install_copy`): a pinned npm package under
+``state/mcp/npm/[<date>/]<name>@<version>/``, and a dated uvx pin's virtual
+environment under ``state/mcp/uv/<date>/<name>@<version>/`` (1e). Those directories are
 claudlobby's own, never npm's npx cache or uv's: ``~/.npm/_npx/<hash>/`` is
 keyed by an npm-internal hash (the Pi holds one package under two of them).
 """
 
 from __future__ import annotations
 
-import datetime
 import logging
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -48,26 +46,22 @@ INSTALL_TIMEOUT_S = 300
 
 #: The fragment key that dates its pin (1e): the day the pin was last checked.
 AS_OF_KEY = "_resolve_as_of"
-_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
-def fragment_as_of(frag: dict, where: object = "") -> str:
+def fragment_as_of(frag: dict, paths: Paths, where: object = "") -> str:
     """A fragment's ``_resolve_as_of`` date, or "" when it has none.
 
     A value that is not a real YYYY-MM-DD date is left out with a warning, so
     the server composes and starts as an undated one rather than not at all:
-    the launcher refuses an entry whose date it cannot read. Same rule as the
-    launcher's `is_date`; the composer and `host cache warm` both read it here.
+    the launcher refuses an entry whose date it cannot read. The launcher's own
+    `is_date` decides, so the two cannot disagree; the composer and
+    `host cache warm` both read the date here.
     """
     value = frag.get(AS_OF_KEY) if isinstance(frag, dict) else None
     if value is None:
         return ""
-    if isinstance(value, str) and _DATE.fullmatch(value):
-        try:
-            datetime.date.fromisoformat(value)
-            return value
-        except ValueError:
-            pass
+    if launcher(paths).is_date(value):
+        return value
     log.warning(
         "%s%s %r is not a YYYY-MM-DD date; its server starts with no date",
         f"{where}: " if where else "",
@@ -142,40 +136,82 @@ def _run(argv: list[str], what: str, hint: str, cwd: Path | None = None) -> str:
     return ""
 
 
-def install(
-    launch, root: Path, bare: str, version: str, as_of: str = ""
+def install_copy(
+    launch,
+    runtime: str,
+    root: Path,
+    spec: str,
+    bare: str,
+    version: str,
+    as_of: str = "",
 ) -> tuple[str, str]:
-    """Put ``<bare>@<version>`` under ``state/mcp/npm``, atomically, as of its
-    date when it has one.
-
-    ``launch`` is the loaded launcher, whose layout and entry-point rule this
-    follows. Returns ``(outcome, detail)``: ``present`` (a runnable copy is
-    there), ``installed``, ``unusable`` (the package installs but cannot run
-    from a copy, so it keeps npx; ``detail`` says why) or ``failed``.
-
-    npm installs into a temporary SIBLING that is renamed into place only once
-    npm has finished, so a torn install is never what a start finds, and a
-    failure leaves nothing behind. An install that cannot run from a copy is
-    kept: its reason then lasts for the launcher and `doctor`, and the cache
-    probe does not ask for an install that would end the same way each day.
-    A dated copy lives under its date, so a copy for another date is never
-    rewritten: the new one is installed beside it.
+    """Install the copy the launcher's `copy_pin` named, with its runtime's
+    installer. ``launch`` is the loaded launcher, whose layout and runnable
+    rule the installers follow. Returns `_install_beside`'s ``(outcome, detail)``.
     """
-    final = launch.install_dir(root, bare, version, as_of)
-    entry, why = launch.entry_point(
-        launch.package_dir(root, bare, version, as_of), bare
-    )
-    if entry is not None:
-        return "present", str(entry)
+    if runtime == "npx":
+        return install(launch, root, bare, version, as_of)
+    return install_uv(launch, root, spec, bare, version, as_of)
+
+
+def _install_beside(
+    launch, final: Path, state, build, inner: str = ""
+) -> tuple[str, str]:
+    """Build one copy in a temporary sibling of ``final``, then rename it into place.
+
+    ``state()`` is the launcher's `copy_state` for ``final``: None when a copy
+    there can run, else why not. ``build(tmp)`` installs into the empty
+    directory ``tmp`` and returns "" or why it failed; ``inner`` is what it
+    built inside ``tmp`` ("" for ``tmp`` itself), the part renamed. Only a
+    finished build is renamed, so a start never finds a torn copy and a failure
+    leaves nothing behind.
+
+    Returns ``(outcome, detail)``: ``present`` (a runnable copy is there),
+    ``installed``, ``unusable`` (the package installs but cannot run from a
+    copy, so its servers keep npx; ``detail`` says why) or ``failed``. A copy
+    that cannot run is kept: its reason then lasts for the launcher and
+    `doctor`, and the cache probe does not ask for an install that would end
+    the same way each day. One whose reason warm fixes (emptied, or its Python
+    gone) is replaced: nothing starts from it. A dated copy lives under its
+    date, so a copy for another date is never rewritten.
+    """
+    why = state()
+    if why is None:
+        return "present", str(final)
+    if why not in launch.WARM_FIXES:
+        return "unusable", why
     if final.exists():
-        if why != launch.NOT_INSTALLED:
-            return "unusable", why
-        # No package.json, so nothing starts from it: a copy someone emptied.
-        # Replaced, or the probe would ask for it every day and never get it.
         shutil.rmtree(final, ignore_errors=True)
     final.parent.mkdir(parents=True, exist_ok=True)
     tmp = Path(tempfile.mkdtemp(prefix=f".{final.name}.", dir=final.parent))
     try:
+        failed = build(tmp)
+        if failed:
+            return "failed", failed
+        try:
+            os.rename(tmp / inner, final)
+        except OSError as exc:
+            # A concurrent warm got there first: theirs is as good as ours.
+            theirs = state()
+            if theirs is None:
+                return "present", "installed concurrently"
+            if theirs not in launch.WARM_FIXES:
+                return "unusable", theirs
+            return "failed", f"could not move the install into place: {exc}"
+        why = state()
+        return ("installed", str(final)) if why is None else ("unusable", why)
+    finally:
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def install(
+    launch, root: Path, bare: str, version: str, as_of: str = ""
+) -> tuple[str, str]:
+    """Put ``<bare>@<version>`` under ``state/mcp/npm``, as of its date when it
+    has one: an npm prefix built by `_install_beside`."""
+
+    def build(tmp: Path) -> str:
         flags = (
             [*NPM_DATED_FLAGS, *launch.dated("npx", as_of)]
             if as_of
@@ -186,62 +222,39 @@ def install(
             "npm install",
             "install Node.js first",
         )
-        if failed:
-            return "failed", failed
-        entry, why = launch.entry_point(tmp / "node_modules" / bare, bare)
-        if entry is None and why == launch.NOT_INSTALLED:
-            return "failed", "npm install finished without the package's package.json"
-        try:
-            os.rename(tmp, final)
-        except OSError as exc:
-            # A concurrent warm got there first: theirs is as good as ours.
-            theirs, their_why = launch.entry_point(
-                launch.package_dir(root, bare, version, as_of), bare
-            )
-            if theirs is not None:
-                return "present", "installed concurrently"
-            if final.exists():
-                return "unusable", their_why
-            return "failed", f"could not move the install into place: {exc}"
-        if entry is None:
-            return "unusable", why
-        return "installed", str(launch.package_dir(root, bare, version, as_of))
-    finally:
-        if tmp.exists():
-            shutil.rmtree(tmp, ignore_errors=True)
+        why = launch.entry_point(tmp / "node_modules" / bare, bare)[1]
+        if not failed and why == launch.NOT_INSTALLED:
+            return "npm install finished without the package's package.json"
+        return failed
+
+    return _install_beside(
+        launch,
+        launch.copy_dir(root, "npx", bare, version, as_of),
+        lambda: launch.copy_state(root, "npx", bare, version, as_of),
+        build,
+    )
 
 
 def install_uv(
     launch, root: Path, spec: str, bare: str, version: str, as_of: str
 ) -> tuple[str, str]:
-    """Put a dated uvx pin's virtual environment under ``state/mcp/uv/<date>``,
-    atomically (1e).
+    """Put a dated uvx pin's virtual environment under ``state/mcp/uv/<date>``
+    (1e), built by `_install_beside`.
 
     ``uv venv --managed-python`` makes the environment on one of uv's own
     Pythons, which a system package upgrade cannot remove, and
     ``uv pip install --exclude-newer`` installs ``spec`` and everything under it
-    as of the date. Returns ``(outcome, detail)``: ``present``, ``installed``
-    or ``failed``.
-
-    As `install` does, it builds in a temporary sibling and renames the
-    environment into place only when both steps finished, so a start never
-    finds a half-made copy. ``--relocatable`` keeps the scripts uv writes
-    working after that rename; the launcher runs the copy's Python on the
-    command's script either way. A copy whose Python is gone is replaced: no
-    server can start from it. uv runs from the copies' own directory, so no
-    project or `.python-version` file where warm was started changes the copy.
+    as of the date. The environment is ``venv`` inside the temporary
+    directory, a path uv creates, so no uv version refuses it as existing.
+    ``--relocatable`` keeps the scripts uv writes working after the rename; the
+    launcher runs the copy's Python on the command's script either way. uv runs
+    from the copies' own directory, so no project or `.python-version` file
+    where warm was started changes the copy.
     """
-    final = launch.uv_copy_dir(root, bare, version, as_of)
-    state = launch.uv_copy_state(final)
-    if not state:
-        return "present", str(final)
-    if final.exists():
-        # Emptied, or its Python is gone: nothing starts from it.
-        shutil.rmtree(final, ignore_errors=True)
-    final.parent.mkdir(parents=True, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(prefix=f".{final.name}.", dir=final.parent))
-    venv = tmp / "venv"  # a path uv creates, so no uv version refuses it as existing
-    try:
+    final = launch.copy_dir(root, "uvx", bare, version, as_of)
+
+    def build(tmp: Path) -> str:
+        venv = tmp / "venv"
         failed = _run(
             ["uv", "venv", "--managed-python", "--relocatable", str(venv)],
             "uv venv",
@@ -263,17 +276,14 @@ def install_uv(
                 "install uv first",
                 cwd=final.parent,
             )
-        if failed:
-            return "failed", failed
-        if launch.uv_copy_state(venv):
-            return "failed", "uv venv finished without a virtual environment"
-        try:
-            os.rename(venv, final)
-        except OSError as exc:
-            if not launch.uv_copy_state(final):
-                return "present", "installed concurrently"
-            return "failed", f"could not move the install into place: {exc}"
-        return "installed", str(final)
-    finally:
-        if tmp.exists():
-            shutil.rmtree(tmp, ignore_errors=True)
+        if not failed and launch.uv_copy_state(venv):
+            return "uv venv finished without a virtual environment"
+        return failed
+
+    return _install_beside(
+        launch,
+        final,
+        lambda: launch.copy_state(root, "uvx", bare, version, as_of),
+        build,
+        inner="venv",
+    )

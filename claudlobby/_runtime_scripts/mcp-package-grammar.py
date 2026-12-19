@@ -206,8 +206,16 @@ def is_pinned(command: str, spec: str) -> bool:
     An unpinned spec is not broken; it is unverified. Nothing here says a
     package is missing — that is a question only the registry can answer.
     """
+    return pinned_version(command, spec) is not None
+
+
+def pinned_version(command: str, spec: str) -> str | None:
+    """The one version *spec* pins exactly, or None: `is_pinned`'s rule, with
+    the version it found. The connector launcher names a copy by it (#3399,
+    1d and 1e), so the version is read here once rather than re-split there."""
     pattern = _NPM_EXACT_VERSION if command == "npx" else _PYPI_EXACT_VERSION
-    return bool(pattern.search(spec))
+    found = pattern.search(spec)
+    return found.group(1) if found else None
 
 
 def declared_packages(

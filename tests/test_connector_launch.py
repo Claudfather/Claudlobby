@@ -91,7 +91,7 @@ def _package_dir(root: Path, bare: str = BARE, version: str = VERSION, as_of: st
 
 
 def _uv_copy_dir(root: Path, as_of: str = AS_OF) -> Path:
-    return connector_launcher().uv_copy_dir(root, UV_BARE, UV_VERSION, as_of)
+    return connector_launcher().copy_dir(root, "uvx", UV_BARE, UV_VERSION, as_of)
 
 
 #: The command a uv copy holds: records how it was run, in place of a server.
@@ -221,7 +221,7 @@ class TestTheComposerWrapsEveryLocalServer:
         server = _compose(fleet_dir)["homeassistant"]
         assert launch.parse(server["args"]) == launch.Entry(
             "homeassistant", ("HA_TOKEN", "HA_URL"), ("HA_TOKEN",), "",
-            "uvx", ("--from", "hass-mcp==0.6.0", "hass-mcp"), _shipped_as_of("homeassistant"),
+            "uvx", ("--from", "hass-mcp==0.6.0", "hass-mcp"), _shipped_as_of("homeassistant"), "",
         )
 
     def test_no_server_starts_any_other_way(self, fleet_dir: Path):
@@ -243,8 +243,9 @@ class TestTheComposerWrapsEveryLocalServer:
 
 
 class TestTheComposerDatesEachLocalServer:
-    """1e: the entry carries its fragment's `_resolve_as_of`, beside --needs and
-    --binary, so the launcher starts the copy installed as of that day."""
+    """1e: the entry carries its fragment's `_resolve_as_of`, beside --needs, so
+    the launcher starts the copy installed as of that day. A dated entry names
+    no global binary: a dated server never runs one."""
 
     def test_every_dated_shipped_fragment_composes_its_date(self, fleet_dir: Path):
         dated = {}
@@ -262,6 +263,16 @@ class TestTheComposerDatesEachLocalServer:
             before = args[:args.index("--")]
             assert "--as-of" in before and before[before.index("--as-of") + 1] == as_of, (
                 name, args)
+            assert "--binary" not in before, (name, args)
+
+    def test_a_dated_fragments_global_binary_is_not_composed(self, fleet_dir: Path):
+        """Undated, the same fragment composes `--binary` (the npx swap test in
+        `test_mcp_package_grammar.py`), so this is the date's doing."""
+        (fleet_dir / "library" / "mcp" / "demo.json").write_text(json.dumps(
+            {"demo": NPX, "_resolve_as_of": AS_OF, "_global_binary": "demo-mcp"}))
+        equip_bot_with_mcp(fleet_dir, dict.fromkeys(["demo"]))
+        args = _compose(fleet_dir)["demo"]["args"]
+        assert "--as-of" in args and "--binary" not in args, args
 
     def test_a_fleets_own_fragment_with_no_date_composes_as_before(self, fleet_dir: Path):
         equip_bot_with_mcp(fleet_dir, {"demo": NPX, "uvdemo": UVX})
@@ -321,6 +332,22 @@ class TestEveryShippedLocalServerIsPinnedAndDated:
         frag = json.loads((REPO / "library" / "mcp" / name).read_text())
         assert self.lacks(frag, launch, g) == []
 
+    def test_fragments_that_name_one_pin_carry_one_date(self, launch, g):
+        """A copy is per pin and date, so two dates on one pin install the
+        package twice. github-app.json starts the GitHub server from
+        github.json's copy, so this holds those two together too."""
+        dates: dict[tuple[str, str], dict[str, object]] = {}
+        for name in self.SHIPPED:
+            frag = json.loads((REPO / "library" / "mcp" / name).read_text())
+            for _key, server in g.servers_in(frag):
+                pin = launch.copy_pin(g, server.get("command"), server.get("args", []), "2000-01-01")
+                if pin is not None:
+                    dates.setdefault((server["command"], pin[0]), {})[name] = frag.get("_resolve_as_of")
+        shared = {pin: by for pin, by in dates.items() if len(by) > 1}
+        # Positive controls: pins that more than one shipped fragment names.
+        assert {("npx", GH_SPEC), ("npx", "mcp-remote@0.1.38")} <= set(shared), shared
+        assert {pin: by for pin, by in shared.items() if len(set(by.values())) > 1} == {}
+
     @pytest.mark.parametrize("frag, lacking", [
         ({"s": {"command": "npx", "args": ["-y", "pkg@1.0.0"]}}, ["no _resolve_as_of date"]),
         ({"s": {"command": "npx", "args": ["-y", "pkg"]}, "_resolve_as_of": AS_OF},
@@ -356,11 +383,11 @@ class TestTheArgumentsAreTheComposersShape:
 
     def test_options_are_optional(self, launch):
         assert launch.parse(["s", "--", "cmd", "a b", "--x"]) == launch.Entry(
-            "s", (), (), "", "cmd", ("a b", "--x"))
+            "s", (), (), "", "cmd", ("a b", "--x"), "", "")
 
     def test_the_date_is_read_back(self, launch):
-        entry = launch.parse(["s", "--binary", "b", "--as-of", AS_OF, "--", "npx", "-y", SPEC])
-        assert (entry.binary, entry.as_of, entry.command) == ("b", AS_OF, "npx")
+        entry = launch.parse(["s", "--as-of", AS_OF, "--", "npx", "-y", SPEC])
+        assert (entry.binary, entry.as_of, entry.command) == ("", AS_OF, "npx")
 
     @pytest.mark.parametrize("bad", ["2026-02-30", "2026-5-9", "20260509", "2026-05-09T00:00", "soon"])
     def test_a_date_that_is_not_one_is_refused(self, launch, bad):
@@ -369,11 +396,11 @@ class TestTheArgumentsAreTheComposersShape:
 
     @pytest.mark.parametrize("value", [AS_OF, "2024-02-29", "2026-02-30", "2026-5-9", "20260509",
                                        "2026-05-09T00:00", "", 20260509, None])
-    def test_the_composer_and_the_launcher_agree_on_a_date(self, launch, value):
+    def test_the_composer_and_the_launcher_agree_on_a_date(self, launch, value, fleet_dir):
         from claudlobby.mcp_direct import fragment_as_of
 
         frag = {} if value is None else {"_resolve_as_of": value}
-        assert bool(fragment_as_of(frag)) == launch.is_date(value)
+        assert bool(fragment_as_of(frag, make_paths(fleet_dir))) == launch.is_date(value)
 
     def test_the_cutoff_is_the_end_of_the_day_in_utc(self, launch):
         # npm reads a bare date as the START of the day; uv as its end, locally.
@@ -495,6 +522,16 @@ class TestHowADatedServerStarts:
 
     NPX_ARGS = ["-y", SPEC, "--flag"]
     UVX_ARGS = UVX["args"]
+
+    def test_the_launcher_dates_the_grammars_package_commands(self, launch, g):
+        # The launcher names them itself so a start without its grammar
+        # still knows a dated server (the next test).
+        assert set(launch.COPY_ROOTS) == set(g.WARM_RUNTIMES)
+
+    def test_without_the_grammar_a_dated_server_still_runs_as_of_its_date(self, tmp_path: Path, launch):
+        how = launch.resolve("npx", self.NPX_ARGS, tmp_path, None, as_of=AS_OF)
+        assert (how.argv, how.how) == (["npx", f"--before={CUTOFF}", *self.NPX_ARGS], "npx")
+        assert "unreadable" in how.reason
 
     def test_the_npm_copy_for_its_date_runs(self, tmp_path: Path, launch, g):
         entry = _write_package(_package_dir(tmp_path, as_of=AS_OF))
@@ -766,15 +803,11 @@ class TestTheLauncherStartsADatedCopy:
         assert bot.recorded() == []
 
     def test_a_dated_npx_server_without_its_copy_runs_npx_as_of_the_date(self, tmp_path: Path):
-        """Not the global binary (whatever version someone installed), and not
-        the copy 1d installed with no date."""
+        """Not the copy 1d installed with no date."""
         bot = _Bot(tmp_path)
         _write_package(_package_dir(bot.root))
-        binary = bot.bin / "demo-mcp"
-        binary.write_text("#!/bin/sh\nexit 99\n")
-        binary.chmod(0o755)
         proc, _out, _err = bot.run(
-            ["demo", "--binary", "demo-mcp", "--as-of", AS_OF, "--", "npx", "-y", SPEC, "--flag"])
+            ["demo", "--as-of", AS_OF, "--", "npx", "-y", SPEC, "--flag"])
         assert proc.returncode == 0
         assert bot.started()["argv"] == ["npx", f"--before={CUTOFF}", "-y", SPEC, "--flag"]
         [event] = bot.recorded()
@@ -1259,7 +1292,7 @@ class TestWarmInstallsEachCopyAsOfItsDate:
         assert "--prefer-offline" not in call, (
             "a cached packument without publish times would let --before match every version")
         prefix = Path(call[call.index("--prefix") + 1])
-        assert prefix.parent == launch.install_dir(fleet_dir, BARE, VERSION, AS_OF).parent
+        assert prefix.parent == launch.copy_dir(fleet_dir, "npx", BARE, VERSION, AS_OF).parent
         assert (_package_dir(fleet_dir, as_of=AS_OF) / "package.json").is_file()
         assert not _package_dir(fleet_dir).exists(), "the undated copy is another copy"
         assert ["npx", f"--before={CUTOFF}", "-y", SPEC, "--help"] in fake.argv_for("npx")

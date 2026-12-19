@@ -114,12 +114,6 @@ TERMINATE_GRACE_SEC = 5
 ONE_SHOT = os.environ.get("GITHUB_MCP_ONE_SHOT", "") == "1"
 
 
-def _child_argv() -> list:
-    """The server's command, as the connector launcher resolved it for
-    github-app.json's pin and date (#3399, 1e)."""
-    return sys.argv[1:]
-
-
 def mint_app_once() -> str:
     """One App mint through the CLI door. Returns the token, or ''.
 
@@ -189,7 +183,7 @@ def _child_env(token: str) -> dict:
     return env
 
 
-def spawn_child(token: str) -> subprocess.Popen:
+def spawn_child(token: str, argv: list) -> subprocess.Popen:
     """Spawn with the same never-give-up posture as minting (fork ENOMEM on a
     loaded Pi at a refresh boundary must not crash the wrapper)."""
     env = _child_env(token)
@@ -197,7 +191,7 @@ def spawn_child(token: str) -> subprocess.Popen:
     while True:
         try:
             child = subprocess.Popen(
-                _child_argv(),
+                argv,
                 env=env,
                 stdin=sys.stdin,
                 stdout=sys.stdout,
@@ -242,7 +236,9 @@ def _terminate(child: subprocess.Popen) -> None:
 
 
 def main() -> int:
-    argv = _child_argv()
+    # The server's command, as the connector launcher resolved it for
+    # github-app.json's pin and date (#3399, 1e).
+    argv = sys.argv[1:]
     if not argv:
         _log(
             "started with no server command: the connector launcher passes it, "
@@ -275,7 +271,7 @@ def main() -> int:
 
     token = acquire_token()
     minted_at = time.monotonic()
-    child = spawn_child(token)
+    child = spawn_child(token, argv)
     if shutting_down["flag"]:
         _terminate(child)
         return 0
@@ -299,7 +295,7 @@ def main() -> int:
                 token = acquire_token()
                 minted_at = time.monotonic()
                 age = 0.0
-            child = spawn_child(token)
+            child = spawn_child(token, argv)
             if shutting_down["flag"]:
                 _terminate(child)
                 return 0
@@ -313,7 +309,7 @@ def main() -> int:
                 _terminate(child)
                 token = fresh
                 minted_at = time.monotonic()
-                child = spawn_child(token)
+                child = spawn_child(token, argv)
                 if shutting_down["flag"]:
                     _terminate(child)
                     return 0

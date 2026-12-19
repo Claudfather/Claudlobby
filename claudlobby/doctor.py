@@ -323,11 +323,11 @@ def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> 
             local += 1
             how = launch.resolve(entry.command, entry.args, paths.root, g, entry.binary,
                                  as_of=entry.as_of)
-            if how.how in ("npx", "uvx"):
+            if how.how in g.WARM_RUNTIMES:
                 npx.append(f"{bot.bot_id}/{name} ({how.how} {how.spec or 'no package'}:"
                            f" {how.reason})")
                 fixable = fixable or how.reason in launch.WARM_FIXES
-            if entry.command in ("npx", "uvx") and not entry.as_of:
+            if entry.command in g.WARM_RUNTIMES and not entry.as_of:
                 undated.append(f"{bot.bot_id}/{name}")
 
     def shown(items: list[str], n: int) -> str:

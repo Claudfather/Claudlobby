@@ -229,7 +229,8 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
                 frag = _json.loads(frag_path.read_text())
             except _json.JSONDecodeError:
                 continue
-            as_of = mcp_direct.fragment_as_of(frag, frag_path)
+            # The date only changes what runs through the launcher's rules.
+            as_of = mcp_direct.fragment_as_of(frag, paths, frag_path) if launch is not None else ""
             for k, v in g.servers_in(frag):
                 runtime = v.get("command")
                 if runtime not in g.WARM_RUNTIMES or "args" not in v:
@@ -270,20 +271,19 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
         return 0
 
     log.info("warming cache for %d package(s):", len(targets))
-    failed: list[str] = []
+    # Every failed --help warm, by its target key: those of packages with a copy
+    # are filtered out once, below.
+    help_failed: list[tuple[tuple[str, tuple[str, ...]], str]] = []
     missing_runtimes: set[str] = set()
     # Keys are (runtime, prefix), so sorting them is already runtime-major.
-    for (runtime, prefix), pkg in sorted(targets.items()):
+    for key, pkg in sorted(targets.items()):
+        runtime, prefix = key
         log.info("  %s (%s)", pkg, runtime)
         if args.dry_run:
             continue
-        # A package with a copy is judged by the copy's install below (#3496):
-        # the --help child still fills the cache a fall back would start from.
-        counts = (runtime, prefix) not in with_copy
         if runtime in missing_runtimes:
             # Already reported below; an absent toolchain is not per-package news.
-            if counts:
-                failed.append(pkg)
+            help_failed.append((key, pkg))
             continue
         # Run the package's own --help: enough to force the download without
         # starting the server.
@@ -304,12 +304,10 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
             # diagnostic from repeating once per package.
             log.error("%s not found — %s", runtime, g.WARM_RUNTIMES[runtime])
             missing_runtimes.add(runtime)
-            if counts:
-                failed.append(pkg)
+            help_failed.append((key, pkg))
         except (subprocess.SubprocessError, OSError) as e:
             log.warning("  failed to warm %s: %s", pkg, e)
-            if counts:
-                failed.append(pkg)
+            help_failed.append((key, pkg))
         else:
             # Nothing above fires when the child simply exits non-zero: run()
             # without check=True does not raise, so without this branch a failed
@@ -318,12 +316,15 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
             if proc.returncode != 0:
                 out = (proc.stderr or proc.stdout or "").strip().splitlines()
                 last = out[-1].strip() if out else "(no output)"
-                if counts:
-                    log.warning("  %s exited %d: %s", pkg, proc.returncode, last)
-                    failed.append(pkg)
-                else:
+                if key in with_copy:
                     log.info("  %s exited %d on --help (%s); its copy decides this warm",
                              pkg, proc.returncode, last)
+                else:
+                    log.warning("  %s exited %d: %s", pkg, proc.returncode, last)
+                help_failed.append((key, pkg))
+    # A package with a copy is judged by the copy's install below (#3496): its
+    # --help child only fills the cache a fall back would start from.
+    failed = [pkg for key, pkg in help_failed if key not in with_copy]
 
     # The pinned copies, after the npx warm: with `--prefer-offline` an
     # undated install resolves from the tarballs that warm left. A dated one
@@ -334,28 +335,24 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
     if copies:
         log.info("pinned copies for %d package(s):", len(copies))
     for (runtime, spec, as_of), (bare, version) in sorted(copies.items()):
-        label = f"{spec} as of {as_of}" if as_of else spec
+        label = launch.copy_label(spec, as_of)
         if args.dry_run:
-            if runtime == "npx":
-                there = launch.entry_point(
-                    launch.package_dir(paths.root, bare, version, as_of), bare)[0]
-            else:
-                there = not launch.uv_copy_state(
-                    launch.uv_copy_dir(paths.root, bare, version, as_of))
-            log.info("  %s: %s", label, "present" if there else "would install")
+            why = launch.copy_state(paths.root, runtime, bare, version, as_of)
+            log.info("  %s: %s", label,
+                     "present" if why is None else
+                     "would install" if why in launch.WARM_FIXES else
+                     f"present, cannot run ({why})")
             continue
-        if runtime == "npx":
-            outcome, detail = mcp_direct.install(launch, paths.root, bare, version, as_of)
-        else:
-            outcome, detail = mcp_direct.install_uv(launch, paths.root, spec, bare, version, as_of)
+        outcome, detail = mcp_direct.install_copy(
+            launch, runtime, paths.root, spec, bare, version, as_of)
         if outcome == "failed":
             log.warning("  failed to install a pinned copy of %s: %s", label, detail)
             install_failed.append(label)
         elif outcome == "unusable":
-            # Not a failed warm: the npx start still works, it only keeps
-            # its wrapper. Said, so the forgone saving is visible.
-            log.warning("  %s cannot run from a pinned copy (%s); its servers keep npx",
-                        label, detail)
+            # Not a failed warm: the start still works, it only keeps its
+            # package manager. Said, so the forgone saving is visible.
+            log.warning("  %s cannot run from a pinned copy (%s); its servers keep %s",
+                        label, detail, runtime)
         else:
             log.info("  %s: %s", label, outcome)
 

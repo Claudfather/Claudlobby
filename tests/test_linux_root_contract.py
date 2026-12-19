@@ -872,9 +872,10 @@ UNRESOLVED = {
     # the server's own command, from the composed entry: npx, uvx, node, its global
     # binary or a uv copy's Python, or (with --wrapper) the wrapper script
     "claudlobby/_runtime_scripts/connector-launch.py": 1,
-    # the mint CLI, and twice the server command the launcher hands it (#3399,
-    # 1e): node on its copy, or npx
-    "claudlobby/_runtime_scripts/github-app-mcp-wrapper.py": 3,
+    # the mint CLI, and the server command the launcher hands it (#3399, 1e),
+    # node on its copy or npx: at the one-shot exec and at each of spawn_child's
+    # three callers, which pass it down
+    "claudlobby/_runtime_scripts/github-app-mcp-wrapper.py": 5,
     "claudlobby/_runtime_scripts/heavy-slot-managed.py": 4, "claudlobby/_runtime_scripts/heavy-slot.py": 3,
     "claudlobby/bootstrap.py": 1,
     "claudlobby/canary.py": 2,  # the canary installation's own Claudlobby launcher, not a tool root installs

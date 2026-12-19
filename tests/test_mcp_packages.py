@@ -99,6 +99,21 @@ class TestIsPinned:
     def test_classification(self, runtime, spec, pinned):
         assert g.is_pinned(runtime, spec) is pinned
 
+    @pytest.mark.parametrize(
+        "runtime,spec,version",
+        [
+            ("npx", "@notionhq/notion-mcp-server@2.2.1", "2.2.1"),
+            ("npx", "pkg@1.0.0-beta.1", "1.0.0-beta.1"),
+            ("uvx", "pkg[extra]==1.0", "1.0"),
+            ("uvx", "pkg === 1.0", "1.0"),
+            ("npx", "pkg@^2.0.0", None),
+            ("uvx", "pkg==1.2.*", None),
+        ],
+    )
+    def test_the_pinned_version_is_the_one_is_pinned_found(self, runtime, spec, version):
+        # The connector launcher names a copy by this version (#3399, 1e).
+        assert g.pinned_version(runtime, spec) == version
+
     def test_a_floating_tag_classifies_exactly_like_a_bare_name(self):
         """The property behind the parametrize block, stated once.
 

@@ -99,17 +99,10 @@ class TestFragmentContract:
         assert any(a.startswith("mcp__github-app__") for a in allow), allow
         assert settings["enabledMcpjsonServers"] == ["github-app"]
 
-    def test_package_pin_and_date_match_github_json(self):
-        # The wrapper's respawn-transparency evidence is package-specific, so
-        # the two fragments must move together: same command, same pin, same
-        # date (#3399, 1e), so one dated copy serves both servers.
-        github = json.loads((REPO_ROOT / "library" / "mcp" / "github.json").read_text())
-        app = json.loads(FRAGMENT.read_text())
-        assert app["github-app"]["command"] == github["github"]["command"] == "npx"
-        assert app["github-app"]["args"] == github["github"]["args"]
-        assert app["_resolve_as_of"] == github["_resolve_as_of"]
-
     def test_the_fragment_is_the_one_place_that_names_the_package(self):
+        # Its pin and date match github.json's by the library rule that every
+        # fragment naming one pin carries one date
+        # (`tests/test_connector_launch.py`), so one dated copy serves both.
         # The wrapper runs the command the launcher hands it, so a pin moved
         # in the fragment cannot leave a stale one behind in the wrapper.
         wrapper_src = (REPO_ROOT / "claudlobby/_runtime_scripts" / "github-app-mcp-wrapper.py").read_text()

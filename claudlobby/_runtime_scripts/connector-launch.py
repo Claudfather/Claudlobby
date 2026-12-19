@@ -81,8 +81,13 @@ GRAMMAR_FILENAME = "mcp-package-grammar.py"
 #: Under the data root. Per version, and per date for a dated pin, so neither
 #: a pin bump nor a date bump ever rewrites a copy a running server has open:
 #: the new copy is installed beside the old one.
-INSTALL_ROOT = ("state", "mcp", "npm")
-UV_INSTALL_ROOT = ("state", "mcp", "uv")
+#: An npx pin's copy is an npm prefix; a uvx pin's, a virtual environment.
+#: Its keys are the grammar's `WARM_RUNTIMES` (a test holds them equal), named
+#: here too so a start whose grammar cannot be read still knows a dated server.
+COPY_ROOTS = {"npx": ("state", "mcp", "npm"), "uvx": ("state", "mcp", "uv")}
+
+#: What each runtime leaves resident beside a server it starts.
+_RESIDENT = {"npx": "an npm process", "uvx": "a uv process"}
 
 #: The reasons `host cache warm` can fix. Every other reason is about the
 #: package or the fragment.
@@ -102,10 +107,8 @@ class UsageError(ValueError):
     """The arguments are not the shape the composer writes."""
 
 
-#: One composed entry, read back from its arguments. ``as_of`` and ``wrapper``
-#: are last so an entry composed before 1e reads back the same, without them.
-Entry = namedtuple("Entry", "server needs required binary command args as_of wrapper",
-                   defaults=("", ""))
+#: One composed entry, read back from its arguments.
+Entry = namedtuple("Entry", "server needs required binary command args as_of wrapper")
 
 #: How a server starts: the argv to exec, and how it was chosen. ``how`` is
 #: ``pinned`` (the installed copy), ``global`` (the fragment's binary on PATH),
@@ -151,7 +154,7 @@ def parse(argv) -> Entry:
 
 def is_date(text) -> bool:
     """Whether ``text`` is a real calendar date written YYYY-MM-DD. The composer
-    (`claudlobby/mcp_direct.py::fragment_as_of`) holds the same rule, so it never
+    asks this too (`claudlobby/mcp_direct.py::fragment_as_of`), so it never
     writes a date this file refuses."""
     if not isinstance(text, str) or not _DATE.fullmatch(text):
         return False
@@ -193,29 +196,43 @@ def dated(command: str, as_of: str) -> list[str]:
 # --- the pinned copy ------------------------------------------------------------
 
 
-def install_dir(root: Path, bare: str, version: str, as_of: str = "") -> Path:
-    """The prefix one pinned package installs into: ``<name>@<version>``, under
-    its date when it has one."""
-    base = Path(root).joinpath(*INSTALL_ROOT)
+def copy_dir(root: Path, runtime: str, bare: str, version: str, as_of: str = "") -> Path:
+    """Where one exact pin's copy lives: ``<name>@<version>`` under its
+    runtime's root, and under its date when it has one."""
+    base = Path(root).joinpath(*COPY_ROOTS[runtime])
     return (base / as_of if as_of else base) / f"{bare}@{version}"
 
 
 def package_dir(root: Path, bare: str, version: str, as_of: str = "") -> Path:
-    """The installed package itself, inside its prefix."""
-    return install_dir(root, bare, version, as_of) / "node_modules" / bare
+    """An npm copy's installed package itself, inside its prefix."""
+    return copy_dir(root, "npx", bare, version, as_of) / "node_modules" / bare
+
+
+def copy_state(root: Path, runtime: str, bare: str, version: str, as_of: str = "") -> str | None:
+    """None when the copy can run, else why not. A reason in `WARM_FIXES` is
+    one `host cache warm` fixes by installing; any other is about the package,
+    and an install would end the same way."""
+    if runtime == "npx":
+        why = entry_point(package_dir(root, bare, version, as_of), bare)[1]
+    else:
+        why = uv_copy_state(copy_dir(root, runtime, bare, version, as_of))
+    return why or None
+
+
+def copy_label(spec: str, as_of: str = "") -> str:
+    """How warm, the probe and doctor name a copy: its pin, and its date."""
+    return f"{spec} as of {as_of}" if as_of else spec
 
 
 def pinned(g, spec: str | None) -> tuple[str, str] | None:
     """``(bare, version)`` for an EXACT pin, else None: `is_pinned`'s rule, so
     a range or a dist-tag (whatever the registry serves today) is never
     installed as if it were a version."""
-    if not spec or not g.is_pinned("npx", spec):
+    version = g.pinned_version("npx", spec) if spec else None
+    if version is None:
         return None
     bare = g.bare_name("npx", spec)
-    version = spec[len(bare) + 1:]
-    if not version or spec != f"{bare}@{version}":
-        return None
-    return bare, version
+    return (bare, version) if spec == f"{bare}@{version}" else None
 
 
 def entry_point(pkg_dir: Path, bare: str) -> tuple[Path | None, str]:
@@ -265,22 +282,17 @@ def entry_point(pkg_dir: Path, bare: str) -> tuple[Path | None, str]:
 _PYPI_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?")
 
 
-def uv_copy_dir(root: Path, bare: str, version: str, as_of: str) -> Path:
-    """The virtual environment one dated uvx pin installs into."""
-    return Path(root).joinpath(*UV_INSTALL_ROOT) / as_of / f"{bare}@{version}"
-
-
 def uv_pinned(g, spec: str | None) -> tuple[str, str] | None:
     """``(bare, version)`` for a plain ``name==version`` pin, else None: a
     range is whatever the index serves today, and extras would make two pins
     of one version different copies."""
-    if not spec or not g.is_pinned("uvx", spec):
+    version = g.pinned_version("uvx", spec) if spec else None
+    if version is None:
         return None
-    name, _sep, version = spec.partition("==")
-    name, version = name.strip(), version.lstrip("=").strip()
-    if not _PYPI_NAME.fullmatch(name) or not version:
-        return None
-    return g.bare_name("uvx", name), version
+    # The name is all before the first "=": anything else there (extras, a
+    # range ahead of the pin) is not one package at one version.
+    name = spec[:spec.index("=")].strip()
+    return (g.bare_name("uvx", name), version) if _PYPI_NAME.fullmatch(name) else None
 
 
 def uv_copy_state(copy: Path) -> str:
@@ -310,21 +322,40 @@ def uv_entry(copy: Path, entry: str) -> tuple[list[str] | None, str]:
     return [str(Path(copy) / "bin" / "python"), str(script)], ""
 
 
+# --- either copy ------------------------------------------------------------------
+
+
+def _split(g, command: str, args: list) -> tuple[str, str, list]:
+    """``(spec, entry, rest)``: the package, the command a uvx copy runs ("" for
+    npx, whose copy names its own), and what goes to the server."""
+    if command == "npx":
+        spec, rest = g.split_npx_args(args)
+        return spec or "", "", rest
+    return g.split_uvx_args(args) or ("", "", [])
+
+
+def _pin(g, command: str, spec: str) -> tuple[str, str] | None:
+    return pinned(g, spec) if command == "npx" else uv_pinned(g, spec)
+
+
+def _copy_argv(root: Path, command: str, bare: str, version: str, as_of: str,
+               entry: str) -> tuple[list[str] | None, str]:
+    """The argv that runs a copy, before the server's own args, or why none."""
+    if command == "npx":
+        script, why = entry_point(package_dir(root, bare, version, as_of), bare)
+        return (["node", str(script)] if script is not None else None), why
+    return uv_entry(copy_dir(root, command, bare, version, as_of), entry)
+
+
 def copy_pin(g, command: str, args, as_of: str = "") -> tuple[str, str, str] | None:
     """``(spec, bare, version)`` of the copy a server runs from, or None when it
     runs from none (`resolve` says why). An `npx` exact pin has a copy, dated
     or not; a `uvx` exact pin has one only with a date. `host cache warm` and
     the cache probe ask this, so they install and count exactly what starts."""
-    args = list(args)
-    if command == "npx":
-        spec = g.split_npx_args(args)[0]
-        pin = pinned(g, spec)
-    elif command == "uvx" and as_of:
-        split = g.split_uvx_args(args)
-        spec = split[0] if split else None
-        pin = uv_pinned(g, spec)
-    else:
+    if command not in COPY_ROOTS or (command == "uvx" and not as_of):
         return None
+    spec = _split(g, command, list(args))[0]
+    pin = _pin(g, command, spec) if spec else None
     return (spec, *pin) if pin else None
 
 
@@ -350,37 +381,24 @@ def resolve(
     known.
     """
     args = list(args)
-    if command not in ("npx", "uvx") or (command == "uvx" and not as_of):
+    if command not in COPY_ROOTS or (command == "uvx" and not as_of):
         return Launch([command, *args], "as-composed", "", "")
     fallback = [command, *dated(command, as_of), *args]
     if g is None:
         return Launch(fallback, command, "", f"{GRAMMAR_FILENAME} beside this file is unreadable")
-    if command == "npx":
-        spec, rest = g.split_npx_args(args)
-        entry = ""
-    else:
-        spec, entry, rest = g.split_uvx_args(args) or ("", "", [])
+    spec, entry, rest = _split(g, command, args)
     if not spec:
         # Nothing is known to drop from the args, so no copy or binary can stand in.
         return Launch(fallback, command, "", "names no package")
+    pin = _pin(g, command, spec)
     if root is None:
         reason = "CLAUDLOBBY_ROOT is not set, so the installed copy cannot be found"
-    elif command == "npx":
-        pin = pinned(g, spec)
-        if pin is None:
-            reason = "not an exact version pin"
-        else:
-            script, reason = entry_point(package_dir(root, *pin, as_of), pin[0])
-            if script is not None:
-                return Launch(["node", str(script), *rest], "pinned", spec, "")
+    elif pin is None:
+        reason = "not an exact version pin"
     else:
-        pin = uv_pinned(g, spec)
-        if pin is None:
-            reason = "not an exact version pin"
-        else:
-            argv, reason = uv_entry(uv_copy_dir(root, *pin, as_of), entry)
-            if argv is not None:
-                return Launch([*argv, *rest], "pinned", spec, "")
+        argv, reason = _copy_argv(root, command, *pin, as_of, entry)
+        if argv is not None:
+            return Launch([*argv, *rest], "pinned", spec, "")
     if command == "npx" and not as_of and binary:
         if which is None:
             import shutil
@@ -510,12 +528,8 @@ def missing_copies(files, root: Path, g) -> list[str]:
             if pin is None:
                 continue
             spec, bare, version = pin
-            if entry.command == "npx":
-                why = entry_point(package_dir(root, bare, version, entry.as_of), bare)[1]
-            else:
-                why = uv_copy_state(uv_copy_dir(root, bare, version, entry.as_of))
-            if why in WARM_FIXES:
-                out.add(f"{spec} as of {entry.as_of}" if entry.as_of else spec)
+            if copy_state(root, entry.command, bare, version, entry.as_of) in WARM_FIXES:
+                out.add(copy_label(spec, entry.as_of))
     return sorted(out)
 
 
@@ -568,17 +582,18 @@ def main(argv=None) -> int:
                 f"Set {', '.join(empty)} if this server needs it. `{_validate_line()}` lists "
                 "every empty key.", empty=empty)
 
-    g = _load_grammar() if entry.command in ("npx", "uvx") else None
+    g = _load_grammar() if entry.command in COPY_ROOTS else None
     launch = resolve(entry.command, entry.args, _data_root(), g, entry.binary, as_of=entry.as_of)
-    if launch.how in ("npx", "uvx"):
-        keeps = "an npm process" if launch.how == "npx" else "a uv process"
+    if launch.how in COPY_ROOTS:
         dated_as = {"as_of": entry.as_of} if entry.as_of else {}
+        # Both names written out: the event registry test reads them here.
         _report("connector_npx_fallback" if launch.how == "npx" else "connector_uvx_fallback", entry,
                 f"{entry.server} starts through {launch.how} "
                 f"({launch.spec or 'no package'}: {launch.reason}).",
                 "Run `claudlobby host cache warm`; the daily reload also runs it."
                 if launch.reason in WARM_FIXES else
-                f"It keeps {launch.how}, which works but leaves {keeps} resident beside it.",
+                f"It keeps {launch.how}, which works but leaves {_RESIDENT[launch.how]} "
+                "resident beside it.",
                 package=launch.spec, reason=launch.reason, **dated_as)
     # A wrapper runs the server as its child, so it is given the command this
     # start resolved: the same copy, or the same dated fall back, as without it.

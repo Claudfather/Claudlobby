@@ -172,7 +172,8 @@ Typical flow: `event-definitions-list` / `property-definitions` to find field na
   `read_only_tools` (fragment) and `tool_grants` (this doc) together — they must
   mirror exactly or generation fails with a directional error.
 - **`npx`/Node required.** `mcp-remote` is a Node shim; the host needs Node on PATH.
-  A globally-installed `mcp-remote` is used automatically if present (`_global_binary`).
+  It runs from the copy `host cache warm` installs as of the fragment's date, else
+  through `npx`; a globally installed `mcp-remote` is not used.
 
 ## Failure modes
 
