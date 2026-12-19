@@ -6,7 +6,7 @@
 
 ### Fixed — `host doctor` reports missing and empty keys from every `.env` level (#1661, #1662)
 
-The `env-vars` rung reads all four `.env` levels a bot starts with (computer, root, fleet and the bot's own), so a key set only in `~/.env` is no longer reported missing. Missing and empty keys are listed in the same run, each with the bots that need it; a value that is only in your shell is named as such.
+The `env-vars` rung reads all four `.env` levels a bot starts with (computer, root, fleet and the bot's own), so a key set only in `~/.env` is no longer reported missing. Missing and empty keys are listed in the same run, each with the bots that need it, and either fails the rung, since a bot cannot use an empty key any more than a missing one (the key check reads them the same way). A value that is only in your shell is named as such.
 
 ### Fixed — `config validate` no longer crashes on an unknown credential source (#1817)
 
@@ -14,4 +14,4 @@ A `credential_sources` entry naming a source that does not exist is reported as 
 
 ### Fixed — a key a project declares counts as declared (#2489)
 
-`host credentials reconcile` counts `validation.preview.bypass_env` in `projects.yaml` as a declaration, made by the bots whose `scope.repos` reach the project. A stored value for it is no longer reported as unused, and a missing one is reported like any other declared key.
+`validation.preview.bypass_env` in `projects.yaml` declares a key for the bots whose `scope.repos` reach the project or that keep its git copy. `host credentials reconcile`, doctor's `env-vars` rung and the key check all count it: a stored value is no longer reported as unused, and a missing one is reported like any other declared key. The key check has no check for it, so a stored value reads "not checked".

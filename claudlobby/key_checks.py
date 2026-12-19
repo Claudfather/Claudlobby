@@ -53,6 +53,7 @@ import urllib.parse
 import yaml
 
 from . import dotenv, env_tiers
+from .credentials import declared_and_resolved, unset
 from .config import (CHANNEL_TOKEN_FILE, TELEGRAM_PLUGIN_TOKEN_VAR, McpEntry, _own_chat,
                      alert_sender_candidates, telegram_channel_rel, telegram_handle)
 
@@ -373,17 +374,22 @@ def _placeholders(row: Row) -> list[str]:
     return list(dict.fromkeys(n for n in names if n != row.short))
 
 
+def _request_url(check: dict, values: dict[str, str]) -> tuple[str, str]:
+    """A check row's method and its URL with ``values`` filled in."""
+    method, _, url = str(check["request"]).partition(" ")
+    return method.upper() or "GET", _expand(url.strip(), values)
+
+
 def _http_check(session: _Session, row: Row, values: dict[str, str]) -> Answer:
     check = row.check
-    method, _, url = str(check["request"]).partition(" ")
-    url = _expand(url.strip(), values)
+    method, url = _request_url(check, values)
     headers = {k: _expand(str(v), values) for k, v in (check.get("send") or {}).items()}
     body = None
     if check["kind"] == "graphql":
         headers.setdefault("Content-Type", "application/json")
         body = json.dumps({"query": check["query"]}).encode()
-    reply = session.fetch(method.upper() or "GET", url, headers, body)
-    host = urllib.parse.urlsplit(url).hostname or "the provider"
+    reply = session.fetch(method, url, headers, body)
+    host = _host(url) or "the provider"
     page = check.get("status_page")
     answer = session.verdict(reply, page=page, rejected=tuple(check.get("rejected", (401,))),
                              lacks_permission=tuple(check.get("lacks_permission", (403,))),
@@ -588,6 +594,11 @@ class _Target:
     #: The addresses its request may contact, the provider's status page included.
     hosts: tuple[str, ...] = ()
 
+    @property
+    def pending(self) -> bool:
+        """It has a request to send and no answer yet."""
+        return self.run is not None and self.answer is None
+
 
 def _host(url: str) -> str:
     """The address part of a URL: host, and port when it names one."""
@@ -603,7 +614,9 @@ def _level(res) -> str:
 
 
 def _missing(res, name: str) -> Answer:
-    if res is None:
+    """The answer for a value ``credentials.unset`` finds missing or empty:
+    either way the bot has no key, so both read ``missing``."""
+    if unset(res) == "missing":
         return Answer("missing", f"no level sets {name}")
     return Answer("missing", f"the {res.tier} level sets {name} empty")
 
@@ -649,7 +662,7 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
     """The target for one declared key with a row."""
     res = values.get(decl.name)
     target = _Target(bot_id, decl.name, row.service, _level(res))
-    if res is None or not res.value:
+    if unset(res):
         detail = _missing(res, decl.name).detail
         if row.check.get("kind") == "github" and decl.name == "GITHUB_PAT":
             detail += _stray_github(values)
@@ -658,7 +671,7 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
     inputs = {row.short: res.value}
     for name, short in reads:
         other = values.get(name)
-        if other is None or not other.value:
+        if unset(other):
             target.answer = Answer("unknown", f"{_missing(other, name).detail}, so {decl.name} "
                                               "cannot be tested", at_fault=name)
             return target
@@ -680,8 +693,7 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
         target.signature = (row.service, row.short, tuple(sorted(inputs.items())))
         target.run = lambda: _http_check(session, row, inputs)
         # The address from the other values only: the key never names a host.
-        others = {k: v for k, v in inputs.items() if k != row.short}
-        url = _expand(str(check["request"]).partition(" ")[2].strip(), others)
+        url = _request_url(check, {k: v for k, v in inputs.items() if k != row.short})[1]
         page = check.get("status_page")
         target.hosts = (_host(url),) + ((_host(str(page["url"])),) if page else ())
     return target
@@ -697,7 +709,7 @@ def _telegram_target(session: _Session, bot_id: str, bot, values: dict) -> tuple
         return None  # not a channel bot, or one that runs without a token by design
     name = bot.telegram.token_env or TELEGRAM_PLUGIN_TOKEN_VAR
     res = values.get(name)
-    token, level = (res.value, res.tier) if res is not None and res.value else ("", _level(res))
+    token, level = ("", _level(res)) if unset(res) else (res.value, res.tier)
     if not token:
         token = _channel_token(str(Path.home() / telegram_channel_rel(handle)))
         level = "channel" if token else level
@@ -739,6 +751,24 @@ def _channel_token(state_dir: str) -> str | None:
         return None
 
 
+def _alert_chat(fleet, manager_values: dict) -> tuple[str, str | None, str | None] | None:
+    """The chat the fleet's alerts go to, the channel state dir of the sender
+    a pair declares, and which pair: the ``fleet_pulse`` escalation pair, then
+    the manager's tier pair (#542, #1771). Else the manager's own chat, with
+    no sender declared (``fleet_alert_sender`` picks one). None when no chat
+    is named anywhere. Reads no file and sends nothing."""
+    pulse = fleet.fleet_pulse
+    if pulse is not None and pulse.escalation_chat_id:
+        return str(pulse.escalation_chat_id), pulse.escalation_state_dir, "escalation"
+    chat, state = (getattr(manager_values.get(key), "value", None)
+                   for key in ("TELEGRAM_GROUP_CHAT_ID", "TELEGRAM_STATE_DIR"))
+    if chat and state:
+        return chat, state, "tiers"
+    manager = fleet.bots.get(fleet.manager)
+    own = _own_chat(fleet, manager) if manager is not None else ""
+    return (own, None, None) if own else None
+
+
 def _alert_route(session: _Session, fleet, telegram: dict[str, tuple[str, Answer | None]],
                  manager_values: dict) -> AlertRoute | None:
     """The chat the fleet's alerts go to, the bot that sends them, and whether
@@ -751,17 +781,12 @@ def _alert_route(session: _Session, fleet, telegram: dict[str, tuple[str, Answer
 
     tiers = {key: manager_values[key].value for key in _TIER_KEYS
              if manager_values.get(key) is not None}
-    pulse = fleet.fleet_pulse
-    token: str | None = ""
-    if pulse is not None and pulse.escalation_chat_id:
-        chat, state_dir, source = str(pulse.escalation_chat_id), pulse.escalation_state_dir, "escalation"
-    elif tiers.get("TELEGRAM_GROUP_CHAT_ID") and tiers.get("TELEGRAM_STATE_DIR"):
-        chat, state_dir, source = tiers["TELEGRAM_GROUP_CHAT_ID"], tiers["TELEGRAM_STATE_DIR"], "tiers"
-        token = tiers.get(TELEGRAM_PLUGIN_TOKEN_VAR, "")
-    else:
-        chat = _own_chat(fleet, fleet.bots[fleet.manager])
-        if not chat:
-            return None  # no chat anywhere: there is nothing to send to
+    found = _alert_chat(fleet, manager_values)
+    if found is None:
+        return None  # no chat anywhere: there is nothing to send to
+    chat, state_dir, source = found
+    token: str | None = tiers.get(TELEGRAM_PLUGIN_TOKEN_VAR, "") if source == "tiers" else ""
+    if source is None:
         fit, _why = alert_sender_candidates(fleet, chat)
         for bot_id, state_dir in fit:
             token, answer = telegram.get(bot_id, ("", None))
@@ -788,18 +813,6 @@ def _alert_route(session: _Session, fleet, telegram: dict[str, tuple[str, Answer
     return AlertRoute(chat, sender, tiers, _telegram_chat(session, token, chat), source)
 
 
-def _route_names_a_chat(fleet, manager_values: dict) -> bool:
-    """Whether the alert chat check may ask Telegram with a token no bot's own
-    check sends: the escalation pair or the manager's tier pair
-    (``_alert_route``). Any other sender is a bot whose own check, and its
-    address, comes first."""
-    pulse = fleet.fleet_pulse
-    if pulse is not None and pulse.escalation_chat_id:
-        return True
-    chat, state = (manager_values.get(k) for k in ("TELEGRAM_GROUP_CHAT_ID", "TELEGRAM_STATE_DIR"))
-    return bool(chat is not None and chat.value and state is not None and state.value)
-
-
 @dataclass
 class FleetPlan:
     """Every request one key check will make, planned and not yet sent.
@@ -820,18 +833,17 @@ class FleetPlan:
 
     @property
     def hosts(self) -> tuple[str, ...]:
-        """The addresses the run may contact, status pages included (#1377)."""
-        hosts = {h for t in self.targets if t.run is not None and t.answer is None for h in t.hosts}
-        if _route_names_a_chat(self.fleet, self.manager_values):
+        """The addresses the run may contact, status pages included (#1377).
+        Any alert chat may be asked through Telegram (``_alert_chat``)."""
+        hosts = {h for t in self.targets if t.pending for h in t.hosts}
+        if _alert_chat(self.fleet, self.manager_values) is not None:
             hosts.add(_host(self.session.endpoints.telegram))
         return tuple(sorted(hosts))
 
     @property
     def answers_nothing(self) -> bool:
         """No bot needs a key the check answers, and the fleet names no alert chat."""
-        manager = self.fleet.bots.get(self.fleet.manager)
-        return (not self.targets and not _route_names_a_chat(self.fleet, self.manager_values)
-                and not (manager is not None and _own_chat(self.fleet, manager)))
+        return not self.targets and _alert_chat(self.fleet, self.manager_values) is None
 
     def run(self) -> FleetCheck:
         """Send each distinct request once, then test the alert chat, whose row
@@ -840,7 +852,7 @@ class FleetPlan:
 
         session, fleet, targets = self.session, self.fleet, self.targets
         answers: dict[tuple, Answer] = {}
-        jobs = {t.signature: t.run for t in targets if t.run is not None and t.answer is None}
+        jobs = {t.signature: t.run for t in targets if t.pending}
 
         def run(item):
             signature, job = item
@@ -877,23 +889,24 @@ class FleetPlan:
 
 def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
                table: dict[str, dict[str, Row]] | None = None,
-               resolve: Callable = env_tiers.resolve, gh: str | None | object = _FIND) -> FleetPlan:
+               resolve: Callable = env_tiers.resolve, gh: str | None | object = _FIND,
+               declared: dict | None = None) -> FleetPlan:
     """Plan a test of every key the fleet's bots need, each distinct request
     once, and of the alert chat. Nothing is sent until ``FleetPlan.run``.
+    ``declared`` is ``credentials.declared_and_resolved`` already read, as
+    ``host doctor`` reads it once for its rungs.
 
     Raises ``credentials.DeclarationsUnreadable`` when a bot's declarations
     cannot be read and ``env_tiers.ResolverUnavailable`` when its levels
     cannot: either way its keys would read as needing nothing (#2968).
     """
-    from .credentials import declared_and_resolved
-
     started = time.monotonic()
     session = _Session(endpoints, _gh_executable() if gh is _FIND else gh)
     table = load_table() if table is None else table
 
     targets: list[_Target] = []
     telegram_targets: dict[str, tuple[str, _Target]] = {}
-    read = declared_and_resolved(fleet, paths, resolve=resolve)
+    read = declared if declared is not None else declared_and_resolved(fleet, paths, resolve=resolve)
     for bot_id in sorted(fleet.bots):
         bot = fleet.bots[bot_id]
         declarations, values = read[bot_id]
@@ -926,10 +939,10 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
                 # Tested by the key whose check reads it (the App's ID under
                 # its private key): it takes that answer and opens no problem.
                 bot_targets.append(_Target(bot_id, decl.name, service, _level(res),
-                                           part_of=covered[decl.name], answer=None
-                                           if res is not None and res.value else _missing(res, decl.name)))
+                                           part_of=covered[decl.name],
+                                           answer=_missing(res, decl.name) if unset(res) else None))
             elif row is None:
-                answer = _missing(res, decl.name) if res is None or not res.value else \
+                answer = _missing(res, decl.name) if unset(res) else \
                     Answer("unknown", "Not checked: no check is written for this key")
                 bot_targets.append(_Target(bot_id, decl.name, service, _level(res),
                                            answer=answer, checked=False))
@@ -944,10 +957,9 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
     return FleetPlan(session, fleet, targets, telegram_targets, manager_values, started)
 
 
-def check_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
-                table: dict[str, dict[str, Row]] | None = None,
-                resolve: Callable = env_tiers.resolve, gh: str | None | object = _FIND) -> FleetCheck:
+def check_fleet(paths, fleet, **kwargs) -> FleetCheck:
     """Test every key the fleet's bots need, each distinct request once, and
-    the alert chat, whose row is the manager's: ``plan_fleet``, then its run.
-    Raises as ``plan_fleet`` does, before any request is sent."""
-    return plan_fleet(paths, fleet, endpoints=endpoints, table=table, resolve=resolve, gh=gh).run()
+    the alert chat, whose row is the manager's: ``plan_fleet`` (whose keyword
+    arguments it takes), then its run. Raises as ``plan_fleet`` does, before
+    any request is sent."""
+    return plan_fleet(paths, fleet, **kwargs).run()

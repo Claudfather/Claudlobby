@@ -55,7 +55,6 @@ from .known_values import (
     PROJECT_KEYS,
     RC_KILLING_ENV_VARS,
     VALID_TIERS,
-    closest_match,
     hint,
     is_known_model,
 )
@@ -748,10 +747,9 @@ def _validate_bots(
             )
         for area in bot.expertise:
             if paths.find_library_file("expertise", area, ".md") is None:
-                suggestion = closest_match(area, avail_expertise)
-                hint_text = f" — did you mean '{suggestion}'?" if suggestion else ""
                 report.errors.append(
-                    f"bot '{bot_name}': expertise '{area}' not found in overlay or base library{hint_text}"
+                    f"bot '{bot_name}': expertise '{area}' not found in overlay or base library"
+                    f"{hint(area, avail_expertise)}"
                 )
 
         # Voice (warn)
@@ -846,11 +844,10 @@ def _validate_bots(
         for mcp in bot.mcp:
             frag_path = paths.find_library_file("mcp", mcp.name, ".json")
             if frag_path is None:
-                suggestion = closest_match(mcp.name, avail_mcp)
-                hint_text = f" — did you mean '{suggestion}'?" if suggestion else ""
                 report.warn(
                     "mcp-missing",
-                    f"bot '{bot_name}': mcp fragment '{mcp.name}.json' not found — server will not be configured{hint_text}"
+                    f"bot '{bot_name}': mcp fragment '{mcp.name}.json' not found — server will not be configured"
+                    f"{hint(mcp.name, avail_mcp)}"
                 )
             else:
                 note = _mcp_deprecation(paths, mcp.name)
@@ -872,7 +869,7 @@ def _validate_bots(
                 if contract.get("tools") and not integration_tool_grants(
                     paths, mcp.name
                 ):
-                    hint_text = (
+                    remedy = (
                         f"mirror its read_only_tools as exact mcp__{mcp.name}__<tool> entries"
                         if contract.get("read_only_tools") is not None
                         else f'add tool_grants: ["mcp__{mcp.name}__*"]'
@@ -881,7 +878,7 @@ def _validate_bots(
                         "grant-migration",
                         f"bot '{bot_name}': mcp '{mcp.name}' grants tools via _permissions_contract "
                         f"but the paired integration '{mcp.name}.md' has no tool_grants — the grant "
-                        f"won't migrate ({hint_text})"
+                        f"won't migrate ({remedy})"
                     )
 
         # Authored tiers only: an operator's os.environ is not fleet config.
@@ -975,8 +972,6 @@ def _validate_bots(
         # would void the guarantee for both.
         for var_name, source in sorted(bot.credential_sources.items()):
             if source not in KNOWN_CREDENTIAL_SOURCES:
-                # `hint` is the imported known_values helper. Text hints in this
-                # function are named `hint_text`, so nothing here rebinds it (#1817).
                 known = ", ".join(sorted(KNOWN_CREDENTIAL_SOURCES))
                 report.errors.append(
                     f"bot '{bot_name}': credential_sources['{var_name}'] = "
@@ -1154,10 +1149,9 @@ def _validate_bots(
         for tool_entry in bot.tools:
             tool_dir = paths.find_library_dir("tools", tool_entry.name)
             if tool_dir is None:
-                suggestion = closest_match(tool_entry.name, avail_tools)
-                hint_text = f" — did you mean '{suggestion}'?" if suggestion else ""
                 report.errors.append(
-                    f"bot '{bot_name}': tool '{tool_entry.name}' not in any library/tools/{hint_text}"
+                    f"bot '{bot_name}': tool '{tool_entry.name}' not in any library/tools/"
+                    f"{hint(tool_entry.name, avail_tools)}"
                 )
                 continue
             try:
@@ -1384,11 +1378,9 @@ def _validate_bots(
 
         # Model validation (warn + pass-through)
         if bot.model and not is_known_model(bot.model):
-            suggestion = closest_match(bot.model, KNOWN_MODELS)
-            hint_text = f" — did you mean '{suggestion}'?" if suggestion else ""
             report.warn(
                 "model-unknown",
-                f"bot '{bot_name}': model '{bot.model}' not in known models{hint_text}. "
+                f"bot '{bot_name}': model '{bot.model}' not in known models{hint(bot.model, KNOWN_MODELS)}. "
                 f"Known: {', '.join(sorted(KNOWN_MODELS))}. "
                 f"Passing through as-is (may be a new model)."
             )
@@ -1400,11 +1392,10 @@ def _validate_bots(
                 ("escalate_to", bot.model_strategy.escalate_to),
             ]:
                 if val and not is_known_model(val):
-                    suggestion = closest_match(val, KNOWN_MODELS)
-                    hint_text = f" — did you mean '{suggestion}'?" if suggestion else ""
                     report.warn(
                         "model-unknown",
-                        f"bot '{bot_name}': model_strategy.{field_name} '{val}' not in known models{hint_text}"
+                        f"bot '{bot_name}': model_strategy.{field_name} '{val}' not in known models"
+                        f"{hint(val, KNOWN_MODELS)}"
                     )
 
         # Hook event keys, and hook commands under the retired root lib/ (warn).
@@ -1421,11 +1412,9 @@ def _validate_bots(
                         f"$CLAUDLOBBY_NATIVE_DIR copy, so both run (#2062)"
                     )
             if event not in KNOWN_HOOK_EVENTS:
-                suggestion = closest_match(event, KNOWN_HOOK_EVENTS)
-                hint_text = f" — did you mean '{suggestion}'?" if suggestion else ""
                 report.warn(
                     "hook-unknown",
-                    f"bot '{bot_name}': hook event '{event}' not recognized{hint_text}. "
+                    f"bot '{bot_name}': hook event '{event}' not recognized{hint(event, KNOWN_HOOK_EVENTS)}. "
                     f"Known events: {', '.join(sorted(KNOWN_HOOK_EVENTS))}. "
                     f"This hook will be silently ignored by Claude Code."
                 )
@@ -1579,18 +1568,13 @@ def _validate_bots(
                 # A renamed-away skill names its successor; a similarity match
                 # misses /claudna:implement-plan -> /claudna:build (#2543).
                 renamed = CLAUDNA_SKILL_RENAMES.get(ar.skill)
-                suggestion = closest_match(ar.skill, AUTO_ELIGIBLE_SKILLS)
-                if renamed:
-                    hint_text = f" — clauDNA renamed it to '{renamed}'"
-                elif suggestion:
-                    hint_text = f" — did you mean '{suggestion}'?"
-                else:
-                    hint_text = ""
+                suffix = (f" — clauDNA renamed it to '{renamed}'" if renamed
+                          else hint(ar.skill, AUTO_ELIGIBLE_SKILLS))
                 report.warn(
                     "autonomous-runner",
                     f"bot '{bot_name}': autonomous_runner.skill '{ar.skill}' is not on the "
                     f"--auto-eligible list — the wrapper will still invoke it, but unknown "
-                    f"clauDNA skills may not emit a structured result{hint_text}"
+                    f"clauDNA skills may not emit a structured result{suffix}"
                 )
 
             if not _CADENCE_RE.match(ar.cadence):
@@ -1970,10 +1954,9 @@ def _validate_sweep(fleet: FleetConfig, report: ValidationReport) -> None:
     if not sweep.owner_bot:
         report.errors.append("sweep.owner_bot is required when sweep is enabled")
     elif sweep.owner_bot not in fleet.bots:
-        suggestion = closest_match(sweep.owner_bot, set(fleet.bots))
-        hint = f" — did you mean '{suggestion}'?" if suggestion else ""
         report.errors.append(
-            f"sweep.owner_bot '{sweep.owner_bot}' is not a bot in this fleet{hint}"
+            f"sweep.owner_bot '{sweep.owner_bot}' is not a bot in this fleet"
+            f"{hint(sweep.owner_bot, set(fleet.bots))}"
         )
 
     # Repos: an explicit sweep.repos list OR the owner's scope.repos must exist,

@@ -85,6 +85,11 @@ class Group:
     #: The bots whose answer fails, which a problem names.
     affected: tuple[str, ...]
 
+    @property
+    def named(self) -> str:
+        """The key and its level, as every message names them."""
+        return f"{self.label} ({self.where})"
+
 
 @dataclass(frozen=True)
 class Episode:
@@ -190,7 +195,7 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str) -> li
         open_ = problem is not None and problem.open
         if g.state == "failing":
             bots = g.affected
-            body = f"{g.label} ({g.where}): {g.detail}. Bots: {_names(bots)}. To fix: {_fix(g, fleet)}."
+            body = f"{g.named}: {g.detail}. Bots: {_names(bots)}. To fix: {_fix(g, fleet)}."
             if not open_:
                 notices.append(Notice(OPENED, g, now, 0, f"Key problem since {_when(now)}: {body}", bots))
             else:
@@ -200,7 +205,7 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str) -> li
                                           f"Key problem, still open after {_days(days)}: {body}"))
         elif g.state == "works" and open_:
             notices.append(Notice(RECOVERED, g, problem.since, problem.reminders,
-                                  f"Key problem ended: {g.label} ({g.where}) works again. "
+                                  f"Key problem ended: {g.named} works again. "
                                   f"It was open since {_when(problem.since)}.", g.bots))
         elif g.state == "unverified":
             since = record.last_definite.get(g.problem)
@@ -212,7 +217,7 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str) -> li
             if days >= reminder_due(reminders):
                 notices.append(Notice(UNVERIFIED, g, since, reminders + 1,
                                       f"Not verified since {_when(since)} ({_days(days)}): "
-                                      f"{g.label} ({g.where}). "
+                                      f"{g.named}. "
                                       f"{g.detail}. No answer is no evidence the key is dead."))
     checked = {g.problem for g in groups}
     for identity, problem in sorted(record.problems.items()):
@@ -223,7 +228,7 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str) -> li
             gone = _gone(identity, problem.data)
             paused = tuple(b for b in problem.data.get("bots") or () if isinstance(b, str))
             notices.append(Notice(RECOVERED, gone, problem.since, problem.reminders,
-                                  f"Key problem closed: {gone.label} ({gone.where}) is no longer "
+                                  f"Key problem closed: {gone.named} is no longer "
                                   f"used by any bot at that level. It was open since "
                                   f"{_when(problem.since)}.", paused))
     return notices
@@ -303,6 +308,23 @@ def _episodes(events: list[tuple[str, dict]]) -> tuple[dict[str, Episode], dict[
     return problems, unverified
 
 
+def _read_plane(root, read: Callable):
+    """``read(conn)`` on a read-only Plane connection, closed after. Raises
+    ``RecordUnusable`` when the Plane cannot be opened or read, never
+    answering for it."""
+    from .plane.db import open_ro
+
+    conn, why = open_ro(root)
+    if conn is None:
+        raise RecordUnusable(why or "the Plane cannot be opened")
+    try:
+        return read(conn)
+    except (sqlite3.Error, RuntimeError) as exc:
+        raise RecordUnusable(f"the Plane cannot be read: {exc}") from exc
+    finally:
+        conn.close()
+
+
 def read_record(root, fleet: str, *, samples: bool = True) -> Record:
     """The newest problem and no-answer record of each identity in ``fleet``,
     and, with ``samples``, when each was last answered definitely and first
@@ -310,19 +332,12 @@ def read_record(root, fleet: str, *, samples: bool = True) -> Record:
     samples). Raises ``RecordUnusable`` when the Plane cannot answer: an
     unreadable record is never read as an empty one, which would open every
     problem again."""
-    from .plane.db import open_ro
-
-    conn, why = open_ro(root)
-    if conn is None:
-        raise RecordUnusable(why or "the Plane cannot be opened")
-    try:
+    def read(conn):
         uid = _fleet_uid(conn, fleet)
-        events = _records(conn, uid)
         seen = conn.execute(_SAMPLES_SQL, (uid,)).fetchall() if uid and samples else []
-    except (sqlite3.Error, RuntimeError) as exc:
-        raise RecordUnusable(f"the Plane cannot be read: {exc}") from exc
-    finally:
-        conn.close()
+        return _records(conn, uid), seen
+
+    events, seen = _read_plane(root, read)
     problems, unverified = _episodes(events)
     last_definite = {p: d for p, d in ((p, _from_julian(day)) for p, day, _ in seen) if p and d}
     first_seen = {p: d for p, d in ((p, _from_julian(day)) for p, _, day in seen) if p and d}
@@ -380,18 +395,11 @@ def last_run(root, fleet: str) -> LastRun | None:
     ``KeyResult`` per sample, or None when no check has recorded one. Raises
     ``RecordUnusable`` when the Plane cannot answer, never reading that as no
     run. ``host doctor`` reads it, so it shows the job's own answers."""
-    from .plane.db import open_ro
-
-    conn, why = open_ro(root)
-    if conn is None:
-        raise RecordUnusable(why or "the Plane cannot be opened")
-    try:
+    def read(conn):
         uid = _fleet_uid(conn, fleet)
-        rows = conn.execute(_LAST_RUN_SQL, (uid, uid)).fetchall() if uid else []
-    except (sqlite3.Error, RuntimeError) as exc:
-        raise RecordUnusable(f"the Plane cannot be read: {exc}") from exc
-    finally:
-        conn.close()
+        return conn.execute(_LAST_RUN_SQL, (uid, uid)).fetchall() if uid else []
+
+    rows = _read_plane(root, read)
     results = []
     prefix = f"bot:{fleet}/"
     for alias, _at, value in rows:
@@ -489,7 +497,7 @@ def report(context, check: FleetCheck, *, now: datetime | None = None,
     sent = []
     if unusable is not None:
         failing = [g for g in groups if g.state == "failing"]
-        listed = "; ".join(f"{g.label} ({g.where}): {g.detail}" for g in failing) or "no key fails"
+        listed = "; ".join(f"{g.named}: {g.detail}" for g in failing) or "no key fails"
         text = (f"Key check: the record of key problems could not be used ({unusable}), so no "
                 f"problem can be opened, reminded or ended until it can. Failing now: {listed}.")
         sent.append(notify(context, check, "key_record_unusable", text))
@@ -507,8 +515,8 @@ def _bot_text(notice: Notice) -> str:
     g = notice.group
     if notice.event == RECOVERED:
         now = "is no longer used at that level" if g.state == "gone" else "works again"
-        return f"[key problem ended] {g.label} ({g.where}) {now}. Take up the work you paused for it."
-    return (f"[key problem] {g.label} ({g.where}) does not work: {g.detail}. "
+        return f"[key problem ended] {g.named} {now}. Take up the work you paused for it."
+    return (f"[key problem] {g.named} does not work: {g.detail}. "
             "Pause the work that needs it; you will be told when it works again.")
 
 

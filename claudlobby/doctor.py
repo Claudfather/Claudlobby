@@ -79,56 +79,78 @@ class DoctorReport:
 # ----------------------------------------------------------------------
 
 
+def _shown(items: list[str], n: int, sep: str = ", ") -> str:
+    """The first ``n`` items, and how many more there are."""
+    return sep.join(items[:n]) + (f" (+{len(items) - n} more)" if len(items) > n else "")
+
+
 def _listed(label: str, found: dict[str, list[str]]) -> str:
     """``N label: A (for x, y), B (for z)``, the first five named."""
     named = [f"{what} (for {', '.join(bots)})" for what, bots in sorted(found.items())]
-    more = f" (+{len(named) - 5} more)" if len(named) > 5 else ""
-    return f"{len(named)} {label}: {', '.join(named[:5])}{more}"
+    return f"{len(named)} {label}: {_shown(named, 5)}"
 
 
-def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
-    """Every value each bot declares it needs, resolved through the four `.env`
-    levels its session starts with: host, root, fleet and the bot's own.
+@dataclass(frozen=True)
+class _Declared:
+    """Each bot's declarations and resolved `.env` levels
+    (`credentials.declared_and_resolved`), or why they could not be read. One
+    doctor run reads them once, for `env-vars` and `credentials`."""
 
-    Missing and empty keys are reported in the same run (#1661, #1662). The
-    operator's shell is not a level, since no bot reads it, so a value only
-    there is still missing and the line says where it is. The declarations and
-    levels are the ones the key check reads (`credentials.declared_and_resolved`).
-    """
+    read: dict | None
+    why: str = ""
+
+
+def _read_declared(fleet: FleetConfig, paths: Paths) -> _Declared:
     from .credentials import DeclarationsUnreadable, declared_and_resolved
     from .env_tiers import ResolverUnavailable
 
     try:
-        read = declared_and_resolved(fleet, paths)
+        return _Declared(declared_and_resolved(fleet, paths))
     except DeclarationsUnreadable as exc:
-        report.add("env-vars", "warn", f"{exc}, so no key was read")
-        return
+        # Named, rather than read as a bot that declares nothing (#2968).
+        return _Declared(None, f"{exc}, so no key was read")
     except ResolverUnavailable as exc:
-        report.add("env-vars", "warn", f"the .env levels cannot be read, so no key was read: {exc}")
-        return
+        # Nor is an unreadable level an empty one.
+        return _Declared(None, f"the .env levels cannot be read, so no key was read: {exc}")
 
+
+def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport,
+                   declared: _Declared | None = None) -> None:
+    """Every value each bot declares it needs, resolved through the four `.env`
+    levels its session starts with: host, root, fleet and the bot's own.
+
+    Missing and empty keys are reported in the same run (#1661, #1662), and
+    either fails the rung: a bot runs without an empty key as without a missing
+    one (`credentials.unset`, the key check's own rule). The operator's shell
+    is not a level, since no bot reads it, so a value only there is still
+    missing and the line says where it is.
+    """
+    from .credentials import unset
+
+    declared = declared if declared is not None else _read_declared(fleet, paths)
+    if declared.read is None:
+        report.add("env-vars", "warn", declared.why)
+        return
     names: set[str] = set()
-    missing: dict[str, list[str]] = {}
-    empty: dict[str, list[str]] = {}
-    for bot_id, (declarations, values) in read.items():
+    found: dict[str, dict[str, list[str]]] = {"missing": {}, "empty": {}}
+    for bot_id, (declarations, values) in declared.read.items():
         for decl in declarations:
             names.add(decl.name)
             res = values.get(decl.name)
-            if res is None:
+            state = unset(res)
+            if state == "missing":
                 shell = ", set only in your shell" if os.environ.get(decl.name) else ""
-                missing.setdefault(f"{decl.name} ({decl.origin}{shell})", []).append(bot_id)
-            elif res.value == "":
+                found[state].setdefault(f"{decl.name} ({decl.origin}{shell})", []).append(bot_id)
+            elif state == "empty":
                 where = f"bot {bot_id}" if res.tier == "bot" else res.tier
-                empty.setdefault(f"{decl.name} ({decl.origin}, set empty at the {where} level)",
-                                 []).append(bot_id)
-
-    found = [_listed("missing", missing)] if missing else []
-    found += [_listed("empty", empty)] if empty else []
-    if found:
-        report.add("env-vars", "fail" if missing else "warn", "; ".join(found))
+                found[state].setdefault(f"{decl.name} ({decl.origin}, set empty at the {where} level)",
+                                        []).append(bot_id)
+    listed = [_listed(state, keys) for state, keys in found.items() if keys]
+    if listed:
+        report.add("env-vars", "fail", "; ".join(listed))
     else:
         report.add("env-vars", "pass",
-                   f"{len(names)} contracted vars present for {len(read)} bot(s)")
+                   f"{len(names)} contracted vars present for {len(declared.read)} bot(s)")
 
 
 # ----------------------------------------------------------------------
@@ -337,19 +359,16 @@ def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> 
                 npx.append(f"{bot.bot_id}/{name} ({how.spec or 'no package'}: {how.reason})")
                 fixable = fixable or how.reason == launch.NOT_INSTALLED
 
-    def shown(items: list[str], n: int) -> str:
-        return ", ".join(items[:n]) + (f" (+{len(items) - n} more)" if len(items) > n else "")
-
     if before:
         report.add("mcp-launch", "warn",
                    f"{len(before)} server(s) composed before the connector launcher start as"
-                   f" before until the next activation: {shown(before, 6)}")
+                   f" before until the next activation: {_shown(before, 6)}")
     if npx:
         fix = (" — run `claudlobby --fleet <fleet> host cache warm` (the daily reload also"
                " runs it when a copy is missing)" if fixable else "")
         report.add("mcp-launch", "warn",
                    f"{len(npx)} server(s) will start through npx, which keeps an npm process"
-                   f" resident beside each: {shown(npx, 6)}{fix}")
+                   f" resident beside each: {_shown(npx, 6)}{fix}")
     elif local:
         report.add("mcp-launch", "pass",
                    f"{local} local server(s) start through the connector launcher, none through npx")
@@ -469,14 +488,6 @@ def check_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> No
 # ----------------------------------------------------------------------
 
 
-def _ago(at: datetime, now: datetime) -> str:
-    minutes = max(0, int((now - at).total_seconds() // 60))
-    if minutes < 120:
-        return f"{minutes} min ago"
-    hours = minutes // 60
-    return f"{hours} h ago" if hours < 48 else f"{hours // 24} days ago"
-
-
 def _key_rung(groups) -> tuple[str, str]:
     """The rung's status and what it names, from the key check's answers
     grouped as the job groups them (`key_problems.group_results`): each failing
@@ -484,7 +495,7 @@ def _key_rung(groups) -> tuple[str, str]:
     check. A failing key fails the rung; a key with no answer warns, since no
     answer is no evidence the key is dead."""
     def line(g) -> str:
-        return f"{g.label} ({g.where}): {g.result}" + (f", {g.detail}" if g.detail else "")
+        return f"{g.named}: {g.result}" + (f", {g.detail}" if g.detail else "")
 
     failing = [g for g in groups if g.state == "failing"]
     unverified = [g for g in groups if g.state == "unverified"]
@@ -499,27 +510,22 @@ def _key_rung(groups) -> tuple[str, str]:
     return ("fail" if failing else "warn" if unverified else "pass"), "; ".join(parts)
 
 
-def _plan_keys(fleet: FleetConfig, paths: Paths, plan) -> tuple[object | None, str]:
+def _plan_keys(fleet: FleetConfig, paths: Paths, declared: _Declared | None):
     """The key check's plan (`key_checks.plan_fleet`), which sends nothing, or
     None and why it could not be made."""
-    from .credentials import DeclarationsUnreadable
-    from .env_tiers import ResolverUnavailable
     from .key_checks import plan_fleet
 
+    declared = declared if declared is not None else _read_declared(fleet, paths)
+    if declared.read is None:
+        return None, declared.why
     try:
-        return (plan or plan_fleet)(paths, fleet), ""
-    except DeclarationsUnreadable as exc:
-        # Named, rather than read as a bot that declares nothing (#2968).
-        return None, f"{exc}, so no key was read"
-    except ResolverUnavailable as exc:
-        # Nor is an unreadable level an empty one.
-        return None, f"the .env levels cannot be read, so no key was read: {exc}"
+        return plan_fleet(paths, fleet, declared=declared.read), ""
     except Exception as exc:  # noqa: BLE001 - a health command never crashes
         return None, f"the key check could not be planned ({type(exc).__name__})"
 
 
 def check_credentials(fleet: FleetConfig, paths: Paths, report: DoctorReport, *,
-                      live: bool = False, notice=None, plan=None, read=None) -> None:
+                      live: bool = False, declared: _Declared | None = None) -> None:
     """The fleet's keys, as the one key check answers them (#3400, part 2c).
 
     By default this reads what the newest check recorded in the Plane, the
@@ -529,27 +535,25 @@ def check_credentials(fleet: FleetConfig, paths: Paths, report: DoctorReport, *,
     which sends nothing, so a fleet with no key to check passes and any other
     warns.
 
-    With `live` it runs the key check now. It first names the addresses it may
-    contact (`notice`, stderr by default), then tests only the keys the fleet's
-    bots declare, never a value that is only in the operator's shell (#1377).
-    Nothing is recorded and no one is told: `host credentials check` is the
-    door that records.
-
-    `plan` and `read` replace `key_checks.plan_fleet` and
-    `key_problems.last_run` in tests.
+    With `live` it runs the key check now. It first prints the addresses it
+    may contact to stderr, then tests only the keys the fleet's bots declare,
+    never a value that is only in the operator's shell (#1377). Nothing is
+    recorded and no one is told: `host credentials check` is the door that
+    records.
     """
-    from .key_problems import RecordUnusable, group_results, last_run
+    from .key_problems import RecordUnusable, _when, group_results, last_run
+    from .uptime import _fmt_duration
 
     if live:
-        planned, why = _plan_keys(fleet, paths, plan)
+        planned, why = _plan_keys(fleet, paths, declared)
         if planned is None:
             report.add("credentials", "warn", why)
             return
         hosts = planned.hosts
-        (notice or (lambda text: print(text, file=sys.stderr, flush=True)))(
-            f"host doctor --live: testing the keys fleet {fleet.name} declares; "
-            + (f"contacting {', '.join(hosts)}" if hosts
-               else "no key has a check to run, so no provider is contacted"))
+        print(f"host doctor --live: testing the keys fleet {fleet.name} declares; "
+              + (f"contacting {', '.join(hosts)}" if hosts
+                 else "no key has a check to run, so no provider is contacted"),
+              file=sys.stderr, flush=True)
         try:
             found = planned.run()
         except Exception as exc:  # noqa: BLE001 - a health command never crashes
@@ -562,18 +566,17 @@ def check_credentials(fleet: FleetConfig, paths: Paths, report: DoctorReport, *,
         return
 
     try:
-        run, why = (read or last_run)(paths.root, fleet.name), ""
+        run, why = last_run(paths.root, fleet.name), ""
     except RecordUnusable as exc:
         run, why = None, f"the key check's record cannot be read ({exc})"
     except Exception as exc:  # noqa: BLE001 - a health command never crashes
         run, why = None, f"the key check's record cannot be read ({type(exc).__name__})"
     if run is not None:
         status, detail = _key_rung(group_results(run.results))
-        when = run.at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        report.add("credentials", status,
-                   f"recorded {when} ({_ago(run.at, datetime.now(timezone.utc))}): {detail}")
+        age = _fmt_duration(max(0.0, (datetime.now(timezone.utc) - run.at).total_seconds()))
+        report.add("credentials", status, f"recorded {_when(run.at)} ({age} ago): {detail}")
         return
-    planned, unplanned = _plan_keys(fleet, paths, plan)
+    planned, unplanned = _plan_keys(fleet, paths, declared)
     if planned is not None and planned.answers_nothing:
         report.add("credentials", "pass", "no bot of this fleet needs a key the key check answers, "
                                           "and the fleet names no alert chat")
@@ -615,11 +618,10 @@ def _claudron_doctor(vault: str, state: VaultMigrationState) -> list[tuple[str, 
     if state.status == "unknown":
         rows = [(name, "warn", state.detail + tail)]
     elif state.status == "pending":
-        shown = ", ".join(f"{ident} ({title})" for ident, title in state.pending[:4])
-        more = f" (+{len(state.pending) - 4} more)" if len(state.pending) > 4 else ""
+        shown = _shown([f"{ident} ({title})" for ident, title in state.pending], 4)
         count = len(state.pending) or len(of("D001"))
         rows = [(name, "warn", (
-            f"{vault}: {fmt}: {count} migration(s) pending: {shown or 'see D001'}{more} — a "
+            f"{vault}: {fmt}: {count} migration(s) pending: {shown or 'see D001'} — a "
             f"human applies them with `claudron doctor --vault {vault} --fix`; claudlobby "
             f"never runs it{tail}"
         ))]
@@ -853,7 +855,7 @@ def check_workstream_residual(fleet: FleetConfig, paths: Paths, report: DoctorRe
             "workstream registry",
             "fail",
             f"{len(missing)} row(s) in {resid.name} the plane does not hold"
-            f" ({', '.join(missing[:3])}{', ...' if len(missing) > 3 else ''})"
+            f" ({_shown(missing, 3)})"
             f" -- run `claudlobby --fleet {fleet.name} migration workstreams --apply`",
         )
     else:
@@ -1089,9 +1091,7 @@ def check_delivery(
     detail = coverage + " — " + "; ".join(bounds)
     if findings:
         report.add("delivery", "warn",
-                   f"{len(findings)} undelivered: " + " | ".join(findings[:4])
-                   + (f" (+{len(findings) - 4} more)" if len(findings) > 4 else "")
-                   + f" — bounds: {detail}")
+                   f"{len(findings)} undelivered: {_shown(findings, 4, ' | ')} — bounds: {detail}")
     elif not_clean:
         # NO FINDINGS IS NOT A PASS WHEN COVERAGE WAS SHORT. An earlier version
         # reported `pass` here on the reasoning that "no findings is still a
@@ -1103,9 +1103,8 @@ def check_delivery(
         report.add("delivery", "warn",
                    f"nothing undelivered IN WHAT WAS CHECKED, but "
                    f"{len(not_clean)} repo(s) were not fully checked "
-                   f"({', '.join(sorted(not_clean)[:3])}"
-                   + (", …" if len(not_clean) > 3 else "")
-                   + f") — this is not a clean answer for those — bounds: {detail}")
+                   f"({_shown(sorted(not_clean), 3)}) — this is not a clean answer for those"
+                   f" — bounds: {detail}")
     else:
         report.add("delivery", "pass", f"nothing undelivered — bounds: {detail}")
 
@@ -1290,13 +1289,15 @@ def run_doctor(fleet: FleetConfig, paths: Paths, *,
     check_switches(fleet, paths, report)
     check_session_export(fleet, paths, report)
     check_ignition(fleet, paths, report, doors=doors)
-    check_env_vars(fleet, paths, report)
+    # Each bot's declarations and levels, read once for both rungs that need them.
+    declared = _read_declared(fleet, paths)
+    check_env_vars(fleet, paths, report, declared)
     check_mcp_configs(fleet, paths, report)
     check_mcp_packages(fleet, paths, report)
     check_npx_cache(paths, report)
     check_mcp_launch(fleet, paths, report)
     check_services(fleet, paths, report)
-    check_credentials(fleet, paths, report, live=live)
+    check_credentials(fleet, paths, report, live=live, declared=declared)
     check_claudron(fleet, paths, report, migration_reader=migration_reader)
     check_workstream_residual(fleet, paths, report)
     return report

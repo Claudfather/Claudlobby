@@ -30,7 +30,7 @@ from claudlobby.doctor import (
 )
 from tests.package_fixtures import source_package
 from tests.fixtures.current_runtime import current_runtime  # noqa: F401
-from tests.test_key_checks import fake  # noqa: F401 - the local fake provider
+from tests.fixtures.fake_provider import fake  # noqa: F401 - the local fake provider
 from claudlobby.paths import Paths
 
 REPO = Path(__file__).resolve().parent.parent
@@ -185,13 +185,15 @@ class TestCheckEnvVars:
             "1 missing: GITHUB_PAT (mcp/github) (for worker); "
             "1 empty: ACME_TOKEN (mcp/acme, set empty at the bot worker level) (for worker)")
 
-    def test_an_empty_key_alone_warns(self, doctor_fleet, tmp_path, monkeypatch):
+    def test_an_empty_key_fails_as_a_missing_one_does(self, doctor_fleet, tmp_path, monkeypatch):
+        """The bot runs without an empty key as without a missing one, which
+        is how the key check reads it too (`credentials.unset`)."""
         root, _, paths = doctor_fleet
         fleet = self._declare_acme(root)
         home = self._home(tmp_path, monkeypatch)
         (home / ".env").write_text("export GITHUB_PAT=ghp_xxxxxxxxxxxxxxxxxxxx\nexport ACME_TOKEN=\n")
         row = self._run(fleet, paths)
-        assert row.status == "warn"
+        assert row.status == "fail"
         assert row.detail == "1 empty: ACME_TOKEN (mcp/acme, set empty at the host level) (for worker)"
 
     def test_a_value_only_in_the_shell_is_missing_and_says_where_it_is(self, doctor_fleet,
@@ -315,11 +317,20 @@ class TestFormatReport:
 
 
 class TestRunDoctor:
-    def test_returns_report_with_all_checks(self, doctor_fleet, monkeypatch):
+    def test_returns_report_with_all_checks(self, doctor_fleet, tmp_path, monkeypatch):
+        from claudlobby import credentials
+
         _, fleet, paths = doctor_fleet
+        TestCheckEnvVars._home(tmp_path, monkeypatch)
         monkeypatch.setenv("GITHUB_PAT", "ghp_test123")
         monkeypatch.delenv("FLEET_NAME", raising=False)
+        reads = []
+        real = credentials.declared_and_resolved
+        monkeypatch.setattr(credentials, "declared_and_resolved",
+                            lambda *a, **k: reads.append(a) or real(*a, **k))
         report = run_doctor(fleet, paths)
+        # env-vars and credentials share one read of the declarations and levels.
+        assert len(reads) == 1
         check_names = [c.name for c in report.checks]
         assert "fleet-yaml" in check_names
         assert "env-vars" in check_names
@@ -1002,11 +1013,27 @@ class TestTheCredentialsRungReadsTheKeyCheck:
     contacts no provider unless `--live` asks. With `--live` it names the
     addresses first and tests only what the fleet's bots declare (#1377).
 
-    The provider is a local fake (`tests/test_key_checks.py`); the record is a
-    real Plane written by the job's own door, `key_problems.report`.
+    The provider is a local fake (`tests/fixtures/fake_provider.py`); the
+    record is a real Plane written by the job's own door,
+    `key_problems.report`.
     """
 
     T0 = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
+    #: Nothing to plan from: the rung reads only what each case names.
+    NOTHING = doctor_module._Declared({})
+
+    @staticmethod
+    def _run_answers():
+        """One run's answers: a key two bots share that is refused, one that
+        works, and one with no check written for it."""
+        from claudlobby.key_checks import KeyResult
+
+        dead = ("LINEAR_API_KEY", "linear", "fleet", "rejected",
+                "HTTP 401: the provider refused the key", None, True, None)
+        return (KeyResult("worker", *dead), KeyResult("writer", *dead),
+                KeyResult("manager", "RAILWAY_TOKEN", "railway", "bot", "works", "HTTP 200"),
+                KeyResult("manager", "SHOP_ID", "shopify", "fleet", "unknown",
+                          "Not checked: no check is written for this key", None, False))
 
     @staticmethod
     def _no_network(monkeypatch):
@@ -1048,26 +1075,16 @@ class TestTheCredentialsRungReadsTheKeyCheck:
             self, tmp_path, monkeypatch):
         from types import SimpleNamespace
 
-        from claudlobby.key_checks import KeyResult
         from tests.plane_fixtures import plane_root
 
         root = plane_root(tmp_path, initialize=True)
-        dead = ("LINEAR_API_KEY", "linear", "fleet", "rejected", "HTTP 401: the provider refused the key",
-                None, True, None)
-        self._record(root, KeyResult("worker", *dead), KeyResult("writer", *dead),
-                     KeyResult("manager", "RAILWAY_TOKEN", "railway", "bot", "works", "HTTP 200"),
-                     KeyResult("manager", "SHOP_ID", "shopify", "fleet", "unknown",
-                               "Not checked: no check is written for this key", None, False))
-        job = self._record(root, KeyResult("worker", *dead), KeyResult("writer", *dead),
-                           KeyResult("manager", "RAILWAY_TOKEN", "railway", "bot", "works", "HTTP 200"),
-                           KeyResult("manager", "SHOP_ID", "shopify", "fleet", "unknown",
-                                     "Not checked: no check is written for this key", None, False),
-                           at=self.T0.replace(minute=45))
+        self._record(root, *self._run_answers())
+        job = self._record(root, *self._run_answers(), at=self.T0.replace(minute=45))
         self._no_network(monkeypatch)
         monkeypatch.setattr("claudlobby.key_checks.plan_fleet", lambda *a, **k: pytest.fail(
             "a recorded answer needs no plan"))
 
-        row = self._rung(SimpleNamespace(name="f"), SimpleNamespace(root=root))
+        row = self._rung(SimpleNamespace(name="f"), SimpleNamespace(root=root), declared=self.NOTHING)
 
         # The job's own grouping of the same answers decides the rung.
         (failing,) = [g for g in job.groups if g.state == "failing"]
@@ -1075,29 +1092,26 @@ class TestTheCredentialsRungReadsTheKeyCheck:
         assert row.status == "fail"
         assert row.detail.startswith("recorded 2026-12-01 09:45 UTC (")
         assert row.detail.endswith(
-            "1 failing: LINEAR_API_KEY (fleet): rejected, HTTP 401: the provider refused the key "
+            " ago): 1 failing: LINEAR_API_KEY (fleet): rejected, HTTP 401: the provider refused the key "
             "[worker, writer]; 1 work, 1 not checked")
 
     def test_a_record_of_working_keys_passes(self, tmp_path, monkeypatch):
         from types import SimpleNamespace
 
-        from claudlobby.key_checks import KeyResult
         from tests.plane_fixtures import plane_root
 
         root = plane_root(tmp_path, initialize=True)
-        self._record(root, KeyResult("worker", "RAILWAY_TOKEN", "railway", "bot", "works", "HTTP 200"))
+        self._record(root, self._run_answers()[2])
         self._no_network(monkeypatch)
-        row = self._rung(SimpleNamespace(name="f"), SimpleNamespace(root=root))
+        row = self._rung(SimpleNamespace(name="f"), SimpleNamespace(root=root), declared=self.NOTHING)
         assert row.status == "pass"
-        assert row.detail.endswith(": 1 work, 0 not checked")
+        assert row.detail.endswith(" ago): 1 work, 0 not checked")
 
     def test_no_record_warns_and_names_the_live_check(self, doctor_fleet, tmp_path, monkeypatch):
         """The fleet needs GITHUB_PAT and nothing has checked it: a warning,
         never a guess, and still no provider contacted."""
         _, fleet, paths = doctor_fleet
-        home = tmp_path / "home"
-        home.mkdir()
-        monkeypatch.setenv("HOME", str(home))
+        TestCheckEnvVars._home(tmp_path, monkeypatch)
         self._no_network(monkeypatch)
         row = self._rung(fleet, paths)
         assert row.status == "warn"
@@ -1112,22 +1126,26 @@ class TestTheCredentialsRungReadsTheKeyCheck:
         def unreadable(root, fleet):
             raise RecordUnusable("the Plane cannot be opened")
 
+        monkeypatch.setattr("claudlobby.key_problems.last_run", unreadable)
+        monkeypatch.setattr("claudlobby.key_checks.plan_fleet",
+                            lambda paths, fleet, **kw: SimpleNamespace(answers_nothing=True))
         self._no_network(monkeypatch)
         row = self._rung(SimpleNamespace(name="solo"), SimpleNamespace(root=Path("/nonexistent")),
-                         read=unreadable,
-                         plan=lambda paths, fleet: SimpleNamespace(answers_nothing=True))
+                         declared=self.NOTHING)
         assert (row.status, row.detail) == (
             "pass", "no bot of this fleet needs a key the key check answers, "
                     "and the fleet names no alert chat")
 
     def test_live_names_the_addresses_first_and_tests_only_declared_keys(
             self, fake, tmp_path, monkeypatch):
+        import io
+        import sys
         from functools import partial
         from types import SimpleNamespace
 
+        from claudlobby import key_checks
         from claudlobby.config import FleetConfig
-        from claudlobby.key_checks import plan_fleet
-        from tests.test_key_checks import Estate, decl, endpoints, table
+        from tests.fixtures.fake_provider import Estate, decl, endpoints, table
 
         estate = Estate(fake, tmp_path, monkeypatch)
         fake.on("GET", "/example/projects/12", status=401)
@@ -1139,20 +1157,29 @@ class TestTheCredentialsRungReadsTheKeyCheck:
                    levels={"RAILWAY_TOKEN": ("tok-abcdef", "bot")})
         # A key in the operator's shell that no bot declares is never sent.
         monkeypatch.setenv("LINEAR_API_KEY", "lin_api_xxxxxxxxxxxxxxxx")
+        monkeypatch.setattr("claudlobby.env_tiers.resolve", estate.resolve)
+        monkeypatch.setattr("claudlobby.key_checks.plan_fleet", partial(
+            key_checks.plan_fleet, endpoints=endpoints(fake), table=table(fake), gh=None))
+
+        seen_at: list[int] = []
+
+        class Stderr(io.StringIO):
+            """Notes how many requests the fake had seen at each write."""
+
+            def write(self, text):
+                seen_at.append(len(fake.seen))
+                return super().write(text)
+
+        stderr = Stderr()
+        monkeypatch.setattr(sys, "stderr", stderr)
         fleet = FleetConfig(name="f", manager="manager", service_prefix="t", bots=estate.bots)
-        plan = partial(plan_fleet, endpoints=endpoints(fake), table=table(fake),
-                       resolve=estate.resolve, gh=None)
-        host = fake.base.removeprefix("http://")
-        notices = []
-
-        def notice(text):
-            notices.append((text, len(fake.seen)))
-
         paths = SimpleNamespace(root=tmp_path / "root")
-        row = self._rung(fleet, paths, live=True, notice=notice, plan=plan)
+        row = self._rung(fleet, paths, live=True)
 
-        assert notices == [(f"host doctor --live: testing the keys fleet f declares; "
-                            f"contacting {host}", 0)]
+        host = fake.base.removeprefix("http://")
+        assert stderr.getvalue() == (f"host doctor --live: testing the keys fleet f declares; "
+                                     f"contacting {host}\n")
+        assert set(seen_at) == {0}
         assert fake.count(r"/linear/.*") == 0
         assert fake.count(r"/example/projects/12") == 1 and fake.count(r"/railway/graphql") == 1
         assert row.status == "fail"
@@ -1162,32 +1189,34 @@ class TestTheCredentialsRungReadsTheKeyCheck:
         # Nothing was recorded: doctor is not the recording door.
         assert not paths.root.exists()
 
-    def test_live_with_no_key_to_check_contacts_nothing(self, monkeypatch):
+    def test_live_with_no_key_to_check_contacts_nothing(self, monkeypatch, capsys):
         from types import SimpleNamespace
 
         from claudlobby.key_checks import FleetCheck
 
-        notices = []
         planned = SimpleNamespace(hosts=(), run=lambda: FleetCheck((), None, 0, 0.0))
+        monkeypatch.setattr("claudlobby.key_checks.plan_fleet", lambda paths, fleet, **kw: planned)
         row = self._rung(SimpleNamespace(name="solo"), SimpleNamespace(root=Path("/nonexistent")),
-                         live=True, notice=notices.append, plan=lambda paths, fleet: planned)
-        assert notices == ["host doctor --live: testing the keys fleet solo declares; "
-                           "no key has a check to run, so no provider is contacted"]
+                         live=True, declared=self.NOTHING)
+        assert capsys.readouterr().err == ("host doctor --live: testing the keys fleet solo declares; "
+                                           "no key has a check to run, so no provider is contacted\n")
         assert row.status == "pass"
         assert row.detail.startswith("checked now, 0 request(s) to no provider in 0.0 s")
 
-    def test_live_with_unreadable_declarations_warns_before_contacting_anything(self, monkeypatch):
+    def test_live_with_unreadable_declarations_warns_before_contacting_anything(
+            self, monkeypatch, capsys):
         from types import SimpleNamespace
 
         from claudlobby.credentials import DeclarationsUnreadable
 
-        def unreadable(paths, fleet):
+        def unreadable(fleet, paths, **kw):
             raise DeclarationsUnreadable("worker", ValueError("bad fragment"))
 
-        notices = []
+        monkeypatch.setattr("claudlobby.credentials.declared_and_resolved", unreadable)
+        self._no_network(monkeypatch)
         row = self._rung(SimpleNamespace(name="f"), SimpleNamespace(root=Path("/nonexistent")),
-                         live=True, notice=notices.append, plan=unreadable)
-        assert notices == []
+                         live=True)
+        assert capsys.readouterr().err == ""
         assert row.status == "warn"
         assert row.detail == ("the credentials bot worker declares cannot be read: bad fragment, "
                               "so no key was read")

@@ -780,9 +780,9 @@ def _refleet(estate, extra: str):
 
 class TestAProjectsDeclaredKeyIsDeclared:
     """#2489: a key a project declares in projects.yaml
-    (`validation.preview.bypass_env`) counts as declared, equipped by the bots
-    whose `scope.repos` reach the project. A stored value for it is not an
-    orphan, and a missing one is reported like any other declared key."""
+    (`validation.preview.bypass_env`) is declared by the bots whose
+    `scope.repos` reach the project. A stored value for it is not an orphan,
+    and a missing one is reported like any other declared key."""
 
     PROJECTS = dedent("""\
         projects:
@@ -822,19 +822,28 @@ class TestAProjectsDeclaredKeyIsDeclared:
         assert row.verdict == "FAIL" and "declared by project:shop" in row.detail, row
         assert "absent from every tier" in row.detail
 
-    def test_the_bots_whose_repos_reach_the_project_equip_it(self, estate):
-        _fleet_dir, fleet, _paths = self._estate(estate)
-        (decl,) = creds.declared_by_projects(fleet)
-        assert (decl.var, decl.source, decl.kind, decl.equipped_by) == (
-            "SHOP_BYPASS_SECRET", "shop", "project", ["worker"])
-        _fleet_dir, fleet, _paths = self._estate(estate, scope=False)
-        assert [d.equipped_by for d in creds.declared_by_projects(fleet)] == [[]]
+    def test_the_bots_whose_repos_reach_the_project_declare_it(self, estate):
+        """A surface of the one walk (`declared_by_bot`), so env-vars and the
+        key check count it for the same bots."""
+        _fleet_dir, fleet, paths = self._estate(estate)
+        declared, _ = creds.declared_for_fleet(fleet, paths)
+        (decl,) = [d for d in declared if d.var == "SHOP_BYPASS_SECRET"]
+        assert (decl.source, decl.kind, decl.equipped_by) == ("shop", "project", ["worker"])
+        _fleet_dir, fleet, paths = self._estate(estate, scope=False)
+        declared, _ = creds.declared_for_fleet(fleet, paths)
+        assert "SHOP_BYPASS_SECRET" not in {d.var for d in declared}
+
+    def test_a_value_only_a_bot_outside_the_project_could_use_is_an_orphan(self, estate):
+        fleet_dir, fleet, paths = self._estate(estate, scope=False)
+        _write_env(fleet_dir / ".env", ACME_TOKEN="x", SHOP_BYPASS_SECRET="y")
+        rows, _scope = creds.reconcile(paths, fleet)
+        assert "SHOP_BYPASS_SECRET" in {f.subject for f in _shape(rows, 2)}
 
     def test_a_value_that_is_not_a_variable_name_declares_nothing(self, estate):
-        _root, fleet_dir, _fleet, _paths = estate
         self.PROJECTS = self.PROJECTS.replace("SHOP_BYPASS_SECRET", "'not a name'")
-        _fleet_dir, fleet, _paths = self._estate(estate)
-        assert creds.declared_by_projects(fleet) == []
+        _fleet_dir, fleet, paths = self._estate(estate)
+        declared, _ = creds.declared_for_fleet(fleet, paths)
+        assert {d.kind for d in declared} == {"integration"}
 
 
 class TestWhatTheGitRoutingReadsIsDeclared:

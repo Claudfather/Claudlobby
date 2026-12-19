@@ -144,15 +144,15 @@ class DeclarationsUnreadable(RuntimeError):
         super().__init__(f"the credentials bot {bot} declares cannot be read: {exc}")
 
 
-def declared_by_bot(name: str, bot, paths) -> list:
+def declared_by_bot(name: str, bot, paths, *, projects) -> list:
     """The credentials one bot declares, each labelled with the surface declaring it.
 
     The one walk for this question (#2968). The hourly key check
     (`key_checks.check_fleet`) and doctor's `env-vars` rung read it through
     `declared_and_resolved`, and the reconcile through `declared_for_fleet`, so
-    they cannot count two different sets for the same bot again. Its records are `mcp_resolve.RequiredVar`s,
-    and it reads the four surfaces the composer registers
-    (`collect_env_contracts`):
+    they cannot count two different sets for the same bot again. Its records
+    are `mcp_resolve.RequiredVar`s. It reads the four surfaces the composer
+    registers (`collect_env_contracts`), and the fleet's `projects`:
 
     - `mcp_resolve.required_vars`: the bot's MCP fragments and integration
       docs, instance names applied, labelled `mcp/<fragment>` and
@@ -170,12 +170,20 @@ def declared_by_bot(name: str, bot, paths) -> list:
       composer skips that one too. The key check has a Telegram check of its
       own for each channel bot, which reads no declaration, so this one adds
       no second Telegram row there.
+    - a project's `validation.preview.bypass_env` in projects.yaml: the
+      variable holding the secret its preview tier uses to pass the provider's
+      deployment protection, labelled `project/<key>` (#2489). The bot needs it
+      when its `scope.repos` reach the project (`config.shares_repo`) or it
+      keeps the project's git copy. A value that is not a variable name
+      declares nothing. The key check has no check for it, so it reads "not
+      checked" there when it is set.
 
     A walk that raises refuses, with `DeclarationsUnreadable` naming the bot:
     read as declaring nothing, that bot's credentials would go unchecked with
     no word said.
     """
-    from .config import GITHUB_APP_ENV_VARS
+    from .config import GITHUB_APP_ENV_VARS, shares_repo
+    from .known_values import SHELL_IDENT_RE
     from .mcp_resolve import RequiredVar, required_vars
 
     try:
@@ -192,6 +200,13 @@ def declared_by_bot(name: str, bot, paths) -> list:
     if telegram and telegram.token_env and not telegram.token_env_is_self_referential:
         needed.append(RequiredVar(telegram.token_env, "bot", None, "Telegram bot token",
                                   True, None, f"telegram/{name}"))
+    kept = {project.name for project in getattr(bot, "projects", ()) or ()}
+    for key, project in sorted((projects or {}).items()):
+        var = (project.validation.preview or {}).get("bypass_env")
+        if (isinstance(var, str) and SHELL_IDENT_RE.fullmatch(var)
+                and (key in kept or shares_repo(bot, project))):
+            needed.append(RequiredVar(var, "fleet", None, f"preview bypass secret of project {key}",
+                                      True, None, f"project/{key}"))
     seen: set[tuple[str, str]] = set()
     declared = []
     for req in needed:
@@ -207,22 +222,39 @@ def declared_and_resolved(fleet, paths, *, resolve=None) -> dict[str, tuple[list
     by bot id.
 
     The hourly key check and doctor's `env-vars` rung both read this, so they
-    see the same keys at the same levels. One resolver run per bot, four at a
-    time. Raises `DeclarationsUnreadable` or `env_tiers.ResolverUnavailable`.
+    see the same keys at the same levels; one doctor run reads it once. One
+    resolver run per bot, as many at a time as the key check sends requests.
+    Raises `DeclarationsUnreadable` or `env_tiers.ResolverUnavailable`.
     """
     from concurrent.futures import ThreadPoolExecutor
 
     from . import env_tiers
+    from .key_checks import _WORKERS
 
     resolve = resolve or env_tiers.resolve
     names = sorted(fleet.bots)
+    projects = getattr(fleet, "projects", None) or {}
 
     def read(bot_id):
-        return (declared_by_bot(bot_id, fleet.bots[bot_id], paths),
+        return (declared_by_bot(bot_id, fleet.bots[bot_id], paths, projects=projects),
                 resolve(paths, bot_name=bot_id, fleet_name=fleet.name))
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
         return dict(zip(names, pool.map(read, names)))
+
+
+def unset(res) -> str | None:
+    """Why a value a bot needs cannot work, from its resolution (an
+    `env_tiers.Resolution`, or None): "missing" when no level sets it, "empty"
+    when the level that wins sets it empty, None when it has a value.
+
+    An empty assignment wins (`env_tiers`), so either way the bot runs without
+    the key. Doctor's `env-vars` rung and the key check read this one rule,
+    and both count either answer as a failure.
+    """
+    if res is None:
+        return "missing"
+    return None if res.value else "empty"
 
 
 def declared_for_fleet(fleet, paths) -> tuple[list[Declaration], set[str]]:
@@ -251,20 +283,21 @@ def declared_for_fleet(fleet, paths) -> tuple[list[Declaration], set[str]]:
     integrations: set[str] = set()
 
     bots = getattr(fleet, "bots", {})
+    projects = getattr(fleet, "projects", None) or {}
     for bot_name in sorted(bots):
         bot = bots[bot_name]
         for name in getattr(bot, "integrations", []) or []:
             integrations.add(name)
-        for req in declared_by_bot(bot_name, bot, paths):
+        for req in declared_by_bot(bot_name, bot, paths, projects=projects):
             # The walk labels its ORIGIN "integration/<name>", "mcp/<name>",
-            # "git_credentials/<org>" and "telegram/<bot>". Split on that
+            # "git_credentials/<org>", "telegram/<bot>" and "project/<key>". Split on that
             # rather than testing membership in the equipped-integration set,
             # which silently mislabelled every integration var as mcp because
             # the prefixed string never matched a bare name. Read `.origin`,
             # never `.source` — since #1214 the latter is the resolver
             # descriptor and would partition to garbage.
             kind, _, short = req.origin.partition("/")
-            if kind not in ("integration", "mcp", "git_credentials", "telegram"):
+            if kind not in ("integration", "mcp", "git_credentials", "telegram", "project"):
                 kind, short = "mcp", req.origin
             key = (req.name, short)
             decl = by_var.get(key)
@@ -277,36 +310,6 @@ def declared_for_fleet(fleet, paths) -> tuple[list[Declaration], set[str]]:
     for decl in by_var.values():
         decl.equipped_by.sort()
     return (sorted(by_var.values(), key=lambda d: (d.var, d.source)), integrations)
-
-
-def declared_by_projects(fleet) -> list[Declaration]:
-    """The keys the fleet's projects declare they need, labelled `project:<key>` (#2489).
-
-    One field declares one today: `validation.preview.bypass_env` in
-    projects.yaml, the variable holding the secret a preview tier uses to pass
-    the provider's deployment protection. A value that is not a variable name
-    declares nothing. Each is equipped by the bots whose `scope.repos` name one
-    of the project's repositories, or that keep its git project. Only names are
-    read here, never a value.
-    """
-    from .config import _qualified_repo
-    from .known_values import SHELL_IDENT_RE
-
-    bots = getattr(fleet, "bots", {}) or {}
-    reach: dict[str, tuple[set[str], set[str]]] = {}
-    for bot_name, bot in bots.items():
-        scope = getattr(bot, "scope", None)
-        repos = {_qualified_repo(r, scope.org) for r in scope.repos} if scope else set()
-        reach[bot_name] = (repos, {p.name for p in getattr(bot, "projects", ()) or ()})
-    declared = []
-    for key, project in sorted((getattr(fleet, "projects", {}) or {}).items()):
-        var = (project.validation.preview or {}).get("bypass_env")
-        if not isinstance(var, str) or not SHELL_IDENT_RE.fullmatch(var):
-            continue
-        equipped = sorted(name for name, (repos, git) in reach.items()
-                          if repos & set(project.repos) or key in git)
-        declared.append(Declaration(var=var, source=key, kind="project", equipped_by=equipped))
-    return declared
 
 
 # ----------------------------------------------------------------------
@@ -368,14 +371,9 @@ def resolved_view(paths) -> tuple[str, dict, dict]:
 def reconcile(
     paths, fleet, library_dir: Path | None = None
 ) -> tuple[list[Finding], dict]:
-    """(findings, scope). Shapes 1 and 2 decided; shape 3 reported UNKNOWN.
-
-    A key a project declares counts as declared (#2489): a stored value for it
-    is not an orphan, and a missing one is a shape 1 failure like any other.
-    """
+    """(findings, scope). Shapes 1 and 2 decided; shape 3 reported UNKNOWN."""
     library_dir = Path(library_dir or paths.base_library)
     declarations, integrations = declared_for_fleet(fleet, paths)
-    declarations = declarations + declared_by_projects(fleet)
 
     label, visible, resolutions = resolved_view(paths)
     tiers = env_tiers(paths)

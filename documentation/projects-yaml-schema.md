@@ -86,8 +86,9 @@ projects:
         source: <string>    #   e.g. vercel — where preview links come from
         require_ack: <bool> #   hold the close until the operator acks in Telegram
         bypass_env: <NAME>  #   the variable holding the secret that passes the preview's deployment protection;
-                            #   `host credentials reconcile` counts it as declared by the bots whose scope.repos
-                            #   reach the project (#2489). The name only: its value stays in a .env
+                            #   the bots whose scope.repos reach the project, or that keep its git copy,
+                            #   declare it, so reconcile, doctor and the key check count it (#2489).
+                            #   The name only: its value stays in a .env
       notes: <string>       # rationale, shown to reviewers of this config
 ```
 
