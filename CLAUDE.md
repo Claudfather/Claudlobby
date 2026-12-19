@@ -54,7 +54,7 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `bot-subreaper.py` — each bot session's child subreaper, which adopts its orphans
 - `spin-up-bot.sh` — enroll a bot as a supervised service, then start it (idempotent)
 - `spin-down-bot.sh` — full teardown for canary/throwaway bots; `--purge` also deletes the bot dir
-- `pre-stop-handoff.sh` — graceful context handoff before a service stop
+- `pre-stop-handoff.sh` — asks a running session to save its handoff, for `bot handoff`
 - `keepalive.sh` — per-bot watchdog: restarts a dead session and records heartbeat samples
 - `compaction-slot.py` — the host's compaction lease: one compaction at a time, none while load1 is 40 or more
 - `compact-guard.py` — the request side of keepalive's compaction: a request's guards, its take, and the proof

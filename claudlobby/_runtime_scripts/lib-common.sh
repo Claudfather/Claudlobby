@@ -2492,7 +2492,7 @@ emit_fleet_event() {
     # The fleet: a session's FLEET_NAME, else the timer units' CLAUDLOBBY_FLEET
     # (the composer stamps that one; resolve_bots_dir reads the same pair),
     # else — for a bot-anchored call — the bot's own bot.conf.
-    # A hand-run pre-stop hook carries the bot dir and nothing else.
+    # A door run by hand can carry the bot dir and nothing else.
     local _fleet="${FLEET_NAME:-${CLAUDLOBBY_FLEET:-}}" _kind _subj
     if [ -z "$_fleet" ] && [ -n "$bot_dir" ] && [ -d "$bot_dir" ] && [ "$bot_id" != "fleet" ]; then
         _fleet="$(bot_conf_get "$bot_dir" FLEET_NAME "" 2>/dev/null || true)"
@@ -3054,12 +3054,13 @@ _PANE_PASTE_COLLAPSE_MARKER='[Pasted text'
 # gate: a send is only ever LOST into a pane whose TUI has not drawn, and the
 # only caller that injects into a possibly-undrawn TUI is start-bot on a cold
 # boot. Every other caller of pane_send_verified — report-back/dispatch via
-# bot_tmux_send, keepalive's reload, pre-stop-handoff — targets an already
-# running bot whose box exists by definition, so for them the wait is pure
-# downside: an empty capture (a stubbed tmux, a session dying mid-send) is
-# indistinguishable from pre-draw, and waiting it out would block a worker's
-# report-back for the whole budget. Measured the hard way — defaulting this ON
-# put a 45s block on report-back.sh and timed out its contract test.
+# bot_tmux_send, keepalive's reload, bot handoff via pre-stop-handoff.sh
+# --explicit — targets an already running bot whose box exists by definition,
+# so for them the wait is pure downside: an empty capture (a stubbed tmux, a
+# session dying mid-send) is indistinguishable from pre-draw, and waiting it
+# out would block a worker's report-back for the whole budget. Measured the
+# hard way — defaulting this ON put a 45s block on report-back.sh and timed
+# out its contract test.
 _PANE_READY_POLL_S=0.5
 _PANE_READY_TICKS_BOOT=90
 
