@@ -270,6 +270,7 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
         contract = frag.pop("_env_contract", {})
         global_binary = frag.pop("_global_binary", None)
         as_of = mcp_direct.fragment_as_of(frag, frag_path)
+        wrapper = mcp_direct.fragment_wrapper(frag, paths, frag_path)
         # Operator-supplied variables, by canonical name: composer-provided ones
         # (the install's own paths) are not the operator's to fill in.
         required = {
@@ -321,6 +322,10 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
                 # resolve anything, so no other command carries a date.
                 if as_of and command in ("npx", "uvx"):
                     launch += ["--as-of", as_of]
+                # A script the launcher starts in place of the server, with the
+                # server's resolved command as its arguments (github-app).
+                if wrapper:
+                    launch += ["--wrapper", wrapper]
                 instance_config["command"] = launcher
                 instance_config["args"] = [*launch, "--", command, *instance_config.get("args", [])]
 

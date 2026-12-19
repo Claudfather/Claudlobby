@@ -72,7 +72,7 @@ Read, search, draft, and send emails. Calendar events, free/busy, reminders. Use
 {
   "gws": {
     "command": "uvx",
-    "args": ["workspace-mcp", "--tools", "gmail", "calendar"],
+    "args": ["--from", "workspace-mcp==2.10.2", "workspace-mcp", "--tools", "gmail", "calendar"],
     "env": {
       "GOOGLE_OAUTH_CLIENT_ID": "your_client_id.apps.googleusercontent.com",
       "GOOGLE_OAUTH_CLIENT_SECRET": "GOCSPX-your_secret",

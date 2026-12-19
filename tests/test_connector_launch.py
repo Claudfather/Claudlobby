@@ -260,7 +260,8 @@ class TestTheComposerDatesEachLocalServer:
         for name, as_of in dated.items():
             args = composed[name]["args"]
             before = args[:args.index("--")]
-            assert before[-2:] == ["--as-of", as_of], (name, args)
+            assert "--as-of" in before and before[before.index("--as-of") + 1] == as_of, (
+                name, args)
 
     def test_a_fleets_own_fragment_with_no_date_composes_as_before(self, fleet_dir: Path):
         equip_bot_with_mcp(fleet_dir, {"demo": NPX, "uvdemo": UVX})
@@ -310,7 +311,10 @@ class TestEveryShippedLocalServerIsPinnedAndDated:
     )
 
     def test_the_sweep_sees_the_shipped_servers(self):
-        assert len(self.SHIPPED) >= 12, self.SHIPPED
+        assert len(self.SHIPPED) >= 15, self.SHIPPED
+        # The GitHub App's server starts inside its token wrapper (`_wrapper`),
+        # and gws had no pin before 1e: both are swept, not skipped.
+        assert {"github-app.json", "gws.json"} <= set(self.SHIPPED), self.SHIPPED
 
     @pytest.mark.parametrize("name", SHIPPED)
     def test_each_has_an_exact_pin_and_a_date(self, name, launch, g):
@@ -570,8 +574,9 @@ class TestHowADatedServerStarts:
 _SERVER = """#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ["SERVER_OUT"], "w") as fh:
+    keys = os.environ.get("SERVER_ENV_KEYS", "KEEP,TOKEN,HA_URL").split(",")
     json.dump({"argv": sys.argv[1:], "pid": os.getpid(),
-               "env": {k: os.environ.get(k) for k in ("KEEP", "TOKEN", "HA_URL")}}, fh)
+               "env": {k: os.environ.get(k) for k in keys}}, fh)
 sys.exit(int(os.environ.get("SERVER_RC", "0")))
 """
 
@@ -774,6 +779,95 @@ class TestTheLauncherStartsADatedCopy:
         assert bot.started()["argv"] == ["npx", f"--before={CUTOFF}", "-y", SPEC, "--flag"]
         [event] = bot.recorded()
         assert event["type"] == "connector_npx_fallback" and event["data"]["as_of"] == AS_OF
+
+
+GH_SPEC = "@modelcontextprotocol/server-github@2025.4.8"
+GH_BARE, GH_VERSION = GH_SPEC.rsplit("@", 1)
+WRAPPER = REPO / "claudlobby" / "_runtime_scripts" / "github-app-mcp-wrapper.py"
+
+
+class TestAServerStartsInsideItsWrapper:
+    """1e: a fragment's `_wrapper` (the GitHub App's token refresher) is
+    started in place of the server and handed the command the launcher
+    resolved, so the server inside it runs from the same dated copy, or the
+    same dated fall back, as without it."""
+
+    def _wrapper(self, bot: _Bot) -> Path:
+        stub = bot.bin / "stand-in-wrapper"
+        stub.write_text(f"#!/bin/sh\nexec {sys.executable} {bot.server} wrapper \"$@\"\n")
+        stub.chmod(0o755)
+        return stub
+
+    def test_the_wrapper_is_given_the_dated_copy(self, tmp_path: Path):
+        bot = _Bot(tmp_path)
+        entry = _write_package(_package_dir(bot.root, as_of=AS_OF))
+        wrapper = self._wrapper(bot)
+        proc, _out, _err = bot.run(
+            ["demo", "--as-of", AS_OF, "--wrapper", str(wrapper), "--", "npx", "-y", SPEC])
+        assert proc.returncode == 0
+        started = bot.started()
+        assert started["argv"] == ["wrapper", "node", str(entry)]
+        assert started["pid"] == proc.pid, "the launcher adds no process beside the wrapper"
+        assert bot.recorded() == []
+
+    def test_without_its_copy_the_wrapper_is_given_npx_as_of_the_date_and_it_is_recorded(
+        self, tmp_path: Path
+    ):
+        bot = _Bot(tmp_path)
+        wrapper = self._wrapper(bot)
+        proc, _out, err = bot.run(
+            ["demo", "--as-of", AS_OF, "--wrapper", str(wrapper), "--", "npx", "-y", SPEC])
+        assert proc.returncode == 0
+        assert bot.started()["argv"] == ["wrapper", "npx", f"--before={CUTOFF}", "-y", SPEC]
+        [event] = bot.recorded()
+        assert event["type"] == "connector_npx_fallback"
+        assert event["data"]["reason"] == "not installed" and event["data"]["as_of"] == AS_OF
+        assert "host cache warm" in err
+
+    def test_a_wrapper_that_is_not_an_absolute_path_is_refused(self, launch):
+        with pytest.raises(launch.UsageError, match="absolute"):
+            launch.parse(["demo", "--wrapper", "wrap.py", "--", "npx", "-y", SPEC])
+
+    def test_the_github_app_server_runs_from_github_jsons_copy_as_the_app(self, tmp_path: Path):
+        """The shipped chain: launcher, then the real token wrapper (one shot),
+        then the server from the dated copy github.json also starts, with the
+        App's token and without GITHUB_PAT."""
+        bot = _Bot(tmp_path)
+        as_of = _shipped_as_of("github-app")
+        entry = write_npm_package(_package_dir(bot.root, GH_BARE, GH_VERSION, as_of),
+                                  name=GH_BARE, version=GH_VERSION)
+        mint = tmp_path / "mint"
+        mint.write_text("#!/bin/sh\nprintf 'ghs_APPTOKEN'\n")
+        mint.chmod(0o755)
+        proc, _out, err = bot.run(
+            ["github-app", "--as-of", as_of, "--wrapper", str(WRAPPER), "--", "npx", "-y", GH_SPEC],
+            GITHUB_APP_MINT_CLI=mint, GITHUB_MCP_ONE_SHOT="1", GITHUB_PAT="ghp_DECOYOWNERTOKEN",
+            SERVER_ENV_KEYS="GITHUB_PERSONAL_ACCESS_TOKEN,GITHUB_PAT")
+        assert proc.returncode == 0, err
+        started = bot.started()
+        assert started["argv"] == ["node", str(entry)]
+        assert started["pid"] == proc.pid
+        assert started["env"]["GITHUB_PERSONAL_ACCESS_TOKEN"] == "ghs_APPTOKEN"
+        assert started["env"]["GITHUB_PAT"] is None, "GITHUB_PAT reached the server"
+        assert bot.recorded() == []
+
+    def test_the_shipped_github_app_entry_carries_its_date_and_its_wrapper(self, fleet_dir: Path, launch):
+        equip_bot_with_mcp(fleet_dir, {"github-app": None})
+        server = _compose(fleet_dir)["github-app"]
+        entry = launch.parse(server["args"])
+        assert entry.as_of == _shipped_as_of("github-app") == _shipped_as_of("github")
+        assert entry.wrapper == str(
+            make_paths(fleet_dir).package.runtime_native / "github-app-mcp-wrapper.py")
+        assert (entry.command, entry.args) == ("npx", ("-y", GH_SPEC))
+        assert entry.needs == (), "the App's values may live in the host file"
+
+    @pytest.mark.parametrize("value", ["../x.py", "a/b.py", "", "..", 3])
+    def test_a_wrapper_that_is_not_a_script_name_stops_the_composition(self, fleet_dir: Path, value):
+        (fleet_dir / "library" / "mcp" / "wrapped.json").write_text(
+            json.dumps({"wrapped": NPX, "_wrapper": value}))
+        equip_bot_with_mcp(fleet_dir, {"wrapped": None})
+        with pytest.raises(ValueError, match="_wrapper"):
+            _compose(fleet_dir)
 
 
 class TestNoKeyReachesTheReportingProcess:
@@ -1004,12 +1098,13 @@ class _FakeNpm(SubprocessRecorder):
         result = super().__call__(argv, *a, **kw)
         if argv[:2] == ["npm", "install"]:
             prefix = Path(argv[argv.index("--prefix") + 1])
-            pkg = prefix / "node_modules" / BARE
+            bare, version = argv[-1].rsplit("@", 1)
+            pkg = prefix / "node_modules" / bare
             if self.fail:
                 pkg.mkdir(parents=True, exist_ok=True)
                 (pkg / "package.json").write_text("{")  # torn mid-write
                 return subprocess.CompletedProcess(argv, 1, "", "npm ERR! network ETIMEDOUT")
-            _write_package(pkg, first_line=self.first_line)
+            write_npm_package(pkg, name=bare, version=version, first_line=self.first_line)
         return result
 
 
@@ -1263,6 +1358,23 @@ class TestWarmInstallsEachCopyAsOfItsDate:
         fake = _FakeUv(tmp_path / "managed" / "python3", help_rc=1)
         assert self._run(fleet_dir, monkeypatch, fake, summary=summary) == 1
         assert summary["failed"] == ["@scope/demo-mcp@^1.2.0"]
+
+    def test_a_fleet_that_uses_only_github_app_gets_github_jsons_copy(
+        self, fleet_dir: Path, tmp_path: Path, monkeypatch, launch, g
+    ):
+        """The App's server is the GitHub server's own pin and date, started
+        inside its token wrapper, so warm installs that one copy for it."""
+        equip_bot_with_mcp(fleet_dir, {"github-app": None})
+        as_of = _shipped_as_of("github-app")
+        fake = _FakeUv(tmp_path / "managed" / "python3")
+        assert self._run(fleet_dir, monkeypatch, fake) == 0
+        [call] = [c for c in fake.argv_for("npm") if c[1:2] == ["install"]]
+        assert call[-1] == GH_SPEC and f"--before={launch.cutoff(as_of)}" in call
+        copy = _package_dir(fleet_dir, GH_BARE, GH_VERSION, as_of)
+        assert (copy / "package.json").is_file()
+        assert copy == _package_dir(fleet_dir, GH_BARE, GH_VERSION, _shipped_as_of("github")), (
+            "one copy serves github and github-app")
+        assert launch.resolve("npx", ["-y", GH_SPEC], fleet_dir, g, as_of=as_of).how == "pinned"
 
     def test_an_undated_uvx_server_gets_no_copy(self, fleet_dir: Path, tmp_path: Path, monkeypatch):
         equip_bot_with_mcp(fleet_dir, {"uvdemo": UVX})

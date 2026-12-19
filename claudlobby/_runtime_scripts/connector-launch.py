@@ -6,13 +6,14 @@ composer writes each `.mcp.json` entry as
 
     command: <native dir>/connector-launch.py
     args:    [<server>, --needs A,B, --required A, --binary NAME, --as-of DATE,
-              --, <command>, <args>...]
+              --wrapper PATH, --, <command>, <args>...]
 
 so the entry itself says which variables the server reads (names only, never
 values), which of them it cannot work without, the global binary its
-fragment allows, and the day its pin was last checked (the fragment's
-`_resolve_as_of`, for an npx or uvx server). The options are left out when
-empty.
+fragment allows, the day its pin was last checked (the fragment's
+`_resolve_as_of`, for an npx or uvx server), and the script, if any, that the
+server starts inside (the fragment's `_wrapper`). The options are left out
+when empty.
 
 At each start it:
 
@@ -48,6 +49,11 @@ At each start it:
    the environment as it found it, and the server's exit status is the
    server's own. It puts no key on a command line. PostHog's bridge still
    carries its key in its own args, until phase 4 reaches PostHog by address.
+   With `--wrapper`, it replaces itself with that script instead, given the
+   server's command from steps 2 and 3 as its arguments: the GitHub App's
+   token refresher (`github-app-mcp-wrapper.py`) runs the GitHub server as its
+   child that way, from the same copy `github.json` starts, and respawns it
+   with each new token.
 
 Each start reports what is wrong at that start, so a problem is recorded once
 for each session that meets it.
@@ -96,9 +102,10 @@ class UsageError(ValueError):
     """The arguments are not the shape the composer writes."""
 
 
-#: One composed entry, read back from its arguments. ``as_of`` is last so an
-#: entry composed before 1e reads back the same, with no date.
-Entry = namedtuple("Entry", "server needs required binary command args as_of", defaults=("",))
+#: One composed entry, read back from its arguments. ``as_of`` and ``wrapper``
+#: are last so an entry composed before 1e reads back the same, without them.
+Entry = namedtuple("Entry", "server needs required binary command args as_of wrapper",
+                   defaults=("", ""))
 
 #: How a server starts: the argv to exec, and how it was chosen. ``how`` is
 #: ``pinned`` (the installed copy), ``global`` (the fragment's binary on PATH),
@@ -119,7 +126,7 @@ def parse(argv) -> Entry:
     if not argv or not argv[0] or argv[0].startswith("-"):
         raise UsageError("the first argument is the server's name")
     server, rest = argv[0], argv[1:]
-    found = {"--needs": "", "--required": "", "--binary": "", "--as-of": ""}
+    found = {"--needs": "", "--required": "", "--binary": "", "--as-of": "", "--wrapper": ""}
     while rest and rest[0] != "--":
         if rest[0] not in found or len(rest) < 2:
             raise UsageError(f"unexpected {rest[0]!r} before --")
@@ -136,8 +143,10 @@ def parse(argv) -> Entry:
         raise UsageError("every --required name is also a --needs name")
     if found["--as-of"] and not is_date(found["--as-of"]):
         raise UsageError(f"--as-of {found['--as-of']!r} is not a YYYY-MM-DD date")
+    if found["--wrapper"] and not os.path.isabs(found["--wrapper"]):
+        raise UsageError(f"--wrapper {found['--wrapper']!r} is not an absolute path")
     return Entry(server, needs, required, found["--binary"], rest[1], tuple(rest[2:]),
-                 found["--as-of"])
+                 found["--as-of"], found["--wrapper"])
 
 
 def is_date(text) -> bool:
@@ -540,7 +549,7 @@ def main(argv=None) -> int:
         entry = parse(argv)
     except UsageError as exc:
         _say(f"{exc}. Usage: {FILENAME} <server> [--needs A,B] [--required A] "
-             "[--binary NAME] [--as-of YYYY-MM-DD] -- <command> [args...]")
+             "[--binary NAME] [--as-of YYYY-MM-DD] [--wrapper PATH] -- <command> [args...]")
         return 2
 
     empty = [n for n in entry.needs if is_empty(n)]
@@ -571,10 +580,13 @@ def main(argv=None) -> int:
                 if launch.reason in WARM_FIXES else
                 f"It keeps {launch.how}, which works but leaves {keeps} resident beside it.",
                 package=launch.spec, reason=launch.reason, **dated_as)
+    # A wrapper runs the server as its child, so it is given the command this
+    # start resolved: the same copy, or the same dated fall back, as without it.
+    argv = [entry.wrapper, *launch.argv] if entry.wrapper else launch.argv
     try:
-        os.execvp(launch.argv[0], launch.argv)
+        os.execvp(argv[0], argv)
     except OSError as exc:
-        _say(f"{entry.server} could not start {launch.argv[0]!r}: {exc}")
+        _say(f"{entry.server} could not start {argv[0]!r}: {exc}")
         return 127
 
 

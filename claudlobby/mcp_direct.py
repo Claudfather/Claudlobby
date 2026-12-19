@@ -77,6 +77,37 @@ def fragment_as_of(frag: dict, where: object = "") -> str:
     return ""
 
 
+#: The fragment key naming a script among the install's runtime scripts that
+#: the launcher starts in place of the server, handing it the server's command.
+WRAPPER_KEY = "_wrapper"
+
+
+def fragment_wrapper(frag: dict, paths: Paths, where: object = "") -> str:
+    """The install path of a fragment's ``_wrapper`` script, or "" when it has none.
+
+    The launcher resolves the server's command as for any other server (its
+    dated copy, else npx or uvx as of the date) and then runs this script with
+    that command as its arguments. The GitHub App's token refresher,
+    `github-app-mcp-wrapper.py`, runs the GitHub server that way, so it starts
+    from the same copy as `github.json` (#3399, 1e). A value that is not a
+    plain file name stops the composition: a server meant to start inside its
+    wrapper must never start without it.
+    """
+    value = frag.get(WRAPPER_KEY) if isinstance(frag, dict) else None
+    if value is None:
+        return ""
+    if (
+        not isinstance(value, str)
+        or Path(value).name != value
+        or value in ("", ".", "..")
+    ):
+        raise ValueError(
+            f"{where}: {WRAPPER_KEY} {value!r} is not the file name of one of the "
+            "install's runtime scripts"
+        )
+    return str(paths.package.runtime_native / value)
+
+
 class LauncherUnavailable(RuntimeError):
     """The launcher could not be loaded from the package's native files."""
 

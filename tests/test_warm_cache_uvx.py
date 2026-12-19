@@ -10,9 +10,11 @@ The measurement that motivates it (clog, idle host, no contention): a cold
 3.4s and 2.9s. So a uvx server loses *deterministically* on a cold cache —
 boot-storm contention is not needed, which is what refines the framing in #1497.
 
-The four shipped uvx fragments have two arg shapes and neither is npx's:
+uvx has two arg shapes and neither is npx's. The bare one (`uvx <pkg> ...`)
+was gws's until #3399 1e pinned it, and a fleet's own fragment may still use
+it; the four shipped uvx fragments now all use `--from`:
 
-    gws                     ["workspace-mcp", "--tools", "gmail", "calendar"]
+    gws                     ["--from", "workspace-mcp==2.10.2", "workspace-mcp", "--tools", ...]
     google-analytics        ["--from", "analytics-mcp==1.1.1", "analytics-mcp"]
     google-search-console   ["--from", "mcp-search-console==0.6.0", "mcp-search-console"]
     homeassistant           ["--from", "hass-mcp==0.6.0", "hass-mcp"]

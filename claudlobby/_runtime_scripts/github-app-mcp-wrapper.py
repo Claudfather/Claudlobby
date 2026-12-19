@@ -16,6 +16,15 @@ helper names for non-git callers. The mint CLI is itself helper-direct
 (D1/D10: never `git credential fill`, whose pathless context silently serves
 whatever identity ambient git config answers with).
 
+WHAT IT RUNS (#3399, 1e): its own arguments. The connector launcher starts
+this file in place of the server (library/mcp/github-app.json's `_wrapper`)
+and passes it the server command it resolved for that fragment's pin and
+`_resolve_as_of` date: node on the copy `host cache warm` installs as of the
+date, the same copy github.json starts, else `npx --before=<date>`, which the
+launcher has already recorded as `connector_npx_fallback`. So the package and
+its date are stated once, in the fragment (tests/test_github_app_fragment.py
+holds them to github.json's), and this file names no package.
+
 IDENTITY (#3399, 1a): the server only ever runs as the App, with a freshly
 minted ~1h ghs_ installation token. A failed App login never falls back to
 GITHUB_PAT or any other broader login, which would post as the owner (the
@@ -38,6 +47,9 @@ failure an every-boot class; a dead server is the outcome this file bans):
     spawns in 4s, forever, invisible to the orphan reaper
   - spawn itself fails (npx missing, fork ENOMEM) -> same retry-with-backoff
     posture as minting, never an uncaught crash
+  - started with no server command (an entry composed before 1e, or a
+    fleet's own github-app.json without `_wrapper`) -> say so and exit 2:
+    this file no longer knows a package to run
   - every mint failure was already evented (auth_mint_failed) by the helper
 On Linux the child gets PR_SET_PDEATHSIG=SIGTERM, so a hard-killed wrapper
 cannot leave an orphan MCP server holding the session pipes (macOS has no
@@ -60,10 +72,6 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-
-# Same pin as library/mcp/github.json — the two fragments move together
-# (pinned by tests/test_github_app_fragment.py).
-MCP_PACKAGE = "@modelcontextprotocol/server-github@2025.4.8"
 
 MINT_CLI = Path(
     os.environ.get("GITHUB_APP_MINT_CLI")
@@ -107,7 +115,9 @@ ONE_SHOT = os.environ.get("GITHUB_MCP_ONE_SHOT", "") == "1"
 
 
 def _child_argv() -> list:
-    return ["npx", "-y", MCP_PACKAGE] + sys.argv[1:]
+    """The server's command, as the connector launcher resolved it for
+    github-app.json's pin and date (#3399, 1e)."""
+    return sys.argv[1:]
 
 
 def mint_app_once() -> str:
@@ -232,11 +242,20 @@ def _terminate(child: subprocess.Popen) -> None:
 
 
 def main() -> int:
+    argv = _child_argv()
+    if not argv:
+        _log(
+            "started with no server command: the connector launcher passes it, "
+            "from github-app.json's `_wrapper`. Apply the update that composes "
+            "it (or add `_wrapper` to a fleet's own github-app.json), then "
+            "restart this bot"
+        )
+        return 2
     if ONE_SHOT:
         token = acquire_token()
         _log("one-shot exec identity=app")
         try:
-            os.execvpe("npx", _child_argv(), _child_env(token))
+            os.execvpe(argv[0], argv, _child_env(token))
         except OSError as e:
             _log(f"one-shot exec failed: {e}")
             return 1

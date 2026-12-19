@@ -840,7 +840,7 @@ TOOLS = {
         "systemd-run", "tail", "tailscale", "tee", "touch", "tr", "uname", "uniq", "uptime", "wc")},
     **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/plutil", "/usr/sbin/lsof", "gtimeout", "launchctl",
                                    "md5", "open", "pagesize", "shasum", "sw_vers", "vm_stat")},
-    **{name: "user" for name in ("claude", "claudron", "npm", "npx", "uv")},
+    **{name: "user" for name in ("claude", "claudron", "npm", "uv")},
     "bwrap": "refuses", "xdg-open": "refuses",
     "vcgencmd": "hardware",
     "ssh": "operator",
@@ -869,9 +869,11 @@ CONSUMERS = {"python3-venv": ("claudlobby/git_update.py", '"-m", "venv"'),
 UNRESOLVED = {
     "claudlobby/_runtime_scripts/bot-subreaper.py": 1, "claudlobby/_runtime_scripts/compact-guard.py": 2,
     # the server's own command, from the composed entry: npx, uvx, node, its global
-    # binary or a uv copy's Python
+    # binary or a uv copy's Python, or (with --wrapper) the wrapper script
     "claudlobby/_runtime_scripts/connector-launch.py": 1,
-    "claudlobby/_runtime_scripts/github-app-mcp-wrapper.py": 2,
+    # the mint CLI, and twice the server command the launcher hands it (#3399,
+    # 1e): node on its copy, or npx
+    "claudlobby/_runtime_scripts/github-app-mcp-wrapper.py": 3,
     "claudlobby/_runtime_scripts/heavy-slot-managed.py": 4, "claudlobby/_runtime_scripts/heavy-slot.py": 3,
     "claudlobby/bootstrap.py": 1,
     "claudlobby/canary.py": 2,  # the canary installation's own Claudlobby launcher, not a tool root installs
