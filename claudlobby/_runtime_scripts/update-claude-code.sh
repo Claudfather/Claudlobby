@@ -72,6 +72,22 @@ LOG="$LOG_DIR/claude-update.log"
 # Stamped at write time: how long an install ran is evidence when one goes wrong.
 log() { printf '%s %s\n' "$(ts_iso)" "$*" >> "$LOG"; }
 
+# The public operation binds the operator decision to the committed fleet.
+_review_dir="$CLAUDLOBBY_ROOT/state/canary-promotion"
+_review="${CLAUDLOBBY_RUNTIME_REVIEW:-}"
+review_required() {
+    [ -n "$_review" ] || [ -e "$_review_dir" ] || [ -L "$_review_dir" ] ||
+        [ -e "$LOG_DIR/claude-review-required" ] || [ -L "$LOG_DIR/claude-review-required" ]
+}
+
+if review_required; then
+    if [ -z "$_review" ] || [ "${CLAUDLOBBY_NATIVE_ADMITTED:-}" != 1 ] ||
+        [ "${CLAUDLOBBY_STAGED_CLAUDE_UPDATE_ENABLED:-}" != 1 ] || [ -z "${CLAUDE_UPDATE_VERSION:-}" ]; then
+        log "UPDATE refused: binary review requires the staged host update command"
+        exit 1
+    fi
+fi
+
 # --- A browser installation's pinned binary is not this job's to update -------
 # Website setup installs one hash-checked Claude at provider-bin/claude and the
 # fleet launches exactly that file (fleet_provider_claude). npm cannot update it
@@ -81,6 +97,10 @@ log() { printf '%s %s\n' "$(ts_iso)" "$*" >> "$LOG"; }
 # binary_update_failed for a binary that is working as pinned.
 _pinned_claude="$(fleet_provider_claude || true)"
 if [ -n "$_pinned_claude" ] && [ "$(fleet_claude_bin)" = "$_pinned_claude" ]; then
+    if [ -n "$_review" ]; then
+        log "UPDATE refused — website setup owns the pinned Claude executable"
+        exit 1
+    fi
     log "UPDATE skipped — this fleet launches the pinned Claude that website setup installed ($_pinned_claude); setup owns its version, so nothing was measured or installed"
     exit 0
 fi
@@ -108,6 +128,9 @@ fleet_claude() { fleet_claude_path "${CLAUDE_UPDATE_FLEET_PATH:-}"; }
 # never raise binary_unrunnable/binary_update_failed for it, and never install
 # a binary this run could not verify. Skip, and say why distinctly.
 if ! claude_version_bounder_available; then
+    if [ -n "${_review:-}" ]; then
+        update_failed 1 "cannot bound the reviewed Claude version check"
+    fi
     log "UPDATE skipped — the claude version probe cannot be bounded here: timeout/gtimeout unavailable and no admitted managed Python. Restore the admitted runtime to enable verified updates; nothing was measured or installed."
     emit_fleet_notice "$BOTS_DIR" "binary_update_skipped" \
         "claude updates are skipped on this host: timeout/gtimeout and admitted managed Python are unavailable, so the installed binary cannot be verified (this does not mean it cannot run); nothing was installed"
@@ -119,7 +142,10 @@ _claude_path="$(fleet_claude)"
 old_version=""
 old_why=""
 _current="not installed"
-if [ -n "$_claude_path" ]; then
+if [ -n "$_review" ]; then
+    # The current link can already name the disputed cache entry.
+    _current="unmeasured pending review"
+elif [ -n "$_claude_path" ]; then
     if measure_claude_version "$_claude_path"; then
         old_version="$CLAUDE_VERSION"
         _current="$old_version"
@@ -162,6 +188,65 @@ _PROC_DIR="${CLAUDE_UPDATE_PROC_DIR:-/proc}"
 _STAGED_LINK="$CLAUDLOBBY_ROOT/$_FLEET_CLAUDE_LINK_REL"
 _STAGED_VERSIONS="$CLAUDLOBBY_ROOT/$_FLEET_CLAUDE_VERSIONS_REL"
 
+# Recheck the exact decision and standalone executable under the staging lock.
+# Check before execution and again after the version probe, including cache hits.
+reviewed_binary() {
+    if [ -z "$_review" ]; then
+        ! review_required
+        return
+    fi
+    "${CLAUDLOBBY_NATIVE_PYTHON:-python3}" -IB - "$_review_dir" "$_review" "$1" "$target" "${2:-}" 2>>"$LOG" <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import sys
+
+directory, decision, executable, version, copy_to = sys.argv[1:]
+def opened(path, modes):
+    if path.resolve(strict=True) != path:
+        raise ValueError()
+    stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb")
+    info = os.fstat(stream.fileno())
+    if (not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) not in modes
+            or info.st_uid != os.getuid()):
+        stream.close()
+        raise ValueError()
+    return stream
+
+try:
+    root = Path(directory)
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
+        raise ValueError()
+    with opened(root / "claude.json", (0o600,)) as f:
+        if os.fstat(f.fileno()).st_nlink != 1:
+            raise ValueError()
+        raw = f.read(4097)
+    if hashlib.sha256(raw).hexdigest() != decision:
+        sys.exit("binary review decision changed during staging")
+    approved = json.loads(raw)
+    digest = hashlib.sha256()
+    with opened(Path(executable), (0o555, 0o755)) as f:
+        if copy_to:
+            # The private copy itself is verified before the first probe.
+            with open(copy_to, "xb") as dst:
+                shutil.copyfileobj(f, dst, 1024 * 1024)
+                os.fchmod(dst.fileno(), 0o555)
+            sys.exit(0)
+        for part in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(part)
+    if version != approved["version"] or digest.hexdigest() != approved["executable_sha256"]:
+        sys.exit("reviewed executable digest or requested version differs")
+except OSError as exc:
+    sys.exit(f"binary review file operation failed: {exc.strerror}")
+except (ValueError, RuntimeError, KeyError, TypeError):
+    sys.exit("check binary review paths, ownership, modes and decision file")
+PY
+}
+
 # verify_staged <exe>: rc 0 iff <exe> ran and printed a version
 # (measure_claude_version, #1770) AND is above the size floor. Run first, so a
 # stub that fails is reported in its own words (it names the cause); the floor
@@ -173,8 +258,16 @@ verify_staged() {
         STAGED_WHY="no executable at $exe"
         return 1
     fi
+    if ! reviewed_binary "$exe"; then
+        STAGED_WHY="executable differs from binary review"
+        return 1
+    fi
     if ! measure_claude_version "$exe"; then
         STAGED_WHY="$CLAUDE_VERSION_WHY"
+        return 1
+    fi
+    if { [ -n "$_review" ] && [ "$CLAUDE_VERSION" != "$target" ]; } || ! reviewed_binary "$exe"; then
+        STAGED_WHY="measured version or executable differs from binary review"
         return 1
     fi
     size="$(wc -c <"$exe" 2>/dev/null | tr -d ' ' || true)"
@@ -307,6 +400,10 @@ prune_versions() {
 # subshell, so update_failed's exit ends the run and nothing else.
 staged_update() {
     local target cur vdir exe stage npm_rc=0 was
+    if [ -z "$_review" ] && review_required; then
+        log "UPDATE refused: review became required while waiting for the lock"
+        exit 1
+    fi
     # A crashed run's staging: never linked, so never launched. Safe to remove
     # only because this runs under the lock, where no live run's staging exists.
     rm -rf "$_STAGED_VERSIONS"/.staging-* 2>/dev/null || true
@@ -323,19 +420,38 @@ staged_update() {
     fi
     vdir="$_STAGED_VERSIONS/$target"
     exe="$vdir/$_CLAUDE_EXE_REL"
-    if [ -e "$_STAGED_LINK" ] && [ "$_STAGED_LINK" -ef "$exe" ] && verify_staged "$exe"; then
-        log "UPDATE no-op (staged): the fleet link already runs $target"
-        prune_versions
-        return 0
+    if [ -e "$_STAGED_LINK" ] && [ "$_STAGED_LINK" -ef "$exe" ]; then
+        if verify_staged "$exe"; then
+            log "UPDATE no-op (staged): the fleet link already runs $target"
+            prune_versions
+            return 0
+        fi
+        # The ordinary updater retries a failed version probe. A failed
+        # review has to hold the update even when the link already exists.
+        if review_required; then
+            update_failed 1 "linked Claude $target failed review ($STAGED_WHY). Keep the copy intact and qualify another version"
+        fi
     fi
     if [ ! -d "$vdir" ]; then
         stage="$_STAGED_VERSIONS/.staging-$target-$$"
-        log "UPDATE staging (no sudo): npm install -g --prefix $stage $_CLAUDE_PKG@$target"
-        npm install -g --prefix "$stage" --no-fund --no-audit "$_CLAUDE_PKG@$target" \
-            >>"$LOG" 2>&1 || npm_rc=$?
-        log "UPDATE staging finished (npm exit $npm_rc)"
+        if [ -n "$_review" ]; then
+            log "UPDATE staging reviewed Claude $target (decision $_review)"
+            if ! mkdir -p "$(dirname "$stage/$_CLAUDE_EXE_REL")" ||
+                ! reviewed_binary "$_review_dir/claude" "$stage/$_CLAUDE_EXE_REL"; then
+                rm -rf "$stage"
+                update_failed 1 "could not stage the reviewed Claude executable"
+            fi
+        else
+            log "UPDATE staging (no sudo): npm install -g --prefix $stage $_CLAUDE_PKG@$target"
+            npm install -g --prefix "$stage" --no-fund --no-audit "$_CLAUDE_PKG@$target" \
+                >>"$LOG" 2>&1 || npm_rc=$?
+            log "UPDATE staging finished (npm exit $npm_rc)"
+        fi
         if ! verify_staged "$stage/$_CLAUDE_EXE_REL"; then
             rm -rf "$stage"
+            if review_required; then
+                update_failed 1 "staged Claude $target failed review ($STAGED_WHY). The fleet link was not moved"
+            fi
             update_failed 1 "staged $target cannot run ($STAGED_WHY; npm exit $npm_rc) — the fleet link was NOT moved; the fleet still launches $was"
         fi
         if ! mv "$stage" "$vdir"; then
@@ -346,6 +462,9 @@ staged_update() {
     # Measured again where the link will point: that file, not the staging copy,
     # is what a bot launches.
     if ! verify_staged "$exe"; then
+        if review_required; then
+            update_failed 1 "cached Claude $target failed review ($STAGED_WHY). Keep linked, previous and running versions intact. Review the cached copy independently or select another tested version"
+        fi
         update_failed 1 "$target at $vdir cannot run ($STAGED_WHY) — the fleet link was NOT moved; remove $vdir to restage it"
     fi
     new_version="$CLAUDE_VERSION"
@@ -364,13 +483,14 @@ staged_update() {
             update_failed 1 "could not record the rollback pointer $prev_file; the fleet link was NOT moved and the fleet still launches $was"
         fi
     fi
-    if ! atomic_link_swap "$_STAGED_LINK" "$exe" 2>>"$LOG"; then
+    # An older run may have been in flight when the operator enrolled.
+    if ! reviewed_binary "$exe" || ! atomic_link_swap "$_STAGED_LINK" "$exe" 2>>"$LOG"; then
         if [ "$had_prev" = 1 ]; then
             printf '%s\n' "$prev_before" >"$prev_file" || true
         else
             rm -f "$prev_file"
         fi
-        update_failed 1 "the link swap failed ($_STAGED_LINK -> $exe); the fleet link was NOT moved and the fleet still launches $was"
+        update_failed 1 "the link swap failed ($_STAGED_LINK -> $exe) during final verification or publication; the fleet link was NOT moved and the fleet still launches $was"
     fi
     log "UPDATE linked (staged): the fleet link now runs $new_version (previous: $was); each bot picks it up at its next restart"
     if [ -n "$old_why" ]; then
@@ -415,6 +535,10 @@ fi
 # (the package's install.cjs) exits 0 and repairs nothing when the platform
 # package is absent.
 _repair="to repair, re-run: ${_npm[*]} (not the package's install.cjs, which cannot restore a missing platform package), then check --version"
+if review_required; then
+    log "UPDATE refused: review became required before installation"
+    exit 1
+fi
 log "UPDATE running: ${_npm[*]}"
 npm_rc=0
 "${_npm[@]}" >> "$LOG" 2>&1 || npm_rc=$?
