@@ -315,25 +315,6 @@ Manage containers on the Pi — list, start, stop, logs, images.
 
 ## Productivity
 
-### Spotify
-
-Playback control, search, playlists, queue management.
-
-```json
-{
-  "spotify": {
-    "command": "npx",
-    "args": ["-y", "@modelcontextprotocol/server-spotify"],
-    "env": {
-      "SPOTIFY_CLIENT_ID": "your_client_id",
-      "SPOTIFY_CLIENT_SECRET": "your_client_secret"
-    }
-  }
-}
-```
-
-**Setup:** [developer.spotify.com](https://developer.spotify.com) → Create app → copy Client ID/Secret. First run triggers OAuth.
-
 ### Granola (Meeting Transcripts)
 
 Access meeting notes and transcripts from Granola.
@@ -428,7 +409,7 @@ Specialist bots with domain focus:
 ### Full-Stack Bots (6+ MCP servers)
 
 Manager/assistant bots with broad capabilities:
-- **Personal assistant:** GitHub + Notion + Gmail + Calendar + Home Assistant + Slack + Spotify + Docker
+- **Personal assistant:** GitHub + Notion + Gmail + Calendar + Home Assistant + Slack + Docker
 
 ### Resource Impact
 
