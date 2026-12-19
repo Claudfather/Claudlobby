@@ -821,8 +821,7 @@ def test_declarations_that_cannot_be_read_stop_the_check(estate, monkeypatch):
 def test_the_shipped_table_loads_and_names_only_known_kinds():
     rows = kc.load_table()
     assert {"github", "github-app", "railway"} <= set(rows)
-    assert {row.check["kind"] for service in rows.values() for row in service.values()} <= {
-        "http", "graphql", "github"}
+    assert {row.check["kind"] for service in rows.values() for row in service.values() if row.check} <= kc.KINDS
 
 
 # ----------------------------------------------------------------------

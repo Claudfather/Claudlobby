@@ -1,8 +1,8 @@
 """The one module that contacts a provider to test a key (#3400).
 
 Everything that decides whether a key works is here: the table of checks in
-``key_checks.yaml`` and its three kinds of request (``http``, ``graphql`` and
-``github``), each bot's Telegram token, the provider status pages, and the
+``key_checks.yaml`` and its five kinds of request (``http``, ``graphql``,
+``google``, ``snowflake`` and ``github``), each bot's Telegram token, the provider status pages, and the
 choice of the bot that sends the fleet's alerts. ``key_problems`` records what this module
 answers and decides who hears about it; ``credential_check`` runs both.
 
@@ -26,23 +26,33 @@ check reads is the same.
 
 **Keys travel in headers, from Python.** No key is ever put on a command line
 or in an error text, and a provider message kept as detail has every key the
-run holds replaced by ``[key]``. Telegram's API is the exception the provider
-forces, with the token in the URL path, and that URL never leaves this
-process: a failed request is described by its exception type alone. Redirects
-are refused, since following one would send the key's header to another host.
+run holds replaced by ``[key]``. A private key never travels: ``openssl`` signs
+with it here, and the signature is sent. Two providers force an exception.
+Google takes an OAuth client's secret only in a request's body. Telegram's API
+takes the token in the URL path, and that URL never leaves this process: a
+failed request is described by its exception type alone. Redirects are
+refused, since following one would send the key's header to another host.
+
+**A provider's own words come first.** Slack refuses a key with HTTP 200, and
+Meta answers a dead key, a missing permission and a rate limit all with HTTP
+400. A row says where the answer holds the provider's error code and what each
+code means; a code the row does not name is never a refusal by itself.
 """
 
 from __future__ import annotations
 
 import base64
 from dataclasses import dataclass, field, replace
+from fnmatch import fnmatchcase
 from functools import lru_cache
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from typing import Any, Callable
@@ -73,6 +83,10 @@ TIMEOUT_S = 10
 #: Requests in flight at once.
 _WORKERS = 4
 _BODY_LIMIT = 1_000_000
+#: The name every request gives, as Printify and Snowflake require of a client.
+_AGENT = "claudlobby-key-check/1"
+#: What a ``key_checks.yaml`` row's request can be.
+KINDS = frozenset({"http", "graphql", "google", "snowflake", "github"})
 _DEGRADED = frozenset({"degraded_performance", "partial_outage", "major_outage",
                        "under_maintenance"})
 _SEARCH_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
@@ -97,6 +111,9 @@ class Answer:
     result: str
     detail: str
     at_fault: str | None = None
+    #: What the key reaches, where the row asks for it (``choices``), so nobody
+    #: is asked for a value the provider can list. Passed on, never stored.
+    choices: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -119,6 +136,8 @@ class KeyResult:
     #: installation, under its private key). Such a key opens no problem of
     #: its own.
     part_of: str | None = None
+    #: ``Answer.choices``: passed on to the caller, never stored.
+    choices: tuple[dict, ...] = ()
 
     @property
     def label(self) -> str:
@@ -174,6 +193,10 @@ class Row:
     short: str
     per_instance: bool
     check: dict
+    #: Why the key has no check, for a row that has none.
+    not_checked: str = ""
+    #: The other key a bot can have in this one's place.
+    either: str = ""
 
 
 def load_table() -> dict[str, dict[str, Row]]:
@@ -183,10 +206,12 @@ def load_table() -> dict[str, dict[str, Row]]:
     for service, keys in raw.items():
         for short, spec in (keys or {}).items():
             check = dict(spec.get("check") or {})
-            if check.get("kind") not in {"http", "graphql", "github"}:
-                raise ValueError(f"{TABLE}: {service}.{short} has no known check kind")
+            why = " ".join(str(spec.get("not_checked") or "").split())
+            if bool(check) == bool(why) or (check and check.get("kind") not in KINDS):
+                raise ValueError(f"{TABLE}: {service}.{short} needs a check of a known kind, "
+                                 "or the reason it has none")
             table.setdefault(service, {})[short] = Row(service, short, bool(spec.get("per_instance")),
-                                                       check)
+                                                       check, why, str(spec.get("either") or ""))
     return table
 
 
@@ -265,7 +290,8 @@ class _Session:
 
         with self._lock:
             self.requests += 1
-        request = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+        sent = {"User-Agent": _AGENT, **{k: v for k, v in (headers or {}).items() if v}}
+        request = urllib.request.Request(url, data=body, method=method, headers=sent)
         try:
             with _opener().open(request, timeout=TIMEOUT_S) as reply:
                 return _Reply(reply.status, {k.lower(): v for k, v in reply.headers.items()},
@@ -307,8 +333,10 @@ class _Session:
         return Answer(result, detail)
 
     def verdict(self, reply: _Reply, *, page: dict | None, rejected=(401,),
-                lacks_permission=(403,), wrong_value: dict | None = None) -> Answer | None:
-        """The answer to a reply that did not succeed, or None for a 2xx."""
+                lacks_permission=(403,), wrong_value: dict | None = None,
+                said: str = "") -> Answer | None:
+        """The answer to a reply that did not succeed, or None for a 2xx.
+        ``said`` is the provider's own error code, in brackets."""
         status = reply.status
         if status is None:
             return Answer("no_answer", f"no answer ({reply.failure or 'no reply'})")
@@ -317,17 +345,17 @@ class _Session:
         if 200 <= status < 300:
             return None
         if status in rejected:
-            return self.refusal("rejected", f"HTTP {status}: the provider refused the key", page)
+            return self.refusal("rejected", f"HTTP {status}{said}: the provider refused the key", page)
         if status in lacks_permission:
             if reply.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in reply.headers:
                 return Answer("no_answer", f"HTTP {status}, rate limited")
             return self.refusal("lacks_permission",
-                                f"HTTP {status}: the key is valid but may not do this", page)
+                                f"HTTP {status}{said}: the key is valid but may not do this", page)
         for code, name in (wrong_value or {}).items():
             if int(code) == status:
                 return Answer("works", f"The key works. {name} was not found (HTTP {status}).",
                               at_fault=str(name))
-        return Answer("unknown", f"HTTP {status}")
+        return Answer("unknown", f"HTTP {status}{said}")
 
 
 def _open_incident(doc: dict, component: str) -> str | None:
@@ -354,38 +382,61 @@ def _open_incident(doc: dict, component: str) -> str | None:
 
 
 # ----------------------------------------------------------------------
-# The four kinds
+# The kinds of check
 # ----------------------------------------------------------------------
 
 
+#: ``${NAME}``, or ``${NAME:-default}`` for a value a bot can do without.
+_VALUE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+
 def _expand(text: str, values: dict[str, str]) -> str:
-    for name, value in values.items():
-        text = text.replace("${" + name + "}", value)
-    return text
+    def value(match):
+        found = values.get(match[1], match[2])
+        if found is None:
+            return match[0]
+        # An address set with a trailing slash is the same address.
+        return found.rstrip("/") if found.startswith(("http://", "https://")) else found
+    return _VALUE.sub(value, text)
+
+
+def _optional(row: Row) -> list[str]:
+    """The values the check reads where a level sets them (``${NAME:-default}``)."""
+    return [m[1] for m in _VALUE.finditer(str(row.check)) if m[2] is not None]
 
 
 def _placeholders(row: Row) -> list[str]:
+    """The other values the check needs. One with a default is not needed:
+    ``_optional`` names it, and it is read where a level sets it."""
     text = " ".join([str(row.check.get("request") or ""),
-                     *map(str, (row.check.get("send") or {}).values())])
+                     *map(str, (row.check.get("send") or {}).values()),
+                     *map(str, (row.check.get("form") or {}).values())])
     names = [*re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", text), *row.check.get("reads", [])]
     return list(dict.fromkeys(n for n in names if n != row.short))
 
 
 def _http_check(session: _Session, row: Row, values: dict[str, str]) -> Answer:
+    if isinstance(row.check["request"], dict):
+        return _each_region(session, row, values)
+    sign = {"google": _google, "snowflake": _snowflake}.get(row.check["kind"])
+    if sign is not None:
+        return sign(session, row, values)
     check = row.check
     method, _, url = str(check["request"]).partition(" ")
     url = _expand(url.strip(), values)
     headers = {k: _expand(str(v), values) for k, v in (check.get("send") or {}).items()}
-    body = None
+    body = _body(check, headers, values)
+    for name, allowed in (check.get("only") or {}).items():
+        if values.get(name, allowed[0]).rstrip("/") not in allowed:
+            return Answer("unknown", f"{name} may only be {' or '.join(allowed)}, so the key was not sent",
+                          at_fault=name)
     if check["kind"] == "graphql":
         headers.setdefault("Content-Type", "application/json")
         body = json.dumps({"query": check["query"]}).encode()
     reply = session.fetch(method.upper() or "GET", url, headers, body)
     host = urllib.parse.urlsplit(url).hostname or "the provider"
     page = check.get("status_page")
-    answer = session.verdict(reply, page=page, rejected=tuple(check.get("rejected", (401,))),
-                             lacks_permission=tuple(check.get("lacks_permission", (403,))),
-                             wrong_value=check.get("wrong_value"))
+    answer = _judge(session, check, reply, page)
     if answer is not None:
         return replace(answer, detail=f"{host}: {answer.detail}")
     if check["kind"] == "graphql":
@@ -394,11 +445,183 @@ def _http_check(session: _Session, row: Row, values: dict[str, str]) -> Answer:
             # A refusal can arrive as HTTP 200, the error in the body.
             first = doc["errors"][0] if isinstance(doc["errors"], list) else doc["errors"]
             message = first.get("message") if isinstance(first, dict) else first
-            return session.refusal("rejected", f"{host} answered: {session.scrub(message or 'an error')}",
-                                   page)
+            # A row that names its provider's codes has read them all by now,
+            # so this error is one it does not know.
+            return session.refusal("unknown" if check.get("error") else "rejected",
+                                   f"{host} answered: {session.scrub(message or 'an error')}", page)
         if not isinstance(doc, dict) or doc.get("data") is None:
             return Answer("no_answer", f"HTTP {reply.status} from {host} with no data")
+    if check.get("reaches"):
+        return _reached(check, reply, host)
     return Answer("works", f"HTTP {reply.status} from {host}")
+
+
+def _body(check: dict, headers: dict, values: dict[str, str]) -> bytes | None:
+    """The request's body, where the row has one, and its type in ``headers``."""
+    if check.get("form"):
+        headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
+        return urllib.parse.urlencode({k: _expand(str(v), values) for k, v in check["form"].items()}).encode()
+    if check.get("json") is not None:
+        headers.setdefault("Content-Type", "application/json")
+        return json.dumps(check["json"]).encode()
+    return None
+
+
+def _at(doc: Any, path: str) -> Any:
+    """The value at a dotted path, such as ``errors.0.code``; ``.`` is the
+    whole answer. None when there is nothing there."""
+    for part in filter(None, str(path).split(".")):
+        if isinstance(doc, dict):
+            doc = doc.get(part)
+        elif isinstance(doc, list) and part.isdigit() and int(part) < len(doc):
+            doc = doc[int(part)]
+        else:
+            return None
+    return doc
+
+
+def _judge(session: _Session, check: dict, reply: _Reply, page: dict | None) -> Answer | None:
+    """The answer to a reply that did not succeed, or None for one that did:
+    by the provider's own error code where the row says what the code means,
+    else by the HTTP status."""
+    status, said = reply.status, ""
+    if check.get("error") and status is not None and status != 429 and status < 500:
+        doc = reply.json()
+        if not isinstance(doc, (dict, list)):
+            # A proxy or a captive portal can answer in the provider's place.
+            return Answer("unknown", f"HTTP {status}, and not in the provider's own format")
+        code = _at(doc, check["error"])
+        if code is not None:
+            said = f" ({session.scrub(code)})"
+            result = next((result for result, codes in (check.get("codes") or {}).items()
+                           if any(fnmatchcase(str(code), str(known)) for known in codes)), None)
+            if result == "rejected":
+                return session.refusal(result, f"HTTP {status}{said}: the provider refused the key", page)
+            if result == "lacks_permission":
+                return session.refusal(result, f"HTTP {status}{said}: the key is valid but may not do this", page)
+            if result is not None or 200 <= status < 300:
+                return Answer(result or "unknown", f"HTTP {status}{said}")
+    return session.verdict(reply, page=page, rejected=tuple(check.get("rejected", (401,))),
+                           lacks_permission=tuple(check.get("lacks_permission", (403,))),
+                           wrong_value=check.get("wrong_value"), said=said)
+
+
+def _reached(check: dict, reply: _Reply, host: str) -> Answer:
+    """What an accepted key reaches. A key that reaches nothing cannot do what
+    the bot needs, as a GitHub token that reaches no repository cannot."""
+    (what, path), = check["reaches"].items()
+    doc = reply.json()
+    items = [] if doc == {} else _at(doc, path)  # Google leaves an empty list out
+    if not isinstance(items, list):
+        return Answer("unknown", f"HTTP {reply.status} from {host}, with no list of {what}")
+    if not items:
+        return Answer("lacks_permission", f"{host} accepts the key, but it reaches no {what}")
+    fields = check.get("choices") or ()
+    return Answer("works", f"HTTP {reply.status} from {host}", choices=tuple(
+        {name: item.get(name) for name in fields} for item in items if fields and isinstance(item, dict)))
+
+
+def _each_region(session: _Session, row: Row, values: dict[str, str]) -> Answer:
+    """Ask a provider's regions in turn until one accepts the key, which
+    settles the region. A key lives in one region and the others refuse it, so
+    it is ``rejected`` only when every region refuses it."""
+    answers = []
+    for region, request in row.check["request"].items():
+        answer = _http_check(session, replace(row, check={**row.check, "request": request}), values)
+        if answer.result == "works":
+            return replace(answer, detail=f"{answer.detail}, the {region} region",
+                           choices=tuple({**choice, "region": region} for choice in answer.choices))
+        answers.append(answer)
+    result = next(r for r in ("lacks_permission", "no_answer", "unknown", "rejected")
+                  if any(a.result == r for a in answers))
+    return Answer(result, "; ".join(a.detail for a in answers if a.result == result))
+
+
+def _bearer_check(session: _Session, row: Row, values: dict[str, str], token: str) -> Answer:
+    """The row's own request, with the token the key signed for."""
+    session.hold(token)
+    send = {**(row.check.get("send") or {}), "Authorization": f"Bearer {token}"}
+    return _http_check(session, replace(row, check={**row.check, "kind": "http", "send": send}), values)
+
+
+#: What Google's token endpoint says of a service account's signed request.
+_GOOGLE_REFUSALS = {
+    "rejected": ["invalid_grant", "invalid_client", "deleted_client", "disabled_client"],
+    "lacks_permission": ["unauthorized_client", "access_denied", "admin_policy_enforced", "org_internal",
+                         "invalid_scope"]}
+
+
+def _google(session: _Session, row: Row, values: dict[str, str]) -> Answer:
+    """A service account's key file: sign a request for an access token with
+    the key in it, then make the row's request with that token."""
+    name, check = row.short, row.check
+    try:
+        account = json.loads(Path(values[name]).read_text(encoding="utf-8"))
+    except OSError:
+        return Answer("missing", f"the file {name} names cannot be read")
+    except ValueError:
+        return Answer("rejected", f"the file {name} names is not a Google key file")
+    kind, email, key = (account.get(k) if isinstance(account, dict) else None
+                        for k in ("type", "client_email", "private_key"))
+    if kind != "service_account":
+        return Answer("unknown", f"the file {name} names is not a service account's key, so it cannot be tested")
+    if not (isinstance(email, str) and isinstance(key, str)):
+        return Answer("rejected", f"the file {name} names holds no service account address or private key")
+    method, _, url = str(check["token"]).partition(" ")
+    now = int(time.time())
+    jwt, failed = _jwt({"iss": email, "scope": check["scope"], "aud": url, "iat": now, "exp": now + 600},
+                       key, f"the key in the file {name} names")
+    if failed is not None:
+        return failed
+    session.hold(jwt)
+    reply = session.fetch(method, url, {"Content-Type": "application/x-www-form-urlencoded"}, urllib.parse.urlencode(
+        {"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer", "assertion": jwt}).encode())
+    doc = reply.json()
+    if "reasonable timeframe" in str(_at(doc, "error_description")):
+        return Answer("unknown", "Google refused the time in the signed request: this computer's clock is wrong")
+    answer = _judge(session, {"error": "error", "codes": _GOOGLE_REFUSALS}, reply, None)
+    if answer is not None:
+        return replace(answer, detail=f"Google, asking for an access token: {answer.detail}")
+    token = _at(doc, "access_token")
+    if not isinstance(token, str) or not token:
+        return Answer("unknown", "Google's answer to the token request holds no token")
+    return _bearer_check(session, row, values, token)
+
+
+def _snowflake(session: _Session, row: Row, values: dict[str, str]) -> Answer:
+    """A user's private key, in a file or as the value itself: sign a token
+    that names the account, the user and the key's own fingerprint."""
+    name, pem = row.short, values[row.short].replace("\\n", "\n")
+    what = name
+    if name.endswith("_PATH"):
+        what = f"the file {name} names"
+        try:
+            pem = Path(values[name]).read_text(encoding="utf-8")
+        except OSError:
+            return Answer("missing", f"{what} cannot be read")
+        except ValueError:
+            return Answer("rejected", f"{what} is not a private key")
+    if "ENCRYPTED" in pem or "-----BEGIN" not in pem:
+        return Answer("unknown", f"{what} is encrypted with a passphrase, so it cannot be tested" if "ENCRYPTED" in pem
+                      else f"{what} is not in PEM form, so it cannot be tested")
+    public, failed = _openssl(["pkey", "-pubout", "-outform", "DER"], pem.encode(), what)
+    if failed is not None:
+        return failed
+    # The account without a locator's region, in capitals, as Snowflake asks.
+    subject = f"{values['SNOWFLAKE_ACCOUNT'].partition('.')[0]}.{values['SNOWFLAKE_USER']}".upper()
+    fingerprint = base64.b64encode(hashlib.sha256(public).digest()).decode()
+    # Snowflake refuses a token issued more than a minute ago, so none is back-dated.
+    now = int(time.time())
+    jwt, failed = _jwt({"iss": f"{subject}.SHA256:{fingerprint}", "sub": subject, "iat": now, "exp": now + 600},
+                       pem, what)
+    if failed is not None:
+        return failed
+    # A host name holds no underscore; Snowflake takes a hyphen in its place.
+    host = values["SNOWFLAKE_ACCOUNT"].replace("_", "-")
+    answer = _bearer_check(session, row, {**values, "SNOWFLAKE_ACCOUNT": host}, jwt)
+    if "(394302)" in answer.detail:
+        return Answer("unknown", "Snowflake refused the time in the signed token: this computer's clock is wrong")
+    return answer
 
 
 def _github_headers(token: str) -> dict:
@@ -422,28 +645,40 @@ def _github_token(session: _Session, token: str) -> Answer:
     return Answer("works", "GitHub accepts the token and it reaches repositories")
 
 
-def _sign_jwt(app_id: str, key_path: Path) -> tuple[str | None, Answer | None]:
-    """A JWT for the App, signed with ``openssl`` (the standard library has no
-    RSA), or the answer when it cannot be. The key file's path is an argument;
-    the key never is. An ``openssl`` that cannot run says nothing of the key."""
-    now = int(time.time())
-    header = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode())
-    claims = {"iat": now - 60, "exp": now + 540, "iss": int(app_id)}
-    payload = _b64url(json.dumps(claims, separators=(",", ":")).encode())
-    signing_input = f"{header}.{payload}".encode()
+def _openssl(args: list[str], stdin: bytes, what: str) -> tuple[bytes, Answer | None]:
+    """Run ``openssl`` with a private key (the standard library has no RSA).
+    The key is a file's path or comes on stdin: never an argument. An
+    ``openssl`` that cannot run says nothing of the key. The empty passphrase
+    keeps it from asking a person for one."""
     openssl = shutil.which("openssl", path=_SEARCH_PATH)
     if openssl is None:
-        return None, Answer("unknown", "openssl is not on this computer, so the App's key cannot be tested")
+        return b"", Answer("unknown", "openssl is not on this computer, so the key cannot be tested")
     try:
-        proc = subprocess.run([openssl, "dgst", "-sha256", "-sign", str(key_path), "-binary"],
-                              input=signing_input, capture_output=True, timeout=TIMEOUT_S, check=False)
+        proc = subprocess.run([openssl, args[0], "-passin", "pass:", *args[1:]], input=stdin,
+                              capture_output=True, timeout=TIMEOUT_S, check=False)
     except (OSError, subprocess.SubprocessError) as exc:
-        return None, Answer("unknown", f"openssl could not be run ({type(exc).__name__}), so the "
-                                       "App's key cannot be tested")
+        return b"", Answer("unknown", f"openssl could not be run ({type(exc).__name__}), so the "
+                                      "key cannot be tested")
     if proc.returncode or not proc.stdout:
-        return None, Answer("rejected", "openssl cannot sign with the file GITHUB_APP_PRIVATE_KEY_PATH "
-                                        "names: it is not an RSA private key")
-    return f"{header}.{payload}.{_b64url(proc.stdout)}", None
+        return b"", Answer("rejected", f"openssl cannot sign with {what}: it is not an RSA private key")
+    return proc.stdout, None
+
+
+def _jwt(claims: dict, key: Path | str, what: str) -> tuple[str, Answer | None]:
+    """The claims signed with a private key, or the answer when they cannot
+    be. ``key`` is a key file's path, or the key's own text, which reaches
+    openssl on stdin while the claims, no secret, wait in a file."""
+    header = _b64url(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    unsigned = f"{header}.{_b64url(json.dumps(claims, separators=(',', ':')).encode())}"
+    sign = ["dgst", "-sha256", "-binary", "-sign"]
+    if isinstance(key, Path):
+        signature, failed = _openssl([*sign, str(key)], unsigned.encode(), what)
+    else:
+        with tempfile.NamedTemporaryFile() as message:
+            message.write(unsigned.encode())
+            message.flush()
+            signature, failed = _openssl([*sign, "/dev/stdin", message.name], key.encode(), what)
+    return f"{unsigned}.{_b64url(signature)}", failed
 
 
 def _github_app(session: _Session, app_id: str, installation: str, key_path: str) -> Answer:
@@ -461,7 +696,9 @@ def _github_app(session: _Session, app_id: str, installation: str, key_path: str
         readable = False
     if not readable:
         return Answer("missing", "the file GITHUB_APP_PRIVATE_KEY_PATH names cannot be read")
-    jwt, failed = _sign_jwt(app_id, path)
+    now = int(time.time())
+    jwt, failed = _jwt({"iat": now - 60, "exp": now + 540, "iss": int(app_id)}, path,
+                       "the file GITHUB_APP_PRIVATE_KEY_PATH names")
     if failed is not None:
         return failed
     session.hold(jwt)
@@ -595,6 +832,10 @@ def _missing(res, name: str) -> Answer:
     return Answer("missing", f"the {res.tier} level sets {name} empty")
 
 
+def _set(values: dict, name: str) -> bool:
+    return values.get(name) is not None and bool(values[name].value)
+
+
 def _canonical(service: str, instance: str | None, short: str, per_instance: bool) -> str:
     if not per_instance:
         return short
@@ -642,6 +883,9 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
             detail += _stray_github(values)
         target.answer = Answer("missing", detail)
         return target
+    if row.not_checked:
+        target.answer, target.checked = Answer("unknown", f"Not checked: {row.not_checked}"), False
+        return target
     inputs = {row.short: res.value}
     for name, short in reads:
         other = values.get(name)
@@ -650,6 +894,7 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
                                               "cannot be tested", at_fault=name)
             return target
         inputs[short] = other.value
+    inputs.update({name: values[name].value for name in _optional(row) if _set(values, name)})
     session.hold(res.value)
     check = row.check
     if check["kind"] == "github" and check.get("login") == "app":
@@ -818,6 +1063,9 @@ def check_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
                 row = Row(decl.origin, decl.name, False, {"kind": "github", "login": "token"})
             else:
                 row = _row_for(table, service, decl.name, decl.instance)
+            if row is not None and row.either and not _set(values, decl.name) and (
+                    row.either in seen or _set(values, row.either)):
+                continue  # the bot has the other key, or is told once that it has neither
             reads = _read_names(row, decl, declared) if row else []
             planned.append((decl, service, row, reads))
             for name, _short in reads:
@@ -865,7 +1113,7 @@ def check_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
         answer = answer or Answer("unknown", "the check gave no answer")
         results.append(KeyResult(target.bot, target.key, target.service, target.level,
                                  answer.result, answer.detail, answer.at_fault,
-                                 target.checked, target.part_of))
+                                 target.checked, target.part_of, answer.choices))
     telegram = {bot: (token, t.answer or answers.get(t.signature))
                 for bot, (token, t) in telegram_targets.items()}
     route = _alert_route(session, fleet, telegram, read[fleet.manager][1] if fleet.manager in read else {})
