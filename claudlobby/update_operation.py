@@ -226,8 +226,18 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     elif initialize and existing is not None:
         raise UpdateError("initialization refuses prior update recovery evidence")
     try:
+        if existing and existing.get("awaiting_review"):
+            from .config import host_override_path
+            from .context import declared_paths
+            if os.path.abspath(host_override_path()) != rendered.effects.get("host_policy_path"):
+                raise UpdateError("select the original host policy in effects.host_policy_path or decline the render")
+            manifests = {Path(name).resolve() for name in rendered.effects["fleet_manifests"].values()}
+            if any(paths.fleet_yaml.resolve() not in manifests for paths in declared_paths(store.root, adapter.package)):
+                raise ConfigInputChanged("fleet declarations changed during review")
         rendered.check_inputs()
     except ConfigInputChanged as exc:
+        if existing and existing.pop("awaiting_review", None):
+            store.save(existing)
         if not existing or not existing.get("mission_edit") or not unconsented_candidate(existing):
             raise
         raise MissionConflict(str(exc)) from exc
@@ -316,6 +326,10 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     record = store.load()
     record_coverage(record, "fenced")
     record["phase"] = "quiesce"
+    # The parent can be interrupted just after this write. Once quiescence
+    # begins it will never enter prepare again to clear a prior refusal.
+    if (record.get("stage_error") or {}).get("stage") == "prepare":
+        del record["stage_error"]
     store.save(record)
     return record
 

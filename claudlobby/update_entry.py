@@ -56,6 +56,7 @@ def _retire_unconsented_render(store):
     _retire_render(store, record, fingerprint, "candidate")
     record = store.load()
     record.pop("candidate_render", None)
+    record.pop("awaiting_review", None)
     record.pop("render_retirement", None)
     store.save(record)
 

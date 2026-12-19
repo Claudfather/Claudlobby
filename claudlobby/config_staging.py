@@ -9,6 +9,7 @@ enrollment and registry receipts remain with their canonical owners.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import tempfile
 
@@ -209,7 +210,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     if missing:
         raise PlanError("host plan omits local fleet declarations: "
                         + ", ".join(map(str, sorted(missing))))
-    builder.input(host_override_path())
+    policy = host_override_path()
+    builder.input(policy)
     builder.input(Path.home() / ".gitconfig")
     contexts = []
     source_digests = {}
@@ -257,6 +259,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         raise PlanError("fleet names and service prefixes must be unique on the selected host")
     builder.fleets = tuple(sorted(names))
     builder.effects = {
+        "host_policy_path": os.path.abspath(policy),
         "fleet_manifests": {c.fleet.name: str(c.paths.fleet_yaml) for c in contexts},
         "fleet_sources": {c.fleet.name: {
             "fleet": {"path": str(c.paths.fleet_yaml), "sha256": source_digests[c.fleet.name]["fleet"]},
