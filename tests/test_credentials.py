@@ -778,6 +778,65 @@ def _refleet(estate, extra: str):
     return fleet_dir, fleet, paths
 
 
+class TestAProjectsDeclaredKeyIsDeclared:
+    """#2489: a key a project declares in projects.yaml
+    (`validation.preview.bypass_env`) counts as declared, equipped by the bots
+    whose `scope.repos` reach the project. A stored value for it is not an
+    orphan, and a missing one is reported like any other declared key."""
+
+    PROJECTS = dedent("""\
+        projects:
+          shop:
+            title: Shop
+            repos: [acme/storefront]
+            validation:
+              tier: preview
+              preview: {source: vercel, bypass_env: SHOP_BYPASS_SECRET}
+    """)
+
+    def _estate(self, estate, *, scope: bool = True):
+        from claudlobby.config import load_fleet
+
+        _root, fleet_dir, _fleet, paths = estate
+        (fleet_dir / "projects.yaml").write_text(self.PROJECTS)
+        extra = "      scope: {org: acme, repos: [storefront]}\n" if scope else ""
+        (fleet_dir / "fleet.yaml").write_text(FLEET_YAML + extra)
+        fleet, _ = load_fleet(fleet_dir / "fleet.yaml")
+        assert set(fleet.projects) == {"shop"}
+        return fleet_dir, fleet, paths
+
+    def test_a_stored_value_is_not_an_orphan(self, estate):
+        fleet_dir, fleet, paths = self._estate(estate)
+        _write_env(fleet_dir / ".env", ACME_TOKEN="x", SHOP_BYPASS_SECRET="y")
+        rows, scope = creds.reconcile(paths, fleet)
+        assert "SHOP_BYPASS_SECRET" not in {f.subject for f in _shape(rows, 2)}
+        row = next(f for f in _shape(rows, 1) if f.subject == "SHOP_BYPASS_SECRET")
+        assert row.verdict == "OK" and "declared by project:shop" in row.detail, row
+        assert scope["declarations"] == 2
+
+    def test_a_missing_value_is_a_shape_1_failure(self, estate):
+        fleet_dir, fleet, paths = self._estate(estate)
+        _write_env(fleet_dir / ".env", ACME_TOKEN="x")
+        rows, _scope = creds.reconcile(paths, fleet)
+        row = next(f for f in _shape(rows, 1) if f.subject == "SHOP_BYPASS_SECRET")
+        assert row.verdict == "FAIL" and "declared by project:shop" in row.detail, row
+        assert "absent from every tier" in row.detail
+
+    def test_the_bots_whose_repos_reach_the_project_equip_it(self, estate):
+        _fleet_dir, fleet, _paths = self._estate(estate)
+        (decl,) = creds.declared_by_projects(fleet)
+        assert (decl.var, decl.source, decl.kind, decl.equipped_by) == (
+            "SHOP_BYPASS_SECRET", "shop", "project", ["worker"])
+        _fleet_dir, fleet, _paths = self._estate(estate, scope=False)
+        assert [d.equipped_by for d in creds.declared_by_projects(fleet)] == [[]]
+
+    def test_a_value_that_is_not_a_variable_name_declares_nothing(self, estate):
+        _root, fleet_dir, _fleet, _paths = estate
+        self.PROJECTS = self.PROJECTS.replace("SHOP_BYPASS_SECRET", "'not a name'")
+        _fleet_dir, fleet, _paths = self._estate(estate)
+        assert creds.declared_by_projects(fleet) == []
+
+
 class TestWhatTheGitRoutingReadsIsDeclared:
     """#2968, #2969: a bot's `github_app:` and `git_credentials` declare what its
     composed git config reads, and its `telegram.token_env` the variable its

@@ -217,8 +217,46 @@ def test_every_answer_is_a_sample_with_names_and_never_a_value(run):
                             " WHERE metric = 'env.key_state'").fetchall()
     assert sorted(status for _, status in rows) == ["alert", "ok"]
     values = [json.loads(value) for value, _ in rows]
-    assert {tuple(sorted(v)) for v in values} == {("at_fault", "key", "level", "problem", "result")}
+    assert {tuple(sorted(v)) for v in values} == {("at_fault", "checked", "detail", "key", "level",
+                                                   "part_of", "problem", "result", "service")}
     assert {v["key"] for v in values} == {"LINEAR_API_KEY"}
+
+
+class TestTheLastRun:
+    """``last_run`` gives back what the newest run recorded, so ``host doctor``
+    shows the job's own answers (#3400, part 2c)."""
+
+    def test_no_run_is_none(self, run):
+        assert kp.last_run(run.root, FLEET) is None
+
+    def test_an_unopenable_plane_is_unusable_never_no_run(self, tmp_path):
+        with pytest.raises(kp.RecordUnusable):
+            kp.last_run(tmp_path / "no-plane", FLEET)
+
+    def test_the_newest_run_comes_back_whole_and_groups_as_the_job_did(self, run):
+        run(check(row(result="works"), row(bot="writer", result="works")), at())
+        newest = check(
+            row(result="rejected", detail="HTTP 401: the provider refused the key"),
+            row(bot="writer", result="rejected", detail="HTTP 401: the provider refused the key"),
+            row(bot="tester", key="GITHUB_APP_ID", level="bot", service="github-app",
+                part_of="GITHUB_APP_PRIVATE_KEY", detail="HTTP 200"),
+            row(bot="tester", key="SHOP_ID", service="shopify", result="unknown",
+                detail="Not checked: no check is written for this key", checked=False),
+            row(bot="manager", key="APP_KEY", level="bot", service="github-app",
+                result="rejected", at_fault="GITHUB_APP_ID", detail="HTTP 401"))
+        job = run(newest, at(hours=1))
+        found = kp.last_run(run.root, FLEET)
+        assert found.at == at(hours=1)
+        assert set(found.results) == set(newest.results) and len(found.results) == 5
+        assert kp.group_results(found.results) == list(job.groups)
+
+    def test_another_fleets_run_is_not_read(self, run, tmp_path):
+        run(check(row(result="rejected")), at())
+        other = Run(run.root)
+        other.context.fleet.name = "g"
+        other(check(row(bot="writer", result="works")), at(hours=1))
+        found = kp.last_run(run.root, FLEET)
+        assert (found.at, [r.bot for r in found.results]) == (at(), ["worker"])
 
 
 def test_retrying_a_run_records_nothing_twice(run):

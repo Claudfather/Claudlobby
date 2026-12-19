@@ -74,7 +74,7 @@ class Declaration:
 
     var: str
     source: str  # "railway", "github" ...
-    kind: str  # "integration" | "mcp" | "git_credentials" | "telegram"
+    kind: str  # "integration" | "mcp" | "git_credentials" | "telegram" | "project"
     equipped_by: list[str] = field(default_factory=list)
 
 
@@ -148,9 +148,9 @@ def declared_by_bot(name: str, bot, paths) -> list:
     """The credentials one bot declares, each labelled with the surface declaring it.
 
     The one walk for this question (#2968). The hourly key check
-    (`key_checks.check_fleet`) reads it, and so do the reconcile
-    and the doctor (`declared_for_fleet`), so they cannot count two different
-    sets for the same bot again. Its records are `mcp_resolve.RequiredVar`s,
+    (`key_checks.check_fleet`) and doctor's `env-vars` rung read it through
+    `declared_and_resolved`, and the reconcile through `declared_for_fleet`, so
+    they cannot count two different sets for the same bot again. Its records are `mcp_resolve.RequiredVar`s,
     and it reads the four surfaces the composer registers
     (`collect_env_contracts`):
 
@@ -199,6 +199,30 @@ def declared_by_bot(name: str, bot, paths) -> list:
             seen.add((req.name, req.origin))
             declared.append(req)
     return declared
+
+
+def declared_and_resolved(fleet, paths, *, resolve=None) -> dict[str, tuple[list, dict]]:
+    """Each bot's declarations (`declared_by_bot`) and the values its four `.env`
+    levels resolve to (`env_tiers.resolve`, the levels its session starts with),
+    by bot id.
+
+    The hourly key check and doctor's `env-vars` rung both read this, so they
+    see the same keys at the same levels. One resolver run per bot, four at a
+    time. Raises `DeclarationsUnreadable` or `env_tiers.ResolverUnavailable`.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from . import env_tiers
+
+    resolve = resolve or env_tiers.resolve
+    names = sorted(fleet.bots)
+
+    def read(bot_id):
+        return (declared_by_bot(bot_id, fleet.bots[bot_id], paths),
+                resolve(paths, bot_name=bot_id, fleet_name=fleet.name))
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return dict(zip(names, pool.map(read, names)))
 
 
 def declared_for_fleet(fleet, paths) -> tuple[list[Declaration], set[str]]:
@@ -253,6 +277,36 @@ def declared_for_fleet(fleet, paths) -> tuple[list[Declaration], set[str]]:
     for decl in by_var.values():
         decl.equipped_by.sort()
     return (sorted(by_var.values(), key=lambda d: (d.var, d.source)), integrations)
+
+
+def declared_by_projects(fleet) -> list[Declaration]:
+    """The keys the fleet's projects declare they need, labelled `project:<key>` (#2489).
+
+    One field declares one today: `validation.preview.bypass_env` in
+    projects.yaml, the variable holding the secret a preview tier uses to pass
+    the provider's deployment protection. A value that is not a variable name
+    declares nothing. Each is equipped by the bots whose `scope.repos` name one
+    of the project's repositories, or that keep its git project. Only names are
+    read here, never a value.
+    """
+    from .config import _qualified_repo
+    from .known_values import SHELL_IDENT_RE
+
+    bots = getattr(fleet, "bots", {}) or {}
+    reach: dict[str, tuple[set[str], set[str]]] = {}
+    for bot_name, bot in bots.items():
+        scope = getattr(bot, "scope", None)
+        repos = {_qualified_repo(r, scope.org) for r in scope.repos} if scope else set()
+        reach[bot_name] = (repos, {p.name for p in getattr(bot, "projects", ()) or ()})
+    declared = []
+    for key, project in sorted((getattr(fleet, "projects", {}) or {}).items()):
+        var = (project.validation.preview or {}).get("bypass_env")
+        if not isinstance(var, str) or not SHELL_IDENT_RE.fullmatch(var):
+            continue
+        equipped = sorted(name for name, (repos, git) in reach.items()
+                          if repos & set(project.repos) or key in git)
+        declared.append(Declaration(var=var, source=key, kind="project", equipped_by=equipped))
+    return declared
 
 
 # ----------------------------------------------------------------------
@@ -314,9 +368,14 @@ def resolved_view(paths) -> tuple[str, dict, dict]:
 def reconcile(
     paths, fleet, library_dir: Path | None = None
 ) -> tuple[list[Finding], dict]:
-    """(findings, scope). Shapes 1 and 2 decided; shape 3 reported UNKNOWN."""
+    """(findings, scope). Shapes 1 and 2 decided; shape 3 reported UNKNOWN.
+
+    A key a project declares counts as declared (#2489): a stored value for it
+    is not an orphan, and a missing one is a shape 1 failure like any other.
+    """
     library_dir = Path(library_dir or paths.base_library)
     declarations, integrations = declared_for_fleet(fleet, paths)
+    declarations = declarations + declared_by_projects(fleet)
 
     label, visible, resolutions = resolved_view(paths)
     tiers = env_tiers(paths)

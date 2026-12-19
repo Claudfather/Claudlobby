@@ -5,6 +5,8 @@ Everything that decides whether a key works is here: the table of checks in
 ``github``), each bot's Telegram token, the provider status pages, and the
 choice of the bot that sends the fleet's alerts. ``key_problems`` records what this module
 answers and decides who hears about it; ``credential_check`` runs both.
+``plan_fleet`` plans every request without sending one, which is how
+``host doctor --live`` names the addresses before it asks.
 
 **Six results, one meaning each.**
 
@@ -583,6 +585,17 @@ class _Target:
     answer: Answer | None = None
     checked: bool = True
     part_of: str | None = None
+    #: The addresses its request may contact, the provider's status page included.
+    hosts: tuple[str, ...] = ()
+
+
+def _host(url: str) -> str:
+    """The address part of a URL: host, and port when it names one."""
+    return urllib.parse.urlsplit(url).netloc.rpartition("@")[2]
+
+
+def _github_hosts(session: _Session) -> tuple[str, ...]:
+    return (_host(session.endpoints.github), _host(session.endpoints.github_status))
 
 
 def _level(res) -> str:
@@ -658,12 +671,19 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
         target.run = lambda: _github_app(session, inputs["GITHUB_APP_ID"],
                                          inputs["GITHUB_APP_INSTALLATION_ID"],
                                          inputs["GITHUB_APP_PRIVATE_KEY_PATH"])
+        target.hosts = _github_hosts(session)
     elif check["kind"] == "github":
         target.signature = ("github-token", res.value)
         target.run = lambda: _github_token(session, res.value)
+        target.hosts = _github_hosts(session)
     else:
         target.signature = (row.service, row.short, tuple(sorted(inputs.items())))
         target.run = lambda: _http_check(session, row, inputs)
+        # The address from the other values only: the key never names a host.
+        others = {k: v for k, v in inputs.items() if k != row.short}
+        url = _expand(str(check["request"]).partition(" ")[2].strip(), others)
+        page = check.get("status_page")
+        target.hosts = (_host(url),) + ((_host(str(page["url"])),) if page else ())
     return target
 
 
@@ -696,6 +716,7 @@ def _telegram_target(session: _Session, bot_id: str, bot, values: dict) -> tuple
     expected = bot.telegram.handle
     target.signature = ("telegram", token, expected)
     target.run = lambda: _telegram_token(session, token, expected)
+    target.hosts = (_host(session.endpoints.telegram),)
     return token, target
 
 
@@ -767,36 +788,113 @@ def _alert_route(session: _Session, fleet, telegram: dict[str, tuple[str, Answer
     return AlertRoute(chat, sender, tiers, _telegram_chat(session, token, chat), source)
 
 
-def check_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
-                table: dict[str, dict[str, Row]] | None = None,
-                resolve: Callable = env_tiers.resolve, gh: str | None | object = _FIND) -> FleetCheck:
-    """Test every key the fleet's bots need, each distinct request once, and
-    the alert chat, whose row is the manager's.
+def _route_names_a_chat(fleet, manager_values: dict) -> bool:
+    """Whether the alert chat check may ask Telegram with a token no bot's own
+    check sends: the escalation pair or the manager's tier pair
+    (``_alert_route``). Any other sender is a bot whose own check, and its
+    address, comes first."""
+    pulse = fleet.fleet_pulse
+    if pulse is not None and pulse.escalation_chat_id:
+        return True
+    chat, state = (manager_values.get(k) for k in ("TELEGRAM_GROUP_CHAT_ID", "TELEGRAM_STATE_DIR"))
+    return bool(chat is not None and chat.value and state is not None and state.value)
+
+
+@dataclass
+class FleetPlan:
+    """Every request one key check will make, planned and not yet sent.
+
+    Planning reads the bots' declarations and ``.env`` levels, their channel
+    ``.env`` files and where ``gh`` is; it contacts no provider. ``run`` sends
+    the requests. ``host doctor`` reads a plan to name the addresses before
+    ``--live`` sends anything, and to tell a fleet with no key from one whose
+    check never recorded (#3400, part 2c).
+    """
+
+    session: _Session = field(repr=False)
+    fleet: Any = field(repr=False)
+    targets: list[_Target]
+    telegram: dict[str, tuple[str, _Target]] = field(repr=False)
+    manager_values: dict = field(repr=False)
+    started: float
+
+    @property
+    def hosts(self) -> tuple[str, ...]:
+        """The addresses the run may contact, status pages included (#1377)."""
+        hosts = {h for t in self.targets if t.run is not None and t.answer is None for h in t.hosts}
+        if _route_names_a_chat(self.fleet, self.manager_values):
+            hosts.add(_host(self.session.endpoints.telegram))
+        return tuple(sorted(hosts))
+
+    @property
+    def answers_nothing(self) -> bool:
+        """No bot needs a key the check answers, and the fleet names no alert chat."""
+        manager = self.fleet.bots.get(self.fleet.manager)
+        return (not self.targets and not _route_names_a_chat(self.fleet, self.manager_values)
+                and not (manager is not None and _own_chat(self.fleet, manager)))
+
+    def run(self) -> FleetCheck:
+        """Send each distinct request once, then test the alert chat, whose row
+        is the manager's."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        session, fleet, targets = self.session, self.fleet, self.targets
+        answers: dict[tuple, Answer] = {}
+        jobs = {t.signature: t.run for t in targets if t.run is not None and t.answer is None}
+
+        def run(item):
+            signature, job = item
+            try:
+                return signature, job()
+            except Exception as exc:  # noqa: BLE001 - one broken check never stops the rest
+                return signature, Answer("unknown", f"the check failed ({type(exc).__name__})")
+        with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
+            answers.update(pool.map(run, jobs.items()))
+
+        by_key = {(t.bot, t.key): t for t in targets}
+        results = []
+        for target in targets:
+            answer = target.answer or answers.get(target.signature)
+            if target.part_of is not None and target.answer is None:
+                main = by_key[(target.bot, target.part_of)]
+                answer = main.answer or answers.get(main.signature)
+                if answer is not None and answer.at_fault not in (None, target.key):
+                    answer = Answer(answer.result, answer.detail)  # the fault is another value's
+            answer = answer or Answer("unknown", "the check gave no answer")
+            results.append(KeyResult(target.bot, target.key, target.service, target.level,
+                                     answer.result, answer.detail, answer.at_fault,
+                                     target.checked, target.part_of))
+        telegram = {bot: (token, t.answer or answers.get(t.signature))
+                    for bot, (token, t) in self.telegram.items()}
+        route = _alert_route(session, fleet, telegram, self.manager_values)
+        if route is not None and route.answer is not None:
+            answer = route.answer
+            detail = f"sent as {route.sender}: {answer.detail}" if route.sender else answer.detail
+            results.append(KeyResult(fleet.manager, ALERT_CHAT, "telegram", "computer", answer.result,
+                                     detail, answer.at_fault))
+        return FleetCheck(tuple(results), route, session.requests, time.monotonic() - self.started)
+
+
+def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
+               table: dict[str, dict[str, Row]] | None = None,
+               resolve: Callable = env_tiers.resolve, gh: str | None | object = _FIND) -> FleetPlan:
+    """Plan a test of every key the fleet's bots need, each distinct request
+    once, and of the alert chat. Nothing is sent until ``FleetPlan.run``.
 
     Raises ``credentials.DeclarationsUnreadable`` when a bot's declarations
     cannot be read and ``env_tiers.ResolverUnavailable`` when its levels
     cannot: either way its keys would read as needing nothing (#2968).
     """
-    from concurrent.futures import ThreadPoolExecutor
-
-    from .credentials import declared_by_bot
+    from .credentials import declared_and_resolved
 
     started = time.monotonic()
     session = _Session(endpoints, _gh_executable() if gh is _FIND else gh)
     table = load_table() if table is None else table
-    names = sorted(fleet.bots)
-
-    def read_bot(bot_id):
-        # Each bot's levels come from one run of the runtime's resolver: run
-        # them side by side, not one after another.
-        return (declared_by_bot(bot_id, fleet.bots[bot_id], paths),
-                resolve(paths, bot_name=bot_id, fleet_name=fleet.name))
 
     targets: list[_Target] = []
     telegram_targets: dict[str, tuple[str, _Target]] = {}
-    with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
-        read = dict(zip(names, pool.map(read_bot, names)))
-    for bot_id in names:
+    read = declared_and_resolved(fleet, paths, resolve=resolve)
+    for bot_id in sorted(fleet.bots):
         bot = fleet.bots[bot_id]
         declarations, values = read[bot_id]
         declared = {d.name for d in declarations}
@@ -839,39 +937,17 @@ def check_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
                 bot_targets.append(_service_target(session, bot_id, decl, row, reads, values))
         if _uses_sign_in(bot, session.gh):
             bot_targets.append(_Target(bot_id, SIGN_IN, "github", "computer", ("gh-sign-in",),
-                                       run=lambda: _gh_sign_in(session)))
+                                       run=lambda: _gh_sign_in(session),
+                                       hosts=_github_hosts(session)))
         targets.extend(bot_targets)
+    manager_values = read[fleet.manager][1] if fleet.manager in read else {}
+    return FleetPlan(session, fleet, targets, telegram_targets, manager_values, started)
 
-    answers: dict[tuple, Answer] = {}
-    jobs = {t.signature: t.run for t in targets if t.run is not None and t.answer is None}
-    def run(item):
-        signature, job = item
-        try:
-            return signature, job()
-        except Exception as exc:  # noqa: BLE001 - one broken check never stops the rest
-            return signature, Answer("unknown", f"the check failed ({type(exc).__name__})")
-    with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
-        answers.update(pool.map(run, jobs.items()))
 
-    by_key = {(t.bot, t.key): t for t in targets}
-    results = []
-    for target in targets:
-        answer = target.answer or answers.get(target.signature)
-        if target.part_of is not None and target.answer is None:
-            main = by_key[(target.bot, target.part_of)]
-            answer = main.answer or answers.get(main.signature)
-            if answer is not None and answer.at_fault not in (None, target.key):
-                answer = Answer(answer.result, answer.detail)  # the fault is another value's
-        answer = answer or Answer("unknown", "the check gave no answer")
-        results.append(KeyResult(target.bot, target.key, target.service, target.level,
-                                 answer.result, answer.detail, answer.at_fault,
-                                 target.checked, target.part_of))
-    telegram = {bot: (token, t.answer or answers.get(t.signature))
-                for bot, (token, t) in telegram_targets.items()}
-    route = _alert_route(session, fleet, telegram, read[fleet.manager][1] if fleet.manager in read else {})
-    if route is not None and route.answer is not None:
-        answer = route.answer
-        detail = f"sent as {route.sender}: {answer.detail}" if route.sender else answer.detail
-        results.append(KeyResult(fleet.manager, ALERT_CHAT, "telegram", "computer", answer.result,
-                                 detail, answer.at_fault))
-    return FleetCheck(tuple(results), route, session.requests, time.monotonic() - started)
+def check_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
+                table: dict[str, dict[str, Row]] | None = None,
+                resolve: Callable = env_tiers.resolve, gh: str | None | object = _FIND) -> FleetCheck:
+    """Test every key the fleet's bots need, each distinct request once, and
+    the alert chat, whose row is the manager's: ``plan_fleet``, then its run.
+    Raises as ``plan_fleet`` does, before any request is sent."""
+    return plan_fleet(paths, fleet, endpoints=endpoints, table=table, resolve=resolve, gh=gh).run()

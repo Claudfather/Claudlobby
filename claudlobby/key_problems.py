@@ -339,16 +339,73 @@ def open_problems(conn, fleet: str) -> list[dict]:
 
 
 def samples(fleet: str, results, now: datetime) -> list[dict]:
-    """One ``env.key_state`` sample per bot and key: names, never values."""
+    """One ``env.key_state`` sample per bot and key: names, never values. The
+    detail is the one the problem messages carry, every key the run held
+    already replaced; ``checked`` and ``part_of`` let ``last_run`` group the
+    answers as the run did."""
     at = now.astimezone(timezone.utc).isoformat()
     return [{"event_type": "metric_sample", "emitter": SOURCE, "fleet": fleet,
              "occurred_at": at,
              "payload": {"subject_kind": "bot_instance", "subject": f"bot:{fleet}/{row.bot}",
                          "metric": "env.key_state",
                          "value": {"key": row.key, "level": row.level, "result": row.result,
-                                   "at_fault": row.at_fault, "problem": row.problem},
+                                   "at_fault": row.at_fault, "problem": row.problem,
+                                   "service": row.service, "detail": row.detail,
+                                   "checked": row.checked, "part_of": row.part_of},
                          "status": "alert" if row.failing else "ok" if row.result == "works" else "warn"}}
             for row in results]
+
+
+@dataclass(frozen=True)
+class LastRun:
+    """The newest key check a fleet recorded: when, and each bot's answers."""
+
+    at: datetime
+    results: tuple[KeyResult, ...]
+
+
+#: The newest run's samples for the fleet's bots, through the samples' subject
+#: index: every sample of one run carries the run's time.
+_LAST_RUN_SQL = (
+    "WITH s AS (SELECT m.ingest_seq, m.occurred_at, m.value, i.alias FROM identity_registry i"
+    " JOIN metric_samples m ON m.subject_uid = i.uid AND m.metric = 'env.key_state'"
+    " WHERE i.kind = 'bot_instance' AND i.parent_uid = ? AND m.fleet_uid = ?)"
+    " SELECT alias, occurred_at, value FROM s"
+    " WHERE occurred_at = (SELECT occurred_at FROM s ORDER BY ingest_seq DESC LIMIT 1)"
+    " ORDER BY ingest_seq")
+
+
+def last_run(root, fleet: str) -> LastRun | None:
+    """What the newest key check recorded for ``fleet``, by hand or hourly: one
+    ``KeyResult`` per sample, or None when no check has recorded one. Raises
+    ``RecordUnusable`` when the Plane cannot answer, never reading that as no
+    run. ``host doctor`` reads it, so it shows the job's own answers."""
+    from .plane.db import open_ro
+
+    conn, why = open_ro(root)
+    if conn is None:
+        raise RecordUnusable(why or "the Plane cannot be opened")
+    try:
+        uid = _fleet_uid(conn, fleet)
+        rows = conn.execute(_LAST_RUN_SQL, (uid, uid)).fetchall() if uid else []
+    except (sqlite3.Error, RuntimeError) as exc:
+        raise RecordUnusable(f"the Plane cannot be read: {exc}") from exc
+    finally:
+        conn.close()
+    results = []
+    prefix = f"bot:{fleet}/"
+    for alias, _at, value in rows:
+        try:
+            data = json.loads(value)
+            key, level, result = str(data["key"]), str(data.get("level") or ""), str(data["result"])
+        except (ValueError, KeyError, TypeError):
+            continue  # not a sample this module wrote
+        at_fault, part_of = data.get("at_fault"), data.get("part_of")
+        results.append(KeyResult(
+            str(alias).removeprefix(prefix), key, str(data.get("service") or ""), level, result,
+            str(data.get("detail") or ""), at_fault if isinstance(at_fault, str) else None,
+            data.get("checked") is not False, part_of if isinstance(part_of, str) else None))
+    return LastRun(_parse(rows[0][1]), tuple(results)) if rows else None
 
 
 def _event_data(notice: Notice, fleet: str) -> dict:

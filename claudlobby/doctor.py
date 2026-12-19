@@ -2,6 +2,8 @@
 
 Consolidates credential, npx-cache and supervision checks (check-npx-cache.sh,
 reconcile-fleet.sh) into a single Python entry point with structured output.
+It contacts no provider unless asked: the `credentials` rung reads the key
+check's recorded answers, and `--live` runs that check now (#3400).
 """
 
 from __future__ import annotations
@@ -11,11 +13,11 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from . import dotenv
 from .claudron_compat import (
     CLAUDRON_INTEGRATION_URL,
     CLAUDRON_DOCTOR_TIMEOUT_S,
@@ -77,43 +79,56 @@ class DoctorReport:
 # ----------------------------------------------------------------------
 
 
+def _listed(label: str, found: dict[str, list[str]]) -> str:
+    """``N label: A (for x, y), B (for z)``, the first five named."""
+    named = [f"{what} (for {', '.join(bots)})" for what, bots in sorted(found.items())]
+    more = f" (+{len(named) - 5} more)" if len(named) > 5 else ""
+    return f"{len(named)} {label}: {', '.join(named[:5])}{more}"
+
+
 def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
-    """Verify all contracted env vars are present and non-empty."""
-    from .composer import collect_env_contracts
+    """Every value each bot declares it needs, resolved through the four `.env`
+    levels its session starts with: host, root, fleet and the bot's own.
 
-    env_vars = collect_env_contracts(fleet, paths)
-    effective_env = dict(os.environ)
+    Missing and empty keys are reported in the same run (#1661, #1662). The
+    operator's shell is not a level, since no bot reads it, so a value only
+    there is still missing and the line says where it is. The declarations and
+    levels are the ones the key check reads (`credentials.declared_and_resolved`).
+    """
+    from .credentials import DeclarationsUnreadable, declared_and_resolved
+    from .env_tiers import ResolverUnavailable
 
-    # Merge fleet-level .env
-    if paths.env_file and paths.env_file.is_file():
-        for k, v in dotenv.read(paths.env_file).items():
-            if k not in effective_env:
-                effective_env[k] = v
+    try:
+        read = declared_and_resolved(fleet, paths)
+    except DeclarationsUnreadable as exc:
+        report.add("env-vars", "warn", f"{exc}, so no key was read")
+        return
+    except ResolverUnavailable as exc:
+        report.add("env-vars", "warn", f"the .env levels cannot be read, so no key was read: {exc}")
+        return
 
-    missing = []
-    empty = []
-    for ev in env_vars:
-        val = effective_env.get(ev.name)
-        if val is None:
-            missing.append(f"{ev.name} ({ev.source})")
-        elif val == "":
-            empty.append(f"{ev.name} ({ev.source})")
+    names: set[str] = set()
+    missing: dict[str, list[str]] = {}
+    empty: dict[str, list[str]] = {}
+    for bot_id, (declarations, values) in read.items():
+        for decl in declarations:
+            names.add(decl.name)
+            res = values.get(decl.name)
+            if res is None:
+                shell = ", set only in your shell" if os.environ.get(decl.name) else ""
+                missing.setdefault(f"{decl.name} ({decl.origin}{shell})", []).append(bot_id)
+            elif res.value == "":
+                where = f"bot {bot_id}" if res.tier == "bot" else res.tier
+                empty.setdefault(f"{decl.name} ({decl.origin}, set empty at the {where} level)",
+                                 []).append(bot_id)
 
-    if missing:
-        report.add(
-            "env-vars",
-            "fail",
-            f"{len(missing)} missing: {', '.join(missing[:5])}"
-            + (f" (+{len(missing) - 5} more)" if len(missing) > 5 else ""),
-        )
-    elif empty:
-        report.add(
-            "env-vars",
-            "warn",
-            f"{len(empty)} empty: {', '.join(empty[:5])}",
-        )
+    found = [_listed("missing", missing)] if missing else []
+    found += [_listed("empty", empty)] if empty else []
+    if found:
+        report.add("env-vars", "fail" if missing else "warn", "; ".join(found))
     else:
-        report.add("env-vars", "pass", f"{len(env_vars)} contracted vars present")
+        report.add("env-vars", "pass",
+                   f"{len(names)} contracted vars present for {len(read)} bot(s)")
 
 
 # ----------------------------------------------------------------------
@@ -450,293 +465,123 @@ def check_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> No
 
 
 # ----------------------------------------------------------------------
-# Check: credentials valid (lightweight probe)
+# Check: the fleet's keys, as the key check answered
 # ----------------------------------------------------------------------
 
 
-def _curl_with_config(
-    headers: dict[str, str], extra_args: list[str]
-) -> subprocess.CompletedProcess:
-    """Run curl with auth headers in a tmpfile to avoid leaking tokens in ps output."""
-    import tempfile
-
-    fd, cfg_path = tempfile.mkstemp(suffix=".cfg")
-    try:
-        with os.fdopen(fd, "w") as f:
-            for k, v in headers.items():
-                f.write(f'header = "{k}: {v}"\n')
-        return subprocess.run(
-            ["curl", "-sS", "--config", cfg_path, "--max-time", "10"] + extra_args,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-    finally:
-        os.unlink(cfg_path)
+def _ago(at: datetime, now: datetime) -> str:
+    minutes = max(0, int((now - at).total_seconds() // 60))
+    if minutes < 120:
+        return f"{minutes} min ago"
+    hours = minutes // 60
+    return f"{hours} h ago" if hours < 48 else f"{hours // 24} days ago"
 
 
-#: Probes, keyed by the env-var name a fleet DECLARES. Membership here is what
-#: makes a credential probeable; it is never what makes it probed. A var reaches
-#: a probe only by being declared AND resolving to a value through the .env
-#: cascade -- see `check_credentials`.
-#:
-#: Each entry names the host it contacts, because a diagnostic that opens a
-#: network connection should be able to say where to (#1377).
-_CREDENTIAL_PROBES: dict[str, tuple[str, str]] = {
-    "GITHUB_PAT": ("github", "api.github.com"),
-    "GITHUB_PERSONAL_ACCESS_TOKEN": ("github", "api.github.com"),
-    "RAILWAY_PERSONAL_TOKEN": ("railway", "backboard.railway.app"),
-    "RAILWAY_PERSONAL_PROJECT_TOKEN": ("railway", "backboard.railway.app"),
-}
+def _key_rung(groups) -> tuple[str, str]:
+    """The rung's status and what it names, from the key check's answers
+    grouped as the job groups them (`key_problems.group_results`): each failing
+    key with its bots, each key with no answer, and how many work or have no
+    check. A failing key fails the rung; a key with no answer warns, since no
+    answer is no evidence the key is dead."""
+    def line(g) -> str:
+        return f"{g.label} ({g.where}): {g.result}" + (f", {g.detail}" if g.detail else "")
 
-#: The query each Railway token is DEFINITIONALLY able to answer:
-#: (graphql query, scope).
-#:
-#: ONE PROBE FOR ALL TOKENS IS THE BUG. Railway issues two kinds of token and
-#: they answer different questions -- a workspace-scoped token is not bound to
-#: an account, so it cannot answer `me` BY CONSTRUCTION, and probing it that
-#: way reports a working credential as dead.
-#:
-#: A CREDENTIAL HAS AN IDENTITY AND A REACH; THEY ARE INDEPENDENT. An identity
-#: endpoint answers nothing about access -- probe the OPERATION you need. The
-#: GitHub App check in `claudlobby/key_checks.py` already embodies this (it probes
-#: `/installation/repositories` because a `ghs_` token 403s on `/user`, D13).
-#: Durable home for the rule: Claudlobby#1400.
-#:
-#: KNOWN DUPLICATION, named rather than left to be rediscovered. This table
-#: also exists as the `railway` rows of `claudlobby/key_checks.yaml`, the key
-#: check's table, until doctor reads that check's result (#3400, part 2c). A
-#: previous version carried a comment saying it matched the old shell probe -- a
-#: copy kept in sync by hand, which went stale the moment the other side was
-#: fixed, and that is how `doctor` came to probe a retired variable. Change one,
-#: change both.
-#:
-#: `TestRailwayProbesMatchTheDeclaredContract` is the part that EXECUTES: it
-#: fails when this table and `library/integrations/railway.md` stop naming the
-#: same variables.
-#:
-#: It exists because the two are changed by DIFFERENT PRs and nothing watched
-#: the pair. #1381 (661e4db, taking fork (a) of #1377) moved this block from a
-#: direct `os.environ` read to a declaration-keyed registry and carried
-#: `RAILWAY_API_TOKEN` into it -- correct at the time, since the contract still
-#: declared that name. The change that retires the name is a different PR. So
-#: neither is wrong alone, and together they leave the registry and the contract
-#: naming different variables, with Railway declared but never probed.
-#:
-#: Measured in exactly that state, on a fleet declaring both integrations and
-#: holding every declared token in the cascade:
-#:
-#:     [pass] 1 probed OK (GITHUB_PAT via mcp/github); contacted api.github.com;
-#:            2 declared var(s) have no probe: RAILWAY_PERSONAL_PROJECT_TOKEN,
-#:            RAILWAY_PERSONAL_TOKEN
-#:
-#: One outbound call. Railway declared, credentials stored, never contacted --
-#: and the verdict is PASS. The loss is disclosed, but in a trailing clause
-#: under a green headline, so it is not silent and not loud either. On a fleet
-#: declaring ONLY railway the primary clause reads "no probeable credential
-#: declared by this fleet", which is false for a fleet that declares two.
-#:
-#: That `else` branch is main's and is tracked separately (#1513); what this
-#: table fixes is the drift that reaches it. The test is what keeps it fixed:
-#: a comment saying "change one, change both" cannot see a second PR.
-_RAILWAY_QUERIES: dict[str, tuple[str, str]] = {
-    "RAILWAY_PERSONAL_TOKEN": ("me{email}", "account"),
-    "RAILWAY_PERSONAL_PROJECT_TOKEN": ("projects{edges{node{id}}}", "workspace"),
-}
+    failing = [g for g in groups if g.state == "failing"]
+    unverified = [g for g in groups if g.state == "unverified"]
+    parts = []
+    if failing:
+        parts.append(f"{len(failing)} failing: " + "; ".join(
+            f"{line(g)} [{', '.join(g.affected)}]" for g in failing))
+    if unverified:
+        parts.append(f"{len(unverified)} without an answer: " + "; ".join(map(line, unverified)))
+    parts.append(f"{sum(g.state == 'works' for g in groups)} work, "
+                 f"{sum(g.state == 'unchecked' for g in groups)} not checked")
+    return ("fail" if failing else "warn" if unverified else "pass"), "; ".join(parts)
 
 
-def _probe_github(token: str, _var: str) -> str | None:
-    """None on success, else a short failure reason."""
-    try:
-        result = _curl_with_config(
-            {
-                "Authorization": f"Bearer {token}",
-                "Accept": "application/vnd.github+json",
-            },
-            ["-o", "/dev/null", "-w", "%{http_code}", "https://api.github.com/user"],
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return "timeout"
-    code = result.stdout.strip()
-    return None if code == "200" else f"HTTP {code}"
-
-
-def _probe_railway(token: str, var: str) -> str | None:
-    """None on success, else a short failure reason.
-
-    Railway answers an auth failure with HTTP 200 and an ``errors`` body, so the
-    code alone is not the verdict.
-
-    The query is chosen by SCOPE (`_RAILWAY_QUERIES`), never fixed: probing a
-    workspace token with `me` reports a working credential as dead.
-    """
-    query, _scope = _RAILWAY_QUERIES[var]
-    try:
-        result = _curl_with_config(
-            {"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-            [
-                "-X",
-                "POST",
-                "-w",
-                "\n%{http_code}",
-                "-d",
-                f'{{"query":"query{{{query}}}"}}',
-                "https://backboard.railway.app/graphql/v2",
-            ],
-        )
-    except (subprocess.TimeoutExpired, OSError):
-        return "timeout"
-    lines = result.stdout.strip().rsplit("\n", 1)
-    body = lines[0] if len(lines) == 2 else ""
-    code = lines[-1]
-    if code != "200":
-        return f"HTTP {code}"
-    if body:
-        try:
-            resp = json.loads(body)
-            if "errors" in resp:
-                return "graphql error: " + resp["errors"][0].get("message", "unknown")[:120]
-        except (json.JSONDecodeError, IndexError, KeyError):
-            pass
-    return None
-
-
-_PROBE_FNS = {"github": _probe_github, "railway": _probe_railway}
-
-
-def check_credentials(
-    fleet: FleetConfig, paths: Paths, report: DoctorReport
-) -> None:
-    """Probe the credentials THIS FLEET DECLARES, resolved through the .env cascade.
-
-    Two opposite defects used to live here, and fixing either alone makes the
-    other worse, which is why they move together (#1377).
-
-    **It read `os.environ` directly.** A `RAILWAY_API_TOKEN` in the operator's
-    shell was probed -- a live authenticated call to a third party -- and its
-    result reported as *this fleet's* health, on a fleet declaring no Railway
-    anything. So a fleet's verdict depended on what happened to be exported in
-    the shell that ran the command, and a stranger following the README made an
-    outbound call they were never told about. Measured: a clean seed fleet
-    reported `[FAIL] credentials -- invalid: RAILWAY_API_TOKEN`.
-
-    **It also never read the .env cascade**, which is where the runtime actually
-    resolves credentials. So the mirror case reported `no credential env vars
-    found to probe` on all four fleets of this estate, every one of which
-    declares `GITHUB_PAT` and stores it in a tier. Gating on declaration WITHOUT
-    fixing this would have turned "probes the wrong thing" into "probes
-    nothing" -- a check that had stopped working while reading as clean.
-
-    So: declarations come from `credentials.declared_for_fleet` (which routes to
-    `mcp_resolve.required_vars` and covers both the MCP and integration
-    surfaces) and values from `credentials.resolved_view` (the same four-tier
-    cascade `Paths.env_resolved` gives the runtime). Neither is re-derived here
-    -- a private copy is how the two disagree, and a checker disagreeing with
-    the runtime is the bug class this function is an instance of.
-
-    **The process environment is deliberately NOT a value source.** A bot
-    resolves from the cascade, never from the operator's interactive shell, so
-    an ambient-only value says nothing about whether the fleet works. It is
-    detected and REPORTED rather than silently probed or silently dropped: that
-    state is real, confusing, and worth naming.
-
-    Coverage is stated on every outcome. "Nothing was probed" has three causes
-    with different remedies -- nothing probeable is declared, a declared var has
-    no value, or a value exists only in the shell -- and collapsing them into
-    one reassuring line is the defect this function already shipped once.
-    """
-    from .credentials import DeclarationsUnreadable, declared_for_fleet, resolved_view
+def _plan_keys(fleet: FleetConfig, paths: Paths, plan) -> tuple[object | None, str]:
+    """The key check's plan (`key_checks.plan_fleet`), which sends nothing, or
+    None and why it could not be made."""
+    from .credentials import DeclarationsUnreadable
+    from .env_tiers import ResolverUnavailable
+    from .key_checks import plan_fleet
 
     try:
-        declarations, _ = declared_for_fleet(fleet, paths)
+        return (plan or plan_fleet)(paths, fleet), ""
     except DeclarationsUnreadable as exc:
         # Named, rather than read as a bot that declares nothing (#2968).
-        report.add("credentials", "warn",
-                   f"could not read fleet declarations, so nothing was probed: {exc}")
+        return None, f"{exc}, so no key was read"
+    except ResolverUnavailable as exc:
+        # Nor is an unreadable level an empty one.
+        return None, f"the .env levels cannot be read, so no key was read: {exc}"
+    except Exception as exc:  # noqa: BLE001 - a health command never crashes
+        return None, f"the key check could not be planned ({type(exc).__name__})"
+
+
+def check_credentials(fleet: FleetConfig, paths: Paths, report: DoctorReport, *,
+                      live: bool = False, notice=None, plan=None, read=None) -> None:
+    """The fleet's keys, as the one key check answers them (#3400, part 2c).
+
+    By default this reads what the newest check recorded in the Plane, the
+    hourly `creds-check` job's or a `host credentials check` run by hand, and
+    contacts no provider. The rung shows that run's own answers, grouped as the
+    job groups them, and when it ran. With no record it reads the check's plan,
+    which sends nothing, so a fleet with no key to check passes and any other
+    warns.
+
+    With `live` it runs the key check now. It first names the addresses it may
+    contact (`notice`, stderr by default), then tests only the keys the fleet's
+    bots declare, never a value that is only in the operator's shell (#1377).
+    Nothing is recorded and no one is told: `host credentials check` is the
+    door that records.
+
+    `plan` and `read` replace `key_checks.plan_fleet` and
+    `key_problems.last_run` in tests.
+    """
+    from .key_problems import RecordUnusable, group_results, last_run
+
+    if live:
+        planned, why = _plan_keys(fleet, paths, plan)
+        if planned is None:
+            report.add("credentials", "warn", why)
+            return
+        hosts = planned.hosts
+        (notice or (lambda text: print(text, file=sys.stderr, flush=True)))(
+            f"host doctor --live: testing the keys fleet {fleet.name} declares; "
+            + (f"contacting {', '.join(hosts)}" if hosts
+               else "no key has a check to run, so no provider is contacted"))
+        try:
+            found = planned.run()
+        except Exception as exc:  # noqa: BLE001 - a health command never crashes
+            report.add("credentials", "warn", f"the key check could not run ({type(exc).__name__})")
+            return
+        status, detail = _key_rung(group_results(found.results))
+        report.add("credentials", status,
+                   f"checked now, {found.requests} request(s) to {', '.join(hosts) or 'no provider'} "
+                   f"in {found.seconds:.1f} s, not recorded: {detail}")
         return
-    except Exception:  # noqa: BLE001 - a broken manifest must not crash doctor
-        report.add("credentials", "warn", "could not read fleet declarations")
-        return
-    # ResolverUnavailable is RAISED by design and must not be folded into an
-    # empty mapping: "the cascade could not be read" and "the cascade holds no
-    # value" have opposite remedies, and collapsing them would report every
-    # declared credential as unset — a fresh instance of the unreachable-vs-empty
-    # defect, inside a fix for its sibling. Caught by this function's own
-    # positive control, which is the only test here that asserts a probe FIRES.
-    from .env_tiers import ResolverUnavailable
 
     try:
-        _, values, _ = resolved_view(paths)
-    except ResolverUnavailable as exc:
-        report.add(
-            "credentials",
-            "warn",
-            f"cannot read the .env cascade, so nothing was probed: {exc}",
-        )
+        run, why = (read or last_run)(paths.root, fleet.name), ""
+    except RecordUnusable as exc:
+        run, why = None, f"the key check's record cannot be read ({exc})"
+    except Exception as exc:  # noqa: BLE001 - a health command never crashes
+        run, why = None, f"the key check's record cannot be read ({type(exc).__name__})"
+    if run is not None:
+        status, detail = _key_rung(group_results(run.results))
+        when = run.at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        report.add("credentials", status,
+                   f"recorded {when} ({_ago(run.at, datetime.now(timezone.utc))}): {detail}")
         return
-    except Exception:  # noqa: BLE001 - an unreadable tier file must not crash doctor
-        report.add("credentials", "warn", "cannot read the .env cascade, so nothing was probed")
+    planned, unplanned = _plan_keys(fleet, paths, plan)
+    if planned is not None and planned.answers_nothing:
+        report.add("credentials", "pass", "no bot of this fleet needs a key the key check answers, "
+                                          "and the fleet names no alert chat")
         return
-
-    declared_names = {d.var for d in declarations}
-    source_of = {d.var: f"{d.kind}/{d.source}" for d in declarations}
-
-    probed_ok: list[str] = []
-    failures: list[str] = []
-    shell_only: list[str] = []
-    no_value: list[str] = []
-    hosts: set[str] = set()
-
-    for var in sorted(declared_names & set(_CREDENTIAL_PROBES)):
-        kind, host = _CREDENTIAL_PROBES[var]
-        value = values.get(var)
-        if value:
-            hosts.add(host)
-            reason = _PROBE_FNS[kind](value, var)
-            if reason:
-                failures.append(f"{var} ({reason})")
-            else:
-                probed_ok.append(f"{var} via {source_of.get(var, kind)}")
-        elif os.environ.get(var):
-            shell_only.append(var)
-        else:
-            no_value.append(var)
-
-    # Declared, but nothing here knows how to probe it. Named so a pass cannot
-    # be read as "every declared credential was checked".
-    unprobeable = sorted(declared_names - set(_CREDENTIAL_PROBES))
-
-    scope: list[str] = []
-    if hosts:
-        scope.append("contacted " + ", ".join(sorted(hosts)))
-    if shell_only:
-        scope.append(
-            f"{', '.join(shell_only)} set in your shell but absent from every "
-            f".env tier, so a bot would not see it — not probed"
-        )
-    if no_value:
-        scope.append(f"declared with no value: {', '.join(no_value)} (see env-vars)")
-    if unprobeable:
-        scope.append(f"{len(unprobeable)} declared var(s) have no probe: {', '.join(unprobeable)}")
-    tail = ("; " + "; ".join(scope)) if scope else ""
-
-    if failures:
-        report.add("credentials", "fail", f"invalid: {', '.join(failures)}{tail}")
-    elif probed_ok:
-        report.add(
-            "credentials", "pass", f"{len(probed_ok)} probed OK ({', '.join(probed_ok)}){tail}"
-        )
-    elif shell_only or no_value:
-        report.add("credentials", "warn", f"nothing probed{tail}")
-    else:
-        # Correct-and-complete silence: this fleet declares nothing this check
-        # knows how to probe, so there was never anything to do. Says so, rather
-        # than implying credentials were validated.
-        report.add(
-            "credentials",
-            "pass",
-            f"no probeable credential declared by this fleet{tail}",
-        )
+    why = why or "no key answer is recorded for this fleet: the hourly creds-check job records one"
+    report.add("credentials", "warn",
+               f"{why}; " + (f"{unplanned}; " if unplanned else "")
+               + f"`claudlobby --fleet {fleet.name} host doctor --live` checks now")
 
 
 # ----------------------------------------------------------------------
@@ -1419,8 +1264,9 @@ def check_goal_binding(
 
 
 def run_doctor(fleet: FleetConfig, paths: Paths, *,
-               delivery: bool = True) -> DoctorReport:
-    """Run all doctor checks and return the report."""
+               delivery: bool = True, live: bool = False) -> DoctorReport:
+    """Run all doctor checks and return the report. Only ``live`` lets the
+    `credentials` rung contact a provider (`check_credentials`)."""
     report = DoctorReport()
     # Resolved ONCE for the three rungs that ask the same question (#1680):
     # ignition_doors goes through the switch cascade, which shells out to
@@ -1450,7 +1296,7 @@ def run_doctor(fleet: FleetConfig, paths: Paths, *,
     check_npx_cache(paths, report)
     check_mcp_launch(fleet, paths, report)
     check_services(fleet, paths, report)
-    check_credentials(fleet, paths, report)
+    check_credentials(fleet, paths, report, live=live)
     check_claudron(fleet, paths, report, migration_reader=migration_reader)
     check_workstream_residual(fleet, paths, report)
     return report
