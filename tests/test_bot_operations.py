@@ -2159,10 +2159,11 @@ def test_a_fresh_restart_whose_unit_restart_failed_starts_fresh_after_stop_and_s
     assert started["session_id"] == renewed["session_id"] and started["pending"] is False
 
 
-@pytest.mark.parametrize("kwargs", [{"running": True}, {"running": False}])
-def test_only_a_restart_chooses_a_fresh_session(tmp_path, kwargs):  # noqa: F811
-    with pytest.raises(bot_operations.BotLifecycleError, match="only a restart"):
-        bot_operations.set_bot_running(root=tmp_path, fleet="example", bot="worker", fresh=True, **kwargs)
+def test_a_stop_chooses_no_session(tmp_path):  # noqa: F811
+    """A start chooses a fresh session as a restart does (#2713, tests/test_fresh_start.py)."""
+    with pytest.raises(bot_operations.BotLifecycleError, match="a stop chooses no session"):
+        bot_operations.set_bot_running(root=tmp_path, fleet="example", bot="worker", fresh=True,
+                                       running=False)
 
 
 
