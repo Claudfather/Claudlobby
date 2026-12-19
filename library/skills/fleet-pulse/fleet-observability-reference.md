@@ -74,6 +74,7 @@ The per-type loop: (That loop is over **type strings**, never bot paths — the 
 | `bridge_down`, `channel_refused`, `reload_failed`, `plugin_update_failed`, `restart_failed`, `keepalive_failed`, `keepalive_silent`, `alert_target_refused`, `alert_pair_unreachable`, `fleet_alert` | a FLEET ALERT raised with a fleet in scope: a fleet job, a bot's bring-up or keepalive, `fleet notify --level alert` (`fleet_alert`) | the fleet, read as bot `fleet` |
 | `unit_failed` | fleet-pulse, once an episode, for an owned unit in the failed state (#2532) | the fleet for one of its own units (bot `fleet`); the host for a host unit |
 | `compaction_not_proven` | keepalive, once a request: no compaction proven within 10 minutes of the `/compact` it typed (#1053) | the bot |
+| `work_resume_failed` | keepalive, as a FLEET ALERT, once per turn a restart cut off: the one recovery prompt was not submitted, and nothing retries; the reason names the bot | the fleet, read as bot `fleet` |
 | `project_clone_failed` | `start-bot.sh`, once per start, for each declared project whose copy it could not make | the bot |
 | `key_problem_opened`, `key_problem_reminded` | the hourly key check, once when a key a bot needs fails, then at 1, 3 and 7 days and weekly while it does | the fleet, read as bot `fleet` |
 | `rolling_restart_stalled` | a FLEET ALERT from `rolling-restart.sh` when a roll halts | the fleet of the shell that ran it, else the host: not the fleet it was rolling (#2112) |

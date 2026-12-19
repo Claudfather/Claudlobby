@@ -1281,8 +1281,30 @@ def control_bot(*, root: Path, fleet: str | None, bot: str, control: str,
                 raise BotLifecycleError("bot control outcome is unknown", effect_attempted=True,
                                         unavailable=True, release_id=_release_id(release), **_provenance(release),
                                         target=entry["target"])
+            if control == "interrupt":
+                _close_interrupted_turn(bot, spec.bot_dir)
             return _bot_result(BotControlResult, release, destination.fleet.name, bot, _release_id(release),
                                     entry["target"], control, "submitted")
+
+
+def _close_interrupted_turn(bot: str, bot_dir: Path) -> None:
+    """An interrupt's Escape ends the turn, and Claude Code runs no Stop hook for it,
+    so the turn-open flag (turn-marker.sh) would outlive the turn, and a later resumed
+    start would read the cancelled turn as one a restart cut off. Once the Escape is
+    submitted the flag goes. If the Escape did not cancel the turn, its next tool call
+    opens the flag again (bot-vitals.sh). A flag that cannot be removed is said on
+    stderr; the interrupt stays submitted."""
+    try:
+        (bot_dir / "data" / ".turn-open").unlink(missing_ok=True)
+    except OSError as exc:
+        if sys.stderr is None:  # Closed when Python started: print would write to stdout.
+            return
+        try:
+            print(f"bot interrupt {bot}: data/.turn-open was not removed ({exc.strerror or exc}); "
+                  "a resumed start may send a recovery prompt for the interrupted turn",
+                  file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass  # A closed or broken stderr: the line is lost, and the interrupt stays submitted.
 
 
 def _record_lifecycle(root: Path, fleet: str, bot: str, event: str, *, by: str,

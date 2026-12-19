@@ -191,6 +191,13 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # (data.menu, data.outcome).
     "usage_limit_hit": "notice",
     "keepalive_limit_resume": "notice",
+    # A turn a restart cut off (start-bot.sh found data/.turn-open at a resumed
+    # start): keepalive's one recovery prompt once the bot is idle, submitted
+    # (work_resume_prompt, the record the fleet digest times the next report
+    # from), or not sent (work_resume_failed, raised through emit_failure_alert,
+    # anchored on the fleet like every FLEET ALERT, and never retried).
+    "work_resume_prompt": "notice",
+    "work_resume_failed": "critical",
     # #2243: the stop door's audit rows, who stopped or started a bot and why
     # (data.by, data.reason). fleet-pulse reads the stop door's local record, never these.
     "bot_stopped": "notice",

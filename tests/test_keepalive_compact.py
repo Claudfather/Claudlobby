@@ -376,26 +376,33 @@ def test_2_a_held_box_or_a_menu_gets_no_keys(rig, name, why):
     assert _waits(rig, f"screen {why}")
 
 
-# --- 3: an input or a tool call newer than the turn's end -----------------------
+# --- 3: a turn open (a prompt or a tool call since the turn's end) ---------------
 
 @pytest.mark.parametrize("markers,why", [
-    ({"turn_input": "+5"}, "input_after_turn_end"),
-    ({"tool": "+5"}, "tool_call_after_turn_end"),
+    ({"turn_open": True}, "turn_open"),
     ({"turn_ended": "-3"}, "turn_ended_"),
 ])
 def test_3_markers_that_do_not_say_idle_get_no_keys(rig, markers, why):
     rig.request()
     base = rig.now - 30
     rig.markers(turn_ended=base)
-    if "turn_input" in markers:
-        rig.markers(turn_input=base + 5)
-    if "tool" in markers:
-        rig.markers(tool=base + 5)
+    if "turn_open" in markers:
+        (rig.data / ".turn-open").touch()   # turn-marker.sh on a prompt, bot-vitals.sh on a tool call
     if "turn_ended" in markers:
         rig.markers(turn_ended=int(time.time()) - 3)
     rig.tick()
     assert rig.keys() == [] and rig.pending()
     assert _waits(rig, why), rig.compact_log()
+
+
+def test_3_marker_times_alone_do_not_say_a_turn_is_open(rig):
+    """The flag is the one test: an input or a tool call stamped after the turn's
+    end, with no flag, is a turn whose Stop has since removed it."""
+    rig.request()
+    base = rig.now - 400
+    rig.markers(turn_ended=base, turn_input=base + 5, tool=base + 5)
+    rig.tick()
+    assert _sent(rig.keys()) == 1, rig.compact_log()
 
 
 def test_3_no_turn_end_marker_gets_no_keys(rig):
