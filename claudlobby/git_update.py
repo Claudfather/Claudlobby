@@ -2256,6 +2256,13 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
         elif mission_owner:
             options["mission_owner"] = True
         authorized = _authorize_operator(store, **options)
+        if (pending and record["phase"] == "quiesce" and "candidate_config" in record
+                and record.get("job_dispatch") is None):
+            # Reconfirm a prepared application before binding its job. The
+            # child may have saved its result and lost the reply. A later
+            # authorization error can replace that diagnostic. At quiesce
+            # the prepare stage only checks the existing frozen operation.
+            _application_stage(store, "prepare")
         if not pending:
             if from_prepared_remote:
                 target = _fetch_prepared_target(installation, target)
