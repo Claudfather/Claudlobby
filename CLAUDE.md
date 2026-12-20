@@ -54,7 +54,7 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `bot-subreaper.py` — each bot session's child subreaper, which adopts its orphans
 - `spin-up-bot.sh` — enroll a bot as a supervised service, then start it (idempotent)
 - `spin-down-bot.sh` — full teardown for canary/throwaway bots; `--purge` also deletes the bot dir
-- `pre-stop-handoff.sh` — graceful context handoff before a service stop
+- `pre-stop-handoff.sh` — asks a running session to save its handoff, for `bot handoff`
 - `keepalive.sh` — per-bot watchdog: restarts a dead session and records heartbeat samples
 - `compaction-slot.py` — the host's compaction lease: one compaction at a time, none while load1 is 40 or more
 - `compact-guard.py` — the request side of keepalive's compaction: a request's guards, its take, and the proof
@@ -81,6 +81,7 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `fleet-state-update.sh` — atomic, flock-locked updates to `state/fleet-state.json`
 - `tg-post.sh` — post a message to Telegram
 - `mcp-package-grammar.py` — how an MCP server's `command` + `args` name a package, in one place
+- `connector-launch.py` — starts every local MCP server: none with a required key empty, an npx pin from its installed copy, then exec
 
 **Dispatch and the task loop**
 - `dispatch.sh` — manager → worker dispatch helper; resolves the worker's tmux socket
@@ -113,7 +114,6 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `fleet-memory-check.sh` — daily fleet RSS vs available RAM; FLEET ALERT past the reserve floor
 - `memory-thrash.py` — the per-minute probe's swap thrash rule: one FLEET ALERT an episode, naming the largest bots
 - `host-health-check.sh` — alert on Pi under-voltage/throttling and SD/MMC storage stalls
-- `creds-check.sh` — validate fleet credentials, including GitHub App mode
 - `orphan-browser-reaper.sh` — Linux-only reap of browser processes orphaned by dead automation
 - `browser-scan.py` — browsers outside a render scope, with the bot that started each; fleet-pulse reports them, never stops them
 - `notify-behind.sh` — daily report of framework checkouts behind their newest release

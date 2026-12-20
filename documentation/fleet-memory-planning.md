@@ -152,7 +152,7 @@ the private check's policy, not flags to pass to `host job run`.
 | `claudlobby/_runtime_scripts/fleet-memory-check.sh` | Fleet RSS %              | FLEET ALERT    |
 | `claudlobby/_runtime_scripts/keepalive.sh`          | Bot session liveness     | Log only       |
 | `claudlobby fleet reconcile` | Supervision state      | CLI result     |
-| `claudlobby/_runtime_scripts/creds-check.sh`        | Token expiry             | Log + Telegram (on ok↔fail transition) |
+| `claudlobby/key_problems.py` (hourly `creds-check`) | Keys refused, lacking permission or missing | Manager session + Telegram (when a problem opens, at 1, 3 and 7 days then weekly, and when it ends) |
 
 The selected host configuration schedules these checks; inspect it with
 `claudlobby host job list` before requesting a one-shot `host job run`.

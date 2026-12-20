@@ -1,0 +1,401 @@
+"""The key check's record and its messages (#3400, part 2b).
+
+``key_problems`` keeps each run's answers in a real Plane here (``plane_root``)
+and turns them into problems: opened and ended only on a definite answer, one
+message when one opens, reminders at 1, 3 and 7 days and then weekly, one when
+it ends, and nothing more however often the check runs. The carriers are
+replaced by recorders: what is sent, and to whom, is the contract.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from claudlobby import key_problems as kp
+from claudlobby.key_checks import ALERT_CHAT, Answer, AlertRoute, FleetCheck, KeyResult
+from tests.plane_fixtures import plane_root, ro
+
+T0 = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
+FLEET = "f"
+
+
+def at(hours: float = 0, days: float = 0) -> datetime:
+    return T0 + timedelta(hours=hours, days=days)
+
+
+def row(bot="worker", key="LINEAR_API_KEY", level="fleet", result="works", detail="HTTP 200",
+        at_fault=None, checked=True, part_of=None, service="linear"):
+    return KeyResult(bot, key, service, level, result, detail, at_fault, checked, part_of)
+
+
+def alert_row(result, detail):
+    return KeyResult("manager", ALERT_CHAT, "telegram", "computer", result, detail)
+
+
+def check(*rows, route=None):
+    return FleetCheck(tuple(rows), route, len(rows), 0.1)
+
+
+class Run:
+    """One fleet's key-check runs against a real Plane, with the carriers
+    recorded rather than sent."""
+
+    def __init__(self, root):
+        self.root = root
+        bots = {name: None for name in ("manager", "worker", "writer", "tester", "other")}
+        self.context = SimpleNamespace(fleet=SimpleNamespace(name=FLEET, manager="manager", bots=bots),
+                                       paths=SimpleNamespace(root=root, package=None))
+        self.sent: list[tuple[str, str]] = []
+        self.delivered: list[tuple[str, str]] = []
+
+    def notify(self, context, found, event, text):
+        self.sent.append((event, text))
+        return f"{event}: recorded"
+
+    def deliver(self, context, bot, text):
+        self.delivered.append((bot, text))
+        return f"{bot}: recorded"
+
+    def __call__(self, found, now, **kwargs):
+        return kp.report(self.context, found, now=now, notify=self.notify, deliver=self.deliver,
+                         **kwargs)
+
+    def events(self):
+        return [e for e, _ in self.sent]
+
+
+@pytest.fixture
+def run(tmp_path):
+    return Run(plane_root(tmp_path, initialize=True))
+
+
+def test_the_reminder_ladder_is_1_3_7_days_then_weekly():
+    assert [kp.reminder_due(n) for n in range(6)] == [1, 3, 7, 14, 21, 28]
+
+
+def test_one_message_opens_a_problem_and_24_hourly_runs_send_no_more(run):
+    dead = check(row(result="rejected", detail="HTTP 401: the provider refused the key"))
+    for hour in range(24):
+        run(dead, at(hours=hour))
+    assert run.events() == ["key_problem_opened"]
+    assert "Bots: worker" in run.sent[0][1] and "LINEAR_API_KEY (fleet)" in run.sent[0][1]
+    assert "To fix: set LINEAR_API_KEY in the fleet .env" in run.sent[0][1]
+    # The worker that needs it is told to pause, once.
+    assert [bot for bot, _ in run.delivered] == ["worker"]
+
+
+def test_reminders_follow_the_age_of_the_problem_not_the_run_count(run):
+    dead = check(row(result="rejected"))
+    reminded_at = []
+    for hour in range(0, 24 * 16, 6):
+        before = len(run.sent)
+        run(dead, at(hours=hour))
+        if len(run.sent) > before and run.sent[-1][0] == "key_problem_reminded":
+            reminded_at.append(hour // 24)
+    assert reminded_at == [1, 3, 7, 14]
+    assert "still open after 7 days" in [t for e, t in run.sent if e == "key_problem_reminded"][2]
+    # A reminder goes to the manager and the chat, not again to the paused bot.
+    assert len(run.delivered) == 1
+
+
+def test_works_ends_the_problem_once_and_the_bots_take_the_work_up_again(run):
+    run(check(row(result="missing", detail="no level sets LINEAR_API_KEY")), at())
+    run(check(row(result="works")), at(hours=1))
+    run(check(row(result="works")), at(hours=2))
+    assert run.events() == ["key_problem_opened", "key_problem_recovered"]
+    assert run.delivered[-1][0] == "worker" and "[key problem ended]" in run.delivered[-1][1]
+    # A later refusal is a new problem, with a new opening message.
+    run(check(row(result="rejected")), at(hours=3))
+    assert run.events()[-1] == "key_problem_opened"
+
+
+def test_a_problem_no_bot_uses_any_more_is_closed_once_and_its_bots_are_told(run):
+    """A key removed from the fleet, or moved to another level, never reads as
+    open for good: its problem closes on the first run without it."""
+    run(check(row(result="rejected"), row(bot="writer", result="rejected")), at())
+    run(check(row(level="bot", result="works")), at(hours=1))
+    run(check(row(level="bot", result="works")), at(hours=2))
+    assert run.events() == ["key_problem_opened", "key_problem_recovered"]
+    closed = run.sent[-1][1]
+    assert closed.startswith("Key problem closed: LINEAR_API_KEY (fleet) is no longer used")
+    assert "since 2026-12-01 09:30 UTC" in closed
+    assert [bot for bot, _ in run.delivered] == ["worker", "writer", "worker", "writer"]
+    assert "is no longer used at that level" in run.delivered[-1][1]
+    with ro(run.root) as conn:
+        assert kp.open_problems(conn, FLEET) == []
+
+
+def test_a_closed_problem_is_not_told_to_a_bot_the_fleet_no_longer_has(run):
+    run(check(row(bot="gone-bot", result="rejected")), at())
+    run(check(), at(hours=1))
+    assert run.events() == ["key_problem_opened", "key_problem_recovered"]
+    assert run.delivered == []
+
+
+def test_no_answer_neither_opens_nor_ends_a_problem(run):
+    run(check(row(result="no_answer", detail="HTTP 503")), at())
+    assert run.sent == []
+    run(check(row(result="rejected")), at(hours=1))
+    for hour in range(2, 20):
+        run(check(row(result="no_answer", detail="HTTP 503")), at(hours=hour))
+    assert run.events() == ["key_problem_opened"]
+    with ro(run.root) as conn:
+        assert kp.open_problems(conn, FLEET)[0]["key"] == "LINEAR_API_KEY"
+
+
+def test_a_key_with_no_answer_says_not_verified_since_on_the_same_days(run):
+    run(check(row(result="works")), at())
+    unverified_days = []
+    for hour in range(1, 24 * 8, 6):
+        before = len(run.sent)
+        run(check(row(result="no_answer", detail="HTTP 503")), at(hours=hour))
+        if len(run.sent) > before:
+            assert run.sent[-1][0] == "key_unverified_reminded"
+            assert "Not verified since 2026-12-01 09:30 UTC" in run.sent[-1][1]
+            unverified_days.append(hour // 24)
+    assert unverified_days == [1, 3, 7]
+    assert run.delivered == []  # never a problem: no bot pauses for it
+
+
+def test_a_problem_keeps_its_age_through_an_outage(run):
+    run(check(row(result="rejected")), at())
+    for day in range(1, 3):
+        run(check(row(result="no_answer")), at(days=day, hours=0.5))
+    run(check(row(result="rejected")), at(days=3, hours=1))
+    reminders = [t for e, t in run.sent if e == "key_problem_reminded"]
+    assert len(reminders) == 1 and "still open after 3 days" in reminders[0]
+
+
+def test_a_key_with_no_check_is_left_out(run):
+    unchecked = check(row(result="unknown", detail="Not checked: no check is written for this key",
+                          checked=False))
+    for day in range(10):
+        run(unchecked, at(days=day))
+    assert run.sent == []
+
+
+def test_one_problem_per_key_and_level_names_every_bot_it_stops(run):
+    run(check(row(bot="worker", result="rejected"), row(bot="writer", result="rejected"),
+              row(bot="tester", key="SLACK_TOKEN", level="bot", result="missing"),
+              row(bot="other", key="SLACK_TOKEN", level="bot", result="works")), at())
+    opened = [t for e, t in run.sent if e == "key_problem_opened"]
+    assert len(opened) == 2
+    assert any("Bots: worker, writer" in t for t in opened)
+    assert any("SLACK_TOKEN (bot tester)" in t and "Bots: tester" in t for t in opened)
+    assert sorted(bot for bot, _ in run.delivered) == ["tester", "worker", "writer"]
+
+
+def test_the_manager_is_not_delivered_to_twice(run):
+    run(check(row(bot="manager", result="rejected"), row(bot="worker", result="rejected")), at())
+    assert [bot for bot, _ in run.delivered] == ["worker"]
+
+
+def test_a_key_another_keys_check_tests_opens_nothing_of_its_own(run):
+    run(check(row(key="GITHUB_APP_PRIVATE_KEY_PATH", result="rejected", service="github-app"),
+              row(key="GITHUB_APP_ID", result="rejected", service="github-app",
+                  part_of="GITHUB_APP_PRIVATE_KEY_PATH")), at())
+    opened = [t for e, t in run.sent if e == "key_problem_opened"]
+    assert len(opened) == 1 and opened[0].startswith("Key problem since") and "PRIVATE_KEY_PATH" in opened[0]
+
+
+def test_another_value_at_fault_opens_a_problem_naming_it(run):
+    run(check(row(key="POSTHOG_API_KEY", result="works", at_fault="POSTHOG_PROJECT_ID",
+                  detail="The key works. POSTHOG_PROJECT_ID was not found (HTTP 404)")), at())
+    (event, text), = run.sent
+    assert event == "key_problem_opened" and "To fix: correct POSTHOG_PROJECT_ID" in text
+
+
+def test_every_answer_is_a_sample_with_names_and_never_a_value(run):
+    run(check(row(result="rejected"), row(bot="writer", result="works")), at())
+    import json
+
+    with ro(run.root) as conn:
+        rows = conn.execute("SELECT value, status FROM metric_samples"
+                            " WHERE metric = 'env.key_state'").fetchall()
+    assert sorted(status for _, status in rows) == ["alert", "ok"]
+    values = [json.loads(value) for value, _ in rows]
+    assert {tuple(sorted(v)) for v in values} == {("at_fault", "key", "level", "problem", "result")}
+    assert {v["key"] for v in values} == {"LINEAR_API_KEY"}
+
+
+def test_retrying_a_run_records_nothing_twice(run):
+    found = check(row(result="rejected"))
+    notices = kp.decide(kp.group_results(found.results), kp.Record({}, {}, {}, {}), at(), FLEET)
+    first = kp.events(FLEET, notices, at())
+    assert [r["event_id"] for r in first] == [r["event_id"] for r in kp.events(FLEET, notices, at())]
+
+
+class TestThePlaneCannotBeUsed:
+    def test_an_unreadable_record_sends_one_message_listing_the_failing_keys(self, run):
+        def unreadable(root, fleet, **kwargs):
+            raise kp.RecordUnusable("the Plane cannot be read: disk I/O error")
+
+        result = run(check(row(result="rejected", detail="HTTP 401"), row(bot="writer", key="X",
+                                                                          result="works")),
+                     at(), read=unreadable)
+        (event, text), = run.sent
+        assert event == "key_record_unusable"
+        assert "LINEAR_API_KEY (fleet): HTTP 401" in text and "disk I/O error" in text
+        assert result.notices == () and result.record_unusable
+        assert run.delivered == []
+
+    def test_a_record_that_cannot_be_written_says_so_and_opens_nothing(self, run):
+        def refuses(root, raws, require_commit=False):
+            if require_commit:
+                raise OSError("read-only database")
+            return []
+
+        result = run(check(row(result="rejected")), at(), emit=refuses)
+        assert [e for e, _ in run.sent] == ["key_record_unusable"]
+        assert "could not record this run" in result.record_unusable
+
+    def test_samples_that_fail_do_not_stop_the_problems(self, run):
+        from claudlobby.plane.emit_api import emit_batch
+
+        def samples_fail(root, raws, require_commit=False):
+            if not require_commit:
+                raise OSError("spool full")
+            return emit_batch(root, raws, require_commit=True)
+
+        result = run(check(row(result="rejected")), at(), emit=samples_fail)
+        assert run.events() == ["key_problem_opened"]
+        assert result.unrecorded == "this run's answers were not recorded (OSError)"
+
+
+class TestTheAlertChat:
+    def test_a_sender_that_cannot_see_the_chat_opens_its_own_problem(self, run):
+        detail = "getChat: error_code 400 (Bad Request: chat not found)"
+        route = AlertRoute("-1001234567890", "manager", {}, Answer("rejected", detail))
+        run(check(row(), alert_row("rejected", f"sent as manager: {detail}"), route=route), at())
+        (event, text), = run.sent
+        assert event == "key_problem_opened" and "The fleet's Telegram alert chat" in text
+        with ro(run.root) as conn:
+            types = [r[0] for r in conn.execute("SELECT event FROM events WHERE kind='system'")]
+        assert "alert_pair_unreachable" in types and "key_problem_opened" in types
+
+    def test_a_chat_declared_without_a_sender_is_recorded_as_refused(self, run):
+        detail = ("the escalation chat is declared without its sender "
+                  "(fleet_pulse.escalation_state_dir)")
+        route = AlertRoute("-1001234567890", None, {}, Answer("rejected", detail), "escalation",
+                           refused=True)
+        run(check(row(), alert_row("rejected", detail), route=route), at())
+        with ro(run.root) as conn:
+            types = [r[0] for r in conn.execute("SELECT event FROM events WHERE kind='system'")]
+        assert "alert_target_refused" in types
+
+
+def test_open_problems_returns_only_open_ones_oldest_first(run):
+    run(check(row(key="A", result="rejected")), at())
+    run(check(row(key="A", result="rejected"), row(key="B", result="missing")), at(hours=1))
+    run(check(row(key="A", result="works"), row(key="B", result="missing")), at(hours=2))
+    with ro(run.root) as conn:
+        problems = kp.open_problems(conn, FLEET)
+    assert [p["key"] for p in problems] == ["B"]
+    assert problems[0]["fix"].startswith("set B in the fleet .env")
+    assert problems[0]["bots"] == ["worker"]
+
+
+def test_a_fleet_the_plane_has_never_seen_has_an_empty_record(run):
+    record = kp.read_record(run.root, "never-seen")
+    assert record == kp.Record({}, {}, {}, {})
+
+
+def test_a_key_notice_is_recorded_before_it_is_typed_and_its_bot_can_verify_it(run, monkeypatch):
+    import hashlib
+
+    from claudlobby import message_context, message_queries, message_transport
+    from claudlobby.plane.emit_api import emit_batch
+    from claudlobby.task_operations import TaskActor, TaskOperationContext
+
+    def wire(body):
+        return "sha256:" + hashlib.sha256(body.encode()).hexdigest()
+
+    seen = []  # _deliver swallows an assert raised inside send, so keep what it saw
+
+    def send(package, destination, *, message_id, body, **kwargs):
+        with ro(run.root) as conn:  # the row as the Plane held it when the text was typed
+            found = conn.execute("SELECT sender_alias, message_class, recipient_alias, body"
+                                 " FROM communications WHERE msg_id=?", (message_id,)).fetchone()
+        seen.append((message_id, found and tuple(found), body))
+        return message_transport.TransportOutcome("submitted", wire(body), len(body.encode()), 0)
+
+    monkeypatch.setattr(message_context, "_transport", lambda context, bot: SimpleNamespace(session=bot))
+    monkeypatch.setattr(message_transport, "send", send)
+    kp.report(run.context, check(row(result="rejected")), now=at(), notify=run.notify)
+    kp.report(run.context, check(row(result="works")), now=at(hours=1), notify=run.notify)
+
+    assert len(seen) == 2 and seen[0][0] != seen[1][0]
+    assert "[key problem]" in seen[0][2] and "[key problem ended]" in seen[1][2]
+    for message_id, found, body in seen:
+        assert found == ("system:key-check", "notice", f"bot:{FLEET}/worker", body)
+    with ro(run.root) as conn:
+        host, fleet = conn.execute("SELECT host_uid, fleet_uid FROM communications WHERE msg_id=?",
+                                   (seen[0][0],)).fetchone()
+        uid, = conn.execute("SELECT uid FROM identity_registry WHERE kind='actor' AND alias=?",
+                            (f"bot:{FLEET}/worker",)).fetchone()
+    ctx = TaskOperationContext(run.context, host, fleet, TaskActor(uid, f"bot:{FLEET}/worker"), {})
+    for message_id, _, body in seen:
+        emit_batch(run.root, [{"event_type": "transmission", "emitter": "dispatch-in-hook", "fleet": FLEET,
+                               "payload": {"msg_id": message_id, "attempt_no": 1, "carrier": "tmux",
+                                           "destination": "worker", "state": "received",
+                                           "received_bytes": len(body.encode()),
+                                           "received_sha256": wire(body)}}])
+        receipt = message_queries.receipt(ctx, message_id)
+        assert (receipt.receipt_observation, receipt.integrity_verdict) == ("received", "delivered")
+        assert receipt.sender.alias == "system:key-check"
+
+
+def test_a_key_notice_the_plane_cannot_record_is_typed_without_a_receipt_id(run, monkeypatch):
+    import sqlite3
+
+    from claudlobby import message_context, message_transport
+    from claudlobby.plane import emit_api
+
+    real_emit, sent = emit_api.emit_batch, []
+
+    def emit(root, raws, **kwargs):
+        if any(r["event_type"] == "communication" for r in raws):
+            raise sqlite3.OperationalError("database is locked")
+        return real_emit(root, raws, **kwargs)
+
+    def send(package, destination, *, message_id, body, **kwargs):
+        sent.append(message_id)
+        return message_transport.TransportOutcome("submitted")
+
+    monkeypatch.setattr(message_context, "_transport", lambda context, bot: SimpleNamespace(session=bot))
+    monkeypatch.setattr(message_transport, "send", send)
+    monkeypatch.setattr(emit_api, "emit_batch", emit)
+    result = kp.report(run.context, check(row(result="rejected")), now=at(), notify=run.notify)
+    assert sent == [None]
+    assert "worker: submitted, not recorded (OperationalError)" in result.sent
+
+
+@pytest.mark.parametrize("status, proof", [
+    ("failed", (None, None)),
+    ("unknown", ("sha256:" + "0" * 64, 7)),
+], ids=["failed", "unknown"])
+def test_a_key_notice_that_did_not_go_out_is_recorded_as_what_happened(run, monkeypatch, status, proof):
+    from claudlobby import message_context, message_transport
+
+    seen = []
+
+    def send(package, destination, *, message_id, body, **kwargs):
+        seen.append(message_id)
+        if status == "failed":
+            return message_transport.TransportOutcome("failed", reason="the session could not be reached")
+        return message_transport.TransportOutcome("unknown", wire_sha256=proof[0], wire_bytes=proof[1])
+
+    monkeypatch.setattr(message_context, "_transport", lambda context, bot: SimpleNamespace(session=bot))
+    monkeypatch.setattr(message_transport, "send", send)
+    result = kp.report(run.context, check(row(result="rejected")), now=at(), notify=run.notify)
+
+    assert f"worker: {status}" in result.sent
+    assert len(seen) == 1
+    with ro(run.root) as conn:
+        found = conn.execute("SELECT event, json_extract(detail, '$.wire_sha256'),"
+                             " json_extract(detail, '$.wire_bytes') FROM events"
+                             " WHERE kind='transmission' AND msg_id=?", (seen[0],)).fetchall()
+    assert [tuple(r) for r in found] == [(status, *proof)]

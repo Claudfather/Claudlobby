@@ -205,8 +205,11 @@ def _authorize_current(store, installation, package, *, mission_owner=False):
     """The current application's operator gate, then its committed native placement.
 
     The gate reads itself again while its only refusal is the unit catalog changing
-    during its inventory, for at most ``supervision_inventory.SETTLE_S`` (120 s), well
-    within the 1,200 s the updater gives this stage (``git_update._STAGE_TIMEOUT``).
+    during its inventory, and at most 3 times within 5 s while it finds only loaded
+    jobs it could not observe; no re-read starts after
+    ``supervision_inventory.SETTLE_S`` (120 s), so it answers within that plus one
+    read, well within the 1,200 s the updater gives this stage
+    (``git_update._STAGE_TIMEOUT``).
     """
     from .active_config import read_current_config
     if mission_owner:
@@ -287,7 +290,25 @@ def _render_candidate(store, record, package):
     store.save(record)
 
 
+def _inspect(argv):
+    """Read-only entry. Never attach an UpdateStore or run a mutating stage."""
+    from .update_plan import summarize
+
+    directory, _, lock, parent, runtime, head, target, inputs, deadline = argv
+    installation = read_installation(Path(directory))
+    if (os.getppid() != int(parent) or Path(__file__).absolute().parent.parent != installation.source
+            or Path(sys.executable).absolute() != installation.environment / "bin/python"):
+        raise UpdateError("inspection differs from the installed application")
+    state = installation.data_root / "state"
+    _verify_inherited_lock(state / "update.lock", int(lock))
+    _verify_inherited_lock(state / "runtime-use.lock", int(runtime))
+    print(json.dumps(summarize(installation, head, target, None if inputs == "default" else inputs, float(deadline))))
+    return 0
+
+
 def main(argv=None):
+    if argv is not None and argv[1:2] == ["inspect"]:
+        return _inspect(argv)
     parser = argparse.ArgumentParser(description="Private updater application stage")
     parser.add_argument("installation")
     parser.add_argument("stage", choices=["authorize", "retire-render", "render", "prepare", "conversion-check", "quiesce", "quiet", "publish", "restore"])

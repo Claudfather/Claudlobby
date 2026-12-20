@@ -544,7 +544,16 @@ def interrupted():
 # carries it). Its effect is fixed by the stored card, whoever starts it: messages on for that one team
 # under the card's name (numbered if taken), and the card's goal sent to that team's lead once.
 # Fixed: the goal's request id is derived from the update's, so a second finish finds the first send.
+# A team start with no goal (its card's goal is null) sends nothing: its goal reads ``none`` throughout,
+# and its lead greets the person itself once they can message each other (setup.py ``TEAM_KICKOFF``).
 _GOAL_REQUEST_LABEL = "claudlobby:setup-goal:"
+#: The finish record's goal for a card with no goal: nothing to send, now or later.
+NO_GOAL = {"state": "none"}
+
+
+def _unsent(value, reason):
+    """The goal of a finish that stopped for ``reason``: not sent, or still none for a card with no goal."""
+    return dict(NO_GOAL) if (value or {}).get("goal") == NO_GOAL else {"state": "not_sent", "reason": reason}
 
 
 def goal_request_id(launch_request_id):
@@ -782,13 +791,14 @@ def _admit(store, card, ids, value):
                              (value["owner_revision"], value["fleet_uid"])).fetchone()
                 if reason is None and OwnerAccess._has_grants(conn, "message") else None)
         if reason is not None:
-            value.update(state=reason, reason=_REASONS[reason], goal={"state": "not_sent", "reason": reason})
+            value.update(state=reason, reason=_REASONS[reason], goal=_unsent(value, reason))
         elif held is not None and (held["actor_uid"], held["actor_alias"]) != (value["actor_uid"], value["alias"]):
             # Approved at the terminal under another name: left as it is.
-            value.update(state="kept", goal={"state": "not_sent", "reason": "other_grant"})
+            value.update(state="kept", goal=_unsent(value, "other_grant"))
         else:
             store._allow_action_in(conn, "message", ids["owner"], value["fleet_uid"], value["actor_uid"], value["alias"])
-            value.update(state="allowed", goal={"request_id": value["goal"]["request_id"], "state": "pending"}
+            value.update(state="allowed", goal=dict(NO_GOAL) if value["goal"] == NO_GOAL
+                         else {"request_id": value["goal"]["request_id"], "state": "pending"}
                          if value["lead_uid"] is not None else {"state": "not_sent", "reason": "no_lead"})
         card.save(conn, {**payload, "messages": value})
     return value
@@ -1232,7 +1242,8 @@ def _card_messages(paths, store, grant, record, *, by, effects=None):
         if not held:
             return {"state": "in_progress", "by": by}
         with store._connection() as conn:
-            value = card.payload(conn).get("messages")
+            payload = card.payload(conn)
+        value, goal = payload.get("messages"), NO_GOAL if payload.get("goal") is None else None
         if value is None or value.get("state") == "in_progress":
             if value is not None and value.get("by") != by:
                 value = {**value, "finished_by": by}  # another finisher's record, carried on: who finished it
@@ -1247,15 +1258,17 @@ def _card_messages(paths, store, grant, record, *, by, effects=None):
                     if name is None:
                         return card_answer(store, card, _keep(store, card, {
                             "state": "name_taken", "by": by, "alias": card.alias, "renamed": False,
-                            "goal": {"state": "not_sent", "reason": "name_taken"}}))
+                            "goal": dict(goal) if goal else _unsent(None, "name_taken")}))
                     # Written before anything is registered: a finish that dies resumes with this label.
                     value = _keep(store, card, {"state": "in_progress", "by": by, "alias": "human:" + name,
-                        "renamed": name != base, "goal": {"request_id": goal_request_id(record["request_id"])}})
+                        "renamed": name != base,
+                        "goal": dict(goal) if goal else {"request_id": goal_request_id(record["request_id"])}})
                 ids = effects.register(value["alias"], stands)
             except _Halt as halt:
                 start = value or {"by": by, "alias": card.alias, "renamed": False}
                 return card_answer(store, card, _keep(store, card, {**start, "state": halt.reason,
-                    "reason": _REASONS[halt.reason], "goal": {"state": "not_sent", "reason": halt.reason}}))
+                    "reason": _REASONS[halt.reason],
+                    "goal": dict(goal) if goal else _unsent(None, halt.reason)}))
             value = _admit(store, card, ids, value)
         if value["state"] == "allowed" and value["goal"]["state"] in ("pending", "unknown"):
             value = _keep(store, card, {**value, "goal": _goal(paths, store, card, record, value, effects)})
@@ -1683,7 +1696,12 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
     carries the name the team will see; then ``start_team``'s (``preview_lapsed``, also for a project name taken since the plan,
     ``project_unavailable`` and the same admission again). A yes answers ``team_starting`` with the addition's request id. No
     yes leaves the plan cleared.
-    Without a goal: ``_finish_team``."""
+
+    Without a goal (``{}``) the computer's own state decides, so each press gets the card of what it
+    will do: on ``goal_unsent`` or ``unfinished`` the finish of a team that runs (``_finish_team``); otherwise the same
+    refusals and the same ``start_team`` card for a team with no goal (its ``goal`` null), whose team
+    file keeps the template's mission and whose lead asks the person what to work on. That start sends
+    nothing on the person's behalf."""
     from .owner_stdio import StdioRefused
     from ..plane import team_start
     from ..plane.owner_setup import _linux
@@ -1696,13 +1714,13 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
         current = team_start.team_state(store, package.installation)
         if current["state"] == "failed":
             raise StdioRefused("team_start_failed")
-        if "goal" not in team:
+        if "goal" not in team and current["state"] in ("goal_unsent", "unfinished"):
             return _finish_team(paths, store, package, current, consent=consent)
         if current["state"] == "launching":
             raise StdioRefused("busy")
-        if state == "team_added" or current["state"] in ("goal_unsent", "running"):
+        if state == "team_added" or current["state"] in ("goal_unsent", "unfinished", "running"):
             raise StdioRefused("team_exists")
-        goal = team["goal"]
+        goal = team.get("goal")
         plan = team_start.plan_team(store, goal)
         try:
             alias = consent.approve("start_team", {**plan["card"], "plan_id": plan["plan_id"],
@@ -1718,12 +1736,14 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
 
 
 def _finish_team(paths, store, package, current, *, consent):
-    """The team intent with no goal: send the goal of a team that runs with its goal unsent.
+    """The team intent with no goal on ``goal_unsent``: send the goal of a team that runs with its goal
+    unsent; on ``unfinished`` (a start with no goal) finish it: the person and the team can then message
+    each other, and nothing is sent.
 
-    Only on ``goal_unsent``; otherwise ``busy`` (``launching``), ``team_exists`` (``running``) or
+    Only on ``goal_unsent`` or ``unfinished``; otherwise ``busy`` (``launching``), ``team_exists`` (``running``) or
     ``no_team``. Then ``goal_unsendable`` when a later update replaced the start's record, which its
     finish is bound to, before the card or while it was open. The ``finish_team`` card shows the
-    start's request id, team, goal and name, as its row recorded them; the answer must carry that same
+    start's request id, team, goal (null for none) and name, as its row recorded them; the answer must carry that same
     name. On a yes the page's finish runs from the start's own row and record (``_team_finished``,
     ``by="page"``): nothing of the finish comes from the page. It answers ``team_running``, or ``busy``
     when another finish holds the start's lock."""
@@ -1731,7 +1751,7 @@ def _finish_team(paths, store, package, current, *, consent):
     from .owner_stdio import StdioRefused
     from ..git_update import read_update
     from ..plane import team_start
-    if current["state"] != "goal_unsent":
+    if current["state"] not in ("goal_unsent", "unfinished"):
         refusal = {"launching": "busy", "running": "team_exists"}.get(current["state"], "no_team")
         raise StdioRefused(refusal)
     request_id = current["request_id"]
@@ -1790,10 +1810,61 @@ def _answer_run(paths, store, package, state, answer, *, consent, ssh):
     return CommandOutput({"state": "answered", **recorded})
 
 
-def _installed_ending(exc):
+def _project_run(paths, store, package, state, project, *, consent, ssh):
+    """The computer run with the project intent (``project``: ``{"intent", "fleet", "name"}``): one change
+    to one team's projects, on one card of the intent's name (``add_project``, ``new_project`` or
+    ``remove_project``), through ``plane/team_projects.py``.
+
+    Reached only after the run's own admission, as the answer intent is. Refused first ``not_here``
+    (not Linux, or over SSH) and ``not_started``; then the started computer's operator gate; then
+    ``plan_change``'s refusals in its order, before any card. The card shows the team, the project,
+    its origin, the team's projects after the change and every bot that restarts, this team's first;
+    it names no one. The yes binds the card itself: its digest is recomputed from the card. On its yes:
+    the change still stands (``preview_lapsed``, ``copy_differs``, or ``unreadable``);
+    a New makes its guarded repository and an Add guards its own (``project_unavailable``), before the
+    update lock; then the reviewed updater dispatches the change and answers ``projects_changing`` with
+    its request id, without waiting for the restart. ``project_in_use`` carries the open work's task
+    title. Once a repository was made or guarded, any later ending is that ending's code prefixed
+    ``ready_``: the project is ready, but the team's projects did not change. No grant is read or
+    written: the card's yes is the only authority.
+    """
+    from .operator_context import require_operator_context
+    from .owner_stdio import StdioRefused
+    from ..plane import team_projects
+    from ..plane.owner_setup import _linux
+    from ..plane.owner_source import STARTED
+    if ssh is not None or not _linux():
+        raise StdioRefused("not_here")
+    if state not in STARTED:
+        raise StdioRefused("not_started")
+    require_operator_context(paths.root)
+    ready = False
+    try:
+        change = team_projects.plan_change(store, package, project["intent"], project["fleet"], project["name"])
+        consent.approve(project["intent"], change.card, expires_at=change.expires_at)
+        approved = getattr(consent, "approved_proposal", None)
+        change.approved(*(approved() if callable(approved) else (None, None)))
+        consent.check_cancel()
+        change.stands()
+        ready = change.prepare()
+        return CommandOutput(change.apply())
+    except team_projects.ProjectInUse as exc:
+        raise StdioRefused(exc.code, data={"task_title": exc.title}) from None
+    except BaseException as exc:
+        if isinstance(exc, AccessDenied):
+            if not ready or exc.code == "change_unconfirmed":
+                raise StdioRefused(exc.code) from None
+            exc = StdioRefused(exc.code)
+        if not ready:
+            raise
+        raise StdioRefused(_installed_ending(exc, prefix="ready_")) from None
+
+
+def _installed_ending(exc, prefix="installed_"):
     """A link run's ending after it installed Claude and wrote no approval: ``installed_`` and the word
     the run would have ended with otherwise (``owner_stdio.dispatch``'s mapping), within the client's
-    code pattern; ``installed_internal_error`` for anything else."""
+    code pattern; ``installed_internal_error`` for anything else. A project run's ending after it made
+    or guarded a repository is the same with ``prefix`` ``ready_``."""
     import re
     from .owner_stdio import StdioRefused
     from ..plane.owner_access import AccessDenied, AccessUnavailable
@@ -1807,7 +1878,7 @@ def _installed_ending(exc):
         code = "cancelled"  # a signal: interrupted() turns SIGTERM and SIGHUP into KeyboardInterrupt
     else:
         code = "internal_error"
-    return "installed_" + (code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]{1,86}", code) else "internal_error")
+    return prefix + (code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]{1,86}", code) else "internal_error")
 
 
 def run_computer(args, paths, store, *, consent, profile, ssh=None):
@@ -1826,10 +1897,12 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     ``computer_ready`` in the process that dispatched a start. No Claude card is
     asked without the link intent (``args.link_claude``, only ever ``True``),
     which goes to ``_link_claude`` instead, and no team card without the team
-    intent (``args.start_team``, a dict), which goes to ``_team_run``, and no answer card without the
-    answer intent (``args.answer``, a dict), which goes to ``_answer_run``. A start
+    intent (``args.start_team``, a dict), which goes to ``_team_run``, no answer card without the
+    answer intent (``args.answer``, a dict), which goes to ``_answer_run``, and no project card
+    without the project intent (``args.project``, a dict), which goes to ``_project_run``. A start
     carries at most one. ``ssh`` is as for ``run``. ``args.intent_first`` (only ever ``True``) is a
-    start with no binding: only with the team or answer intent, after ``_intent_first``'s checks.
+    start with no binding: only with the team, answer or project intent, after ``_intent_first``'s
+    checks.
     """
     from . import host_owner as console
     from .owner_setup_consent import admitted_update, own_update
@@ -1860,10 +1933,12 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     team = team if type(team) is dict else None  # anything else is no intent, as for the link
     answer = getattr(args, "answer", None)
     answer = answer if type(answer) is dict else None
-    if sum(intent is not None for intent in (team, answer)) + (getattr(args, "link_claude", False) is True) > 1:
+    project = getattr(args, "project", None)
+    project = project if type(project) is dict else None
+    if sum(intent is not None for intent in (team, answer, project)) + (getattr(args, "link_claude", False) is True) > 1:
         raise StdioRefused("invalid_request")
     if first:
-        if team is None and answer is None:
+        if team is None and answer is None and project is None:
             raise StdioRefused("invalid_request")
         _intent_first(paths, installation, profile, state, consent=consent, ssh=ssh)
     if getattr(args, "link_claude", False) is True:
@@ -1872,6 +1947,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
         return _team_run(paths, store, package, state, team, consent=consent, ssh=ssh)
     if answer is not None:
         return _answer_run(paths, store, package, state, answer, consent=consent, ssh=ssh)
+    if project is not None:
+        return _project_run(paths, store, package, state, project, consent=consent, ssh=ssh)
     carrier = {}
     if ssh is not None:
         from ..plane.owner_ssh import TRANSPORT

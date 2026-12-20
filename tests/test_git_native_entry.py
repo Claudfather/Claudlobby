@@ -144,6 +144,29 @@ def test_fenced_exec_unit_exits_75_and_runs_nothing(native):
     assert "Traceback" not in outcome.stderr
 
 
+@pytest.mark.parametrize("mode,phase,maintenance,status", [
+    ("oneshot", "quiesce", False, 0),
+    ("oneshot", "git", True, 6),
+    ("exec", "quiesce", False, 75),
+])
+def test_same_unit_exit_status_cannot_identify_an_update_interruption(native, mode, phase, maintenance, status):
+    """A job result retained across the fence and a new blocked start look alike to a state reader."""
+    installation, marker, snapshot, save, run, _ = native
+    item = snapshot["units"][0]
+    command = (str(Path(sys.executable).resolve()), "-I", "-B", "-c",
+               f"import pathlib,sys; pathlib.Path(sys.argv[1]).touch(); sys.exit({status})", str(marker))
+    argv = wrap_unit_argv(item["environment"], unit="example-job", phase="producers", mode=mode, argv=command)
+    item["admission"].update(mode=mode, argv=list(argv), command=list(command))
+    save()
+    actual = run(argv)
+    assert marker.exists(), actual.stderr
+    marker.unlink()
+    _write_update(installation, phase, maintenance)
+    blocked = run(argv)
+    assert not marker.exists()
+    assert actual.returncode == blocked.returncode == status
+
+
 @pytest.mark.parametrize("record, hold", [
     ('{"schema": 1, "phase": "git", "maintenance": true}', False),
     ('{"schema": 1, "phase": "prepare", "maintenance": false}', True),

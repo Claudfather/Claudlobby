@@ -8,7 +8,6 @@
   "claudlobby/_runtime_scripts/lib-common.sh": 15,
   "claudlobby/_runtime_scripts/reconcile-fleet.sh": 8,
   "harness/rehearse-briefing-timer.sh": 8,
-  "harness/rehearse-env-cascade.sh": 3,
   "claudlobby/_runtime_scripts/spin-down-bot.sh": 2,
   "claudlobby/_runtime_scripts/spin-up-bot.sh": 1,
   "harness/validate-bot-change.sh": 6

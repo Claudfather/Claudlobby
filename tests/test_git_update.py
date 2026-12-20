@@ -1315,7 +1315,7 @@ printf '%s|%s|%s|%s\\n' "$TELEGRAM_GROUP_CHAT_ID" "$TELEGRAM_STATE_DIR" "${TELEG
 
 
 def _notice_job(update, monkeypatch, restore, *, real_carrier=False, python=None, retained=False, damaged=(),
-                units=("example.service",)):
+                units=("example.service",), consumers=None):
     """An update in phase restore whose job runs `restore` as the target's restore stage.
 
     The target checkout carries the real alert door (lib-common.sh and the
@@ -1376,7 +1376,7 @@ def _notice_job(update, monkeypatch, restore, *, real_carrier=False, python=None
                                   f'export TELEGRAM_GROUP_CHAT_ID="{CHAT}"\n'
                                   f'export TELEGRAM_STATE_DIR="{channel}"\n')
     with UpdateStore(installation) as store:
-        prepare(store, target, consumers={unit: {"intent": {
+        prepare(store, target, consumers=consumers or {unit: {"intent": {
             "installed": [{"path": str(installation.data_root / unit)}], "bot_binding": None}} for unit in units})
         if retained:
             record = store.load()
@@ -1399,6 +1399,115 @@ def _notice_job(update, monkeypatch, restore, *, real_carrier=False, python=None
 def _posted(installation):
     capture = installation.data_root / "telegram-capture"
     return [line.split("|", 3) for line in capture.read_text().splitlines()] if capture.exists() else []
+
+
+def test_schedule_pause_notice_groups_once_across_attempts_but_keeps_each_incident(update, monkeypatch):
+    from claudlobby import git_update as updater
+    rows = _progress_record()["consumers"]
+    rows["second.timer"] = deepcopy(rows["sample.timer"])
+    rows["idle.timer"] = deepcopy(rows["sample.timer"])
+    rows["idle.timer"]["intent"]["restore_native"] = "disabled loaded inactive"
+    installation, _ = _notice_job(update, monkeypatch, "", retained=True, damaged=("tg-post.sh",), consumers=rows)
+    with UpdateStore(installation) as store:
+        record = store.load()
+        record.update(phase="quiesce", config_committed=False)
+        updater.record_coverage(record, "fenced")
+        store.save(record)
+
+    def interrupted(store):
+        record = store.load()
+        attempt = record["job_dispatch"]["attempt"]
+        if attempt == 1:
+            for key in ("sample.timer", "second.timer", "sample.service", "idle.timer", "sample.timer"):
+                updater.record_coverage(record, "pausing", key)
+                record["quiet"][key] = {"identity": record["scope"][key], "evidence_sha256": SHA}
+                updater.record_coverage(record, "quiet", key)
+            store.save(record)
+        if attempt == 3:
+            record.update(phase="done", health_errors={"lead.service": "restore failed"})
+            store.save(record)
+            return
+        raise UpdateError(f"incident {attempt}")
+
+    monkeypatch.setattr(updater, "run_prepared_update", interrupted)
+    refusal = installation.data_root / "telegram-refuses"
+    refusal.touch()
+    with pytest.raises(UpdateError, match="incident 1"):
+        updater._run_native_update(installation)
+    assert not _posted(installation)
+    assert "carrier_accepted" not in read_update(installation)["schedule_pause_notice"]
+    refusal.unlink()
+    with UpdateStore(installation) as store:
+        updater._dispatch_update_job(store)
+    with pytest.raises(UpdateError, match="incident 2"):
+        updater._run_native_update(installation)
+    record = read_update(installation)
+    notice = record["schedule_pause_notice"]
+    assert notice["carrier_accepted"] is True and notice["count"] == 2
+    assert (notice["request_id"], notice["reason"], notice["audience"]) == (
+        record["request_id"], "scheduled_pause", "host")
+    assert "schedule_pause_notice" not in updater.status_view(record)["update"]
+    with UpdateStore(installation) as store:
+        updater._dispatch_update_job(store)
+    updater._run_native_update(installation)
+    first, second = [row[-1] for row in _posted(installation)]
+    assert "incident 2" in first and "planned pause for 2 schedules" in first and "sample.timer" not in first
+    assert "restore failed" in second and "planned pause" not in second
+    assert all(f"host update continue --expected-request {record['request_id']}" in text for text in (first, second))
+    with UpdateStore(installation) as store:
+        record = store.load()
+        record["health_errors"] = {}
+        store.save(record)
+        replacement = store.prepare(record["target"], request_id="00000000-0000-4000-8000-000000000002",
+                                    config_fingerprint=SHA, scope=record["scope"])
+        assert "schedule_pause_notice" not in replacement
+
+
+def test_schedule_pause_notice_needs_exact_proof_and_never_replaces_a_failure(monkeypatch, capsys):
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record["job_dispatch"]["state"] = "finished"
+    record["runner_progress"]["outcome"] = record["job_outcome"] = {"attempt": 2, "at": 110, "result": "unfinished"}
+    key = "sample.timer"
+    record["quiet"] = {key: {"identity": record["scope"][key], "evidence_sha256": SHA}}
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 94, "monotonic": 4})
+    updater.record_coverage(record, "fenced")
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 110, "monotonic": 20})
+    updater.record_coverage(record, "pausing", key)
+    updater.record_coverage(record, "quiet", key)
+    texts = _notices(monkeypatch)
+    store = SimpleNamespace(root="/root", installation=SimpleNamespace(native="/native"),
+                            _runner_entry=updater._entry_identity(record))
+    failure = UpdateError("real failure")
+    for defect in (
+        lambda r: r.pop("coverage"),
+        lambda r: r.pop("job_outcome"),
+        lambda r: r["coverage"].update(request_id="foreign"),
+        lambda r: r["consumers"][key]["intent"].update(target="other.timer"),
+        lambda r: r["quiet"][key].update(identity="a" * 64),
+        lambda r: r["quiet"].clear(),
+        lambda r: r["consumers"][key].update(stop="pending"),
+        lambda r: r["coverage"]["units"][key].pop("pausing"),
+        lambda r: r["coverage"]["units"][key]["quiet"].update(entry_seq=99),
+        lambda r: r["coverage"]["units"][key]["quiet"].update(monotonic=1),
+    ):
+        changed = deepcopy(record)
+        defect(changed)
+        store.load = lambda: changed
+        updater._notify_unfinished(store, failure)
+        assert texts.pop() == updater._unfinished_text(store.root, changed, failure)
+        assert "schedule_pause_notice" not in changed
+    store.load = lambda: deepcopy(record)
+    store.save = lambda _: (_ for _ in ()).throw(OSError("unavailable"))
+    updater._notify_unfinished(store, failure)
+    assert "real failure" in texts[0] and "planned pause for 1 schedule." in texts[0]
+    assert "schedule pause notice was not recorded" in capsys.readouterr().err
+    saved = []
+    snapshots = iter((deepcopy(record), {**record, "stage_error": {"stage": "quiesce"}}))
+    store.load, store.save = lambda: next(snapshots), saved.append
+    updater._notify_unfinished(store, failure)
+    assert not saved
 
 
 def _attempts(installation):
@@ -1462,7 +1571,7 @@ def test_an_update_job_that_ends_unfinished_tells_the_alert_chat_once(update, mo
     assert text.startswith(f"FLEET ALERT: host update {record['request_id']} did not finish "
                            f"(root {installation.data_root}, phase {record['phase']}): ")
     assert text.endswith("read claudlobby host update status, then run claudlobby host update continue "
-                         "from a shell outside any bot session.")
+                         f"--expected-request {record['request_id']} from a shell outside any bot session.")
     assert "posted that this update did not finish (scan:bot:worker)" in stderr
     if ending == "interrupted":
         assert record["stage_error"] == {"stage": "restore", "detail":
@@ -2337,23 +2446,136 @@ def test_explicit_same_commit_apply_renders_config_but_continue_retains_complete
     assert result['update']['phase'] == 'quiesce'
 
 
+def _completed_render(store, before):
+    from claudlobby.config_plan import ConfigPlanBuilder
+    builder = ConfigPlanBuilder(store.root, effects={})
+    builder.file(store.root / "generated.txt", b"owned generated bytes")
+    rendered = builder.freeze(before)
+    record = store.prepare(before, config_fingerprint=rendered.fingerprint, scope={},
+                           request_id="00000000-0000-4000-8000-000000000001")
+    record.update(phase="done", maintenance=False, config_committed=True, health_errors={})
+    store.save(record)
+    return rendered, record
+
+
+@pytest.fixture
+def rollover(update, monkeypatch):
+    """A completed operation. Run retirement in process, keeping the coordinator's error handling."""
+    from claudlobby import git_update as updater
+    from claudlobby.update_entry import _retire_completed_render
+    installation, before, _, _ = update
+    _stage_python(installation)
+    with UpdateStore(installation) as store:
+        rendered, done = _completed_render(store, before)
+
+    def run_stage(store, stage, command, **kwargs):
+        if stage == "authorize":
+            reply = {"directory": str(installation.data_root), "revision": before}
+            return subprocess.CompletedProcess(command, 0, json.dumps(reply), "")
+        assert stage == "retire-render"
+        _retire_completed_render(store)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(updater, "_run_stage", run_stage)
+    monkeypatch.setattr(updater, "_dispatch_locked", lambda *_: pytest.fail("unexpected dispatch"))
+    return rendered, done, _saves(monkeypatch)
+
+
+@pytest.mark.parametrize("stage", ["authorize", "retire-render"])
+def test_failure_before_retirement_never_records_a_successor(update, rollover, monkeypatch, stage):
+    from claudlobby import git_update as updater
+    from claudlobby.config_plan import path_state
+    installation, _, target, _ = update
+    rendered, done, saves = rollover
+    original = path_state(rendered.directory)
+    receipt = installation.data_root / "state/update.json"
+    prior = receipt.read_bytes()
+    run_stage = updater._run_stage
+
+    def interrupt(store, name, *args, **kwargs):
+        if name == stage:
+            raise subprocess.TimeoutExpired(name, 1200)
+        return run_stage(store, name, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(updater, "_run_stage", interrupt)
+        with pytest.raises(UpdateError, match=f"stage {stage} interrupted"):
+            updater.apply_or_continue(installation, target=target)
+    retained = read_update(installation)
+    if stage == "authorize":
+        assert not saves and receipt.read_bytes() == prior
+        assert retained == done
+    else:
+        assert saves == [retained] and retained["stage_error"]["stage"] == stage
+        assert retained == {**done, "stage_error": retained["stage_error"]}
+    assert updater.apply_or_continue(installation) == {"dispatch": "nothing_pending", "update": retained}
+    assert path_state(rendered.directory) == original
+
+
+@pytest.mark.parametrize("lost_reply", [False, True], ids=["before-save", "lost-reply"])
+def test_only_the_first_successor_save_binds_the_next_request(update, rollover, monkeypatch, lost_reply):
+    from claudlobby import git_update as updater
+    installation, before, target, _ = update
+    rendered, done, saves = rollover
+    door = _installed_door(installation)
+    attempts, save = [], UpdateStore.save
+
+    def interrupt(store, record):
+        if record["phase"] != "prepare":
+            return save(store, record)
+        attempts.append(deepcopy(record))
+        if lost_reply:
+            save(store, record)
+        raise InterruptedError("successor save")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(UpdateStore, "save", interrupt)
+        with pytest.raises(InterruptedError, match="successor save"):
+            updater.apply_or_continue(installation, target=target)
+    successor, = attempts
+    request = successor["request_id"]
+    assert request != done["request_id"] and successor["target"] == target
+    assert not successor["finalized"] and not successor["maintenance"]
+    assert "render_retirement" not in successor and "job_dispatch" not in successor
+    retired = saves[0]
+    journal = retired["render_retirement"]
+    assert retired == {**done, "render_retirement": journal} and not rendered.directory.exists()
+    assert set(journal) == {"directories", "files", "fingerprint"} and journal["fingerprint"] == rendered.fingerprint
+    assert saves == ([retired, successor] if lost_reply else [retired])
+    # Read the surviving record through a fresh process before attempting recovery.
+    status = door("status", "--full")
+    assert status.returncode == 0, status.stderr
+    assert json.loads(status.stdout)["update"] == saves[-1]
+    if not lost_reply:
+        assert updater.apply_or_continue(installation) == {"dispatch": "nothing_pending", "update": retired}
+        # The journal describes deleted files only. Even a different revision and UUID can still win.
+        with UpdateStore(installation) as store:
+            alternate = store.prepare_target(before, request_id="00000000-0000-4000-8000-000000000002")
+            assert saves == [retired, alternate] and alternate["target"] == before
+    else:
+        with UpdateStore(installation) as store:
+            assert store.prepare_target(target, request_id=request) == successor
+            with pytest.raises(UpdateError, match="current operation differs"):
+                store.prepare_target(target, request_id=done["request_id"])
+            with pytest.raises(UpdateError, match="current operation differs"):
+                store.prepare_target(before, request_id=request)
+            assert store.load() == successor and saves == [retired, successor]
+    assert installation.preflight() == before
+
+
 @pytest.mark.parametrize('defect', [None, 'foreign', 'foreign-blob', 'changed', 'pending', 'health-errors'])
 def test_completed_render_retirement_preserves_unknown_or_pending_scratch(update, defect):
-    from claudlobby.config_plan import ConfigPlanBuilder, PlanError
+    from claudlobby.config_plan import PlanError
     from claudlobby.update_entry import _retire_completed_render
     installation, before, _, _ = update
     with UpdateStore(installation) as store:
-        builder = ConfigPlanBuilder(store.root, effects={})
-        builder.file(store.root / 'generated.txt', b'owned generated bytes')
-        rendered = builder.freeze(before)
-        record = store.prepare(before, config_fingerprint=rendered.fingerprint, scope={},
-                               request_id='00000000-0000-4000-8000-000000000001')
-        record.update(phase='done', maintenance=False)
+        rendered, record = _completed_render(store, before)
         if defect == 'pending':
             record['phase'] = 'quiesce'
+            store.save(record)
         if defect == 'health-errors':
             record['health_errors'] = ['unknown stop']
-        store.save(record)
+            store.save(record)
         if defect == 'foreign':
             (rendered.directory / 'foreign.txt').write_text('retain')
         if defect == 'foreign-blob':
@@ -2373,20 +2595,14 @@ def test_completed_render_retirement_preserves_unknown_or_pending_scratch(update
             assert store.load() == retired
 
 
-@pytest.mark.parametrize('remaining_change', [None, 'foreign', 'bytes', 'mode', 'link'])
+@pytest.mark.parametrize('remaining_change', [None, 'foreign', 'bytes', 'mode', 'link', 'lost-journal', 'wrong-journal'])
 def test_completed_render_retirement_resumes_partial_deletion_without_deleting_foreign_paths(update, monkeypatch,
                                                                                            remaining_change):
-    from claudlobby.config_plan import ConfigPlanBuilder
+    from claudlobby.config_plan import PlanError
     from claudlobby.update_entry import _retire_completed_render
     installation, before, _, _ = update
     with UpdateStore(installation) as store:
-        builder = ConfigPlanBuilder(store.root, effects={})
-        builder.file(store.root / 'generated.txt', b'owned generated bytes')
-        rendered = builder.freeze(before)
-        record = store.prepare(before, config_fingerprint=rendered.fingerprint, scope={},
-                               request_id='00000000-0000-4000-8000-000000000001')
-        record.update(phase='done', maintenance=False)
-        store.save(record)
+        rendered, record = _completed_render(store, before)
         unlink = Path.unlink
         def interrupted(path, *args, **kwargs):
             unlink(path, *args, **kwargs)
@@ -2409,8 +2625,14 @@ def test_completed_render_retirement_resumes_partial_deletion_without_deleting_f
         elif remaining_change == 'link':
             manifest.unlink()
             manifest.symlink_to(store.root / 'generated.txt')
+        elif remaining_change == 'lost-journal':
+            retained.pop('render_retirement')
+            store.save(retained)
+        elif remaining_change == 'wrong-journal':
+            retained['render_retirement']['fingerprint'] = SHA
+            store.save(retained)
         if remaining_change is not None:
-            with pytest.raises(UpdateError):
+            with pytest.raises(PlanError if remaining_change == 'lost-journal' else UpdateError):
                 _retire_completed_render(store)
             assert manifest.exists() or manifest.is_symlink()
             assert store.load() == retained
@@ -3571,6 +3793,1074 @@ def test_a_launch_still_dispatches_its_own_prepared_team(update, monkeypatch):
         updater.apply_or_continue(installation, expected_request_id=REQUEST)
 
 
+def _progress_record():
+    """One ready-to-read synthetic entry, with one timer, one service and one busy manager."""
+    from claudlobby import git_update as updater
+    from claudlobby.update_services import consumer_scope
+    rows = {}
+    for name in ("sample.timer", "sample.service", "lead.service"):
+        bot = name.startswith("lead")
+        rows[name] = {"intent": {"target": name, "manager": "Linux",
+                      "installed": [{"path": "/native/" + name}], "scheduled": name == "sample.service",
+                      "restore_native": "enabled loaded active", "declaration": {"fleet": "studio", "bot": "lead"},
+                      "bot_binding": ["/private/lead", "lead", "/private"] if bot else None}}
+        if not bot:
+            rows[name]["stop"] = "done"
+    record = {**deepcopy(STATUS_RECORD), "phase": "quiesce", "request_id": REQUEST, "consumers": rows,
+              "job_clock": {"pending_at": 95, "entered_at": 100},
+              "updater_job": {"target": "example.service"},
+              "scope": consumer_scope([item["intent"] for item in rows.values()])}
+    updater._begin_progress(record, entering=True)
+    rows["lead.service"].update(checkpoint_state="waiting_for_native_idle", checkpoint_operation=REQUEST)
+    facts = record["runner_progress"]
+    facts["entered"] = facts["stage_started"] = {"at": 100, "monotonic": 10}
+    updater.record_progress_wait(record, "native_idle", unit="lead.service", limit=900)
+    facts["wait"]["started"] = {"at": 115, "monotonic": 25}
+    return record
+
+
+def _frame(record, state="running", second=145, **extra):
+    from claudlobby import git_update as updater
+    now = {"at": second, "monotonic": second - 90}
+    observation = {"key": updater._observation_key(record), "state": state, "deadline": second - 88, **extra}
+    return updater.progress_view(record, observation, now)
+
+
+def test_progress_reentry_and_save_without_progress(update, monkeypatch):
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    with UpdateStore(installation) as store:
+        record = prepare(store, target, consumers=_progress_record()["consumers"])
+        record.update(phase="quiesce", job_dispatch={"state": "pending", "attempt": 2},
+                      job_clock={"pending_at": 95}, stage_error={"stage": "quiesce", "detail": "PRIVATE"})
+        store.save(record)
+        jobs, _ = _bound_native_job(store, "running")
+    jobs.verify_update_job_runner = lambda *_a, **_kw: None
+    monkeypatch.setattr(updater, "_retained_job", lambda *_a, **_kw: (jobs, installation, None))
+    monkeypatch.setattr(updater, "_notify_unfinished", lambda *_: None)
+    monkeypatch.setattr(updater, "_epoch", lambda: 100)
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 100, "monotonic": 10})
+    entries = []
+
+    def run(store):
+        record = store.load()
+        entries.append(deepcopy(record))
+        assert "stage_error" not in record
+        if len(entries) == 1:
+            record["stage_error"] = {"stage": "quiesce", "detail": "PRIVATE"}
+            store.save(record)
+            raise UpdateError("interrupted")
+        with pytest.raises(UpdateError, match="runner entry changed"):
+            store.save(entries[0])
+        assert _frame(record)["stage_inactive_s"] == 45
+        monkeypatch.setattr(updater, "_point", lambda: {"at": 130, "monotonic": 40})
+        item = record["consumers"]["lead.service"]
+        item["checkpoint_state"] = "native_session_verified"
+        store.save(record)
+        assert _frame(record)["stage_inactive_s"] == 45
+        item["stop"] = "done"
+        store.save(record)
+        assert _frame(record)["since_unit_s"] == _frame(record)["stage_inactive_s"] == 15
+        assert _frame(record)["prior_error"] is True
+        assert _frame(record, "inactive")["state"] == "unknown"
+        assert _frame(record, "inactive", repeated=True)["state"] == "interrupted"
+        assert _frame(record, key=updater._observation_key(entries[0]))["worker"] == "unknown"
+
+    monkeypatch.setattr(updater, "run_prepared_update", run)
+    with pytest.raises(UpdateError, match="interrupted"):
+        updater._run_native_update(installation)
+    updater._run_native_update(installation)
+    assert [row["runner_progress"]["entry_seq"] for row in entries] == [1, 2]
+    assert [row["job_clock"]["entered_at"] for row in entries] == [100, 100]
+
+
+def test_progress_keeps_uninstrumented_phases_unknown_and_refuses_a_late_stage():
+    from claudlobby import git_update as updater
+    current = _progress_record()
+    stale = deepcopy(current)
+    current["phase"] = "restore"
+    # A previous version has moved the actual phase without emitting clocks.
+    updater._save_progress(current, deepcopy(current), updater._entry_identity(current))
+    assert _frame(current)["state"] == "unknown"
+    # A fresh writer which did see the transition owns that new stage.
+    updater._save_progress(stale, current, updater._entry_identity(current))
+    with pytest.raises(UpdateError, match="runner phase changed"):
+        updater._save_progress(current, stale, updater._entry_identity(stale))
+
+
+def test_browser_status_v2_shares_the_live_verdict_and_separates_private_binding():
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    frame = _frame(record)
+    frame["private"] = frame["units"]["labels"] = frame["schedules"]["jobs"] = "PRIVATE"
+    result = updater._browser_status_v2(record, frame)
+    assert result["binding"] == {"request_id": REQUEST, "target": record["target"]}
+    display = result["progress"]
+    assert display["prior_error"] and display["wait"] == {"reason": "native_idle", "seconds": 30, "limit_s": 900}
+    assert display["schedules"] == {"held": 1, "restored": 0, "success_after_restore": None}
+    for key in ("attempt", "entry_seq", "worker", "phase", "state", "next", "automatic", "entry_elapsed_s"):
+        assert display[key] == frame[key]
+    assert display["state"] == "waiting" and display["next"] == "wait"
+    for private in (REQUEST, record["target"], "PRIVATE", "studio", "lead", "sample.timer"):
+        assert private not in json.dumps(display)
+    record["runner_progress"]["attempt"] += 1
+    stale = updater._browser_status_v2(record, _frame(record))["progress"]
+    assert stale["state"] == "unknown" and stale["next"] == "inspect" and not stale["wait"]
+
+
+def test_browser_status_v2_requires_a_representable_attempt():
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    frame = _frame(record)
+    frame["attempt"] = 2**63 - 1
+    assert updater._browser_status_v2(record, frame)["progress"]["attempt"] == 2**63 - 1
+    frame["attempt"] += 1
+    with pytest.raises(updater.UpdateError, match="binding unavailable"):
+        updater._browser_status_v2(record, frame)
+
+
+def test_browser_status_v2_reads_only_the_expected_request_even_under_lock(update):
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    door = _installed_door(installation)
+    option = "--browser-status-v2"
+    empty = door("status", option)
+    assert empty.returncode == 0 and json.loads(empty.stdout) == {
+        "browser_status_version": 2, "read_only": True, "binding": None, "progress": None}
+    with UpdateStore(installation) as store:
+        record = prepare(store, target)
+        result = door("status", option, "--expected-request", REQUEST)
+        assert result.returncode == 0 and not result.stderr
+        assert len(result.stdout.encode()) <= updater._BROWSER_STATUS_BYTES
+        view = json.loads(result.stdout)
+        assert view["binding"] == {"request_id": REQUEST, "target": target}
+        assert view["progress"]["state"] == "preparing"
+        assert door("status", "--browser-status").stdout == updater.browser_status(record) + "\n"
+        lost = door("status", option, "--expected-request", "00000000-0000-4000-8000-000000000099")
+        assert lost.returncode == 7 and not lost.stdout
+        for args in (("apply",), ("continue",), ("status", "--browser-status"), ("status", "--watch"),
+                     ("status", "--progress"), ("status", "--full"), ("status", "--expected-request", "bad")):
+            assert door(*args, option).returncode == 2
+        assert store.load() == record
+    (installation.data_root / "state/update.json").write_text('{"malformed":"PRIVATE"}')
+    bad = door("status", option)
+    assert bad.returncode == 6 and not bad.stdout and "PRIVATE" not in bad.stderr
+
+
+def test_progress_only_reports_a_current_proved_wait():
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    frame = _frame(record)
+    assert (frame["state"], frame["worker"], frame["automatic"], frame["next"]) == ("waiting", "running", True, "wait")
+    assert frame["wait"] == {"reason": "native_idle", "seconds": 30, "limit_s": 900, "fleet": "studio", "bot": "lead"}
+    assert frame["units"] == {"done": 2, "total": 3, "bots_done": 0, "bots_total": 1, "other_done": 2, "other_total": 2}
+    assert frame["schedules"] == {"held": 1, "restored": 0, "success_after_restore": None}
+    assert frame["prior_error"] and frame["since_unit_s"] is None
+    assert "studio/lead" in updater._progress_text(frame)
+    assert not _frame(record, second=1020)["automatic"]
+    assert _frame(record, second=1020)["next"] == "investigate"
+    for variant in (_frame(record, "unloaded"), _frame(record, second=80), _frame(record, deadline=53),
+                    _frame(record, "inactive"), _frame(record, key=("different",))):
+        assert (variant["state"], variant["wait"], variant["automatic"], variant["next"]) == (
+            "unknown", None, False, "inspect")
+    assert _frame(record, "starting")["state"] == "starting"
+    record["stage_error"] = {"stage": "quiesce", "detail": "private"}
+    assert _frame(record)["state"] == "resolving"
+    record.pop("stage_error")
+    record["runner_progress"]["wait"]["unit"] = "sample.timer"
+    assert _frame(record)["state"] == "unknown"
+    record.pop("runner_progress")
+    assert _frame(record)["state"] == "unknown"
+
+
+@pytest.mark.parametrize("newer", ["stage_started", "unit", "advanced"])
+def test_progress_refuses_a_wait_older_than_the_stage_or_its_progress(newer):
+    record = _progress_record()
+    # The UTC second can be identical even when monotonic ordering contradicts it.
+    record["runner_progress"][newer] = {"at": 115, "monotonic": 25.25}
+    frame = _frame(record)
+    assert (frame["state"], frame["wait"], frame["automatic"]) == ("unknown", None, False)
+
+
+@pytest.mark.parametrize("defect", ["missing", "different", "no_unit", "empty_unit", "bool_unit", "bool_advance", "bool_wait"])
+def test_progress_requires_matching_unit_and_advance_clocks_during_a_live_wait(defect):
+    record = _progress_record()
+    facts = record["runner_progress"]
+    # Simulate entry near boot. True compares equal to 1, but isn't a clock.
+    record["job_clock"].update(pending_at=90, entered_at=90)
+    facts["entered"] = facts["stage_started"] = {"at": 90, "monotonic": 0}
+    facts["unit"] = {"at": 91, "monotonic": 1}
+    facts["advanced"] = dict(facts["unit"])
+    facts["wait"]["started"] = dict(facts["unit"])
+    assert _frame(record)["state"] == "waiting"
+    if defect == "missing":
+        facts.pop("advanced")
+    elif defect == "no_unit":
+        facts.pop("unit")
+    elif defect == "different":
+        facts["advanced"]["monotonic"] = 0.75
+    elif defect == "empty_unit":
+        facts["unit"] = {}
+    else:
+        point = {"bool_unit": facts["unit"], "bool_advance": facts["advanced"],
+                 "bool_wait": facts["wait"]["started"]}[defect]
+        point["monotonic"] = True
+    frame = _frame(record)
+    assert (frame["state"], frame["wait"], frame["automatic"], frame["next"]) == ("unknown", None, False, "inspect")
+
+
+@pytest.mark.parametrize("reason, phase", [("drain", "restore"), ("drain", "git"),
+                                          ("cutover", "restore"), ("cutover", "done")])
+def test_progress_refuses_a_reader_gate_outside_its_phase(reason, phase):
+    record = _progress_record()
+    record["phase"] = record["runner_progress"]["phase"] = phase
+    record["runner_progress"]["wait"].update(reason=reason, unit=None)
+    frame = _frame(record)
+    assert (frame["state"], frame["wait"], frame["automatic"]) == ("unknown", None, False)
+
+
+def test_progress_evidence_is_bound_to_dispatch_outcome_and_health():
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record["job_dispatch"].update(state="pending", attempt=3)
+    record["job_clock"] = {"pending_at": 101}
+    updater._begin_progress(record, entering=False)
+    assert _frame(record)["state"] == "starting"
+    assert not _frame(record)["automatic"]
+    assert _frame(record, "inactive", repeated=True)["state"] == "unknown"
+    record["job_outcome"] = record["runner_progress"]["outcome"] = {"attempt": 3, "at": 135, "result": "refused"}
+    assert _frame(record, "inactive")["state"] == "refused"
+    record = _progress_record()
+    record["job_dispatch"]["state"] = "finished"
+    record["job_outcome"] = record["runner_progress"]["outcome"] = {"attempt": 2, "at": 135, "result": "finished"}
+    record["runner_progress"].pop("wait")
+    assert _frame(record)["state"] == "resolving"
+    assert _frame(record, "failed")["next"] == "continue"
+    record["phase"] = record["runner_progress"]["phase"] = "done"
+    for row in record["consumers"].values():
+        row.update(stop="done", restore="done")
+    record.update(health_errors={}, config_committed=True, git_complete=True)
+    assert _frame(record, "inactive")["state"] == "healthy"
+    assert _frame(record, "inactive")["schedules"]["restored"] == 1
+    assert _frame(record, "failed")["state"] == "unknown"
+    record["consumers"]["sample.timer"]["restore_error"] = "PRIVATE"
+    stale = _frame(record, "inactive")
+    assert stale["state"] == "unknown"
+    assert updater._browser_status_v2(record, stale)["progress"]["unhealthy_units"] is None
+    record["health_errors"] = {"sample.timer": "PRIVATE"}
+    frame = _frame(record, "inactive")
+    assert frame["state"] == "health_issues" and frame["units"]["done"] == 2
+    assert frame["schedules"]["restored"] == 0 and "PRIVATE" not in json.dumps(frame)
+    display = updater._browser_status_v2(record, frame)["progress"]
+    assert display["state"] == "health_issues" and display["next"] == "repair"
+    assert display["unhealthy_units"] == 1 and "sample.timer" not in json.dumps(display)
+    record["job_outcome"]["attempt"] = 1
+    assert _frame(record, "inactive")["state"] == "unknown"
+
+
+def test_progress_coverage_follows_one_entry_without_claiming_work(monkeypatch):
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    assert _frame(record)["coverage"] is None
+    key = "sample.timer"
+    timer = record["consumers"][key]
+
+    def stamp(at, event, name=None):
+        monkeypatch.setattr(updater, "_point", lambda: {"at": at, "monotonic": at - 90})
+        updater.record_coverage(record, event, name)
+
+    stamp(94, "fenced")
+    stamp(101, "pausing", key)
+    stamp(103, "quiet", key)
+    first = _frame(record)["coverage"]
+    assert first["fenced_at"] == updater._utc(94) and first["committed_at"] is None
+    assert first["schedules"]["quieted"] == 1 and first["schedules"]["longest_quiet_s"] is None
+    assert first["schedules"]["release_unconfirmed"] == 0
+    assert "coverage" not in updater.status_view(record)["update"]
+    assert "sample.timer" not in json.dumps(first)
+
+    record["phase"] = record["runner_progress"]["phase"] = "restore"
+    record["runner_progress"].pop("wait")
+    record["config_committed"] = True
+    stamp(117, "committing")
+    stamp(118, "committed")
+    timer["restore"] = "pending"
+    stamp(120, "installing_hold", key)
+    stamp(121, "hold_loaded", key)
+    stamp(122, "resuming", key)
+    frame = _frame(record)
+    assert frame["coverage"]["schedules"]["release_unconfirmed"] == 1
+    assert "unconfirmed" in updater._progress_text(frame)
+    # A fresh runner may have installed the hold after an earlier runner committed.
+    from copy import deepcopy
+    retry = deepcopy(record)
+    retry["runner_progress"]["entry_seq"] += 1
+    for edge in ("installing_hold", "hold_loaded", "resuming"):
+        retry["coverage"]["units"][key][edge]["entry_seq"] += 1
+    interrupted = _frame(retry)
+    counts = interrupted["coverage"]["schedules"]
+    assert counts["release_unconfirmed"] == 1 and counts["longest_quiet_s"] is None
+    assert "unconfirmed" in updater._progress_text(interrupted)
+    retry["coverage"]["fenced"]["monotonic"] = 5000  # A reboot reset the worker clock.
+    rebooted = _frame(retry)["coverage"]
+    assert rebooted["fenced_at"] is None and rebooted["schedules"] == counts
+    stamp(125, "hold_marked", key)
+    stamp(126, "releasing", key)
+    stamp(127, "released", key)
+    stamp(129, "restored", key)
+    timer["restore"] = "done"
+    frame = _frame(record)
+    assert frame["coverage"]["committed_at"] == updater._utc(118)
+    assert frame["coverage"]["schedules"] == {
+        "quieted": 1, "restored": 1, "uncertain": 0, "longest_quiet_s": 19, "release_unconfirmed": 0}
+    assert frame["schedules"]["success_after_restore"] is None
+
+    premature = deepcopy(record)
+    premature["coverage"]["committing"].update(at=102, monotonic=12)
+    refused = _frame(premature)
+    assert refused["coverage"] is None and refused["next"] == frame["next"]
+
+    lost = deepcopy(record)
+    del lost["coverage"]["units"][key]
+    for step, expected in (("done", 1), ("pending", 1), ("files", 0)):
+        lost["consumers"][key]["restore"] = step
+        assert _frame(lost)["coverage"]["schedules"]["release_unconfirmed"] == expected
+
+    missing = deepcopy(record)
+    del missing["coverage"]["units"][key]["installing_hold"]
+    incomplete = _frame(missing)
+    assert incomplete["coverage"]["schedules"]["release_unconfirmed"] == 1
+    assert incomplete["coverage"]["schedules"]["restored"] == 0
+    assert "unconfirmed" in updater._progress_text(incomplete)
+    assert incomplete["next"] == frame["next"]
+
+    timer["restore_error"] = "PRIVATE"
+    assert _frame(record)["coverage"]["schedules"]["restored"] == 0
+    del timer["restore_error"]
+    # A new entry can see prior evidence but cannot join the two into a duration.
+    record["runner_progress"]["entry_seq"] += 1
+    record["job_clock"]["entered_at"] = 135
+    record["runner_progress"]["entered"] = record["runner_progress"]["stage_started"] = {"at": 135, "monotonic": 45}
+    partial = _frame(record)["coverage"]
+    assert partial["committed_at"] is None and partial["schedules"]["longest_quiet_s"] is None
+    assert partial["schedules"]["uncertain"] == 1 and partial["schedules"]["restored"] == 0
+    assert partial["schedules"]["release_unconfirmed"] == 0
+    # UTC alone cannot order a prior hold and a boundary in the same second.
+    for edge, at, monotonic in (("installing_hold", 94, 3.75), ("released", 135, 45.25)):
+        skewed = deepcopy(record)
+        skewed["coverage"]["units"][key][edge].update(at=at, monotonic=monotonic)
+        assert _frame(skewed)["coverage"]["schedules"]["release_unconfirmed"] == 1
+    rebooted = deepcopy(record)
+    rebooted["coverage"]["fenced"]["monotonic"] += 5000
+    for event in rebooted["coverage"]["units"][key].values():
+        event["monotonic"] += 5000
+    assert _frame(rebooted)["coverage"]["schedules"]["release_unconfirmed"] == 0
+    for edge, at in (("installing_hold", 94), ("released", 135)):
+        ambiguous = deepcopy(rebooted)
+        ambiguous["coverage"]["units"][key][edge].update(at=at, monotonic=5000 + at - 90)
+        assert _frame(ambiguous)["coverage"]["schedules"]["release_unconfirmed"] == 1
+    record["coverage"]["units"][key]["hold_marked"]["entry_seq"] += 1
+    assert _frame(record)["coverage"]["schedules"]["release_unconfirmed"] == 1
+
+
+def test_progress_coverage_rejects_foreign_or_broken_clocks_without_changing_actions():
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    for fence, request in (({"at": 94, "monotonic": 4}, "different"),
+                           ({"at": 94, "monotonic": 40}, REQUEST),
+                           ({"at": 104, "monotonic": 14}, REQUEST)):
+        record["coverage"] = {"request_id": request, "fenced": fence, "units": {}}
+        frame = _frame(record)
+        assert frame["coverage"] is None
+        assert (frame["state"], frame["next"]) == ("waiting", "wait")
+    record["coverage"]["fenced"] = {"at": 94, "monotonic": 4}
+    for invalid in ("PRIVATE", {"sample.timer": "PRIVATE"}, {"sample.timer": {"pausing": "PRIVATE"}}):
+        record["coverage"]["units"] = invalid
+        updater.record_coverage(record, "pausing", "sample.timer")
+        frame = _frame(record)
+        assert frame["coverage"] is None and "PRIVATE" not in json.dumps(frame)
+        assert (frame["state"], frame["next"]) == ("waiting", "wait")
+
+
+def _completed_coverage(record, consumers):
+    """Synthetic single-entry receipts, seconds 94–140, reused by the uptime route."""
+    from claudlobby.update_services import consumer_scope
+
+    def point(at):
+        return {"at": at, "monotonic": at - 90}
+
+    def event(at):
+        return dict(point(at), attempt=2, entry_seq=3)
+
+    scope = consumer_scope([item["intent"] for item in consumers.values()])
+    outcome = {"attempt": 2, "result": "finished", "at": 140}
+    facts = dict(request_id=record["request_id"], phase="done", attempt=2, entry_seq=3,
+                 entered=point(100), stage_started=point(135), advanced=point(135), outcome=outcome)
+    coverage = dict(request_id=record["request_id"], fenced=point(94), committing=event(110),
+                    committed=event(115), units={})
+    for name, item in consumers.items():
+        item.update(stop="done", restore="done")
+        if name.endswith(".timer"):
+            edges = dict(pausing=101, quiet=105, installing_hold=120, hold_loaded=121,
+                         resuming=125, hold_marked=126, releasing=127, released=128, restored=129)
+        elif item["intent"].get("phase") == "ingest":
+            edges = dict(pausing=107, quiet=108, resuming=119, restored=120)
+        elif item["intent"]["manager"] == "Darwin" and item["intent"]["scheduled"]:
+            edges = dict(pausing=101, quiet=105, resuming=125, restored=129)
+        else:
+            continue
+        coverage["units"][name] = {edge: event(at) for edge, at in edges.items()}
+    quiet = {key: {"identity": value, "evidence_sha256": SHA} for key, value in scope.items()}
+    return dict(record, phase="done", git_complete=True, config_committed=True, health_errors={},
+                job_clock=dict(pending_at=95, entered_at=100), job_dispatch=dict(state="finished", attempt=2),
+                runner_progress=facts, job_outcome=outcome, consumers=consumers, scope=scope, quiet=quiet,
+                coverage=coverage)
+
+
+@pytest.mark.parametrize("manager", ["Linux", "Darwin"])
+@pytest.mark.parametrize("added", [False, True])
+def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_path, manager, added, monkeypatch):
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater, installation as native
+    from claudlobby.active_config import _fingerprint
+
+    root = tmp_path.resolve() / "data"
+    installation = native.Installation(tmp_path.resolve() / "app", root)
+    (root / "state").mkdir(parents=True)
+    cli = [str(installation.cli), "--root", str(root)]
+    commands = {"keepalive": [str(installation.native / "keepalive-all.sh"), "studio"],
+                "fleet-pulse": [*cli, "--fleet", "studio", "fleet", "pulse"],
+                "session-export": [*cli, "_session-export-tick", "studio"]}
+    rows, consumers, jobs = [], {}, {}
+    for name, command in commands.items():
+        for suffix in ([".plist"] if manager == "Darwin" else [".service", ".timer"]):
+            key = ("gui/123/" + name) if manager == "Darwin" else name + suffix
+            source = str(root / (name + suffix))
+            timer = suffix == ".timer"
+            service = name + ".service" if timer else None
+            row = dict(fleet="studio", scope="fleet", platform=manager, source=source, enroll=True,
+                       service=service, admission=None if timer else dict(command=command, mode="oneshot"))
+            rows.append(row)
+            if not timer:
+                jobs[name] = row
+            consumers[key] = {"intent": dict(target=key, manager=manager, installed=[{}], scheduled=not timer,
+                declaration=dict(source=source, fleet="studio"), bot_binding=None, restore_native="enabled loaded active")}
+            if added and name == "keepalive":
+                intent = consumers[key]["intent"]
+                del intent["restore_native"]
+                intent.update(kind="added", installed=[], enroll=True, enabled=True, scheduled=True)
+    stopped = root / "off/data/.stopped"
+    stopped.parent.mkdir(parents=True)
+    stopped.write_text("unchanged since the validated stop")
+    consumers["off"] = {"intent": dict(target="off", manager=manager, scheduled=False, installed=[],
+        bot_binding=[str(stopped.parent.parent), "team.off", "/tmp"], declaration=dict(source="/example/off", fleet="studio", bot="off"))}
+    consumers["lead"] = {"intent": dict(target="lead", manager=manager, scheduled=False, installed=[{}],
+        bot_binding=[str(root / "lead"), "team.lead", "/tmp"], declaration=dict(source="/example/lead", fleet="studio", bot="lead"))}
+    record = _completed_coverage(_progress_record(), consumers)
+    record["coverage"]["stops"] = {"off": [stopped.stat().st_ino, stopped.stat().st_ctime_ns]}
+    snapshot = dict(schema=1, installation=str(installation.directory), data_root=str(root),
+                    source=str(installation.source), revision=record["target"], units=rows,
+                    supervision=dict(directory=str(root / "units"), manager=manager),
+                    identities=dict(fleets=dict(studio=dict(bots=dict(lead="one", off="two")))))
+    snapshot["fingerprint"] = _fingerprint(snapshot)
+    record["candidate_config"] = snapshot
+    (root / "state/config.json").write_text(json.dumps(snapshot))
+    now = dict(at=150, monotonic=60)
+    monkeypatch.setattr(native, "time", SimpleNamespace(time=lambda: 143, monotonic=lambda: 53))
+
+    def counts():
+        return updater._job_summary(installation, record, now)
+
+    def observe(name, body, **override):
+        job = jobs[name]
+        fd = native._job_observation(installation, job, snapshot, {**record, **override})
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(body)
+        path = native.recovery_file(root, job)
+        os.utime(path, (145, 145))
+        return path
+
+    assert native._job_observation(installation, jobs["keepalive"], snapshot, dict(record, phase="restore")) is None
+    # Health repair stays in done while its schedules are still being restored.
+    repair = dict(record, health_errors={"schedule": "not restored"})
+    assert native._job_observation(installation, jobs["keepalive"], snapshot, repair) is None
+    assert all(item == dict(expected=1, verified=0, empty=0) for item in counts().values())
+    observe("keepalive", b"lead\ndone\n")
+    assert {job: item["verified"] for job, item in counts().items()} == {
+        "keepalive": 1, "fleet-pulse": 0, "session-export": 0}
+    # A failed lookup cannot establish that a stopped bot has no unit.
+    (root / "units").touch()
+    assert counts()["keepalive"]["verified"] == 0
+    (root / "units").unlink()
+    pulse = b"lead:team.lead:/tmp\noff:team.off:stopped\ndone\nexit-ok\n"
+    for bad in (pulse.removesuffix(b"exit-ok\n"), pulse.replace(b"done\n", b""),
+                pulse.replace(b":stopped", b":/tmp"), pulse.replace(b":/tmp", b":/peer"),
+                b"lead:team.lead:/tmp\ndone\nexit-ok\n", pulse.replace(b"off:team.off:stopped", b"lead:team.lead:/tmp"),
+                pulse.replace(b"team.off", b"other.off"), pulse[:-5], pulse[:-1], b"x"*40000):
+        observe("fleet-pulse", bad)
+        assert counts()["fleet-pulse"]["verified"] == 0
+    observe("session-export", b"lead\noff\ndone\n")
+    assert counts()["session-export"] == dict(expected=1, verified=0, empty=1)
+    observe("session-export", b"+lead\noff\ndone\n")
+    late = native._job_observation(installation, jobs["fleet-pulse"], snapshot, record)
+    assert late >= 10 and os.get_inheritable(late)  # keep the shell's runtime-use lock on 9
+    observe("fleet-pulse", pulse, request_id="previous")
+    with os.fdopen(late, "wb") as stream:
+        stream.write(pulse)
+    assert counts()["fleet-pulse"]["verified"] == 0
+    path = observe("fleet-pulse", pulse)
+    with monkeypatch.context() as m:
+        m.delitem(record["coverage"], "stops")
+        assert counts()["fleet-pulse"]["verified"] == 0
+    assert all(item["verified"] == 1 for item in counts().values())
+    frame = _frame(record, "inactive")
+    frame["schedules"]["jobs"] = counts()
+    assert "keepalive 1/1" in updater._progress_text(frame)
+    assert "jobs" not in updater._browser_status_v2(record, frame)["progress"]["schedules"]
+
+    # A continuation can restore a committed update without owning its pause.
+    record["job_clock"].update(pending_at=116, entered_at=117)
+    record["runner_progress"]["entered"] = dict(at=117, monotonic=27)
+    for edge in ("committing", "committed"):
+        record["coverage"][edge].update(attempt=1, entry_seq=2)
+    for events in record["coverage"]["units"].values():
+        for edge in ("pausing", "quiet"):
+            events[edge].update(attempt=1, entry_seq=2)
+    assert updater.closed_update_pauses(record, now) == {}
+    assert _frame(record, "inactive")["state"] == "healthy"
+    assert all(item["verified"] == 1 for item in counts().values())
+    with monkeypatch.context() as m:
+        schedule = "keepalive.timer" if manager == "Linux" else "gui/123/keepalive"
+        if added:
+            with monkeypatch.context() as disabled:
+                disabled.setitem(record["consumers"][schedule]["intent"], "enabled", False)
+                assert counts()["keepalive"]["verified"] == 0
+        m.setitem(record["consumers"][schedule], "restore", "pending")
+        assert counts()["keepalive"]["verified"] == 0
+
+    def full(*args, **kwargs):
+        raise OSError("no space left")
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "open", full)
+        with pytest.raises(OSError, match="no space left"):
+            native._job_observation(installation, jobs["session-export"], snapshot, record)
+    assert counts()["session-export"] == dict(expected=1, verified=0, empty=0)
+    (root / "units").mkdir()
+    (root / "units/off").touch()
+    stopped.unlink()
+    assert counts()["keepalive"]["verified"] == 0
+    assert counts()["fleet-pulse"]["verified"] == 0
+    path = observe("fleet-pulse", pulse.replace(b":stopped", b":/tmp"))
+    assert counts()["fleet-pulse"]["verified"] == 1
+    observe("keepalive", b"lead\noff\ndone\n")
+    assert counts()["keepalive"]["verified"] == 1
+    path.unlink()
+    os.mkfifo(path)
+    assert counts()["fleet-pulse"]["verified"] == 0
+    record["candidate_config"]["revision"] = "changed"
+    assert counts() is None
+
+
+def test_historical_pause_requires_one_closed_attempt_and_checks_both_clocks(monkeypatch):
+    from claudlobby import git_update as updater
+
+    record = _progress_record()
+    record = _completed_coverage(record, record["consumers"])
+    now = {"at": 150, "monotonic": 60}
+    monkeypatch.setattr(updater, "_observe_progress", lambda *_: pytest.fail("native observation"))
+    assert updater.closed_update_pauses(record, now) == {"sample.timer": (106, 125)}
+    frame = updater.progress_view(record, None, now)
+    assert frame["worker"] == "unknown" and frame["next"] == "inspect"
+    assert frame["coverage"]["schedules"] is None
+    for edge in ("pausing", "quiet", "installing_hold", "hold_loaded", "resuming", "hold_marked",
+                 "releasing", "released", "restored"):
+        changed = deepcopy(record)
+        del changed["coverage"]["units"]["sample.timer"][edge]
+        assert updater.closed_update_pauses(changed, now) == {}
+    for path, value in (
+        (("coverage", "request_id"), "another"),
+        (("runner_progress", "entry_seq"), 4),
+        (("job_clock", "pending_at"), 90),
+        (("coverage", "committed", "attempt"), 1),
+        (("coverage", "units", "sample.timer", "quiet", "entry_seq"), 2),
+        (("coverage", "units", "sample.timer", "quiet", "monotonic"), 17),
+        (("job_clock", "entered_at"), 99),
+        (("consumers", "sample.timer", "restore_error"), "private"),
+        (("job_outcome", "result"), "unfinished"),
+    ):
+        changed = deepcopy(record)
+        cursor = changed
+        for name in path[:-1]:
+            cursor = cursor[name]
+        cursor[path[-1]] = value
+        assert updater.closed_update_pauses(changed, now) == {}
+    for change in ({"monotonic": 200}, {"at": 130}, {"monotonic": 8}):
+        changed = deepcopy(record)
+        changed["coverage"]["units"]["sample.timer"]["quiet"].update(change)
+        with pytest.raises(UpdateError):
+            updater.closed_update_pauses(changed, now)
+    with pytest.raises(UpdateError):
+        updater.closed_update_pauses(record, {"at": 150, "monotonic": 3})
+
+
+def test_progress_reconciliation_advances_on_an_actual_repair_without_rewinding_done(monkeypatch):
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record.update(phase="done", config_committed=True, health_errors={"sample.timer": "failed"})
+    for item in record["consumers"].values():
+        item.update(stop="done", restore="done")
+    record["consumers"]["sample.timer"]["restore_error"] = "failed"
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 100, "monotonic": 10})
+    updater._begin_progress(record, entering=True)
+    original = deepcopy(record)
+    assert _frame(record)["units"]["done"] == 2
+    assert _frame(record)["since_unit_s"] is None
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 130, "monotonic": 40})
+    record["consumers"]["sample.timer"].pop("restore_error")
+    updater._save_progress(original, record, updater._entry_identity(original))
+    frame = _frame(record)
+    assert frame["phase"] == "done" and frame["state"] == "running"
+    assert frame["omitted"]["restore_errors"] == 0 and "health_errors" not in frame["omitted"]
+    assert "health errors" not in updater._progress_text(frame)
+    assert frame["units"]["done"] == 3 and frame["since_unit_s"] == 15
+    assert updater._browser_status_v2(record, frame)["progress"]["unhealthy_units"] is None
+
+
+@pytest.mark.parametrize("defect", ["stage_after_outcome", "unit_after_outcome", "wrong_advance",
+                                   "incomplete_git", "wait", "error"])
+def test_progress_rejects_inconsistent_completion(defect):
+    record = _progress_record()
+    record.update(phase="done", git_complete=True, config_committed=True, health_errors={})
+    for row in record["consumers"].values():
+        row.update(stop="done", restore="done")
+    record["consumers"]["lead.service"]["checkpoint_state"] = "native_session_verified"
+    record["job_dispatch"]["state"] = "finished"
+    facts = record["runner_progress"]
+    facts.pop("wait")
+    facts.update(phase="done", best=3, stage_started={"at": 125, "monotonic": 35})
+    facts["advanced"] = facts["stage_started"]
+    record["job_outcome"] = facts["outcome"] = {"attempt": 2, "at": 135, "result": "finished"}
+    assert _frame(record, "inactive")["state"] == "healthy"
+
+    if defect == "stage_after_outcome":
+        facts["stage_started"] = {"at": 140, "monotonic": 50}
+    elif defect == "unit_after_outcome":
+        facts["unit"] = {"at": 140, "monotonic": 50}
+    elif defect == "wrong_advance":
+        facts["advanced"] = {"at": 125, "monotonic": 34.75}
+    elif defect == "incomplete_git":
+        record["git_complete"] = False
+    elif defect == "wait":
+        facts["wait"] = {"reason": "drain", "unit": None, "started": facts["entered"], "limit_s": 600}
+    else:
+        facts["error"] = "restore"
+    frame = _frame(record, "inactive")
+    assert (frame["state"], frame["automatic"], frame["next"]) == ("unknown", False, "inspect")
+
+
+def test_progress_reports_partial_restore_errors_before_the_final_health_map(monkeypatch):
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record.update(phase="restore", git_complete=True, config_committed=True)
+    record["runner_progress"].update(phase="restore")
+    record["runner_progress"].pop("wait")
+    timer = record["consumers"]["sample.timer"]
+    timer.update(restore="files", restore_error="PRIVATE")
+    frame = _frame(record, "inactive", repeated=True)
+    assert frame["state"] == "interrupted" and frame["omitted"]["restore_errors"] == 1
+    assert "1 restore" in updater._progress_text(frame)
+    assert "PRIVATE" not in json.dumps(frame) + updater._progress_text(frame)
+    assert frame["schedules"]["success_after_restore"] is None
+
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 130, "monotonic": 40})
+    updater._begin_progress(record, entering=True)
+    record["job_clock"]["entered_at"] = 130
+    timer.pop("restore_error")
+    timer["restore"] = "done"
+    resumed = _frame(record)
+    assert resumed["request_id"] == frame["request_id"] and resumed["state"] == "running"
+    assert resumed["omitted"]["restore_errors"] == 0 and resumed["schedules"]["restored"] == 1
+
+
+def test_progress_keeps_active_timer_held_when_service_restore_blocks_it(monkeypatch):
+    from claudlobby import git_update as updater, update_operation, update_services
+    from tests.test_update_operation import Store
+
+    record = _progress_record()
+    record.update(phase="restore", git_complete=True, config_committed=True, candidate_config={})
+    record["runner_progress"].update(phase="restore")
+    record["runner_progress"].pop("wait")
+    rows = record["consumers"]
+    rows.pop("lead.service")
+    rows["sample.service"]["intent"]["phase"] = "producers"
+    record["scope"] = update_services.consumer_scope([item["intent"] for item in rows.values()])
+    monkeypatch.setattr(update_operation, "read_current_config", lambda *_a, **_kw: {})
+    # A missing service declaration blocks the timer before any native resume.
+    monkeypatch.setattr(update_services, "current_git_declarations", lambda *_: [])
+    result = update_operation.restore_operation(Store(record), None)
+    assert set(result["health_errors"]) == {"sample.service", "sample.timer"}
+    timer = result["consumers"]["sample.timer"]
+    assert "restore" not in timer and "restore_error" in timer
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 130, "monotonic": 40})
+    updater._save_progress(record, result, updater._entry_identity(record))
+    frame = _frame(result, "inactive", repeated=True)
+    assert frame["state"] == "health_issues"
+    assert frame["schedules"] == {"held": 1, "restored": 0, "success_after_restore": None}
+    # Preparing files still precedes the first possible native resume.
+    timer["restore"] = "files"
+    assert _frame(result)["schedules"] == frame["schedules"]
+    # Same error still retained during retry, but a resume may now have happened.
+    for marker in ("pending", None):  # An invalid explicit value also proves nothing.
+        timer["restore"] = marker
+        assert _frame(result)["schedules"] == {"held": 0, "restored": 0, "success_after_restore": None}
+
+
+def test_progress_undispatched_preparations_have_no_continue_action():
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record.pop("job_dispatch")
+    record.pop("runner_progress")
+    now = updater._point()
+    for kind, scope in (("start", {"initialization_scope": {"manifests": []}}),
+                        ("first_team", {"initialization_scope": {"manifests": ["private"]}}),
+                        ("addition", {"addition_scope": {}})):
+        prepared = {**record, **scope}
+        frame = updater.progress_view(prepared, None, now)
+        display = updater._browser_status_v2(prepared, frame)["progress"]
+        assert display["kind"] == kind and display["next"] == "return_to_setup"
+        assert frame["state"] == "setup" and frame["next"] == "return_to_setup"
+    frame = updater.progress_view({**record, "conversion_scope": {"review": True}}, None, now)
+    assert frame["state"] == "awaiting_review" and frame["next"] == "review"
+
+
+def test_progress_read_checks_native_binding_deadline_and_record_again(update, monkeypatch):
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    with UpdateStore(installation) as store:
+        record = prepare(store, target, consumers=_progress_record()["consumers"])
+        record.update(phase="quiesce", job_dispatch={"state": "entered", "attempt": 1})
+        updater._begin_progress(record, entering=True)
+        record["job_clock"] = {"entered_at": record["runner_progress"]["entered"]["at"]}
+        store.save(record)
+        jobs, job = _bound_native_job(store, "running")
+        membership = SimpleNamespace(returncode=1)
+        adapter = SimpleNamespace(call=lambda *_: membership)
+
+        def support(_store, *, deadline):
+            assert 0 < deadline - time.monotonic() <= 5
+            _store.load()
+            return jobs, installation, adapter
+        monkeypatch.setattr(updater, "_retained_job", support)
+        monkeypatch.setattr(updater, "_authorize_retained_operator", lambda snapshot, *_a, **_kw: snapshot.load())
+        def read():
+            return updater._read_progress(installation, REQUEST)
+        with monkeypatch.context() as patch:
+            reads, verifications = [], []
+            load, validate = updater.read_update, updater._frozen_consumers
+            patch.setattr(updater, "read_update", lambda *a: reads.append(1) or load(*a))
+            patch.setattr(updater, "_frozen_consumers", lambda *a: verifications.append(1) or validate(*a))
+            assert read()["state"] == "running"
+            assert len(reads) == 2 and len(verifications) == 1
+        # Previous entry died without an outcome and a replacement has started
+        # on the exact same target. The record is stable until its entry save.
+        for code in (0, 3):
+            membership.returncode = code
+            frame = read()
+            assert (frame["state"], frame["worker"], frame["automatic"]) == ("unknown", "unknown", False)
+        membership.returncode = 1
+        with monkeypatch.context() as patch:
+            for birth in (None, "different process using the same pid"):
+                patch.setattr(updater, "_runner_birth", lambda *_, birth=birth: birth)
+                assert read()["state"] == "unknown"
+        jobs.observe_update_job = lambda *_a, **_kw: {"target": "elsewhere", "state": "running"}
+        assert read()["state"] == "unknown"
+        jobs.observe_update_job = lambda *_a, **_kw: {"target": job.target, "state": "unloaded"}
+        assert read()["state"] == "unknown"
+        states = iter(["inactive", "running", "inactive", "inactive"])
+        jobs.observe_update_job = lambda *_a, **_kw: {"target": job.target, "state": next(states)}
+        assert read()["state"] == "unknown"
+        assert read()["state"] == "interrupted"
+        def reenter(*_a, **_kw):
+            current = store.load()
+            updater._begin_progress(current, entering=True)
+            current["job_clock"]["entered_at"] = current["runner_progress"]["entered"]["at"]
+            store.save(current)
+            return {"target": job.target, "state": "running"}
+        jobs.observe_update_job = reenter
+        assert read()["worker"] == "unknown"
+        changed = updater._read_progress(installation, REQUEST, browser=True)["progress"]
+        assert changed["entry_seq"] == store.load()["runner_progress"]["entry_seq"]
+        assert changed["worker"] == "unknown" and changed["next"] == "inspect"
+        monkeypatch.setattr(updater, "_retained_job", lambda *_a, **_kw: (_ for _ in ()).throw(TimeoutError()))
+        assert read()["state"] == "unknown"
+
+
+def test_progress_cli_is_independent_bounded_and_keeps_private_evidence_local(update, monkeypatch, capsys):
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    door = _installed_door(installation)
+    with UpdateStore(installation) as store:
+        record = prepare(store, target, consumers=_progress_record()["consumers"])
+        record.update(phase="quiesce", job_dispatch={"state": "entered", "attempt": 1})
+        updater._begin_progress(record, entering=True)
+        record["runner_progress"]["prior_error"] = {"stage": "PRIVATE"}
+        record["restarted_notified"] = True
+        record["job_clock"] = {"entered_at": record["runner_progress"]["entered"]["at"]}
+        store.save(record)
+    path = installation.data_root / "state/update.json"
+    original = path.read_bytes()
+    assert b"PRIVATE" in original
+    code, seen = _main_continue(installation, monkeypatch, "continue")
+    assert code == 0 and seen
+    for response in (json.loads(capsys.readouterr().out), updater.status_view(record),
+                     updater.status_view(record, action="recovery")):
+        assert response["update"]["restarted_notified"] is True
+        assert "runner_progress" not in response["update"] and "PRIVATE" not in json.dumps(response)
+    browser = updater.browser_status(record)
+    assert "PRIVATE" not in browser and "restarted_notified" not in browser
+    installation.source.rename(installation.source.with_name("unavailable"))
+    result = door("status", "--progress", "--expected-request", REQUEST)
+    assert result.returncode == 6 and json.loads(result.stdout)["state"] == "unknown"
+    assert "PRIVATE" not in result.stdout and len(result.stdout.encode()) <= 32768
+    assert "PRIVATE" in door("status", "--full").stdout
+    for marker in ("FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT"):
+        refused = subprocess.run([str(installation.cli), "host", "update", "status", "--watch"],
+                                 env=constructed_env(**{marker: "1"}), cwd=installation.data_root,
+                                 capture_output=True, text=True, timeout=15)
+        assert refused.returncode == 6 and not refused.stdout and "operator" in refused.stderr
+    other = door("status", "--watch", "--expected-request", "00000000-0000-4000-8000-000000000099")
+    assert other.returncode == 7 and json.loads(other.stdout)["state"] == "request_changed"
+    for argv in (("apply", "--watch"), ("recovery", "--progress"), ("status", "--watch", "--full"),
+                 ("status", "--watch", "--progress"), ("status", "--progress", "--browser-status")):
+        assert door(*argv).returncode == 2
+    assert path.read_bytes() == original
+
+
+@pytest.fixture
+def progress_clock(monkeypatch):
+    """Replace only the updater's clock. Subprocess polling and pytest use real time."""
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+    clock = SimpleNamespace(**vars(time))
+    monkeypatch.setattr(updater, "time", clock)
+    return clock
+
+
+@pytest.mark.parametrize("mode", ["cancel", "lost", "pipe", "broken", "unavailable"])
+def test_progress_watch_binds_one_request_and_only_stops_observation(monkeypatch, capsys, progress_clock, mode):
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+    args = SimpleNamespace(expected_request=None, watch=True, json=mode not in ("pipe", "broken"))
+    ticks, waits = [], []
+    record = _progress_record()
+    def read(_, expected, bind):
+        ticks.append(expected)
+        if mode == "unavailable":
+            raise TimeoutError("PRIVATE")
+        if expected is None:
+            bind(REQUEST)
+        if len(ticks) == 4:
+            raise NotContinuable("replacement") if mode == "lost" else KeyboardInterrupt()
+        frame = _frame(record, second=150 + len(ticks))
+        if mode == "broken":
+            raise BrokenPipeError()
+        return frame
+    from claudlobby.git_update import NotContinuable
+    monkeypatch.setattr(updater, "_read_progress", read)
+    progress_clock.sleep = waits.append
+    progress_clock.monotonic = lambda: len(ticks) * 15
+    monkeypatch.setattr(updater.sys.stdout, "isatty", lambda: False)
+    if mode == "broken":
+        monkeypatch.setattr(updater, "print", lambda *a, **kw: (_ for _ in ()).throw(BrokenPipeError()), raising=False)
+    result = updater._follow_progress(None, args)
+    out = capsys.readouterr().out
+    assert "PRIVATE" not in out and "\x1b" not in out
+    if mode == "unavailable":
+        assert result == 6 and waits == [4, 8] and len(out.splitlines()) == 3
+    elif mode == "broken":
+        assert result == 6 and not out
+    else:
+        assert ticks == [None, REQUEST, REQUEST, REQUEST] and waits == [2, 2, 2]
+        assert result == (7 if mode == "lost" else 130)
+        if mode == "pipe":
+            assert len(out.splitlines()) == 2 and "studio/lead" in out
+        else:
+            assert len(out.splitlines()) == (4 if mode == "lost" else 3)
+            assert all(json.loads(line)["progress_version"] == 1 for line in out.splitlines())
+
+
+@pytest.mark.parametrize("another_error", [False, True])
+def test_progress_watch_binds_before_first_timeout_and_never_observes_replacement(
+        tmp_path, monkeypatch, capsys, progress_clock, another_error):
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+    first = _progress_record()
+    other = "00000000-0000-4000-8000-000000000099"
+    replacement = {**first, "request_id": other}
+    reads = iter([first, *([OSError()] if another_error else []), replacement])
+    observed = []
+
+    def load(_):
+        result = next(reads)
+        if isinstance(result, OSError):
+            raise result
+        return result
+
+    def expire(_, record):
+        observed.append(record["request_id"])
+        raise updater._ObservationExpired()
+
+    monkeypatch.setattr(updater.UpdateStore, "load", load)
+    monkeypatch.setattr(updater, "_observe_progress", expire)
+    progress_clock.sleep = lambda *_: None
+    args = SimpleNamespace(expected_request=None, watch=True, json=True)
+    assert updater._follow_progress(SimpleNamespace(data_root=tmp_path), args) == 7
+    out = capsys.readouterr().out
+    frames = [json.loads(line) for line in out.splitlines()]
+    assert all(frame["request_id"] == REQUEST for frame in frames)
+    assert [f["state"] for f in frames] == ["unknown"] * (1 + another_error) + ["request_changed"]
+    assert observed == [REQUEST] and other not in out and not (tmp_path / "state").exists()
+
+
+@pytest.mark.parametrize("gate", ["drain", "cutover"])
+def test_progress_reader_wait_starts_on_contention_before_notices(monkeypatch, progress_clock, gate):
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record["runner_progress"].pop("wait")
+    steps = iter((False, True))
+    def lock(*args):
+        if not next(steps):
+            raise BlockingIOError()
+    def poll(*args):
+        frame = _frame(record)
+        assert frame["state"] == "waiting" and frame["wait"]["reason"] == gate
+        assert "runtime_wait" not in record
+    monkeypatch.setattr(updater, "fcntl", SimpleNamespace(flock=lock, LOCK_EX=1, LOCK_NB=2))
+    monkeypatch.setattr(updater, "_lock_holders", lambda _: [])
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 115, "monotonic": 25})
+    progress_clock.sleep = poll
+    store = SimpleNamespace(load=lambda: deepcopy(record), save=lambda value: record.update(value))
+    updater._wait_for_readers(store, 3, None, gate)
+    assert "wait" not in record["runner_progress"]
+    assert record["runtime_waits"][-1]["told"] is False
+    assert _frame(record)["state"] == "running"
+    updater.record_progress_wait(record, "native_idle", unit="lead.service", limit=900)
+    frame = _frame(record)
+    assert frame["state"] == "waiting" and frame["automatic"]
+    assert frame["stage_inactive_s"] == 30 and frame["last_progress_at"] is None
+
+
+def test_progress_reader_refusal_resets_inactivity_without_claiming_forward_progress(monkeypatch):
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+
+    monkeypatch.setattr(updater, "_runner_birth", lambda pid, timeout: "a" * 64)
+    record = _progress_record()
+    facts = record["runner_progress"]
+    facts["advanced"] = facts["unit"] = {"at": 110, "monotonic": 20}
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 130, "monotonic": 40})
+
+    def save(value):
+        updater._save_progress(record, value, updater._entry_identity(record))
+        record.update(value)
+
+    store = SimpleNamespace(load=lambda: deepcopy(record), save=save)
+    updater._record_wait(store, {"gate": "drain", "outcome": "refused"})
+    ending = _frame(record)
+    assert ending["state"] == "resolving" and not ending["automatic"]
+    monkeypatch.setattr(updater, "_epoch", lambda: 135)
+    updater._record_outcome(store, returned=False, entered=True)
+    frame = _frame(record, "inactive")
+    assert frame["state"] == "interrupted" and frame["stage_inactive_s"] == 15
+    assert frame["last_progress_at"] == updater._utc(110) and frame["since_unit_s"] is None
+
+    # Historical gate refusals do not belong to a new runner entry.
+    record["job_dispatch"].update(state="entered", attempt=3)
+    record["job_clock"] = {"pending_at": 135, "entered_at": 140}
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 140, "monotonic": 50})
+    updater._begin_progress(record, entering=True)
+    assert _frame(record)["state"] == "running"
+
+
+def test_optional_job_timeout_preserves_update_and_rechecks_request(monkeypatch, capsys):
+    import signal
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record = _completed_coverage(record, record["consumers"])
+    monkeypatch.setattr(updater, "UpdateStore", lambda _: SimpleNamespace(load=lambda: record))
+    monkeypatch.setattr(updater, "_point", lambda: dict(at=145, monotonic=55))
+    monkeypatch.setattr(updater, "_observe_progress", lambda *_: dict(
+        key=updater._observation_key(record), state="inactive", deadline=55.1))
+    reads = []
+
+    def stalled(*_):
+        reads.append("jobs")
+        # Check the reserved budget, then expire this read before the outer deadline.
+        assert 0 < signal.getitimer(signal.ITIMER_REAL)[0] <= updater._PROGRESS_DEADLINE - 0.25
+        raise updater._ObservationExpired()
+
+    monkeypatch.setattr(updater, "_job_summary", stalled)
+    stamps = iter([None, None])
+    monkeypatch.setattr(updater, "update_record_stamp", lambda _: next(stamps))
+    args = SimpleNamespace(expected_request=REQUEST, watch=False, json=True)
+    assert updater._follow_progress(None, args) == 0
+    frame = json.loads(capsys.readouterr().out)
+    assert frame["state"] == "healthy" and "jobs" not in frame["schedules"]
+    assert reads == ["jobs"] and list(stamps) == []
+
+
+def test_progress_read_deadline_returns_unknown_if_the_entry_read_stalls(monkeypatch, capsys):
+    import signal
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+    previous = signal.getsignal(signal.SIGALRM)
+    monkeypatch.setattr(updater, "_PROGRESS_DEADLINE", 0.05)
+    monkeypatch.setattr(updater, "_read_progress", lambda *_: time.sleep(5))
+    args = SimpleNamespace(expected_request=REQUEST, watch=False, json=True)
+    assert updater._follow_progress(None, args) == 6
+    frame = json.loads(capsys.readouterr().out)
+    assert frame["state"] == frame["worker"] == "unknown" and frame["next"] == "inspect"
+    assert signal.getsignal(signal.SIGALRM) == previous and not signal.getitimer(signal.ITIMER_REAL)[0]
+
+
+def test_progress_tty_removes_the_entire_previous_frame(monkeypatch, capsys, progress_clock):
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+    frames = iter([_frame(_progress_record()), _frame(_progress_record(), "failed", repeated=True)])
+    monkeypatch.setattr(updater, "_read_progress", lambda *_: next(frames))
+    progress_clock.sleep = lambda *_: None
+    monkeypatch.setattr(updater.sys.stdout, "isatty", lambda: True)
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setenv("LINES", "25")
+    args = SimpleNamespace(expected_request=REQUEST, watch=True, json=False)
+    assert updater._follow_progress(None, args) == 6
+    output = capsys.readouterr().out
+    first = output.split("\x1b")[0]
+    assert "studio/lead" in first
+    assert f"\x1b[{len(first.splitlines())}A\r\x1b[J" in output
+
+
+def test_progress_large_records_keep_a_small_public_frame():
+    from claudlobby.update_services import consumer_scope
+    record = _progress_record()
+    rows = record["consumers"]
+    for index in range(1000):
+        name = f"unit-{index:04d}.service"
+        rows[name] = deepcopy(rows["sample.service"])
+        rows[name]["intent"].update(target=name, properties="PRIVATE" * 300)
+    record["scope"] = consumer_scope([item["intent"] for item in rows.values()])
+    frame = _frame(record)
+    line = json.dumps(frame) + "\n"
+    assert frame["omitted"]["consumers"] == 1003 and frame["units"]["total"] == 1003
+    assert len(line.encode()) <= 32 * 1024 and "PRIVATE" not in line
+    rows["sample.service"]["intent"]["target"] = "changed"
+    assert _frame(record)["state"] == "unknown"
+
+
 @pytest.mark.parametrize("selector", [{}, {"target": "team"}, {"target": "bot:sample-lead"}])
 def test_stable_mission_status_reads_one_request_during_cutover_and_after_rollover(update, selector):
     installation, revision, other, _ = update
@@ -3804,3 +5094,261 @@ def test_the_written_out_project_patterns_are_configs():
 
     assert git_update._PROJECT_NAME.pattern == config.PROJECT_NAME_RE.pattern
     assert git_update._PROJECT_PATH.pattern == config._PROJECT_PATH_RE.pattern
+
+
+def test_plan_parser_accepts_only_a_single_local_forecast(tmp_path, monkeypatch, capsys):
+    from claudlobby import git_update as updater
+    from claudlobby.installation import Installation, InstallationError, _bound_arguments, _local_update_args
+
+    installation = Installation(tmp_path / "install", tmp_path / "data")
+    prefix = ["--root", str(installation.data_root)]
+    route = ["host", "update", "plan"]
+    target = "a" * 40
+    calls = []
+
+    def inspect(current, revision, inputs):
+        calls.append((revision, inputs))
+        return {"plan_version": 1, "read_only": True, "blockers": ["effective_settings_unknown"]}
+
+    monkeypatch.setattr(updater, "_inspect_update", inspect)
+    for invalid in ([], ["abc"], [target, "--seed"], [target, "--fleet", "alpha"], [target, "--prepare-only"],
+                    [target, "--convert-sealed"], [target, "--expected-request", "123"], [target, "--full"],
+                    [target, "--inputs", "authored", "--inputs=published"], [target, "--inputs", "other"],
+                    ["--inputs", "published", target], [target, "--json", "--json"], [target, "--inp=authored"]):
+        with pytest.raises(SystemExit) as failure:
+            updater._plan_cli(installation, [*prefix, *route, *invalid])
+        assert failure.value.code == 2
+    for option in (["--fleet", "alpha"], ["--json"], ["--seed"], prefix):
+        with pytest.raises(SystemExit):
+            updater._plan_cli(installation, [*prefix, *option, *route, target])
+    assert _local_update_args([*prefix, "--host", "elsewhere", *route, target]) is None
+    assert _local_update_args([*prefix, *route, target, "--host=local"]) is None
+    for options in ([*prefix, *prefix, *route, target], [*route, *prefix, target]):
+        with pytest.raises(InstallationError):
+            _bound_arguments(installation, options)
+    assert not calls
+    for options in ([], ["--inputs=published"], ["--inputs", "authored", "--json"]):
+        assert updater._plan_cli(installation, [*prefix, *route, target, *options]) == 6
+    assert calls == [(target, None), (target, "published"), (target, "authored")]
+    assert "effective settings unknown" in capsys.readouterr().out
+
+
+def test_prepared_source_reads_receipt_without_git(update, tmp_path, monkeypatch):
+    from claudlobby.git_update import prepared_source
+
+    installation, _, _, receipt = _prepared_update_remote(update, tmp_path)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("receipt reader ran a command"))
+    assert prepared_source(installation) == receipt
+    assert read_update(installation) is None
+
+
+@pytest.mark.parametrize("defect", ["duplicate_key", "wrong_lock", "not_ancestor"])
+def test_plan_and_apply_refuse_bad_preparation_before_fetch(update, tmp_path, monkeypatch, defect):
+    from claudlobby import git_update, update_plan
+
+    installation, before, target, receipt = _prepared_update_remote(update, tmp_path)
+    if defect == "wrong_lock":
+        receipt["lock_sha256"] = SHA
+    elif defect == "not_ancestor":
+        receipt["revision"] = update[2]  # A local descendant with the same lock.
+    content = json.dumps(receipt)
+    if defect == "duplicate_key":
+        content = content[:-1] + ', "complete": true}'
+    (installation.directory / "preparation.json").write_text(content)
+    actual_run = subprocess.run
+
+    def no_fetch(command, **kwargs):
+        assert "fetch" not in command
+        return actual_run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", no_fetch)
+    plan = update_plan.inspect_target(installation, before, update[2], time.monotonic() + 30)
+    assert plan == ("unknown", "unknown", ["preparation_unverified"])
+    assert read_update(installation) is None
+    calls = _stop_after_public_target(monkeypatch)
+    with pytest.raises(UpdateError, match="preparation receipt|prepared source history"):
+        git_update.apply_or_continue(installation, target=target, from_prepared_remote=True)
+    assert calls == ["authorize"] and read_update(installation) is None
+    assert not (installation.source / ".git/FETCH_HEAD").exists()
+
+
+def test_plan_target_reads_only_local_git_and_refuses_invalid_history(update, tmp_path, monkeypatch):
+    from claudlobby import git_update, update_plan
+
+    installation, before, missing, receipt = _prepared_update_remote(update, tmp_path)
+    target = update[2]
+    deadline = time.monotonic() + 30
+    actual_run, calls = subprocess.run, []
+
+    def observed(command, **opts):
+        if "-C" in command:
+            calls.append(command[command.index("-C") + 2])
+            assert opts["env"]["GIT_NO_LAZY_FETCH"] == "1"
+            assert opts["env"]["GIT_CONFIG_GLOBAL"] == os.devnull
+            assert opts["env"]["GIT_CONFIG_NOSYSTEM"] == "1"
+            assert "--no-optional-locks" in command and "core.hooksPath=/dev/null" in command
+            assert 0 < opts["timeout"] <= 30
+        return actual_run(command, **opts)
+
+    policy = git_update._installation_policy()
+    admit = policy.managed_browser_runtime
+    admissions = []
+
+    def count_admission(current):
+        admissions.append(current)
+        return admit(current)
+
+    monkeypatch.setattr(policy, "managed_browser_runtime", count_admission)
+    monkeypatch.setattr(git_update.subprocess, "run", observed)
+    assert update_plan.inspect_target(installation, before, target, deadline) == ("local", "unchanged", [])
+    # One admission per Git batch and one independent receipt check.
+    assert admissions == [installation, installation]
+    assert update_plan.inspect_target(installation, before, missing, deadline)[2] == ["target_unavailable_locally"]
+    assert update_plan.inspect_target(installation, target, before, deadline)[2] == ["not_fast_forward"]
+    path = installation.directory / "preparation.json"
+    path.write_text(json.dumps({**receipt, "data_root": str(tmp_path / "elsewhere")}))
+    assert update_plan.inspect_target(installation, before, target, deadline)[2] == ["preparation_unverified"]
+    assert set(calls) == {"merge-base", "cat-file"}
+    assert not (installation.source / ".git/FETCH_HEAD").exists()
+
+
+def _inspection_fixture(update, tmp_path):
+    """A copied launcher, coordinator and installed application. Stub the native gate only."""
+    installation, _, _, _ = _prepared_update_remote(update, tmp_path)
+    python = _stage_python(installation)
+    install_updater(installation, interpreter=python)
+    package = installation.source / "claudlobby"
+    for name in ("git_update", "update_entry", "update_plan", "command_result", "reference_hints",
+                 "paths", "stop_record", "supervision_inventory"):
+        shutil.copy2(Path(__file__).parents[1] / "claudlobby" / (name + ".py"), package)
+    (package / "commands").mkdir()
+    (package / "commands/operator_context.py").write_text("""
+import os
+import time
+from types import SimpleNamespace
+from ..command_result import CommandFailure
+
+def _read_operator_context(root, *, adapter):
+    mode = os.environ.get('FIXTURE_GATE')
+    if mode == 'slow':
+        time.sleep(60)
+    if mode == 'native_slow':
+        import sys
+        code = ("import fcntl,os,time; f = open(os.environ['FIXTURE_MARK'], 'w'); "
+                "fcntl.flock(f, fcntl.LOCK_EX); f.write('ready'); f.flush(); time.sleep(60)")
+        adapter.runner([sys.executable, '-I', '-B', '-c', code], timeout=60, env=dict(os.environ),
+                       capture_output=True, text=True)
+    if mode == 'denied':
+        raise CommandFailure('conflict', 'private gate detail')
+    snapshot = {'data_root': str(root), 'identities': None, 'supervision': {
+        'directory': str(root.parent / 'units'), 'manager': 'Linux', 'domain': ''},
+        'fleets': {'studio': {'manifest': str(root / 'fleet.yaml'), 'fleet': 'old', 'projects': None}}}
+    catalog = 'manager\\tLinux\\ndirectory\\t' + str(root.parent / 'units') + '\\n'
+    return snapshot, SimpleNamespace(units=(), catalog=catalog)
+""")
+    head = update[3]("Installed inspection fixture")
+    (installation.data_root / "fleet.yaml").write_text("private model edit")
+    (installation.data_root / "state/update.lock").touch(mode=0o600)
+    return installation, head
+
+
+def test_installed_plan_read_only_even_on_refusal_or_pending_request(update, tmp_path):
+    from tests.test_package_resources import _launch
+
+    installation, head = _inspection_fixture(update, tmp_path)
+    root = installation.data_root
+
+    def evidence():
+        return {path: (path.stat().st_ino, path.stat().st_mtime_ns, path.read_bytes())
+                for base in (root, installation.directory) for path in base.rglob("*") if path.is_file()}
+
+    def plan(**env):
+        original = evidence()
+        result = _launch(installation, "--host", "local", "host", "update", "plan", head,
+                         "--inputs", "published", "--json", **env)
+        assert result.returncode == 6 and not result.stderr
+        assert original == evidence()
+        assert "private" not in result.stdout and str(tmp_path) not in result.stdout
+        report = json.loads(result.stdout)
+        assert report["plan_version"] == 1 and report["read_only"] and "plan_id" not in report
+        return report
+
+    report = plan()
+    assert report["fleets"] == [{"name": "studio", "fleet": "changed", "projects": "absent"}]
+    assert {"pending_edits", "effective_settings_unknown"} <= set(report["blockers"])
+    assert report["availability"] == "local" and report["inputs"] == "published"
+    config = ["git", "-C", str(installation.source), "config"]
+    for key in ("filter.fixture.clean", "filter.fixture.process", "remote.fixture.promisor"):
+        subprocess.run([*config, key, "true"], check=True)
+        assert plan()["blockers"] == ["inspection_unavailable"]
+        subprocess.run([*config, "--unset", key], check=True)
+    for marker in ("BOT_ID", "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT"):
+        assert plan(**{marker: "worker"})["blockers"] == ["operator_required"]
+    with UpdateStore(installation) as store:
+        assert plan()["blockers"] == ["inspection_unavailable"]
+        original = prepare(store, head)
+    assert plan()["request_id"] == original["request_id"]
+    assert plan(FIXTURE_GATE="denied")["blockers"] == ["operator_required"]
+    assert read_update(installation) == original
+    with UpdateStore(installation) as store:
+        original.update(phase="done", config_committed=True)
+        store.save(original)
+    assert plan()["scope"] == "current_only"
+    start = time.monotonic()
+    assert plan(FIXTURE_GATE="slow")["blockers"] == ["inspection_unavailable"]
+    assert time.monotonic() - start < 12
+    import fcntl
+
+    probe = tmp_path / "probe"
+    assert plan(FIXTURE_GATE="native_slow", FIXTURE_MARK=str(probe))["blockers"] == ["inspection_unavailable"]
+    with probe.open("rb") as handle:
+        assert handle.read() == b"ready"
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    # A timed-out application cannot retain either of the inherited read gates.
+    for name in ("update.lock", "runtime-use.lock"):
+        with (root / "state" / name).open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    (root / "state/update.lock").unlink()
+    assert plan()["blockers"] == ["inspection_unavailable"]
+    assert not (root / "state/update.lock").exists()
+    shutil.rmtree(installation.source)
+    assert _launch(installation, "host", "update", "status").returncode == 0
+
+
+def test_plan_rejects_an_oversized_lock_before_reading_the_blob():
+    from types import SimpleNamespace
+    from claudlobby import git_update
+
+    def git(op, flag, path):
+        assert op == "cat-file" and flag in ("-s", "-t")
+        return SimpleNamespace(stdout=b"blob" if flag == "-t" else b"4194305")
+
+    with pytest.raises(git_update.UpdateError, match="lock unavailable"):
+        git_update._lock_bytes(None, "a" * 40, "requirements-runtime.lock", inspect_git=git)
+
+
+def test_plan_outer_deadline_includes_slow_admission(monkeypatch, tmp_path, capsys):
+    from types import SimpleNamespace
+    from claudlobby import git_update
+
+    monkeypatch.setattr(git_update, "_PLAN_SECONDS", 0.1)
+    monkeypatch.setattr(git_update, "_inspect_update", lambda *_: time.sleep(10))
+    start = time.monotonic()
+    args = ["--root", str(tmp_path), "host", "update", "plan", "a" * 40, "--json"]
+    assert git_update._plan_cli(SimpleNamespace(data_root=tmp_path), args) == 6
+    assert json.loads(capsys.readouterr().out)["blockers"] == ["inspection_unavailable"]
+    assert time.monotonic() - start < 3
+
+
+def test_browser_progress_uses_the_request_that_appeared_during_the_read(update, monkeypatch):
+    from claudlobby import git_update as updater
+
+    installation, _, target, _ = update
+    snapshots = iter((None, dict(request_id=REQUEST, target=target, phase="prepare", maintenance=False)))
+    stamps = iter((None, (1, 2, 3)))
+    monkeypatch.setattr(UpdateStore, "load", lambda _: next(snapshots))
+    monkeypatch.setattr(updater, "update_record_stamp", lambda _: next(stamps))
+    result = updater._read_progress(installation, None, browser=True)
+    assert result["binding"] == {"request_id": REQUEST, "target": target}
+    assert result["progress"]["state"] == "preparing"
+    assert result["progress"]["worker"] == "unknown"

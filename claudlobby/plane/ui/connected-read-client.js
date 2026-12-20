@@ -884,6 +884,8 @@ export function createConnectedReadClient({ reference, documentContext, currentC
     setupTeam: () => setupRequest('team',{},{limit:32768}),
     // The team's waiting requests (team_answer.py waiting): at most 20 rows, session only. Reads only.
     setupRequests: () => setupRequest('requests',{}),
+    // Each team's projects, each bot's copy and the repositories on the computer (projects_read.py): session only. Reads only.
+    setupProjects: () => setupRequest('projects',{}),
     setupInstructions: bot => setupRequest('instructions',{bot},{limit:524288,timeout:45000}),
     setupLaunch: input => setupRequest('launch',input), setupReceipt: input => setupRequest('receipt',input),
     setupSignin: (operation,input) => {

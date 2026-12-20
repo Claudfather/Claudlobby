@@ -15,13 +15,16 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import sqlite3
 import subprocess
+import sys
+import time
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
 
-from claudlobby.plane.db import db_path
+from claudlobby.plane.db import connect_ro, db_path
+from tests.conftest import constructed_env
 from tests.test_plane_events_door import _serving
 
 REPO = Path(__file__).resolve().parent.parent
@@ -94,21 +97,10 @@ _BOT_IDENTITY_VARS = (
 
 
 def _scrubbed_env(root: Path, bindir: Path, **env) -> dict:
-    """The subprocess env: ambient bot identity REMOVED, then the test's own on top.
-
-    Order is load-bearing — the scrub runs BEFORE `**env`, so a test that sets one
-    of these deliberately (the routing tests set CLAUDLOBBY_ALERT_MANAGER) still
-    wins, while an ambient value from the session running pytest never does.
-    """
-    e = dict(os.environ)
-    for var in _BOT_IDENTITY_VARS:
-        e.pop(var, None)
-    e.update({
-        "CLAUDLOBBY_ROOT": str(root),
-        "PATH": f"{bindir}:{e['PATH']}",
-        "PLANE_EMIT_DISABLED": "1",      # the ruled harness exemption
-        **env,
-    })
+    """Only the test may supply bot identity or an alert destination."""
+    e = constructed_env(CLAUDLOBBY_ROOT=root)
+    e["PATH"] = f"{bindir}:{e['PATH']}"
+    e.update(env)
     return e
 
 
@@ -241,7 +233,7 @@ class TestPagingIsDebouncedOnSTATECHANGE:
         marks = self._marker(root)
         assert marks, "the first failure must record a state"
         first = marks[0].read_text()
-        assert first.startswith("bad:")
+        assert first == "bad:unknown"
         _run(root, tmp_path / "bin")
         assert marks[0].read_text() == first, "an unchanged state must not re-arm"
 
@@ -404,35 +396,41 @@ def _recorded_run(tmp_path, scratch_plane_env, *, sync_json, sync_rc=0,
     test_plane_host_probe.py). Returns (log text, {metric: decoded value} for
     the vault subject, the alert marker text or None)."""
     root = _root(tmp_path, {"w": str(tmp_path / "v")})
-    (root / "state" / "plane").mkdir(parents=True, exist_ok=True)
-    (root / "state" / "plane" / "capture.json").write_text('{"*": "full"}')
-    bindir = tmp_path / "bin"
-    _claudron_stub(bindir, sync_json=sync_json, sync_rc=sync_rc, check_json=check_json)
-    scratch = scratch_plane_env(root, initialize=True)
-    env = _scrubbed_env(root, bindir, **scratch)
-    env.pop("PLANE_EMIT_DISABLED")      # validated scratch destination, default-on contract
-    with _serving(root, scratch_plane_env) as socket:
-        r = subprocess.run(["bash", str(SCRIPT)], capture_output=True, text=True,
-                           env={**env, "PLANE_SOCKET": str(socket)}, timeout=120)
-    assert r.returncode == 0, r.stderr
+    samples, _ = _recorded_tick(root, scratch_plane_env, sync_json=sync_json,
+                                sync_rc=sync_rc, check_json=check_json)
     log = (root / "state" / "vault-sync.log").read_text()
-    conn = sqlite3.connect(db_path(root))
-    try:
-        samples = {m: json.loads(v) for m, v in conn.execute(
-            "SELECT metric, value FROM metric_samples WHERE subject_kind = 'vault'")}
-    finally:
-        conn.close()
     marks = sorted((root / "state" / "vault-sync").glob("*.last"))
     return log, samples, (marks[0].read_text() if marks else None)
 
 
-def _recorded_events(root):
-    """[(event, decoded detail or raw text)] for every system event on the scratch plane."""
-    conn = sqlite3.connect(db_path(root))
-    try:
-        rows = conn.execute("SELECT event, detail FROM events WHERE kind = 'system'").fetchall()
-    finally:
-        conn.close()
+def _recorded_tick(root, scratch_plane_env, *, sync_json, sync_rc=0, check_json=None, **overrides):
+    """One invocation on a possibly reused root. Samples and events share the ingest sequence."""
+    scratch = scratch_plane_env(root, initialize=True)
+    (root / "state" / "plane" / "capture.json").write_text('{"*": "full"}')
+    bindir = root / "bin"
+    _claudron_stub(bindir, sync_json=sync_json, sync_rc=sync_rc, check_json=check_json)
+    env = _scrubbed_env(root, bindir, **scratch, **overrides)
+    env.pop("PLANE_EMIT_DISABLED")      # validated scratch destination, default-on contract
+    with closing(connect_ro(db_path(root))) as conn:
+        before, = conn.execute("SELECT COALESCE(MAX(ingest_seq), 0) FROM ingest_ledger").fetchone()
+    with _serving(root, scratch_plane_env) as socket:
+        r = subprocess.run(["bash", str(SCRIPT)], capture_output=True, text=True,
+                           env={**env, "PLANE_SOCKET": str(socket)}, timeout=120)
+    assert r.returncode == 0, r.stderr
+    assert not list((root / "state/plane/staged").glob("*.batch")), "uncommitted tick"
+    with closing(connect_ro(db_path(root))) as conn:
+        rows = conn.execute("SELECT metric, value FROM metric_samples "
+                            "WHERE subject_kind = 'vault' AND ingest_seq > ?", (before,)).fetchall()
+    samples = {m: json.loads(v) for m, v in rows}
+    assert len(samples) == len(rows), "duplicate samples for a single vault"
+    return samples, before
+
+
+def _recorded_events(root, *, after=0):
+    """[(event, decoded detail or raw text)] for new system events on the scratch plane."""
+    with closing(connect_ro(db_path(root))) as conn:
+        rows = conn.execute("SELECT event, detail FROM events WHERE kind = 'system' "
+                            "AND ingest_seq > ? ORDER BY ingest_seq", (after,)).fetchall()
     out = []
     for event, detail in rows:
         try:
@@ -440,6 +438,98 @@ def _recorded_events(root):
         except (TypeError, ValueError):
             out.append((event, detail))
     return out
+
+
+@contextmanager
+def _manager_box(root, sockets, fleet, name, vault):
+    """A private tmux server per manager. Only Enter submissions reach its log."""
+    bot = root / "local" / fleet / "runtime/bots" / name
+    bot.mkdir(parents=True)
+    (bot / "bot.conf").write_text(
+        f"CLAUDRON_VAULT_PATH={shlex.quote(str(vault))}\n"
+        f"MANAGER_TMUX={name}\nMANAGER_TMUX_SOCKET={name}\n")
+    log = root / f"{name}.submitted"
+    log.touch()
+    box = REPO / "tests/fixtures/input-box-stub.py"
+    env = constructed_env(TMUX_TMPDIR=sockets)
+
+    def tmux(*args):
+        return subprocess.run(["tmux", "-L", name, "-f", os.devnull, *args], env=env,
+                              capture_output=True, text=True, timeout=10, check=True).stdout
+
+    tmux("new-session", "-d", "-s", name, sys.executable, box, "--log", log)
+    try:
+        # The stand-in discards keys received before it enters raw mode.
+        deadline = time.monotonic() + 10
+        while tmux("capture-pane", "-p", "-t", name).strip() != ">":
+            assert time.monotonic() < deadline, f"{name} never drew its input box"
+            time.sleep(0.02)
+        yield log
+    finally:
+        tmux("kill-server")
+
+
+@pytest.mark.harness
+def test_vault_alerts_follow_state_changes_and_the_declared_manager(tmp_path, scratch_plane_env):
+    """#3070 offline integration. Keep both managers live across the entire episode."""
+    root = _root(tmp_path, {})
+    vault = tmp_path / "v"
+    vault.mkdir()
+    sockets = scratch_plane_env.socket_dir()
+
+    def tick(envelope, expected_events, *, manager=""):
+        failed = envelope == REFUSED
+        samples, before = _recorded_tick(root, scratch_plane_env, sync_json=envelope,
+                                         sync_rc=int(failed), TMUX_TMPDIR=sockets,
+                                         CLAUDLOBBY_ALERT_MANAGER=manager)
+        # Even a suppressed repeat must record a new sync. The stub predates --check.
+        assert samples["vault.sync_ok"] == int(not failed)
+        assert samples["vault.sync_result"] == ("failed" if failed else "ok")
+        assert samples["vault.state"] == "unknown"
+        events = _recorded_events(root, after=before)
+        assert [e for e, _ in events if e.startswith("vault_sync")] == expected_events
+        return [detail["data"] for e, detail in events if e == "alert_recipient_resolved"]
+
+    def submissions(log, expected):
+        deadline = time.monotonic() + 5
+        while True:
+            text = log.read_text()
+            if text.count("\n") >= len(expected):
+                break
+            assert time.monotonic() < deadline, (log, text, expected)
+            time.sleep(0.02)
+        assert [line.partition(":")[0] for line in text.splitlines()] == expected
+
+    failure = ["vault_sync", "vault_sync_failed"]
+    alert = "[FLEET-ALERT] vault_sync_failed"
+    notice = "[FLEET-NOTICE] vault_sync_recovered"
+    with (_manager_box(root, sockets, "aaa-decoy", "decoy", vault) as decoy,
+          _manager_box(root, sockets, "zzz-target", "target", vault) as target):
+        assert tick(OK, []) == []
+        submissions(decoy, [])
+        submissions(target, [])
+
+        # With no declaration, the first fleet really can receive a submission.
+        resolution, = tick(REFUSED, failure)
+        assert resolution["origin"] == "discovered"
+        assert resolution["manager_fleet"] == "aaa-decoy"
+        assert resolution["candidate_fleets"] == 2
+        submissions(decoy, [alert])
+        submissions(target, [])
+
+        assert tick(REFUSED, []) == []
+        submissions(decoy, [alert])
+        submissions(target, [])
+
+        tick(OK, ["vault_sync_recovered"])
+        submissions(decoy, [alert, notice])
+        submissions(target, [])
+
+        # Recovery must re-arm the same failure. A declaration overrides lexical
+        # order and clears the disclosure, even with older rows on this Plane.
+        assert tick(REFUSED, failure, manager="target") == []
+        submissions(target, [alert])
+        submissions(decoy, [alert, notice])
 
 
 def _left_behind_run(**data):

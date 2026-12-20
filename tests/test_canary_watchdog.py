@@ -1,4 +1,5 @@
 """Fault control and the lifetime of a single canary watchdog sweep."""
+import io
 import os
 from pathlib import Path
 import secrets
@@ -9,6 +10,9 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import canary
+from claudlobby.canary_agent import (
+    MANAGER_CONTROLS, DRAFT_TEXT, WORKER_EXIT, WORKER_IDLE, _manager_control,
+)
 from claudlobby.plane import daemon
 from tests.conftest import constructed_env
 
@@ -23,19 +27,21 @@ def fixture(tmp_path, monkeypatch):
     return instance
 
 
-@pytest.mark.parametrize("action", ["crash", "tick", "servers"])
+@pytest.mark.parametrize("action", ["crash", "tick", "servers", "clear", "manager"])
 def test_no_exercise_without_publication(fixture, action, monkeypatch):
     monkeypatch.setattr(canary, "Adapter", lambda *_: pytest.fail("supervisor called"))
     with pytest.raises(canary.CanaryError, match="publication"):
         canary.exercise(fixture.id, action)
 
 
-def test_server_crash_refuses_recurring_fault(fixture, monkeypatch):
+@pytest.mark.parametrize("action, options", [("crash", {"server": True}), ("clear", {"activity": True})])
+def test_server_crash_and_idle_refuse_recurring_fault(fixture, monkeypatch, action, options):
     fixture.mark("a" * 64)
     (fixture.base / "repeat-exit").touch()
     monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
     with pytest.raises(canary.CanaryError, match="recurring fault"):
-        canary.exercise(fixture.id, "crash", server=True)
+        canary.exercise(fixture.id, action, **options)
+    assert (fixture.base / "repeat-exit").exists()
 
 
 @pytest.mark.parametrize("bad, reason", [
@@ -133,22 +139,87 @@ def test_server_fault_excludes_private_cli_replacement_through_stop(fixture, mon
         pass  # released after the single effect
 
 
-def test_crash_requires_a_live_reader_on_the_private_fifo(fixture):
-    path = fixture.base / "worker-exit"
+def test_activity_reset_refuses_a_fixture_without_the_idle_pipe(fixture, monkeypatch):
+    fixture.mark("a" * 64)
+    monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
+    with pytest.raises(canary.CanaryError, match="held or stalled"):
+        canary.exercise(fixture.id, "clear", activity=True)
+
+
+def test_draft_requires_the_legacy_control_pipe(fixture, monkeypatch):
+    fixture.mark("a" * 64)
+    monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
+    with pytest.raises(canary.CanaryError, match="legacy"):
+        canary.exercise(fixture.id, "manager", control="hold-draft")
+
+
+@pytest.mark.parametrize("command, mode, text, queued", [
+    ("discard-draft", None, DRAFT_TEXT, False),
+    ("discard-draft", "draft", DRAFT_TEXT, True),
+    ("ignore-input", None, "typed", False),
+    ("ignore-input", None, "", True),
+    ("ignore-input", "draft", DRAFT_TEXT, False),
+    ("accept-input", "ignoring", "", True),
+    ("hide-prompt", None, "typed", False),
+    ("hide-prompt", None, "", True),
+    ("hide-prompt", "draft", DRAFT_TEXT, False),
+    ("accept-input", "blank", "", True),
+])
+def test_manager_control_spares_pending_and_queued_input(command, mode, text, queued, capsys):
+    pending = bytearray(text.encode())
+    receipts = io.StringIO()
+    assert _manager_control(MANAGER_CONTROLS[command], pending, mode, queued, receipts) == mode
+    assert receipts.getvalue() == "manager control refused\n"
+    assert pending == text.encode()
+    assert not capsys.readouterr().out
+
+
+def test_hidden_prompt_clears_the_screen_until_input_resumes(capsys):
+    pending = bytearray()
+    receipts = io.StringIO()
+    mode = _manager_control(MANAGER_CONTROLS["hide-prompt"], pending, None, False, receipts)
+    assert mode == "blank"
+    assert capsys.readouterr().out == "\x1b[2J\x1b[H"
+    assert _manager_control(MANAGER_CONTROLS["accept-input"], pending, mode, False, receipts) is None
+    assert capsys.readouterr().out == "\x1b[2J\x1b[H> "
+    assert receipts.getvalue().splitlines() == ["prompt hidden", "prompt drawn"]
+
+
+def _fifo_reader(path):
+    return os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb", buffering=0)
+
+
+def test_draft_commands_queue_in_request_order_while_the_receiver_is_busy(fixture, monkeypatch):
+    fixture.mark("a" * 64)
+    monkeypatch.setattr(canary, "_published", lambda *_: (None, [], {}))
+    pipe = fixture.base / "manager-control"
+    os.mkfifo(pipe)
+    with _fifo_reader(pipe) as reader:
+        for command in ("discard-draft", "hold-draft"):
+            canary.exercise(fixture.id, "manager", control=command)
+        assert reader.read(3) == b"dh"
+
+
+@pytest.mark.parametrize("control, name, token", [
+    (WORKER_EXIT, "worker-exit", b"x"), (WORKER_IDLE, "worker-idle", b"i"),
+    (MANAGER_CONTROLS["hold-draft"], "manager-control", b"h"),
+    (MANAGER_CONTROLS["discard-draft"], "manager-control", b"d"),
+    (MANAGER_CONTROLS["ignore-input"], "manager-control", b"i"),
+    (MANAGER_CONTROLS["hide-prompt"], "manager-control", b"b"),
+    (MANAGER_CONTROLS["accept-input"], "manager-control", b"a")])
+def test_offline_control_requires_a_live_reader_on_the_private_fifo(fixture, control, name, token):
+    path = fixture.base / name
     path.write_text("untouched")
     with pytest.raises(canary.CanaryError, match="control"):
-        canary._crash_worker(fixture)
+        canary._request_control(fixture, control)
     assert path.read_text() == "untouched"
     path.unlink()
     os.mkfifo(path)
     with pytest.raises(OSError):
-        canary._crash_worker(fixture)
-    reader = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
-    try:
-        canary._crash_worker(fixture)
-        assert os.read(reader, 2) == b"x"
-    finally:
-        os.close(reader)
+        canary._request_control(fixture, control)
+    with _fifo_reader(path) as reader:
+        canary._request_control(fixture, control)
+        assert reader.read(2) == token
 
 
 def test_interrupted_controller_cannot_release_a_live_sweeps_lease(fixture):
@@ -198,7 +269,8 @@ def test_sweep_timeout_drains_the_group_and_releases_the_lease(fixture, monkeypa
         assert time.monotonic() - started < 10
 
 
-def test_linux_registration_is_private_exact_and_idempotent(fixture, monkeypatch):
+@pytest.mark.parametrize("bots", [canary.BOTS, ("manager",)])
+def test_linux_registration_is_private_exact_and_idempotent(fixture, monkeypatch, bots):
     monkeypatch.setenv("HOME", str(fixture.base / "home"))
     native = canary.Native("Linux", "", fixture.base, (fixture.base,))
     files = list(native.files(fixture))
@@ -208,7 +280,8 @@ def test_linux_registration_is_private_exact_and_idempotent(fixture, monkeypatch
     monkeypatch.setattr(daemon, "probe_daemon_info", lambda _: {
         "cli": str(fixture.install.cli), "root": str(fixture.install.data_root)})
     monkeypatch.setattr(canary.Canary, "command", lambda *_: {"state": "running"})
-    canary._start(fixture, SimpleNamespace(read=lambda *_: None), native)
+    started = canary._start(fixture, SimpleNamespace(read=lambda *_: None), native, bots=bots)
+    assert tuple(started) == bots
     expected = {path for bot, path, _, _ in files if bot}
     assert {entry.readlink() for entry in directory.iterdir()} == expected
     canary._register_linux_bots(native.manager, files)

@@ -13,26 +13,80 @@ from pathlib import Path
 from ..command_result import CommandFailure
 
 
+#: Re-reads, after the first, of a read refused only because loaded jobs could not be observed.
+UNOBSERVABLE_REREADS = 3
+#: Seconds, counted from the first such refusal, within which each of those re-reads
+#: starts; the waits before them add up to no more.
+UNOBSERVABLE_REREAD_S = 5.0
+#: The first wait before such a re-read; each wait after it is twice the one before,
+#: and every wait is cut to the time left.
+_UNOBSERVABLE_FIRST_WAIT_S = 1.0
+
+
 def require_operator_context(root: str | Path | None = None, *, settle_s: float | None = None) -> None:
     """The operator gate: refuse a caller inside generated bot context or a managed unit.
 
     A read refused while the installed/loaded catalog changed under its inventory
     (``CatalogChanged``: services and timers a Launch or a services restart just started
     are still loading, perhaps with per-unit issues that are the same movement) proves
-    nothing either way, so it is read again, whole, after a growing wait, for up to
-    ``settle_s`` seconds (``None``: ``supervision_inventory.SETTLE_S``, 120 s); the last
+    nothing either way, so it is read again, whole, after a growing wait; the last
     refusal, which names the units that appeared or went, then stands (``read_settled``).
-    A caller whose page gives up sooner passes less, so the refusal comes first. Only a
-    later complete read passes. Every other answer is final at once: a bot ancestry, an
-    unverifiable unit, any inventory refusal in a read whose catalog held still. Nothing
-    is skipped or trusted from an earlier read.
+
+    A whole read refused only because loaded jobs could not be observed
+    (``UnobservableLoadedJobs``, which a Mac can raise while Spotlight indexes) is also
+    read again, each time as a whole new ``read_settled``: at most
+    ``UNOBSERVABLE_REREADS`` times, after waits of 1 s that double, each cut to what is
+    left of ``UNOBSERVABLE_REREAD_S`` seconds counted from the first such refusal. A
+    refusal after the last re-read, or once that time is spent, stands; it keeps its
+    message and data, and its hint names the jobs and the number of reads.
+
+    Both kinds of re-read share one budget, ``settle_s`` seconds from the gate's start
+    (``None``: ``supervision_inventory.SETTLE_S``, 120 s): no re-read starts once it is
+    spent, and a refusal then stands, so the gate answers within ``settle_s`` plus one
+    whole read. A caller whose page gives up sooner passes less, so the refusal comes first.
+
+    Only a later complete read passes. Every other answer is final at once: a bot
+    ancestry, an unverifiable unit, any other inventory refusal (alone or beside an
+    unobservable job) in a read whose catalog held still. Nothing is skipped or trusted
+    from an earlier read.
     """
-    from ..supervision_inventory import SETTLE_S, read_settled
+    from .. import supervision_inventory as inventory
 
-    read_settled(lambda: _read_operator_context(root), settle_s=SETTLE_S if settle_s is None else settle_s)
+    reads = 0
+
+    def read():
+        nonlocal reads
+        reads += 1
+        return _read_operator_context(root)
+
+    deadline = inventory.clock() + (inventory.SETTLE_S if settle_s is None else settle_s)
+    window = None
+    wait = _UNOBSERVABLE_FIRST_WAIT_S
+    rereads = 0
+    while True:
+        try:
+            inventory.read_settled(read, settle_s=max(0.0, deadline - inventory.clock()))
+            return
+        except CommandFailure as failure:
+            unobservable = failure.__cause__
+            if not isinstance(unobservable, inventory.UnobservableLoadedJobs):
+                raise
+            now = inventory.clock()
+            if window is None:
+                window = now + UNOBSERVABLE_REREAD_S
+            left = min(window, deadline) - now
+            if rereads >= UNOBSERVABLE_REREADS or left <= 0:
+                raise CommandFailure(
+                    "unavailable", failure.error.message, data=failure.data,
+                    hint=f"{reads} reads found only loaded jobs whose ownership could not be observed "
+                         f"({unobservable}); on a Mac this can last while Spotlight indexes: retry",
+                ) from unobservable
+        inventory.sleep(min(wait, left))
+        wait *= 2
+        rereads += 1
 
 
-def _read_operator_context(root):
+def _read_operator_context(root, *, adapter=None):
     """One whole read of the gate."""
     if any(name in os.environ for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE")):
         raise CommandFailure("conflict", "operation requires an operator shell outside generated bot context")
@@ -45,7 +99,7 @@ def _read_operator_context(root):
 
     try:
         root_path = Path(root).expanduser().resolve()
-        package = resolve_paths(root=root_path).package
+        package = resolve_paths(root=root_path).package if adapter is None else adapter.package
         installation = package.installation
         if installation is None:
             from ..plane.owner_source import fresh_owner_setup
@@ -53,7 +107,8 @@ def _read_operator_context(root):
             return  # Cold authoring has no current consumers; execution still requires Git.
         from ..active_config import read_current_config
         snapshot = read_current_config(root_path, installation=installation, revision=package.source_revision)
-        adapter = Adapter(package)
+        if adapter is None:
+            adapter = Adapter(package)
         catalog = adapter.read("svc_inventory_catalog")
         manager, _, _, _, _ = _catalog(catalog)
         one_pass = getattr(adapter, "one_pass", None)
@@ -70,6 +125,7 @@ def _read_operator_context(root):
                 raise CommandFailure("unavailable", "operator ancestry could not be verified")
         if not units:
             raise CommandFailure("unavailable", "selected host has no native unit ancestry evidence")
+        return snapshot, inventory
     except CommandFailure:
         raise
     except (OSError, KeyError, ValueError, RuntimeError) as exc:

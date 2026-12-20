@@ -20,6 +20,10 @@ from .task_state import Task, TaskIssue, read_tasks
 
 MAX_ROWS = 8
 REF_PREFIX = "task-recheck:"
+# The openings of a recheck's recorded bodies. The Plane reads them to show a recheck as an
+# event line, never as a message from a person (plane/ui/workspace-display.js recheckLine).
+DIGEST_OPENING = "[Claudlobby task recheck] "
+BOOKKEEPING_OPENING = "Bookkeeping ask in digest "
 
 
 class RecheckUnresolved(TaskOperationUnavailableError):
@@ -226,7 +230,7 @@ def digest(selection: RecheckSelection, *, fleet: str, manager: str,
         lines.append(f"task {task.task_id} ({_clip(task.title)}; {detail}{deadline})")
     note = f"; {selection.overflow} more due" if selection.overflow else ""
     waiting = f"; {selection.waiting} escalated and waiting on the human" if selection.waiting else ""
-    return (f"[Claudlobby task recheck] {fleet}: {len(lines)} open task(s) past deadline or "
+    return (f"{DIGEST_OPENING}{fleet}: {len(lines)} open task(s) past deadline or "
             f"older than {max_age_h:g}h for current manager {manager}; requested by {by}. "
             + "; ".join(lines) + note + waiting + ". For each, use its canonical task ID "
             "with claudlobby task show TASK_ID, then record a decision or progress. "
@@ -330,7 +334,7 @@ def recheck(ctx: TaskOperationContext, request_id: str, *, route, max_age_h: flo
                             recipient_raw=ctx.context.fleet.manager,
                             message_class="task_request", command_type="query",
                             work_item_id=task.task_id,
-                            body=body if index == 0 else f"Bookkeeping ask in digest {primary_id}: {task.task_id}",
+                            body=body if index == 0 else f"{BOOKKEEPING_OPENING}{primary_id}: {task.task_id}",
                             **({"assignment_id": link} if link else {})), None,
                             fact_index=index)
                         raw["source_ref"] = _ref(task, request_id)

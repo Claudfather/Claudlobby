@@ -66,6 +66,39 @@ def check_reason(reason: str | None) -> str | None:
     return reason
 
 
+def stop_evidence(bot: Path) -> tuple[str, tuple[int, int] | None]:
+    """Strict forecast evidence. Leave the pulse's lenient presence check unchanged."""
+    from .supervision_inventory import read_bounded_regular
+
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise StopRecordError("ambiguous stop record")
+        return fields
+
+    path = record_path(bot)
+    try:
+        if path.resolve() != path:
+            return "unknown", None
+        info, raw = read_bounded_regular(path, 16384)
+        if info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o022:
+            return "unknown", None
+        stop = json.loads(raw, object_pairs_hook=unique_fields)
+        if (not isinstance(stop, dict)
+                or set(stop) != {"by", "request_id", "stopped_epoch", "stopped_at", "reason"}
+                or not isinstance(stop["by"], str) or not _BY.fullmatch(stop["by"])
+                or not isinstance(stop["request_id"], str) or not stop["request_id"]
+                or type(stop["stopped_epoch"]) is not int or stop["stopped_epoch"] < 0
+                or stop["stopped_at"] != time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stop["stopped_epoch"]))):
+            return "unknown", None
+        check_reason(stop["reason"])
+    except FileNotFoundError:
+        return "absent", None
+    except (ValueError, OSError, RuntimeError, OverflowError):
+        return "unknown", None
+    return "recorded", (info.st_ino, info.st_ctime_ns)
+
+
 def write_stop(bot_dir: Path, *, by: str, reason: str | None, request_id: str,
                now: float | None = None) -> dict:
     """Write (or replace) the record, atomically, and return what it holds."""
@@ -76,29 +109,34 @@ def write_stop(bot_dir: Path, *, by: str, reason: str | None, request_id: str,
     record = {"by": by, "reason": reason, "request_id": str(request_id),
               "stopped_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch)),
               "stopped_epoch": epoch}
-    data = _data_dir(bot_dir, create=True)
-    fd, tmp = tempfile.mkstemp(dir=data, prefix=RECORD_NAME + ".", suffix=".tmp")
+    write_line(bot_dir, RECORD_NAME, record)
+    return record
+
+
+def write_line(bot_dir: Path, name: str, record: dict) -> None:
+    """Replace ``<bot_dir>/data/<name>`` with one sorted JSON line, atomically."""
+    replace_json(_data_dir(bot_dir, create=True), name, record)
+
+
+def replace_json(directory: Path, name: str, record: dict) -> None:
+    """Replace ``directory/name`` with one sorted JSON line, atomically and fsynced."""
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix="." + name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as stream:
             stream.write(json.dumps(record, sort_keys=True) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(tmp, data / RECORD_NAME)
+        os.replace(tmp, Path(directory) / name)
     except BaseException:
         try:
             os.unlink(tmp)
         except FileNotFoundError:
             pass
         raise
-    return record
 
 
-def read_stop(bot_dir: Path) -> dict | None:
-    """None when there is no record; {} when one is there but cannot be read.
-
-    Presence is the fact the sweep keeps a bot silent on, so an unreadable
-    record still says a stop was recorded."""
-    path = record_path(bot_dir)
+def read_line(path: Path) -> dict | None:
+    """None when there is no file; {} when one is there but cannot be read."""
     try:
         info = path.lstat()
     except FileNotFoundError:
@@ -112,6 +150,14 @@ def read_stop(bot_dir: Path) -> dict | None:
     except (OSError, UnicodeError, ValueError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def read_stop(bot_dir: Path) -> dict | None:
+    """None when there is no record; {} when one is there but cannot be read.
+
+    Presence is the fact the sweep keeps a bot silent on, so an unreadable
+    record still says a stop was recorded."""
+    return read_line(record_path(bot_dir))
 
 
 def clear_stop(bot_dir: Path) -> bool:

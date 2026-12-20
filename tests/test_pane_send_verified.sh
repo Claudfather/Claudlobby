@@ -726,6 +726,30 @@ assert_eq "tall box holding text: nothing typed, no Enter (rc 4)" "0 4" "$r"
 r=$(grep -cE '"reason": ?"recipient-input-held"' "$CAPTURE" || true)
 assert_eq "tall box holding text: recorded as recipient-input-held" "1" "$r"
 
+# (f) A box taller than the pane can draw its top border as "--- (up arrow) N more
+# --- label -" in place of its first rows, the prompt line among them (#3041). It
+# reads held from that border down, whatever line that looks like a prompt sits
+# above it (an empty prompt line in the transcript) or in its tail (a quoted "> "
+# row), and a second send types nothing into it.
+MARK="$(printf '\342\224\200%.0s' 1 2 3) $(printf '\342\206\221') 22 more $(printf '\342\224\200%.0s' $(seq 40)) NAME-20261126-1600 $(printf '\342\224\200')"
+marked_frame() {  # <out> <the line above the border> <the rows in view>...
+    local out="$1" above="$2"; shift 2
+    { printf '%s\n' "$above" "" "$MARK"
+      printf '  %s\n' "$@"
+      printf '%s\n' "$RULE" "" "$FOOTER"; } > "$out"
+}
+marked_frame "$TMPD/marked-under-empty-prompt.txt" "$(printf '\342\235\257\302\240')" "xxxx" "end of the message Z3041"
+marked_frame "$TMPD/marked-quoted-row.txt" "$(printf '\342\227\217') Done." "> a quoted row" "end of the message Z3041"
+for f in marked-under-empty-prompt.txt marked-quoted-row.txt; do
+    r=$(pane_box_end_held "$(cat "$TMPD/$f")" && echo yes || echo no)
+    assert_eq "box under its N-more border, $f: reads as held" "yes" "$r"
+    cap_reset
+    r=$(run_send_rc "short payload Z3041" "$TMPD/$f")
+    assert_eq "box under its N-more border, $f: nothing typed, no Enter (rc 4)" "0 4" "$r"
+    r=$(grep -cE '"reason": ?"recipient-input-held"' "$CAPTURE" || true)
+    assert_eq "box under its N-more border, $f: recorded as recipient-input-held" "1" "$r"
+done
+
 echo "=== pane_send_verified: the poll gives a slow render time to settle ==="
 
 # Two ticks: still stuck on the first capture, cleared by the second. The old
@@ -1253,6 +1277,21 @@ run_bot_send "plain dispatch with no plane id" $(sent_frames "plain dispatch wit
 cat "$CHUNK_DIR"/[0-9]* > "$TMPD/joined"
 r=$(grep -c "plane:msg_" "$TMPD/joined" || true)
 assert_eq "no PLANE_MSG_ID -> no trailer appended" "0" "$r"
+
+# An empty PLANE_MSG_ID is how the sender says that no recorded message exists,
+# so it must read exactly as unset: no trailer, no wire proof, nothing disclosed.
+export PLANE_MSG_ID=""
+PLANE_WIRE_SHA256=stale
+run_bot_send "dispatch with an empty plane id" $(sent_frames "dispatch with an empty plane id") 2>"$TMPD/bt-empty.log"
+cat "$CHUNK_DIR"/[0-9]* > "$TMPD/joined"
+r=$(grep -c "⟦plane:" "$TMPD/joined" || true)
+assert_eq "an empty PLANE_MSG_ID appends NO trailer" "0" "$r"
+[ -z "${PLANE_WIRE_SHA256:-}" ] && r=yes || r=no
+assert_eq "an empty PLANE_MSG_ID records NO wire proof" "yes" "$r"
+r=$(grep -c 'not a minted id' "$TMPD/bt-empty.log" || true)
+assert_eq "...and discloses nothing on stderr" "0" "$r"
+assert_eq "...and the send succeeds" "0" "$BOT_SEND_RC"
+unset PLANE_MSG_ID
 
 # A non-minted PLANE_MSG_ID must never inject a newline or a stray glyph — it is
 # refused and disclosed, the send proceeds untagged.

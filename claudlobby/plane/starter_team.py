@@ -27,8 +27,6 @@ PROJECTS = git_projects.PROJECTS_FOLDER
 DEFAULT_PROJECT = "first-project"
 #: The typed guide's project folder (``guide_team_source``), under the home folder.
 GUIDE_PROJECT = f"{git_projects.PROJECTS_FOLDER}/first-team"
-#: Composed where the goal will go; the instructions view says so.
-GOAL_PLACEHOLDER = "the first goal you give your team"
 #: The most the instructions answer may be, measured on its serialized JSON body (exactly what the
 #: door sends). Every hop's limit for ``setup-instructions`` (512 KiB) is above it.
 INSTRUCTIONS_MAX = 262144
@@ -70,11 +68,12 @@ def folders():
 
 def compose(goal, package, project=DEFAULT_PROJECT):
     """The first team's file for ``goal`` over the new project ``project``, exactly as a team start
-    writes it. Writes nothing."""
+    writes it. Writes nothing. With no goal (None, the workspace's start) the template's mission is kept
+    as it is and the lead's first prompt asks the person what to work on (setup.py ``TEAM_KICKOFF``)."""
     from ..commands.setup import _template_content
     _, account = folders()
     return _template_content(TEMPLATE, FLEET, None, goal, account_directory=str(account),
-                             project_new=project, package=package)
+                             project_new=project, package=package, goal_optional=True)
 
 
 def _template_mission(package):
@@ -84,7 +83,8 @@ def _template_mission(package):
 
 
 def written_goal(content, package):
-    """The goal exactly as a composed team file carries it, or None when its mission has another shape."""
+    """The goal exactly as a composed team file carries it, or None when its mission has another shape
+    (a team composed with no goal carries the template's mission alone: ``goalless``)."""
     import yaml
     mission = (yaml.safe_load(content) or {}).get("fleet", {}).get("mission")
     prefix, suffix = "Approved goal: ", ". " + _template_mission(package)
@@ -93,12 +93,18 @@ def written_goal(content, package):
     return mission[len(prefix):-len(suffix)]
 
 
+def goalless(content, package):
+    """Whether a composed team file carries no goal: its mission is exactly the template's own."""
+    import yaml
+    return (yaml.safe_load(content) or {}).get("fleet", {}).get("mission") == _template_mission(package)
+
+
 def _load(root, package, content=None, project=DEFAULT_PROJECT):
     from ..config import load_fleet_snapshot
     from ..paths import Paths
 
     if content is None:
-        content = compose(GOAL_PLACEHOLDER, package, project)
+        content = compose(None, package, project)  # what a start from the workspace writes: no goal
     source = package.seeds / f"examples/teams/{TEMPLATE}/fleet.yaml"
     fleet, _ = load_fleet_snapshot(source, content, None)
     # Production composes with the fleet's own folder under local/; it need not exist, and nothing is made.

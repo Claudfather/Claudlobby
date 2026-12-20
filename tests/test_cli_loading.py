@@ -132,7 +132,7 @@ def test_operator_help_explains_the_remote_path_without_internal_commands(args, 
     if args == ("host", "owner"):
         assert not re.search(r"\bapi\b", help_text)
     for private in ("==SUPPRESS==", "_native-session", "_handoff-files",
-                    "_session-export-tick", "_task-recheck-tick"):
+                    "_session-export-tick", "_task-recheck-tick", "_creds-check-tick"):
         assert private not in help_text
 
 

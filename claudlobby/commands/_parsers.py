@@ -57,15 +57,37 @@ def register_subparsers(sub, argv=()) -> None:
                               ("list", "List this user's marked disposable fixtures"),
                               ("servers", "Observe both private canary servers"),
                               ("crash", "Make the offline worker exit once"),
-                              ("clear", "Disarm recurring offline worker exits"),
+                              ("manager", "Control the offline manager input in a legacy pulse fixture"),
+                              ("clear", "Disarm recurring offline worker exits or clear simulated activity"),
                               ("tick", "Run one generated watchdog sweep on this fixture"),
                               ("down", "Stop and remove one marked fixture by ID")):
         route = actions.add_parser(action, help=help_text)
         if action == "up":
+            route.add_argument("--tokenless-bridge", action="store_true",
+                               help="Start only the tokenless manager. The worker lacks its required token")
+            route.add_argument("--with-env-tiers", action="store_true",
+                               help="Seed synthetic worker settings across the four private environment tiers")
+            route.add_argument("--with-projects", action="store_true",
+                               help="Seed clean and dirty local Git repositories for the worker pulse check")
             route.add_argument("--with-undeclared-dir", action="store_true",
                                help="Include an inert leftover directory for the roster check")
-        if action in {"down", "servers", "crash", "clear", "tick"}:
+            route.add_argument("--worker-activity", choices=("turn", "tool", "held", "stalled", "limited"),
+                               help="Model an active turn, recent Read, held draft, stall or usage limit")
+            route.add_argument("--slow-manager", action="store_true",
+                               help="Delay the offline manager's input prompt by three seconds at every launch")
+            route.add_argument("--manager-dialog", action="store_true",
+                               help="Show an unrecognized manager pane after a live reload")
+            route.add_argument("--with-legacy-pulse", action="store_true",
+                               help="Check sockets or alerts. Choose --fleet legacy, paired or outage "
+                                    "and pulse one view per fresh fixture")
+        if action in {"down", "servers", "crash", "clear", "manager", "tick"}:
             route.add_argument("id", metavar="ID", help="Exact identifier returned by canary up")
+        if action == "manager":
+            route.add_argument("control", choices=("hold-draft", "discard-draft", "ignore-input",
+                                                   "hide-prompt", "accept-input"))
+        if action == "clear":
+            route.add_argument("--activity", action="store_true",
+                               help="Return a held or stalled offline worker to an empty prompt")
         if action == "crash":
             fault = route.add_mutually_exclusive_group()
             fault.add_argument("--server", action="store_true", help="Stop only the private tmux server of the offline worker")
@@ -143,6 +165,10 @@ def register_subparsers(sub, argv=()) -> None:
     tick = sub.add_parser("_task-recheck-tick")
     tick.add_argument("tick_fleet", metavar="FLEET")
     tick.set_defaults(func=_command("task_recheck", "tick"))
+
+    creds_tick = sub.add_parser("_creds-check-tick")
+    creds_tick.add_argument("tick_fleet", metavar="FLEET")
+    creds_tick.set_defaults(func=_command("host_credentials", "tick"))
 
     summary_tick = sub.add_parser("_session-export-tick")
     summary_tick.add_argument("tick_fleet", metavar="FLEET")

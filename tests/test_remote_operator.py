@@ -193,6 +193,8 @@ def test_bounded_ssh_uses_one_fixed_destination(monkeypatch, script, expected, b
         with pytest.raises(CommandFailure) as refused:
             remote._ssh(target, b"x" * 250000)
         assert refused.value.error.code == expected
+        if expected == "timeout":
+            assert "reachability" in refused.value.error.hint
     else:
         assert remote._ssh(target, b"private input") == (0, b"private input")
     assert len(seen) == 1 and seen[0][-2] == target.ssh
@@ -335,3 +337,57 @@ def test_ssh_hostname_does_not_classify_the_error(monkeypatch):
     with pytest.raises(CommandFailure) as failure:
         remote._exchange(HostTarget("timeout"), "identity", {}, None)
     assert failure.value.error.code == "unavailable"
+
+
+def test_offline_route_diagnoses_missing_or_changed_approval_without_contact(channel, capsys):
+    path = hosts_path()
+    path.parent.mkdir(parents=True)
+    for entry, status, reason in (("{}", 3, "host list"), ("{mini: {}}", 4, "no private approval")):
+        path.write_text("external_hosts: " + entry)
+        assert main(["--json", "--host", "mini", "fleet", "list"]) == status
+        error = json.loads(capsys.readouterr().out)["error"]
+        assert reason in error["hint"] and "host add mini" in error["hint"]
+    assert not channel
+    _add(capsys)
+    path.write_text("external_hosts: {mini: {ssh: changed}}")
+    assert main(["--json", "--host", "mini", "fleet", "list"]) == 4
+    hint = json.loads(capsys.readouterr().out)["error"]["hint"]
+    assert "no longer matches" in hint and "original route" in hint
+    assert len(channel) == 1
+
+
+@pytest.mark.parametrize(("status", "reply", "exit_code", "remedy"), [
+    (2, b"", 7, "stable launcher"),
+    (126, b"", 6, "--cli"),
+    (127, b"", 6, "--cli"),
+    (255, b"PRIVATE", 6, "SSH access"),
+    (0, b'{"PRIVATE":', 6, "incomplete"),
+    (0, b'{"schema_version":2}', 7, "stable launcher"),
+    (4, wire({"schema_version": 1, "ok": False, "command": "host.operator-stdio",
+              "error": {"code": "conflict", "message": "PRIVATE", "hint": "PRIVATE"}}),
+     4, "operator account"),
+])
+def test_refusal_gives_same_local_advice_on_review_and_read(
+        channel, capsys, monkeypatch, status, reply, exit_code, remedy):
+    _add(capsys)
+    files = (hosts_path(), remote._approval_path("mini"))
+    before = [p.read_bytes() for p in files]
+    monkeypatch.setattr(remote, "_ssh", lambda *_: (status, reply))
+    monkeypatch.setattr(remote, "confirm", lambda _: pytest.fail("no verified preview"))
+    refusal = _add(capsys, "--ssh", "other", code=exit_code)
+    assert [p.read_bytes() for p in files] == before
+    assert main(["--host", "mini", "bot", "list", "--json"]) == exit_code
+    read = json.loads(capsys.readouterr().out)
+    for result in (refusal, read):
+        assert result["data"] == {}
+        assert "PRIVATE" not in json.dumps(result)
+        assert remedy in result["error"]["hint"]
+    assert refusal["error"]["hint"] == read["error"]["hint"]
+
+
+def test_no_operator_terminal_never_saves(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(remote, "_exchange", lambda *_: {"identity": IDENTITY, "operations": ["identity"]})
+    assert "terminal" in _add(capsys, code=4)["error"]["hint"]
+    assert not hosts_path().parent.exists()

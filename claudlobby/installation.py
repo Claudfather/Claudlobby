@@ -834,7 +834,22 @@ def _managed_git_flags():
             "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
 
 
-def checkout_revision(checkout: Path, *, clean: bool = False, _run_git=None, _installation=None) -> str:
+def _inspect_git(command, env, deadline):
+    """Use the already admitted Git and environment for this read only."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("inspection expired")
+    if "core.fsmonitor=false" not in command:
+        command = [command[0], "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+                   "-c", "maintenance.auto=false", "-c", "gc.auto=0", *command[1:]]
+    return subprocess.run(command, capture_output=True, timeout=remaining,
+                          env=dict(env, GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1",
+                                   GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                                   GIT_TERMINAL_PROMPT="0"))
+
+
+def checkout_revision(checkout: Path, *, clean: bool = False, _run_git=None, _installation=None,
+                      _inspection_deadline=None) -> str:
     """Read only this explicit Git worktree; dirty scans are update preflight."""
     checkout = _path(checkout)
     # Only the exact account-derived source opts into managed Darwin tools.
@@ -855,24 +870,35 @@ def checkout_revision(checkout: Path, *, clean: bool = False, _run_git=None, _in
             command = ([str(profile.git), *_managed_git_flags()] if profile is not None
                        else ["git", "--no-optional-locks"])
             command.extend(["-C", str(checkout), *args])
-            if _run_git is None:
+            if _run_git is None and _inspection_deadline is None:
                 result = subprocess.run(command, env=env, capture_output=True,
                                         text=True, timeout=15, check=True)
             else:
-                result = _run_git(command)
+                result = (_inspect_git(command, env, _inspection_deadline) if _inspection_deadline is not None
+                          else _run_git(command))
                 if result.returncode:
                     raise subprocess.CalledProcessError(result.returncode, command)
         except (OSError, subprocess.SubprocessError) as exc:
             raise InstallationError("explicit installation Git checkout is unavailable") from exc
         return (result.stdout.decode() if isinstance(result.stdout, bytes) else result.stdout).strip()
 
+    if _inspection_deadline is not None:
+        # Old Git can ignore NO_LAZY_FETCH. A nominally read-only status
+        # can also execute clean filters or recurse into another checkout.
+        keys = git("config", "--name-only", "--list", "-z").split("\0")
+        if any(re.fullmatch(r"extensions\.partialclone|remote\..*\.promisor|filter\..*\.(clean|process)",
+                            key, re.IGNORECASE) for key in keys):
+            raise InstallationError("inspection requires a complete checkout without external filters")
+        if clean and any(entry.startswith("160000 ") for entry in git("ls-files", "--stage", "-z").split("\0")):
+            raise InstallationError("inspection cannot verify submodule cleanliness")
     if Path(git("rev-parse", "--show-toplevel")) != checkout:
         raise InstallationError("source must be the exact Git checkout root")
     revision = git("rev-parse", "--verify", "HEAD^{commit}")
     if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
         raise InstallationError("source Git revision is invalid")
     if clean:
-        dirty = git("status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none")
+        submodules = "none" if _inspection_deadline is None else "all"
+        dirty = git("status", "--porcelain=v1", "--untracked-files=all", f"--ignore-submodules={submodules}")
         if dirty:
             raise InstallationError(f"managed source is dirty; leave these paths unchanged:\n{dirty}")
         if git("rev-parse", "--verify", "HEAD^{commit}") != revision:
@@ -912,9 +938,11 @@ class Installation:
     def native(self) -> Path:
         return self.source / "claudlobby/_runtime_scripts"
 
-    def preflight(self, *, expected_revision: str | None = None, _run_git=None) -> str:
+    def preflight(self, *, expected_revision: str | None = None, _run_git=None,
+                  _inspection_deadline=None) -> str:
         """Verify the managed checkout before effects; never repair local edits."""
-        revision = checkout_revision(self.source, clean=True, _run_git=_run_git, _installation=self)
+        revision = checkout_revision(self.source, clean=True, _run_git=_run_git, _installation=self,
+                                     _inspection_deadline=_inspection_deadline)
         if expected_revision is not None and expected_revision != revision:
             raise InstallationError("managed source revision differs from the expected revision")
         return revision
@@ -1151,7 +1179,7 @@ def _committed_unit(installation, target, environment, *, directory=None):
                 or hashlib.sha256(source.read_bytes()).hexdigest() != row["sha256"]
                 or snapshot["revision"] != checkout_revision(installation.source)):
             raise ValueError()
-        return row
+        return row, snapshot
     except (OSError, KeyError, TypeError, ValueError) as exc:
         raise InstallationError("native command or context differs from committed configuration") from exc
 
@@ -1274,14 +1302,75 @@ def _unit_started() -> str:
     return f"{os.getpid()} {now - age:.3f}"
 
 
+def recovery_job(installation, row):
+    """Only these published fleet commands provide work evidence."""
+    admission = row.get("admission")
+    if row.get("scope") != "fleet" or not admission or admission["mode"] != "oneshot":
+        return None
+    fleet = row["fleet"]
+    cli = (str(installation.cli), "--root", str(installation.data_root))
+    return {
+        (str(installation.native / "keepalive-all.sh"), fleet): "keepalive",
+        (*cli, "--fleet", fleet, "fleet", "pulse"): "fleet-pulse",
+        (*cli, "_session-export-tick", fleet): "session-export",
+    }.get(tuple(admission["command"]))
+
+
+def recovery_file(root, row):
+    key = hashlib.sha256(row["source"].encode()).hexdigest()
+    return root / "state" / ("job-" + key)
+
+
+def job_descriptor(env):
+    """Ignore stale or unrelated descriptors, including inherited stamps from a parent."""
+    if env.get(UNIT_STARTED_ENV, "").partition(" ")[0] != str(os.getpid()):
+        return None
+    try:
+        fd = int(env["CLAUDLOBBY_JOB_FD"])
+        if fd > 2 and os.get_inheritable(fd) and stat.S_ISREG(os.fstat(fd).st_mode):
+            return fd
+    except (KeyError, ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def _job_observation(installation, row, snapshot, update):
+    """One replaceable observation per unit. Late writes go to the old inode.
+    No observation can grant admission or turn a skipped tick into work.
+    """
+    # Health repair keeps phase done until all restore attempts finish.
+    if not update or update["phase"] != "done" or update.get("health_errors") != {} or not recovery_job(installation, row):
+        return None
+    facts = update["runner_progress"]
+    header = [update["request_id"], facts["attempt"], facts["entry_seq"],
+              snapshot["fingerprint"], row["source"], int(time.time()), time.monotonic()]
+    path = recovery_file(installation.data_root, row)
+    # Retire success even if allocation fails. Readers require a complete final line.
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, (json.dumps(header) + "\n").encode())
+        # Leave single-digit shell descriptors free, including the admission lock on 9.
+        return fcntl.fcntl(fd, fcntl.F_DUPFD, 10)
+    finally:
+        os.close(fd)
+
+
 def _exec_git_unit(installation, target, environment):
     fd = _native_lock(installation)
     try:
-        _check_maintenance(installation, native=True)
-        _committed_unit(installation, target, environment)
+        update = _check_maintenance(installation, native=True)
+        row, snapshot = _committed_unit(installation, target, environment)
         clean = {key: value for key, value in environment.items()
                  if key not in {"BASH_ENV", "ENV", "PYTHONPATH", "PYTHONHOME"} and not key.startswith("BASH_FUNC_")}
+        clean.pop("CLAUDLOBBY_JOB_FD", None)
         if target.mode == "oneshot":
+            try:
+                result = _job_observation(installation, row, snapshot, update)
+                if result is not None:
+                    clean["CLAUDLOBBY_JOB_FD"] = str(result)
+            except (KeyError, TypeError, ValueError, OSError):
+                pass  # Older updates and unavailable diagnostics never block a job.
             # A scheduled command may count a time limit from its unit's start, as
             # the fleet pulse's cap does (claudlobby/fleet_pulse.py _run_started).
             clean[UNIT_STARTED_ENV] = _unit_started()
@@ -1309,6 +1398,7 @@ def _global_option(argument: str) -> str:
 def _bound_arguments(installation: Installation, argv: list[str]) -> list[str]:
     """Pin root without allowing another root option to override it later."""
     arguments = []
+    root_positions = []
     iterator = iter(argv)
     for argument in iterator:
         if argument == "--":
@@ -1329,6 +1419,13 @@ def _bound_arguments(installation: Installation, argv: list[str]) -> list[str]:
             continue
         if not Path(value).is_absolute() or Path(value) != installation.data_root:
             raise InstallationError("CLI data root differs from the recorded installation")
+        root_positions.append(len(arguments))
+    # Normalizing the recorded root would otherwise hide a repeated or
+    # misplaced selector from the stricter forecast parser.
+    if root_positions and any(arguments[i:i + 3] == ["host", "update", "plan"]
+                              and (len(root_positions) != 1 or root_positions[0] > i)
+                              for i in range(len(arguments))):
+        raise InstallationError("an update forecast accepts one global data root")
     inherited = os.environ.get("CLAUDLOBBY_ROOT")
     if inherited is not None and inherited != str(installation.data_root):
         raise InstallationError("environment data root differs from the recorded installation")
@@ -1380,7 +1477,7 @@ def _update_route(argv: list[str]) -> str | None:
     return None
 
 
-def _check_maintenance(installation: Installation, *, native=False) -> None:
+def _check_maintenance(installation: Installation, *, native=False) -> dict | None:
     record = installation.data_root / "state/update.json"
     try:
         if record.is_symlink() or record.parent.resolve() != record.parent:
@@ -1394,6 +1491,7 @@ def _check_maintenance(installation: Installation, *, native=False) -> None:
             raise InstallationError("maintenance is active; use host update status or recovery")
         if native and payload["phase"] not in {"prepare", "commit", "restore", "done"}:
             raise FencedError("native startup is fenced while the update quiesces consumers")
+        return payload
     except FileNotFoundError:
         return  # no update exists; core admission still owns operational authority
     except (OSError, ValueError, TypeError) as exc:

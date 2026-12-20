@@ -13,7 +13,8 @@ def register_message_write_subparsers(children):
         "send", help="Send one ordinary message to a declared bot",
         description="For remote sends, select both --host and --fleet before message send.",
         epilog=f"Verify with {REMOTE_REQUEST_SHOW_EXAMPLE}. "
-               "If the reply is lost, run claudlobby request pending before attempting another send.",
+               "Keep the original UUID. If the reply is lost, run claudlobby request pending "
+               "on this account and inspect the original request. Do not resend.",
     )
     sending.add_argument("--json", action="store_true", help="One schema-1 result object")
     sending.add_argument("--to", action=SingleSelector, required=True, metavar="BOT",
@@ -37,6 +38,17 @@ def register_message_write_subparsers(children):
     replying.add_argument("--request-id", required=True, metavar="UUID")
     replying.add_argument("--retry-uncertain", action="store_true")
     replying.set_defaults(func=_dispatch, public_command="message.reply")
+
+    opening = children.add_parser(
+        "open", help="A team lead's one opening message to the person who started its team",
+        description="Only the lead of a team started with no goal runs it, and only once: core finds the person, "
+                    "who is never named. Recorded in the team's chat and carried by nothing. Text only: one "
+                    "paragraph of at most 500 characters; there is no --file.")
+    opening.add_argument("--json", action="store_true", help="One schema-1 result object")
+    opening.add_argument("--text", required=True, metavar="TEXT")
+    opening.add_argument("--wait", type=int, default=0, metavar="SECONDS",
+                         help="Wait up to this long (at most 540) for the person to be able to message the team.")
+    opening.set_defaults(func=_dispatch, public_command="message.open")
 
 
 def register_report_write_subparsers(fleet_children):
