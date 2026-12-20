@@ -2433,7 +2433,7 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
     monkeypatch.setattr(operation, "_fleets", lambda *_args: {
         "example": SimpleNamespace(fleet=SimpleNamespace(name="example", manager="lead"))})
     seen, notices = [], []
-    def deliver(root, package):
+    def deliver(root, package, consumed=None):
         seen.append([planned_restart.marker_path(tmp_path / bot).exists() for bot in ("lead", "worker")])
         return {"example": {"delivered": ["worker", "worker"], "undelivered": []}}
     monkeypatch.setattr(planned_restart, "deliver_held", deliver)

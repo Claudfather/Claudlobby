@@ -173,6 +173,78 @@ def test_interrupted_drain_never_spends_a_second_attempt(estate, monkeypatch, ou
     assert not planned_restart.held(root)
 
 
+@pytest.mark.parametrize("cut", ["after-send", "save", "unlink", "after-unlink"])
+def test_continue_preserves_the_drain_counts_before_notifying(estate, monkeypatch, cut):
+    from claudlobby import update_operation
+    from tests.test_update_operation import SessionAdapter, Store, _two_bots
+
+    route, package, _ = estate
+    root = route.selected.paths.root
+    update = str(uuid4())
+    _update(root, update, phase="restore")
+    worker = _worker_dir(route)
+    planned_restart.write_marker(worker, request_id=update, reason="projects change")
+    sent = [_call(route, package, str(uuid4()), transport=_gone) for _ in range(2)]
+    [(first, _), (second, _)] = planned_restart.held(root)
+    data = _two_bots(root)
+    data.update(phase="restore", config_committed=True, request_id=update)
+    data["consumers"]["a-worker"]["intent"]["bot_binding"][0] = str(worker)
+    for item in data["consumers"].values():
+        item["restore"] = "done"
+    store = Store(data)
+    store.root = root
+    adapter = SessionAdapter()
+    adapter.package = package
+    monkeypatch.setattr(update_operation, "read_current_config", lambda *a, **k: data["candidate_config"])
+    monkeypatch.setattr(update_operation, "_fleets", lambda *_: {"example": route.selected})
+    calls, notices = [], []
+
+    class Cut(BaseException):
+        pass
+
+    def transport(*args, **kwargs):
+        calls.append(kwargs["message_id"])
+        return TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0)
+
+    def send(*args, **kwargs):
+        result = messages.send_message(*args, **kwargs, transport=transport,
+                                       notify=lambda *a, **k: None, clear=lambda *a, **k: None)
+        if cut == "after-send" and len(calls) == 1:
+            raise Cut()
+        return result
+
+    monkeypatch.setattr(planned_restart, "deliver_held", partial(
+        planned_restart.deliver_held, resolve=lambda *a, **k: route, send=send))
+    monkeypatch.setattr(update_operation, "_notify_lead",
+                        lambda context, package, body, request: notices.append((request, body)))
+
+    def save(record):
+        if "restart_notices" in record:
+            raise OSError("notice save interrupted")
+        Store.save(store, record)
+
+    unlink = type(first).unlink
+    def remove(path, **kwargs):
+        if path == first and cut == "unlink":
+            raise OSError("queue unavailable")
+        unlink(path, **kwargs)
+        if path == first and cut == "after-unlink":
+            raise Cut()
+
+    with monkeypatch.context() as patch:
+        if cut == "save":
+            patch.setattr(store, "save", save)
+        patch.setattr(type(first), "unlink", remove)
+        with pytest.raises((Cut, OSError)):
+            update_operation.restore_operation(store, adapter)
+    assert not notices and not store.load().get("restarted_notified")
+    assert second.exists() and first.exists() == (cut != "after-unlink")
+    done = update_operation.restore_operation(store, adapter)
+    assert done["restarted_notified"] and not planned_restart.held(root)
+    assert calls == [result.message_id for result in sent]
+    assert notices == [(update, planned_restart.lead_notice(2, 0, reason="projects change"))]
+
+
 def test_a_gone_session_with_no_running_update_stays_an_ordinary_failure(estate):
     route, package, _ = estate
     root = route.selected.paths.root

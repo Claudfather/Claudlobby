@@ -463,25 +463,28 @@ def _resume_restarted(store, record, package):
     """After every bot is back: clear the markers (so nothing is held again), deliver what was
     held once, in order, and tell each lead in one plain line."""
     from contextlib import suppress
-    from .planned_restart import clear_marker, deliver_held, lead_notice, restart_reason
+    from .planned_restart import clear_marker, deliver_held, lead_notice, remove_consumed, restart_reason
     contexts = _fleets(store.root, record, package)
     if "restart_notices" not in record:
         for bot_dir in _restarting(record):
             with suppress(OSError):
                 clear_marker(bot_dir)
-        try:
-            report = deliver_held(store.root, package)
-        except Exception as exc:
-            print(f"held-messages: delivery did not run ({type(exc).__name__})", file=sys.stderr, flush=True)
-            report = {}
-        # Freeze every fleet's counts before the first notice. A continuation
-        # cannot reconstruct them from the emptied queue.
+        consumed = {}
+        report = deliver_held(store.root, package, consumed)
+        # Freeze every fleet's counts before removing even one entry. Until
+        # then the queue and the original request receipts can replay the count.
         record["restart_notices"] = {}
         for fleet in contexts:
             outcome = report.get(fleet, {"delivered": [], "undelivered": []})
             message = lead_notice(len(outcome["delivered"]), len(outcome["undelivered"]),
                                   reason=restart_reason(record))
             record["restart_notices"][fleet] = {"message": message, "status": "pending"}
+        if consumed:
+            record["restart_drain"] = consumed
+            store.save(record)
+    if "restart_drain" in record:
+        remove_consumed(store.root, record["restart_drain"])
+        del record["restart_drain"]
     for fleet, notice in sorted(record["restart_notices"].items()):
         if notice["status"] != "pending":
             continue
