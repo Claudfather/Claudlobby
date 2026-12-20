@@ -365,8 +365,8 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
     """
     from .active_config import _fingerprint, snapshot_from_plan
     try:
-        if (platform not in ("Linux", "Darwin") or current["fingerprint"] != current_fingerprint
-                or _fingerprint(current) != current_fingerprint or rendered.fingerprint != render_fingerprint):
+        if (current["fingerprint"] != current_fingerprint or _fingerprint(current) != current_fingerprint
+                or rendered.fingerprint != render_fingerprint):
             return "unknown"
         validate_git_units(current["units"], installation)
         candidate = snapshot_from_plan(rendered, installation, rendered.revision)
