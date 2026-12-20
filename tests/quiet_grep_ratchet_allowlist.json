@@ -11,7 +11,7 @@
   "harness/rehearse-briefing-timer.sh": 2,
   "harness/rehearse-permissions-ladder.sh": 5,
   "harness/rehearse-staged-claude-update.sh": 7,
-  "harness/validate-bot-change.sh": 108,
+  "harness/validate-bot-change.sh": 106,
   "library/skills/shopify/test.sh": 2,
   "tests/test_idle_markers.sh": 2,
   "tests/test_pane_send_verified.sh": 3,
