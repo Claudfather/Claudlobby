@@ -828,6 +828,21 @@ def test_assignment_delivery_records_intent_then_sends_once_even_after_task_clos
     assert b"Private assignment body" not in path.read_bytes()
 
 
+def _interrupted_recording(monkeypatch, failure, call):
+    """Interrupt one call's recording; ``lost_ack`` commits the batch first."""
+    emit = messages.emit_batch
+
+    def interrupt(*args, **kwargs):
+        if failure == "lost_ack":
+            emit(*args, **kwargs)
+        raise RuntimeError("interrupted recording")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(messages, "emit_batch", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted recording"):
+            call()
+
+
 @pytest.mark.parametrize("failure", ["before_commit", "lost_ack", "legacy"])
 def test_assignment_delivery_preserves_first_committer_on_resume(estate, monkeypatch, failure):
     ctx, route, package, conn, _, assignment = _manager_delivery(estate)
@@ -849,17 +864,7 @@ def test_assignment_delivery_preserves_first_committer_on_resume(estate, monkeyp
         send(None)
         expected = None
     else:
-        emit = messages.emit_batch
-
-        def interrupt(*args, **kwargs):
-            if failure == "lost_ack":
-                emit(*args, **kwargs)
-            raise RuntimeError("interrupted recording")
-
-        with monkeypatch.context() as patch:
-            patch.setattr(messages, "emit_batch", interrupt)
-            with pytest.raises(RuntimeError, match="interrupted recording"):
-                send(first)
+        _interrupted_recording(monkeypatch, failure, lambda: send(first))
         assert not calls
         expected = second if failure == "before_commit" else first
 
@@ -1026,17 +1031,7 @@ def test_human_reply_records_the_committing_session_and_replays(estate, monkeypa
         return messages.record_reply_to_human(selected, package, MessageBody("Session answer"),
             request_id=request_id, parent_message_id=parent)
     if failure:
-        emit = messages.emit_batch
-
-        def interrupt(*args, **kwargs):
-            if failure == "lost_ack":
-                emit(*args, **kwargs)
-            raise RuntimeError("process interrupted")
-
-        with monkeypatch.context() as patch:
-            patch.setattr(messages, "emit_batch", interrupt)
-            with pytest.raises(RuntimeError, match="process interrupted"):
-                call(reply)
+        _interrupted_recording(monkeypatch, failure, lambda: call(reply))
     else:
         call(reply)
     original = _receipt(route, request_id).intent

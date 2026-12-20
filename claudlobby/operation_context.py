@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextlib import closing
+from dataclasses import replace
 import os
 from pathlib import Path
 import pwd
@@ -167,8 +168,7 @@ def bind_task_context(destination: Context, *, origin: Context | None = None,
                 caller = callers[origin.bot_id]
             if _host_uid(root) != host_uid:
                 raise OperationContextError("host identity changed during operation resolution")
-            return TaskOperationContext(destination, host_uid, fleet_uid, caller, bots, caller_fleet_uid,
-                                        session_uid=caller_session_uid() if origin is not None else None)
+            return TaskOperationContext(destination, host_uid, fleet_uid, caller, bots, caller_fleet_uid)
     except (OSError, sqlite3.Error) as exc:
         raise OperationContextUnavailableError("existing Plane identity registry is unavailable") from exc
 
@@ -315,7 +315,8 @@ def resolve_task_mutation_context(*, root: Path | None = None, fleet: str | None
     """
     destination, origin = _selected_task_contexts(root=root, fleet=fleet, package=package)
     if origin is not None:
-        return bind_task_context(destination, origin=origin, operator_alias=operator_alias)
+        ctx = bind_task_context(destination, origin=origin, operator_alias=operator_alias)
+        return replace(ctx, session_uid=caller_session_uid())
     alias = operator_alias if operator_alias is not None else _local_operator_alias()
     try:
         return bind_task_context(destination, operator_alias=alias)

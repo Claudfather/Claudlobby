@@ -292,6 +292,18 @@ def test_caller_session_uid_reads_only_the_measured_agent_cli_env():
         assert caller_session_uid({} if raw is None else {"CLAUDE_CODE_SESSION_ID": raw}) is None
 
 
+def test_registry_manager_binding_ignores_the_ambient_session(estate, monkeypatch):
+    from dataclasses import replace
+    from claudlobby.operation_context import bind_task_context
+
+    root, _, _ = estate
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "unrelated-session")
+    selected, origin = resolve_operation_scope(root=root, fleet="origin", package=source_package())
+    assert origin is None
+    manager = replace(selected, bot_id=selected.fleet.manager)
+    assert bind_task_context(selected, origin=manager).session_uid is None
+
+
 def test_generated_origin_binds_the_callers_session_uid(estate, monkeypatch):
     from claudlobby.plane.ids import derive_session_uid
     root, _, _ = estate
