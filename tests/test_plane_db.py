@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from claudlobby.plane.db import connect, db_path
+from claudlobby.plane.db import connect, connect_ro, db_file, db_path
 from claudlobby.plane.migrations import SCHEMA_USER_VERSION, migrate
 from tests.plane_setup import initialize_plane
 
@@ -22,6 +23,22 @@ def test_db_path_shape(tmp_path: Path):
     p = db_path(tmp_path)
     assert p == tmp_path / "state" / "plane" / "plane.db"
     assert p.parent.is_dir()
+
+
+@pytest.mark.parametrize("name", ["floor%20one", "floor?one", "floor#one"])
+def test_connect_ro_reads_the_literal_path(tmp_path, monkeypatch, name):
+    monkeypatch.chdir(tmp_path)
+    for root in ("floor one", name):
+        with closing(connect(db_path(tmp_path / root))) as db:
+            db.execute("CREATE TABLE marker (name TEXT)")
+            db.execute("INSERT INTO marker VALUES (?)", (root,))
+
+    with closing(connect_ro(db_file(Path(name)))) as db:
+        assert db.execute("SELECT name FROM marker").fetchone()[0] == name
+        assert db.execute("PRAGMA query_only").fetchone()[0] == 1
+        db.execute("PRAGMA query_only = 0")  # The file itself must still be read-only.
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            db.execute("DELETE FROM marker")
 
 
 def test_pragmas(conn):

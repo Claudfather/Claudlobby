@@ -56,7 +56,8 @@ def connect_ro(path: Path, *, timeout: float = 5.0) -> sqlite3.Connection:
     # device or FIFO is an unavailable database, never an empty host. Refuse
     # before SQLite can block on a special file; emit retains its spool path.
     try:
-        mode = Path(path).stat().st_mode
+        path = Path(path).absolute()
+        mode = path.stat().st_mode
     except FileNotFoundError:
         raise
     except OSError as exc:
@@ -71,7 +72,7 @@ def connect_ro(path: Path, *, timeout: float = 5.0) -> sqlite3.Connection:
         raise error from exc
     if not stat.S_ISREG(mode):
         raise sqlite3.OperationalError("unable to open database file: not a regular file")
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=timeout)
+    conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=timeout)
     conn.row_factory = sqlite3.Row
     register_instant_key(conn)
     conn.execute("PRAGMA query_only = 1")
