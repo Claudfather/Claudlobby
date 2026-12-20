@@ -547,6 +547,10 @@ def test_staged_unit_comparison_requires_owned_empty_host_tree(staging_case, pla
 def test_staged_unit_comparison_requires_every_timer_tree_with_other_units_present(staging_case, tmp_path, platform):
     case = staging_case
     installation = case.package.installation
+    # The primary fleet writes both manifests with headers only.
+    enrolled = {name: {"enroll": True} for name in config._load_system_defaults()["defaults"]["jobs"]}
+    case.paths.fleet_yaml.write_text(case.paths.fleet_yaml.read_text().replace(
+        "channels: []", f"channels: []\n    jobs: {json.dumps(enrolled)}"))
     external = _fleet(case.root, tmp_path / "vault/fleets/other", "other", case.package)
     original = external.fleet_yaml.read_text()
     authored = original.replace("channels: []", """channels: []
@@ -590,15 +594,34 @@ def test_staged_unit_comparison_requires_every_timer_tree_with_other_units_prese
 
     # Leave the declarations intact and omit one complete family at a time.
     morning = "com.other.briefing-other-worker-morning"
-    for stem in (morning, "com.other.code-audit-sweep", "com.other.keepalive", "com.other.extra"):
+    for stem in (morning, "com.other.code-audit-sweep", "com.other.keepalive", "com.other.extra",
+                 "com.other.weekly-worker-restart"):
         missing = deepcopy(plan)
         files = _changes(missing)[template.parent].after["files"]
         assert morning.encode() in missing.blob(files["BRIEFING_EXPECTED"]["sha256"])
-        assert b"com.other.keepalive" in missing.blob(files["DORMANT"]["sha256"])
+        assert all(key in missing.blob(files["DORMANT"]["sha256"])
+                   for key in (b"com.other.keepalive", b"com.other.weekly-worker-restart"))
         for suffix in (".service", ".timer", ".plist"):
             del files[stem + suffix]
         missing.effects["units"] = [row for row in plan.effects["units"] if Path(row["source"]).stem != stem]
         assert_incomplete(missing)
+
+    primary = case.paths.runtime_fleet / "timers"
+    assert all(row["enroll"] for row in current["units"] if row["fleet"] == "primary")
+    for name in ("DORMANT", "BRIEFING_EXPECTED"):
+        for directory in (primary, template.parent):
+            missing = deepcopy(plan)
+            del _changes(missing)[directory].after["files"][name]
+            assert_incomplete(missing)
+        # A real, intact blob with the wrong membership is still incomplete.
+        wrong = deepcopy(plan)
+        _changes(wrong)[template.parent].after["files"][name] = _changes(plan)[primary].after["files"][name]
+        assert_incomplete(wrong)
+        blob = plan.directory / "files" / _changes(plan)[template.parent].after["files"][name]["sha256"]
+        original_bytes = blob.read_bytes()
+        blob.write_bytes(b"truncated")
+        assert compare(current, plan) == "unknown"
+        blob.write_bytes(original_bytes)
 
     # Real job removal and roster changes have complete evidence on both sides.
     shutil.rmtree(plan.directory)
@@ -611,6 +634,29 @@ def test_staged_unit_comparison_requires_every_timer_tree_with_other_units_prese
     external.fleet_yaml.write_text(original + "    extra-worker: {expertise: [stage-role]}\n")
     added = config_staging.render_git_configuration([case.paths, external], revision=case.package.source_revision)
     assert compare(after_removal, added) == "changed"
+
+
+@pytest.mark.parametrize("timers", [False, True])
+def test_staged_unit_comparison_sweep_can_share_a_default_basename(staging_case, monkeypatch, timers):
+    case = staging_case
+    defaults = deepcopy(config._load_system_defaults())
+    defaults["defaults"]["jobs"] = {}
+    monkeypatch.setattr(config, "_load_system_defaults", lambda: defaults)
+    manifest = case.paths.fleet_yaml
+    source = manifest.read_text().replace("system_defaults:\n", f"system_defaults:\n    timers: {timers}\n")
+    manifest.write_text(source.replace("channels: []", """channels: []
+    jobs:
+      code-audit-sweep: {script: "$CLAUDLOBBY_NATIVE_DIR/code-audit-sweep.sh"}""")
+        + "  sweep: {enabled: true, owner_bot: primary-worker, repos: [example/project]}\n")
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    files = _changes(plan)[case.paths.runtime_fleet / "timers"].after["files"]
+    assert {name for name in files if name.endswith(".timer")} == {"com.primary.code-audit-sweep.timer"}
+    assert ("DORMANT" in files) == timers
+    current = snapshot_from_plan(plan, case.package.installation, plan.revision)
+    for platform in ("Linux", "Darwin"):
+        assert _compare_staged_git_units(current, plan, platform, installation=case.package.installation,
+                                         current_fingerprint=current["fingerprint"],
+                                         render_fingerprint=plan.fingerprint) == "same"
 
 
 @pytest.mark.parametrize("disabled", [None, "enabled", "timers"])

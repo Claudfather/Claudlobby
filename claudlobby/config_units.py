@@ -365,7 +365,7 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
     """
     import yaml
     from .active_config import _validate_snapshot, snapshot_from_plan
-    from .composer import LEAF_MANAGER_GATED_JOBS, job_failed_template
+    from .composer import LEAF_MANAGER_GATED_JOBS, _timers_manifest_text, job_failed_template
     try:
         if current["fingerprint"] != current_fingerprint or rendered.fingerprint != render_fingerprint:
             return "unknown"
@@ -389,6 +389,7 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
             # Every Git entry has a service and plist. Linux also needs one
             # timer per scheduled job and one failure template per such fleet.
             families = {"Linux": {}, "Darwin": {}}
+            scheduled = {fleet: {} for fleet in contexts}
             required_linux, declared_linux = set(), set()
             for row in snapshot["units"]:
                 if row["admission"] is None:
@@ -399,29 +400,11 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
                 if row["admission"]["mode"] == "oneshot":
                     required_linux.add(stem + ".timer")
                     if row["scope"] == "fleet":
+                        scheduled[row["fleet"]][row["admission"]["unit"]] = row["enroll"]
                         prefix = contexts[row["fleet"]].fleet.service_prefix
                         required_linux.add(str(Path(stem).with_name(job_failed_template(prefix))))
             if families["Linux"] != families["Darwin"] or required_linux != declared_linux:
                 return "unknown"
-            expected = {host_timers}
-            for fleet, ctx in contexts.items():
-                directory = ctx.paths.runtime_fleet / "timers"
-                expected.add(str(directory))
-                # The merged defaults include the reader's inherited jobs.
-                # Only names in this frozen declaration prove membership.
-                explicit = set()
-                if ctx.fleet.system_defaults.enabled and ctx.fleet.system_defaults.timers:
-                    declaration = yaml.safe_load(snapshot["fleets"][fleet]["fleet"].encode())["fleet"]
-                    explicit.update((declaration.get("defaults") or {}).get("jobs") or {})
-                    if not ctx.fleet.leaf_manager_bots():
-                        explicit.difference_update(LEAF_MANAGER_GATED_JOBS)
-                explicit.update(f"briefing-{bot_id}-{slot}" for bot_id, bot in ctx.fleet.bots.items()
-                                if bot.briefing for slot in bot.briefing.slots)
-                if ctx.fleet.sweep_enabled():
-                    explicit.add("code-audit-sweep")
-                if any(str(directory / f"{ctx.fleet.service_prefix}.{job}.timer") not in required_linux
-                       for job in explicit):
-                    return "unknown"
             timers = {}
             owned = set()
             for output in snapshot["owned_outputs"]:
@@ -431,6 +414,48 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
                 elif state["kind"] == "tree" and Path(target).name == "timers":
                     timers[target] = state["files"]
                     owned.update(str(Path(target) / name) for name in state["files"] if name.endswith(suffixes))
+            expected = {host_timers}
+            for fleet, ctx in contexts.items():
+                directory = str(ctx.paths.runtime_fleet / "timers")
+                expected.add(directory)
+                files = timers[directory]
+                jobs = scheduled[fleet]
+                prefix = ctx.fleet.service_prefix
+                briefings = {f"{prefix}.briefing-{bot_id}-{slot}" for bot_id, bot in ctx.fleet.bots.items()
+                             if bot.briefing for slot in bot.briefing.slots}
+                independent = briefings.copy()
+                if ctx.fleet.sweep_enabled():
+                    independent.add(f"{prefix}.code-audit-sweep")
+                if not independent <= jobs.keys():
+                    return "unknown"
+                # The merged defaults include the reader's inherited jobs.
+                # Only names in this frozen declaration prove membership.
+                explicit = set()
+                if ctx.fleet.system_defaults.enabled and ctx.fleet.system_defaults.timers:
+                    declaration = yaml.safe_load(snapshot["fleets"][fleet]["fleet"].encode())["fleet"]
+                    explicit.update((declaration.get("defaults") or {}).get("jobs") or {})
+                    if not ctx.fleet.leaf_manager_bots():
+                        explicit.difference_update(LEAF_MANAGER_GATED_JOBS)
+                    if any(f"{prefix}.{job}" not in jobs for job in explicit):
+                        return "unknown"
+                elif jobs.keys() != independent or "DORMANT" in files:
+                    return "unknown"
+                # Even header-only manifests are required when composed.
+                manifests = {}
+                if jobs:
+                    manifests["BRIEFING_EXPECTED"] = briefings
+                    # A default job can share the independent sweep's basename.
+                    dormant = {name for name, enrolled in jobs.items() if not enrolled}
+                    if explicit or jobs.keys() - independent or dormant or "DORMANT" in files:
+                        manifests["DORMANT"] = dormant
+                if files.keys() & {"DORMANT", "BRIEFING_EXPECTED"} != manifests.keys():
+                    return "unknown"
+                for name, units in manifests.items():
+                    digest = hashlib.sha256(_timers_manifest_text(name, units).encode()).hexdigest()
+                    if files[name]["sha256"] != digest:
+                        return "unknown"
+                    if snapshot is candidate:
+                        rendered.blob(digest)
             if timers.keys() != expected or rows.keys() != owned:
                 return "unknown"
             if not rows and (contexts or timers[host_timers]):
