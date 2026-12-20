@@ -197,9 +197,41 @@ def test_inventory_and_equipment_endpoints(tmp_path):
     miss = client.get("/api/equipment",
                       params={"alias": f"bot:{FLEET}/nobody"}).json()
     assert miss["state"] == "idle"
-    assert "config plan --release" in miss["remediation"]
-    assert "host activate <plan-id> --install-directory" in miss["remediation"]
+    assert "plane registry --verify" in miss["remediation"]
+    assert "host activate" not in miss["remediation"]
     assert "data" not in miss
+
+
+def test_the_no_keyframe_hints_name_only_commands_the_parser_knows(tmp_path, capsys):
+    import re
+    import shlex
+
+    import pytest
+    from fastapi.testclient import TestClient
+
+    from claudlobby.__main__ import main
+    from claudlobby.plane.view import create_app
+
+    root = _root(tmp_path)
+    _seed(root)
+    miss = TestClient(create_app(root, package=source_package())).get(
+        "/api/equipment", params={"alias": f"bot:{FLEET}/nobody"}).json()
+    bare = _root(tmp_path / "bare")          # a plane that recorded no fleet keyframe
+    initialize_plane(bare)
+    org = TestClient(create_app(bare, package=source_package())).get("/api/org").json()
+    assert org["state"] == "idle"
+    page = (Path(__file__).resolve().parent.parent / "claudlobby/plane/ui/app.js").read_text()
+    no_bots = re.search(r'"no bots keyframed yet[^"]*"', page)
+    assert no_bots, "the inventory page's no-bots hint moved"
+    for where, hint in (("equipment", miss["remediation"]), ("org", org["remediation"]),
+                        ("page", no_bots.group(0))):
+        commands = re.findall(r"`claudlobby ([^`]+)`", hint)
+        assert commands, f"the {where} hint names no command"
+        for command in commands:
+            with pytest.raises(SystemExit) as exit_info:
+                main([*shlex.split(command), "--help"])
+            assert exit_info.value.code == 0, f"the {where} hint names `{command}`, which the parser refuses"
+            capsys.readouterr()
 
 
 def test_absent_db_is_typed_never_zero(tmp_path):

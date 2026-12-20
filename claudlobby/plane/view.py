@@ -2337,11 +2337,11 @@ def create_app(
             return JSONResponse({
                 "state": "idle",
                 "provenance": env.get("provenance", {}),
-                "remediation": f"no current keyframe for {alias} — stage "
-                               "`claudlobby --root <data-root> config plan --release "
-                               "<sealed-release-id>` and activate the returned plan "
-                               "with `claudlobby --root <data-root> host activate "
-                               "<plan-id> --install-directory <native-user-unit-dir>`",
+                "remediation": f"no current keyframe for {alias} — a keyframe is "
+                               "recorded when the host's first team is set up; check "
+                               "the recorded rows against the authored fleet with "
+                               "`claudlobby --root <data-root> --fleet <fleet> "
+                               "plane registry --verify`",
             })
         return JSONResponse(env)
 
@@ -2353,9 +2353,12 @@ def create_app(
         env = envelope(lambda c: org_tree(c, _fleet_scope(c, fleet)))
         if env.get("state") == SOURCE_OK and env.get("data") is None:
             return JSONResponse({"state": "idle", "provenance": env.get("provenance", {}),
-                                 "remediation": "no fleet keyframe yet — stage a config "
-                                                "plan for a sealed release and activate "
-                                                "the returned plan"})
+                                 "remediation": "no fleet keyframe yet — a keyframe is "
+                                                "recorded when the host's first team is "
+                                                "set up; check the recorded rows against "
+                                                "the authored fleet with `claudlobby "
+                                                "--root <data-root> --fleet <fleet> "
+                                                "plane registry --verify`"})
         return JSONResponse(env)
 
     @app.get("/api/utilization")
