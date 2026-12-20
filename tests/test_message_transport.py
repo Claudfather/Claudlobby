@@ -327,7 +327,7 @@ def test_prelaunch_refusal_differs_from_partial_and_timeout_uncertainty(destinat
     package = source_package()
     def must_not_run(*args, **kwargs):
         pytest.fail("invalid input reached the native runner")
-    for message_id, body in ((MSG + "\n", "hi"), (MSG, "has\0null")):
+    for message_id, body in ((MSG + "\n", "hi"), ("", "hi"), (MSG, "has\0null")):
         with pytest.raises(ValueError):
             transport.send(package, destination, message_id=message_id, body=body, runner=must_not_run)
     missing = transport.send(replace(package, native=destination.root / "missing"), destination,

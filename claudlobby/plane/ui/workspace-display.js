@@ -124,6 +124,9 @@ const role = name => {
 };
 const REPORT_KIND = {progress:"Update", completed:"Done", blocked:"Blocked", failed:"Could not finish"};
 const CLASS_KIND = {question:"Question", answer:"Answer"};
+// Nothing shows the message as delivered, and its last sending row says the sending failed.
+const sendingFailed = message => message.delivery !== "delivered"
+  && Array.isArray(message.tx) && message.tx[message.tx.length - 1]?.event === "failed";
 export function stepSummary(message, thread = null) {
   if (!message || !botSide(message.sender_alias) || !botSide(message.recipient_alias)) return null;
   const sender = role(message.sender_short), recipient = role(message.recipient_short), route = `${sender} → ${recipient}`;
@@ -136,9 +139,8 @@ export function stepSummary(message, thread = null) {
     [kind, text] = ["New task", plainSentence(thread?.title) || plainSentence(words)];
   } else [kind, text] = [CLASS_KIND[message.message_class] || null, plainSentence(words)];
   if (!text) text = words ? "Sent a message." : "Content not recorded.";
-  const last = Array.isArray(message.tx) ? message.tx[message.tx.length - 1] : null;
   const trouble = ["truncated", "altered"].includes(message.delivery) ? "Arrived incomplete"
-    : message.delivery !== "delivered" && last?.event === "failed" ? "Not delivered" : null;
+    : sendingFailed(message) ? "Not delivered" : null;
   return {sender, recipient, route, kind, text, trouble, line: `${route}${kind ? ` · ${kind}` : ""}: ${text}${trouble ? ` (${trouble})` : ""}`};
 }
 // A recheck is the core asking the lead about overdue work: an event about the task, never a message from a person.
@@ -156,7 +158,7 @@ export function keyNoticeLine(message) {
   if (message?.emitter !== "key-check" || message.message_class !== "notice") return null;
   const [, ended, key] = /^\[key problem( ended)?\] (.+?) \(/.exec(message.body ?? "") ?? [];
   const what = !key ? "about a key problem" : ended ? `that the problem with ${key} is over` : `that ${key} does not work`;
-  return `${role(message.recipient_short)} was told ${what}.`;
+  return `${role(message.recipient_short)} ${sendingFailed(message) ? "could not be told" : "was told"} ${what}.`;
 }
 const TASK_EVENT = {accepted:"Task accepted", reassigned:"Task handed to another bot", completed:"Task completed"};
 export function taskEventLine(event, title) {

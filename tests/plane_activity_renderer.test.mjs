@@ -751,7 +751,8 @@ test('a key notice is a plain event line in Rooms, never a message from anyone',
   const ended = {...notice, msg_id:'key-end', ingest_seq:2,
     body:'[key problem ended] EXAMPLE_KEY (fleet) works again. Take up the work you paused for it.'};
   const hidden = {...notice, msg_id:'key-hidden', ingest_seq:3, body:null};
-  room.messages = [opened, ended, hidden];
+  const unsent = {...opened, msg_id:'key-unsent', ingest_seq:4, delivery:null, delivery_state:null, tx:[{event:'failed'}]};
+  room.messages = [opened, ended, hidden, unsent];
   room.task_events = [];
   channel.children = [];
   api.focus({bot:'',other:''});
@@ -759,7 +760,8 @@ test('a key notice is a plain event line in Rooms, never a message from anyone',
   const rows = Object.fromEntries(channel.children.map(row=>[row.dataset.key,row]));
   for (const [id, line] of [['key-open', 'Engineer was told that EXAMPLE_KEY does not work.'],
     ['key-end', 'Engineer was told that the problem with EXAMPLE_KEY is over.'],
-    ['key-hidden', 'Engineer was told about a key problem.']]) {
+    ['key-hidden', 'Engineer was told about a key problem.'],
+    ['key-unsent', 'Engineer could not be told that EXAMPLE_KEY does not work.']]) {
     const row = rows[`message:${id}`], classes = row.className.split(' ');
     assert.ok(classes.includes('room-task-event') && !classes.includes('msg'), id);
     assert.equal(row.children[0].textContent, line);
