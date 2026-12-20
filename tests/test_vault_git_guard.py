@@ -52,10 +52,8 @@ def tree(tmp_path):
 
 
 def _run(payload: dict, vault: str | None) -> tuple[int, str]:
-    env = dict(os.environ)
-    if vault is None:
-        env.pop("CLAUDRON_VAULT_PATH", None)
-    else:
+    env = constructed_env()
+    if vault is not None:
         env["CLAUDRON_VAULT_PATH"] = vault
     p = subprocess.run(["bash", str(GUARD)], input=json.dumps(payload),
                        capture_output=True, text=True, env=env, timeout=60)
@@ -69,6 +67,16 @@ def _decision(out: str) -> str | None:
 
 
 # --- the acceptance rows, through the REAL hook -----------------------------
+
+def _check_bash(vault, cwd, command, expected):
+    rc, out = _run({"tool_name": "Bash", "cwd": cwd,
+                    "tool_input": {"command": command}}, vault)
+    assert rc == 0
+    if expected is None:
+        assert out == ""
+    else:
+        assert _decision(out) == expected
+
 
 class TestTheHookEndToEnd:
     def test_checkout_inside_the_vault_is_denied(self, tree):
@@ -95,9 +103,7 @@ class TestTheHookEndToEnd:
     def test_the_same_command_in_a_projects_checkout_is_allowed(self, tree):
         """The twin. A guard that denied this would break every bot's own work."""
         vault, proj = tree
-        rc, out = _run({"tool_name": "Bash", "cwd": proj,
-                        "tool_input": {"command": "git checkout -b x"}}, vault)
-        assert rc == 0 and _decision(out) is None
+        _check_bash(vault, proj, "git checkout -b x", None)
 
     def test_dash_C_into_the_vault_is_denied_from_outside_it(self, tree):
         vault, proj = tree
@@ -113,9 +119,7 @@ class TestTheHookEndToEnd:
 
     def test_a_read_only_command_in_the_vault_is_allowed(self, tree):
         vault, proj = tree
-        _, out = _run({"tool_name": "Bash", "cwd": proj,
-                       "tool_input": {"command": f"git -C {vault} status"}}, vault)
-        assert _decision(out) is None
+        _check_bash(vault, proj, f"git -C {vault} status", None)
 
     def test_claudron_sync_is_allowed(self, tree):
         vault, _ = tree
@@ -126,9 +130,46 @@ class TestTheHookEndToEnd:
     def test_a_bot_with_no_vault_gets_no_decision(self, tree):
         """Nothing to guard, so no claim to make — even on the worst verb."""
         vault, _ = tree
-        _, out = _run({"tool_name": "Bash", "cwd": vault,
-                       "tool_input": {"command": "git reset --hard"}}, None)
-        assert _decision(out) is None
+        _check_bash(None, vault, "git reset --hard", None)
+
+    @pytest.mark.parametrize("cwd, command, expected", [
+        ("project", "git --git-dir={vault}/.git checkout main", "deny"),
+        ("project", "git --work-tree {vault} reset --hard", "deny"),
+        ("vault", "git --git-dir={project}/.git reset --hard", "deny"),
+        ("project", "git --git-dir={project}/.git reset --hard", None),
+        ("vault", "git pull", "deny"),
+        ("vault", "git pull --rebase", "deny"),
+        ("vault", "git pull --ff-only", None),
+        ("project", "git pull --rebase", None),
+        ("vault", "git --work-tree={project} checkout main", "deny"),
+        ("project", "git --work-tree={project} checkout main", None),
+        ("vault", "git --work-tree={project} --git-dir={project}/.git checkout main", None),
+        ("vault", "git --some-future-flag checkout main", "deny"),
+        ("project", "git --some-future-flag checkout main", "deny"),
+        ("vault", "git --no-pager log", None),
+        ("project", "git --super-prefix foo/ --git-dir={vault}/.git reset --hard", "deny"),
+        ("project", "GIT_DIR={vault}/.git git reset --hard", "deny"),
+        ("project", "GIT_WORK_TREE={vault} git checkout main", "deny"),
+        ("project", "GIT_DIR={project}/.git git reset --hard", None),
+        ("project", "GIT_DIR={vault}/.git git status", None),
+        ("project", "cd {vault}; git reset --hard", "deny"),
+        ("vault", "cd {project}; git reset --hard", None),
+        ("project", "export GIT_WORK_TREE={vault}; git checkout main", "deny"),
+        ("project", "cd {vault};git reset --hard", "deny"),
+        ("project", "cd {vault}&&git reset --hard", "deny"),
+        ("project", "(cd {vault}; git reset --hard)", "deny"),
+        ("project", "(cd {vault} && git rebase --abort)", "deny"),
+        ("project", "cd {vault}; (git reset --hard)", "deny"),
+        ("project", "pushd {vault}; git reset --hard", "deny"),
+        ("vault", "(cd {project} && git reset --hard)", None),
+        ("project", "(cd {vault}; git status)", None),
+    ])
+    def test_effective_repository_through_the_hook(self, tree, cwd, command, expected):
+        # The command is hook input only. None means leave the tool call untouched.
+        vault, project = tree
+        (Path(vault) / ".git").mkdir()
+        paths = {"vault": vault, "project": project}
+        _check_bash(vault, paths[cwd], command.format(**paths), expected)
 
     def test_a_non_Bash_tool_gets_no_decision(self, tree):
         vault, _ = tree
@@ -292,6 +333,11 @@ class TestTheRealHostShape:
         loose.mkdir(parents=True)
         return (os.path.realpath(vault), os.path.realpath(checkout),
                 os.path.realpath(loose))
+
+    def test_hook_allows_branching_only_in_the_nested_checkout(self, nested):
+        vault, checkout, _ = nested
+        _check_bash(vault, checkout, "git switch -c feature", None)
+        _check_bash(vault, vault, "git switch -c feature", "deny")
 
     def test_a_nested_checkout_under_the_vault_is_NOT_the_vault(self, nested):
         vault, checkout, _ = nested
