@@ -469,6 +469,23 @@ def test_session_lists_only_its_own_facts_in_ledger_order(tmp_path):
     assert out.stdout.splitlines() == expected
 
 
+def test_session_lookup_uses_the_literal_root(tmp_path):
+    uid = derive_session_uid("shared")
+    roots = {}
+    for n, name in enumerate(("floor one", "floor%20one"), 1):
+        root = _root(tmp_path / name)
+        wi, asg, _ = _dispatch(root, n, "session-root")
+        emit_batch(root, [{"event_type": "task", "emitter": "session-canary", "fleet": F,
+                           "payload": {"work_item_id": wi, "assignment_id": asg,
+                                       "event": "accepted", "session_uid": uid}}])
+        roots[root] = (wi, asg)
+
+    for root, (wi, asg) in roots.items():
+        result = _run(root, "--session", uid)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.split()[:4] == ["task", wi, asg, "accepted"]
+
+
 def test_session_encodes_each_recipient_in_one_field(tmp_path):
     root = plane_root(tmp_path, initialize=True)
     uid = derive_session_uid("sender", "codex")

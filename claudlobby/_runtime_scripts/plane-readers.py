@@ -29,6 +29,7 @@ import json
 import sqlite3
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 
@@ -86,7 +87,7 @@ OPEN_RETRY_S = 0.25
 
 
 def _open(path: str, readonly_uri: bool) -> sqlite3.Connection:
-    conn = (sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0) if readonly_uri
+    conn = (sqlite3.connect(f"{Path(path).absolute().as_uri()}?mode=ro", uri=True, timeout=2.0) if readonly_uri
             else sqlite3.connect(path, timeout=2.0))
     conn.execute("PRAGMA query_only = 1")
     conn.execute("SELECT 1 FROM identity_registry LIMIT 0")   # the schema is there
