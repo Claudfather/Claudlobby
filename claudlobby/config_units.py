@@ -364,6 +364,7 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
     original rows, including dormant jobs and inherited settings.
     """
     from .active_config import _validate_snapshot, snapshot_from_plan
+    from .composer import job_failed_template
     try:
         if current["fingerprint"] != current_fingerprint or rendered.fingerprint != render_fingerprint:
             return "unknown"
@@ -384,19 +385,22 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
             bots = {(fleet, bot) for fleet, ctx in contexts.items() for bot in ctx.fleet.bots}
             if bots != {(row["fleet"], row["bot"]) for row in rows.values() if row["scope"] == "bot"}:
                 return "unknown"
-            # Every Git entry has a service and plist. Exactly the oneshot
-            # entries also have a timer. Linux templates have neither binding.
+            # Every Git entry has a service and plist. Linux also needs one
+            # timer per scheduled job and one failure template per such fleet.
             families = {"Linux": {}, "Darwin": {}}
-            scheduled, timer_stems = set(), set()
+            required_linux, declared_linux = set(), set()
             for row in snapshot["units"]:
+                if row["admission"] is None:
+                    declared_linux.add(row["source"])
+                    continue
                 stem = row["source"].rsplit(".", 1)[0]
-                if row["admission"] is not None:
-                    families[row["platform"]][stem] = tuple(row[key] for key in shared)
-                    if row["admission"]["mode"] == "oneshot":
-                        scheduled.add(stem)
-                elif row["service"] is not None:
-                    timer_stems.add(stem)
-            if families["Linux"] != families["Darwin"] or scheduled != timer_stems:
+                families[row["platform"]][stem] = tuple(row[key] for key in shared)
+                if row["admission"]["mode"] == "oneshot":
+                    required_linux.add(stem + ".timer")
+                    if row["scope"] == "fleet":
+                        prefix = contexts[row["fleet"]].fleet.service_prefix
+                        required_linux.add(str(Path(stem).with_name(job_failed_template(prefix))))
+            if families["Linux"] != families["Darwin"] or required_linux != declared_linux:
                 return "unknown"
             expected = {host_timers}
             expected.update(str(ctx.paths.runtime_fleet / "timers") for ctx in contexts.values())

@@ -563,11 +563,15 @@ def test_staged_unit_comparison_requires_every_timer_tree_with_other_units_prese
     assert compare(current, plan) == "same"
     bot_file = next(Path(row["source"]) for row in current["units"]
                     if row["platform"] == platform and row["bot"] == "other-worker")
-    for target in (host, case.paths.runtime_fleet / "timers", external.runtime_fleet / "timers", bot_file):
-        # Remove one tree or one bot's platform file and its matching declarations.
+    template = external.runtime_fleet / "timers" / composer.job_failed_template("com.other")
+    for target in (host, case.paths.runtime_fleet / "timers", template.parent, bot_file, template):
+        # Remove one tree or file and its matching declarations.
         units = [row for row in plan.effects["units"] if not Path(row["source"]).is_relative_to(target)]
         missing = replace(plan, effects={**plan.effects, "units": units},
                           changes=tuple(c for c in plan.changes if c.target != str(target)))
+        if target == template:
+            missing = deepcopy(missing)
+            del _changes(missing)[template.parent].after["files"][template.name]
         incomplete = snapshot_from_plan(missing, installation, missing.revision)
         assert compare(current, missing) == "unknown"
         assert compare(incomplete, plan) == "unknown"
@@ -701,6 +705,11 @@ def test_stage_refuses_incomplete_timer_compose_before_replacing_live_tree(
     plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
     staged = _files(plan, _changes(plan)[live])
     assert "com.primary.keepalive.timer" not in staged
+    assert composer.job_failed_template("com.primary") not in staged
+    current = snapshot_from_plan(plan, case.package.installation, plan.revision)
+    assert _compare_staged_git_units(current, plan, "Linux", installation=case.package.installation,
+                                     current_fingerprint=current["fingerprint"],
+                                     render_fingerprint=plan.fingerprint) == "same"
     assert _tree(live) == before
 
 
