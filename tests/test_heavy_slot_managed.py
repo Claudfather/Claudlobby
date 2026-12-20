@@ -13,10 +13,14 @@ from types import SimpleNamespace
 import pytest
 
 from tests.conftest import constructed_env, load_lib_module
-from tests.test_heavy_slot_render import EX_REFUSED, EX_STOPPED, WRAPPER, _record
+from tests.test_heavy_slot_render import EX_REFUSED, EX_STOPPED, WRAPPER, _last_line, _record
 from tests.test_heavy_slot_render import pages, rs, stub_chromium, user_scope  # noqa: F401
 
 managed = load_lib_module("heavy-slot-managed")
+
+# A busy runner can be slow to start the browser; no other refusal gets a second try.
+SLOW_BROWSER = ("heavy-slot: NOT RUN: the render could not start: "
+                "Chromium did not open its private DevTools endpoint in time")
 
 
 @pytest.mark.parametrize("stream", ["stdout", "stderr"])
@@ -383,13 +387,20 @@ with socket.socket() as allowed, socket.socket() as denied:
         return subprocess.run([str(WRAPPER), "run", "--profile", "render", *args],
                               cwd=project, env=rs.env, capture_output=True, text=True, timeout=60)
 
+    def start(*args):
+        """A render that starts the browser: try once more when it was only slow to."""
+        result = render(*args)
+        if result.returncode == EX_REFUSED and _last_line(result.stderr) == SLOW_BROWSER:
+            result = render(*args)
+        return result
+
     (rs.state / "require-script-page").touch()
     legacy_marker = project / "legacy-ran"
     refused = render("--", "/usr/bin/touch", str(legacy_marker))
     assert refused.returncode == EX_REFUSED and "--page" in refused.stderr, refused.stderr
     assert not legacy_marker.exists()
 
-    connected = render("--page", page, "--", node, client.name, denied)
+    connected = start("--page", page, "--", node, client.name, denied)
     if connected.returncode == EX_REFUSED and "No usable sandbox!" in connected.stderr:
         # Distinguish an independently unusable host sandbox from a regression in
         # the managed launcher. Run stock Chromium in a separate offline namespace,
@@ -418,6 +429,6 @@ with socket.socket() as allowed, socket.socket() as denied:
     assert any(row.startswith(f"http://127.0.0.1:{denied_port} (") for row in _record(rs)["refused"])
 
     marker = project / "without-cdp"
-    stopped = render("--page", "about:blank", "--", "/usr/bin/touch", str(marker))
+    stopped = start("--page", "about:blank", "--", "/usr/bin/touch", str(marker))
     assert stopped.returncode == EX_STOPPED and marker.exists(), stopped.stderr
     assert _record(rs)["stop"]["line"] == "reach"

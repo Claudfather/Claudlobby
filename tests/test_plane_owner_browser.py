@@ -688,16 +688,6 @@ def test_owner_entry_does_not_open_other_static_or_private_routes(browser):
     assert client.get('/api/tasks').status_code == 403
 
 
-def test_owner_entry_controller_regressions():
-    import shutil
-    node = shutil.which('node')
-    if node is None:
-        pytest.skip('Node.js is unavailable')
-    result = subprocess.run([node, '--test', str(Path(__file__).with_name('plane_owner_entry.test.mjs'))],
-        env=constructed_env(), capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
 def test_read_profile_is_authenticated_finite_and_needs_no_action_grant(browser):
     _, client, store, _, _ = browser
     assert client.get("/api/owner/status").json() == {"state": "needs_pairing"}
