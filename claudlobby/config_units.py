@@ -375,6 +375,7 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
         # Snapshot validation binds each row to an output. Check the converse
         # for direct bot files and timer trees, excluding skill and tool assets.
         suffixes = (".plist",) if platform == "Darwin" else (".service", ".timer")
+        shared = ("scope", "phase", "fleet", "bot", "working_directory", "enroll", "admission")
         host_timers = str(installation.data_root / "runtime/_host/timers")
         for snapshot, rows in ((current, before), (candidate, after)):
             # Validation binds each present bot row to its exact native file.
@@ -382,6 +383,15 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
             contexts = _validate_snapshot(snapshot, installation)
             bots = {(fleet, bot) for fleet, ctx in contexts.items() for bot in ctx.fleet.bots}
             if bots != {(row["fleet"], row["bot"]) for row in rows.values() if row["scope"] == "bot"}:
+                return "unknown"
+            # Every Git entry has a service and plist at the same path stem.
+            # Only Linux templates and separately validated timers lack admission.
+            families = {"Linux": {}, "Darwin": {}}
+            for row in snapshot["units"]:
+                if row["admission"] is not None:
+                    stem = row["source"].rsplit(".", 1)[0]
+                    families[row["platform"]][stem] = tuple(row[key] for key in shared)
+            if families["Linux"] != families["Darwin"]:
                 return "unknown"
             expected = {host_timers}
             expected.update(str(ctx.paths.runtime_fleet / "timers") for ctx in contexts.values())
@@ -396,8 +406,7 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
                     owned.update(str(Path(target) / name) for name in state["files"] if name.endswith(suffixes))
             if timers.keys() != expected or rows.keys() != owned:
                 return "unknown"
-            # One absent platform cannot establish an empty host.
-            if not rows and (snapshot["fleets"] or snapshot["units"] or timers[host_timers]):
+            if not rows and (contexts or timers[host_timers]):
                 return "unknown"
         return "same" if before == after else "changed"
     except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError, OverflowError):

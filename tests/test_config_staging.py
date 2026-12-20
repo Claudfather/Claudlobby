@@ -413,6 +413,37 @@ def test_staged_unit_comparison_includes_dormant_jobs_and_membership(unit_public
                                          render_fingerprint=plan.fingerprint) == "changed"
 
 
+@pytest.mark.parametrize("platform", ["Linux", "Darwin"])
+def test_staged_unit_comparison_requires_both_members_of_a_job_family(staging_case, platform):
+    case = staging_case
+    installation = case.package.installation
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    current = snapshot_from_plan(plan, installation, plan.revision)
+
+    def compare(snapshot, staged):
+        return _compare_staged_git_units(snapshot, staged, platform, installation=installation,
+                                         current_fingerprint=snapshot["fingerprint"],
+                                         render_fingerprint=staged.fingerprint)
+
+    partial = deepcopy(plan)
+    members = [row for row in partial.effects["units"] if row["platform"] == platform
+               and Path(row["source"]).stem == "com.primary.weekly-worker-restart"]
+    assert members and all(row["enroll"] is False for row in members)
+    for row in members:
+        row["enroll"] = True
+    assert compare(current, partial) == "unknown"
+
+    # Remove the plist or the service with its timer, leaving all other jobs.
+    files = _changes(partial)[case.paths.runtime_fleet / "timers"].after["files"]
+    for row in members:
+        partial.effects["units"].remove(row)
+        del files[Path(row["source"]).name]
+    incomplete = snapshot_from_plan(partial, installation, partial.revision)
+    assert compare(current, partial) == "unknown"
+    assert compare(incomplete, plan) == "unknown"
+    assert compare(incomplete, partial) == "unknown"
+
+
 def test_staged_unit_comparison_uses_the_placed_schedule_for_one_platform(unit_publication, monkeypatch):
     paths, current, before = unit_publication
     original = composer._calendar_seconds
