@@ -173,8 +173,7 @@ def test_a_bash_command_naming_a_github_server_is_still_checked_as_bash(tmp_path
     command = 'echo "mcp__github-app__x"; gh issue comment 1 --body "thanks @worker-2"'
     out = _guard(tmp_path, {"tool_name": "Bash", "tool_input": {"command": command}})
     new = json.loads(out)["hookSpecificOutput"]["updatedInput"]["command"]
-    assert "@worker-2" not in new
-    assert "thanks worker-2" in new and "`" not in new
+    assert new == command.replace("@", "")
 
 
 def test_a_server_that_is_not_github_is_left_alone(tmp_path):
@@ -193,7 +192,6 @@ def _bash(command):
 @pytest.mark.parametrize("command", [
     'gh pr comment 1 --body "thanks @worker-2"',
     'gh pr comment 1 --body "cc @example-reviewer"',
-    'echo "mcp__github-app__x"; gh pr comment 1 --body "thanks @worker-2"',
     'gh api repos/o/r/issues/1/comments \\\n  -f body="thanks @worker-2"',
 ])
 def test_bash_writes_remove_the_sigil_without_adding_backticks(tmp_path, command):
