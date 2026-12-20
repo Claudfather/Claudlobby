@@ -301,3 +301,101 @@ def test_open_problems_returns_only_open_ones_oldest_first(run):
 def test_a_fleet_the_plane_has_never_seen_has_an_empty_record(run):
     record = kp.read_record(run.root, "never-seen")
     assert record == kp.Record({}, {}, {}, {})
+
+
+def test_a_key_notice_is_recorded_before_it_is_typed_and_its_bot_can_verify_it(run, monkeypatch):
+    import hashlib
+
+    from claudlobby import message_context, message_queries, message_transport
+    from claudlobby.plane.emit_api import emit_batch
+    from claudlobby.task_operations import TaskActor, TaskOperationContext
+
+    def wire(body):
+        return "sha256:" + hashlib.sha256(body.encode()).hexdigest()
+
+    seen = []  # _deliver swallows an assert raised inside send, so keep what it saw
+
+    def send(package, destination, *, message_id, body, **kwargs):
+        with ro(run.root) as conn:  # the row as the Plane held it when the text was typed
+            found = conn.execute("SELECT sender_alias, message_class, recipient_alias, body"
+                                 " FROM communications WHERE msg_id=?", (message_id,)).fetchone()
+        seen.append((message_id, found and tuple(found), body))
+        return message_transport.TransportOutcome("submitted", wire(body), len(body.encode()), 0)
+
+    monkeypatch.setattr(message_context, "_transport", lambda context, bot: SimpleNamespace(session=bot))
+    monkeypatch.setattr(message_transport, "send", send)
+    kp.report(run.context, check(row(result="rejected")), now=at(), notify=run.notify)
+    kp.report(run.context, check(row(result="works")), now=at(hours=1), notify=run.notify)
+
+    assert len(seen) == 2 and seen[0][0] != seen[1][0]
+    assert "[key problem]" in seen[0][2] and "[key problem ended]" in seen[1][2]
+    for message_id, found, body in seen:
+        assert found == ("system:key-check", "notice", f"bot:{FLEET}/worker", body)
+    with ro(run.root) as conn:
+        host, fleet = conn.execute("SELECT host_uid, fleet_uid FROM communications WHERE msg_id=?",
+                                   (seen[0][0],)).fetchone()
+        uid, = conn.execute("SELECT uid FROM identity_registry WHERE kind='actor' AND alias=?",
+                            (f"bot:{FLEET}/worker",)).fetchone()
+    ctx = TaskOperationContext(run.context, host, fleet, TaskActor(uid, f"bot:{FLEET}/worker"), {})
+    for message_id, _, body in seen:
+        emit_batch(run.root, [{"event_type": "transmission", "emitter": "dispatch-in-hook", "fleet": FLEET,
+                               "payload": {"msg_id": message_id, "attempt_no": 1, "carrier": "tmux",
+                                           "destination": "worker", "state": "received",
+                                           "received_bytes": len(body.encode()),
+                                           "received_sha256": wire(body)}}])
+        receipt = message_queries.receipt(ctx, message_id)
+        assert (receipt.receipt_observation, receipt.integrity_verdict) == ("received", "delivered")
+        assert receipt.sender.alias == "system:key-check"
+
+
+def test_a_key_notice_the_plane_cannot_record_is_typed_without_a_receipt_id(run, monkeypatch):
+    import sqlite3
+
+    from claudlobby import message_context, message_transport
+    from claudlobby.plane import emit_api
+
+    real_emit, sent = emit_api.emit_batch, []
+
+    def emit(root, raws, **kwargs):
+        if any(r["event_type"] == "communication" for r in raws):
+            raise sqlite3.OperationalError("database is locked")
+        return real_emit(root, raws, **kwargs)
+
+    def send(package, destination, *, message_id, body, **kwargs):
+        sent.append(message_id)
+        return message_transport.TransportOutcome("submitted")
+
+    monkeypatch.setattr(message_context, "_transport", lambda context, bot: SimpleNamespace(session=bot))
+    monkeypatch.setattr(message_transport, "send", send)
+    monkeypatch.setattr(emit_api, "emit_batch", emit)
+    result = kp.report(run.context, check(row(result="rejected")), now=at(), notify=run.notify)
+    assert sent == [None]
+    assert "worker: submitted, not recorded (OperationalError)" in result.sent
+
+
+@pytest.mark.parametrize("status, proof", [
+    ("failed", (None, None)),
+    ("unknown", ("sha256:" + "0" * 64, 7)),
+], ids=["failed", "unknown"])
+def test_a_key_notice_that_did_not_go_out_is_recorded_as_what_happened(run, monkeypatch, status, proof):
+    from claudlobby import message_context, message_transport
+
+    seen = []
+
+    def send(package, destination, *, message_id, body, **kwargs):
+        seen.append(message_id)
+        if status == "failed":
+            return message_transport.TransportOutcome("failed", reason="the session could not be reached")
+        return message_transport.TransportOutcome("unknown", wire_sha256=proof[0], wire_bytes=proof[1])
+
+    monkeypatch.setattr(message_context, "_transport", lambda context, bot: SimpleNamespace(session=bot))
+    monkeypatch.setattr(message_transport, "send", send)
+    result = kp.report(run.context, check(row(result="rejected")), now=at(), notify=run.notify)
+
+    assert f"worker: {status}" in result.sent
+    assert len(seen) == 1
+    with ro(run.root) as conn:
+        found = conn.execute("SELECT event, json_extract(detail, '$.wire_sha256'),"
+                             " json_extract(detail, '$.wire_bytes') FROM events"
+                             " WHERE kind='transmission' AND msg_id=?", (seen[0],)).fetchall()
+    assert [tuple(r) for r in found] == [(status, *proof)]

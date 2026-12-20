@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { plainSentence, stepSummary, recheckLine, taskEventLine, permissionDecisionLine }
+import { plainSentence, stepSummary, recheckLine, keyNoticeLine, taskEventLine, permissionDecisionLine }
   from '../claudlobby/plane/ui/workspace-display.js';
 
 const WI = 'wi_' + '7c49237648024792b1601909d10f6d6a', ASG = 'asg_' + 'fb9c2a0d49d34e6294fc8c570bd36f4b';
@@ -121,7 +121,7 @@ const esc = v => String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;'
 function room() {
   const make = () => ({ children: [], dataset: {}, attrs: {}, set innerHTML(v) { this.html = v; }, get innerHTML() { return this.html; },
     append(...n) { this.children.push(...n); }, setAttribute(k, v) { this.attrs[k] = v; } });
-  const c = { document: { createElement: make }, permissionDecisionLine, stepSummary, recheckLine, taskEventLine, ago: () => 'now',
+  const c = { document: { createElement: make }, permissionDecisionLine, stepSummary, recheckLine, keyNoticeLine, taskEventLine, ago: () => 'now',
     nudgeReason: () => null, humanSender: m => /^(?:[a-z][a-z0-9-]{0,31}::)?human:/.test(m.sender_alias), roomParticipant: (m, side, proof, label) => esc(label),
     roomAddress: (m, side) => m[side + '_short'], viewerSide: () => false, bodyBlock: m => `<div class="body">${esc(m.body_words)}</div>`, deliveryLine: () => '',
     esc, threadTitle: t => t.title || '', renderSafeMarkdownIn: () => {}, openSteps: new Set() };

@@ -59,6 +59,17 @@ def test_one_call_preserves_stdin_and_rejects_ambient_shell_and_trace_controls(d
     assert env["TMUX_TMPDIR"] == env["TMPDIR"] == str(destination.tmux_tmpdir)
 
 
+def test_a_text_with_no_recorded_message_is_sent_with_an_empty_receipt_id(destination):
+    calls = []
+    def runner(command, **kwargs):
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(command, 0,
+            f"transport-v1\tinvoked\ntransport-v1\tresult\t0\t{HASH}\t5\n".encode(), b"")
+    result = transport.send(source_package(), destination, message_id=None, body="hello", runner=runner)
+    assert result.status == "submitted" and len(calls) == 1
+    assert calls[0]["env"]["PLANE_MSG_ID"] == "" and calls[0]["input"] == b"hello"
+
+
 def test_private_bash_wrapper_passes_hostile_text_as_data_once(destination, tmp_path):
     # Test collaborator replaces only bot_tmux_send, not its chunk algorithm.
     # Bash itself executes the production wrapper; no native tmux is invoked.

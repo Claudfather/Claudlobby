@@ -150,6 +150,14 @@ export function recheckLine(message, thread = null) {
   const title = taskName(thread?.title);
   return `${role(message.recipient_short)} was asked for an update on ${title ? `“${title}”` : "an open task"}.`;
 }
+// A key notice is the hourly key check telling a bot to pause work or take it up again: an event, never a message from
+// a person. Its recording door alone tells it apart, so a notice whose text is not shown is an event line too.
+export function keyNoticeLine(message) {
+  if (message?.emitter !== "key-check" || message.message_class !== "notice") return null;
+  const [, ended, key] = /^\[key problem( ended)?\] (.+?) \(/.exec(message.body ?? "") ?? [];
+  const what = !key ? "about a key problem" : ended ? `that the problem with ${key} is over` : `that ${key} does not work`;
+  return `${role(message.recipient_short)} was told ${what}.`;
+}
 const TASK_EVENT = {accepted:"Task accepted", reassigned:"Task handed to another bot", completed:"Task completed"};
 export function taskEventLine(event, title) {
   const subject = taskName(title);
