@@ -45,8 +45,11 @@ def signed(fixture, config, **changes):
 
 
 @pytest.fixture
-def entry(connected_http):
-    app, access, identity, _, profile = connected_http
+def entry(connected_http, monkeypatch):
+    from claudlobby.plane import owner_read_entry
+
+    app, access, identity, clock, profile = connected_http
+    monkeypatch.setattr(owner_read_entry, "time", SimpleNamespace(time=lambda: clock[0]))
     binding = access.workspace().active_binding(OWNER)
     peer = ConnectorPeer(SERVICE)
     access.connected().connector.replace(None, peer=peer, expected_binding=binding)
