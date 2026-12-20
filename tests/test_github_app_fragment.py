@@ -66,8 +66,13 @@ class TestFragmentContract:
         # runtime expansion — never baked to an absolute path.
         mcp = compose_mcp_json(_bot(), _paths())
         server = mcp["mcpServers"]["github-app"]
-        assert server["command"] == "/bin/sh"
-        joined = " ".join(server["args"])
+        # Every local server starts through the connector launcher (#3399, 1d);
+        # the fragment's own command follows `--`, and needs no key the entry
+        # names, so a bot whose App values live in the host file still starts.
+        assert Path(server["command"]).name == "connector-launch.py"
+        args = server["args"]
+        assert args[:2] == ["github-app", "--"] and args[2] == "/bin/sh"
+        joined = " ".join(args)
         assert "${CLAUDLOBBY_NATIVE_DIR}/github-app-mcp-wrapper.py" in joined
         assert str(REPO_ROOT) not in joined, "anchor must not be baked at compose time"
 

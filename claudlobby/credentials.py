@@ -39,8 +39,8 @@ THE VISIBILITY TRAP, which this module used to have and now reports on. It read
 `Paths.env_file` — the FLEET `.env` when one exists, else the ROOT one, never
 both — and called that "the tier this fleet reads". The runtime reads FOUR, so
 a credential in `~/.env` was reported "absent from every tier" while the bot
-resolved it fine at boot. `claudlobby/_runtime_scripts/creds-check.sh` had the mirror bug (it read root
-while being invoked per-fleet).
+resolved it fine at boot. The old shell credential probe, since replaced by `key_checks.py`
+(#3400), had the mirror bug (it read root while being invoked per-fleet).
 
 Resolution now goes through `Paths.env_resolved`, the same door the runtime
 answers from, and every finding names the tier the value actually came from.
@@ -147,8 +147,8 @@ class DeclarationsUnreadable(RuntimeError):
 def declared_by_bot(name: str, bot, paths) -> list:
     """The credentials one bot declares, each labelled with the surface declaring it.
 
-    The one walk for this question (#2968). The daily credential check
-    (`credential_check.fleet_declarations`) reads it, and so do the reconcile
+    The one walk for this question (#2968). The hourly key check
+    (`key_checks.check_fleet`) reads it, and so do the reconcile
     and the doctor (`declared_for_fleet`), so they cannot count two different
     sets for the same bot again. Its records are `mcp_resolve.RequiredVar`s,
     and it reads the four surfaces the composer registers
@@ -167,7 +167,7 @@ def declared_by_bot(name: str, bot, paths) -> list:
     - `telegram.token_env`: the variable holding the bot's Telegram token,
       labelled `telegram/<bot>`, unless it names the channel plugin's own
       `TELEGRAM_BOT_TOKEN`, whose home is the channel's own `.env`; the
-      composer skips that one too. The daily check has a Telegram check of its
+      composer skips that one too. The key check has a Telegram check of its
       own for each channel bot, which reads no declaration, so this one adds
       no second Telegram row there.
 
@@ -204,7 +204,7 @@ def declared_by_bot(name: str, bot, paths) -> list:
 def declared_for_fleet(fleet, paths) -> tuple[list[Declaration], set[str]]:
     """(declarations, equipped integration names), via the SHIPPED resolver.
 
-    Declarations come from `declared_by_bot`, the walk the daily check reads
+    Declarations come from `declared_by_bot`, the walk the key check reads
     too (#2968), which reaches the library through `mcp_resolve.required_vars`,
     never through a private scan of it. That is not a stylistic preference —
     the first version of this module regex-scraped `${VAR}` out of MCP

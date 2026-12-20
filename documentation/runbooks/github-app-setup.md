@@ -173,10 +173,11 @@ so a non-canonically-cased clone (`acmebot` for `AcmeBot`) falls back to the ope
   back to the operator identity.
 
 The credential **values** (`GITHUB_APP_*`, Step 4) live in the fleet `.env`. They *can* sit at
-the host tier (`~/.env`) so several fleets on one box reuse one App's key — but keep the
-**installation id at fleet tier**: every bot on a host shares one git credential cache, and a
-per-bot installation-id override can cross-serve another bot's cached token (the validator
-warns). There is **no single host-level `github_app:`** that flips every fleet on — each
+the host tier (`~/.env`) so several fleets on one box reuse one App's key. Nothing stores an
+App token, so a fleet or a bot with all three of its own App values gets only its own App's
+tokens. Set all three: a value missing from a bot's environment is read from the host's config
+file, which holds whichever App setup last wrote. The daily credential check reads the host,
+root and fleet tiers, not a bot's own values. There is **no single host-level `github_app:`** that flips every fleet on — each
 `fleet.yaml` declares its own.
 
 ## Step 5 — verify (the proofs that matter)
@@ -206,8 +207,9 @@ GH_TOKEN=$(claudlobby host github-app token) gh pr merge --squash <PR#>
 
 Then confirm on github.com that the smoke commit shows the **`my-fleet-bot[bot]`** avatar and
 identity, not your personal account. `claudlobby --fleet <fleet> host credentials reconcile`
-reports declared and resolved App credentials; the daily `creds-check` (or an operator's
-`host credentials check`) probes the App token (`ok` on `/installation/repositories`).
+reports declared and resolved App credentials; the hourly key check (or an operator's
+`host credentials check`) tests the App's key: it signs with it, asks GitHub for an
+installation token and reads the installation's repositories (`works`).
 
 ## The `gh` CLI
 
@@ -246,8 +248,8 @@ To revoke access entirely, uninstall the App from the org (immediate) or delete 
 - **Commits attributed to you, not `<slug>[bot]`** — `github_app.slug` and `bot_user_id` must
   BOTH be set for the composed identity to arm; the validator warns when only one is. Confirm
   the bot restarted after the update was applied.
-- **`creds-check` records the App token as 403** — the installation lacks repository scope
-  (or a secondary rate-limit). Check the App's repository permissions (Step 1).
+- **The key check reports the App's key as `lacks_permission`** — the installation reaches no
+  repository. Check the App's repository permissions (Step 1).
 - **The bot can push to `main`** — the ruleset added the App to the bypass list, or targets
   the wrong branch. Re-check Step 2.
 
@@ -258,7 +260,7 @@ To revoke access entirely, uninstall the App from the org (immediate) or delete 
 | `claudlobby host github-app setup` | one-time validation + config write + prints fleet values via packaged native script |
 | `claudlobby/_runtime_scripts/git-credential-github-app` | the git credential helper (mints the token) |
 | `claudlobby host github-app token` | prints a token for deliberate per-call `gh` use via the private mint helper |
-| `claudlobby/_runtime_scripts/github-app-mcp-wrapper.py` | keeps the GitHub MCP server on a fresh token |
+| `claudlobby/_runtime_scripts/github-app-mcp-wrapper.py` | keeps the GitHub MCP server on a fresh token; a failed App login waits and never starts it as `GITHUB_PAT` (fix the key, then restart the bot) |
 | `library/mcp/github-app.json` | the `mcp: [github-app]` fragment |
 | `library/integrations/github-app.md` | App-mode integration guidance |
 | `documentation/examples/prevent-main-push-ruleset.json` | the branch-protection ruleset |

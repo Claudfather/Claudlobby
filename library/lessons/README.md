@@ -28,7 +28,7 @@
 - **Postmortem-style notes** — "On 2026-04-15 the Railway CLI auth failed silently because the token format changed. Now we always probe with `railway whoami` before any deploy operation."
 - **Empirical workarounds** — "When the Notion MCP returns a 502, retrying immediately fails. Wait 30s before retry."
 - **Subtle bugs in tools we depend on** — "Anthropic API streams sometimes split a tool-use block across two SSE messages; the SDK handles it, but custom parsers must buffer."
-- **Internal incidents that motivated current rules** — "issue #NN: PATs silently expire; `creds-check.sh` was added to surface this within 24h."
+- **Internal incidents that motivated current rules** — "issue #NN: PATs silently expire; the hourly key check was added to surface this within the hour."
 
 ## What does NOT belong here
 

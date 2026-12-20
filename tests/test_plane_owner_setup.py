@@ -5120,8 +5120,11 @@ def test_a_hanging_unattended_finish_is_cut_off_and_the_page_sends_once(setup_au
                 check(SimpleNamespace(caller=SimpleNamespace(uid=ACTOR_UID, alias=alias)),
                       SimpleNamespace(peer=SimpleNamespace(uid=LEAD_UID)))
                 sent.write_text(request_id)  # Committed and reserved before any native effect.
-                subprocess.Popen([sys.executable, "-I", "-c", "import sys, time; time.sleep(1); "
-                                  "open(sys.argv[1], 'w').write('pasted')", str(landed)],
+                # The parent treats existence as completion. Publish only after close.
+                paste = ("import sys, time; from pathlib import Path; time.sleep(1); "
+                         "receipt = Path(sys.argv[1]); pending = receipt.with_suffix('.tmp'); "
+                         "pending.write_text('pasted'); pending.replace(receipt)")
+                subprocess.Popen([sys.executable, "-I", "-c", paste, str(landed)],
                                  stdin=subprocess.DEVNULL, start_new_session=True)  # As the transport's _run.
             time.sleep(60)  # A send that never returns.
 

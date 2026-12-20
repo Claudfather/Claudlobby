@@ -450,3 +450,14 @@ def test_a_failed_message_write_alerts_the_managers_own_chat_too(
     assert (available, result.telegram.status) == (True, "carrier_accepted")
     sender = tmp_path / "home" / ".claude/channels/telegram-manager"
     assert _targets(context) == [f"-1004444444444|{sender}|"]
+
+
+def test_a_manager_only_notice_reaches_the_lead_and_never_the_owners_chat(private_alert):  # noqa: F811
+    context, package, manager, tier = private_alert
+    result = send_fleet_notification(context, package, manager, message="Your team is back.",
+                                     event="team_restarted", request_id=REQUEST, at=AT,
+                                     trusted_tiers=tier, channels=("manager",))
+    assert result.manager.status == "submitted"
+    assert (result.telegram.status, result.telegram.reason) == ("unconfigured", "not_requested")
+    assert "Your team is back." in (context.paths.root / "manager-capture").read_text()
+    assert not (context.paths.root / "telegram-capture").exists()

@@ -158,7 +158,7 @@ In the [Tailscale admin console](https://login.tailscale.com), rename the device
 
 ## Phase 5: Install Node + Claude Code
 
-`jq` is also required here — several `claudlobby/_runtime_scripts/` scripts (dispatch, reconcile-fleet, creds-check, etc.) depend on it for JSON parsing.
+`jq` is also required here — several `claudlobby/_runtime_scripts/` scripts (dispatch, reconcile-fleet, etc.) depend on it for JSON parsing.
 
 ```bash
 brew install node jq
@@ -272,6 +272,7 @@ brew install mosh
 | SSH still asks for password after `ssh-copy-id` | You might be SSH'd into the mini already. Check your prompt — run `exit` and try from your laptop |
 | Mini sleeps and becomes unreachable | Re-run the `pmset` commands from Phase 1.2; check with `pmset -g` |
 | Hostname doesn't resolve from laptop | Use IP directly, or install Tailscale CLI on laptop for MagicDNS |
+| An operator command refuses with "operator ancestry could not be verified" and a hint about loaded jobs whose ownership could not be observed | On a Mac this can happen while Spotlight indexes. The command already reads again for a few seconds; wait a moment and retry |
 
 ---
 

@@ -137,7 +137,9 @@ def register_release_subparsers(sub, *, stdio_only=False):
     hosts = host.add_subparsers(dest="host_command", required=True)
     if stdio_only:
         return _register_operator_stdio(hosts)
-    listing = hosts.add_parser("list", help="List known hosts offline, optionally scoped to a published fleet")
+    listing = hosts.add_parser(
+        "list", help="List known hosts offline, optionally scoped to a published fleet",
+        description="List hosts offline. A configured route says nothing about approval or reachability.")
     listing.add_argument("--json", action="store_true", help="One schema-1 result object")
     listing.set_defaults(func=lazy(".host_list"), public_command="host.list")
     backup = hosts.add_parser("backup", help="Create, inspect or restore an owner-managed private recovery bundle")
@@ -215,7 +217,7 @@ def register_release_subparsers(sub, *, stdio_only=False):
     reconcile.add_argument("--json", action="store_true", help="One schema-1 result object")
     reconcile.set_defaults(func=_dispatch_host_credentials, public_command="host.credentials.reconcile")
     check = credential_actions.add_parser(
-        "check", help="Run the selected fleet's credential probe and transition alerts once")
+        "check", help="Test every key the selected fleet's bots need, record the answers and send what they call for")
     check.add_argument("--json", action="store_true", help="One schema-1 result object")
     check.set_defaults(func=_dispatch_host_credentials, public_command="host.credentials.check")
     channels = hosts.add_parser("channels", help="Inspect or explicitly approve managed channel plugins")

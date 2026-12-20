@@ -205,16 +205,15 @@ Instagram Professional (Business/Creator) account access — profile and account
 
 ### Google Analytics
 
-Read-only GA4 reporting — sessions, users, channels, and on-site behavior for a single pinned property, authenticated with a service-account key (no OAuth, no browser). **Read-only by design:** the server exposes six read-only tools and nothing else.
+Read-only GA4 reporting — sessions, users, channels, funnels, realtime activity and on-site behavior — through Google's own server, authenticated with a service-account key (no OAuth, no browser). Each call names its property, and a bot can read exactly the properties the service account is a Viewer on. **Read-only by design:** the server's three write tools exist only when it is started with `--allow-write` or `ANALYTICS_MCP_ALLOW_WRITE`, which the fragment never sets, and a bot is granted its ten read tools.
 
 ```json
 {
   "google-analytics": {
     "command": "uvx",
-    "args": ["--from", "google-analytics-mcp", "ga4-mcp-server"],
+    "args": ["--from", "analytics-mcp==1.1.1", "analytics-mcp"],
     "env": {
-      "GOOGLE_APPLICATION_CREDENTIALS": "/abs/path/to/ga4-service-account.json",
-      "GA4_PROPERTY_ID": "123456789"
+      "GOOGLE_APPLICATION_CREDENTIALS": "/abs/path/to/ga4-service-account.json"
     }
   }
 }
@@ -223,11 +222,11 @@ Read-only GA4 reporting — sessions, users, channels, and on-site behavior for 
 **Setup:**
 1. Enable both the **GA4 Data API** and **GA4 Admin API** on a GCP project.
 2. Create a service account and download its JSON key.
-3. Add the service account as **Viewer** on the GA4 property (GA4 Admin → Property Access Management — a property grant, separate from GCP IAM).
-4. Find the numeric property ID (GA4 Admin → Property Settings) — it is **not** the `G-XXXXXXXXXX` measurement ID wired into the storefront; accounts often hold more than one look-alike property, so confirm it against the property's data-stream measurement ID before wiring it.
-5. Set `GA4_SA_KEY_PATH` and `GA4_PROPERTY_ID` in the fleet `.env`.
+3. Find the property to read (GA4 Admin → Property Settings shows its numeric ID, which is **not** the `G-XXXXXXXXXX` measurement ID wired into the storefront). Accounts often hold more than one look-alike property, so confirm it against the property's data-stream measurement ID.
+4. Add the service account as **Viewer** on that property, and only on the properties bots should read (GA4 Admin → Property Access Management — a property grant, separate from GCP IAM).
+5. Set `GA4_SA_KEY_PATH` in the fleet `.env`.
 
-See [library/integrations/google-analytics.md](../library/integrations/google-analytics.md) for the full walkthrough and gotchas.
+Before #3398's fork F17 this connector ran a third-party server that took the property from `GA4_PROPERTY_ID`; that variable now does nothing and can be deleted. See [library/integrations/google-analytics.md](../library/integrations/google-analytics.md) for the full walkthrough and gotchas.
 
 ### Google Search Console
 
@@ -237,7 +236,7 @@ Read-only Google Search Console access — organic search queries, pages, impres
 {
   "google-search-console": {
     "command": "uvx",
-    "args": ["--from", "mcp-search-console", "mcp-search-console"],
+    "args": ["--from", "mcp-search-console==0.6.0", "mcp-search-console"],
     "env": {
       "GSC_CREDENTIALS_PATH": "/abs/path/to/gsc-service-account.json",
       "GSC_SKIP_OAUTH": "true",
@@ -315,25 +314,6 @@ Manage containers on the Pi — list, start, stop, logs, images.
 **The `docker` group is root by another name.** A member can start a container that mounts `/` and act as root inside it, so once your user joins, every bot on the host has root, whatever the `sudo` rules say. Docker's [post-install notes](https://docs.docker.com/engine/install/linux-postinstall/) give the same warning, and the README's [Safety model](../README.md#safety-model) lists the other rights a bot inherits from your account. The alternative is [rootless Docker](https://docs.docker.com/engine/security/rootless/), which runs the daemon as your user, so a container gets no more than your account has. Its socket is not at `/var/run/docker.sock`, so check that the server finds it before you rely on it.
 
 ## Productivity
-
-### Spotify
-
-Playback control, search, playlists, queue management.
-
-```json
-{
-  "spotify": {
-    "command": "npx",
-    "args": ["-y", "@modelcontextprotocol/server-spotify"],
-    "env": {
-      "SPOTIFY_CLIENT_ID": "your_client_id",
-      "SPOTIFY_CLIENT_SECRET": "your_client_secret"
-    }
-  }
-}
-```
-
-**Setup:** [developer.spotify.com](https://developer.spotify.com) → Create app → copy Client ID/Secret. First run triggers OAuth.
 
 ### Granola (Meeting Transcripts)
 
@@ -429,7 +409,7 @@ Specialist bots with domain focus:
 ### Full-Stack Bots (6+ MCP servers)
 
 Manager/assistant bots with broad capabilities:
-- **Personal assistant:** GitHub + Notion + Gmail + Calendar + Home Assistant + Slack + Spotify + Docker
+- **Personal assistant:** GitHub + Notion + Gmail + Calendar + Home Assistant + Slack + Docker
 
 ### Resource Impact
 

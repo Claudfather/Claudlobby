@@ -2,17 +2,23 @@
 # Bot keepalive — restart dead sessions, log idle state.
 # Usage: keepalive.sh /path/to/bot/dir
 #
-# IMPORTANT: this script does NOT press Enter on idle panes EXCEPT for two gated
-# paths below, the reload and the compaction. Pressing Enter at an empty prompt
-# submits any "ghost" text — including Claude Code's greyed-out auto-completion
-# suggestions — which causes the bot to act on input the user never typed. Both
-# paths are safe because each types a FIXED slash command as the first input,
-# then Enter (so Enter submits that command, never ghost text). The reload path
+# IMPORTANT: this script does NOT press Enter on idle panes EXCEPT for three
+# gated paths below, the reload, the compaction and the recovery prompt.
+# Pressing Enter at an empty prompt submits any "ghost" text — including Claude
+# Code's greyed-out auto-completion suggestions — which causes the bot to act on
+# input the user never typed. Each path is safe because it types FIXED text as
+# the first input, then Enter (so Enter submits that text, never ghost text).
+# The recovery prompt (work_resume_tick) is typed once, for a turn a restart
+# cut off (data/.interrupted, written by start-bot.sh). The reload path
 # fires ONLY when a fleet reload is pending (data/.reload-pending) and the pane
 # is confirmed IDLE: the single activation point for Mechanism 1 of the fleet
 # update lifecycle (reload-fleet.sh marks bots; keepalive performs the /reload at
 # the next idle tick). The compaction path (compact_tick, #1053) types /compact
-# ONLY for a pending request (data/.compact-request), once its guards hold.
+# ONLY for a pending request (data/.compact-request), once its guards hold. The
+# later press (held_press_tick, #3041) types nothing: it presses ONE Enter, once
+# per message, into a box holding one tracked delivery whose own Enter did not
+# take, seen the same at two looks at least 60 s apart, so the Enter submits
+# that delivery's text, never ghost text.
 
 set -euo pipefail
 
@@ -216,8 +222,9 @@ restart_bot_service() {
     fi
     # Distinguish a failed output redirect from the selected action status:
     # if the log cannot open, svc_kick never ran and must not license fallback.
+    # Both starts below carry their cause, watchdog, into bot_session_started.
     {
-        svc_kick "$BOT_DIR" _keepalive_before_restart "${BOT_SERVICE:-}" "$BOT_NAME" || rc=$?
+        CLAUDLOBBY_START_CAUSE=watchdog svc_kick "$BOT_DIR" _keepalive_before_restart "${BOT_SERVICE:-}" "$BOT_NAME" || rc=$?
     } 3>&1 4>&2 >>"$LOG" 2>&1 || output_rc=$?
     if [ "$output_rc" -ne 0 ]; then return "$output_rc"; fi
     if [ "$SVC_KICK_SELECTED" -eq 0 ]; then
@@ -227,7 +234,7 @@ restart_bot_service() {
         fi
         echo "$(ts_iso) RESTART — $_keepalive_restart_reason, falling back to start-bot.sh $BOT_DIR" >> "$LOG"
         emit_keepalive_event "RESTART" "$_keepalive_restart_reason, falling back to start-bot.sh"
-        "$LIB_DIR/start-bot.sh" "$BOT_DIR" >>"$LOG" 2>&1
+        CLAUDLOBBY_START_CAUSE=watchdog "$LIB_DIR/start-bot.sh" "$BOT_DIR" >>"$LOG" 2>&1
     else
         # Unguarded return restores the caller's errexit/ERR-trap boundary
         # after the status capture above; a failed restart remains script_error.
@@ -411,8 +418,8 @@ fi
 #     compaction, and no new session, since it; for a request made at a close,
 #     a context still at or over the floor; and no composed PreCompact hook that
 #     would refuse the first compaction;
-#   - the turn markers (PR 1): the last turn ended COMPACT_TURN_SETTLE_S (10 s)
-#     ago or more, after the last input and the last tool call;
+#   - the turn markers (PR 1): no turn open (data/.turn-open, turn-marker.sh),
+#     and the last turn ended COMPACT_TURN_SETTLE_S (10 s) ago or more;
 #   - the whole screen (pane_compact_ready): no running turn, no menu or dialog,
 #     no text in the box, and a prompt;
 #   - the host's compaction slot (compaction-slot.py): free, and taken.
@@ -453,13 +460,13 @@ _compact_guard() {
 }
 
 # _compact_markers_idle: prints why the turn markers do not say idle, or
-# nothing (rc 0) when the last turn ended long enough ago, after the last input
-# and the last tool call.
+# nothing (rc 0) when no turn is open and the last turn ended long enough ago.
+# The turn-open flag is a prompt or a tool call since the last turn's end
+# (turn-marker.sh, bot-vitals.sh).
 _compact_markers_idle() {
     local ended="$BOT_DIR/data/.turn-ended" e now
     e=$(stat_mtime "$ended" 2>/dev/null) || { printf 'no_turn_end'; return 1; }
-    marker_is_newer "$ended" "$BOT_DIR/data/.turn-input" || { printf 'input_after_turn_end'; return 1; }
-    marker_is_newer "$ended" "$BOT_DIR/data/.last-tool-call" || { printf 'tool_call_after_turn_end'; return 1; }
+    [ ! -e "$BOT_DIR/data/.turn-open" ] || { printf 'turn_open'; return 1; }
     now=$(date +%s)
     if [ "$(( now - e ))" -lt "${COMPACT_TURN_SETTLE_S:-10}" ]; then
         printf 'turn_ended_%ss_ago' "$(( now - e ))"
@@ -632,6 +639,180 @@ compact_tick() {
         "$(epoch_to_iso_utc "$t0")" "$(json_escape "$lease")" "$(json_escape "$ends")" "$data")" \
         "$BOT_DIR" "$BOT_NAME" || true
     echo "$(ts_iso) COMPACT — sent /compact for request $rid (lease $lease until $ends)" >> "$LOG"
+}
+
+# ---------------------------------------------------------------------------
+# The later press (#3041)
+# ---------------------------------------------------------------------------
+# A delivery whose Enter did not take stays in the recipient's box. The send's
+# own repair looks at most twice, within about 22 s of the send
+# (message_operations.repair_held_delivery), and nothing looks again after it.
+# held_press_tick is that later look, on the tick's own capture: a box that
+# holds one tracked delivery (held_later_match) at two looks at least
+# HELD_PRESS_AFTER_S (60) apart, with the same message and the same text, gets
+# ONE Enter. A submitted message leaves the box, so the same box at both looks,
+# and at a third under the pane's send lock just before the key, says the
+# first Enter did not take; the 60 s put the send and its own repair behind it.
+#
+# data/.held-press is the candidate, "<msg_id> TAB <sha> TAB <epoch of the first
+# look>", removed by any tick that does not see the same box. data/.held-pressed
+# lists each message ID pressed, written before its key: one press per message,
+# ever, so a box still held after it stays for input_held's page and a person.
+# No key while a turn runs, at a usage limit, while a compaction lease names the
+# bot, with a client attached, or in a tmux mode a cancel cannot leave
+# (_pane_leave_mode). Each press is a delivery_enter_repaired fleet event whose
+# "phase" is "later".
+#
+# A box taller than the pane, its first rows out of view under a "↑ N more"
+# border, cannot be read whole: it matches as `tail`, never `text`, and only
+# when the box is known to have been empty before the text arrived, as for a
+# chip. data/.box-empty holds the epoch of the last tick whose whole screen
+# pane_compact_ready read as idle with an empty box; data/.held-after-empty is
+# written at data/.held's birth when that stamp is at most
+# HELD_EMPTY_STAMP_MAX_S (150) old, and goes with data/.held. A tail is
+# pressed only with data/.held-after-empty present and no client attached at
+# either look or under the lock.
+_HELD_PRESS="$BOT_DIR/data/.held-press"
+_HELD_PRESSED="$BOT_DIR/data/.held-pressed"
+_BOX_EMPTY="$BOT_DIR/data/.box-empty"
+_HELD_AFTER_EMPTY="$BOT_DIR/data/.held-after-empty"
+
+# _held_press_locked <msg_id> <sha> <row> <needle> <verdict> [<before>]: run
+# under the pane's send lock. Looks again with the tick's <before>, records the
+# press (<row>, read back by <needle>), and presses one Enter (rc 0), or prints
+# "veto <why>" and returns 5.
+_held_press_locked() {
+    local id="$1" sha="$2" row="$3" needle="$4" verdict="$5" before="${6:-}" frame out attached why left=0 since
+    if compaction_lease_left "${FLEET_NAME:-}" "$BOT_NAME" >/dev/null 2>&1; then
+        printf 'veto compacting'; return 5
+    fi
+    frame=$(bot_tmux "$TMUX_SOCKET" capture-pane -t "$TMUX_SESSION" -p 2>/dev/null) \
+        || { printf 'veto capture_failed'; return 5; }
+    out=$(held_later_match "$frame" "$before") || { printf 'veto box_%s' "$out"; return 5; }
+    [ "$out" = "$verdict $id $sha" ] || { printf 'veto box_changed'; return 5; }
+    # A client attached may be a person at the box: no key under their hands.
+    attached=$(bot_tmux "$TMUX_SOCKET" display-message -p -t "$TMUX_SESSION" '#{session_attached}' 2>/dev/null) \
+        || { printf 'veto unreadable'; return 5; }
+    case "$attached" in
+        0) ;;
+        ''|*[!0-9]*) printf 'veto unreadable'; return 5 ;;
+        *) printf 'veto client_attached'; return 5 ;;
+    esac
+    why=$(_pane_leave_mode "$TMUX_SOCKET" "$TMUX_SESSION") || left=$?
+    case "$left" in
+        0) ;;
+        4) printf 'veto %s' "$why"; return 5 ;;
+        *) printf 'veto unreadable'; return 5 ;;
+    esac
+    printf '%s\n' "$id" >> "$_HELD_PRESSED" 2>/dev/null || { printf 'veto record_failed'; return 5; }
+    # The press record is written and read back BEFORE the Enter: a press the
+    # plane cannot show does not happen. The id is spent above, so a record not
+    # committed or not read back means no Enter for this message, ever, and the
+    # box pages as held.
+    since=$(epoch_to_iso_utc "$(( $(date +%s) - 120 ))")
+    fleet_event_commit delivery_enter_repaired keepalive "$row" "$BOT_DIR" "$BOT_NAME" \
+        || { printf 'veto press_record_uncommitted:%s' "$?"; return 5; }
+    fleet_event_recorded delivery_enter_repaired "$needle" "$since" "$BOT_NAME" \
+        || { printf 'veto press_record_unread:%s' "$?"; return 5; }
+    bot_tmux "$TMUX_SOCKET" send-keys -t "$TMUX_SESSION" Enter >/dev/null 2>&1 \
+        || { printf 'veto send_failed'; return 5; }
+}
+
+# held_press_tick: the later press, once per tick with a readable capture. Reads
+# the tick's own verdict ($state) and capture ($pane_content).
+held_press_tick() {
+    local out verdict="" id="" sha="" rec_id="" rec_sha="" rec_at="" now rc=0 why="" row jid before="" attached
+    local after="${HELD_PRESS_AFTER_S:-60}"
+    [ -f "$BOT_DIR/data/.held" ] || { rm -f "$_HELD_PRESS"; return 0; }
+    case "$state" in BUSY|LIMIT) rm -f "$_HELD_PRESS"; return 0 ;; esac
+    # Seen empty right before data/.held began, and no client attached now.
+    if [ -f "$_HELD_AFTER_EMPTY" ]; then
+        attached=$(bot_tmux "$TMUX_SOCKET" display-message -p -t "$TMUX_SESSION" '#{session_attached}' 2>/dev/null) \
+            || attached=""
+        [ "$attached" != 0 ] || before=empty
+    fi
+    out=$(held_later_match "$pane_content" "$before") || { rm -f "$_HELD_PRESS"; return 0; }
+    read -r verdict id sha <<< "$out" || true
+    if [ -f "$_HELD_PRESSED" ] && grep -qxF "$id" "$_HELD_PRESSED" 2>/dev/null; then
+        rm -f "$_HELD_PRESS"; return 0
+    fi
+    now=$(date +%s)
+    if [ -f "$_HELD_PRESS" ]; then
+        IFS=$'\t' read -r rec_id rec_sha rec_at < "$_HELD_PRESS" || true
+    fi
+    case "$rec_at" in ''|*[!0-9]*) rec_id="" ;; esac
+    if [ "$rec_id" != "$id" ] || [ "$rec_sha" != "$sha" ]; then
+        printf '%s\t%s\t%s\n' "$id" "$sha" "$now" > "$_HELD_PRESS" 2>/dev/null || return 0
+        echo "$(ts_iso) HELD-PRESS — the box holds $id unsubmitted; one Enter if a look at least ${after}s later sees the same box" >> "$LOG"
+        return 0
+    fi
+    [ "$(( now - rec_at ))" -ge "$after" ] 2>/dev/null || return 0
+    _held_press_tried=1
+    jid=$(json_escape "$id")
+    printf -v row '{"msg_id":"%s","phase":"later","match":"%s","enters":1,"first_seen":"%s","waited_s":%s}' \
+        "$jid" "$(json_escape "$verdict")" "$(epoch_to_iso_utc "$rec_at")" "$(( now - rec_at ))"
+    why=$(_pane_with_send_lock enter "${HELD_PRESS_LOCK_WAIT_S:-5}" "$TMUX_SOCKET" "$TMUX_SESSION" \
+        _held_press_locked "$id" "$sha" "$row" "\"msg_id\":\"$jid\",\"phase\":\"later\"" "$verdict" "$before") || rc=$?
+    case "$rc" in
+        0)
+            rm -f "$_HELD_PRESS"
+            echo "$(ts_iso) HELD-PRESS — pressed one Enter for $id, first seen held $(( now - rec_at ))s ago; never again for this message" >> "$LOG"
+            ;;
+        5)
+            case "$why" in 'veto box_'*) rm -f "$_HELD_PRESS" ;; esac
+            echo "$(ts_iso) HELD-PRESS — no Enter for $id: ${why#veto }" >> "$LOG"
+            ;;
+        75) echo "$(ts_iso) HELD-PRESS — no Enter for $id: send_lock_busy; looked at again next tick" >> "$LOG" ;;
+        *) echo "$(ts_iso) HELD-PRESS — no Enter for $id: rc $rc" >> "$LOG" ;;
+    esac
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# The recovery prompt for a turn a restart cut off
+# ---------------------------------------------------------------------------
+# start-bot.sh writes data/.interrupted when it resumes a conversation whose
+# last turn was still open (data/.turn-open; see turn-marker.sh). Claude Code
+# closes such a turn itself when it resumes, and does not carry on. On the
+# first IDLE tick that tried nothing else (no reload, no later press),
+# work_resume_tick removes the marker with a plain rm, and only the run whose
+# rm succeeded types: two overlapping runs send once. It types one fixed
+# prompt, with no time in it, through pane_send_verified, idle only. A
+# submitted prompt is work_resume_prompt (notice). A send refused before
+# anything was typed (rc 4: the pane went busy, held text, showed a menu or
+# could not be read) used no attempt: the marker goes back for a later idle
+# tick, with one log line and no page. Any other outcome, or a marker that
+# cannot go back, is the critical work_resume_failed, raised as a FLEET ALERT
+# (the plane, the manager's pane and the alert channel), and nothing sends it
+# again. A tick that tried it types no /compact.
+_WORK_RESUME_PROMPT="Recovery check: a restart cut off your last turn. Before you continue, check what was in flight: a command that may not have finished, a change left half made, a message you meant to send. For anything with an effect outside this machine, check whether it already happened before doing it again. Then carry on. If you cannot tell whether something happened, say so in your next report, or to the operator in your channel if you have no manager."
+
+work_resume_tick() {
+    local rc=0 why
+    if ! rm "$BOT_DIR/data/.interrupted" 2>/dev/null; then
+        echo "$(ts_iso) RESUME-PROMPT — data/.interrupted was not removed (another run took it, or it cannot be removed); no prompt from this run" >> "$LOG"
+        return 0
+    fi
+    _work_resume_tried=1
+    PANE_SEND_IDLE_ONLY=1 pane_send_verified "$TMUX_SOCKET" "$TMUX_SESSION" "$_WORK_RESUME_PROMPT" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        echo "$(ts_iso) RESUME-PROMPT — sent the recovery prompt for the turn a restart cut off" >> "$LOG"
+        emit_fleet_event work_resume_prompt keepalive '{"outcome":"submitted"}' "$BOT_DIR" "$BOT_NAME" || true
+        return 0
+    fi
+    if [ "$rc" -eq 4 ] && { : >"$BOT_DIR/data/.interrupted"; } 2>/dev/null; then
+        echo "$(ts_iso) RESUME-PROMPT — not sent, nothing typed: the pane went busy, held text, showed a menu or could not be read (rc 4); data/.interrupted put back for a later idle tick" >> "$LOG"
+        return 0
+    fi
+    case "$rc" in
+        3) why="typed but not submitted, so it may sit in the input box" ;;
+        4) why="refused before anything was typed, and data/.interrupted could not be put back" ;;
+        75) why="the pane send lock was busy" ;;
+        *) why="a keystroke failed" ;;
+    esac
+    echo "$(ts_iso) RESUME-PROMPT — NOT sent: $why (rc $rc); nothing retries" >> "$LOG"
+    emit_failure_alert "$(dirname "$BOT_DIR")" work_resume_failed \
+        "$BOT_NAME: a restart cut off its last turn, and keepalive could not send its one recovery prompt ($why, rc $rc). Nothing retries: look at its pane, and if it is idle, ask it to check what was in flight and carry on." || true
 }
 
 # ---------------------------------------------------------------------------
@@ -968,7 +1149,8 @@ esac
 # HELD verdict. data/.held-turn, written before data/.held, says a turn was
 # running at that tick; fleet-pulse names it in the page and leaves a running
 # turn to activity_stuck. A capture that failed says nothing about the box, so
-# it changes neither marker.
+# it changes neither marker; it does end the empty stamp below, which only a
+# readable capture renews.
 if [ "$_pane_read" = 1 ]; then
     if pane_is_held "$pane_content" || pane_box_end_held "$pane_content"; then
         if pane_is_busy "$pane_content"; then
@@ -979,11 +1161,37 @@ if [ "$_pane_read" = 1 ]; then
         if [ -f "$BOT_DIR/data/.held" ]; then
             touch "$BOT_DIR/data/.held"
         else
+            # The empty stamp the later press needs for a tail (#3041; see "The
+            # later press"): an earlier tick, recent enough, saw the whole screen
+            # idle with nothing in the box.
+            _box_was_empty=0
+            _box_empty_at=$(cat "$_BOX_EMPTY" 2>/dev/null) || _box_empty_at=""
+            case "$_box_empty_at" in
+                ''|*[!0-9]*) ;;
+                *) [ "$(( $(date +%s) - _box_empty_at ))" -gt "${HELD_EMPTY_STAMP_MAX_S:-150}" ] || _box_was_empty=1 ;;
+            esac
             date +%s > "$BOT_DIR/data/.held"
+            if [ "$_box_was_empty" = 1 ]; then
+                : > "$_HELD_AFTER_EMPTY"
+            else
+                rm -f "$_HELD_AFTER_EMPTY"
+            fi
         fi
-    elif [ -e "$BOT_DIR/data/.held" ] || [ -e "$BOT_DIR/data/.held-turn" ]; then
-        rm -f "$BOT_DIR/data/.held" "$BOT_DIR/data/.held-turn"
+        rm -f "$_BOX_EMPTY"
+    else
+        if [ -e "$BOT_DIR/data/.held" ] || [ -e "$BOT_DIR/data/.held-turn" ] || [ -e "$_HELD_AFTER_EMPTY" ]; then
+            rm -f "$BOT_DIR/data/.held" "$BOT_DIR/data/.held-turn" "$_HELD_AFTER_EMPTY"
+        fi
+        if pane_compact_ready "$pane_content" >/dev/null 2>&1; then
+            date +%s > "$_BOX_EMPTY"
+        else
+            rm -f "$_BOX_EMPTY"
+        fi
     fi
+    # The later press (#3041) reads the box this tick just read.
+    held_press_tick
+else
+    rm -f "$_BOX_EMPTY"
 fi
 
 case "$state" in
@@ -1036,6 +1244,12 @@ case "$state" in
                 echo "$(ts_iso) RELOAD — not submitted; left pending for the next idle tick" >> "$LOG"
             fi
         fi
+        # A turn a restart cut off gets its one recovery prompt (see
+        # work_resume_tick), on a tick that tried no reload and no later press.
+        if [ -f "$BOT_DIR/data/.interrupted" ] && [ -z "${_reload_tried:-}" ] \
+            && [ -z "${_held_press_tried:-}" ]; then
+            work_resume_tick
+        fi
         # Tier-2 Telegram-bridge self-heal — gated OFF by default (F6b). Runs here, on
         # a confirmed-IDLE pane, so a heal bounce never interrupts in-flight work.
         _bridge_heal
@@ -1069,8 +1283,11 @@ case "$state" in
         ;;
 esac
 # #1053: a pending compaction request (see compact_tick), on any tick but a
-# usage limit's or one that tried to type a reload, whatever that send returned.
-if [ "$state" != LIMIT ] && [ -z "${_reload_tried:-}" ]; then
+# usage limit's, one that tried to type a reload, one that tried the later
+# press (#3041) or one that tried the recovery prompt, whatever that send or
+# key returned.
+if [ "$state" != LIMIT ] && [ -z "${_reload_tried:-}" ] && [ -z "${_held_press_tried:-}" ] \
+    && [ -z "${_work_resume_tried:-}" ]; then
     compact_tick
 fi
 _channel_check

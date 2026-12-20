@@ -768,9 +768,7 @@ github_app_conf_path() {
 # The ONE owner of the tokens-never-ride-argv invariant for authed curl calls:
 # the Authorization header rides --config so no credential ever appears in the
 # process table. Callers keep their own curl flags; only header-file assembly
-# generalizes here. Consumers: git-credential-github-app, setup-github-app.sh;
-# creds-check.sh migrates onto this in App-auth P4 rather than copying a
-# sixth instance of the pattern.
+# generalizes here. Consumers: git-credential-github-app, setup-github-app.sh.
 auth_curl_cfg() {
     local cfg h
     cfg="$(safe_mktemp)"
@@ -1314,9 +1312,9 @@ check_tmux_session() {
 # Print the bot's Telegram token, resolved the way start-bot.sh resolves it:
 # bot.conf names the var (TELEGRAM_TOKEN_ENV_NAME); the value lives in the
 # tiered .env chain. Runs in a subshell so the calling env is untouched.
-# Empty output = no token reaches this bot. The ONE resolution shared by
-# bridge_state and creds-check — if they resolved differently, creds-check
-# would validate a token no bot actually runs with. A TELEGRAM_TOKEN_ENV_NAME
+# Empty output = no token reaches this bot. The key check (key_checks.py)
+# resolves the same variable through the same tiers (env_tiers.py), so it never
+# validates a token no bot actually runs with. A TELEGRAM_TOKEN_ENV_NAME
 # that is not a variable name reads no token, as an unset one does, with one
 # line on stderr that does not repeat it (start-bot.sh runs the same case).
 # With --cause it prints, in place of the token, `not_a_name` for such a name
@@ -1353,9 +1351,11 @@ resolve_bot_telegram_token() {
 # The Telegram token a channel state dir holds (its .env TELEGRAM_BOT_TOKEN), read
 # through the shared restricted parser, which strips one outer quote pair as
 # start-bot.sh does (the telegram plugin's own loader keeps a value verbatim).
-# THE reader for a channel dir's token -- tg-post's page path and creds-check's
-# pair check both call it, so the path that pages a human and the check that
-# certifies it cannot read the same file differently (#1771, #1608). In a
+# THE shell reader for a channel dir's token -- tg-post's page path calls it.
+# The key check (key_checks.py) reads the same file through the Python .env
+# reader (dotenv.read), which strips one outer quote pair the same way, so the
+# path that pages a human and the check that certifies it cannot read the file
+# differently (#1771, #1608). In a
 # subshell, so none of the file's other keys reach the caller; the parser's
 # skipped-line warnings are dropped, so a parser that ever quotes a malformed
 # token line again cannot print the token; an unreadable file is simply no
@@ -2492,7 +2492,7 @@ emit_fleet_event() {
     # The fleet: a session's FLEET_NAME, else the timer units' CLAUDLOBBY_FLEET
     # (the composer stamps that one; resolve_bots_dir reads the same pair),
     # else — for a bot-anchored call — the bot's own bot.conf.
-    # A hand-run pre-stop hook carries the bot dir and nothing else.
+    # A door run by hand can carry the bot dir and nothing else.
     local _fleet="${FLEET_NAME:-${CLAUDLOBBY_FLEET:-}}" _kind _subj
     if [ -z "$_fleet" ] && [ -n "$bot_dir" ] && [ -d "$bot_dir" ] && [ "$bot_id" != "fleet" ]; then
         _fleet="$(bot_conf_get "$bot_dir" FLEET_NAME "" 2>/dev/null || true)"
@@ -2527,8 +2527,35 @@ emit_fleet_event() {
         "$_src" "$_key" "$_fleet" "$_utc" "$event_type" "$_kind" "$(json_escape "$_subj")" "$_detail"
     # stderr passes through: a failed or reaped emission is DISCLOSED, that is the contract
     plane_emit_bounded emit_fleet_event "${FLEET_EVENT_EMIT_TIMEOUT_S:-10}" "$_batch"
+    FLEET_EVENT_RC="$PLANE_EMIT_LAST_RC"
     PLANE_EMIT_LAST_RC="$_outer_rc"
     return 0
+}
+
+# fleet_event_commit <type> <source> [data_json] [bot_dir] [bot_id]: the same row
+# as emit_fleet_event, for a caller whose next act must follow a RECORDED row.
+# rc 0 only on the daemon's committed acknowledgement; anything else is not
+# committed and is returned as is: 1 an unarmed plane (PLANE_EMIT_DISABLED=1
+# included), 6 a row staged for replay (pending, not readable yet), any other a
+# failed or reaped emission.
+fleet_event_commit() {
+    FLEET_EVENT_RC=1
+    emit_fleet_event "$@"
+    return "$FLEET_EVENT_RC"
+}
+
+# fleet_event_recorded <type> <needle> <since> <bot_id>: reads the plane back.
+# rc 0 when a fleet event of <type> from the bot, landed after <since> (an ISO
+# instant), holds <needle> in its compact JSON row; 1 when none does; 3 when the
+# plane cannot be read, which is never read as empty.
+fleet_event_recorded() {
+    local type="$1" needle="$2" since="$3" bot="$4" rows
+    local fleet="${FLEET_NAME:-${CLAUDLOBBY_FLEET:-}}"
+    [ -n "$fleet" ] && [ -n "$bot" ] && [ -n "${CLAUDLOBBY_ROOT:-}" ] || return 3
+    rows=$(python3 -S -E "${BASH_SOURCE[0]%/*}/plane-lookup.py" --root "$CLAUDLOBBY_ROOT" --events \
+        --fleet "$fleet" --bot "$bot" --type "$type" --since "$since" 2>/dev/null) || return 3
+    case "$rows" in *"$needle"*) return 0 ;; esac
+    return 1
 }
 
 # _tmux_send_miss <session> <socket> <reason>
@@ -3027,12 +3054,13 @@ _PANE_PASTE_COLLAPSE_MARKER='[Pasted text'
 # gate: a send is only ever LOST into a pane whose TUI has not drawn, and the
 # only caller that injects into a possibly-undrawn TUI is start-bot on a cold
 # boot. Every other caller of pane_send_verified — report-back/dispatch via
-# bot_tmux_send, keepalive's reload, pre-stop-handoff — targets an already
-# running bot whose box exists by definition, so for them the wait is pure
-# downside: an empty capture (a stubbed tmux, a session dying mid-send) is
-# indistinguishable from pre-draw, and waiting it out would block a worker's
-# report-back for the whole budget. Measured the hard way — defaulting this ON
-# put a 45s block on report-back.sh and timed out its contract test.
+# bot_tmux_send, keepalive's reload, bot handoff via pre-stop-handoff.sh
+# --explicit — targets an already running bot whose box exists by definition,
+# so for them the wait is pure downside: an empty capture (a stubbed tmux, a
+# session dying mid-send) is indistinguishable from pre-draw, and waiting it
+# out would block a worker's report-back for the whole budget. Measured the
+# hard way — defaulting this ON put a 45s block on report-back.sh and timed
+# out its contract test.
 _PANE_READY_POLL_S=0.5
 _PANE_READY_TICKS_BOOT=90
 
@@ -3073,6 +3101,12 @@ _PANE_BOX_UNWAITED='unwaited'      # wait not armed — no observation, so no op
 # live defect — folding the two onto one glyph constant means touching a gated
 # SSOT that every idle consumer reads, which does not belong in this change.)
 _PANE_INPUT_GLYPH_RE='^[[:space:]]*(>|❯)'
+# The top border of an input box taller than the pane. Claude Code keeps the
+# box's last rows in view and draws "↑ N more" inside its top border, at the
+# left (the session label sits at the right); the hidden rows above include the
+# prompt line. Matched under LC_ALL=C as bytes: the group keeps the rule
+# glyph's three bytes together (no interval: mawk has none).
+_HELD_MARK_RE='^(─)+ ↑ [0-9]+ more '
 
 # pane_input_region <pane_text>
 # The input-box slice of a captured pane on stdout: the last prompt-glyph line
@@ -3476,7 +3510,8 @@ pane_shows_payload_end() {
 # pane_shows_payload_end accepts them anywhere in the region. That anchor stands
 # in for the glyph. Text that merely contains the payload's end, such as a
 # transcript above a dialog's rule, has other lines between that end and the
-# rule. The tail and the blanks are pane_shows_payload_end's.
+# rule. The tail and the blanks are pane_shows_payload_end's. A box under a
+# "↑ N more" border is read from that border down (_pane_box_end).
 pane_box_end_shows_payload() {
     [ -n "$2" ] || return 1
     _pane_box_end "$1" "$2"
@@ -3484,10 +3519,11 @@ pane_box_end_shows_payload() {
 
 # pane_box_end_held <pane_text>
 # Returns 0 when an input box whose prompt line has scrolled out of the pane
-# holds text: no prompt-glyph line, a rule, and text above it. A send types
-# nothing into such a box (rc 4), as into one pane_is_held reads as held: the
-# box end would show the new payload's end, and its Enter would submit the
-# text already there with it.
+# holds text: no prompt-glyph line (or a "↑ N more" border below every prompt
+# line at column 0), a rule, and text above it. A send types nothing into such
+# a box (rc 4), as into one pane_is_held reads as held: the box end would show
+# the new payload's end, and its Enter would submit the text already there
+# with it.
 pane_box_end_held() {
     _pane_box_end "$1" ""
 }
@@ -3496,11 +3532,19 @@ pane_box_end_held() {
 # The two predicates above in one awk pass, under LC_ALL=C: the glyph (U+276F)
 # and the rule (U+2500, alone on its line, as _held_box_squeezed reads it) are
 # matched as bytes. An empty <payload> asks only whether the box holds text.
+# A "↑ N more" border (_HELD_MARK_RE) starts the box afresh: a glyph-like line
+# above it is transcript and one inside it is a row of the box's text, so
+# neither counts, and a pure rule above it is not the box's. A prompt line at
+# column 0 below the border makes the border transcript: the box is that
+# prompt's, pane_input_region's to read.
 _pane_box_end() {
     printf '%s\n' "$1" | _PANE_PROBE="$2" LC_ALL=C awk \
-        -v re="$_PANE_INPUT_GLYPH_RE" -v floor="$_PANE_MIN_VISIBLE_MATCH" '
+        -v re="$_PANE_INPUT_GLYPH_RE" -v mark="$_HELD_MARK_RE" \
+        -v floor="$_PANE_MIN_VISIBLE_MATCH" '
         function squeeze(s) { gsub(/[ \t\r\n]/, "", s); gsub("\302\240", "", s); return s }
-        $0 ~ re { glyph = 1; exit }
+        $0 ~ mark { mk = 1; glyph = 0; rule = 0; box = ""; next }
+        mk && /^(\342\235\257|>)/ { mk = 0; glyph = 1 }
+        !mk && $0 ~ re { glyph = 1 }
         rule { next }
         { t = $0; gsub("\342\224\200", "", t)
           if (t ~ /^[ \t]*$/ && $0 ~ /\342\224\200/) rule = NR; else box = box $0 }
@@ -4227,22 +4271,28 @@ _pane_utf8_locale() {
 # every row of the box under its first, so a ">" or a quoted glyph that the
 # wrap puts at the start of a row (a quoted line, a redirect, a diff line)
 # cannot start the box here, as it starts pane_input_region's indented match,
-# which the menus and pickers need (#3041). Empty when the box's first line is
-# out of view. The glyph is matched as bytes under LC_ALL=C.
+# which the menus and pickers need (#3041). A box taller than the pane has its
+# first rows, prompt line included, out of view under a "↑ N more" border
+# (_HELD_MARK_RE): the region then starts at that border when it is the lower
+# of the two, so a prompt line in the transcript above cannot start it, and an
+# old border above a box whose prompt line is in view does not either. Empty
+# when neither is in view. Both are matched as bytes under LC_ALL=C.
 _held_box_region() {
-    printf '%s\n' "$1" | LC_ALL=C awk '
-        { line[NR] = $0; if ($0 ~ /^(\342\235\257|>)/) last = NR }
+    printf '%s\n' "$1" | LC_ALL=C awk -v mark="$_HELD_MARK_RE" '
+        { line[NR] = $0; if ($0 ~ /^(\342\235\257|>)/ || $0 ~ mark) last = NR }
         END { if (last) for (i = last; i <= NR; i++) print line[i] }'
 }
 
 # _held_box_squeezed <region>
-# The input box's own text, from _held_box_region's first line (the glyph line)
+# The input box's own text, from _held_box_region's first line (the glyph line;
+# a "↑ N more" border is not text, so the box then starts on the row under it)
 # to the rule drawn under the box, with the glyph and every blank (space, tab,
 # CR, NBSP) removed, so the TUI's wrapping cannot change it. Under LC_ALL=C: the
 # glyph (U+276F) and the rule (U+2500) are matched as bytes on every platform.
 _held_box_squeezed() {
-    printf '%s\n' "$1" | LC_ALL=C awk '
+    printf '%s\n' "$1" | LC_ALL=C awk -v mark="$_HELD_MARK_RE" '
         function squeeze(t) { gsub(/[ \t\r]/, "", t); gsub("\302\240", "", t); return t }
+        NR == 1 && $0 ~ mark { next }
         NR == 1 { sub(/^[ \t]*(\342\235\257|>)/, "") }
         NR > 1 { t = $0; gsub("\342\224\200", "", t)
                  if (t ~ /^[ \t]*$/ && $0 ~ /\342\224\200/) exit }
@@ -4257,17 +4307,22 @@ _held_box_squeezed() {
 # at most two repair Enters, after a receipt wait found no receipt. <before> is
 # what the owner read in the box just before its send (read_box: empty, held or
 # unknown). It reads a capture only; it never sends a key. Prints one verdict; rc
-# 0 only for `text` or `chip`.
+# 0 only for `text`, `chip` or `tail`.
 #
 #   busy        pane_is_busy sees a running turn: Claude Code queues what is typed
 #   not-held    pane_is_held refuses: an empty box, the queued-message hint, a
 #               menu option (an Enter would CHOOSE it), Esc to cancel or go back
+#               (pane_is_held is asked only when the box's prompt line is in view)
 #   not-shown   pane_shows_payload_end refuses: the box does not show this
-#               message's trailer, the end every tracked wire carries (#1236)
+#               message's trailer, the end every tracked wire carries (#1236);
+#               or a box under a "↑ N more" border also hides rows below it
+#               ("↓ N more"), so its end is not in view
 #   glued       text before this message's envelope, a second envelope heading,
 #               or a second message's trailer: an Enter would submit more than
-#               this message
-#   chips       a paste chip beside other text, or more than one chip
+#               this message. Under a "↑ N more" border, any envelope heading in
+#               view: the hidden rows above it hold text
+#   chips       a paste chip beside other text, or more than one chip, or any
+#               chip under a "↑ N more" border
 #   chip-lines  the chip's "+N lines" is not this wire's newline count (one,
 #               before the trailer) nor one more (the CR a swallowed Enter left)
 #   text        the box starts with a Claudlobby envelope and ends with this
@@ -4279,21 +4334,48 @@ _held_box_squeezed() {
 #               recorded as a chip match so a misfire is findable
 #   chip-unproven  one chip, but the box was not seen empty before the send
 #               (<before> held, unknown or absent): it may be an earlier paste
+#   tail        the box's first rows are out of view under its "↑ N more"
+#               border, the rows in view end with this message's trailer, the
+#               only trailer and no envelope heading among them, and <before>
+#               is empty: the same one-held-message rule as for a chip
+#   tail-unproven  that box, but it was not seen empty before the send
+#               (<before> held, unknown or absent)
 held_delivery_match() {
-    local pane="$1" msg_id="$2" before="${3:-}" region box trailer rest lines
+    local pane="$1" msg_id="$2" before="${3:-}" region box trailer rest marked=
     if pane_is_busy "$pane"; then printf busy; return 1; fi
-    if ! pane_is_held "$pane"; then printf not-held; return 1; fi
-    # The box from its own first line. pane_is_held above keeps the indented
-    # anchor of pane_input_region, where a menu draws its pointer.
+    # The box from its own first line, or from the "↑ N more" border of a box
+    # whose first rows are out of view (marked).
     region=$(_held_box_region "$pane")
+    case "$region" in '❯'*|'>'*|'') ;; *) marked=1 ;; esac
+    # pane_is_held keeps the indented anchor of pane_input_region, where a menu
+    # draws its pointer. A marked box has no prompt line for it to read.
+    if [ -z "$marked" ] && ! pane_is_held "$pane"; then printf not-held; return 1; fi
     # Repair Enter requires stronger menu exclusion than a new-send refusal.
     # Even authored exit words are ambiguous here: never choose a dialog.
     case "$region" in
         *'Esc to cancel'*|*'Esc to go back'*) printf not-held; return 1 ;;
     esac
+    box=$(_held_box_squeezed "$region")
+    if [ -n "$marked" ]; then
+        case "$region" in *'↓ '[0-9]*' more'*) printf not-shown; return 1 ;; esac
+        # The chip test reads the squeezed box, and comes before the end test:
+        # the TUI can wrap a chip between "[Pasted" and "text", and
+        # pane_shows_payload_end finds a chip only on one line.
+        case "$box" in *'[Pastedtext#'*) printf chips; return 1 ;; esac
+    fi
     trailer="⟦plane:${msg_id}⟧"
     if ! pane_shows_payload_end "$region" "$trailer"; then printf not-shown; return 1; fi
-    box=$(_held_box_squeezed "$region")
+    if [ -n "$marked" ]; then
+        case "$box" in
+            *"$trailer") ;;
+            *) printf glued; return 1 ;;
+        esac
+        case "${box%"$trailer"}" in
+            *'⟦plane:'*|*'[Claudlobby'*) printf glued; return 1 ;;
+        esac
+        if [ "$before" = empty ]; then printf tail; return 0; fi
+        printf tail-unproven; return 1
+    fi
     case "$box" in
         *'[Pastedtext#'*)
             rest=$(printf '%s' "$box" | LC_ALL=C sed -nE 's/^\[Pastedtext#[0-9]+(\+([0-9]+)lines)?\]$/=\2/p')
@@ -4315,6 +4397,28 @@ held_delivery_match() {
     esac
     printf text
     return 0
+}
+
+# held_later_match <pane_text> [<before>]
+# The look behind keepalive's later press (keepalive.sh, held_press_tick;
+# #3041). keepalive knows no message ID, so the box names one: its text must end
+# with a trailer, and held_delivery_match, given <before>, must read the box as
+# that message's `text` or `tail`. A paste chip never matches, whatever
+# <before> says. Prints "<verdict> <msg_id> <sha>" and returns 0 on a match,
+# <sha> being the squeezed box's sha256_hex32, so two looks can tell the same
+# box from a changed one. Otherwise prints why (no-trailer, or
+# held_delivery_match's verdict) and returns 1. It reads a capture only.
+held_later_match() {
+    local pane="$1" before="${2:-}" box id verdict
+    box=$(_held_box_squeezed "$(_held_box_region "$pane")")
+    id=$(printf '%s' "$box" | LC_ALL=C sed -nE 's/.*⟦plane:(msg_[0-9a-f]+)⟧$/\1/p')
+    if [ -z "$id" ]; then printf no-trailer; return 1; fi
+    verdict=$(held_delivery_match "$pane" "$id" "$before") || { printf '%s' "$verdict"; return 1; }
+    case "$verdict" in
+        text|tail) ;;
+        *) printf '%s' "$verdict"; return 1 ;;
+    esac
+    printf '%s %s %s' "$verdict" "$id" "$(sha256_hex32 "$box")"
 }
 
 # bot_dir_for_session <session> [bots_dir]
@@ -5825,6 +5929,28 @@ plugin_ensure() {
     return 0
 }
 
+# bot_planned_restart <bot_dir> [root]
+# True while an update is stopping this bot to bring it back: the update's marker
+# (<bot_dir>/data/.restarting, one JSON line written by claudlobby/planned_restart.py)
+# is under an hour old and state/update.json still names that update, unfinished.
+# Such a bot is coming back on its own: neither a fault nor a stop to report.
+bot_planned_restart() {
+    local marker="$1/data/.restarting" root="${2:-${CLAUDLOBBY_ROOT:-}}" line="" epoch="" request="" update=""
+    [ -f "$marker" ] && [ -n "$root" ] || return 1
+    line=$(head -n 1 "$marker" 2>/dev/null) || return 1
+    case "$line" in *'"by": "update"'*) ;; *) return 1 ;; esac
+    epoch=$(printf '%s' "$line" | sed -n 's|.*"started_epoch": *\([0-9]\{1,12\}\)[^0-9].*|\1|p')
+    request=$(printf '%s' "$line" | sed -n 's|.*"request_id": *"\([0-9a-f-]\{36\}\)".*|\1|p')
+    [ -n "$epoch" ] && [ -n "$request" ] || return 1
+    local age=$(( $(date +%s) - 10#$epoch ))
+    [ "$age" -ge 0 ] && [ "$age" -lt 3600 ] || return 1
+    # update.json is compact, sorted JSON (git_update.UpdateStore.save); a mismatch reads as no restart.
+    update=$(cat "$root/state/update.json" 2>/dev/null) || return 1
+    case "$update" in *'"request_id":"'"$request"'"'*) ;; *) return 1 ;; esac
+    case "$update" in *'"phase":"done"'*) return 1 ;; esac
+    return 0
+}
+
 # bot_unit_present <bot-name> <bot_dir>
 # True when the bot's host service unit exists (systemd unit file / launchd
 # plist), under BOT_SERVICE from bot.conf or the bare bot name (pre-generate
@@ -6072,6 +6198,81 @@ service_is_crash_looping() {
     fi
     CRASH_LOOP_VERDICT=starting
     return 1
+}
+
+# host_boot_id
+# Prints this boot's ID, or nothing when it cannot be read: the kernel's
+# boot_id on Linux (as host-health-check.sh reads it), kern.bootsessionuuid on
+# macOS through sysctl_bin, because a launchd unit's PATH has no /usr/sbin. The
+# one reader for the supervisor door that notes a start's cause and for
+# start-bot.sh, which compares it with the ID the bot's last start left in
+# data/.spawn. Two IDs are compared for equality only, never by time, so a
+# clock that is wrong at boot cannot make a new boot look old. Always rc 0.
+host_boot_id() {
+    local id="" bin
+    case "$_OS" in
+    Linux) read -r id 2>/dev/null </proc/sys/kernel/random/boot_id || id="" ;;
+    Darwin) bin=$(sysctl_bin 2>/dev/null) && id=$("$bin" -n kern.bootsessionuuid 2>/dev/null) || id="" ;;
+    esac
+    case "$id" in "" | *[!0123456789abcdefABCDEF-]*) return 0 ;; esac
+    printf '%s' "$id"
+}
+
+# start_cause_take <bot_dir>
+# Prints why this start of the bot happened, for start-bot.sh to record in
+# bot_session_started, and removes data/.start-cause. In this order:
+#   1. CLAUDLOBBY_START_CAUSE, when the caller ran start-bot.sh directly, or
+#      the cause the supervisor door wrote into data/.start-cause, when it
+#      carries this boot's ID: a unit runs start-bot.sh with its own fixed
+#      environment, so a caller's variable never reaches it that way;
+#   2. retry, when systemd is retrying a failed start (NRestarts above 0;
+#      Linux only, launchd keeps no such counter);
+#   3. boot, when data/.spawn holds a boot ID other than this one. An empty
+#      or missing one, as the first start after this change leaves it, is not
+#      a boot;
+#   4. unattributed. Never a guess.
+# A cause is one lowercase word; anything else is not a cause. Always rc 0.
+start_cause_take() {
+    local bot_dir="$1" boot noted="" noted_boot="" last_boot="" nr
+    boot=$(host_boot_id)
+    if [ -f "$bot_dir/data/.start-cause" ]; then
+        read -r noted noted_boot 2>/dev/null <"$bot_dir/data/.start-cause" || true
+        rm -f "$bot_dir/data/.start-cause" 2>/dev/null || true
+    fi
+    if _start_cause_word "${CLAUDLOBBY_START_CAUSE:-}"; then
+        printf '%s' "$CLAUDLOBBY_START_CAUSE"
+        return 0
+    fi
+    if [ -n "$boot" ] && [ "$noted_boot" = "$boot" ] && _start_cause_word "$noted"; then
+        printf '%s' "$noted"
+        return 0
+    fi
+    if [ "$_OS" = Linux ] && [ -n "${BOT_SERVICE:-}" ]; then
+        _unit_start_facts "$BOT_SERVICE"
+        nr=$_USF_NRESTARTS
+        case "$nr" in "" | *[!0123456789]*) nr=0 ;; esac
+        if [ "$((10#$nr))" -gt 0 ]; then
+            printf retry
+            return 0
+        fi
+    fi
+    if [ -f "$bot_dir/data/.spawn" ]; then
+        read -r last_boot 2>/dev/null <"$bot_dir/data/.spawn" || true
+    fi
+    if [ -n "$boot" ] && [ -n "$last_boot" ] && [ "$last_boot" != "$boot" ]; then
+        printf boot
+        return 0
+    fi
+    printf unattributed
+    return 0
+}
+
+# _start_cause_word <value>: rc 0 iff <value> is one lowercase ASCII word. The
+# letters are listed, not given as a range: bash 3.2 matches a range in the
+# collation order of the locale.
+_start_cause_word() {
+    case "$1" in "" | *[!abcdefghijklmnopqrstuvwxyz]*) return 1 ;; esac
+    return 0
 }
 
 # systemd_user_bus_available
@@ -6554,7 +6755,7 @@ _emit_fleet_signal() {
     # not system.yaml, which is package-owned and tracked, so a bot name there
     # would commit a fleet-specific value AND make an accidental choice look
     # deliberate to the next reader.
-    # HOST TIER ONLY. A per-fleet job (fleet-pulse, creds-check) passes its fleet
+    # HOST TIER ONLY. A per-fleet job (fleet-pulse, for one) passes its fleet
     # in ExecStart, so its own bots_dir resolves at step 1 and it must keep
     # resolving there -- a declared HOST recipient hijacking a fleet's own manager
     # would be a behaviour change for jobs that were never broken. So the local
@@ -6592,7 +6793,7 @@ _emit_fleet_signal() {
     fi
 
     # Telegram (loudest channel) — the one shared fleet-alert target resolver, so
-    # this path, fleet-pulse escalation, and creds-check all pick the same chat-id.
+    # this path and fleet-pulse escalation pick the same chat-id.
     local chat_id state_dir
     resolve_alert_target "$bots_dir"
     # shellcheck disable=SC2154  # _alert_* are set by resolve_alert_target above
@@ -6833,7 +7034,7 @@ EOF
 
 # resolve_alert_target <bots_dir> [fleet|any] [roster]
 # THE fleet-alert delivery-target resolver, shared by every env-less alert path
-# (fleet-pulse escalation, _emit_fleet_signal, creds-check). It resolves the chat
+# (fleet-pulse escalation, _emit_fleet_signal). It resolves the chat
 # AND its sender -- the channel state dir tg-post reads the token from -- as ONE
 # pair from ONE source (#1771). A chat taken from the env with a token taken from
 # whichever bot a scan found first is how one fleet's alerts went to a group its
@@ -6990,7 +7191,7 @@ _alert_sender_unfit() {
 # taken in alert_sender_order, the fleet manager first: the first whose channel
 # state dir holds the .env tg-post reads its token from, else the first, whose
 # send then fails naming the missing token, as it did before. The roster filter
-# is creds-check's: move-bot leaves a moved bot's old dir behind by default.
+# matters because move-bot leaves a moved bot's old dir behind by default.
 # config.fleet_alert_sender is the same rule at generate time.
 # Sets _alert_sender (the bot dir; empty, returning 1, when none qualifies) and
 # _alert_manager_why: empty when the sender is the fleet manager, else why the

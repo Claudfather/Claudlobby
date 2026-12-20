@@ -192,7 +192,8 @@ class OwnerStdio:
         most one intent: the link intent, ``link_claude``, which is only ever ``true``, or
         the answer intent, ``answer``: ``{"permission_id", "decision"}``, one request's answer;
         or the team intent, ``start_team``: ``{"goal": ...}`` (1 to 2000 code points, well
-        formed, no NUL) to start a team, or ``{}`` to send the goal of one that runs; or the
+        formed, no NUL) to start a team, or ``{}``, which starts a team with no goal or
+        finishes a start that runs, as the computer's state decides; or the
         project intent, ``project``: ``{"intent", "fleet", "name"}``, one change to one team's
         projects. That start alone may be ``START_BYTES`` long. With the answer, team or project
         intent and a null ``update_record`` its ``binding_sha256`` may be null: the intent-first

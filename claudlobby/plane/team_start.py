@@ -14,7 +14,10 @@ card between the two entry points:
   reads ``cleared``.
 
 The finish (``host_owner_setup._card_messages``, through ``StartCard``) applies only what the card
-showed: messages on for this team under the card's name, and the goal sent once to its lead.
+showed: messages on for this team under the card's name, and the goal sent once to its lead. A start
+with no goal (the workspace's Start team) sends nothing on the person's behalf: its team file keeps the
+template's mission, and its lead's first prompt has it greet the person and ask what to work on
+(``commands/setup.py`` ``TEAM_KICKOFF``), once the finish has let them message each other.
 ``team_state`` is the parts read's ``team.start``; ``team_added`` is ``start_state``'s marker. Both
 tables live in the owner's access database, created by the first write.
 """
@@ -234,34 +237,35 @@ def _one_paragraph(goal):
         0x80 <= ord(char) <= 0x9F or char != "\u200d" and unicodedata.category(char) in _UNCARRIED for char in goal)
 
 
-def plan_team(access, goal):
-    """The plan for ``goal``: the operator gate, then clearing, then the refusals, then the plan row
-    and the card. The team is ``first_team_source()``'s, over a new git project the plan names: the
-    first free of ``first-project``, ``first-project-2`` and so on (``project_exists`` when none is).
-    After ``_admitted``'s refusals, a goal the team file cannot carry as one paragraph refuses
-    ``goal_format``.
+def plan_team(access, goal=None):
+    """The plan for ``goal``, or for a team with no goal (None): the operator gate, then clearing,
+    then the refusals, then the plan row and the card. The team is ``first_team_source()``'s, over a
+    new git project the plan names: the first free of ``first-project``, ``first-project-2`` and so on
+    (``project_exists`` when none is). After ``_admitted``'s refusals, a goal the team file cannot
+    carry as one paragraph refuses ``goal_format``.
 
-    The card is composed from the kept bytes in memory: the goal exactly as the team file carries it,
-    the bots, what they can do and ask first, and the project's repository. Writes only the plan row.
-    The answer carries the project's name too, which the start is given back.
+    The card is composed from the kept bytes in memory: the goal exactly as the team file carries it
+    (null for a start with none, whose team file keeps the template's mission), the bots, what they
+    can do and ask first, and the project's repository. Writes only the plan row. The answer carries
+    the project's name too, which the start is given back.
     """
     from ..commands import operator_context
     from .owner_setup import PLAN_SECONDS, managed_setup
-    from .starter_team import composed_team, first_team_source, written_goal
+    from .starter_team import composed_team, first_team_source, goalless, written_goal
     root = access.root
     operator_context.require_operator_context(root)
     source = first_team_source()
     package = managed_setup(root)
     with _planning(root):
         _admitted(access, package, _clear(access, package.installation))
-        if not _one_paragraph(goal):
+        if goal is not None and not _one_paragraph(goal):
             raise AccessDenied("goal_format")
         name, folder = _free_project()
         content, inputs = _inputs(access, package, goal, name, folder)
         team = composed_team(root, package, content)
         card = {"goal": written_goal(content, package), "fleet": source["fleet"], "project": _shown_path(name),
                 "team": {key: team[key] for key in ("owner", "can", "asks_first", "members")}}
-        if card["goal"] != goal:
+        if card["goal"] != goal or goal is None and not goalless(content, package):
             raise AccessDenied("setup_denied")
         plan_id, fingerprint = str(uuid4()), _fingerprint(inputs)
         with access._connection(write=True) as conn:
@@ -287,7 +291,8 @@ def discard_plan(access, plan_id):
 
 def start_team(access, plan_id, plan_fingerprint, goal, name, project):
     """The start, after the card's yes under ``name`` (the messages mark): the kept plan, unexpired,
-    with that fingerprint, that goal and ``project`` (the plan's project name) and unchanged inputs; then
+    with that fingerprint, that goal (None for a start with none) and ``project`` (the plan's project
+    name) and unchanged inputs; then
     the addition's order (the update record, this start's row, the team file, the render checked against the plan, the project repository,
     dispatch, the row marked dispatched); then the computer's own finish. Returns the ids at once and
     never waits for the updater. Once dispatched, the start happened: nothing after it is a refusal.
@@ -430,15 +435,16 @@ class StartCard:
         """The addition's frozen team file is exactly the card's, carrying ``text``; AccessDenied otherwise."""
         from ..config_plan import read_rendered
         from .owner_setup import managed_setup
-        from .starter_team import written_goal
+        from .starter_team import goalless, written_goal
         rendered = read_rendered(self.access.root, record["config_fingerprint"])
         sources = rendered.effects.get("fleet_sources")
         if (rendered.revision != record["target"] or rendered.fleets != (self.fleet,)
                 or not isinstance(sources, dict) or set(sources) != {self.fleet}):
             raise AccessDenied("setup_original_operation_changed")
         path, content = rendered.frozen_input(sources[self.fleet]["fleet"], required=True)
+        package = managed_setup(self.access.root)
         if (str(path) != self.start["path"] or _digest(content) != self.start["sha256"]
-                or written_goal(content, managed_setup(self.access.root)) != text):
+                or written_goal(content, package) != text or text is None and not goalless(content, package)):
             raise AccessDenied("setup_original_operation_changed")
 
 
@@ -455,6 +461,41 @@ def named_start(access, values):
         row = (conn.execute("SELECT payload FROM team_starts WHERE request_id=? AND plan_id=?",
                             (request_id, plan_id)).fetchone() if "team_starts" in _names(conn) else None)
     return None if row is None else StartCard(access, plan_id, request_id, json.loads(row["payload"]))
+
+
+def goalless_start(access, fleet):
+    """The newest start of team ``fleet`` that was not cleared, if it carried no goal: its request id,
+    its finish's record (``messages``: the person, the team's and the lead's ids) and its lead's
+    recorded opening (``message open``), else None. None too when that team has no start here (another
+    team, or one started another way) or its start carried a goal. Reads only."""
+    if not access.path.exists():
+        return None
+    with access._connection() as conn:
+        for start in _starts(conn):
+            if start["state"] == "cleared" or start["payload"].get("fleet") != fleet:
+                continue
+            payload = start["payload"]
+            if "goal" not in payload or payload["goal"] is not None:
+                return None
+            return {"request_id": start["request_id"], "messages": payload.get("messages"),
+                    "opening": payload.get("opening")}
+    return None
+
+
+def record_opening(access, request_id, opening):
+    """Record the lead's opening (``{"request_id", "message_id"}``) beside the team start it greets, so a
+    second opening is refused even when its request receipt is gone. The same opening again is no
+    change; another raises AccessDenied (``already_opened``)."""
+    with access._connection(write=True) as conn:
+        row = (conn.execute("SELECT payload FROM team_starts WHERE request_id=?", (request_id,)).fetchone()
+               if "team_starts" in _names(conn) else None)
+        if row is None:
+            raise AccessUnavailable("the team start is not recorded")
+        payload = json.loads(row["payload"])
+        if payload.get("opening") not in (None, opening):
+            raise AccessDenied("already_opened")
+        conn.execute("UPDATE team_starts SET payload=? WHERE request_id=?",
+                     (json.dumps({**payload, "opening": opening}), request_id))
 
 
 def recorded_start(access, request_id):
@@ -521,7 +562,8 @@ def team_state(access, installation, live=None):
     ``none``; ``planning`` while a plan is being made; ``planned`` while an unexpired plan is kept and
     nothing started; ``launching`` from dispatch until the team runs and its finish settles (the
     update in flight, or the finish running); ``goal_unsent`` when the team runs and no finish is
-    running or settled (the team run's finish sends it); ``failed`` with core's line and the request
+    running or settled (the team run's finish sends it), or ``unfinished`` for a start with no goal
+    (the same finish, which sends nothing); ``failed`` with core's line and the request
     id; ``running`` once the finish settled, with its goal's state. A start cleared before it was
     handed to the updater reads as nothing started, and so does a handed start whose team is no longer
     in the committed configuration (removed or replaced since): it is over, and an older start is read.
@@ -573,7 +615,9 @@ def team_state(access, installation, live=None):
             return running if live is None else {**running, "live": live(value["fleet"]) or "unknown"}
         if finish_running(root, request_id) or finish_running(root, request_id, "alive"):
             return {"state": "launching", "request_id": request_id}
-        return {"state": "goal_unsent", "request_id": request_id}
+        # A start with no goal has no goal to send: its finish only lets the person and the team message
+        # each other (``unfinished``), which the team run with no goal finishes too.
+        return {"state": "unfinished" if value.get("goal") is None else "goal_unsent", "request_id": request_id}
     if any(now < row["expires_at"] for row in plans):
         return {"state": "planned"}
     return {"state": "planning" if _planning_now(root) else "none"}

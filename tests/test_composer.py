@@ -459,6 +459,7 @@ def _expected_default_fleet_ops_allow() -> list[str]:
         "Bash(claudlobby --json bot logs solo --lines *)",
         "Bash(claudlobby --json bot restart solo)",
         "Bash(claudlobby --json bot restart solo --fresh)",
+        "Bash(claudlobby --json bot compact solo --request-id *)",
     ]
 
 
@@ -552,6 +553,11 @@ class TestComposeSettingsLocal:
         assert "Bash(claudlobby --json bot handoff worker --check)" not in worker_grants
         assert "Bash(claudlobby --json bot interrupt worker)" not in worker_grants
         assert "Bash(claudlobby --json bot compact worker)" not in worker_grants
+        # #1053: every bot may request its own compaction, and only its own:
+        # the request names the caller's ID and records, never types.
+        for bot_id, grants in (("lead", lead_grants), ("worker", worker_grants)):
+            requests = [g for g in grants if "bot compact" in g and "--request-id" in g]
+            assert requests == [f"Bash(claudlobby --json bot compact {bot_id} --request-id *)"], bot_id
         assert "Bash(claudlobby --json fleet notify --level * --event * --message *)" not in worker_grants
         assert "Bash(claudlobby --json fleet pulse)" in lead_grants
         assert "Bash(claudlobby --json fleet pulse)" not in worker_grants
@@ -1614,8 +1620,10 @@ class TestTelegramHandleDefault:
         conf = compose_bot_conf(bot, fleet, paths)
         assert "TELEGRAM_BOT_HANDLE" not in conf
 
-    def test_declared_handle_also_emits_username(self, tmp_path):
-        """A declared handle is a @username too — creds-check's cross-wire input."""
+    def test_declared_handle_is_the_handle_and_no_username_line(self, tmp_path):
+        """A declared handle is the channel's handle. bot.conf carries no
+        TELEGRAM_BOT_USERNAME: its one reader was the old shell check, and the
+        key check reads the declared username from the fleet file (#3400)."""
         paths = _make_paths(tmp_path)
         bot = BotConfig(
             bot_id="worker",
@@ -1626,15 +1634,6 @@ class TestTelegramHandleDefault:
         fleet = FleetConfig(manager="worker", name="t", service_prefix="p", bots={"worker": bot})
         conf = compose_bot_conf(bot, fleet, paths)
         assert "export TELEGRAM_BOT_HANDLE=example_worker_bot" in conf
-        assert "export TELEGRAM_BOT_USERNAME=example_worker_bot" in conf
-
-    def test_defaulted_handle_emits_no_username(self, tmp_path):
-        """A slug is not a username: comparing them false-fails a correct token."""
-        paths = _make_paths(tmp_path)
-        bot = BotConfig(bot_id="worker", name="worker", expertise=["eng"])
-        fleet = FleetConfig(manager="worker", name="t", service_prefix="p", bots={"worker": bot})
-        conf = compose_bot_conf(bot, fleet, paths)
-        assert "export TELEGRAM_BOT_HANDLE=worker" in conf
         assert "TELEGRAM_BOT_USERNAME" not in conf
 
     def test_state_dir_and_handle_agree(self, tmp_path):

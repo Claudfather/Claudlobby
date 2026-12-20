@@ -234,7 +234,7 @@ unit environments, and a disabled job says so loudly.
 | Variable | Source | Description |
 |----------|--------|-------------|
 | `GIT_CONFIG_GLOBAL` | `git_credentials` or `github_app` (fleet or bot) | Path to the composed `<bot_dir>/.gitconfig` that routes git credentials per GitHub org and/or through the GitHub App helper. Emitted when the bot declares either surface. The composed file `include`s the operator's `~/.gitconfig` first; App mode with `slug`+`bot_user_id` overrides the commit identity AFTER the include. See [`fleet-yaml-schema.md`](fleet-yaml-schema.md#fleetdefaultsgit_credentials--botsnamegit_credentials) |
-| `GITHUB_APP_ID` / `GITHUB_APP_INSTALLATION_ID` / `GITHUB_APP_PRIVATE_KEY_PATH` | `github_app` or `mcp: [github-app]` | The three App-auth inputs (fleet tier; values from `claudlobby host github-app setup`). Consumed at USE time by `claudlobby/_runtime_scripts/git-credential-github-app` — never resolved into the boot env (F9). Note the composed `cache --timeout=3000` layer: git `approve` re-stores a token with a fresh TTL on every successful auth, so a cached token can outlive the ~1h `ghs_` lifetime under continuous pushing — self-healing (the next 401 erases and re-mints) at the cost of one failed round trip (D5) |
+| `GITHUB_APP_ID` / `GITHUB_APP_INSTALLATION_ID` / `GITHUB_APP_PRIVATE_KEY_PATH` | `github_app` or `mcp: [github-app]` | The three App-auth inputs (the fleet `.env`, or a bot's own; values from `claudlobby host github-app setup`). Consumed at USE time by `claudlobby/_runtime_scripts/git-credential-github-app` — never resolved into the boot env (F9). Nothing stores the token it mints: each git connection asks for a new one (#3399, 1c) |
 
 Two operational notes:
 

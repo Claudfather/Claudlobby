@@ -105,7 +105,10 @@ class MessageRouteBinding:
 class RecordedReplyBinding:
     """A bot's answer to a human sender (#2068): recorded on the Plane and carried
     by nothing, because a human has no pane. The recipient is named positively,
-    so a reply whose native route is merely missing never takes this shape."""
+    so a reply whose native route is merely missing never takes this shape.
+
+    With no parent (None) it is a team lead's one opening to the person who holds
+    its team's message grant (``message open``), an ordinary ``message.send``."""
 
     activation_id: str | None
     plan_id: str | None
@@ -113,7 +116,7 @@ class RecordedReplyBinding:
     caller_fleet_uid: str
     caller_alias: str
     recipient_alias: str
-    parent_message_id: str
+    parent_message_id: str | None
     revision: str | None = None
     config_fingerprint: str | None = None
 
@@ -292,17 +295,34 @@ def _message_route(intent):
         raise ReceiptError("message route aliases differ from native destinations")
 
 
-def _recorded_reply(intent):
+#: ``message open``'s one request per team (``opening_request_id``).
+_OPENING_LABEL = "claudlobby:team-opening:"
+
+
+def opening_request_id(fleet_uid: str) -> str:
+    """A team lead's opening's request id, derived from the team alone: one opening per team, ever.
+    The only request id a carrier-less ``message.send`` may have (``_recorded_reply``)."""
+    from uuid import NAMESPACE_URL, uuid5
+    return str(uuid5(NAMESPACE_URL, _OPENING_LABEL + fleet_uid))
+
+
+def _recorded_reply(intent, request_id):
     """The one message shape with no delivery stage (#2068), keyed on positive
-    facts only: a reply, from a bot, to a recorded human, planning one recording."""
+    facts only: a reply, from a bot, to a recorded human, planning one recording;
+    or a lead's opening to its person, a send with no parent under the team's own
+    opening request id and no other."""
     route = intent.route
-    if intent.operation != "message.reply":
-        raise ReceiptError("only a reply can be recorded without a carrier")
+    opening = intent.operation == "message.send" and route.parent_message_id is None
+    if intent.operation != "message.reply" and not opening:
+        raise ReceiptError("only a reply or a lead's opening can be recorded without a carrier")
+    if opening and request_id != opening_request_id(intent.fleet_uid):
+        raise ReceiptError("a carrier-less send is only its team's one opening")
     if intent.recipient_uid is None or intent.message_id is None:
         raise ReceiptError("a recorded reply requires a recipient and message ID")
     _selection_stamp(route)
     _id(route.caller_fleet_uid, "fleet")
-    _id(route.parent_message_id, "msg")
+    if not opening:
+        _id(route.parent_message_id, "msg")
     if (not isinstance(route.caller_alias, str)
             or not re.fullmatch(r"bot:[A-Za-z0-9_-]+/[A-Za-z0-9_-]+", route.caller_alias)):
         raise ReceiptError("a recorded reply comes from a bot caller")
@@ -362,7 +382,7 @@ def _validate(receipt):
     is_message = intent.operation in _O1_NATIVE
     native_stage = _NATIVE_STAGES.get(intent.operation)
     if isinstance(intent.route, RecordedReplyBinding):
-        _recorded_reply(intent)
+        _recorded_reply(intent, receipt.request_id)
         is_message, native_stage = False, None  # recorded, and carried by nothing
     elif is_message or intent.route is not None:
         if native_stage is None:

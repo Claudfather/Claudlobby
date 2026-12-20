@@ -89,7 +89,8 @@ for bot_dir in "$BOTS_DIR"/*/; do
     # Decimal conversion preserves the composed timeout when zero-padded.
     # The explicit weekly override remains authoritative.
     _wr_ceiling="${WEEKLY_RESTART_CEILING:-$((10#$_wr_rc_s + 120))}"
-    if claudlobby_cli --root "$CLAUDLOBBY_ROOT" --fleet "$FLEET" \
+    # The restart records its cause, weekly, in bot_session_started.
+    if CLAUDLOBBY_START_CAUSE=weekly claudlobby_cli --root "$CLAUDLOBBY_ROOT" --fleet "$FLEET" \
             bot restart "$bot_id" --ceiling "$_wr_ceiling" --json >> "$LOG" 2>&1; then
         log "RESTART ready: $bot_id"
         restarted=$((restarted + 1))

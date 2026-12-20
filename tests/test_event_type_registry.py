@@ -85,6 +85,7 @@ def _code(text: str) -> str:
 # Each shell writer and the argument (1-based) that carries its type.
 SHELL_WRITERS = {
     "emit_fleet_event": 1,
+    "fleet_event_commit": 1,
     "emit_failure_alert": 2,
     "emit_fleet_notice": 2,
     "notify_currency": 2,
@@ -111,6 +112,7 @@ VARIABLE_TYPES = {
 # scanned too, so the type is checked where it is written as a literal.
 FORWARDED_TYPES = {
     (RS + "lib-common.sh", "emit_fleet_event", '"$event_type"'): ("_emit_fleet_signal",),
+    (RS + "lib-common.sh", "emit_fleet_event", '"$@"'): ("fleet_event_commit",),
     (RS + "lib-common.sh", "_emit_fleet_signal", '"$2"'):
         ("emit_failure_alert", "emit_fleet_notice"),
     (RS + "lib-common.sh", "emit_fleet_notice", '"$etype"'): ("notify_currency",),
@@ -377,10 +379,13 @@ PY_WRITERS = {
     "claudlobby/plane/daemon.py": "_emit_system",
     RS + "heavy-slot.py": "_emit",
     RS + "public-write-guard.py": "_emit",
+    RS + "connector-launch.py": "_report",
     # #2145: the one Python spelling of emit_fleet_event's row, and its adopters.
     "claudlobby/plane/fleet_events.py": "fleet_event_request",
     "claudlobby/fleet_notification.py": "fleet_event_request",
     "claudlobby/message_operations.py": "fleet_event_request",
+    "claudlobby/native_session.py": "fleet_event_request",
+    "claudlobby/key_problems.py": "fleet_event_request",
 }
 
 

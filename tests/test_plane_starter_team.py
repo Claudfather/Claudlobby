@@ -75,7 +75,8 @@ def test_the_team_is_a_lead_over_two_workers_in_plain_words(world):
         assert member["routines"] == total - len(member["shown"]) and member["routines"] > 0
     assert [item["name"] for item in members[0]["shown"] if item["group"] == "can"] == ["dispatch"]
     # The operational starter team: every promise its instructions support.
-    assert team["can"] == ["Install what the project needs, and run its tests and build.",
+    assert team["can"] == ["Your lead sends you one first message, asking what to work on.",
+                           "Install what the project needs, and run its tests and build.",
                            "Each bot works in its own copy of the project.",
                            "Shares unfinished work with the reviewer.",
                            "Saves each change separately.",
@@ -122,7 +123,7 @@ def test_every_part_the_starter_team_uses_has_a_line(world):
 def _guide_team(root, package, home):
     """The typed guide's team (``guide_team_source``): the local-project template, composed in memory."""
     project = home / "claudfather-projects/first-team"
-    content = _template_content("local-project", "web-app", None, starter.GOAL_PLACEHOLDER,
+    content = _template_content("local-project", "web-app", None, "A first goal.",
                                 project_directory=str(project), account_directory=str(home / "profile"),
                                 package=package)
     return content
@@ -191,14 +192,16 @@ def test_the_words_hold_no_code_or_path():
 
 
 @pytest.mark.parametrize("bot", ["lead", "engineer", "reviewer"])
-def test_instructions_are_the_composed_text_with_the_goal_marked(world, bot):
+def test_instructions_are_the_composed_text_of_a_team_with_no_goal(world, bot):
     root, package, _ = world
     answer = starter.starter_instructions(root, package, bot)
     assert set(answer) == {"version", "bot", "revision", "text"} and answer["bot"] == bot
     assert answer["revision"] == starter.starter_team(root, package)["revision"]
     first = next(line for line in answer["text"].splitlines() if line.startswith("# "))
     assert first.startswith(f"# {bot} —")
-    assert f"Approved goal: {starter.GOAL_PLACEHOLDER}." in answer["text"] and "{{" not in answer["text"]
+    # What a start from the workspace writes: no goal in the mission, which is the template's own.
+    assert "Approved goal:" not in answer["text"] and "{{" not in answer["text"]
+    assert "Work on the human owner's requests in the team's git project." in answer["text"]
     # Composed over the new project the team start would make (the lead's projects table names it); the
     # page never shows the account name.
     assert ("| first-project |" in answer["text"]) == (bot == "lead")
@@ -316,6 +319,53 @@ def test_the_first_team_is_a_new_project_and_the_guide_keeps_its_own_source(worl
         {"name": "first-project-2", "origin": {"local": str(home.resolve() / "claudfather-projects/first-project-2.git")},
          "merge": "ask"}]
     assert "project" not in team_file["bots"]["lead"].get("mounts", {})
+
+
+def test_a_team_with_no_goal_keeps_the_template_mission_and_its_always_on_lines(world):
+    """A start with no goal writes no "Approved goal:" prefix: the mission is the template's, word for word, so its
+    working rules and every line the card shows from them stay; only the lead's first prompt asks for a goal."""
+    from claudlobby.commands.setup import OPENING_RULE, TEAM_KICKOFF
+    root, package, _ = world
+    content = starter.compose(None, package, "first-project")
+    body = yaml.safe_load(content)["fleet"]
+    template = yaml.safe_load((package.seeds / "examples/teams/project-team/fleet.yaml").read_bytes())["fleet"]
+    assert body["mission"] == template["mission"] and starter.goalless(content, package)
+    assert starter.written_goal(content, package) is None
+    with_goal = starter.compose("Build a site.", package, "first-project")
+    assert starter.written_goal(with_goal, package) == "Build a site." and not starter.goalless(with_goal, package)
+    team, goal_team = starter.composed_team(root, package, content), starter.composed_team(root, package, with_goal)
+    # The card says the one thing this team does more: its lead messages the person first.
+    first = "Your lead sends you one first message, asking what to work on."
+    assert team["can"] == [first, *goal_team["can"]] and first not in goal_team["can"]
+    assert team["asks_first"] == goal_team["asks_first"]
+    assert "merging into the main branch" not in team["asks_first"]  # as before: the project team's own merge line
+    assert {"adding work to your project", "deploying", "spending money", "deleting data",
+            "sending a message to anyone outside the team"} <= set(team["asks_first"])
+    assert "Saves each change separately." in team["can"]
+    # Only the lead is asked to greet, and only it may run message open; the others are as in the template.
+    lead = body["bots"]["lead"]
+    assert lead["startup_prompt"] == f"{template['bots']['lead']['startup_prompt']} {TEAM_KICKOFF}"
+    assert OPENING_RULE in lead["tool_permissions"]["allow"]
+    assert OPENING_RULE == "Bash(claudlobby --json message open --text *)", "the text form only: no file"
+    assert TEAM_KICKOFF.isascii() and "{" not in TEAM_KICKOFF and "`" not in TEAM_KICKOFF and "$" not in TEAM_KICKOFF
+    # Single quotes keep the shell from substituting; an apostrophe inside would end them, so none is asked for.
+    assert "in single quotes, with no apostrophes or quote marks inside it" in TEAM_KICKOFF
+    assert "opening_format" in TEAM_KICKOFF and "once more" in TEAM_KICKOFF
+    for bot in ("engineer", "reviewer"):
+        assert body["bots"][bot]["startup_prompt"] == template["bots"][bot]["startup_prompt"]
+        assert OPENING_RULE not in body["bots"][bot].get("tool_permissions", {}).get("allow", [])
+    goal_lead = yaml.safe_load(with_goal)["fleet"]["bots"]["lead"]
+    assert TEAM_KICKOFF not in goal_lead["startup_prompt"] and OPENING_RULE not in goal_lead["tool_permissions"]["allow"]
+
+
+def test_only_the_workspace_start_may_leave_the_goal_out(world):
+    root, package, home = world
+    with pytest.raises(CommandFailure):
+        _template_content("project-team", "web-app", None, None, account_directory=str(home / "profile"),
+                          project_new="first-project", package=package)
+    with pytest.raises(CommandFailure):
+        _template_content("local-project", "web-app", None, None, project_directory=str(home / "p"),
+                          account_directory=str(home / "profile"), package=package, goal_optional=True)
 
 
 def test_todays_guide_team_file_is_byte_identical_to_before(world):

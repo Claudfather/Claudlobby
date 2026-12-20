@@ -46,7 +46,7 @@ PARTS = {
     ("guardrails", "pii-protection"): ("Keeps personal details and secrets out of shared files, chat and logs.", "rules"),
     ("guardrails", "no-fabrication"): ("Reports what really happened, and never makes up results.", "rules"),
     ("guardrails", "claudlobby-dev-in-projects"): ("Keeps the team's own tools apart from your project.", None),
-    ("protocols", "context-management"): ("Clears its working memory between tasks.", None),
+    ("protocols", "context-management"): ("Keeps its conversation across restarts, and asks to compact it when it grows too big.", None),
     ("protocols", "inbound-acknowledgment"): ("Answers your messages straight away, before starting the work.", None),
     ("protocols", "report-back"): ("Reports back on each piece of work.", None),
     ("protocols", "dispatch"): ("Records each handoff on the team's task list.", None),
@@ -65,6 +65,9 @@ PARTS = {
 
 #: What the team can do, each with the rules it rests on (all must hold).
 CAN = (
+    # Only a team started with no goal: its lead alone is allowed message open (setup.py OPENING_RULE).
+    ("Your lead sends you one first message, asking what to work on.",
+     (("allowed", "Bash(claudlobby --json message open --text "),)),
     ("Change files in your project folder.", (("allowed", "Edit(./mounts/project/"),)),
     ("Install what the project needs, and run its tests and build.",
      (("mission", "install the project's dependencies, run its tests and build"),)),
