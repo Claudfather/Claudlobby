@@ -461,6 +461,51 @@ def test_staged_unit_comparison_requires_complete_pinned_evidence(staging_case):
     assert compare(current) == "unknown"
 
 
+@pytest.mark.parametrize("platform", ["Linux", "Darwin"])
+def test_staged_unit_comparison_requires_owned_empty_host_tree(staging_case, platform):
+    case = staging_case
+    case.paths.fleet_yaml.unlink()
+    installation = case.package.installation
+    timers = case.root / "runtime/_host/timers"
+    jobs = {name: {"enroll": False} for name in config.load_host_jobs()}
+
+    def render(revision):
+        _write(config.host_override_path(), json.dumps({"host": {"jobs": jobs}}))
+        package = replace(case.package, source_revision=revision)
+        return config_staging.render_git_configuration([], revision=revision, root=case.root, package=package)
+
+    def compare(snapshot, plan):
+        return _compare_staged_git_units(snapshot, plan, platform, installation=installation,
+                                         current_fingerprint=snapshot["fingerprint"],
+                                         render_fingerprint=plan.fingerprint)
+
+    first = render("a" * 40)
+    current = snapshot_from_plan(first, installation, first.revision)
+    assert current["fleets"] == {} and current["units"] == []
+    assert _files(first, _changes(first)[timers]) == {}
+    shutil.rmtree(first.directory)
+    empty = render("b" * 40)
+    assert compare(current, empty) == "same"
+    missing = replace(empty, changes=tuple(c for c in empty.changes if c.target != str(timers)))
+    assert compare(current, missing) == "unknown"
+    assert compare(snapshot_from_plan(missing, installation, missing.revision), empty) == "unknown"
+
+    shutil.rmtree(empty.directory)
+    jobs["plane-host-probe"]["enroll"] = True
+    added = render("c" * 40)
+    assert compare(current, added) == "changed"
+
+    # Dropping one platform's declarations and files cannot prove an empty host.
+    partial = snapshot_from_plan(added, installation, added.revision)
+    files = next(o["state"]["files"] for o in partial["owned_outputs"] if o["target"] == str(timers))
+    for unit in partial["units"]:
+        if unit["platform"] == platform:
+            del files[Path(unit["source"]).name]
+    partial["units"] = [unit for unit in partial["units"] if unit["platform"] != platform]
+    partial["fingerprint"] = _fingerprint(partial)
+    assert compare(partial, added) == "unknown"
+
+
 def test_stage_renders_bots_timers_and_host_guards_without_live_writes(staging_case):
     case = staging_case
     worker = case.paths.bot_runtime("primary-worker")

@@ -379,15 +379,23 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
         # Snapshot validation binds each row to an output. Check the converse
         # for direct bot files and timer trees, excluding skill and tool assets.
         suffixes = (".plist",) if platform == "Darwin" else (".service", ".timer")
+        host_timers = str(installation.data_root / "runtime/_host/timers")
         for snapshot, rows in ((current, before), (candidate, after)):
             owned = set()
+            host_files = None
             for output in snapshot["owned_outputs"]:
                 target, state = output["target"], output["state"]
                 if state["kind"] == "file" and target.endswith(suffixes):
                     owned.add(target)
                 elif state["kind"] == "tree" and Path(target).name == "timers":
+                    if target == host_timers:
+                        host_files = state["files"]
                     owned.update(str(Path(target) / name) for name in state["files"] if name.endswith(suffixes))
-            if not rows or rows.keys() != owned:
+            if rows.keys() != owned:
+                return "unknown"
+            # With no teams and every host job disabled, staging still owns
+            # an empty timer tree. A missing tree or platform is inconclusive.
+            if not rows and (snapshot["fleets"] != {} or snapshot["units"] or host_files != {}):
                 return "unknown"
         return "same" if before == after else "changed"
     except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError, OverflowError):
