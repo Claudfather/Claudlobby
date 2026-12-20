@@ -35,6 +35,8 @@ from uuid import uuid4
 import pytest
 from pathlib import Path
 
+from tests.conftest import constructed_env
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LIB_COMMON = REPO_ROOT / "claudlobby/_runtime_scripts" / "lib-common.sh"
 UPDATER = REPO_ROOT / "claudlobby/_runtime_scripts" / "fleet-state-update.sh"
@@ -96,15 +98,14 @@ def _state_command(root: Path, script: Path, *args: str) -> subprocess.Completed
         ["bash", str(script), *args],
         capture_output=True,
         text=True,
-        env={
-            "PLANE_EMIT_DISABLED": "1",
-            "PATH": "/usr/bin:/bin:/usr/local/bin",
-            "HOME": str(root),
-            "TMPDIR": str(root),
-            "TMUX_TMPDIR": str(root),
-            "CLAUDLOBBY_ROOT": str(root),
-            "FLEET_STATE_PATH": str(root / "state" / "fleet-state.json"),
-        },
+        env=constructed_env(
+            PATH="/usr/bin:/bin:/usr/local/bin",
+            HOME=root,
+            TMPDIR=root,
+            TMUX_TMPDIR=root,
+            CLAUDLOBBY_ROOT=root,
+            FLEET_STATE_PATH=root / "state" / "fleet-state.json",
+        ),
     )
 
 
@@ -167,7 +168,7 @@ def test_dry_run_writes_nothing(tmp_path: Path) -> None:
     assert "nothing was written" in proc.stdout
 
 
-def test_reconcile_without_enroll_uses_dry_run(tmp_path: Path) -> None:
+def test_reconcile_writes_state_only_with_enroll(tmp_path: Path) -> None:
     """Run both paths against the same state, with no bot directories or units."""
     root = _host(tmp_path)
     rows = SEED_ROWS.copy()
