@@ -91,20 +91,27 @@ def _seed_state(root: Path, rows: dict | None = None) -> Path:
     return state
 
 
-def _prune(
-    root: Path, *args: str, yaml: str = "local/f-alpha/fleet.yaml"
-) -> subprocess.CompletedProcess:
+def _state_command(root: Path, script: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["bash", str(UPDATER), "prune", str(root / yaml), *args],
+        ["bash", str(script), *args],
         capture_output=True,
         text=True,
-        env={"PLANE_EMIT_DISABLED": "1",
+        env={
+            "PLANE_EMIT_DISABLED": "1",
             "PATH": "/usr/bin:/bin:/usr/local/bin",
             "HOME": str(root),
+            "TMPDIR": str(root),
+            "TMUX_TMPDIR": str(root),
             "CLAUDLOBBY_ROOT": str(root),
             "FLEET_STATE_PATH": str(root / "state" / "fleet-state.json"),
         },
     )
+
+
+def _prune(
+    root: Path, *args: str, yaml: str = "local/f-alpha/fleet.yaml"
+) -> subprocess.CompletedProcess:
+    return _state_command(root, UPDATER, "prune", str(root / yaml), *args)
 
 
 def test_delete_protects_same_named_foreign_fleet_row(tmp_path: Path) -> None:
@@ -161,22 +168,26 @@ def test_dry_run_writes_nothing(tmp_path: Path) -> None:
 
 
 def test_reconcile_without_enroll_uses_dry_run(tmp_path: Path) -> None:
-    """Structural: the audit branch passes --dry-run, the enroll branch does not.
+    """Run both paths against the same state, with no bot directories or units."""
+    root = _host(tmp_path)
+    rows = SEED_ROWS.copy()
+    del rows["a2"]  # Missing before the audit, independent of the proposed deletion.
+    state = _seed_state(root, rows)
+    before = state.read_bytes()
 
-    Named as structural deliberately — it pins the wiring, not the runtime
-    behaviour of a full reconcile (which probes systemd and tmux). The
-    end-to-end proof is the empirical gate cited in the PR.
-    """
-    src = RECONCILE.read_text()
-    assert 'prune "$FLEET_YAML" --dry-run' in src
-    assert '"$ENROLL" = "--enroll"' in src
-    # The unconditional call this issue is about must be gone.
-    unconditional = [
-        ln
-        for ln in src.splitlines()
-        if 'prune "$FLEET_YAML"' in ln and "--dry-run" not in ln
-    ]
-    assert len(unconditional) == 1, "expected exactly one (guarded) write call"
+    audit = _state_command(root, RECONCILE, "f-alpha")
+    assert audit.returncode == 0, audit.stderr
+    assert state.read_bytes() == before
+    assert "WOULD prune 1 row(s)" in audit.stdout
+    assert "b1 — declared by another fleet on this host" in audit.stdout
+    assert "1 of 4 host-declared bots have NO row" in audit.stdout
+
+    enrolled = _state_command(root, RECONCILE, "f-alpha", "--enroll")
+    assert enrolled.returncode == 0, enrolled.stderr
+    data = json.loads(state.read_bytes())
+    del rows["a0"]  # Only our own departed bot may go. The sibling is still working.
+    assert data["bots"] == rows
+    assert data["updated"] != "x"
 
 
 # --- the message must not read as routine housekeeping -----------------------
