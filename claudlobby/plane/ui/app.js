@@ -16,7 +16,7 @@ import * as interactionApi from "./api-client.js";
 import { mountMissionForm } from "./mission-form.js";
 import { taskPermissionSummary } from "./permission-panel.js";
 import { mountWorkLoop, conversationTaskLink } from "./work-loop.js";
-import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel, permissionDecisionLine, stepSummary, recheckLine, taskEventLine } from "./workspace-display.js";
+import { hiddenTeams, setTeamHidden, fleetStatusCopy, aggregateFleetStatusCopy, connectionLabel, permissionDecisionLine, stepSummary, recheckLine, keyNoticeLine, taskEventLine } from "./workspace-display.js";
 import { mountPhoneLayout, mountWorkspaceTabs, markViewControls } from "./phone-layout.js";
 import { createTeamBots } from "./team-bots.js";
 
@@ -659,8 +659,8 @@ function roomRow(entry, proof) {
       <span>${esc(text)}</span><time>${esc(ago(event.occurred_at))}</time>`;
     return row;
   }
-  // A decision or a recheck is a machine notice: a plain event line, never a person's bubble.
-  const decisionLine = permissionDecisionLine(m) || recheckLine(m, thread);
+  // A decision, a recheck or a key notice is a machine notice: a plain event line, never a person's bubble.
+  const decisionLine = permissionDecisionLine(m) || recheckLine(m, thread) || keyNoticeLine(m);
   if (decisionLine) {
     // An event, not a chat bubble. The ids stay in message info.
     row.className = "room-task-event room-decision-event room-message";

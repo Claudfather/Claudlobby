@@ -124,6 +124,9 @@ const role = name => {
 };
 const REPORT_KIND = {progress:"Update", completed:"Done", blocked:"Blocked", failed:"Could not finish"};
 const CLASS_KIND = {question:"Question", answer:"Answer"};
+// Nothing shows the message as delivered, and its last sending row says the sending failed.
+const sendingFailed = message => message.delivery !== "delivered"
+  && Array.isArray(message.tx) && message.tx[message.tx.length - 1]?.event === "failed";
 export function stepSummary(message, thread = null) {
   if (!message || !botSide(message.sender_alias) || !botSide(message.recipient_alias)) return null;
   const sender = role(message.sender_short), recipient = role(message.recipient_short), route = `${sender} → ${recipient}`;
@@ -136,9 +139,8 @@ export function stepSummary(message, thread = null) {
     [kind, text] = ["New task", plainSentence(thread?.title) || plainSentence(words)];
   } else [kind, text] = [CLASS_KIND[message.message_class] || null, plainSentence(words)];
   if (!text) text = words ? "Sent a message." : "Content not recorded.";
-  const last = Array.isArray(message.tx) ? message.tx[message.tx.length - 1] : null;
   const trouble = ["truncated", "altered"].includes(message.delivery) ? "Arrived incomplete"
-    : message.delivery !== "delivered" && last?.event === "failed" ? "Not delivered" : null;
+    : sendingFailed(message) ? "Not delivered" : null;
   return {sender, recipient, route, kind, text, trouble, line: `${route}${kind ? ` · ${kind}` : ""}: ${text}${trouble ? ` (${trouble})` : ""}`};
 }
 // A recheck is the core asking the lead about overdue work: an event about the task, never a message from a person.
@@ -149,6 +151,14 @@ export function recheckLine(message, thread = null) {
       || !/^(?:\[Claudlobby task recheck\] |Bookkeeping ask in digest )/.test(message.body)) return null;
   const title = taskName(thread?.title);
   return `${role(message.recipient_short)} was asked for an update on ${title ? `“${title}”` : "an open task"}.`;
+}
+// A key notice is the hourly key check telling a bot to pause work or take it up again: an event, never a message from
+// a person. Its recording door alone tells it apart, so a notice whose text is not shown is an event line too.
+export function keyNoticeLine(message) {
+  if (message?.emitter !== "key-check" || message.message_class !== "notice") return null;
+  const [, ended, key] = /^\[key problem( ended)?\] (.+?) \(/.exec(message.body ?? "") ?? [];
+  const what = !key ? "about a key problem" : ended ? `that the problem with ${key} is over` : `that ${key} does not work`;
+  return `${role(message.recipient_short)} ${sendingFailed(message) ? "could not be told" : "was told"} ${what}.`;
 }
 const TASK_EVENT = {accepted:"Task accepted", reassigned:"Task handed to another bot", completed:"Task completed"};
 export function taskEventLine(event, title) {

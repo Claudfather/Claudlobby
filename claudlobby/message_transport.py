@@ -289,11 +289,13 @@ _UNSUBMITTED = {
 }
 
 
-def send(package: PackageResources, destination: TransportDestination, *, message_id: str,
+def send(package: PackageResources, destination: TransportDestination, *, message_id: str | None,
          body: str, timeout: float = 30, runner=None, lease=None,
          idle_only: bool = False) -> TransportOutcome:
     """Attempt exactly one native submission; no automatic payload/Enter retry.
 
+    ``message_id`` names a message the caller has recorded: the text ends in its
+    receipt line. None is for a text with no record, which is typed without one.
     The runner seam has subprocess byte-input semantics. Only pre-call validation
     inability to launch, native no-session preflight, and observed occupied input
     refused before writing are definite failures.
@@ -314,7 +316,8 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
     """
     if not isinstance(destination, TransportDestination):
         raise ValueError("a frozen TransportDestination is required")
-    if not isinstance(message_id, str) or not re.fullmatch(ID_PATTERNS["msg"], message_id):
+    if message_id is not None and (not isinstance(message_id, str)
+                                   or not re.fullmatch(ID_PATTERNS["msg"], message_id)):
         raise ValueError("canonical message ID required")
     if not isinstance(body, str) or not body or "\0" in body:
         raise ValueError("transport body must be nonempty text without null bytes")
@@ -329,7 +332,7 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
            "LC_ALL": "C", "CLAUDLOBBY_ROOT": str(destination.root),
            "FLEET_NAME": destination.fleet, "TMUX_TMPDIR": str(destination.tmux_tmpdir),
-           "TMPDIR": str(destination.tmux_tmpdir), "PLANE_MSG_ID": message_id,
+           "TMPDIR": str(destination.tmux_tmpdir), "PLANE_MSG_ID": message_id or "",
            "PLANE_EMIT_DISABLED": "1", "PANE_SEND_VERIFY_TICKS": "0"}
     if idle_only:
         env["PANE_SEND_IDLE_ONLY"] = "1"
