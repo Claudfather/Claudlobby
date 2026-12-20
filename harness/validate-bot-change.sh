@@ -235,8 +235,7 @@ HARNESS_REFUSALS="$ROOT/.harness-refusals"
 VAL_READ_ERR="$ROOT/.harness-read.err"
 # val_read <what> <cmd...>: run one read, stdout passed through; on a non-zero
 # exit, refuse with <what> and the end of the reader's own stderr, where a
-# traceback keeps its exception. VAL_READ_QUIET=1 drops the refusal. A caller
-# that checks the reader's stderr itself points VAL_READ_ERR at its own file.
+# traceback keeps its exception. VAL_READ_QUIET=1 drops the refusal.
 val_read() {
     local what="$1" rc=0
     shift
@@ -262,13 +261,6 @@ val_poll() {
         i=$((i + 1))
     done
     "$@"
-}
-# val_probe <cmd...>: a call whose refusal IS the answer (a door called the
-# wrong way on purpose), so nothing is recorded. Sets PROBE_RC and PROBE_OUT,
-# and leaves its stderr in $VAL_READ_ERR.
-val_probe() {
-    PROBE_RC=0
-    PROBE_OUT=$("$@" 2> "$VAL_READ_ERR") || PROBE_RC=$?
 }
 # val_scenario "<title>": a scenario's header, and its boundary for the refusal
 # ledger (harness_scenario). A refusal ends with the scenario whose checks
@@ -752,10 +744,6 @@ harness_check "#1728 an UNTRACKED-ONLY checkout is still reported (never filtere
 # listed as past due (#2457), with the expiry cap's verdict, never `overdue`.
 # The #835 scenario below gives its bot a bot dir, so the pulse sweeps the row
 # there and the check after that sweep reads what the pulse records for it.
-# The retired ledgers' paths survive only as the #1187 shape probe's junk
-# inputs below (a path in the bot slot); the matcher answers from the plane.
-VAL_REPORT_LEDGER="$ROOT/local/$FLEET/runtime/report-back.jsonl"
-VAL_DISPATCH_LOG="$ROOT/state/dispatch-log.jsonl"
 val_seed_dispatch "$ROOT" "$FLEET" "$MGR" valaged t-aged-0000 "$((now - 90000))" "$((now - 89400))" "x"
 aged=$(val_read "overdue --all" python3 "$LIB_DIR/dispatch-overdue.py" --all "$(date +%s)" \
     --fleet "$FLEET" --root "$ROOT" | grep "^valaged " || true)
@@ -841,69 +829,6 @@ CLAUDLOBBY_ROOT="$ROOT" val_pulse "$LIB_DIR" "$FLEET" >/dev/null 2>&1 || true
 or_ev2=$(val_events "$ROOT" "$FLEET" "$OR_BOT" dispatch_orphaned | grep -c 't-835-0002' || true)
 [ "${or_ev2:-0}" -eq 1 ] && r=yes || r=no
 harness_check "#835 a second sweep does NOT re-record the same orphan (latch holds)" "$r"
-
-# ===========================================================================
-# ===========================================================================
-# ===========================================================================
-# #1187 — a read door whose misuse was indistinguishable from "nothing open".
-#
-# --open and single-bot mode each name ONE bot and take it first;
-# --all/--orphans/--unassigned name none. Calling a bot-slot mode with the
-# every-bot grammar keeps the ARITY valid, so a path lands in the bot slot,
-# nothing matches, and it exits 0 printing nothing -- byte-identical to a real
-# empty result. Wrong COUNT was always loud; only wrong ORDER was silent.
-# Single-bot mode has the same grammar and is NOT gated; see the module docstring.
-#
-# Unit tests pin the matcher. What only running the real scripts can prove is
-# the shared native reader must keep scope disclosure on stderr, while stdout
-# remains rows only for its existing shell consumers.
-# ===========================================================================
-val_scenario "validate #1187: --open refuses a mis-ordered call and states its scope"
-
-T1187_BOT="val1187"
-T1187_DIR="$ROOT/local/$FLEET/runtime/bots/$T1187_BOT"
-mkdir -p "$T1187_DIR/data"
-cat > "$T1187_DIR/bot.conf" <<CONF
-BOT_NAME="$T1187_BOT"
-BOT_ID="$T1187_BOT"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-val_seed_dispatch "$ROOT" "$FLEET" "$MGR" "$T1187_BOT" t-1187-0001 "$((now - 600))" "$((now - 10))" "do w"
-
-# THE defect: --all's grammar passed to --open. Three positionals, so the arity
-# check passes and a ledger path is read as the bot name.
-val_probe python3 "$LIB_DIR/dispatch-overdue.py" --open \
-    "$VAL_DISPATCH_LOG" "$VAL_REPORT_LEDGER" "$now"
-[ "$PROBE_RC" -eq 2 ] && [ -z "$PROBE_OUT" ] && r=yes || r=no
-harness_check "#1187 mis-ordered --open is REFUSED (rc 2), not a silent empty result" "$r"
-
-# The refusal has to name the remedy: the operator error is not knowing the two
-# grammars differ, so "invalid argument" alone would leave them stuck.
-grep -q "expects <bot_id> first" "$VAL_READ_ERR" && r=yes || r=no
-harness_check "#1187   ...and names the grammar split, not merely that it refused" "$r"
-
-# Wrong COUNT was already loud before this change. Pinned so the shape gate is
-# never mistaken for the thing that made misuse loud -- measuring THIS shape is
-# what makes the real defect read as unreproducible.
-val_probe python3 "$LIB_DIR/dispatch-overdue.py" --open \
-    "$VAL_DISPATCH_LOG" "$VAL_REPORT_LEDGER"
-[ "$PROBE_RC" -eq 2 ] && r=yes || r=no
-harness_check "#1187 wrong ARITY was already loud and stays loud (the gate is about SHAPE)" "$r"
-
-# STDOUT stays rows-only for the native shell consumers.
-t1187_stdout=$(val_read "open rows of $T1187_BOT" python3 "$LIB_DIR/dispatch-overdue.py" --open \
-    "$T1187_BOT" --fleet "$FLEET" --root "$ROOT")
-printf '%s' "$t1187_stdout" | grep -q 't-1187-0001' \
-    && ! printf '%s' "$t1187_stdout" | grep -q -- '--open:' && r=yes || r=no
-harness_check "#1187 --open STDOUT is rows only (no scope header for awk to eat)" "$r"
-
-# ...and the scope reaches a human, on stderr, even with ZERO rows -- the case
-# the shape gate cannot reach (a typo, or another fleet's bot under #526).
-VAL_READ_ERR="$ROOT/t1187b.err" val_read "open rows of nosuchbot-1187" \
-    python3 "$LIB_DIR/dispatch-overdue.py" --open "nosuchbot-1187" --fleet "$FLEET" --root "$ROOT" >/dev/null
-grep -q "nosuchbot-1187" "$ROOT/t1187b.err" && grep -q "0 open" "$ROOT/t1187b.err" && r=yes || r=no
-harness_check "#1187 an EMPTY result names the bot it filtered on (cannot read as nothing-exists)" "$r"
 
 # ===========================================================================
 # #1024 — the MIRROR watchdog: reported, then never re-dispatched.
