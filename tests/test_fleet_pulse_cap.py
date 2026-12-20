@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shlex
 import signal
 import stat
 import sys
@@ -250,3 +251,25 @@ def test_pulse_ignores_an_unusable_optional_job_descriptor(tmp_path, descriptor)
         ["/bin/sh", "-c", 'test -z "$CLAUDLOBBY_JOB_FD" && echo swept'], env,
         summary_path=tmp_path / "summary")
     assert code == 0 and stdout == "swept\n"
+
+
+def test_pulse_credit_requires_a_successful_exit_after_the_last_read(tmp_path, monkeypatch):
+    summary = tmp_path / "summary"
+    receipt = tmp_path / "receipt"
+    with receipt.open("wb") as stream:
+        fd = stream.fileno()
+        os.set_inheritable(fd, True)
+        env = dict(os.environ, CLAUDLOBBY_JOB_FD=str(fd), CLAUDLOBBY_UNIT_STARTED=f"{os.getpid()} {time.monotonic()}")
+        body = b"lead:team.lead:/tmp\ndone\n"
+        write = f"import os, time; os.write({fd}, {body!r})"
+        script = shlex.join([sys.executable, "-I", "-S", "-c", write + "; time.sleep(30)"])
+        _time_out(summary, monkeypatch, script=script, env=env)
+        assert receipt.read_bytes() == body
+        for code in (1, 0):
+            stream.seek(0)
+            stream.truncate()
+            env["CLAUDLOBBY_UNIT_STARTED"] = f"{os.getpid()} {time.monotonic()}"
+            _, _, result = fleet_pulse._sweep([sys.executable, "-I", "-S", "-c", write + f"; raise SystemExit({code})"], env,
+                                               summary_path=summary)
+            assert result == code
+            assert receipt.read_bytes() == (body if code else body + b"exit-ok\n")

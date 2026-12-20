@@ -187,6 +187,10 @@ def _sweep(command: list[str], env: dict[str, str], *, timeout_s: int | None = N
                                   code="timeout", effect_attempted=True) from exc
         tail = _tail(warnings)
         _forward(warnings)
+    # The shell can finish its checks, then time out during cleanup.
+    if descriptor is not None and child.returncode == 0:
+        with contextlib.suppress(OSError):
+            os.write(descriptor, b"exit-ok\n")
     return stdout.decode("utf-8", "replace"), tail, child.returncode
 
 

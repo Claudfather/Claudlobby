@@ -4109,7 +4109,8 @@ def _completed_coverage(record, consumers):
 
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
-def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_path, manager, monkeypatch):
+@pytest.mark.parametrize("added", [False, True])
+def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_path, manager, added, monkeypatch):
     from types import SimpleNamespace
     from claudlobby import git_update as updater, installation as native
     from claudlobby.active_config import _fingerprint
@@ -4135,6 +4136,10 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
                 jobs[name] = row
             consumers[key] = {"intent": dict(target=key, manager=manager, installed=[{}], scheduled=not timer,
                 declaration=dict(source=source, fleet="studio"), bot_binding=None, restore_native="enabled loaded active")}
+            if added and name == "keepalive":
+                intent = consumers[key]["intent"]
+                del intent["restore_native"]
+                intent.update(kind="added", installed=[], enroll=True, enabled=True, scheduled=True)
     stopped = root / "off/data/.stopped"
     stopped.parent.mkdir(parents=True)
     stopped.write_text("unchanged since the validated stop")
@@ -4178,9 +4183,10 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
     (root / "units").touch()
     assert counts()["keepalive"]["verified"] == 0
     (root / "units").unlink()
-    pulse = b"lead:team.lead:/tmp\noff:team.off:stopped\ndone\n"
-    for bad in (pulse.replace(b":stopped", b":/tmp"), pulse.replace(b":/tmp", b":/peer"),
-                b"lead:team.lead:/tmp\ndone\n", pulse.replace(b"off:team.off:stopped", b"lead:team.lead:/tmp"),
+    pulse = b"lead:team.lead:/tmp\noff:team.off:stopped\ndone\nexit-ok\n"
+    for bad in (pulse.removesuffix(b"exit-ok\n"), pulse.replace(b"done\n", b""),
+                pulse.replace(b":stopped", b":/tmp"), pulse.replace(b":/tmp", b":/peer"),
+                b"lead:team.lead:/tmp\ndone\nexit-ok\n", pulse.replace(b"off:team.off:stopped", b"lead:team.lead:/tmp"),
                 pulse.replace(b"team.off", b"other.off"), pulse[:-5], pulse[:-1], b"x"*40000):
         observe("fleet-pulse", bad)
         assert counts()["fleet-pulse"]["verified"] == 0
@@ -4216,6 +4222,10 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
     assert all(item["verified"] == 1 for item in counts().values())
     with monkeypatch.context() as m:
         schedule = "keepalive.timer" if manager == "Linux" else "gui/123/keepalive"
+        if added:
+            with monkeypatch.context() as disabled:
+                disabled.setitem(record["consumers"][schedule]["intent"], "enabled", False)
+                assert counts()["keepalive"]["verified"] == 0
         m.setitem(record["consumers"][schedule], "restore", "pending")
         assert counts()["keepalive"]["verified"] == 0
 

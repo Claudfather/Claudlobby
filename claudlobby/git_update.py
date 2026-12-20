@@ -3393,7 +3393,7 @@ def _browser_status_v2(record, frame):
     return result
 
 
-def _job_result(path, record, row, expected, now):
+def _job_result(path, record, row, expected, now, job):
     """Read one invocation. A zero exit, an old summary or a prefix is not a result."""
     with os.fdopen(os.open(_plain(path), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -3403,6 +3403,10 @@ def _job_result(path, record, row, expected, now):
         lines = stream.read(_PROGRESS_BYTES + 1)
         if len(lines) != info.st_size or not os.path.samestat(path.stat(), info):
             return None
+    if job == "fleet-pulse":
+        if not lines.endswith(b"exit-ok\n"):
+            return None
+        lines = lines.removesuffix(b"exit-ok\n")
     header, *members, end, newline = lines.decode().split("\n")
     request, attempt, entry, fingerprint, source, at, monotonic = json.loads(header)
     facts = record["runner_progress"]
@@ -3424,9 +3428,14 @@ def _job_summary(installation, record, now):
     # The caller verified a healthy final entry. A continuation can finish
     # restore without proving the duration of the preceding pause.
     _require_quiet(record)
-    restored = {key for key, item in record["consumers"].items()
-                if _active_schedule(key, item["intent"]) and item.get("stop") == "done"
-                and _unit_done(item, "restore")}
+    restored = set()
+    for key, item in record["consumers"].items():
+        intent = item["intent"]
+        # Added schedules have activation proof, but no prior native state.
+        added = (intent.get("kind") == "added" and intent["scheduled"] and intent["enroll"] is True
+                 and intent["enabled"] is True and (intent["manager"] == "Darwin" or key.endswith(".timer")))
+        if (added or _active_schedule(key, intent)) and _unit_done(item, "stop") and _unit_done(item, "restore"):
+            restored.add(key)
     if not restored or record["coverage"]["request_id"] != record["request_id"]:
         return None
     policy = _installation_policy()
@@ -3482,7 +3491,7 @@ def _job_summary(installation, record, now):
                         _, label, tmpdir = bindings[fleet, bot]
                         members.add(f"{bot}:{label}:{'stopped' if bot in excluded else tmpdir}")
                     expected = members
-            result = _job_result(policy.recovery_file(installation.data_root, row), record, row, expected, now)
+            result = _job_result(policy.recovery_file(installation.data_root, row), record, row, expected, now, job)
             if result == "checked" and job == "session-export":
                 counts["empty"] += 1
             elif result == ("output" if job == "session-export" else "checked"):
