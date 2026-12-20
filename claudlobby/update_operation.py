@@ -315,6 +315,18 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
     store.prepare_dependencies(interpreter=interpreter)
     record = store.load()
     record_coverage(record, "fenced")
+    # Only an absent enrollment with a verified, unchanged stop may be
+    # excluded from watchdog coverage. Never change the consented roster.
+    from .stop_record import stop_evidence
+    stops = {}
+    for key, item in record["consumers"].items():
+        intent = item["intent"]
+        if intent.get("bot_binding") and not intent.get("installed"):
+            state, witness = stop_evidence(Path(intent["bot_binding"][0]))
+            if state == "recorded":
+                stops[key] = list(witness)
+    if stops:
+        record["coverage"]["stops"] = stops
     record["phase"] = "quiesce"
     store.save(record)
     return record

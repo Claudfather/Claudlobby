@@ -421,8 +421,8 @@ defaults:
       # on every path (UserPromptSubmit stdout feeds the model). Same dormancy.
       - command: "$CLAUDLOBBY_NATIVE_DIR/plane-dispatch-in.sh"
         timeout: 15
-      # #1053: when input last reached the session (data/.turn-input). stdout
-      # empty, exit 0 on every path; nothing reads it yet.
+      # #1053: when input last reached the session (data/.turn-input), which
+      # usage-limit-hook.sh reads on Stop. stdout empty, exit 0 on every path.
       - command: "$CLAUDLOBBY_NATIVE_DIR/turn-marker.sh"
         timeout: 10
     # Observable-plane Telegram carrier, the RC-relay OUTBOUND half (#1412):
@@ -433,7 +433,7 @@ defaults:
     Stop:
       - command: "$CLAUDLOBBY_NATIVE_DIR/plane-rc-relay-out.sh"
         timeout: 15
-      # #996: a turn that ended normally clears the usage-limit record below.
+      # #996: a Stop after newer input clears the usage-limit record below.
       - command: "$CLAUDLOBBY_NATIVE_DIR/usage-limit-hook.sh"
         timeout: 10
       # #1053: when the turn ended (data/.turn-ended), normally or not, below.
