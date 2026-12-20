@@ -7,6 +7,7 @@ TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 T="$(mktemp -d "${TMPDIR:?}/activation-supervisor.XXXXXX")"; trap 'rm -rf "$T"' EXIT
 TRACE="$T/trace"; : > "$TRACE"
 DELAY_UNLOAD="$T/delay-unload"; DELAY_ON_BOOTOUT=0; QUERY_FAIL_ON_BOOTOUT=0; REPLACE_ON_BOOTOUT=0
+EXIT_TIMEOUT=""  # launchctl print reports none unless a test sets one
 file="$T/worker.service"; target=worker.service; : > "$file"
 CALLER_RC=0; QUERY_FAIL=0; FAIL_ACTION=""; SHADOW=0; TEST_MANAGER=Aqua; JOB_PID=600
 enabled=enabled; load=loaded; active=active; group=/user.slice/worker.service
@@ -52,7 +53,10 @@ launchctl() {
     case "$1" in
         manageruid) printf '501\n' ;;
         managername) printf '%s\n' "$TEST_MANAGER" ;;
-        print) printf '%s = {\n\tproperties = runatload | inferred program\n}\n' "$2" ;;
+        print)
+            printf '%s = {\n\tproperties = runatload | inferred program\n' "$2"
+            [ -z "$EXIT_TIMEOUT" ] || printf '\texit timeout = %s\n' "$EXIT_TIMEOUT"
+            printf '}\n' ;;
         list)
             [ "$QUERY_FAIL" = 0 ] || return 7
             printf 'PID\tStatus\tLabel\n799\t0\tcom.apple.Terminal\n'
@@ -354,6 +358,28 @@ rm "$DELAY_UNLOAD"; DELAY_ON_BOOTOUT=0
 [ ! -e "$installed_unit" ]
 [ "$(cat "$TRACE")" = "bootout $target" ]
 JOB_PID=600; CALLER_RC=0
+# A running job can take the whole exit timeout launchd reports to leave after
+# bootout: start-bot.sh acts on SIGTERM only once its current command
+# substitution returns, and launchd sends SIGKILL only after that timeout
+# (#2713). Still loaded 3.5 s after bootout, within its 5 s, it is stopped.
+cp "$source_unit" "$installed_unit"
+launched=1; : > "$TRACE"; EXIT_TIMEOUT=5; DELAY_ON_BOOTOUT=35
+stop_output=$(svc_bot_disenroll_exact "$source_unit" "$installed_unit" "$target" "$T/bot" worker "$T")
+[ "$stop_output" = effect-attempted ]
+[ "$(cat "$DELAY_UNLOAD")" = 0 ]
+[ ! -e "$installed_unit" ]
+[ "$(cat "$TRACE")" = "bootout $target" ]
+# Still loaded once its exit timeout and one second more have passed: refused,
+# and the definition stays.
+cp "$source_unit" "$installed_unit"
+launched=1; : > "$TRACE"; EXIT_TIMEOUT=1; DELAY_ON_BOOTOUT=99
+if svc_bot_disenroll_exact "$source_unit" "$installed_unit" "$target" "$T/bot" worker "$T" \
+        > /dev/null 2> "$T/disenroll.err"; then
+    echo 'FAIL: a job loaded past its exit timeout passed disenroll' >&2; exit 1
+fi
+grep -Fq "$target did not unload after bootout" "$T/disenroll.err"
+cmp "$source_unit" "$installed_unit"
+rm -f "$DELAY_UNLOAD" "$installed_unit"; DELAY_ON_BOOTOUT=0; EXIT_TIMEOUT=""
 
 # KillMode=process marks a bot unit inactive while the session it started is
 # still exiting (#2227). Given settle seconds, the quiet check re-reads the

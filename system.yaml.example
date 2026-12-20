@@ -518,12 +518,15 @@ defaults:
       interval: 86400
       startup_delay: 1230
       type: oneshot
+    # Test every key the fleet's bots need, record the answers in the Plane
+    # and send what they call for (claudlobby/key_checks.py, key_problems.py;
+    # #3400). Hourly: a problem's messages follow its age, never the run
+    # count, so more runs send no more messages. The slots spread each
+    # fleet's copy (see startup_delay above), so it takes no random delay.
     creds-check:
-      script: "$CLAUDLOBBY_NATIVE_DIR/creds-check.sh"
-      schedule: "*-*-* 06:00:00"
-      # Desync multi-fleet hosts: every fleet ticks this against one shared
-      # state file + the Telegram API (systemd-only; launchd ignores it).
-      randomized_delay: 600
+      script: "$CLAUDLOBBY_CLI --root $CLAUDLOBBY_ROOT _creds-check-tick"
+      interval: 3600
+      startup_delay: 1530
       type: oneshot
     # Refresh selected-fleet plugins and mark live bots for an idle reload.
     # The managed Git updater publishes configuration and enrollment. Each

@@ -148,6 +148,7 @@ class ResourceBuild(build_py):
         paths = set(super().get_source_files())
         paths.update(str(source.relative_to(ROOT)) for source, _ in _assets())
         paths.add("claudlobby/system.yaml")
+        paths.add("claudlobby/key_checks.yaml")
         paths.update(str(path.relative_to(ROOT)) for path in
                      (ROOT / "claudlobby/plane/migrations").glob("*.sql"))
         paths.update(str(path.relative_to(ROOT)) for path in

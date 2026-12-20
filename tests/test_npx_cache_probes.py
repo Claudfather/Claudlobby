@@ -33,6 +33,7 @@ from tests.conftest import (
     SubprocessRecorder,
     constructed_env,
     equip_bot_with_mcp,
+    install_pinned_copy,
     warm_cache_args,
 )
 
@@ -82,6 +83,10 @@ class TestWarmCacheReadsTheChildStatus:
     ):
         """Guard: the happy path must keep working."""
         equip_bot_with_mcp(fleet_dir, NPX_FRAGMENT)
+        # The exact pin's copy is already installed (#3399, 1d), so this warm
+        # is the npx child alone: a stand-in npm that exits 0 and installs
+        # nothing is a failed install, which test_connector_launch covers.
+        install_pinned_copy(fleet_dir, PKG)
         monkeypatch.setattr(subprocess, "run", SubprocessRecorder(0))
         with caplog.at_level(logging.INFO):
             assert cmd_warm_cache(warm_cache_args(fleet_dir)) == 0

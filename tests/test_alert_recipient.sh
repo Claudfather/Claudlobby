@@ -113,7 +113,7 @@ assert_eq "a fleet-scoped LOCAL resolution stays silent (nothing was ambiguous)"
     "$(cap_count alert_recipient_resolved)"
 
 echo "== the over-reach guard: a per-fleet job must be untouched =="
-# The declaration is HOST-tier. A per-fleet job (fleet-pulse, creds-check) passes
+# The declaration is HOST-tier. A per-fleet job (fleet-pulse, for one) passes
 # its fleet, resolves at step 1, and must keep resolving there even when a host
 # recipient is declared -- otherwise the fix changes behaviour for jobs that were
 # never broken. This is the assertion that pins that boundary.

@@ -40,9 +40,7 @@ An explicit operator restart hold overrides the criteria below.
 
 ## Reviewers are an exception
 
-For reviewers (typically Sonnet, lower context budget): **do** give them a fresh session (`bot restart REVIEWER --fresh`) on the first `context-degraded` report, or after ~3 completed reports in a verified 24h window, because review sessions don't carry PR-level WIP — reviews are stateless between PRs and Sonnet degrades faster than Opus. Read `claudlobby --json fleet reports list --bot REVIEWER --status completed --since RFC3339_CUTOFF`, deriving the offset-bearing cutoff from the current time and following `next_cursor`. Still send a one-line "fresh session for <reviewer>" note to Telegram for visibility.
-
-**Count the rows, do not count an empty result.** Use the selected fleet context, inspect the result envelope for an error, and follow every `next_cursor` before claiming a count. An unreadable or incomplete page is unknown, not zero. **A zero you have not seen the command succeed on is not a zero.**
+For reviewers (typically Sonnet, lower context budget): **do** give them a fresh session (`bot restart REVIEWER --fresh`) on the first `context-degraded` report, because review sessions don't carry PR-level WIP — reviews are stateless between PRs and Sonnet degrades faster than Opus. Reviewers follow the same `context-management` rule as every bot: no number of reviews is a reason on its own. Still send a one-line "fresh session for <reviewer>" note to Telegram for visibility.
 
 ## When in doubt, ask the human
 

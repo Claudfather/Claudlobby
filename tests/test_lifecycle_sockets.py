@@ -390,8 +390,9 @@ class TestLifecycleScriptExitGuards:
             native = tmp_path / "native"
             shutil.copytree(LIB_DIR, native)
             calls = admit_watchdog_fixture(native)
+        mode = " --explicit" if script == "pre-stop-handoff.sh" else ""  # its one mode
         _, err, rc = _run_bash(
-            f'bash "{native / script}" "{d}"',
+            f'bash "{native / script}" "{d}"{mode}',
             env={"FLEET_NAME": "test-fleet"},
         )
         if calls is not None:

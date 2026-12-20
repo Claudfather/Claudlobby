@@ -63,7 +63,6 @@ The brain of the fleet. Converses freely, delegates to workers, monitors health.
 | Google Calendar | Scheduling, meeting prep |
 | Slack | Monitor channels, post updates |
 | Home Assistant | Smart home (optional) |
-| Spotify | Music control (optional) |
 | Docker | Container management (optional) |
 
 ### Project Skills

@@ -203,7 +203,10 @@ class TestComposeMcpJson:
         result = compose_mcp_json(bot_with_mcp, paths)
         assert "mcpServers" in result
         assert "github" in result["mcpServers"]
-        assert result["mcpServers"]["github"]["command"] == "gh"
+        server = result["mcpServers"]["github"]
+        # Started through the connector launcher, its own command after `--`.
+        assert Path(server["command"]).name == "connector-launch.py"
+        assert server["args"][server["args"].index("--") + 1] == "gh"
 
     def test_empty_mcp_returns_empty(self, fleet_dir):
         paths = _make_paths(fleet_dir)
