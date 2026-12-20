@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import hashlib
 import io
 import json
@@ -17,9 +18,9 @@ import pytest
 
 from claudlobby import composer, config, config_staging, context, env_tiers, releases
 from claudlobby.config_plan import ConfigInputChanged, ConfigPlanBuilder, PlanError, read_rendered
-from claudlobby.active_config import snapshot_from_plan
+from claudlobby.active_config import _fingerprint, snapshot_from_plan
 from claudlobby.installation import Installation
-from claudlobby.config_units import current_git_declarations, staged_git_declarations
+from claudlobby.config_units import _compare_staged_git_units, current_git_declarations, staged_git_declarations
 from claudlobby.paths import Paths
 from tests.package_fixtures import source_package
 
@@ -372,6 +373,92 @@ def test_staged_fleet_job_declared_dormant_is_not_enrollment_authority(staging_c
         jobs = [item for _declaration, item in _units(staging_case, plan, platform)
                 if "weekly-worker-restart" in item["source"]]
         assert jobs and all(item["enroll"] is False for item in jobs)
+
+
+@pytest.fixture
+def unit_publication(staging_case):
+    """Retain the published snapshot and remove the fixture's old render. No live files exist."""
+    case = staging_case
+    first = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    current = snapshot_from_plan(first, case.package.installation, first.revision)
+    timers = _files(first, _changes(first)[case.paths.runtime_fleet / "timers"])
+    shutil.rmtree(first.directory)
+    paths = replace(case.paths, package=replace(case.package, source_revision="b" * 40))
+    return paths, current, timers
+
+
+@pytest.mark.parametrize("edit", ["enroll", "remove"])
+def test_staged_unit_comparison_includes_dormant_jobs_and_membership(unit_publication, monkeypatch, edit):
+    paths, current, _ = unit_publication
+    defaults = deepcopy(config._load_system_defaults())
+    jobs = defaults["defaults"]["jobs"]
+    if edit == "enroll":
+        jobs["weekly-worker-restart"]["enroll"] = True
+    else:
+        del jobs["weekly-worker-restart"]
+    monkeypatch.setattr(config, "_load_system_defaults", lambda: defaults)
+    plan = config_staging.render_git_configuration([paths], revision=paths.package.source_revision)
+    candidate = snapshot_from_plan(plan, paths.package.installation, plan.revision)
+    assert current["fleets"] == candidate["fleets"]
+    for platform in ("Linux", "Darwin"):
+        before = [item for item in current["units"] if item["platform"] == platform]
+        after = [item for item in candidate["units"] if item["platform"] == platform]
+        dormant = [item for item in before if "weekly-worker-restart" in item["source"]]
+        assert dormant and all(item["enroll"] is False for item in dormant)
+        # In the enrollment case even the native file digests are unchanged.
+        assert after == [dict(item, enroll=True) if item in dormant else item
+                         for item in before if edit == "enroll" or item not in dormant]
+        assert _compare_staged_git_units(current, plan, platform, installation=paths.package.installation,
+                                         current_fingerprint=current["fingerprint"],
+                                         render_fingerprint=plan.fingerprint) == "changed"
+
+
+def test_staged_unit_comparison_uses_the_placed_schedule_for_one_platform(unit_publication, monkeypatch):
+    paths, current, before = unit_publication
+    original = composer._calendar_seconds
+
+    def moved(schedules, slot):
+        seconds = original(schedules, slot)
+        if "keepalive" in seconds:
+            seconds["keepalive"] = (seconds["keepalive"] + 1) % 60
+        return seconds
+
+    monkeypatch.setattr(composer, "_calendar_seconds", moved)
+    plan = config_staging.render_git_configuration([paths], revision=paths.package.source_revision)
+    after = _files(plan, _changes(plan)[paths.runtime_fleet / "timers"])
+    timer = "com.primary.keepalive.timer"
+    assert before["com.primary.keepalive.plist"] == after["com.primary.keepalive.plist"]
+    assert [line for line in before[timer].splitlines() if line.startswith(b"OnCalendar=")] != [
+        line for line in after[timer].splitlines() if line.startswith(b"OnCalendar=")]
+    for platform, expected in (("Linux", "changed"), ("Darwin", "same")):
+        assert _compare_staged_git_units(current, plan, platform, installation=paths.package.installation,
+                                         current_fingerprint=current["fingerprint"],
+                                         render_fingerprint=plan.fingerprint) == expected
+
+
+def test_staged_unit_comparison_requires_complete_pinned_evidence(staging_case):
+    case = staging_case
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    current = snapshot_from_plan(plan, case.package.installation, plan.revision)
+
+    def compare(snapshot, platform="Darwin", *, render_pin=plan.fingerprint):
+        return _compare_staged_git_units(snapshot, plan, platform, installation=case.package.installation,
+                                         current_fingerprint=snapshot["fingerprint"], render_fingerprint=render_pin)
+
+    current["units"].reverse()
+    assert compare(current) == "unknown"  # stale publication fingerprint
+    current["fingerprint"] = _fingerprint(current)
+    assert compare(current) == "same"
+    assert compare(current, "unsupported") == compare(current, render_pin="0" * 64) == "unknown"
+    rows = current["units"]
+    unit = next(item for item in rows if item["platform"] == "Darwin")
+    for patch in ({"units": []}, {"units": rows + [unit]}, {"units": [item for item in rows if item != unit]},
+                  {"installation": "/other"}, {"units": [dict(unit, enroll="private-sentinel")]}):
+        bad = {**current, **patch}
+        bad["fingerprint"] = _fingerprint(bad)
+        assert compare(bad) == "unknown"
+    (plan.directory / "files" / unit["sha256"]).write_bytes(b"private-sentinel")
+    assert compare(current) == "unknown"
 
 
 def test_stage_renders_bots_timers_and_host_guards_without_live_writes(staging_case):

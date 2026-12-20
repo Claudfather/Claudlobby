@@ -14,8 +14,9 @@ from pathlib import Path
 import plistlib
 import re
 import shlex
+from typing import Literal
 
-from .config_plan import PlanError
+from .config_plan import PlanError, RenderedConfiguration
 from .activation_state import ActivationError
 from .supervision_inventory import UnitDeclaration, is_unit_template
 from .runtime_admission import unit_systemd_command, unit_systemd_environment
@@ -351,3 +352,43 @@ def staged_git_declarations(snapshot, rendered, platform):
         content = rendered.blob(item["sha256"])
         result.append((unit_declaration(item), item, content))
     return tuple(result)
+
+
+def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, platform: str, *,
+                              installation, current_fingerprint: str,
+                              render_fingerprint: str) -> Literal["same", "changed", "unknown"]:
+    """Compare only native declarations for #3444. This grants no update authority.
+
+    The caller supplies a validated publication and independently pinned generations.
+    Keep its original rows, even for dormant jobs. Reinterpreting old YAML with
+    candidate defaults would erase precisely the changes we need to detect.
+    """
+    from .active_config import _fingerprint, snapshot_from_plan
+    try:
+        if (platform not in ("Linux", "Darwin") or current["fingerprint"] != current_fingerprint
+                or _fingerprint(current) != current_fingerprint or rendered.fingerprint != render_fingerprint):
+            return "unknown"
+        validate_git_units(current["units"], installation)
+        candidate = snapshot_from_plan(rendered, installation, rendered.revision)
+        if any(current[key] != candidate[key] for key in ("installation", "data_root", "source")):
+            return "unknown"
+        staged = staged_git_declarations(candidate, rendered, platform)
+        before = {row["source"]: row for row in current["units"] if row["platform"] == platform}
+        after = {row["source"]: row for _, row, _ in staged}
+
+        # Snapshot validation binds each row to an output. Check the converse
+        # for direct bot files and timer trees, excluding skill and tool assets.
+        suffixes = (".plist",) if platform == "Darwin" else (".service", ".timer")
+        for snapshot, rows in ((current, before), (candidate, after)):
+            owned = set()
+            for output in snapshot["owned_outputs"]:
+                target, state = output["target"], output["state"]
+                if state["kind"] == "file" and target.endswith(suffixes):
+                    owned.add(target)
+                elif state["kind"] == "tree" and Path(target).name == "timers":
+                    owned.update(str(Path(target) / name) for name in state["files"] if name.endswith(suffixes))
+            if not rows or rows.keys() != owned:
+                return "unknown"
+        return "same" if before == after else "changed"
+    except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError, OverflowError):
+        return "unknown"
