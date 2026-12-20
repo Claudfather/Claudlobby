@@ -630,6 +630,21 @@ def test_staged_unit_comparison_requires_every_timer_tree_with_other_units_prese
 
     primary = case.paths.runtime_fleet / "timers"
     assert all(row["enroll"] for row in current["units"] if row["fleet"] == "primary")
+    # Both enrollment directions can contradict the frozen override even
+    # when every row agrees with its siblings and the updated manifest.
+    for directory, stem in ((primary, "com.primary.keepalive"), (template.parent, "com.other.keepalive")):
+        wrong = deepcopy(plan)
+        for row in wrong.effects["units"]:
+            if Path(row["source"]).stem == stem:
+                row["enroll"] = not row["enroll"]
+        dormant = {Path(row["source"]).stem for row in wrong.effects["units"]
+                   if Path(row["source"]).parent == directory and not row["enroll"]}
+        content = composer._timers_manifest_text("DORMANT", dormant).encode()
+        digest = hashlib.sha256(content).hexdigest()
+        (wrong.directory / "files" / digest).write_bytes(content)
+        _changes(wrong)[directory].after["files"]["DORMANT"]["sha256"] = digest
+        assert_incomplete(wrong)
+
     for name in ("DORMANT", "BRIEFING_EXPECTED"):
         for directory in (primary, template.parent):
             missing = deepcopy(plan)
@@ -658,27 +673,45 @@ def test_staged_unit_comparison_requires_every_timer_tree_with_other_units_prese
     assert compare(after_removal, added) == "changed"
 
 
-@pytest.mark.parametrize("timers", [False, True])
-def test_staged_unit_comparison_sweep_can_share_a_default_basename(staging_case, monkeypatch, timers):
+@pytest.mark.parametrize("timers, inherited", [(False, False), (True, False), (True, True)])
+def test_staged_unit_comparison_sweep_can_share_a_default_basename(staging_case, monkeypatch, timers, inherited):
     case = staging_case
     defaults = deepcopy(config._load_system_defaults())
-    defaults["defaults"]["jobs"] = {}
+    jobs = {"code-audit-sweep": {"script": "$CLAUDLOBBY_NATIVE_DIR/code-audit-sweep.sh"}}
+    if inherited:
+        jobs["code-audit-sweep"]["enroll"] = True
+    defaults["defaults"]["jobs"] = jobs if inherited else {}
     monkeypatch.setattr(config, "_load_system_defaults", lambda: defaults)
     manifest = case.paths.fleet_yaml
     source = manifest.read_text().replace("system_defaults:\n", f"system_defaults:\n    timers: {timers}\n")
-    manifest.write_text(source.replace("channels: []", """channels: []
-    jobs:
-      code-audit-sweep: {script: "$CLAUDLOBBY_NATIVE_DIR/code-audit-sweep.sh"}""")
-        + "  sweep: {enabled: true, owner_bot: primary-worker, repos: [example/project]}\n")
+    if not inherited:
+        source = source.replace("channels: []", f"channels: []\n    jobs: {json.dumps(jobs)}")
+    manifest.write_text(source + "  sweep: {enabled: true, owner_bot: primary-worker, repos: [example/project]}\n")
     plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
-    files = _changes(plan)[case.paths.runtime_fleet / "timers"].after["files"]
+    directory = case.paths.runtime_fleet / "timers"
+    files = _changes(plan)[directory].after["files"]
     assert {name for name in files if name.endswith(".timer")} == {"com.primary.code-audit-sweep.timer"}
     assert ("DORMANT" in files) == timers
     current = snapshot_from_plan(plan, case.package.installation, plan.revision)
+    wrong = deepcopy(plan)
+    if timers:
+        del _changes(wrong)[directory].after["files"]["DORMANT"]
+    else:
+        for row in wrong.effects["units"]:
+            if Path(row["source"]).stem == "com.primary.code-audit-sweep":
+                row["enroll"] = False
+    conflict = snapshot_from_plan(wrong, case.package.installation, wrong.revision)
+
+    def compare(snapshot, staged, platform):
+        return _compare_staged_git_units(snapshot, staged, platform, installation=case.package.installation,
+                                         current_fingerprint=snapshot["fingerprint"],
+                                         render_fingerprint=staged.fingerprint)
+
     for platform in ("Linux", "Darwin"):
-        assert _compare_staged_git_units(current, plan, platform, installation=case.package.installation,
-                                         current_fingerprint=current["fingerprint"],
-                                         render_fingerprint=plan.fingerprint) == "same"
+        assert compare(current, plan, platform) == "same"
+        assert compare(current, wrong, platform) == "unknown"
+        assert compare(conflict, plan, platform) == "unknown"
+        assert compare(conflict, wrong, platform) == "unknown"
 
 
 @pytest.mark.parametrize("disabled", [None, "enabled", "timers"])

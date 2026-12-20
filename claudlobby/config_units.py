@@ -434,28 +434,26 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
                     independent.add(f"{prefix}.code-audit-sweep")
                 if not independent <= jobs.keys():
                     return "unknown"
-                # The merged defaults include the reader's inherited jobs.
-                # Only names in this frozen declaration prove membership.
-                explicit = set()
+                manifests = {"BRIEFING_EXPECTED": briefings} if jobs else {}
                 if ctx.fleet.system_defaults.enabled and ctx.fleet.system_defaults.timers:
+                    # Only the frozen overrides prove enrollment. The reader's
+                    # package can supply different inherited jobs and values.
                     declaration = yaml.safe_load(snapshot["fleets"][fleet]["fleet"].encode())["fleet"]
-                    explicit.update((declaration.get("defaults") or {}).get("jobs") or {})
-                    if not ctx.fleet.leaf_manager_bots():
-                        if any(f"{prefix}.{job}" in jobs for job in LEAF_MANAGER_GATED_JOBS):
-                            return "unknown"
-                        explicit.difference_update(LEAF_MANAGER_GATED_JOBS)
-                    if any(f"{prefix}.{job}" not in jobs for job in explicit):
+                    explicit = (declaration.get("defaults") or {}).get("jobs") or {}
+                    excluded = set() if ctx.fleet.leaf_manager_bots() else LEAF_MANAGER_GATED_JOBS
+                    if not jobs or any(f"{prefix}.{job}" in jobs for job in excluded):
                         return "unknown"
-                elif jobs.keys() != independent or "DORMANT" in files:
+                    for job in explicit.keys() - excluded:
+                        name, settings = f"{prefix}.{job}", explicit[job]
+                        if name not in jobs or not isinstance(settings, dict):
+                            return "unknown"
+                        if "enroll" in settings and jobs[name] != bool(settings["enroll"]):
+                            return "unknown"
+                    # An inherited default can share the sweep's basename.
+                    # Without even a header we cannot prove its membership.
+                    manifests["DORMANT"] = {name for name, enrolled in jobs.items() if not enrolled}
+                elif jobs != dict.fromkeys(independent, True):
                     return "unknown"
-                # Even header-only manifests are required when composed.
-                manifests = {}
-                if jobs:
-                    manifests["BRIEFING_EXPECTED"] = briefings
-                    # A default job can share the independent sweep's basename.
-                    dormant = {name for name, enrolled in jobs.items() if not enrolled}
-                    if explicit or jobs.keys() - independent or dormant or "DORMANT" in files:
-                        manifests["DORMANT"] = dormant
                 if files.keys() & fleet_manifests != manifests.keys():
                     return "unknown"
                 for name, units in manifests.items():
