@@ -133,6 +133,16 @@ def test_checkin_read_failure_does_not_hide_conversations_or_claim_no_decisions(
     assert [r["checkin_id"] for r in data["checkins"]] == [CK1]
 
 
+def test_channel_reads_only_the_selected_installation(tmp_path):
+    empty, active = tmp_path / "team one", tmp_path / "team%20one"
+    initialize_plane(empty)
+    _seed_conversation(active)
+    for root in (empty, active):
+        client = TestClient(create_app(root, package=source_package()))
+        result = client.get("/api/channel").json()
+        assert bool(result["data"]["threads"]) == (root == active)
+
+
 def test_connections_are_query_only(tmp_path):
     import sqlite3
 

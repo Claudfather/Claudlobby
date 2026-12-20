@@ -49,6 +49,7 @@ from pathlib import Path
 
 from ..context import resolve_paths
 from ..planned_restart import held_message_ids
+from .db import connect_ro
 from .health import staged_summary
 from ..paths import Paths, load_lib_module
 from ..resources import PackageResources
@@ -232,10 +233,7 @@ def _db_file(root: Path) -> Path:
 
 
 def _ro_conn(db: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA query_only=1")
-    return conn
+    return connect_ro(db, timeout=2.0)
 
 
 def _provenance(root: Path, conn: sqlite3.Connection | None) -> dict:
