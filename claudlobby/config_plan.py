@@ -15,12 +15,17 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import sys
 import tempfile
 
 from .runtime_versions import CONFIG_PLAN_VERSION
 
-# Pin each ancestor without requiring permission to list it (macOS and Linux).
-_DIR_ACCESS = getattr(os, "O_SEARCH", getattr(os, "O_PATH", os.O_RDONLY))
+# Pin each ancestor without requiring permission to list it.
+if sys.platform == "darwin":
+    # Some Python builds omit O_SEARCH. Darwin's sys/fcntl.h defines it as O_EXEC | O_DIRECTORY.
+    _DIR_ACCESS = getattr(os, "O_SEARCH", 0x40000000 | os.O_DIRECTORY)
+else:
+    _DIR_ACCESS = getattr(os, "O_PATH", os.O_RDONLY)
 
 
 class PlanError(ValueError):
