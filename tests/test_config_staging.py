@@ -695,6 +695,25 @@ def test_selected_partial_records_the_parent_opened_before_a_redirect(tmp_path, 
         builder.freeze("a" * 40)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list a search-only directory")
+def test_selected_skill_can_read_a_known_file_through_a_search_only_directory(tmp_path):
+    target = _write(tmp_path / "external/run.sh", "selected")
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "helper").symlink_to(target)
+    target.parent.chmod(0o100)
+    try:
+        with pytest.raises(PermissionError):
+            os.listdir(target.parent)
+        builder = ConfigPlanBuilder(tmp_path, effects={})
+        asset = builder.input_assets(skill)["helper"]
+        assert asset.content == b"selected"
+        assert asset.resolved == target
+        builder.freeze("a" * 40).check_fresh()
+    finally:
+        target.parent.chmod(0o700)
+
+
 def test_capture_refuses_redirected_parent_of_resolved_target(tmp_path, monkeypatch):
     source = tmp_path / "skill"
     source.mkdir()

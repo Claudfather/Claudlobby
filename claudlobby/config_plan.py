@@ -19,6 +19,9 @@ import tempfile
 
 from .runtime_versions import CONFIG_PLAN_VERSION
 
+# Pin each ancestor without requiring permission to list it (macOS and Linux).
+_DIR_ACCESS = getattr(os, "O_SEARCH", getattr(os, "O_PATH", os.O_RDONLY))
+
 
 class PlanError(ValueError):
     """Incomplete, stale or changed configuration proposal."""
@@ -101,7 +104,7 @@ def path_state(path: Path, *, source: bool = False,
                 with ExitStack() as stack:
                     parent = None
                     for part in node.parent.parts:
-                        parent = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+                        parent = os.open(part, _DIR_ACCESS | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
                         stack.callback(os.close, parent)
                     fd = os.open(node.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
                     stack.callback(os.close, fd)
