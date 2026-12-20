@@ -429,11 +429,12 @@ def test_a_team_lead_opens_once_with_the_person_who_holds_its_message_grant(acti
     receipt = root / "state/requests" / ids["fleet_uid"] / f"{request_receipts.opening_request_id(ids['fleet_uid'])}.json"
     receipt.unlink()
     before = _facts(root)
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "lead-opening")
+    session = str(uuid4())
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
     opened = _open_call(capsys, root, "--text", text, expected=0)["data"]
     with sqlite3.connect(db_file(root)) as conn:
         assert conn.execute("SELECT sender_session_uid FROM communications WHERE msg_id=?",
-                            (opened["message_id"],)).fetchone() == (derive_session_uid("lead-opening"),)
+                            (opened["message_id"],)).fetchone() == (derive_session_uid(session),)
     assert opened["destination"] == {"uid": person["uid"], "alias": person["alias"]}
     assert opened["sender"]["alias"] == "bot:example/manager" and opened["recording"] == "committed"
     assert (opened["transport"], opened["delivery"]) == ("not_requested", "not_requested")
@@ -970,13 +971,14 @@ def test_git_assignment_delivery_preserves_unknown_without_resend(active, monkey
         return real(*args, transport=transport, **kwargs)
     monkeypatch.setattr(assignment_delivery, "deliver", injected)
     argv = (assigned.assignment_id, "--file", str(body), "--request-id", str(uuid4()))
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "first-manager")
+    session = str(uuid4())
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
     first = _delivery_call(capsys, root, *argv, expected=5)
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "next-manager")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", str(uuid4()))
     replay = _delivery_call(capsys, root, *argv, expected=5)
     with sqlite3.connect(db_file(root)) as conn:
         assert conn.execute("SELECT sender_session_uid FROM communications WHERE assignment_id=?",
-                            (assigned.assignment_id,)).fetchall() == [(derive_session_uid("first-manager"),)]
+                            (assigned.assignment_id,)).fetchall() == [(derive_session_uid(session),)]
     assert first["release_id"] is None
     assert first["data"]["source_revision"] == package.source_revision
     assert first["data"]["config_fingerprint"] == snapshot["fingerprint"]
@@ -991,12 +993,13 @@ def test_reports_submit_cli_records_session_and_replays_after_clear(active, monk
     _native(monkeypatch, calls, operation="send_unlinked_report")
     args = ["--root", str(root), "--json", "fleet", "reports", "submit", "--status", "progress",
             "--summary", "Session CLI canary", "--request-id", str(uuid4())]
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "cli-report-a")
+    session = str(uuid4())
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
     assert main(args) == 5
     assert not json.loads(capsys.readouterr().out)["data"]["replayed"]
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "cli-report-b")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", str(uuid4()))
     assert main(args) == 5
     assert json.loads(capsys.readouterr().out)["data"]["replayed"]
     assert len(calls) == 1
     with sqlite3.connect(db_file(root)) as conn:
-        assert conn.execute("SELECT sender_session_uid FROM communications").fetchone()[0] == derive_session_uid("cli-report-a")
+        assert conn.execute("SELECT sender_session_uid FROM communications").fetchone()[0] == derive_session_uid(session)

@@ -40,11 +40,13 @@ def caller_session_uid(environ: Mapping[str, str] | None = None) -> str | None:
     Legacy profiles omit the runtime. Explicit blank or unknown runtimes
     stay unattributed. Claude's child marker also appears on main-thread tools.
     """
+    from .native_session import _uuid
+
     env = os.environ if environ is None else environ
     if env.get("CLAUDLOBBY_AGENT_CLI", "claude") != "claude":
         return None
     raw = env.get("CLAUDE_CODE_SESSION_ID", "")
-    return derive_session_uid(raw) if raw and raw == raw.strip() else None
+    return derive_session_uid(raw) if _uuid(raw) else None
 
 
 class OperationContextError(TaskQueryError):

@@ -3,6 +3,7 @@
 from copy import deepcopy
 from dataclasses import asdict
 import json
+from uuid import uuid4
 
 import pytest
 
@@ -247,7 +248,7 @@ def test_a_held_message_route_resolves_again_from_its_recorded_sender_only(selec
     # The update's own process has no bot environment: the request's sender stands in for it.
     for key in ("FLEET_NAME", "BOT_ID", "BOT_NAME", "BOT_DIR", "FLEET_ROOT"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "updater-session")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", str(uuid4()))
     again = resolve_held_route(frozen, root=root, package=package, selected_fleet="example",
                                sender_fleet="example", sender_bot="manager", human_alias=None)
     assert again.session_uid is None
@@ -266,5 +267,6 @@ def test_a_held_message_route_resolves_again_from_its_recorded_sender_only(selec
 def test_generated_message_route_binds_the_callers_session(selected, monkeypatch):
     from claudlobby.plane.ids import derive_session_uid
     _, package = selected
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "message-session")
-    assert resolve_message_route("worker", package=package).session_uid == derive_session_uid("message-session")
+    session = str(uuid4())
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
+    assert resolve_message_route("worker", package=package).session_uid == derive_session_uid(session)
