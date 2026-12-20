@@ -2412,7 +2412,8 @@ def test_quiesce_tells_every_running_bot_first_and_stops_the_lead_before_its_tea
     assert (marker["by"], marker["reason"], marker["request_id"]) == ("update", "projects change", "original")
 
 
-def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, monkeypatch, capfd):
+@pytest.mark.parametrize("failed_bot", [None, "a-worker", "bot"])
+def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, monkeypatch, failed_bot):
     from claudlobby import planned_restart
     data = _two_bots(tmp_path)
     data.update(phase="restore", config_committed=True)
@@ -2420,7 +2421,10 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
         planned_restart.write_marker(tmp_path / bot, request_id="original", reason="projects change")
     store = Store(data)
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
+    blocked = {failed_bot, "timer"} if failed_bot else set()
     def restore(store, key, *_):
+        if key in blocked:
+            raise UpdateError("restore pending")
         current = store.load()
         current["consumers"][key]["restore"] = "done"
         store.save(current)
@@ -2436,13 +2440,20 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
                         lambda context, package, notice, request_id: notices.append(
                             (context.fleet.name, context.fleet.manager, notice)))
     result = operation.restore_operation(store, None)
+    if failed_bot:
+        assert result["phase"] == "done" and set(result["health_errors"]) == blocked
+        assert not result.get("restarted_notified") and not seen and not notices
+        assert all(planned_restart.marker_path(tmp_path / bot).exists() for bot in ("lead", "worker"))
+        # The same update continues. A timer still pending must not keep the team waiting.
+        blocked.remove(failed_bot)
+        result = operation.restore_operation(store, None)
+        assert set(result["health_errors"]) == {"timer"}
     assert result["phase"] == "done" and result["restarted_notified"]
     assert seen == [[False, False]], "markers are cleared before anything held is sent again"
     assert notices == [("example", "lead", "Your team restarted for the projects change and is back. "
                         "2 messages sent during the restart reached their teammates. Carry on with your work.")]
-    # A later pass (a health error read again) neither redelivers nor notifies again.
-    result["phase"] = "restore"
-    result["health_errors"] = {"bot": "pending"}
-    store.save(result)
-    operation.restore_operation(store, None)
+    # A later pass, including timer recovery, neither redelivers nor notifies again.
+    blocked.clear()
+    done = operation.restore_operation(store, None)
+    assert done["request_id"] == "original" and not done["health_errors"]
     assert len(seen) == 1 and len(notices) == 1

@@ -433,11 +433,14 @@ def _fleets(root, record, package):
     return managers
 
 
+def _is_restarting(row):
+    """Only a bot that was running before this update can have a restart marker."""
+    return bool(row.get("bot_binding")) and row.get("kind") != "added" and row["disposition"] == "running"
+
+
 def _restarting(record):
-    """The bots this update stops to bring back: those running now, not ones it adds or retires."""
     return [Path(item["intent"]["bot_binding"][0]) for item in record["consumers"].values()
-            if item["intent"]["bot_binding"] and item["intent"].get("kind") != "added"
-            and item["intent"]["disposition"] == "running"]
+            if _is_restarting(item["intent"])]
 
 
 def _mark_restarting(record):
@@ -805,7 +808,10 @@ def restore_operation(store, adapter):
     record = store.load()
     record["health_errors"] = {key: item["restore_error"] for key, item in record["consumers"].items()
                                if "restore_error" in item}
-    if not record.get("restarted_notified"):
+    # Keep the one delivery attempt for the pass that brings every restarting bot back.
+    # An unrelated error (for example, a timer) can be reconciled after delivery.
+    waiting_for_bot = any(_is_restarting(record["consumers"][key]["intent"]) for key in record["health_errors"])
+    if not waiting_for_bot and not record.get("restarted_notified"):
         # Once per update, before "done", so a crash here repeats only this step.
         _resume_restarted(store, record, getattr(adapter, "package", None))
         record["restarted_notified"] = True
