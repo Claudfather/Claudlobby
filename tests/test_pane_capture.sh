@@ -80,7 +80,6 @@ box 'not held' 'the Try suggestion' "$G${E}[2mTry \"fix typecheck errors\"${E}[0
 box 'not held' 'a hint no list knows' "$G${E}[2mAsk for anything${E}[0m"
 box 'not held' 'a hint under the cursor cell' "$G${E}[7mS${E}[0;2mend a message to try again${E}[0m"
 box 'not held' 'the same, with the reset in a code of its own' "$G${E}[7mA${E}[0m${E}[2msk for anything${E}[0m"
-box 'not held' 'faint carried over from the line above' "${G}Ask for anything${E}[0m" "${E}[2m  the line above"
 box 'not held' 'a suggestion wider than the pane' "$G${E}[2mTry \"refactor the parser so that"
 
 echo "=== text someone typed ==="
@@ -100,6 +99,16 @@ box 'held' 'a block pasted while a turn runs' "${E}[38;5;248m$G${E}[39m[Pasted t
 box 'held' 'a pasted text, drawn faint' "$G${E}[2m[Pasted text #1 +20 lines]${E}[0m"
 box 'held' 'an image, drawn faint' "$G${E}[2m[Image #1]${E}[0m"
 
+echo "=== a prompt sign that is faint too: an older prompt, not a hint ==="
+box 'held' 'faint carried over from the line above: the sign is faint too, so it is no hint' \
+    "${G}Ask for anything${E}[0m" "${E}[2m  the line above"
+# A dialog over the conversation it dims, with no pointer line and no box of its
+# own. The words have a code of their own; the sign is faint from the line above.
+printf '%s\n' "${E}[1;2m● Done." "$G${E}[0;2mfix the login page" '● Fixed.' "${E}[0m$RULE" \
+    '  Settings: Status' '  Esc to close' > "$FRAME"
+pane_is_held "$(pane_capture sock target)"
+same 'an older prompt behind a dialog, sign and words faint: held' 0 "$?"
+
 echo "=== the rest of the frame ==="
 screen "${E}[39m$G${E}[2mSend a message to try again${E}[0m"
 same 'only the line of the box differs, and its words stay' \
@@ -107,7 +116,7 @@ same 'only the line of the box differs, and its words stay' \
 screen "${G}fix${E}[2m typecheck errors${E}[0m" "$E]8;;https://example.com/a$E\\a link$E]8;;$E\\   ${E}[0m"
 same 'typed text: the plain frame, a link and trailing blanks included' \
     "$(plain)" "$(pane_capture sock target)"
-screen "${E}[2m${G}1. Yes, try it${E}[0m"
+screen "$G${E}[2m1. Yes, try it${E}[0m"
 same 'a menu whose option is faint: the plain frame' "$(plain)" "$(pane_capture sock target)"
 pane_is_menu "$(pane_capture sock target)"
 same '... and still a menu' 0 "$?"

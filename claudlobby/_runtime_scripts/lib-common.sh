@@ -4179,7 +4179,7 @@ function sgr(codes,   n, i, c, at) {
         at = match(rest, /\033\[[0-9;:]*m/); len = RLENGTH
         part = at ? substr(rest, 1, at - 1) : rest
         seen = (text ~ glyph); text = text part
-        if (!seen) part = match(text, glyph) ? substr(text, RLENGTH + 1) : ""
+        if (!seen) { faint_sign = faint; part = match(text, glyph) ? substr(text, RLENGTH + 1) : "" }
         gsub(/\302\240|[ \t]/, "", part)
         if (part != "") runs = runs (faint ? "f" : ((inverse && length(part) == 1) ? "i" : "t"))
         if (at) { sgr(substr(rest, at + 2, len - 3)); rest = substr(rest, at + len) }
@@ -4187,7 +4187,7 @@ function sgr(codes,   n, i, c, at) {
     if (text ~ /[\016\017\033]/) unknown = 1
     sub(/ +$/, "", text)
     line[NR] = text
-    if (text ~ glyph) { box = NR; hint = (runs ~ /^i?f+$/) }
+    if (text ~ glyph) { box = NR; hint = (!faint_sign && runs ~ /^i?f+$/) }
 }
 END {
     if (unknown) exit 1
@@ -4208,11 +4208,13 @@ END {
 # typed text, and every message to that pane was refused.
 #
 # A hint is faint (SGR 2) and typed text is not, so the last prompt line counts
-# as a hint only when all its text is faint; the first character may be the
-# cursor cell (inverse) instead. A colour or a grey is not faint. A paste chip is
-# typed text however it is drawn, and a menu option stays as it is. tmux does not
-# repeat an attribute at the start of a line, so the state runs on through the
-# frame. A code the awk does not know, or any failure, gives the plain capture:
+# as a hint only when all its text is faint and the prompt sign itself is not;
+# the first character may be the cursor cell (inverse) instead. Where the sign is
+# faint too, the line can be an older prompt: Claude Code dims the conversation
+# behind a dialog. A colour or a grey is not faint. A paste chip is typed text
+# however it is drawn, and a menu option stays as it is. tmux does not repeat an
+# attribute at the start of a line, so the state runs on through the frame. A
+# code the awk does not know, or any failure, gives the plain capture:
 # pane_is_held then goes by the words it lists.
 pane_capture() {
     local socket="$1" target="$2" frame
