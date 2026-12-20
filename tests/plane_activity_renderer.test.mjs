@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { taskPermissionSummary } from '../claudlobby/plane/ui/permission-panel.js';
-import { permissionDecisionLine, stepSummary, recheckLine, taskEventLine } from '../claudlobby/plane/ui/workspace-display.js';
+import { permissionDecisionLine, stepSummary, recheckLine, keyNoticeLine, taskEventLine } from '../claudlobby/plane/ui/workspace-display.js';
 
 const source = await readFile(new URL('../claudlobby/plane/ui/app.js', import.meta.url), 'utf8');
 
@@ -125,6 +125,7 @@ const roomDocument = {
       get nextElementSibling() { return channel.children[channel.children.indexOf(this)+1] || null; },
       contains(node) { return node === this; },
       remove() { const i=channel.children.indexOf(this); if(i>=0) channel.children.splice(i,1); },
+      append(...nodes) { this.children = nodes; }, setAttribute() {},
       set innerHTML(value) {
         this.html = value;
         disclosure.open = value.includes('<details open>');
@@ -146,7 +147,7 @@ const roomDocument = {
 const api = runInNewContext(`${rendering}\n({threadArticle, nudgeReason, roomEntries, renderChannel, checkinArticle,
   renderSafeMarkdown, openRoomInfo, closeRoomInfo, roomInfoClosed, activateRoomRecipient, selectPersonalHistory, personalHistoryEscape, resetConversationFocus,
   syncRoomProof, view(value) { currentView=value; }, focus(value) { conversationFocus=value; }, pause(value) { sessionPaused=value; }})`, {
-  rosterIdentities: recipients, permissionDecisionLine, stepSummary, recheckLine, taskEventLine, sessionPaused:false, inspectBot(identity) { inspected.push(identity); },
+  rosterIdentities: recipients, permissionDecisionLine, stepSummary, recheckLine, keyNoticeLine, taskEventLine, sessionPaused:false, inspectBot(identity) { inspected.push(identity); },
   URL, ResizeObserver: class { constructor(resized) { resizeChannel=resized; } observe() {} },
   ...panel, conversationTaskLink, renderState(...args) { return renderStateForRoom(...args); },
   currentFleet: 'example', currentView:'channel', document: roomDocument,
@@ -212,7 +213,7 @@ test(`explicit activity recovery reuses guarded reads and preserves keyboard foc
   const channel=new Node(),focusedInput={};
   document.getElementById=()=>channel;document.createElement=tag=>new Node(tag);document.createDocumentFragment=()=>new Node('fragment');
   let resolve;const held=new Promise(r=>{resolve=r;}),reads=[],queued=[];
-  const state={...panel,permissionDecisionLine,stepSummary,recheckLine,taskEventLine,document,conversationTaskLink,sessionPaused:false,sessionEpoch:1,generation:0,currentFleet:'north / team',
+  const state={...panel,permissionDecisionLine,stepSummary,recheckLine,keyNoticeLine,taskEventLine,document,conversationTaskLink,sessionPaused:false,sessionEpoch:1,generation:0,currentFleet:'north / team',
     refreshInFlight:false,refreshPending:false,refreshTimer:null,fleetsSeen:true,clearTimeout(){},
     syncWorkRoom(){},fleetQuery:()=>'?fleet='+encodeURIComponent(state.currentFleet),channelUrl(){return '/api/channel?limit=120';},refreshOverview(){},
     agentDirectoryVisible:()=>false,activeRoom:()=>state.currentFleet,
@@ -278,7 +279,7 @@ test('while the connection rides through a restart, the chat keeps its last read
   document.createElement=tag=>new Node(tag);document.createDocumentFragment=()=>new Node('fragment');
   let room='north / team';const rides=[];
   const view=runInNewContext(`${rendering}\n({renderChannel,connectionRideChanged,pause(){sessionPaused=true;}})`,
-    {...panel,permissionDecisionLine,stepSummary,recheckLine,taskEventLine,document,conversationTaskLink,sessionPaused:false,
+    {...panel,permissionDecisionLine,stepSummary,recheckLine,keyNoticeLine,taskEventLine,document,conversationTaskLink,sessionPaused:false,
       currentFleet:null,currentView:'channel',sessionEpoch:1,activeRoom:()=>room,workLoop:{setRide(words){rides.push(words);}}});
   const shown=()=>channel.children.some(n=>n.tagName==='article');
   const line=()=>page.children.find(n=>n.className==='note room-ride');
@@ -739,6 +740,34 @@ test('Rooms interleaves messages and exact task records in source order without 
   api.focus({bot:'bot:example/lead',other:''});
   assert.ok(api.roomEntries([handoff]).every(entry=>!entry.event),'actor filter does not attribute task events');
   api.focus({bot:'',other:''});
+});
+
+test('a key notice is a plain event line in Rooms, never a message from anyone', () => {
+  const room = thread();
+  const notice = {...room.messages[0], emitter:'key-check', message_class:'notice', sender_alias:'system:key-check',
+    sender_short:'key-check', recipient_alias:'bot:example/engineer', recipient_short:'Engineer'};
+  const opened = {...notice, msg_id:'key-open', ingest_seq:1,
+    body:'[key problem] EXAMPLE_KEY (fleet) does not work: rejected. Pause the work that needs it; you will be told when it works again.'};
+  const ended = {...notice, msg_id:'key-end', ingest_seq:2,
+    body:'[key problem ended] EXAMPLE_KEY (fleet) works again. Take up the work you paused for it.'};
+  const hidden = {...notice, msg_id:'key-hidden', ingest_seq:3, body:null};
+  const unsent = {...opened, msg_id:'key-unsent', ingest_seq:4, delivery:null, delivery_state:null, tx:[{event:'failed'}]};
+  room.messages = [opened, ended, hidden, unsent];
+  room.task_events = [];
+  channel.children = [];
+  api.focus({bot:'',other:''});
+  api.renderChannel({state:'ok',data:{threads:[room]}});
+  const rows = Object.fromEntries(channel.children.map(row=>[row.dataset.key,row]));
+  for (const [id, line] of [['key-open', 'Engineer was told that EXAMPLE_KEY does not work.'],
+    ['key-end', 'Engineer was told that the problem with EXAMPLE_KEY is over.'],
+    ['key-hidden', 'Engineer was told about a key problem.'],
+    ['key-unsent', 'Engineer could not be told that EXAMPLE_KEY does not work.']]) {
+    const row = rows[`message:${id}`], classes = row.className.split(' ');
+    assert.ok(classes.includes('room-task-event') && !classes.includes('msg'), id);
+    assert.equal(row.children[0].textContent, line);
+    assert.equal(row.innerHTML, '', 'no bubble, and no sender, is drawn');
+  }
+  assert.equal(keyNoticeLine({...opened, emitter:'claudlobby.message.v1'}), null);
 });
 
 test('Rooms relative times come from each record and keep ticking on unchanged rows', () => {

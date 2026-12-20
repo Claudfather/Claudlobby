@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
-import { permissionDecisionLine, stepSummary, recheckLine, taskEventLine } from "../claudlobby/plane/ui/workspace-display.js";
+import { permissionDecisionLine, stepSummary, recheckLine, keyNoticeLine, taskEventLine } from "../claudlobby/plane/ui/workspace-display.js";
 
 const notice = (decision, extra = {}) => ({
   emitter: "claudlobby.permission.notice.v1", message_class: "notice", recipient_short: "lead",
@@ -39,7 +39,7 @@ test("the room draws the notice as an event row with text only and message info"
   const start = source.indexOf("function roomRow(entry, proof)"), end = source.indexOf("let roomInfo = null");
   const make = () => { const node = { children: [], dataset: {}, attrs: {}, set innerHTML(v) { this.html = v; },
     append(...n) { this.children.push(...n); }, setAttribute(k, v) { this.attrs[k] = v; } }; return node; };
-  const c = { document: { createElement: make }, permissionDecisionLine, stepSummary, recheckLine, taskEventLine, openSteps: new Set(), ago: () => "now", nudgeReason: () => null,
+  const c = { document: { createElement: make }, permissionDecisionLine, stepSummary, recheckLine, keyNoticeLine, taskEventLine, openSteps: new Set(), ago: () => "now", nudgeReason: () => null,
     humanSender: () => true, roomParticipant: () => "x", roomAddress: () => "x", viewerSide: () => false, bodyBlock: () => "", deliveryLine: () => "",
     esc: x => x, threadTitle: () => "", renderSafeMarkdownIn: () => {} };
   runInNewContext(source.slice(start, end) + "\nthis.roomRow = roomRow;", c);
