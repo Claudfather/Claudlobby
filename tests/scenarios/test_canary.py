@@ -241,7 +241,8 @@ def check_static_panes(fleet, *, shorten=None):
     assert fleet("fleet", "pulse")["tick"] == "completed"
     assert not fleet("event", "list", "--type", "unit_missing")["items"]
     assert not fleet("event", "list", "--type", "pane_stuck")["items"]
-    time.sleep(1.1)  # fixture's configured unchanged interval
+    if shorten is None:  # a shortened pulse already waits longer than this
+        time.sleep(1.1)  # fixture's configured unchanged interval
     pulse = fleet.pulse(shorten=shorten)
     assert pulse["tick"] == "completed"
     assert any(line.split()[:2] == ["worker", "up"] for line in pulse["summary"].splitlines())
