@@ -548,6 +548,10 @@ def test_staged_unit_comparison_requires_every_timer_tree_with_other_units_prese
     case = staging_case
     installation = case.package.installation
     external = _fleet(case.root, tmp_path / "vault/fleets/other", "other", case.package)
+    original = external.fleet_yaml.read_text()
+    external.fleet_yaml.write_text(
+        original + '      briefing: {slots: {morning: "*-*-* 08:30:00", evening: "*-*-* 17:30:00"}}\n'
+        '  sweep: {enabled: true, owner_bot: other-worker, repos: [example/project]}\n')
     jobs = {name: {"enroll": False} for name in config.load_host_jobs()}
     _write(config.host_override_path(), json.dumps({"host": {"jobs": jobs}}))
     plan = config_staging.render_git_configuration([case.paths, external], revision=case.package.source_revision)
@@ -559,6 +563,12 @@ def test_staged_unit_comparison_requires_every_timer_tree_with_other_units_prese
         return _compare_staged_git_units(snapshot, staged, platform, installation=installation,
                                          current_fingerprint=snapshot["fingerprint"],
                                          render_fingerprint=staged.fingerprint)
+
+    def assert_incomplete(missing):
+        incomplete = snapshot_from_plan(missing, installation, missing.revision)
+        assert compare(current, missing) == "unknown"
+        assert compare(incomplete, plan) == "unknown"
+        assert compare(incomplete, missing) == "unknown"
 
     assert compare(current, plan) == "same"
     bot_file = next(Path(row["source"]) for row in current["units"]
@@ -572,16 +582,29 @@ def test_staged_unit_comparison_requires_every_timer_tree_with_other_units_prese
         if target == template:
             missing = deepcopy(missing)
             del _changes(missing)[template.parent].after["files"][template.name]
-        incomplete = snapshot_from_plan(missing, installation, missing.revision)
-        assert compare(current, missing) == "unknown"
-        assert compare(incomplete, plan) == "unknown"
-        assert compare(incomplete, missing) == "unknown"
+        assert_incomplete(missing)
 
-    # A real roster change has complete evidence for each generation.
+    # Leave the declarations intact and omit one complete family at a time.
+    morning = "com.other.briefing-other-worker-morning"
+    for stem in (morning, "com.other.code-audit-sweep"):
+        missing = deepcopy(plan)
+        files = _changes(missing)[template.parent].after["files"]
+        assert morning.encode() in missing.blob(files["BRIEFING_EXPECTED"]["sha256"])
+        for suffix in (".service", ".timer", ".plist"):
+            del files[stem + suffix]
+        missing.effects["units"] = [row for row in plan.effects["units"] if Path(row["source"]).stem != stem]
+        assert_incomplete(missing)
+
+    # Real job removal and roster changes have complete evidence on both sides.
     shutil.rmtree(plan.directory)
-    external.fleet_yaml.write_text(external.fleet_yaml.read_text() + "    extra-worker: {expertise: [stage-role]}\n")
+    external.fleet_yaml.write_text(original)
+    removed = config_staging.render_git_configuration([case.paths, external], revision=case.package.source_revision)
+    assert compare(current, removed) == "changed"
+    after_removal = snapshot_from_plan(removed, installation, removed.revision)
+    shutil.rmtree(removed.directory)
+    external.fleet_yaml.write_text(original + "    extra-worker: {expertise: [stage-role]}\n")
     added = config_staging.render_git_configuration([case.paths, external], revision=case.package.source_revision)
-    assert compare(current, added) == "changed"
+    assert compare(after_removal, added) == "changed"
 
 
 def test_stage_renders_bots_timers_and_host_guards_without_live_writes(staging_case):

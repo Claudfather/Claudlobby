@@ -403,7 +403,18 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
             if families["Linux"] != families["Darwin"] or required_linux != declared_linux:
                 return "unknown"
             expected = {host_timers}
-            expected.update(str(ctx.paths.runtime_fleet / "timers") for ctx in contexts.values())
+            for ctx in contexts.values():
+                directory = ctx.paths.runtime_fleet / "timers"
+                expected.add(str(directory))
+                # Frozen declarations identify these jobs even if an entire
+                # family is missing. Only a bound oneshot requires a timer.
+                explicit = {str(directory / f"{ctx.fleet.service_prefix}.briefing-{bot_id}-{slot}.timer")
+                            for bot_id, bot in ctx.fleet.bots.items() if bot.briefing
+                            for slot in bot.briefing.slots}
+                if ctx.fleet.sweep_enabled():
+                    explicit.add(str(directory / f"{ctx.fleet.service_prefix}.code-audit-sweep.timer"))
+                if not explicit.issubset(required_linux):
+                    return "unknown"
             timers = {}
             owned = set()
             for output in snapshot["owned_outputs"]:
