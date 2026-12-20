@@ -802,6 +802,7 @@ def test_trial_detects_changes_outside_the_merged_job_table(trial, change, resul
     {"agent_cli": "codex"}, {"extra_flags": ["--model=opus"]}, {"env": {"CLAUDE_FLAGS": "private-sentinel"}},
     {"secret_files": {"CLAUDE_FLAGS": "private-sentinel"}},
     {"channels": ["plugin:sample --model=opus"]}, {"channels": ["plugin:sample'"]},
+    {"channels": ["=sample"]},
 ])
 def test_trial_requires_a_known_model_selector_for_every_bot(trial, override):
     package, legacy, _, expected = trial
@@ -876,10 +877,18 @@ print(json.dumps(asdict(_settings_projection(
     assert evidence._compare_evidence(first, project(current))["models"] == "same"
     # Same declarations and parser, but this candidate emits a different selector.
     renderer = installation.source / "claudlobby/composer.py"
-    renderer.write_text(renderer.read_text().replace('flags.append(f"--model {bot.model}")',
-                                                     'flags.append("--model haiku")'))
+    source = renderer.read_text()
+    renderer.write_text(source.replace('flags.append(f"--model {bot.model}")', 'flags.append("--model haiku")'))
     current = commit_source(installation, "Only the renderer changed")
     assert evidence._compare_evidence(first, project(current))["models"] == "changed"
+
+    # Keep the original selector and add a competing one, alone or alongside another option.
+    for extra in ("--model=haiku", "--model haiku",
+                  "--remote-control --model=haiku", "--remote-control --model haiku"):
+        renderer.write_text(source.replace("flags.extend(bot.extra_flags)", f"flags.append({extra!r})"))
+        current = commit_source(installation, "Renderer emits two model selectors")
+        assert evidence._compare_evidence(inherited, project(current)) == {
+            "schedules": "same", "policy": "unknown", "models": "unknown"}
 
     # A retained snapshot describes the old revision at the same install path.
     # Its label must not let the new parser vouch for the old defaults.

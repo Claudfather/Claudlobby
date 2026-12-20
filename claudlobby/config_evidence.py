@@ -115,15 +115,17 @@ def _model_digest(contexts: dict[str, Context]) -> str | None:
                     or bot.agent_cli != "claude" or bot.extra_flags
                     or not isinstance(bot.env, dict) or "CLAUDE_FLAGS" in bot.env or "CLAUDE_FLAGS" in bot.secret_files):
                 return None
-            selectors = [flag.removeprefix("--model ") for flag in _claude_flags(bot)
-                         if flag.startswith("--model ")]
-            if len(selectors) != 1:
+            # A fragment can contain several options. Only a single, standalone
+            # --model NAME fragment with no competing selector proves a model.
+            selectors = [flag for flag in _claude_flags(bot)
+                         if any(word.partition("=")[0] == "--model" for word in flag.split())]
+            if len(selectors) != 1 or not selectors[0].startswith("--model "):
                 return None
-            model = selectors[0]
+            model = selectors[0].removeprefix("--model ")
             # The renderer joins these values into a shell command. Stay unknown
-            # if quoting, expansion or extra arguments could change the selector.
+            # on expansion, including zsh's leading = which shlex leaves bare.
             if (model == "default" or not is_known_model(model)
-                    or any(not isinstance(word, str) or word.startswith("-") or shlex.quote(word) != word
+                    or any(not isinstance(word, str) or word.startswith(("-", "=")) or shlex.quote(word) != word
                            for word in [model, *bot.channels])):
                 return None
             models[fleet][name] = model
