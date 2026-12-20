@@ -403,7 +403,7 @@ def _escalated(a) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(add_help=True)
-    ap.add_argument("--root", required=True)
+    ap.add_argument("--root", required=True, action="append")
     ap.add_argument("--task-id", default=None)
     ap.add_argument("--assignee", default=None,
                     help="bot:<fleet>/<name>; name part compared case-insensitively")
@@ -417,7 +417,8 @@ def main(argv=None) -> int:
                     " event and pages the operator once per escalation event")
     ap.add_argument("--open-idless", action="store_true",
                     help="list the bot's OPEN id-less assignments (needs --fleet and --bot)")
-    ap.add_argument("--session", help="host-wide session UID lookup in ledger order, one line per"
+    ap.add_argument("--session", action="append",
+                    help="host-wide lookup for exactly one root and one session UID, in ledger order. One line per"
                     " task <wi> <asg|-> <event> <at> or message <msg> <recipient|-> <at>."
                     ' Recipient aliases are percent-encoded, with "" for an empty alias.'
                     " Empty result gives a stderr note and exit 0. Unavailable Plane exits 3.")
@@ -462,12 +463,16 @@ def main(argv=None) -> int:
     ap.add_argument("--bot", default=None)
     a = ap.parse_args(argv)
     if a.session is not None:
+        if len(a.session) != 1 or len(a.root) != 1:
+            ap.error("session lookup requires exactly one --root and one --session")
+        a.session = a.session[0]
         if not SESSION_UID.fullmatch(a.session):
             ap.error("--session expects a session UID (sess_ and 32 lowercase hex digits). "
                      "Use claudlobby.plane.ids.derive_session_uid(native_id, agent_cli).")
         if any(value != ap.get_default(name) for name, value in vars(a).items()
                if name not in {"root", "session"}):
             ap.error("--session takes only --root and a session UID")
+    a.root = a.root[-1]  # Other modes retain argparse's last-value behavior.
     if not a.root:
         # An empty root is CLAUDLOBBY_ROOT unset in the caller: unreachable, not empty.
         print("plane-lookup: --root is empty (CLAUDLOBBY_ROOT unset?) — unreachable",

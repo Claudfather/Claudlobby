@@ -492,6 +492,20 @@ def test_session_encodes_each_recipient_in_one_field(tmp_path):
     assert out.stdout.splitlines() == expected
 
 
+def test_session_rejects_overwritten_selectors(tmp_path):
+    root = plane_root(tmp_path, initialize=True)
+    first, second = derive_session_uid("one"), derive_session_uid("two")
+    for result in (
+        _run("", "--session", "raw-id", "--session", second),
+        _run(root, "--session", first, f"--session={second}"),
+        _run(root, "--session", first, "--session", first),
+        _run("", "--root", str(root), "--session", first),
+    ):
+        assert result.returncode == 2 and not result.stdout
+    # Other modes still use the last specified root.
+    assert _run("", "--root", str(root), "--task-id", "missing").returncode == 0
+
+
 def test_session_errors_take_precedence_over_empty_root():
     uid = derive_session_uid("missing")
     invalid = _run("", "--session", "raw-id")
