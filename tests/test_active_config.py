@@ -882,11 +882,11 @@ print(json.dumps(asdict(_settings_projection(
     current = commit_source(installation, "Only the renderer changed")
     assert evidence._compare_evidence(first, project(current))["models"] == "changed"
 
-    # Keep the original selector and add a competing one, alone or alongside another option.
-    for extra in ("--model=haiku", "--model haiku",
+    # Keep the original selector and add a competing one or unsupported shell syntax.
+    for extra in ("--model=haiku", "--model haiku", "'--model' haiku", "--effort\tmax",
                   "--remote-control --model=haiku", "--remote-control --model haiku"):
         renderer.write_text(source.replace("flags.extend(bot.extra_flags)", f"flags.append({extra!r})"))
-        current = commit_source(installation, "Renderer emits two model selectors")
+        current = commit_source(installation, "Renderer emits ambiguous flags")
         assert evidence._compare_evidence(inherited, project(current)) == {
             "schedules": "same", "policy": "unknown", "models": "unknown"}
 

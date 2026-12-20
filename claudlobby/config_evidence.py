@@ -103,6 +103,11 @@ def _job_schedule(job: dict, defaults: dict, *, observability: bool) -> dict:
             "enroll": job.get("enroll", True)}
 
 
+def _literal_word(word: str) -> bool:
+    # zsh expands a leading = even though shlex leaves it bare.
+    return isinstance(word, str) and not word.startswith("=") and shlex.quote(word) == word
+
+
 def _model_digest(contexts: dict[str, Context]) -> str | None:
     """Bind the renderer's --model selectors. Provider alias resolution stays outside the trial."""
     models = {}
@@ -115,18 +120,21 @@ def _model_digest(contexts: dict[str, Context]) -> str | None:
                     or bot.agent_cli != "claude" or bot.extra_flags
                     or not isinstance(bot.env, dict) or "CLAUDE_FLAGS" in bot.env or "CLAUDE_FLAGS" in bot.secret_files):
                 return None
-            # A fragment can contain several options. Only a single, standalone
-            # --model NAME fragment with no competing selector proves a model.
-            selectors = [flag for flag in _claude_flags(bot)
-                         if any(word.partition("=")[0] == "--model" for word in flag.split())]
+            if any(not _literal_word(ch) or ch.startswith("-") for ch in bot.channels):
+                return None
+            # The shell sees the joined fragments. Quotes can hide another
+            # selector, so accept only literal words separated by plain spaces.
+            selectors = []
+            for flag in _claude_flags(bot):
+                for word in flag.split(" "):
+                    if not _literal_word(word):
+                        return None
+                    if word.partition("=")[0] == "--model":
+                        selectors.append(flag)
             if len(selectors) != 1 or not selectors[0].startswith("--model "):
                 return None
             model = selectors[0].removeprefix("--model ")
-            # The renderer joins these values into a shell command. Stay unknown
-            # on expansion, including zsh's leading = which shlex leaves bare.
-            if (model == "default" or not is_known_model(model)
-                    or any(not isinstance(word, str) or word.startswith(("-", "=")) or shlex.quote(word) != word
-                           for word in [model, *bot.channels])):
+            if model == "default" or not is_known_model(model):
                 return None
             models[fleet][name] = model
     return _digest(_json(models)) if models else None
