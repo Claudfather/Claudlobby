@@ -107,8 +107,13 @@
             "restricted": "deny"
           },
           "native": {
-            "command": "python3",
+            "command": "{native}/connector-launch.py",
             "args": [
+              "canary-stdio",
+              "--needs",
+              "CANARY_MCP_URL,CANARY_STDIO_TOKEN",
+              "--",
+              "python3",
               "${FLEET_ROOT}/backend.py",
               "stdio"
             ],
@@ -170,6 +175,7 @@
           "Bash(claudlobby --json bot automation resume *)",
           "Bash(claudlobby --json bot automation status *)",
           "Bash(claudlobby --json bot capabilities *)",
+          "Bash(claudlobby --json bot compact manager --request-id *)",
           "Bash(claudlobby --json bot compact worker)",
           "Bash(claudlobby --json bot handoff worker --check)",
           "Bash(claudlobby --json bot handoff worker)",
@@ -445,8 +451,13 @@
             "restricted": "deny"
           },
           "native": {
-            "command": "python3",
+            "command": "{native}/connector-launch.py",
             "args": [
+              "canary-stdio",
+              "--needs",
+              "CANARY_MCP_URL,CANARY_STDIO_TOKEN",
+              "--",
+              "python3",
               "${FLEET_ROOT}/backend.py",
               "stdio"
             ],
@@ -492,6 +503,7 @@
           "Bash(claudlobby --json bot automation resume *)",
           "Bash(claudlobby --json bot automation status *)",
           "Bash(claudlobby --json bot capabilities *)",
+          "Bash(claudlobby --json bot compact worker --request-id *)",
           "Bash(claudlobby --json bot logs worker --lines *)",
           "Bash(claudlobby --json bot logs worker)",
           "Bash(claudlobby --json bot restart worker --fresh)",

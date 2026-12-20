@@ -903,7 +903,12 @@ def test_existing_update_includes_added_native_consumer_in_original_scope(initia
     monkeypatch.setattr(operation, "snapshot_from_plan", lambda *_a, **_k: candidate)
     monkeypatch.setattr(operation, "validate_candidate_consumers", lambda *_, baseline: None if baseline is None else pytest.fail("unexpected conversion baseline"))
     monkeypatch.setattr(operation, "_schema", lambda *_: operation.SQL_SCHEMA_VERSION)
-    added = {"kind": "added", "target": "new.service", "phase": "producers"}
+    # Unavailable stop evidence cannot block preparation or exempt a bot.
+    bot = store.root / "worker"
+    (bot / "data").mkdir(parents=True)
+    (bot / "data/.stopped").symlink_to(".stopped")
+    added = {"kind": "added", "target": "new.service", "phase": "producers",
+             "bot_binding": [str(bot), "worker", str(store.root / "private")]}
     resident = {"target": "existing.service", "manager": "Linux", "installed": [{"path": "/units/existing.service"}]}
     if completed_legacy:
         store.record = {"phase": "done", "request_id": "previous-request",
@@ -925,6 +930,7 @@ def test_existing_update_includes_added_native_consumer_in_original_scope(initia
                                          Path("/python"), "same-request")
     assert result["previous_config"] == "previous"
     assert result["consumers"]["new.service"]["intent"] == added
+    assert result["phase"] == "quiesce" and "stops" not in result["coverage"]
     bound = {**resident, "parking_request": "same-request"}
     assert result["consumers"]["existing.service"]["intent"] == bound
     assert result["scope"] == operation.consumer_scope([bound, added])
@@ -2086,8 +2092,8 @@ def test_plan_retry_counts_work_toward_backoff_without_extending_settle_window(
 
     head = "a" * 40
     installation = Installation(tmp_path / "install", tmp_path / "root")
-    monkeypatch.setattr(supervision_inventory, "_clock", clock.monotonic)
-    monkeypatch.setattr(supervision_inventory, "_sleep", sleep)
+    monkeypatch.setattr(supervision_inventory, "clock", clock.monotonic)
+    monkeypatch.setattr(supervision_inventory, "sleep", sleep)
     monkeypatch.setattr(update_plan, "time", clock)
     monkeypatch.setattr(git_update, "time", clock)
     monkeypatch.setattr(update_plan, "get_resources", lambda **_: SimpleNamespace(source_revision=head))
@@ -2098,6 +2104,53 @@ def test_plan_retry_counts_work_toward_backoff_without_extending_settle_window(
     assert result["blockers"] == [expected]
     assert starts == ([0.0] if retry is None else [0.0, max(1.0, first)])
     assert "fleets" not in result and "plan_id" not in result
+
+
+@pytest.mark.parametrize("case", ["first_read_out_of_time", "repeat_out_of_time", "real_change"])
+def test_plan_reports_running_out_of_time_as_a_time_out_never_a_change(tmp_path, monkeypatch, case):
+    from claudlobby import git_update, supervision_inventory, update_plan
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.installation import Installation
+
+    now, reads = [0.0], []
+    clock = SimpleNamespace(monotonic=lambda: now[0])
+
+    def sleep(seconds):
+        assert seconds > 0
+        now[0] += seconds
+
+    def gate(root, *, adapter):
+        reads.append(now[0])
+        if case == "first_read_out_of_time" and len(reads) == 1:
+            raise CommandFailure("unavailable", "moving") from supervision_inventory.CatalogChanged("moved")
+        if case != "real_change" and len(reads) == 2:
+            now[0] = 1.6
+            # The operator gate wraps the deadline's TimeoutError in a refusal.
+            raise CommandFailure("unavailable", "native evidence unavailable") from TimeoutError()
+        now[0] += 0.1
+        return {"read": len(reads) if case == "real_change" else 1}, ()
+
+    head = "a" * 40
+    installation = Installation(tmp_path / "install", tmp_path / "root")
+    monkeypatch.setattr(supervision_inventory, "clock", clock.monotonic)
+    monkeypatch.setattr(supervision_inventory, "sleep", sleep)
+    monkeypatch.setattr(update_plan, "time", clock)
+    monkeypatch.setattr(git_update, "time", clock)
+    monkeypatch.setattr(update_plan, "get_resources", lambda **_: SimpleNamespace(source_revision=head))
+    monkeypatch.setattr(update_plan, "_read_operator_context", gate)
+    monkeypatch.setattr(update_plan, "read_update", lambda *_: None)
+    monkeypatch.setattr(update_plan, "_pending", lambda *_: False)
+    monkeypatch.setattr(update_plan, "observe_inputs", lambda current: ([], [], None, []))
+    monkeypatch.setattr(update_plan, "forecast", lambda current, inventory: ({"unknown_bots": 0}, ()))
+    monkeypatch.setattr(update_plan, "inspect_target", lambda *_: ("local", "unchanged", []))
+    if case == "real_change":
+        assert update_plan.summarize(installation, head, head, None, 1.5) == {
+            "plan_version": 1, "read_only": True, "blockers": ["observation_changed"]}
+    else:
+        # A time-out ends the inspection, which the parent reports as unavailable.
+        with pytest.raises(TimeoutError):
+            update_plan.summarize(installation, head, head, None, 1.5)
+    assert len(reads) == 2
 
 
 def test_the_launcher_copies_the_host_policy_variable_name():

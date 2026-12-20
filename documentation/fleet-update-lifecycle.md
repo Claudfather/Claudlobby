@@ -82,9 +82,38 @@ the work. `worker` reports the verified native state. `automatic` is true
 only for a live entered worker within the applicable limit. `wait` identifies
 the current blocker. `units` breaks completions into bots and other units,
 excluding failed restores. `schedules.success_after_restore` stays null
-until actual job outcomes are known. `record_written_at` is separate from
+because some schedules have no work signal. `record_written_at` is separate from
 `last_progress_at`, `since_unit_s` and `stage_inactive_s`. Missing timings
 are null. `omitted` counts private health errors when available.
+
+After a healthy update, CLI progress can include `schedules.jobs`. For each
+supported job, `expected` counts enrolled fleets. `verified` counts complete
+results in the latest recorded checks since restore. For example,
+`keepalive 1/2` means one of two fleets has verified checks. Inspect the
+other fleet at the next scheduled run. A continuation can verify new work
+after restore even if the earlier pause duration remains unknown. Never
+trigger a catch-up from this display.
+
+* Keepalive requires a verdict for every member except a verified, unchanged
+  stop with no installed unit. Pulse names each published service, and a
+  stopped verdict requires the same proof. A stop file alone can suppress
+  an alert but cannot verify work. Other members require successful session
+  and pane reads. A failed tmux lookup cannot distinguish a missing session
+  from a refused query. Pulse must finish its overdue, failed-unit and
+  critical-event reads. A refused task escalation, idle-worker or browser scan also leaves
+  the sweep unverified. An observed service fault can still count as work.
+* Session export checks every member, including stopped ones. It needs
+  acknowledged committed or duplicate output. `empty` counts complete polls
+  without output. Skips, refusals and spooled work remain unverified.
+
+Each supported job clears its previous observation before recording a new
+tick. Counts can drop while a tick runs or if storage fills up. If the state
+directory becomes read-only, the last recorded check can outlive newer
+invocations. An incomplete tick, an older launcher or missing evidence
+cannot establish success. These observations
+show work under the published settings. They do not establish what triggered
+the invocation, when the next tick is due or whether a bot is healthy.
+Browser v2 retains its existing aggregate fields.
 
 The optional `coverage` object describes the current request. Its `fenced_at`
 marks the save that first fences native starts, which can precede dispatch.
@@ -211,6 +240,7 @@ retries a write with a different target. Status takes only the room and original
 
 Once an update is prepared, its fence turns new native starts away, and the updater waits for the work it admitted before that.
 
+- **Each unfinished run still reports its failure.** The host alert can also count distinct schedules the updater confirmed quiet during a planned pause. The first count covers only schedules with matching stop evidence at that point. Once the carrier accepts that summary and the updater saves its receipt, later alerts for the same request omit the count. A failed send or an unsaved receipt can leave the summary eligible to repeat. The count says nothing about a particular missed run or current availability. Check the next scheduled runs after recovery. Independent job and monitor alerts continue as usual.
 - **A scheduled job that meets the fence skips its tick.** It prints `claudlobby: skipped UNIT: native startup is fenced while the update quiesces consumers` and exits 0, so its `OnFailure=` alert never starts. A resident unit exits 75 and still reads as failed. The native shell that `keepalive.sh` and `start-bot.sh` use exits 75 too, which `keepalive-all.sh` logs as a pause. Maintenance, a busy runtime lock and an unreadable update record still exit 6 (#2741).
 - **The updater waits for readers of the runtime lock.** At both of its gates, before it quiesces consumers and before the cutover, it tries every 50 ms and takes the first free moment. After 300 s it posts one notice to the alert chat naming up to three holders as `<unit> (<command> pid <n>, running <s> s)`, and how many more, and goes on waiting: nothing needs running. From then on, `host update status` shows them all as `runtime_wait`. After 6 hours it refuses, naming them, and `host update continue` starts a fresh wait. Each wait, taken or refused, leaves a row in `runtime_waits` (#2739).
 - **A drift found at the stop says what clears it.** A timer, or a service that is not a bot, that has only gone down to inactive since the update was prepared passes (a timer that has failed, too), and the restore brings it back as it was frozen. Any other drift refuses with `native state drifted before stop: KEY was "SAVED" when this update was prepared and reads "OBSERVED" now.`, then the step that clears it and `then run claudlobby host update continue`. On Linux the step is a `systemctl --user` command (`enable`, `disable`, `disable --runtime`, `unmask`, `unmask --runtime`, `reset-failed` or `stop`) where one is known to work under the fence; otherwise it is `Put KEY back to "SAVED"`. A bot whose unit read active when the update was prepared and no longer does cannot start under the fence, and its refusal says no command clears it (#2743).
@@ -802,8 +832,11 @@ checkpoint or invoke a restore Skill. Claude Code continuously persists the
 conversation; the lifecycle owner records its exact native session identity in
 `data/native-session.json`. A composed SessionStart hook binds that identity to
 the configured account, bot working directory, private tmux process and transcript.
-A `/clear` hook replaces the UUID only for that same native process. Headless
-child sessions cannot replace the bot's receipt.
+A `/clear`, an in-pane `/resume` or a fork replaces the UUID only for that same
+native process, so the next restart continues the conversation that was on
+screen; a compaction never changes it. Headless child sessions cannot replace
+the bot's receipt. A capture the hook refuses records a `native_capture_refused`
+event (notice) with its reason, as well as the line on the pane.
 
 Before a planned stop, the shared owner waits within its existing bounded wait
 for an empty idle prompt, without sending a message. Identity or account drift
@@ -836,6 +869,18 @@ session also requires a handoff under 300 s old, when it is requested and again
 after the idle wait. If the unit restart fails after the new UUID is retained,
 the old session runs on and a restart that would continue it refuses; `bot
 stop`, then `bot start`, starts the fresh session.
+
+A start that cannot continue the retained session refuses, and the bot stays
+down while its service manager retries the start. It pages once per reason
+(`native_launch_refused`), naming the way out: `bot start BOT --fresh` retains a
+new UUID the same way and starts the unit. A job the retries still hold loaded
+with no ready session (a Linux unit `activating` between tries or mid-start, a
+launchd job relaunching) is first stopped as `bot stop` stops it, without a stop
+record, so the command is `bot stop` then `bot start --fresh` in one; a unit left
+`failed` starts directly. A launchd job waiting to relaunch (`state = spawn
+scheduled`, no PID) reads `activating`, as systemd shows the same wait, and this
+update's parking recheck still refuses it outside a restore. Nothing starts a new
+conversation by itself; a person decides (#2713).
 
 Missing or invalid transcript/session evidence refuses before stopping a running
 bot. For a running pre-feature bot without a receipt, the same checkpoint owner

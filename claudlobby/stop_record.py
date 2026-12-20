@@ -77,9 +77,9 @@ def stop_evidence(bot: Path) -> tuple[str, tuple[int, int] | None]:
         return fields
 
     path = record_path(bot)
-    if path.resolve() != path:
-        return "unknown", None
     try:
+        if path.resolve() != path:
+            return "unknown", None
         info, raw = read_bounded_regular(path, 16384)
         if info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o022:
             return "unknown", None
@@ -94,7 +94,7 @@ def stop_evidence(bot: Path) -> tuple[str, tuple[int, int] | None]:
         check_reason(stop["reason"])
     except FileNotFoundError:
         return "absent", None
-    except (ValueError, OSError, OverflowError):
+    except (ValueError, OSError, RuntimeError, OverflowError):
         return "unknown", None
     return "recorded", (info.st_ino, info.st_ctime_ns)
 

@@ -62,6 +62,9 @@ with tempfile.TemporaryDirectory(prefix='supervisor-callers-') as temp:
 # Host/service/transport observations only: production caller decisions and
 # the real adapter, identity loader and ERR trap remain in the executed copy.
 check_tmux_session() { [ "${PROBE_CONTEXT:-}" = bridge ]; }
+# The probed platform need not be this host's, whose own boot ID would then
+# be unreadable: the start-cause note refuses to write without one.
+host_boot_id() { printf aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee; }
 if [ "${PROBE_CONTEXT:-}" = bridge ]; then
     _FLOCK_BIN=""
     marker_age_within() { return 1; }
@@ -104,14 +107,21 @@ fi
             # Keep this observation successful; kill-server still tests rc.
             read_success = ('case " $* " in *" capture-pane "*) exit 0 ;; esac\n'
                             if binary == 'tmux' else '')
+            # The start cause the unit's start-bot.sh would read, as it stands
+            # when the supervisor is asked to start the unit.
+            noted_cause = ('[ ! -f "$PROBE_BOT_DATA/.start-cause" ] || { printf "%s:" "${0##*/}"; '
+                           'cat "$PROBE_BOT_DATA/.start-cause"; } >> "$PROBE_TRACE.cause"\n'
+                           if binary in ('systemctl', 'launchctl') else '')
             executable(bindir / binary,
                 'printf "action:%s %s\\n" "${0##*/}" "$*" >> "$PROBE_TRACE"\n'
-                + read_success + 'exit "${PROBE_RC:-0}"\n')
+                + noted_cause + read_success + 'exit "${PROBE_RC:-0}"\n')
         executable(bindir / 'uname', 'printf "%s\\n" "$PROBE_OS"\n')
         executable(bindir / 'hostname', 'printf test-host\n')
         for script in ('install-bot-systemd.sh', 'install-bot.sh', 'start-bot.sh'):
             executable(lib / script,
                 'printf "action:%s %s\\n" "${0##*/}" "$*" >> "$PROBE_TRACE"\n'
+                '[ -z "${CLAUDLOBBY_START_CAUSE:-}" ] || '
+                'printf "%s:%s\\n" "${0##*/}" "$CLAUDLOBBY_START_CAUSE" >> "$PROBE_TRACE.cause"\n'
                 'exit "${PROBE_RC:-0}"\n')
         executable(lib / 'fleet-state-update.sh',
             'printf "action:fleet-state-update.sh %s\\n" "$*" >> "$PROBE_TRACE"\n'
@@ -159,6 +169,7 @@ fi
             'PROBE_OS': platform, 'PROBE_TRACE': str(trace), 'PROBE_RC': str(rc),
             'PROBE_SHAPE': shape, 'PROBE_FAULT': fault, 'USER': 'test-user',
             'PROBE_CONTEXT': context, 'OBSERVABILITY_BRIDGE_HEAL': '1',
+            'PROBE_BOT_DATA': str(bot / 'data'),
         }
         argv = ['/bin/bash', str(lib / f'{door}.sh'), str(bot)]
         if purge:
@@ -197,6 +208,8 @@ fi
         assert (root / 'other-key').read_text() == 'untouched', name
         actions = [s for s in snapshot['trace'] if s.startswith('action:') and ' capture-pane ' not in s]
         errors = [s for s in snapshot['trace'] if s.startswith('event:script_error:')]
+        noted = Path(str(trace) + '.cause')
+        causes = noted.read_text().splitlines() if noted.exists() else []
         if door == 'spin-down-bot':
             assert proc.returncode == 0, (name, snapshot)
             if shape == 'gone':
@@ -226,6 +239,8 @@ fi
             assert proc.returncode == (17 if fault == 'callback' else 1), (name, snapshot)
             assert not actions, (name, snapshot)
             assert errors, (name, snapshot)
+            # No start, so no cause is left for a later one to read.
+            assert not causes and not (bot / 'data/.start-cause').exists(), (name, snapshot)
             return
         if (door == 'keepalive' and platform in ('Linux', 'Darwin')
                 and shape in ('legacy', 'migration', 'missing', 'empty', 'empty-name')):
@@ -262,7 +277,15 @@ fi
             restart = next(i for i, s in enumerate(snapshot['trace']) if s.startswith(('event:keepalive_restart:', 'event_failed:keepalive_restart')))
             action = next(i for i, s in enumerate(snapshot['trace']) if s.startswith('action:') and ' capture-pane ' not in s)
             assert restart < action, (name, snapshot)
-        elif platform == 'Linux' and shape == 'migration':
+            # Its start carries the cause watchdog: noted in data/.start-cause
+            # before the supervisor is asked, or in the direct start's own
+            # environment.
+            tool = actions[0].split(' ', 1)[0].removeprefix('action:')
+            assert len(causes) == 1 and causes[0].startswith(f'{tool}:watchdog'), (name, snapshot, causes)
+        else:
+            # spin-up-bot names no cause: its starts record what they can prove.
+            assert not causes, (name, snapshot, causes)
+        if door != 'keepalive' and platform == 'Linux' and shape == 'migration':
             assert 'install-bot-systemd.sh' in actions[0], (name, snapshot)
             assert snapshot['stdout'] == ['spin-up-bot: migrating alpha → canonical'], (name, snapshot)
 

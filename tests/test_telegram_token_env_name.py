@@ -5,11 +5,13 @@ bot.conf names the variable that holds a bot's Telegram token
 name: start-bot.sh's own (bash ``${!name}``), the session shell's (in the
 block start-bot.sh appends to the bot's ``.tmux-env``, which zsh sources on
 macOS and bash on Linux), and ``resolve_bot_telegram_token`` in lib-common.sh,
-which ``bridge_state`` and creds-check call. Each runs one
+which ``bridge_state`` calls. Each runs one
 ``case`` first. A value that holds anything but ASCII letters, digits and
 underscores, or starts with a digit, reads no token, as an unset name does, and
 logs one line that does not repeat it: a token written in place of a name is
-not a variable name either, and the line must not print it.
+not a variable name either, and the line must not print it. The hourly key
+check (``key_checks``) reads the name from the loaded fleet, whose loader
+refuses such a name outright (#2972), so none of these names can reach it.
 
 The names here are plain values with no shell syntax in them: a hyphen, a
 space, a leading digit, and the fake token itself.
@@ -18,7 +20,6 @@ space, a leading digit, and the fake token itself.
 from __future__ import annotations
 
 import fnmatch
-import json
 import shutil
 import string
 import subprocess
@@ -28,7 +29,6 @@ import pytest
 
 from claudlobby.known_values import SHELL_IDENT_RE
 from tests.conftest import constructed_env
-from tests.test_creds_check_telegram import VALID_TOKEN, _fleet
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO_ROOT / "claudlobby" / "_runtime_scripts"
@@ -265,31 +265,6 @@ def test_bridge_state_reads_a_name_that_is_not_a_variable_name_as_no_token(tmp_p
     assert len(_notices(r.stderr)) == 1 and name not in r.stderr, r.stderr
     unset = _lib_call(tmp_path, "bridge_state", _channel_bot(tmp_path, None))
     assert (unset.stdout, unset.returncode) == ("no_token", 1)
-
-
-def test_the_daily_check_says_a_name_that_is_not_a_variable_name_reads_no_token(tmp_path):
-    """Each bad name's row fails, as the row of a bot that names no variable
-    does, and its reason says the name is not a variable name (#2975); no name
-    reaches anything the run writes."""
-    roster = [(f"bad{i}", f"bad_{i}_bot", name, None) for i, name in enumerate(BAD_NAMES.values(), 1)]
-    roster += [("bot1", "bot_one_bot", "T_BOT1_TOKEN", VALID_TOKEN), ("unnamed", "unnamed_bot", "", None)]
-    f = _fleet(tmp_path, roster=roster)
-    r = subprocess.run(
-        ["bash", str(f["native"] / "creds-check.sh"), "f"], capture_output=True, text=True, env=f["env"], timeout=120
-    )
-    assert r.returncode == 0, r.stderr
-    state = json.loads(f["state"].read_text())
-    assert state["telegram_f_bot1"]["status"] == "ok"
-    unnamed = state["telegram_f_unnamed"]
-    assert unnamed["status"] == "fail" and NOTICE not in unnamed["detail"], unnamed
-    for i in range(1, len(BAD_NAMES) + 1):
-        row = state[f"telegram_f_bad{i}"]
-        assert row["status"] == "fail" and NOTICE in row["detail"], row
-    assert len(_notices(r.stderr)) >= len(BAD_NAMES), r.stderr
-    written = [r.stdout, r.stderr, f["state"].read_text()]
-    written += [p.read_text() for p in (f["root"] / "creds-check.log", f["tg_log"]) if p.exists()]
-    for case, name in BAD_NAMES.items():
-        assert not any(name in text for text in written), case
 
 
 # --- one case ------------------------------------------------------------------

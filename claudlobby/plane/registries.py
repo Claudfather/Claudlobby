@@ -152,6 +152,11 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # out, and no inbound message reaches the session. Raised through
     # emit_failure_alert by bring-up and keepalive.
     "channel_refused": "critical",
+    # #2713: a bot start whose native launch refused to continue the retained
+    # conversation, so the bot stays down while its service manager retries.
+    # Raised through emit_failure_alert by start-bot.sh once per reason
+    # (data/.launch-refused), naming the way out: `bot start BOT --fresh`.
+    "native_launch_refused": "critical",
     # #1769: a unit failing its start over and over, which the per-phase boot
     # gate had been reading as "boot in flight" forever. Critical so the
     # escalation read (severity = 'critical') can page it.
@@ -191,6 +196,13 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # (data.menu, data.outcome).
     "usage_limit_hit": "notice",
     "keepalive_limit_resume": "notice",
+    # A turn a restart cut off (start-bot.sh found data/.turn-open at a resumed
+    # start): keepalive's one recovery prompt once the bot is idle, submitted
+    # (work_resume_prompt, the record the fleet digest times the next report
+    # from), or not sent (work_resume_failed, raised through emit_failure_alert,
+    # anchored on the fleet like every FLEET ALERT, and never retried).
+    "work_resume_prompt": "notice",
+    "work_resume_failed": "critical",
     # #2243: the stop door's audit rows, who stopped or started a bot and why
     # (data.by, data.reason). fleet-pulse reads the stop door's local record, never these.
     "bot_stopped": "notice",
@@ -255,6 +267,10 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # cutover B2 — the keepalive tick's transitions and the vitals hook, through
     # the fleet-event door (the per-tick verdicts ride the heartbeat sample)
     "keepalive_restart": "notice",
+    # start-bot.sh, once per session it starts: `cause` (watchdog, operator,
+    # rolling, weekly, update, retry, boot or unattributed) and `conversation`
+    # (resume or fresh). Every start records one, so it is never an alert.
+    "bot_session_started": "notice",
     "bridge_heal": "notice",
     "keepalive_skip": "notice",
     "keepalive_reload": "notice",
@@ -333,6 +349,19 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # process the caller did not start (the kinds of target, never the
     # command). The record, never a page.
     "signal_guard_refused": "notice",
+    # #2697: a SessionStart the native-session capture refused to bind to the bot's
+    # receipt (data.reason, data.label), until then only a line on the pane. A
+    # headless session's hook is refused by design. The record, never a page.
+    "native_capture_refused": "notice",
+    # #3399, 1d: the connector launcher, at each start of a local MCP server.
+    # A server not started because a key it cannot work without is empty is
+    # critical: the bot runs without that service until someone sets the key,
+    # so it shows in `claudlobby event list --critical` and the bot's brief. It
+    # does not page. A server started with an empty key it may not need, and
+    # one that fell back to npx, are the record.
+    "connector_not_started": "critical",
+    "connector_key_empty": "notice",
+    "connector_npx_fallback": "notice",
     # FLEET ALERTs (emit_failure_alert): each records its caller's own type and
     # pages the manager and Telegram. Where each row lands is in the
     # fleet-observability protocol's table. From the host jobs: disk-monitor,
@@ -353,7 +382,7 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # (keepalive-all), the live bots no keepalive tick has watched past the
     # threshold (fleet-pulse, one alert an episode that names them, #2862), a
     # halted rolling restart, and the alert target checks of fleet-pulse and
-    # creds-check.
+    # the key check (key_problems).
     "keepalive_failed": "critical",
     "keepalive_silent": "critical",
     "rolling_restart_stalled": "critical",
@@ -408,6 +437,16 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # clone_failed, not_a_clone, origin_differs, not_a_shared_repository). The bot
     # starts without that copy; critical so its brief shows the missing copy.
     "project_clone_failed": "critical",
+    # The key check (key_problems, #3400): a key at one level that a provider
+    # refused, or that no level supplies, opens a problem; reminders follow at
+    # 1, 3 and 7 days and then weekly, and a works ends it. The newest of these
+    # says whether it is open. A key that gets no answer is never a problem:
+    # it says "not verified since" on the same days. Kept for good, since a
+    # problem's age is read from them.
+    "key_problem_opened": "critical",
+    "key_problem_reminded": "critical",
+    "key_problem_recovered": "notice",
+    "key_unverified_reminded": "notice",
 }
 
 # ---------------------------------------------------------------------------
@@ -459,7 +498,8 @@ METRIC_NAMES: dict[str, dict] = {
     "bot.heartbeat": {"unit": "run", "description": "keepalive heartbeat"},
     "bot.rss_mb": {"unit": "MB", "description": "resident set size"},
     "env.key_state": {"unit": "state",
-                      "description": "creds-check key state (names never"
-                                     " values; the #1213 present-but-empty"
-                                     " class)"},
+                      "description": "the key check's answer for one bot's key:"
+                                     " its name, level, result, any other value"
+                                     " at fault and its problem; never a value"
+                                     " (key_problems, #3400)"},
 }

@@ -253,6 +253,14 @@ def register_orientation_subparsers(sub, *, list_only=None):
                     route.add_argument("--fresh", action="store_true",
                                        help="Start a new session that resumes from the saved "
                                             "handoff, instead of continuing the current one")
+                elif verb == "start":
+                    # #2713: the way out when a start refuses to continue the retained session.
+                    route.add_argument("--fresh", action="store_true",
+                                       help="Start a new session that resumes from the saved "
+                                            "handoff, instead of continuing the retained one. A "
+                                            "session that is not ready is stopped and replaced "
+                                            "without saving a new handoff; a ready session is "
+                                            "refused: bot restart --fresh saves one first")
                 elif verb == "stop":
                     route.add_argument("--reason", metavar="TEXT",
                                        help="Why it is stopped, recorded with the stop (#2243)")

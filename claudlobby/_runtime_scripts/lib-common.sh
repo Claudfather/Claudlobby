@@ -714,6 +714,14 @@ setup_log_dir() {
     mkdir -p "$(dirname "$log_path")"
 }
 
+# Optional member or completion line on the admitted job's private descriptor.
+# A failed observation must never change a watchdog or pulse result.
+job_observation() {
+    local fd="${CLAUDLOBBY_JOB_FD:-}"
+    [[ "$fd" =~ ^([3-9]|[1-9][0-9]+)$ ]] || return 0
+    printf '%s\n' "$1" >&"$fd" || true
+}
+
 # --- Safe temp files ---------------------------------------------------------
 # The temp directory is created eagerly at source time so safe_mktemp works
 # correctly inside $(...) command substitution (which runs in a subshell --
@@ -768,9 +776,7 @@ github_app_conf_path() {
 # The ONE owner of the tokens-never-ride-argv invariant for authed curl calls:
 # the Authorization header rides --config so no credential ever appears in the
 # process table. Callers keep their own curl flags; only header-file assembly
-# generalizes here. Consumers: git-credential-github-app, setup-github-app.sh;
-# creds-check.sh migrates onto this in App-auth P4 rather than copying a
-# sixth instance of the pattern.
+# generalizes here. Consumers: git-credential-github-app, setup-github-app.sh.
 auth_curl_cfg() {
     local cfg h
     cfg="$(safe_mktemp)"
@@ -1314,9 +1320,9 @@ check_tmux_session() {
 # Print the bot's Telegram token, resolved the way start-bot.sh resolves it:
 # bot.conf names the var (TELEGRAM_TOKEN_ENV_NAME); the value lives in the
 # tiered .env chain. Runs in a subshell so the calling env is untouched.
-# Empty output = no token reaches this bot. The ONE resolution shared by
-# bridge_state and creds-check — if they resolved differently, creds-check
-# would validate a token no bot actually runs with. A TELEGRAM_TOKEN_ENV_NAME
+# Empty output = no token reaches this bot. The key check (key_checks.py)
+# resolves the same variable through the same tiers (env_tiers.py), so it never
+# validates a token no bot actually runs with. A TELEGRAM_TOKEN_ENV_NAME
 # that is not a variable name reads no token, as an unset one does, with one
 # line on stderr that does not repeat it (start-bot.sh runs the same case).
 # With --cause it prints, in place of the token, `not_a_name` for such a name
@@ -1353,9 +1359,11 @@ resolve_bot_telegram_token() {
 # The Telegram token a channel state dir holds (its .env TELEGRAM_BOT_TOKEN), read
 # through the shared restricted parser, which strips one outer quote pair as
 # start-bot.sh does (the telegram plugin's own loader keeps a value verbatim).
-# THE reader for a channel dir's token -- tg-post's page path and creds-check's
-# pair check both call it, so the path that pages a human and the check that
-# certifies it cannot read the same file differently (#1771, #1608). In a
+# THE shell reader for a channel dir's token -- tg-post's page path calls it.
+# The key check (key_checks.py) reads the same file through the Python .env
+# reader (dotenv.read), which strips one outer quote pair the same way, so the
+# path that pages a human and the check that certifies it cannot read the file
+# differently (#1771, #1608). In a
 # subshell, so none of the file's other keys reach the caller; the parser's
 # skipped-line warnings are dropped, so a parser that ever quotes a malformed
 # token line again cannot print the token; an unreadable file is simply no
@@ -2492,7 +2500,7 @@ emit_fleet_event() {
     # The fleet: a session's FLEET_NAME, else the timer units' CLAUDLOBBY_FLEET
     # (the composer stamps that one; resolve_bots_dir reads the same pair),
     # else — for a bot-anchored call — the bot's own bot.conf.
-    # A hand-run pre-stop hook carries the bot dir and nothing else.
+    # A door run by hand can carry the bot dir and nothing else.
     local _fleet="${FLEET_NAME:-${CLAUDLOBBY_FLEET:-}}" _kind _subj
     if [ -z "$_fleet" ] && [ -n "$bot_dir" ] && [ -d "$bot_dir" ] && [ "$bot_id" != "fleet" ]; then
         _fleet="$(bot_conf_get "$bot_dir" FLEET_NAME "" 2>/dev/null || true)"
@@ -3054,12 +3062,13 @@ _PANE_PASTE_COLLAPSE_MARKER='[Pasted text'
 # gate: a send is only ever LOST into a pane whose TUI has not drawn, and the
 # only caller that injects into a possibly-undrawn TUI is start-bot on a cold
 # boot. Every other caller of pane_send_verified — report-back/dispatch via
-# bot_tmux_send, keepalive's reload, pre-stop-handoff — targets an already
-# running bot whose box exists by definition, so for them the wait is pure
-# downside: an empty capture (a stubbed tmux, a session dying mid-send) is
-# indistinguishable from pre-draw, and waiting it out would block a worker's
-# report-back for the whole budget. Measured the hard way — defaulting this ON
-# put a 45s block on report-back.sh and timed out its contract test.
+# bot_tmux_send, keepalive's reload, bot handoff via pre-stop-handoff.sh
+# --explicit — targets an already running bot whose box exists by definition,
+# so for them the wait is pure downside: an empty capture (a stubbed tmux, a
+# session dying mid-send) is indistinguishable from pre-draw, and waiting it
+# out would block a worker's report-back for the whole budget. Measured the
+# hard way — defaulting this ON put a 45s block on report-back.sh and timed
+# out its contract test.
 _PANE_READY_POLL_S=0.5
 _PANE_READY_TICKS_BOOT=90
 
@@ -6199,6 +6208,81 @@ service_is_crash_looping() {
     return 1
 }
 
+# host_boot_id
+# Prints this boot's ID, or nothing when it cannot be read: the kernel's
+# boot_id on Linux (as host-health-check.sh reads it), kern.bootsessionuuid on
+# macOS through sysctl_bin, because a launchd unit's PATH has no /usr/sbin. The
+# one reader for the supervisor door that notes a start's cause and for
+# start-bot.sh, which compares it with the ID the bot's last start left in
+# data/.spawn. Two IDs are compared for equality only, never by time, so a
+# clock that is wrong at boot cannot make a new boot look old. Always rc 0.
+host_boot_id() {
+    local id="" bin
+    case "$_OS" in
+    Linux) read -r id 2>/dev/null </proc/sys/kernel/random/boot_id || id="" ;;
+    Darwin) bin=$(sysctl_bin 2>/dev/null) && id=$("$bin" -n kern.bootsessionuuid 2>/dev/null) || id="" ;;
+    esac
+    case "$id" in "" | *[!0123456789abcdefABCDEF-]*) return 0 ;; esac
+    printf '%s' "$id"
+}
+
+# start_cause_take <bot_dir>
+# Prints why this start of the bot happened, for start-bot.sh to record in
+# bot_session_started, and removes data/.start-cause. In this order:
+#   1. CLAUDLOBBY_START_CAUSE, when the caller ran start-bot.sh directly, or
+#      the cause the supervisor door wrote into data/.start-cause, when it
+#      carries this boot's ID: a unit runs start-bot.sh with its own fixed
+#      environment, so a caller's variable never reaches it that way;
+#   2. retry, when systemd is retrying a failed start (NRestarts above 0;
+#      Linux only, launchd keeps no such counter);
+#   3. boot, when data/.spawn holds a boot ID other than this one. An empty
+#      or missing one, as the first start after this change leaves it, is not
+#      a boot;
+#   4. unattributed. Never a guess.
+# A cause is one lowercase word; anything else is not a cause. Always rc 0.
+start_cause_take() {
+    local bot_dir="$1" boot noted="" noted_boot="" last_boot="" nr
+    boot=$(host_boot_id)
+    if [ -f "$bot_dir/data/.start-cause" ]; then
+        read -r noted noted_boot 2>/dev/null <"$bot_dir/data/.start-cause" || true
+        rm -f "$bot_dir/data/.start-cause" 2>/dev/null || true
+    fi
+    if _start_cause_word "${CLAUDLOBBY_START_CAUSE:-}"; then
+        printf '%s' "$CLAUDLOBBY_START_CAUSE"
+        return 0
+    fi
+    if [ -n "$boot" ] && [ "$noted_boot" = "$boot" ] && _start_cause_word "$noted"; then
+        printf '%s' "$noted"
+        return 0
+    fi
+    if [ "$_OS" = Linux ] && [ -n "${BOT_SERVICE:-}" ]; then
+        _unit_start_facts "$BOT_SERVICE"
+        nr=$_USF_NRESTARTS
+        case "$nr" in "" | *[!0123456789]*) nr=0 ;; esac
+        if [ "$((10#$nr))" -gt 0 ]; then
+            printf retry
+            return 0
+        fi
+    fi
+    if [ -f "$bot_dir/data/.spawn" ]; then
+        read -r last_boot 2>/dev/null <"$bot_dir/data/.spawn" || true
+    fi
+    if [ -n "$boot" ] && [ -n "$last_boot" ] && [ "$last_boot" != "$boot" ]; then
+        printf boot
+        return 0
+    fi
+    printf unattributed
+    return 0
+}
+
+# _start_cause_word <value>: rc 0 iff <value> is one lowercase ASCII word. The
+# letters are listed, not given as a range: bash 3.2 matches a range in the
+# collation order of the locale.
+_start_cause_word() {
+    case "$1" in "" | *[!abcdefghijklmnopqrstuvwxyz]*) return 1 ;; esac
+    return 0
+}
+
 # systemd_user_bus_available
 # rc 0 iff a usable `systemctl --user` bus is reachable. The gate for harnesses
 # that install a real user unit: macOS and any container without a user manager
@@ -6679,7 +6763,7 @@ _emit_fleet_signal() {
     # not system.yaml, which is package-owned and tracked, so a bot name there
     # would commit a fleet-specific value AND make an accidental choice look
     # deliberate to the next reader.
-    # HOST TIER ONLY. A per-fleet job (fleet-pulse, creds-check) passes its fleet
+    # HOST TIER ONLY. A per-fleet job (fleet-pulse, for one) passes its fleet
     # in ExecStart, so its own bots_dir resolves at step 1 and it must keep
     # resolving there -- a declared HOST recipient hijacking a fleet's own manager
     # would be a behaviour change for jobs that were never broken. So the local
@@ -6717,7 +6801,7 @@ _emit_fleet_signal() {
     fi
 
     # Telegram (loudest channel) — the one shared fleet-alert target resolver, so
-    # this path, fleet-pulse escalation, and creds-check all pick the same chat-id.
+    # this path and fleet-pulse escalation pick the same chat-id.
     local chat_id state_dir
     resolve_alert_target "$bots_dir"
     # shellcheck disable=SC2154  # _alert_* are set by resolve_alert_target above
@@ -6958,7 +7042,7 @@ EOF
 
 # resolve_alert_target <bots_dir> [fleet|any] [roster]
 # THE fleet-alert delivery-target resolver, shared by every env-less alert path
-# (fleet-pulse escalation, _emit_fleet_signal, creds-check). It resolves the chat
+# (fleet-pulse escalation, _emit_fleet_signal). It resolves the chat
 # AND its sender -- the channel state dir tg-post reads the token from -- as ONE
 # pair from ONE source (#1771). A chat taken from the env with a token taken from
 # whichever bot a scan found first is how one fleet's alerts went to a group its
@@ -7115,7 +7199,7 @@ _alert_sender_unfit() {
 # taken in alert_sender_order, the fleet manager first: the first whose channel
 # state dir holds the .env tg-post reads its token from, else the first, whose
 # send then fails naming the missing token, as it did before. The roster filter
-# is creds-check's: move-bot leaves a moved bot's old dir behind by default.
+# matters because move-bot leaves a moved bot's old dir behind by default.
 # config.fleet_alert_sender is the same rule at generate time.
 # Sets _alert_sender (the bot dir; empty, returning 1, when none qualifies) and
 # _alert_manager_why: empty when the sender is the fleet manager, else why the

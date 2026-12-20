@@ -1315,7 +1315,7 @@ printf '%s|%s|%s|%s\\n' "$TELEGRAM_GROUP_CHAT_ID" "$TELEGRAM_STATE_DIR" "${TELEG
 
 
 def _notice_job(update, monkeypatch, restore, *, real_carrier=False, python=None, retained=False, damaged=(),
-                units=("example.service",)):
+                units=("example.service",), consumers=None):
     """An update in phase restore whose job runs `restore` as the target's restore stage.
 
     The target checkout carries the real alert door (lib-common.sh and the
@@ -1376,7 +1376,7 @@ def _notice_job(update, monkeypatch, restore, *, real_carrier=False, python=None
                                   f'export TELEGRAM_GROUP_CHAT_ID="{CHAT}"\n'
                                   f'export TELEGRAM_STATE_DIR="{channel}"\n')
     with UpdateStore(installation) as store:
-        prepare(store, target, consumers={unit: {"intent": {
+        prepare(store, target, consumers=consumers or {unit: {"intent": {
             "installed": [{"path": str(installation.data_root / unit)}], "bot_binding": None}} for unit in units})
         if retained:
             record = store.load()
@@ -1399,6 +1399,115 @@ def _notice_job(update, monkeypatch, restore, *, real_carrier=False, python=None
 def _posted(installation):
     capture = installation.data_root / "telegram-capture"
     return [line.split("|", 3) for line in capture.read_text().splitlines()] if capture.exists() else []
+
+
+def test_schedule_pause_notice_groups_once_across_attempts_but_keeps_each_incident(update, monkeypatch):
+    from claudlobby import git_update as updater
+    rows = _progress_record()["consumers"]
+    rows["second.timer"] = deepcopy(rows["sample.timer"])
+    rows["idle.timer"] = deepcopy(rows["sample.timer"])
+    rows["idle.timer"]["intent"]["restore_native"] = "disabled loaded inactive"
+    installation, _ = _notice_job(update, monkeypatch, "", retained=True, damaged=("tg-post.sh",), consumers=rows)
+    with UpdateStore(installation) as store:
+        record = store.load()
+        record.update(phase="quiesce", config_committed=False)
+        updater.record_coverage(record, "fenced")
+        store.save(record)
+
+    def interrupted(store):
+        record = store.load()
+        attempt = record["job_dispatch"]["attempt"]
+        if attempt == 1:
+            for key in ("sample.timer", "second.timer", "sample.service", "idle.timer", "sample.timer"):
+                updater.record_coverage(record, "pausing", key)
+                record["quiet"][key] = {"identity": record["scope"][key], "evidence_sha256": SHA}
+                updater.record_coverage(record, "quiet", key)
+            store.save(record)
+        if attempt == 3:
+            record.update(phase="done", health_errors={"lead.service": "restore failed"})
+            store.save(record)
+            return
+        raise UpdateError(f"incident {attempt}")
+
+    monkeypatch.setattr(updater, "run_prepared_update", interrupted)
+    refusal = installation.data_root / "telegram-refuses"
+    refusal.touch()
+    with pytest.raises(UpdateError, match="incident 1"):
+        updater._run_native_update(installation)
+    assert not _posted(installation)
+    assert "carrier_accepted" not in read_update(installation)["schedule_pause_notice"]
+    refusal.unlink()
+    with UpdateStore(installation) as store:
+        updater._dispatch_update_job(store)
+    with pytest.raises(UpdateError, match="incident 2"):
+        updater._run_native_update(installation)
+    record = read_update(installation)
+    notice = record["schedule_pause_notice"]
+    assert notice["carrier_accepted"] is True and notice["count"] == 2
+    assert (notice["request_id"], notice["reason"], notice["audience"]) == (
+        record["request_id"], "scheduled_pause", "host")
+    assert "schedule_pause_notice" not in updater.status_view(record)["update"]
+    with UpdateStore(installation) as store:
+        updater._dispatch_update_job(store)
+    updater._run_native_update(installation)
+    first, second = [row[-1] for row in _posted(installation)]
+    assert "incident 2" in first and "planned pause for 2 schedules" in first and "sample.timer" not in first
+    assert "restore failed" in second and "planned pause" not in second
+    assert all(f"host update continue --expected-request {record['request_id']}" in text for text in (first, second))
+    with UpdateStore(installation) as store:
+        record = store.load()
+        record["health_errors"] = {}
+        store.save(record)
+        replacement = store.prepare(record["target"], request_id="00000000-0000-4000-8000-000000000002",
+                                    config_fingerprint=SHA, scope=record["scope"])
+        assert "schedule_pause_notice" not in replacement
+
+
+def test_schedule_pause_notice_needs_exact_proof_and_never_replaces_a_failure(monkeypatch, capsys):
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record["job_dispatch"]["state"] = "finished"
+    record["runner_progress"]["outcome"] = record["job_outcome"] = {"attempt": 2, "at": 110, "result": "unfinished"}
+    key = "sample.timer"
+    record["quiet"] = {key: {"identity": record["scope"][key], "evidence_sha256": SHA}}
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 94, "monotonic": 4})
+    updater.record_coverage(record, "fenced")
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 110, "monotonic": 20})
+    updater.record_coverage(record, "pausing", key)
+    updater.record_coverage(record, "quiet", key)
+    texts = _notices(monkeypatch)
+    store = SimpleNamespace(root="/root", installation=SimpleNamespace(native="/native"),
+                            _runner_entry=updater._entry_identity(record))
+    failure = UpdateError("real failure")
+    for defect in (
+        lambda r: r.pop("coverage"),
+        lambda r: r.pop("job_outcome"),
+        lambda r: r["coverage"].update(request_id="foreign"),
+        lambda r: r["consumers"][key]["intent"].update(target="other.timer"),
+        lambda r: r["quiet"][key].update(identity="a" * 64),
+        lambda r: r["quiet"].clear(),
+        lambda r: r["consumers"][key].update(stop="pending"),
+        lambda r: r["coverage"]["units"][key].pop("pausing"),
+        lambda r: r["coverage"]["units"][key]["quiet"].update(entry_seq=99),
+        lambda r: r["coverage"]["units"][key]["quiet"].update(monotonic=1),
+    ):
+        changed = deepcopy(record)
+        defect(changed)
+        store.load = lambda: changed
+        updater._notify_unfinished(store, failure)
+        assert texts.pop() == updater._unfinished_text(store.root, changed, failure)
+        assert "schedule_pause_notice" not in changed
+    store.load = lambda: deepcopy(record)
+    store.save = lambda _: (_ for _ in ()).throw(OSError("unavailable"))
+    updater._notify_unfinished(store, failure)
+    assert "real failure" in texts[0] and "planned pause for 1 schedule." in texts[0]
+    assert "schedule pause notice was not recorded" in capsys.readouterr().err
+    saved = []
+    snapshots = iter((deepcopy(record), {**record, "stage_error": {"stage": "quiesce"}}))
+    store.load, store.save = lambda: next(snapshots), saved.append
+    updater._notify_unfinished(store, failure)
+    assert not saved
 
 
 def _attempts(installation):
@@ -1462,7 +1571,7 @@ def test_an_update_job_that_ends_unfinished_tells_the_alert_chat_once(update, mo
     assert text.startswith(f"FLEET ALERT: host update {record['request_id']} did not finish "
                            f"(root {installation.data_root}, phase {record['phase']}): ")
     assert text.endswith("read claudlobby host update status, then run claudlobby host update continue "
-                         "from a shell outside any bot session.")
+                         f"--expected-request {record['request_id']} from a shell outside any bot session.")
     assert "posted that this update did not finish (scan:bot:worker)" in stderr
     if ending == "interrupted":
         assert record["stage_error"] == {"stage": "restore", "detail":
@@ -4108,6 +4217,151 @@ def _completed_coverage(record, consumers):
                 coverage=coverage)
 
 
+@pytest.mark.parametrize("manager", ["Linux", "Darwin"])
+@pytest.mark.parametrize("added", [False, True])
+def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_path, manager, added, monkeypatch):
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater, installation as native
+    from claudlobby.active_config import _fingerprint
+
+    root = tmp_path.resolve() / "data"
+    installation = native.Installation(tmp_path.resolve() / "app", root)
+    (root / "state").mkdir(parents=True)
+    cli = [str(installation.cli), "--root", str(root)]
+    commands = {"keepalive": [str(installation.native / "keepalive-all.sh"), "studio"],
+                "fleet-pulse": [*cli, "--fleet", "studio", "fleet", "pulse"],
+                "session-export": [*cli, "_session-export-tick", "studio"]}
+    rows, consumers, jobs = [], {}, {}
+    for name, command in commands.items():
+        for suffix in ([".plist"] if manager == "Darwin" else [".service", ".timer"]):
+            key = ("gui/123/" + name) if manager == "Darwin" else name + suffix
+            source = str(root / (name + suffix))
+            timer = suffix == ".timer"
+            service = name + ".service" if timer else None
+            row = dict(fleet="studio", scope="fleet", platform=manager, source=source, enroll=True,
+                       service=service, admission=None if timer else dict(command=command, mode="oneshot"))
+            rows.append(row)
+            if not timer:
+                jobs[name] = row
+            consumers[key] = {"intent": dict(target=key, manager=manager, installed=[{}], scheduled=not timer,
+                declaration=dict(source=source, fleet="studio"), bot_binding=None, restore_native="enabled loaded active")}
+            if added and name == "keepalive":
+                intent = consumers[key]["intent"]
+                del intent["restore_native"]
+                intent.update(kind="added", installed=[], enroll=True, enabled=True, scheduled=True)
+    stopped = root / "off/data/.stopped"
+    stopped.parent.mkdir(parents=True)
+    stopped.write_text("unchanged since the validated stop")
+    consumers["off"] = {"intent": dict(target="off", manager=manager, scheduled=False, installed=[],
+        bot_binding=[str(stopped.parent.parent), "team.off", "/tmp"], declaration=dict(source="/example/off", fleet="studio", bot="off"))}
+    consumers["lead"] = {"intent": dict(target="lead", manager=manager, scheduled=False, installed=[{}],
+        bot_binding=[str(root / "lead"), "team.lead", "/tmp"], declaration=dict(source="/example/lead", fleet="studio", bot="lead"))}
+    record = _completed_coverage(_progress_record(), consumers)
+    record["coverage"]["stops"] = {"off": [stopped.stat().st_ino, stopped.stat().st_ctime_ns]}
+    snapshot = dict(schema=1, installation=str(installation.directory), data_root=str(root),
+                    source=str(installation.source), revision=record["target"], units=rows,
+                    supervision=dict(directory=str(root / "units"), manager=manager),
+                    identities=dict(fleets=dict(studio=dict(bots=dict(lead="one", off="two")))))
+    snapshot["fingerprint"] = _fingerprint(snapshot)
+    record["candidate_config"] = snapshot
+    (root / "state/config.json").write_text(json.dumps(snapshot))
+    now = dict(at=150, monotonic=60)
+    monkeypatch.setattr(native, "time", SimpleNamespace(time=lambda: 143, monotonic=lambda: 53))
+
+    def counts():
+        return updater._job_summary(installation, record, now)
+
+    def observe(name, body, **override):
+        job = jobs[name]
+        fd = native._job_observation(installation, job, snapshot, {**record, **override})
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(body)
+        path = native.recovery_file(root, job)
+        os.utime(path, (145, 145))
+        return path
+
+    assert native._job_observation(installation, jobs["keepalive"], snapshot, dict(record, phase="restore")) is None
+    # Health repair stays in done while its schedules are still being restored.
+    repair = dict(record, health_errors={"schedule": "not restored"})
+    assert native._job_observation(installation, jobs["keepalive"], snapshot, repair) is None
+    assert all(item == dict(expected=1, verified=0, empty=0) for item in counts().values())
+    observe("keepalive", b"lead\ndone\n")
+    assert {job: item["verified"] for job, item in counts().items()} == {
+        "keepalive": 1, "fleet-pulse": 0, "session-export": 0}
+    # A failed lookup cannot establish that a stopped bot has no unit.
+    (root / "units").touch()
+    assert counts()["keepalive"]["verified"] == 0
+    (root / "units").unlink()
+    pulse = b"lead:team.lead:/tmp\noff:team.off:stopped\ndone\nexit-ok\n"
+    for bad in (pulse.removesuffix(b"exit-ok\n"), pulse.replace(b"done\n", b""),
+                pulse.replace(b":stopped", b":/tmp"), pulse.replace(b":/tmp", b":/peer"),
+                b"lead:team.lead:/tmp\ndone\nexit-ok\n", pulse.replace(b"off:team.off:stopped", b"lead:team.lead:/tmp"),
+                pulse.replace(b"team.off", b"other.off"), pulse[:-5], pulse[:-1], b"x"*40000):
+        observe("fleet-pulse", bad)
+        assert counts()["fleet-pulse"]["verified"] == 0
+    observe("session-export", b"lead\noff\ndone\n")
+    assert counts()["session-export"] == dict(expected=1, verified=0, empty=1)
+    observe("session-export", b"+lead\noff\ndone\n")
+    late = native._job_observation(installation, jobs["fleet-pulse"], snapshot, record)
+    assert late >= 10 and os.get_inheritable(late)  # keep the shell's runtime-use lock on 9
+    observe("fleet-pulse", pulse, request_id="previous")
+    with os.fdopen(late, "wb") as stream:
+        stream.write(pulse)
+    assert counts()["fleet-pulse"]["verified"] == 0
+    path = observe("fleet-pulse", pulse)
+    with monkeypatch.context() as m:
+        m.delitem(record["coverage"], "stops")
+        assert counts()["fleet-pulse"]["verified"] == 0
+    assert all(item["verified"] == 1 for item in counts().values())
+    frame = _frame(record, "inactive")
+    frame["schedules"]["jobs"] = counts()
+    assert "keepalive 1/1" in updater._progress_text(frame)
+    assert "jobs" not in updater._browser_status_v2(record, frame)["progress"]["schedules"]
+
+    # A continuation can restore a committed update without owning its pause.
+    record["job_clock"].update(pending_at=116, entered_at=117)
+    record["runner_progress"]["entered"] = dict(at=117, monotonic=27)
+    for edge in ("committing", "committed"):
+        record["coverage"][edge].update(attempt=1, entry_seq=2)
+    for events in record["coverage"]["units"].values():
+        for edge in ("pausing", "quiet"):
+            events[edge].update(attempt=1, entry_seq=2)
+    assert updater.closed_update_pauses(record, now) == {}
+    assert _frame(record, "inactive")["state"] == "healthy"
+    assert all(item["verified"] == 1 for item in counts().values())
+    with monkeypatch.context() as m:
+        schedule = "keepalive.timer" if manager == "Linux" else "gui/123/keepalive"
+        if added:
+            with monkeypatch.context() as disabled:
+                disabled.setitem(record["consumers"][schedule]["intent"], "enabled", False)
+                assert counts()["keepalive"]["verified"] == 0
+        m.setitem(record["consumers"][schedule], "restore", "pending")
+        assert counts()["keepalive"]["verified"] == 0
+
+    def full(*args, **kwargs):
+        raise OSError("no space left")
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "open", full)
+        with pytest.raises(OSError, match="no space left"):
+            native._job_observation(installation, jobs["session-export"], snapshot, record)
+    assert counts()["session-export"] == dict(expected=1, verified=0, empty=0)
+    (root / "units").mkdir()
+    (root / "units/off").touch()
+    stopped.unlink()
+    assert counts()["keepalive"]["verified"] == 0
+    assert counts()["fleet-pulse"]["verified"] == 0
+    path = observe("fleet-pulse", pulse.replace(b":stopped", b":/tmp"))
+    assert counts()["fleet-pulse"]["verified"] == 1
+    observe("keepalive", b"lead\noff\ndone\n")
+    assert counts()["keepalive"]["verified"] == 1
+    path.unlink()
+    os.mkfifo(path)
+    assert counts()["fleet-pulse"]["verified"] == 0
+    record["candidate_config"]["revision"] = "changed"
+    assert counts() is None
+
+
 def test_historical_pause_requires_one_closed_attempt_and_checks_both_clocks(monkeypatch):
     from claudlobby import git_update as updater
 
@@ -4529,6 +4783,34 @@ def test_progress_reader_refusal_resets_inactivity_without_claiming_forward_prog
     monkeypatch.setattr(updater, "_point", lambda: {"at": 140, "monotonic": 50})
     updater._begin_progress(record, entering=True)
     assert _frame(record)["state"] == "running"
+
+
+def test_optional_job_timeout_preserves_update_and_rechecks_request(monkeypatch, capsys):
+    import signal
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record = _completed_coverage(record, record["consumers"])
+    monkeypatch.setattr(updater, "UpdateStore", lambda _: SimpleNamespace(load=lambda: record))
+    monkeypatch.setattr(updater, "_point", lambda: dict(at=145, monotonic=55))
+    monkeypatch.setattr(updater, "_observe_progress", lambda *_: dict(
+        key=updater._observation_key(record), state="inactive", deadline=55.1))
+    reads = []
+
+    def stalled(*_):
+        reads.append("jobs")
+        # Check the reserved budget, then expire this read before the outer deadline.
+        assert 0 < signal.getitimer(signal.ITIMER_REAL)[0] <= updater._PROGRESS_DEADLINE - 0.25
+        raise updater._ObservationExpired()
+
+    monkeypatch.setattr(updater, "_job_summary", stalled)
+    stamps = iter([None, None])
+    monkeypatch.setattr(updater, "update_record_stamp", lambda _: next(stamps))
+    args = SimpleNamespace(expected_request=REQUEST, watch=False, json=True)
+    assert updater._follow_progress(None, args) == 0
+    frame = json.loads(capsys.readouterr().out)
+    assert frame["state"] == "healthy" and "jobs" not in frame["schedules"]
+    assert reads == ["jobs"] and list(stamps) == []
 
 
 def test_progress_read_deadline_returns_unknown_if_the_entry_read_stalls(monkeypatch, capsys):
@@ -5056,3 +5338,17 @@ def test_plan_outer_deadline_includes_slow_admission(monkeypatch, tmp_path, caps
     assert git_update._plan_cli(SimpleNamespace(data_root=tmp_path), args) == 6
     assert json.loads(capsys.readouterr().out)["blockers"] == ["inspection_unavailable"]
     assert time.monotonic() - start < 3
+
+
+def test_browser_progress_uses_the_request_that_appeared_during_the_read(update, monkeypatch):
+    from claudlobby import git_update as updater
+
+    installation, _, target, _ = update
+    snapshots = iter((None, dict(request_id=REQUEST, target=target, phase="prepare", maintenance=False)))
+    stamps = iter((None, (1, 2, 3)))
+    monkeypatch.setattr(UpdateStore, "load", lambda _: next(snapshots))
+    monkeypatch.setattr(updater, "update_record_stamp", lambda _: next(stamps))
+    result = updater._read_progress(installation, None, browser=True)
+    assert result["binding"] == {"request_id": REQUEST, "target": target}
+    assert result["progress"]["state"] == "preparing"
+    assert result["progress"]["worker"] == "unknown"

@@ -2374,7 +2374,7 @@ class TestGithubAppWarnings:
         return [
             w
             for w in report.warnings
-            if "github_app" in w or "shim exists to stop" in w or "cross-serve" in w
+            if "github_app" in w or "shim exists to stop" in w
         ]
 
     def test_unset_app_vars_warn_never_fail(self, fleet_dir, tmp_path, monkeypatch):
@@ -2409,16 +2409,19 @@ class TestGithubAppWarnings:
         report = self._report(fleet_dir, monkeypatch, GithubAppConfig(), operator=op)
         assert any("ssh-forcing rewrite bypasses" in w for w in self._app_warns(report))
 
-    def test_bot_tier_app_var_override_warns(self, fleet_dir, tmp_path, monkeypatch):
+    def test_bot_tier_app_var_override_is_not_warned(self, fleet_dir, tmp_path, monkeypatch):
+        # #3399, 1c: nothing stores an App token any more, so a bot's own App
+        # values reach only that bot and there is nothing to warn about.
         from claudlobby.config import GithubAppConfig
 
         op = tmp_path / "op.gitconfig"
         op.write_text("[user]\n\temail = o@example.com\n")
-        report = self._report(
+        plain = self._report(fleet_dir, monkeypatch, GithubAppConfig(), operator=op)
+        with_bot_value = self._report(
             fleet_dir, monkeypatch, GithubAppConfig(),
             operator=op, bot_env={"GITHUB_APP_INSTALLATION_ID": "9"},
         )
-        assert any("cross-serve" in w for w in self._app_warns(report))
+        assert self._app_warns(with_bot_value) == self._app_warns(plain)
 
     def test_ambient_gh_token_shadow_warns(self, fleet_dir, tmp_path, monkeypatch):
         from claudlobby.config import GithubAppConfig

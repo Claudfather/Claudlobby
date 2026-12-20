@@ -24,6 +24,7 @@ from . import claudron_compat, dotenv, tool_resolve
 from .claudron_compat import CLAUDRON_INTEGRATION_URL, MigrationReader
 from .config import (
     _RETIRED_BOT_KEYS,
+    _RETIRED_BOT_NOTES,
     _RETIRED_OBSERVABILITY_KEYS,
     _PROJECT_VALIDATION_KEYS,
     _qualified_repo,
@@ -913,20 +914,19 @@ def _validate_bots(
             if _env_has_value(effective_env, req.name):
                 continue
             inst_note = f" (instance: {req.instance})" if req.instance else ""
-            # The consequence is stated per what was MEASURED, not per what the
-            # name suggests (#1214 F8). An MCP server with an unresolved var does
-            # NOT fail: the client expands the unset placeholder to the empty
-            # string and the server starts and serves ANONYMOUSLY — verified
-            # across the running estate, 11 live servers holding an empty token
-            # and zero holding the literal placeholder. The old wording promised
-            # a loud failure that never arrives, which is worse than silence
-            # because it talks the reader out of investigating.
-            consequence = (
-                "MCP server will start and serve ANONYMOUSLY (unauthenticated), "
-                "not fail"
-                if req.secret
-                else "MCP server will start with this unset"
-            )
+            # The consequence is stated per what happens, not per what the name
+            # suggests (#1214 F8). A shipped fragment's secret var is required:
+            # the connector launcher starts nothing while it is empty (#3399,
+            # 1d). Any other server still starts: the client expands the unset
+            # placeholder to the empty string, and a secret one then serves
+            # ANONYMOUSLY — measured before the launcher, 11 live servers held
+            # an empty token and none the literal placeholder.
+            if req.required:
+                consequence = "the connector launcher will not start this MCP server"
+            elif req.secret:
+                consequence = "MCP server will start and serve ANONYMOUSLY (unauthenticated), not fail"
+            else:
+                consequence = "MCP server will start with this unset"
             # Names the CONVENTIONAL tier, and says it is one of four. The old
             # wording — "add to <tier>-tier .env" — read the declared default as
             # THE location, which is the #1226 defect in one sentence: it sends
@@ -1258,16 +1258,6 @@ def _validate_bots(
                         f"run claudlobby host github-app setup (its config-file fallback "
                         f"covers operator/cron shells only, never bot sessions)"
                     )
-                if var_name in bot.env:
-                    report.warn(
-                        "github-app",
-                        f"bot '{bot_name}': bot-tier env overrides {var_name} — "
-                        f"all bots on this host share ONE git credential-cache "
-                        f"daemon keyed only by URL, so a per-bot installation "
-                        f"override can cross-serve another installation's cached "
-                        f"token with zero symptoms (D4); App credentials are "
-                        f"fleet-tier in v1"
-                    )
             if bool(app.slug) != bool(app.bot_user_id):
                 have, need = (
                     ("slug", "bot_user_id") if app.slug else ("bot_user_id", "slug")
@@ -1363,13 +1353,17 @@ def _validate_bots(
         # Q1: `runtime:` is the draft spelling of `agent_cli:`). Said, never
         # silently ignored; and refused when its value names a CLI other than
         # the one the bot will run — `runtime: codex` must not quietly run claude.
-        for key, read_instead in _RETIRED_BOT_KEYS.items():
+        # A key whose job moved elsewhere (_RETIRED_BOT_NOTES) is only said.
+        for key in (*_RETIRED_BOT_KEYS, *_RETIRED_BOT_NOTES):
             own = key in bot.retired_keys
             if not own and key not in fleet.defaults:
                 continue
             value = bot.retired_keys[key] if own else fleet.defaults[key]
             where = f"bot '{bot_name}': {key}" if own else f"defaults.{key}"
-            if value is not None and value != getattr(bot, read_instead):
+            read_instead = _RETIRED_BOT_KEYS.get(key)
+            if read_instead is None:
+                finding = f"{where} does nothing: {_RETIRED_BOT_NOTES[key]}; remove it"
+            elif value is not None and value != getattr(bot, read_instead):
                 refusal = (
                     f"{where} is {value!r}, but nothing reads it — the key is {read_instead}:, "
                     f"so this would run {getattr(bot, read_instead)!r}. Rename it to {read_instead}: "
@@ -1377,12 +1371,14 @@ def _validate_bots(
                 )
                 if refusal not in report.errors:
                     report.errors.append(refusal)
-            elif own:
-                report.warn("retired-key", f"{where} has no reader — the key is {read_instead}: (#2145); "
-                                           f"rename or remove it")
+                continue
             else:
-                shared.add("retired-key", f"{where} has no reader — the key is {read_instead}: (#2145); "
-                                          f"rename or remove it", bot_name)
+                finding = (f"{where} has no reader — the key is {read_instead}: (#2145); "
+                           f"rename or remove it")
+            if own:
+                report.warn("retired-key", finding)
+            else:
+                shared.add("retired-key", finding, bot_name)
 
         # Model validation (warn + pass-through)
         if bot.model and not is_known_model(bot.model):
