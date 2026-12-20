@@ -64,6 +64,9 @@ if cmd == "display-message":
         sys.stdout.write("0 0\n")
     sys.exit(0)
 if cmd == "capture-pane":
+    wr("capture-target", args[args.index("-t") + 1])
+    if rd("refuse"):
+        sys.exit(1)
     frame, typed = rd("frame"), rd("typed")
     if typed:
         lines = frame.split("\n")
@@ -196,6 +199,22 @@ class Rig:
 @pytest.fixture
 def rig(tmp_path):
     return lambda armed=True, **env: Rig(tmp_path, env, armed)
+
+
+def test_missing_pane_keeps_unknown_telemetry_without_verifying_work(rig):
+    r = rig()
+    r.show("unrecognized")
+    observed = r.stub_dir / "checked"
+    with (r.lib / "runtime-admission.sh").open("a") as guard:
+        guard.write('\nexec 8>>"$STUB_DIR/checked"\nCLAUDLOBBY_JOB_FD=8\n')
+    (r.stub_dir / "refuse").write_text("1")
+    r.tick()
+    assert (r.bot / "data/.unknown").is_file()
+    assert observed.read_text() == ""
+    (r.stub_dir / "refuse").unlink()
+    r.tick()
+    assert observed.read_text().splitlines() == ["b1"]
+    assert (r.stub_dir / "capture-target").read_text() == "=b1:"
 
 
 def _past_reset():
