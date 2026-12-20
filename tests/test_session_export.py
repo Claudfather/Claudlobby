@@ -140,11 +140,11 @@ def state(world):
     return json.loads((world[1].fleet_state / "session-export/lead.json").read_text())
 
 
-def summary_rows(root, fleet):
+def summary_rows(root, fleet, *, bot=None):
     reader = load_lib_module("plane-readers")
     with closing(sqlite3.connect(root / "state/plane/plane.db")) as conn:
         conn.row_factory = sqlite3.Row
-        return reader.fleet_events(conn, fleet, event_type="session_summary")
+        return reader.fleet_events(conn, fleet, bot=bot, event_type="session_summary")
 
 
 def test_events_are_reader_visible_and_one_item_lands_before_each_session_ack(world):
@@ -237,7 +237,7 @@ else:
     assert consume().skipped == "stale_entrypoint"
     assert sorted(log.read_text().splitlines()) == sorted(expected * 2)
 
-    rows = summary_rows(root, fleet.name)
+    rows = summary_rows(root, fleet.name, bot="lead")
     assert sorted(row["data"]["status"] for row in rows) == ["ok", "skipped"]
     for row in rows:
         data = row["data"]
