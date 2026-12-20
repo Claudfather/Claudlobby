@@ -4139,9 +4139,9 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
     stopped.parent.mkdir(parents=True)
     stopped.write_text("unchanged since the validated stop")
     consumers["off"] = {"intent": dict(target="off", manager=manager, scheduled=False, installed=[],
-        bot_binding=[str(stopped.parent.parent), "team.off"], declaration=dict(source="/example/off", fleet="studio", bot="off"))}
+        bot_binding=[str(stopped.parent.parent), "team.off", "/tmp"], declaration=dict(source="/example/off", fleet="studio", bot="off"))}
     consumers["lead"] = {"intent": dict(target="lead", manager=manager, scheduled=False, installed=[{}],
-        bot_binding=[str(root / "lead"), "team.lead"], declaration=dict(source="/example/lead", fleet="studio", bot="lead"))}
+        bot_binding=[str(root / "lead"), "team.lead", "/tmp"], declaration=dict(source="/example/lead", fleet="studio", bot="lead"))}
     record = _completed_coverage(_progress_record(), consumers)
     record["coverage"]["stops"] = {"off": [stopped.stat().st_ino, stopped.stat().st_ctime_ns]}
     snapshot = dict(schema=1, installation=str(installation.directory), data_root=str(root),
@@ -4178,8 +4178,9 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
     (root / "units").touch()
     assert counts()["keepalive"]["verified"] == 0
     (root / "units").unlink()
-    pulse = b"lead:team.lead\noff:team.off:stopped\ndone\n"
-    for bad in (pulse.replace(b":stopped", b""), b"lead:team.lead\ndone\n", b"lead:team.lead\nlead:team.lead\ndone\n",
+    pulse = b"lead:team.lead:/tmp\noff:team.off:stopped\ndone\n"
+    for bad in (pulse.replace(b":stopped", b":/tmp"), pulse.replace(b":/tmp", b":/peer"),
+                b"lead:team.lead:/tmp\ndone\n", pulse.replace(b"off:team.off:stopped", b"lead:team.lead:/tmp"),
                 pulse.replace(b"team.off", b"other.off"), pulse[:-5], pulse[:-1], b"x"*40000):
         observe("fleet-pulse", bad)
         assert counts()["fleet-pulse"]["verified"] == 0
@@ -4231,7 +4232,7 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
     stopped.unlink()
     assert counts()["keepalive"]["verified"] == 0
     assert counts()["fleet-pulse"]["verified"] == 0
-    path = observe("fleet-pulse", pulse.replace(b":stopped", b""))
+    path = observe("fleet-pulse", pulse.replace(b":stopped", b":/tmp"))
     assert counts()["fleet-pulse"]["verified"] == 1
     observe("keepalive", b"lead\noff\ndone\n")
     assert counts()["keepalive"]["verified"] == 1
@@ -4663,6 +4664,32 @@ def test_progress_reader_refusal_resets_inactivity_without_claiming_forward_prog
     monkeypatch.setattr(updater, "_point", lambda: {"at": 140, "monotonic": 50})
     updater._begin_progress(record, entering=True)
     assert _frame(record)["state"] == "running"
+
+
+def test_optional_job_timeout_preserves_update_and_rechecks_request(monkeypatch, capsys):
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record = _completed_coverage(record, record["consumers"])
+    monkeypatch.setattr(updater, "UpdateStore", lambda _: SimpleNamespace(load=lambda: record))
+    monkeypatch.setattr(updater, "_point", lambda: dict(at=145, monotonic=55))
+    monkeypatch.setattr(updater, "_observe_progress", lambda *_: dict(
+        key=updater._observation_key(record), state="inactive", deadline=55.1))
+    monkeypatch.setattr(updater, "_PROGRESS_DEADLINE", 0.2)
+    reads = []
+
+    def stalled(*_):
+        reads.append("jobs")
+        time.sleep(5)
+
+    monkeypatch.setattr(updater, "_job_summary", stalled)
+    stamps = iter([None, None])
+    monkeypatch.setattr(updater, "update_record_stamp", lambda _: next(stamps))
+    args = SimpleNamespace(expected_request=REQUEST, watch=False, json=True)
+    assert updater._follow_progress(None, args) == 0
+    frame = json.loads(capsys.readouterr().out)
+    assert frame["state"] == "healthy" and "jobs" not in frame["schedules"]
+    assert reads == ["jobs"] and list(stamps) == []
 
 
 def test_progress_read_deadline_returns_unknown_if_the_entry_read_stalls(monkeypatch, capsys):

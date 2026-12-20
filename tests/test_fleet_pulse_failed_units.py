@@ -229,7 +229,7 @@ def test_an_unbound_sweep_refuses_before_any_read_or_effect(host):
 
 
 @pytest.mark.parametrize("refused", [None, "--escalation", "--escalated", "missing_conf", "all_stopped", "unknown_stop", "service_read",
-                                       "route", "window", "no_route", "pane", "blank", "socket", "session"])
+                                       "route", "window", "no_route", "pane", "blank", "socket", "session", "peer", "--orphans"])
 def test_pulse_completion_requires_managed_members_and_readers(host, refused):
     """A dark reader still pages and exits cleanly, but cannot verify work."""
     directory, suffix = (("Library/LaunchAgents", "plist") if platform.system() == "Darwin"
@@ -238,6 +238,10 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
     units.mkdir(parents=True, exist_ok=True)
     for bot in ("b1", "b2"):
         (units / f"com.t.{bot}.{suffix}").touch()
+        conf = host.root / f"local/F/runtime/bots/{bot}/bot.conf"
+        other = refused == "peer" and bot == "b1"
+        conf.write_text(conf.read_text().replace(f"t2332-none-{bot}", "peer.b1" if other else f"com.t.{bot}"))
+    members = [f"{bot}:com.t.{bot}:{host.tmux}" for bot in ("b1", "b2")]
     observed = host.tmp / "observed"
     with (host.lib / "lib-common.sh").open("a") as common:
         common.write(f'\nexec 9>>{shlex.quote(str(observed))}\nCLAUDLOBBY_JOB_FD=9\n')
@@ -247,7 +251,7 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
         if refused == "socket":
             common.write("tmux_socket_for_bot() { return 1; }\n")
         # Model an observable live session, except for declared stops or a refused query.
-        if refused not in ("all_stopped", "unknown_stop"):
+        if refused not in ("all_stopped", "unknown_stop", "peer"):
             common.write(f"check_tmux_session() {{ return {1 if refused == 'session' else 0}; }}\n")
             common.write(f"bot_tmux() {{ return {1 if refused == 'pane' else 0}; }}\n")
             if refused == "blank":
@@ -255,10 +259,26 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
                 common.write('bot_tmux() { [ "$4" = "=b1:" ] || [ "$4" = "=b2:" ]; }\n')
         elif refused == "unknown_stop":
             common.write('check_tmux_session() { [ "$1" = b2 ]; }\nbot_tmux() { return 0; }\n')
+    if refused == "peer":
+        # Both exact b1 sessions answer. Only the published socket can prove work.
+        sockets = ("com.t.b1", "peer.b1")
+        try:
+            for sock in sockets:
+                assert host.tmux_cmd("-L", sock, "new-session", "-d", "-s", "b1", "sleep 300").returncode == 0
+            host.sweep("F")
+            assert observed.read_text().splitlines() == ["done"]
+        finally:
+            for sock in sockets:
+                host.tmux_cmd("-L", sock, "kill-server")
+        return
+    if refused == "--orphans":
+        (host.lib / "dispatch-overdue.py").write_text("import sys\nsys.exit(3 if '--orphans' in sys.argv else 0)\n")
+        host.sweep("F")
+        assert "done" not in observed.read_text().splitlines()
+        return
     if refused in ("pane", "blank", "socket", "session"):
         host.sweep("F")
-        members = ["b1:com.t.b1", "b2:com.t.b2"] if refused == "blank" else []
-        assert observed.read_text().splitlines() == [*members, "done"]
+        assert observed.read_text().splitlines() == ([*members, "done"] if refused == "blank" else ["done"])
         return
     if refused in ("route", "window", "no_route"):
         configured = refused != "no_route"
@@ -287,7 +307,7 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
         (host.root / "local/F/runtime/bots/b1/data/.stopped").write_text("invalid")
         host.sweep("F")
         # Pulse keeps its tolerant alert policy. The reader must prove the exemption.
-        assert observed.read_text().splitlines() == ["b1:com.t.b1:stopped", "b2:com.t.b2", "done"]
+        assert observed.read_text().splitlines() == ["b1:com.t.b1:stopped", members[1], "done"]
         return
     if refused == "missing_conf":
         (host.root / "local/F/runtime/bots/b1/bot.conf").unlink()
@@ -299,16 +319,16 @@ def test_pulse_completion_requires_managed_members_and_readers(host, refused):
     if refused == "service_read":
         assert host.recorded("service_down")
     if refused in ("missing_conf", "service_read"):
-        assert lines == ["b2:com.t.b2", "done"], result.stderr[-1000:]
+        assert lines == [members[1], "done"], result.stderr[-1000:]
         if refused == "service_read" and platform.system() == "Linux":
             # The same incident with a positive state is a completed check.
             (host.bin / "systemctl").write_text(
                 '#!/bin/sh\ncase "$*" in *"show -p ActiveState --value com.t.b1") echo failed ;; *) exit 3 ;; esac\n')
             observed.write_text("")
             host.sweep("F")
-            assert observed.read_text().splitlines() == ["b1:com.t.b1", "b2:com.t.b2", "done"]
+            assert observed.read_text().splitlines() == [*members, "done"]
         return
-    assert lines == ["b1:com.t.b1", "b2:com.t.b2"] + ([] if refused else ["done"]), result.stderr[-1000:]
+    assert lines == members + ([] if refused else ["done"]), result.stderr[-1000:]
     if refused:
         assert "UNREACHABLE" in result.stderr
         assert any("UNREACHABLE" in page for page in host.pages())

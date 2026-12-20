@@ -328,7 +328,7 @@ _overdue_reader_err=$(safe_mktemp)
 python3 "$LIB_DIR/dispatch-overdue.py" --all --fleet "$fleet" \
     --bots-dir "$BOTS_DIR" 2>"$_overdue_reader_err" > "$_overdue_cache" || _overdue_reader_rc=$?
 python3 "$LIB_DIR/dispatch-overdue.py" --orphans --fleet "$fleet" \
-    --bots-dir "$BOTS_DIR" 2>/dev/null > "$_orphan_cache" || true
+    --bots-dir "$BOTS_DIR" 2>/dev/null > "$_orphan_cache" || unset CLAUDLOBBY_JOB_FD
 
 # --- Pre-sweep: compactions (#2206), once, not per bot ---
 # Each bot's Claude Code compactions go onto the plane as `compaction` events,
@@ -1314,8 +1314,10 @@ for bot_dir in "$BOTS_DIR"/*/; do
     fi
     if [ "$_stopped" -eq 1 ]; then
         job_observation "$bot_id:$BOT_SERVICE:stopped"
-    elif [ "$_session_alive" -eq 1 ] && [ "$_svc_checked" -eq 1 ] && [ "$_member_observed" -eq 1 ]; then
-        job_observation "$bot_id:$BOT_SERVICE"
+    elif [ "$_session_alive" -eq 1 ] && [ "$_svc_checked" -eq 1 ] && [ "$_member_observed" -eq 1 ] \
+            && [ "$_bot_socket" = "$BOT_SERVICE" ]; then
+        # The same session name can exist on another private socket.
+        job_observation "$bot_id:$BOT_SERVICE:${TMUX_TMPDIR:-/tmp}"
     fi
 done
 

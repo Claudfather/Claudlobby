@@ -3436,13 +3436,13 @@ def _job_summary(installation, record, now):
     placement = snapshot["supervision"]
     units = {row["source"]: row for row in snapshot["units"] if row["platform"] == placement["manager"]}
     consumers = record["consumers"]
-    keys, labels = {}, {}
+    keys, bindings = {}, {}
     for key, item in consumers.items():
         intent = item["intent"]
         declaration = intent["declaration"]
         keys[declaration["source"]] = key
         if intent["bot_binding"]:
-            labels[declaration["fleet"], declaration["bot"]] = intent["bot_binding"][1]
+            bindings[declaration["fleet"], declaration["bot"]] = intent["bot_binding"]
     summary = {}
     for source, row in units.items():
         job = policy.recovery_job(installation, row)
@@ -3477,8 +3477,11 @@ def _job_summary(installation, record, now):
                 if job == "keepalive":
                     expected -= excluded
                 else:
-                    expected = {f"{bot}:{labels[fleet, bot]}" + (":stopped" if bot in excluded else "")
-                                for bot in expected}
+                    members = set()
+                    for bot in expected:
+                        _, label, tmpdir = bindings[fleet, bot]
+                        members.add(f"{bot}:{label}:{'stopped' if bot in excluded else tmpdir}")
+                    expected = members
             result = _job_result(policy.recovery_file(installation.data_root, row), record, row, expected, now)
             if result == "checked" and job == "session-export":
                 counts["empty"] += 1
@@ -3516,12 +3519,25 @@ def _read_progress(installation, expected, bind=None, *, browser=False):
             pass
     frame = progress_view(record, observation, _point(), summary=summary)
     if not browser and frame["state"] == "healthy":
-        try:
-            jobs = _job_summary(installation, record, _point())
-            if jobs:
-                frame["schedules"]["jobs"] = jobs
-        except _READ_ERRORS:
-            pass  # Work evidence can disappear independently of the update.
+        # Reserve the end of the CLI budget for the request stamp below.
+        remaining = signal.getitimer(signal.ITIMER_REAL)[0] if bind else 0
+        reserve = min(0.25, _PROGRESS_DEADLINE / 4)
+        if not bind or remaining > reserve:
+            end = time.monotonic() + remaining
+            if bind:
+                signal.setitimer(signal.ITIMER_REAL, remaining - reserve)
+            try:
+                jobs = _job_summary(installation, record, _point())
+                if jobs:
+                    frame["schedules"]["jobs"] = jobs
+            except (*_READ_ERRORS, _ObservationExpired):
+                pass  # Work evidence can disappear independently of the update.
+            finally:
+                if bind:
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        raise _ObservationExpired()
+                    signal.setitimer(signal.ITIMER_REAL, left)
     if stamp != update_record_stamp(installation):
         record, stamp = read(), None
         frame = progress_view(record, None, _point())
