@@ -15,8 +15,20 @@
 #                                  records usage_limit_hit on the plane
 #   StopFailure, any other error   leaves the marker as it is: an overloaded
 #                                  or network error says nothing about a limit
-#   Stop                           a turn ended normally, so no limit holds the
-#                                  bot now: removes the marker
+#   Stop                           removes the marker when input reached the
+#                                  session after it was written: a newer turn
+#                                  ended normally, so no limit holds the bot
+#
+# A Stop alone does not say that: when a limit stops a forked slash command (a
+# skill with context: fork), Claude Code can run Stop hooks too, so this hook
+# runs twice for the one stop, in either order or at once (#3589).
+# data/.turn-input (turn-marker.sh, on UserPromptSubmit) dates the input, and
+# equal times keep the marker. So does a turn that ended normally with no such
+# input since the stop: keepalive passes over the marker after the next tool
+# call, and the next prompt ends it. The look at the marker and its removal,
+# and the write, each hold one lock, on data/ itself: a Stop that judged an
+# older marker cannot remove a newer one. Without the lock a StopFailure still
+# writes and a Stop removes nothing.
 #
 # stdout stays empty and every path exits 0: a hook must never break a turn.
 # Refuses without BOT_DIR (never a cwd write: a bot's cwd is its project).
@@ -39,25 +51,32 @@ fi
 
 # The PROGRAM rides argv (-c) and the payload rides stdin (the #1402 lesson).
 IFS= read -r -d '' PYPROG <<'PYEOF' || true
-import json, os, sys, tempfile, time
+import fcntl, json, os, sys, tempfile, time
 marker = sys.argv[1]
+data = os.path.dirname(marker)
 try:
     p = json.loads(sys.stdin.read() or "{}")
 except ValueError:
     sys.exit(0)
 event = p.get("hook_event_name")
+if event != "Stop" and (event != "StopFailure" or p.get("error") != "rate_limit"):
+    sys.exit(0)
+try:
+    fcntl.flock(os.open(data, os.O_RDONLY), fcntl.LOCK_EX)  # held until this process ends
+    locked = True
+except OSError:
+    locked = False
 if event == "Stop":
     try:
-        os.unlink(marker)
+        dated = os.stat(os.path.join(data, ".turn-input")).st_mtime_ns
+        if locked and dated > os.stat(marker).st_mtime_ns:
+            os.unlink(marker)
     except OSError:
         pass
-    print("cleared")
-    sys.exit(0)
-if event != "StopFailure" or p.get("error") != "rate_limit":
     sys.exit(0)
 text = str(p.get("last_assistant_message") or "").split("\n", 1)[0]
 text = "".join(c for c in text if c.isprintable())[:300]
-fd, tmp = tempfile.mkstemp(prefix=".usage-limit.", dir=os.path.dirname(marker))
+fd, tmp = tempfile.mkstemp(prefix=".usage-limit.", dir=data)
 with os.fdopen(fd, "w") as fh:
     fh.write("%d\n%s\n" % (int(time.time()), text))
 os.replace(tmp, marker)
