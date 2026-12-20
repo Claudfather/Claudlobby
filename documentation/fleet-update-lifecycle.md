@@ -657,6 +657,21 @@ with either marker, prepare the plugin decision for any required plugins.
 Requalify it when the Claude executable changes. A bot with no required plugins needs no
 plugin decision.
 
+On an enrolled Git installation with an existing team, the incoming renderer
+checks the proposed snapshot against the plugin decision before returning it
+to the installed updater. An updater with this check also verifies the frozen
+candidate before stopping consumers and again before switching revisions.
+Publication checks it before writing outputs. These checks inspect the local
+stages and provider without installing plugins. Startup still verifies the
+actual account and binary. First installation, adding the first team and
+sealed conversion retain their separate startup checks.
+
+If the check holds, inspect the retained request with `host update status`.
+Compare the proposed revision, configuration fingerprint, accounts, provider
+and staged versions with the canary. Qualify any change before replacing the
+decision. Continue the original request. Its ID alone cannot approve a new
+configuration.
+
 On an enrolled host, startup checks the bot's required list including channels.
 A manual or timed reload checks the entire set in each selected account
 and refreshes only plugins on the fleet's explicit list. A failed review prevents launch or new reload markers. The existing

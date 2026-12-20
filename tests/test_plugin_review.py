@@ -233,6 +233,87 @@ def test_recheck_between_registration_and_install(host, monkeypatch, change):
         assert host.calls == ["marketplace", "install"]
 
 
+def test_update_checks_the_new_snapshot_before_stop_and_cutover(host, monkeypatch):
+    from claudlobby import config_staging, update_entry, update_operation
+    from tests.test_update_operation import Store, record
+
+    from claudlobby.active_config import snapshot_from_plan
+    from claudlobby.config_plan import ConfigPlanBuilder
+    from tests.package_fixtures import git_package
+
+    package = git_package(host.root)
+    manifest, projects = host.root / "fleet.yaml", host.root / "projects.yaml"
+    manifest.write_text(json.dumps({"fleet": {
+        "name": "team", "manager": "worker", "service_prefix": "example",
+        "accounts": {"default": str(host.profile)}, "plugins": {"include_defaults": False, "additional": [REF]},
+        "bots": {"worker": {"expertise": ["testing"], "channels": [], "env": {"CLAUDE_BIN": str(host.binary)}}},
+    }}))
+    builder = ConfigPlanBuilder(host.root, fleets=("team",),
+                                effects={"fleet_manifests": {"team": str(manifest)}, "units": []})
+    builder.effects["fleet_sources"] = {"team": {
+        "fleet": {"path": str(manifest), "sha256": builder.input_content(manifest)},
+        "projects": {"path": str(projects), "sha256": builder.input_content(projects)}}}
+    rendered = builder.freeze(CONTEXT["source_revision"])
+    snapshot = snapshot_from_plan(rendered, package.installation, rendered.revision)
+    monkeypatch.setattr(review, "subprocess", subprocess)
+    monkeypatch.setenv("CLAUDE_BIN", "/unrelated/operator/command")
+    monkeypatch.setattr(review, "get_resources", lambda **kwargs: package)
+    prepared = record()
+    prepared.update(target=snapshot["revision"], candidate_config=snapshot, request_id="same-request")
+    store = Store(prepared)
+    store.root = host.root
+    store.installation = package.installation
+    adapter = SimpleNamespace(package=package)
+    # During an upgrade the incoming application renders, the older one stops services.
+    monkeypatch.setattr(update_entry, "_render_paths", lambda *args: [])
+    monkeypatch.setattr(config_staging, "render_git_configuration", lambda *args, **kwargs: rendered)
+    monkeypatch.setattr(review, "read_current_config", lambda *args, **kwargs: {"identities": None}, raising=False)
+    effects = []
+    monkeypatch.setattr(update_operation, "quiesce_consumer", lambda *args: effects.append("stop"))
+    monkeypatch.setattr(update_operation, "observe_quiet", lambda *args: effects.append("observe"))
+    monkeypatch.setattr(update_operation, "read_current_config", lambda *args, **kwargs: {"fingerprint": "previous"})
+    monkeypatch.setattr(update_operation, "read_rendered", lambda *args: SimpleNamespace(check_inputs=lambda: None))
+
+    def render():
+        update_entry._render_candidate(store, store.load(), package)
+
+    write(host.decision, host.data | {"config_fingerprint": "5" * 64})
+    with pytest.raises(review.PluginHold):
+        render()
+    assert "candidate_render" not in store.load()
+    write(host.decision, host.data | {"config_fingerprint": snapshot["fingerprint"]})
+    render()
+    assert store.load()["candidate_render"] == rendered.fingerprint
+    assert not host.calls and not host.registry.exists()
+
+    # The same update can be prepared again. Its previous decision is now stale.
+    changed = store.load()
+    changed["candidate_config"]["fingerprint"] = "6" * 64
+    store.save(changed)
+    with pytest.raises(review.PluginHold):
+        update_operation.quiesce_operation(store, adapter)
+    with pytest.raises(review.PluginHold):
+        update_operation.assert_operation_quiet(store, adapter)
+    changed.update(phase="environment", maintenance=True, git_complete=True,
+                   dependencies={"environment_complete": True})
+    store.save(changed)
+    monkeypatch.setattr(update_operation, "_head", lambda _: changed["target"])
+    monkeypatch.setattr(update_operation, "_schema", lambda *_: changed["sql_schema"])
+    with pytest.raises(review.PluginHold):
+        update_operation.publish_operation(store)
+    assert not effects and not host.calls
+    write(host.decision, host.data | {"config_fingerprint": "6" * 64})
+    review.check_update(store, store.load(), None)
+    assert not host.calls and not host.registry.exists()
+    host.binary.write_bytes(b"changed")
+    with pytest.raises(review.PluginHold):
+        review.check_update(store, store.load(), None)
+    changed["candidate_config"]["fleets"] = {}
+    host.decision.unlink()
+    review.check_update(store, changed, package)
+    assert not host.calls
+
+
 def test_preflight_other_account_before_first_effect(host):
     second = host.root / "other"
     second.mkdir()

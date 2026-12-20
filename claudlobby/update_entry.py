@@ -273,6 +273,8 @@ def _render_candidate(store, record, package):
         if not record.get("mission_edit") or not unconsented_candidate(record):
             raise
         raise MissionConflict(str(exc)) from exc
+    from .plugin_review import check_update
+    check_update(store, record, package, rendered=rendered)
     record["candidate_render"] = rendered.fingerprint
     store.save(record)
 

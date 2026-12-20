@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-from .active_config import read_current_snapshot
+from .active_config import read_current_config, read_current_snapshot, snapshot_context, snapshot_from_plan
 from .composer import account_settings_path, required_plugins, reviewed_plugin_masks
 from .resources import get_resources
 from .publication_review import read_decision, record_enrollment
@@ -217,14 +217,14 @@ def _approved(root, accounts, expected):
 
 
 def publish(root, binary, accounts, selected, *, fleet, source_revision, config_fingerprint,
-            verify_only=False, refresh=None):
+            verify_only=False, refresh=None, preflight=False):
     """Validate all consumers before changing any. A retry observes both native steps again."""
     _require(record_enrollment(root), "plugin review is not enrolled")
     with ExitStack() as stack:
         # A sibling start can still be installing the same account. Share reads
         # and allow time for one registration and install, across all locks.
         deadline = time.monotonic() + 120
-        lock = fcntl.LOCK_SH if verify_only or refresh == () else fcntl.LOCK_EX
+        lock = fcntl.LOCK_SH if preflight or verify_only or refresh == () else fcntl.LOCK_EX
         for profile in sorted(selected):
             fd = os.open(_physical(profile), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             stack.callback(os.close, fd)
@@ -256,6 +256,8 @@ def publish(root, binary, accounts, selected, *, fleet, source_revision, config_
             return steps
 
         steps = inspect()
+        if preflight:
+            return
         for profile, stage in stages:
             for _ in range(2):
                 step = steps[profile, stage]
@@ -275,6 +277,67 @@ def publish(root, binary, accounts, selected, *, fleet, source_revision, config_
         _require(all(step == "ready" for step in steps.values()), "native plugin publication incomplete")
 
 
+def _provider(ctx, bot):
+    """Ask the launch resolver for the selected file without running the provider."""
+    from .composer import _scheduler_tool_path
+    from .env_tiers import resolve
+
+    paths = ctx.paths
+    env = dict(HOME=str(Path.home()), PATH=_scheduler_tool_path(paths),
+               CLAUDLOBBY_ROOT=str(paths.root), CLAUDLOBBY_INSTALLATION=str(paths.package.installation.directory),
+               CLAUDE_BIN=bot.env.get("CLAUDE_BIN", ""))
+    tiers = resolve(paths, bot_name=bot.bot_id, fleet_name=ctx.fleet.name)
+    for key in ("CLAUDE_BIN", "PATH"):
+        if key in tiers:
+            env[key] = tiers[key].value
+    result = subprocess.run(
+        ["/bin/bash", "-c", '. "$1"; fleet_claude_path "$PATH"', "resolve", str(paths.lib / "lib-common.sh")],
+        check=True, capture_output=True, text=True, timeout=10, env=env)
+    path = Path(result.stdout)
+    _require(path.is_absolute() and path.is_file() and os.access(path, os.X_OK), "Claude CLI not found")
+    return path.resolve(strict=True)
+
+
+def _requirements(ctx):
+    accounts = {}
+    for bot in ctx.fleet.bots.values():
+        profile = account_settings_path(bot, ctx.fleet, ctx.paths).parent
+        accounts.setdefault(profile, set()).update(required_plugins(bot, ctx.fleet))
+    return accounts
+
+
+def check_update(store, record, package=None, *, rendered=None):
+    """Inspect required plugins for an existing, enrolled Git fleet without installing them."""
+    if (any(record.get(key) is not None for key in ("initialization_scope", "conversion_scope", "addition_scope"))
+            or record.get("initialize") or not record_enrollment(store.root)):
+        return
+    if package is None:
+        package = get_resources(installation=store.installation)
+    if rendered is not None:
+        # The incoming render runs even on the first upgrade from an older updater.
+        # A normal update preserves both registry identities and service placement.
+        current = read_current_config(store.root, installation=store.installation)
+        snapshot = snapshot_from_plan(rendered, store.installation, record["target"],
+                                      identities=current["identities"], supervision=current.get("supervision"))
+    else:
+        snapshot = record["candidate_config"]
+    for name, item in snapshot["fleets"].items():
+        ctx = snapshot_context(store.root, name, item, bot=None, package=package)
+        accounts = _requirements(ctx)
+        selected = {profile: sorted(refs) for profile, refs in accounts.items() if refs}
+        if not selected:
+            continue
+        try:
+            verify = ctx.fleet.plugins.startup_policy == "verify-existing"
+            _require(verify or not ctx.fleet.plugins.marketplaces, "automatic marketplace provisioning")
+            binaries = {_provider(ctx, bot) for bot in ctx.fleet.bots.values() if required_plugins(bot, ctx.fleet)}
+            for binary in binaries:
+                publish(store.root, binary, accounts, selected, fleet=name, source_revision=snapshot["revision"],
+                        config_fingerprint=snapshot["fingerprint"], verify_only=verify, preflight=True)
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
+            raise PluginHold("check the plugin approval, provider and retained stages for the candidate") from exc
+
+
 def _run(command, policy, fleet, bot_dir, *refs):
     package = get_resources()
     root = Path(os.environ["CLAUDLOBBY_ROOT"])
@@ -285,14 +348,13 @@ def _run(command, policy, fleet, bot_dir, *refs):
     ctx = contexts[fleet]
     _require(not ctx.fleet.plugins.marketplaces or ctx.fleet.plugins.startup_policy == "verify-existing",
              "automatic marketplace provisioning conflicts with reviewed plugins")
-    accounts = {}
+    accounts = _requirements(ctx)
     selected = {}
     if policy == "reload":
         _require(tuple(ctx.fleet.plugins.required) == refs and not bot_dir, "different reload set")
     for bot in ctx.fleet.bots.values():
         account = account_settings_path(bot, ctx.fleet, ctx.paths).parent
         required = required_plugins(bot, ctx.fleet)
-        accounts.setdefault(account, set()).update(required)
         project = ctx.paths.bot_runtime(bot.bot_id)
         if policy != "reload" and project != Path(bot_dir):
             continue
