@@ -469,6 +469,39 @@ def test_session_lists_only_its_own_facts_in_ledger_order(tmp_path):
     assert out.stdout.splitlines() == expected
 
 
+def test_session_encodes_each_recipient_in_one_field(tmp_path):
+    root = plane_root(tmp_path, initialize=True)
+    uid = derive_session_uid("sender", "codex")
+    at = "2026-09-28T00:00:00+00:00"
+    recipients = [
+        ("human:one two\nthree\t%0A\x1b", "human:one%20two%0Athree%09%250A%1B"),
+        ("human:a\u2028b", "human:a%E2%80%A8b"),
+        (None, "-"), ("-", "%2D"), ("", '""'),
+    ]
+    expected = []
+    for i, (alias, field) in enumerate(recipients):
+        msg = f"msg_{i:032x}"
+        emit_batch(root, [
+            {"event_type": "communication", "emitter": "session-canary", "fleet": F, "occurred_at": at,
+             "payload": {"msg_id": msg, "sender": f"bot:{F}/w1", "recipient": alias,
+                         "message_class": "report", "sender_session_uid": uid}},
+        ])
+        expected.append(f"message {msg} {field} {at}")
+    out = _run(root, "--session", uid)
+    assert out.returncode == 0 and not out.stderr
+    assert out.stdout.splitlines() == expected
+
+
+def test_session_errors_take_precedence_over_empty_root():
+    uid = derive_session_uid("missing")
+    invalid = _run("", "--session", "raw-id")
+    assert invalid.returncode == 2 and "derive_session_uid" in invalid.stderr
+    conflict = _run("", "--session", uid, "--lease-days", "14")
+    assert conflict.returncode == 2 and "--session takes only" in conflict.stderr
+    valid = _run("", "--session", uid)
+    assert valid.returncode == 3 and "unreachable" in valid.stderr
+
+
 def test_session_lookup_distinguishes_bad_input_missing_facts_and_unavailable_plane(tmp_path):
     root = _root(tmp_path)
     _dispatch(root, "b", "session-absent")

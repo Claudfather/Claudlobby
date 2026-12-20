@@ -163,6 +163,17 @@ def _by_assignment(a) -> int:
     return _with_plane(a.root, fn)
 
 
+def _recipient_field(alias: str | None) -> str:
+    """Keep a free-form alias in one field, distinct from a missing recipient."""
+    from urllib.parse import quote
+
+    if alias is None:
+        return "-"
+    if alias == "-":
+        return "%2D"
+    return quote(alias, safe=":/@") or '""'
+
+
 def _by_session(a) -> int:
     """One snapshot in ledger order. Each line is either
     task <wi> <asg|-> <event> <at> or message <msg> <recipient|-> <at>.
@@ -180,7 +191,7 @@ def _by_session(a) -> int:
             if family == "task":
                 print(f"task {item} {link or '-'} {event} {at}")
             else:
-                print(f"message {item} {link or '-'} {at}")
+                print(f"message {item} {_recipient_field(link)} {at}")
         if not rows:
             print("plane-lookup: no task events or communications for this session", file=sys.stderr)
         return 0
@@ -408,6 +419,7 @@ def main(argv=None) -> int:
                     help="list the bot's OPEN id-less assignments (needs --fleet and --bot)")
     ap.add_argument("--session", help="host-wide session UID lookup in ledger order, one line per"
                     " task <wi> <asg|-> <event> <at> or message <msg> <recipient|-> <at>."
+                    ' Recipient aliases are percent-encoded, with "" for an empty alias.'
                     " Empty result gives a stderr note and exit 0. Unavailable Plane exits 3.")
     ap.add_argument("--by-assignment", default=None,
                     help="resolve ONE assignment by its asg id to '<wi> <asg> <msg|-> <assignee|->"
@@ -449,11 +461,6 @@ def main(argv=None) -> int:
     ap.add_argument("--fleet", default=None)
     ap.add_argument("--bot", default=None)
     a = ap.parse_args(argv)
-    if not a.root:
-        # An empty root is CLAUDLOBBY_ROOT unset in the caller: unreachable, not empty.
-        print("plane-lookup: --root is empty (CLAUDLOBBY_ROOT unset?) — unreachable",
-              file=sys.stderr)
-        return 3
     if a.session is not None:
         if not SESSION_UID.fullmatch(a.session):
             ap.error("--session expects a session UID (sess_ and 32 lowercase hex digits). "
@@ -461,6 +468,12 @@ def main(argv=None) -> int:
         if any(value != ap.get_default(name) for name, value in vars(a).items()
                if name not in {"root", "session"}):
             ap.error("--session takes only --root and a session UID")
+    if not a.root:
+        # An empty root is CLAUDLOBBY_ROOT unset in the caller: unreachable, not empty.
+        print("plane-lookup: --root is empty (CLAUDLOBBY_ROOT unset?) — unreachable",
+              file=sys.stderr)
+        return 3
+    if a.session is not None:
         return _by_session(a)
     if a.lease_days is None:
         a.lease_days = 14
