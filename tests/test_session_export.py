@@ -840,3 +840,28 @@ def test_interleaved_items_keep_next_session_order_and_each_item_order(world):
         ("emit", a["sid"], 2),
         ("ack", a["sid"]),
     ]
+
+
+def test_native_export_evidence_distinguishes_output_empty_and_skipped(tmp_path, monkeypatch):
+    import os
+    from claudlobby.commands.session_export import tick
+
+    monkeypatch.delenv("PLANE_EMIT_DISABLED", raising=False)
+    monkeypatch.delenv("SESSION_EXPORT_ENABLED", raising=False)
+    rows = [se.BotOutcome("one", emitted=1, acked={"private": 1}),
+            se.BotOutcome("two", duplicate=1, acked={"private": 2}), se.BotOutcome("empty", acked={}),
+            se.BotOutcome("skip", skipped="no_entrypoint"), se.BotOutcome("fail", failed="ack_failed"),
+            se.BotOutcome("unacked", emitted=1), se.BotOutcome("queued", spooled=1),
+            se.BotOutcome("refused", unexportable=1)]
+    selected = SimpleNamespace(paths=SimpleNamespace(root=tmp_path, fleet_state=tmp_path,
+                               bot_runtime=lambda name: tmp_path / name),
+                               fleet=SimpleNamespace(name="studio", bots=[row.bot for row in rows]))
+    monkeypatch.setattr("claudlobby.operation_context.resolve_operation_scope", lambda **kw: (selected, None))
+    monkeypatch.setattr(se, "export_bot", lambda *a, **kw: rows.pop(0))
+    with (tmp_path / "result").open("w+") as result:
+        os.set_inheritable(result.fileno(), True)
+        monkeypatch.setenv("CLAUDLOBBY_UNIT_STARTED", f"{os.getpid()} 1")
+        monkeypatch.setenv("CLAUDLOBBY_JOB_FD", str(result.fileno()))
+        assert tick(SimpleNamespace(root=tmp_path, tick_fleet="studio", dry_run=False, json=True)) == 0
+        result.seek(0)
+        assert result.read() == "+one\n+two\nempty\ndone\n"

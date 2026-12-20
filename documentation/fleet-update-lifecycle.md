@@ -82,9 +82,38 @@ the work. `worker` reports the verified native state. `automatic` is true
 only for a live entered worker within the applicable limit. `wait` identifies
 the current blocker. `units` breaks completions into bots and other units,
 excluding failed restores. `schedules.success_after_restore` stays null
-until actual job outcomes are known. `record_written_at` is separate from
+because some schedules have no work signal. `record_written_at` is separate from
 `last_progress_at`, `since_unit_s` and `stage_inactive_s`. Missing timings
 are null. `omitted` counts private health errors when available.
+
+After a healthy update, CLI progress can include `schedules.jobs`. For each
+supported job, `expected` counts enrolled fleets. `verified` counts complete
+results in the latest recorded checks since restore. For example,
+`keepalive 1/2` means one of two fleets has verified checks. Inspect the
+other fleet at the next scheduled run. A continuation can verify new work
+after restore even if the earlier pause duration remains unknown. Never
+trigger a catch-up from this display.
+
+* Keepalive requires a verdict for every member except a verified, unchanged
+  stop with no installed unit. Pulse names each published service, and a
+  stopped verdict requires the same proof. A stop file alone can suppress
+  an alert but cannot verify work. Other members require successful session
+  and pane reads. A failed tmux lookup cannot distinguish a missing session
+  from a refused query. Pulse must finish its overdue, failed-unit and
+  critical-event reads. A refused task escalation, idle-worker or browser scan also leaves
+  the sweep unverified. An observed service fault can still count as work.
+* Session export checks every member, including stopped ones. It needs
+  acknowledged committed or duplicate output. `empty` counts complete polls
+  without output. Skips, refusals and spooled work remain unverified.
+
+Each supported job clears its previous observation before recording a new
+tick. Counts can drop while a tick runs or if storage fills up. If the state
+directory becomes read-only, the last recorded check can outlive newer
+invocations. An incomplete tick, an older launcher or missing evidence
+cannot establish success. These observations
+show work under the published settings. They do not establish what triggered
+the invocation, when the next tick is due or whether a bot is healthy.
+Browser v2 retains its existing aggregate fields.
 
 The optional `coverage` object describes the current request. Its `fenced_at`
 marks the save that first fences native starts, which can precede dispatch.

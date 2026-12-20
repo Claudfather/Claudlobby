@@ -714,6 +714,14 @@ setup_log_dir() {
     mkdir -p "$(dirname "$log_path")"
 }
 
+# Optional member or completion line on the admitted job's private descriptor.
+# A failed observation must never change a watchdog or pulse result.
+job_observation() {
+    local fd="${CLAUDLOBBY_JOB_FD:-}"
+    [[ "$fd" =~ ^([3-9]|[1-9][0-9]+)$ ]] || return 0
+    printf '%s\n' "$1" >&"$fd" || true
+}
+
 # --- Safe temp files ---------------------------------------------------------
 # The temp directory is created eagerly at source time so safe_mktemp works
 # correctly inside $(...) command substitution (which runs in a subshell --
