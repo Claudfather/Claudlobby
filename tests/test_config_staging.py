@@ -524,13 +524,23 @@ def test_staged_unit_comparison_requires_every_timer_tree_with_other_units_prese
                                          render_fingerprint=staged.fingerprint)
 
     assert compare(current, plan) == "same"
-    for target in (host, case.paths.runtime_fleet / "timers", external.runtime_fleet / "timers"):
-        # Remove the whole tree and its declarations, leaving other owners intact.
-        units = [row for row in plan.effects["units"] if Path(row["source"]).parent != target]
+    bot_file = next(Path(row["source"]) for row in current["units"]
+                    if row["platform"] == platform and row["bot"] == "other-worker")
+    for target in (host, case.paths.runtime_fleet / "timers", external.runtime_fleet / "timers", bot_file):
+        # Remove one tree or one bot's platform file and its matching declarations.
+        units = [row for row in plan.effects["units"] if not Path(row["source"]).is_relative_to(target)]
         missing = replace(plan, effects={**plan.effects, "units": units},
                           changes=tuple(c for c in plan.changes if c.target != str(target)))
+        incomplete = snapshot_from_plan(missing, installation, missing.revision)
         assert compare(current, missing) == "unknown"
-        assert compare(snapshot_from_plan(missing, installation, missing.revision), plan) == "unknown"
+        assert compare(incomplete, plan) == "unknown"
+        assert compare(incomplete, missing) == "unknown"
+
+    # A real roster change has complete evidence for each generation.
+    shutil.rmtree(plan.directory)
+    external.fleet_yaml.write_text(external.fleet_yaml.read_text() + "    extra-worker: {expertise: [stage-role]}\n")
+    added = config_staging.render_git_configuration([case.paths, external], revision=case.package.source_revision)
+    assert compare(current, added) == "changed"
 
 
 def test_stage_renders_bots_timers_and_host_guards_without_live_writes(staging_case):

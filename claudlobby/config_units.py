@@ -359,19 +359,15 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
                               render_fingerprint: str) -> Literal["same", "changed", "unknown"]:
     """Compare only native declarations for #3444. This grants no update authority.
 
-    The caller supplies a validated publication and independently pinned generations.
-    Keep its original rows, even for dormant jobs. Reinterpreting old YAML with
-    candidate defaults would erase precisely the changes we need to detect.
+    The caller supplies independently pinned generations. Validated contexts
+    establish the owners and paths only. All compared values come from the
+    original rows, including dormant jobs and inherited settings.
     """
-    from .active_config import _fingerprint, snapshot_from_plan
+    from .active_config import _validate_snapshot, snapshot_from_plan
     try:
-        if (current["fingerprint"] != current_fingerprint or _fingerprint(current) != current_fingerprint
-                or rendered.fingerprint != render_fingerprint):
+        if current["fingerprint"] != current_fingerprint or rendered.fingerprint != render_fingerprint:
             return "unknown"
-        validate_git_units(current["units"], installation)
         candidate = snapshot_from_plan(rendered, installation, rendered.revision)
-        if any(current[key] != candidate[key] for key in ("installation", "data_root", "source")):
-            return "unknown"
         staged = staged_git_declarations(candidate, rendered, platform)
         before = {row["source"]: row for row in current["units"] if row["platform"] == platform}
         after = {row["source"]: row for _, row, _ in staged}
@@ -381,11 +377,14 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
         suffixes = (".plist",) if platform == "Darwin" else (".service", ".timer")
         host_timers = str(installation.data_root / "runtime/_host/timers")
         for snapshot, rows in ((current, before), (candidate, after)):
-            # Even a disabled owner stages a tree. The validated manifest's
-            # parent is the runtime base for both root and external fleets.
-            expected = {str(Path(fleet["manifest"]).parent / "runtime/fleet/timers")
-                        for fleet in snapshot["fleets"].values()}
-            expected.add(host_timers)
+            # Validation binds each present bot row to its exact native file.
+            # Require a row for every bot declared by this side's own roster.
+            contexts = _validate_snapshot(snapshot, installation)
+            bots = {(fleet, bot) for fleet, ctx in contexts.items() for bot in ctx.fleet.bots}
+            if bots != {(row["fleet"], row["bot"]) for row in rows.values() if row["scope"] == "bot"}:
+                return "unknown"
+            expected = {host_timers}
+            expected.update(str(ctx.paths.runtime_fleet / "timers") for ctx in contexts.values())
             timers = {}
             owned = set()
             for output in snapshot["owned_outputs"]:
