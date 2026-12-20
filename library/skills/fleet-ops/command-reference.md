@@ -183,6 +183,13 @@ plugin's hooks and the account's own settings are not listed. `bot capabilities 
 adds its permission rules as SHA-256 hashes, the arguments withheld, and is about
 four times as long; read it to compare rule sets, not to learn the equipment.
 
+`bot show BOT` also gives `claude_md_size`: the size in characters of the CLAUDE.md
+a fresh compose writes, beside the 150,000 warning line, the five largest parts
+(one row each, in the order `columns` names), `rest` (the template and the fleet
+configuration), `unattributed` (library text it does not hold as written, normally
+0), and `installed_matches` for the installed file. `--parts` lists every part. A
+compose that fails reads `unknown` with its reason.
+
 `project list` and
 `project show PROJECT` read the fleet's declared projects: key, title, repos,
 validation tier (how work in them is closed) and mission file. A manager's
