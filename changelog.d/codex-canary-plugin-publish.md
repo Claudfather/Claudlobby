@@ -14,3 +14,6 @@ Claude process name for session capture even with a versioned executable.
 On an enrolled Git fleet, a mismatched plugin decision now stops the
 incoming render before the update can interrupt the team. The updater
 rechecks the prepared snapshot before shutdown, cutover and publication.
+The status record includes the candidate fingerprint for approval. A
+continued request keeps its composition time and rechecks the provider,
+account and staged contents.

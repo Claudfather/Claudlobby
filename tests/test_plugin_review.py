@@ -233,7 +233,8 @@ def test_recheck_between_registration_and_install(host, monkeypatch, change):
         assert host.calls == ["marketplace", "install"]
 
 
-def test_update_checks_the_new_snapshot_before_stop_and_cutover(host, monkeypatch):
+@pytest.mark.parametrize("override", ["provider", "account"])
+def test_update_checks_the_new_snapshot_before_stop_and_cutover(host, monkeypatch, override):
     from claudlobby import config_staging, update_entry, update_operation
     from tests.test_update_operation import Store, record
 
@@ -286,6 +287,23 @@ def test_update_checks_the_new_snapshot_before_stop_and_cutover(host, monkeypatc
     assert store.load()["candidate_render"] == rendered.fingerprint
     assert not host.calls and not host.registry.exists()
 
+    # The launcher reads the bot tier after bot.conf, including shell whitespace.
+    tier = host.root / "runtime/bots/worker/.env"
+    tier.parent.mkdir(parents=True, exist_ok=True)
+    other = host.root / "other"
+    other.mkdir()
+    provider = other / "provider"
+    provider.write_text("different")
+    provider.chmod(0o755)
+    line = f"export\tCLAUDE_BIN={provider}" if override == "provider" else f"CLAUDE_CONFIG_DIR={other}"
+    tier.write_text(line + "\n")
+    with pytest.raises(review.PluginHold):
+        render()
+    with pytest.raises(review.PluginHold):
+        update_operation.quiesce_operation(store, adapter)
+    assert not effects and not host.calls
+    tier.unlink()
+
     # The same update can be prepared again. Its previous decision is now stale.
     changed = store.load()
     changed["candidate_config"]["fingerprint"] = "6" * 64
@@ -312,6 +330,54 @@ def test_update_checks_the_new_snapshot_before_stop_and_cutover(host, monkeypatc
     host.decision.unlink()
     review.check_update(store, changed, package)
     assert not host.calls
+
+
+def test_first_upgrade_binds_withdrawal_to_the_installed_input_check(host, monkeypatch):
+    from claudlobby import update_entry
+    from claudlobby.config_plan import ConfigInputChanged, read_rendered
+    from tests.package_fixtures import git_package
+    from tests.test_config_staging import _fleet
+    from tests.test_update_operation import Store
+    import yaml
+
+    host.publish()
+    package = git_package(host.root)
+    paths = _fleet(host.root, host.root, "team", package)
+    data = yaml.safe_load(paths.fleet_yaml.read_text())
+    data["fleet"].update(accounts={"default": str(host.profile)},
+                         plugins={"include_defaults": False, "additional": [REF]})
+    paths.fleet_yaml.write_text(yaml.safe_dump(data))
+    link = host.root / "selector"
+    link.symlink_to(host.binary)
+    paths.env_file.write_text(f"CLAUDE_BIN={link}\n")
+    monkeypatch.setattr(review, "subprocess", subprocess)
+    revision = package.source_revision
+    store = Store(dict(target=revision, phase="prepare", finalized=False, request_id="same-request",
+                       maintenance=False, git_complete=False))
+    store.root, store.installation = host.root, package.installation
+    store.work = host.root / "state/update-work"
+    monkeypatch.setattr(update_entry, "_render_paths", lambda *args: [paths])
+    monkeypatch.setattr(review, "read_current_config", lambda *args, **kwargs: {"identities": None})
+    with pytest.raises(review.PluginHold):
+        update_entry._render_candidate(store, store.load(), package)
+    fingerprint = store.load()["plugin_candidate_fingerprint"]
+    assert not store.load().get("candidate_render")
+    update_entry._retire_unconsented_render(store)
+    write(host.decision, host.data | {"config_fingerprint": fingerprint, "source_revision": revision})
+    update_entry._render_candidate(store, store.load(), package)
+    # The previous checkout has no plugin gate. Its only pre-stop check is check_inputs().
+    frozen = read_rendered(host.root, store.load()["candidate_render"])
+    assert store.load()["plugin_candidate_fingerprint"] == fingerprint
+    frozen.check_inputs()
+    for path in (host.decision, link, host.binary, host.first / "equipment/skills/example/companion.txt"):
+        aside = path.rename(host.root / "withdrawn")
+        try:
+            with pytest.raises(ConfigInputChanged):
+                frozen.check_inputs()
+        finally:
+            aside.rename(path)
+        frozen.check_inputs()
+    assert host.calls == ["marketplace", "install"]
 
 
 def test_preflight_other_account_before_first_effect(host):
@@ -523,7 +589,7 @@ def test_only_static_hold_reasons_are_logged(error, public, monkeypatch, capsys)
     assert not captured.out and "private" not in captured.err and public in captured.err
 
 
-@pytest.mark.parametrize("withdraw", ["provider", "decision"])
+@pytest.mark.parametrize("withdraw", ["provider", "decision", "stage"])
 def test_recheck_after_preflight_before_first_write(host, monkeypatch, withdraw):
     inspect = review.Stage.inspect
 
@@ -531,13 +597,18 @@ def test_recheck_after_preflight_before_first_write(host, monkeypatch, withdraw)
         step = inspect(stage, profile)
         if withdraw == "provider":
             host.binary.write_bytes(b"updated")
+        elif withdraw == "stage":
+            file = host.first / "equipment/skills/example/companion.txt"
+            file.chmod(0o644)
+            file.write_text("changed")
+            file.chmod(0o444)
         else:
             host.data["canary_evidence_sha256"] = "9" * 64
             write(host.decision, host.data)
         return step
 
     monkeypatch.setattr(review.Stage, "inspect", change)
-    with pytest.raises(review.PluginHold, match="approval or provider changed"):
+    with pytest.raises(review.PluginHold, match="approved marketplace changed|approval or provider changed"):
         host.publish()
     assert not host.calls
 

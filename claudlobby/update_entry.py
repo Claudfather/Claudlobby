@@ -267,13 +267,21 @@ def _render_candidate(store, record, package):
             from .mission_edit import reviewed_declaration
         options["declaration_edit"] = reviewed_declaration(package, record)
     paths = _render_paths(store, record, package)
+    from .plugin_review import check_update, enrolled_update
+    if enrolled_update(store, record):
+        from datetime import datetime, timezone
+        # A new wall-clock stamp alone would invalidate a decision every time
+        # an unconsented render is rebuilt for this same update.
+        if "plugin_review_at" not in record:
+            record["plugin_review_at"] = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+            store.save(record)
+        options["plugin_review_at"] = record["plugin_review_at"]
     try:
         rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package, **options)
     except ConfigInputChanged as exc:
         if not record.get("mission_edit") or not unconsented_candidate(record):
             raise
         raise MissionConflict(str(exc)) from exc
-    from .plugin_review import check_update
     check_update(store, record, package, rendered=rendered)
     record["candidate_render"] = rendered.fingerprint
     store.save(record)

@@ -659,7 +659,10 @@ plugin decision.
 
 On an enrolled Git installation with an existing team, the incoming renderer
 checks the proposed snapshot against the plugin decision before returning it
-to the installed updater. An updater with this check also verifies the frozen
+to the installed updater. It reads the same environment tiers as startup,
+including account and provider overrides. The render includes the plugin
+decision, stages and executable as inputs so even the previous updater
+checks for changes before its first stop. An updater with this check also verifies the frozen
 candidate before stopping consumers and again before switching revisions.
 Publication checks it before writing outputs. These checks inspect the local
 stages and provider without installing plugins. Startup still verifies the
@@ -667,10 +670,13 @@ actual account and binary. First installation, adding the first team and
 sealed conversion retain their separate startup checks.
 
 If the check holds, inspect the retained request with `host update status`.
-Compare the proposed revision, configuration fingerprint, accounts, provider
-and staged versions with the canary. Qualify any change before replacing the
-decision. Continue the original request. Its ID alone cannot approve a new
-configuration.
+Compare the proposed revision, `plugin_candidate_fingerprint`, accounts,
+provider and staged versions with the canary. For an unapproved render,
+qualify the exact inputs before recording the plugin decision. Continue
+the original request. Rebuilding the render keeps that request's first
+composition time so the clock alone cannot invalidate an approval. Changed
+outputs still need their own approval. After the updater freezes its inputs,
+restore the approved inputs before continuing.
 
 On an enrolled host, startup checks the bot's required list including channels.
 A manual or timed reload checks the entire set in each selected account

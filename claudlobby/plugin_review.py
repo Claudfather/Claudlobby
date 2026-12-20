@@ -251,6 +251,9 @@ def publish(root, binary, accounts, selected, *, fleet, source_revision, config_
                 if verify_only or (refresh is not None and stage.ref not in refresh):
                     _require(step == "ready", "reviewed plugin is not installed")
                 steps[profile, stage] = step
+            for directory in {stage.directory for _, stage in stages}:
+                _require(_inventory(directory, outer=0o555) == directory.name,
+                         "approved marketplace changed")
             _require(_approved(root, accounts, expected) == approval and _identity(binary) == provider,
                      "approval or provider changed")
             return steps
@@ -270,32 +273,49 @@ def publish(root, binary, accounts, selected, *, fleet, source_revision, config_
                                env=dict(os.environ, CLAUDE_CONFIG_DIR=str(profile), DISABLE_AUTOUPDATER="1"),
                                cwd=profile, umask=0o022)
                 _require(_digest(binary) == expected["provider_sha256"], "provider changed")
-                for _, approved in stages:
-                    _require(_inventory(approved.directory, outer=0o555) == approved.directory.name,
-                             "approved marketplace changed")
                 steps = inspect()
         _require(all(step == "ready" for step in steps.values()), "native plugin publication incomplete")
 
 
-def _provider(ctx, bot):
-    """Ask the launch resolver for the selected file without running the provider."""
-    from .composer import _scheduler_tool_path
-    from .env_tiers import resolve
+def _provider(ctx, bot, *, builder=None):
+    """Use startup's restricted tier reader and provider selector, without starting a bot."""
+    from .path_audit import _anchor_values, _resolve_anchor_tokens, is_safe_anchored_path
 
     paths = ctx.paths
-    env = dict(HOME=str(Path.home()), PATH=_scheduler_tool_path(paths),
+    project = paths.bot_runtime(bot.bot_id)
+    account = account_settings_path(bot, ctx.fleet, paths).parent
+    env = dict(HOME=str(Path.home()), PATH="/usr/local/bin:/usr/bin:/bin",
                CLAUDLOBBY_ROOT=str(paths.root), CLAUDLOBBY_INSTALLATION=str(paths.package.installation.directory),
-               CLAUDE_BIN=bot.env.get("CLAUDE_BIN", ""))
-    tiers = resolve(paths, bot_name=bot.bot_id, fleet_name=ctx.fleet.name)
-    for key in ("CLAUDE_BIN", "PATH"):
-        if key in tiers:
-            env[key] = tiers[key].value
-    result = subprocess.run(
-        ["/bin/bash", "-c", '. "$1"; fleet_claude_path "$PATH"', "resolve", str(paths.lib / "lib-common.sh")],
-        check=True, capture_output=True, text=True, timeout=10, env=env)
-    path = Path(result.stdout)
-    _require(path.is_absolute() and path.is_file() and os.access(path, os.X_OK), "Claude CLI not found")
-    return path.resolve(strict=True)
+               BOT_DIR=str(project), FLEET_NAME=ctx.fleet.name, FLEET_ROOT=str(paths.fleet_config_dir),
+               CLAUDE_CONFIG_DIR=str(account))
+    for key in ("CLAUDE_BIN", "CLAUDE_CONFIG_DIR"):
+        if key in bot.env:
+            value = bot.env[key]
+            if is_safe_anchored_path(value):
+                value = _resolve_anchor_tokens(value, _anchor_values(bot, paths))
+            env[key] = value
+    # session_cli_path adds the private CLI directory. Do not create it during review.
+    script = r'''
+        . "$1" || exit 1
+        PATH="$BOT_DIR/.cli/bin:$(fleet_launch_path)"
+        source_env_tiered || exit 1
+        printf '%s\0' "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "$BOT_DIR" "$(fleet_claude_bin)" "$PATH"
+    '''
+    result = subprocess.run(["/bin/bash", "-c", script, "resolve", str(paths.lib / "lib-common.sh")],
+                            check=True, capture_output=True, text=True, timeout=30, env=env)
+    profile, directory, command, search, _ = result.stdout.split("\0")
+    _require(Path(profile) == account and Path(directory) == project, "different startup account or directory")
+    _require(command, "Claude CLI not found")
+    if builder is not None:
+        # The staged selector may appear after a fallback was chosen.
+        builder.input(paths.root / "state/bin/claude")
+    for prefix in ([""] if "/" in command else search.split(os.pathsep)):
+        path = project / prefix / command
+        if builder is not None:
+            builder.input(path)
+        if path.is_file() and os.access(path, os.X_OK):
+            return path.resolve(strict=True)
+    raise PluginHold("Claude CLI not found")
 
 
 def _requirements(ctx):
@@ -306,10 +326,36 @@ def _requirements(ctx):
     return accounts
 
 
+def enrolled_update(store, record):
+    return (not any(record.get(key) is not None for key in ("initialization_scope", "conversion_scope", "addition_scope"))
+            and not record.get("initialize") and record_enrollment(store.root))
+
+
+def bind_inputs(builder, ctx):
+    """Even an older installed updater checks frozen inputs before its first stop."""
+    required = [bot for bot in ctx.fleet.bots.values() if required_plugins(bot, ctx.fleet)]
+    if not required:
+        return
+    decision = ctx.paths.root / "state/canary-promotion/plugins.json"
+    builder.input(decision, follow_links=False)
+    if decision.exists():
+        data = json.loads(read_decision(ctx.paths.root, "plugins.json", 65536), object_pairs_hook=unique_object)
+        _require(isinstance(data, dict) and isinstance(data.get("plugins"), dict), "invalid plugin approval")
+        stages = set()
+        for refs in data["plugins"].values():
+            _require(isinstance(refs, dict), "invalid plugin list")
+            for digest in refs.values():
+                _require(isinstance(digest, str) and re.fullmatch("[a-f0-9]{64}", digest), "invalid marketplace digest")
+                stages.add(digest)
+        for digest in stages:
+            builder.input(decision.parent / "plugin-stages" / digest, follow_links=False)
+    for bot in required:
+        _provider(ctx, bot, builder=builder)
+
+
 def check_update(store, record, package=None, *, rendered=None):
     """Inspect required plugins for an existing, enrolled Git fleet without installing them."""
-    if (any(record.get(key) is not None for key in ("initialization_scope", "conversion_scope", "addition_scope"))
-            or record.get("initialize") or not record_enrollment(store.root)):
+    if not enrolled_update(store, record):
         return
     if package is None:
         package = get_resources(installation=store.installation)
@@ -319,6 +365,8 @@ def check_update(store, record, package=None, *, rendered=None):
         current = read_current_config(store.root, installation=store.installation)
         snapshot = snapshot_from_plan(rendered, store.installation, record["target"],
                                       identities=current["identities"], supervision=current.get("supervision"))
+        record["plugin_candidate_fingerprint"] = snapshot["fingerprint"]
+        store.save(record)
     else:
         snapshot = record["candidate_config"]
     for name, item in snapshot["fleets"].items():
