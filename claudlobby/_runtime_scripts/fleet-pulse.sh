@@ -210,7 +210,7 @@ notify_manager() {
         echo "fleet-pulse: $mgr did not take a push less than ${floor}s ago; $(basename "$bot_dir")'s alert waits for the floor to lapse" >&2
         return 3
     fi
-    pane=$(bot_tmux "$mgr_socket" capture-pane -p -t "$mgr" 2>/dev/null) || pane=""
+    pane=$(pane_capture "$mgr_socket" "$mgr" 2>/dev/null) || pane=""
     if pane_is_held "$pane"; then
         echo "fleet-pulse: $mgr's box holds text; $(basename "$bot_dir")'s alert is not typed into it" >&2
         return 3

@@ -3921,7 +3921,7 @@ _pane_send_verified_locked() {
     # new payload would submit both as one prompt. Inspect after readiness and
     # under the same recipient lock as the write; never clear or submit the hold.
     local before captured=0
-    if before=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null); then
+    if before=$(pane_capture "$socket" "$session" 2>/dev/null); then
         captured=1
     fi
     # PANE_SEND_IDLE_ONLY=1 (see above): this capture is the last look before
@@ -4156,6 +4156,75 @@ pane_is_busy() {
     LC_ALL=C grep -qE "$_BUSY_ACTIVITY_LINE_RE" <<<"$text"
 }
 
+# The awk of pane_capture: takes the codes of an attributes capture out, and puts
+# a hint that stands alone in the input box into Try "...".
+_PANE_MARK_HINT_AWK='
+function sgr(codes,   n, i, c, at) {
+    n = split(codes, at, ";")
+    if (!n) faint = inverse = 0
+    for (i = 1; i <= n; i++) {
+        c = at[i]
+        if (c == 38 || c == 48 || c == 58) i += (at[i + 1] == 5 ? 2 : 4) # a colour
+        else if (c == "" || c == 0) faint = inverse = 0
+        else if (c == 2) faint = 1
+        else if (c == 22) faint = 0
+        else if (c == 7) inverse = 1
+        else if (c == 27) inverse = 0
+    }
+}
+{
+    rest = $0; text = runs = ""
+    gsub(/\033\]8;[^\033]*\033\\/, "", rest) # a link, as tmux 3.4 and later give it
+    do {
+        at = match(rest, /\033\[[0-9;:]*m/); len = RLENGTH
+        part = at ? substr(rest, 1, at - 1) : rest
+        seen = (text ~ glyph); text = text part
+        if (!seen) part = match(text, glyph) ? substr(text, RLENGTH + 1) : ""
+        gsub(/\302\240|[ \t]/, "", part)
+        if (part != "") runs = runs (faint ? "f" : ((inverse && length(part) == 1) ? "i" : "t"))
+        if (at) { sgr(substr(rest, at + 2, len - 3)); rest = substr(rest, at + len) }
+    } while (at)
+    if (text ~ /[\016\017\033]/) unknown = 1
+    sub(/ +$/, "", text)
+    line[NR] = text
+    if (text ~ glyph) { box = NR; hint = (runs ~ /^i?f+$/) }
+}
+END {
+    if (unknown) exit 1
+    if (hint) {
+        match(line[box], glyph "(\302\240|[ \t])*")
+        words = substr(line[box], RLENGTH + 1)
+        if (words !~ /^[0-9][0-9]?\. |\[[A-Za-z. ]* #[0-9]|^Try ".*"$/)
+            line[box] = substr(line[box], 1, RLENGTH) "Try \"" words "\""
+    }
+    for (i = 1; i <= NR; i++) print line[i]
+}'
+
+# pane_capture <socket> <target> [capture-pane flag]...
+# The pane as `capture-pane -p` prints it, with one change: a hint Claude Code
+# draws in the empty input box stands in Try "...", the form pane_is_held knows
+# an empty box by. Every capture whose frame reaches pane_is_held or
+# pane_box_end_held goes through here: a hint whose words no list holds read as
+# typed text, and every message to that pane was refused.
+#
+# A hint is faint (SGR 2) and typed text is not, so the last prompt line counts
+# as a hint only when all its text is faint; the first character may be the
+# cursor cell (inverse) instead. A colour or a grey is not faint. A paste chip is
+# typed text however it is drawn, and a menu option stays as it is. tmux does not
+# repeat an attribute at the start of a line, so the state runs on through the
+# frame. A code the awk does not know, or any failure, gives the plain capture:
+# pane_is_held then goes by the words it lists.
+pane_capture() {
+    local socket="$1" target="$2" frame
+    shift 2
+    if frame=$(bot_tmux "$socket" capture-pane -t "$target" -p -e "$@") &&
+        frame=$(LC_ALL=C awk -v glyph="$_PANE_INPUT_GLYPH_RE" "$_PANE_MARK_HINT_AWK" <<<"$frame"); then
+        printf '%s\n' "$frame"
+    else
+        bot_tmux "$socket" capture-pane -t "$target" -p "$@"
+    fi
+}
+
 # pane_is_held <pane_text>
 # Returns 0 when the input box holds text that was never submitted (#2070):
 # the box's input line (pane_input_region's first line, with the glyph and its
@@ -4169,6 +4238,7 @@ pane_is_busy() {
 #   Try "fix typecheck errors"         an empty box's suggestion
 #   Press up to edit queued messages   a message queued behind a running turn
 #   Resend your message to try again   the faint line drawn after an API error (#2986)
+#   Send a message to try again        the same line in newer releases
 #   1. Yes, try it                     a menu's selected option: Enter CHOOSES
 # A menu also offers its own exit below the options ("Esc to cancel").
 # Exit words inside authored text are not chrome. An unnumbered footer is
@@ -4186,7 +4256,8 @@ pane_is_held() {
     first=$(_pane_strip_chrome "${region%%$'\n'*}")
     [ -n "$first" ] || return 1
     case "$first" in
-        'Try "'*'"'|'Press up to edit queued messages'|'Resend your message to try again') return 1 ;;
+        'Try "'*'"'|'Press up to edit queued messages'|'Resend your message to try again'|\
+            'Send a message to try again') return 1 ;;
     esac
     _pane_region_is_menu "$region" "$first" && return 1
     return 0
