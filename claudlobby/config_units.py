@@ -384,14 +384,19 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
             bots = {(fleet, bot) for fleet, ctx in contexts.items() for bot in ctx.fleet.bots}
             if bots != {(row["fleet"], row["bot"]) for row in rows.values() if row["scope"] == "bot"}:
                 return "unknown"
-            # Every Git entry has a service and plist at the same path stem.
-            # Only Linux templates and separately validated timers lack admission.
+            # Every Git entry has a service and plist. Exactly the oneshot
+            # entries also have a timer. Linux templates have neither binding.
             families = {"Linux": {}, "Darwin": {}}
+            scheduled, timer_stems = set(), set()
             for row in snapshot["units"]:
+                stem = row["source"].rsplit(".", 1)[0]
                 if row["admission"] is not None:
-                    stem = row["source"].rsplit(".", 1)[0]
                     families[row["platform"]][stem] = tuple(row[key] for key in shared)
-            if families["Linux"] != families["Darwin"]:
+                    if row["admission"]["mode"] == "oneshot":
+                        scheduled.add(stem)
+                elif row["service"] is not None:
+                    timer_stems.add(stem)
+            if families["Linux"] != families["Darwin"] or scheduled != timer_stems:
                 return "unknown"
             expected = {host_timers}
             expected.update(str(ctx.paths.runtime_fleet / "timers") for ctx in contexts.values())

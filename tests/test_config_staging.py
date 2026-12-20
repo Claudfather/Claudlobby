@@ -425,23 +425,29 @@ def test_staged_unit_comparison_requires_both_members_of_a_job_family(staging_ca
                                          current_fingerprint=snapshot["fingerprint"],
                                          render_fingerprint=staged.fingerprint)
 
+    assert any(row["scope"] == "host" and row["admission"] and row["admission"]["mode"] == "exec"
+               for row in current["units"])
+    assert compare(current, plan) == "same"
     partial = deepcopy(plan)
-    members = [row for row in partial.effects["units"] if row["platform"] == platform
-               and Path(row["source"]).stem == "com.primary.weekly-worker-restart"]
-    assert members and all(row["enroll"] is False for row in members)
-    for row in members:
+    members = {Path(row["source"]).suffix: row for row in partial.effects["units"] if row["platform"] == platform
+               and Path(row["source"]).stem == "com.primary.weekly-worker-restart"}
+    for row in members.values():
+        assert row["enroll"] is False
         row["enroll"] = True
     assert compare(current, partial) == "unknown"
+    for row in members.values():
+        row["enroll"] = False
 
-    # Remove the plist or the service with its timer, leaving all other jobs.
+    # On Linux drop only the timer first, then also its service.
     files = _changes(partial)[case.paths.runtime_fleet / "timers"].after["files"]
-    for row in members:
+    for suffix in ((".timer", ".service") if platform == "Linux" else (".plist",)):
+        row = members[suffix]
         partial.effects["units"].remove(row)
         del files[Path(row["source"]).name]
-    incomplete = snapshot_from_plan(partial, installation, partial.revision)
-    assert compare(current, partial) == "unknown"
-    assert compare(incomplete, plan) == "unknown"
-    assert compare(incomplete, partial) == "unknown"
+        incomplete = snapshot_from_plan(partial, installation, partial.revision)
+        assert compare(current, partial) == "unknown"
+        assert compare(incomplete, plan) == "unknown"
+        assert compare(incomplete, partial) == "unknown"
 
 
 def test_staged_unit_comparison_uses_the_placed_schedule_for_one_platform(unit_publication, monkeypatch):
