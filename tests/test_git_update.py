@@ -4677,6 +4677,7 @@ def test_progress_reader_refusal_resets_inactivity_without_claiming_forward_prog
 
 
 def test_optional_job_timeout_preserves_update_and_rechecks_request(monkeypatch, capsys):
+    import signal
     from types import SimpleNamespace
     from claudlobby import git_update as updater
     record = _progress_record()
@@ -4685,12 +4686,13 @@ def test_optional_job_timeout_preserves_update_and_rechecks_request(monkeypatch,
     monkeypatch.setattr(updater, "_point", lambda: dict(at=145, monotonic=55))
     monkeypatch.setattr(updater, "_observe_progress", lambda *_: dict(
         key=updater._observation_key(record), state="inactive", deadline=55.1))
-    monkeypatch.setattr(updater, "_PROGRESS_DEADLINE", 0.2)
     reads = []
 
     def stalled(*_):
         reads.append("jobs")
-        time.sleep(5)
+        # Check the reserved budget, then expire this read before the outer deadline.
+        assert 0 < signal.getitimer(signal.ITIMER_REAL)[0] <= updater._PROGRESS_DEADLINE - 0.25
+        raise updater._ObservationExpired()
 
     monkeypatch.setattr(updater, "_job_summary", stalled)
     stamps = iter([None, None])
