@@ -434,8 +434,9 @@ def _fresh_self_handoff(bot_dir: Path, *, observed_capture: bool = False,
                         not_before: int | None = None, max_age_s: int = _HANDOFF_FRESH_S) -> float:
     """Require a fresh owned handoff; explicit capture already witnessed its write.
 
-    Returns the capture's age in seconds. pre-stop-handoff.sh asks this check
-    whether a handoff below the refresh envelope is recent (#2119).
+    Returns the capture's age in seconds. bot handoff's pre-stop-handoff.sh
+    --explicit, its only mode, asks this check through the `_handoff-files
+    recent` door whether a handoff below the refresh envelope is recent (#2119).
     An optional request time in epoch nanoseconds also binds the verified
     file write and the capture's second-resolution timestamp to that request.
     Take that time with `_handoff_clock_ns`, never time.time_ns() (#2528).
@@ -1280,8 +1281,30 @@ def control_bot(*, root: Path, fleet: str | None, bot: str, control: str,
                 raise BotLifecycleError("bot control outcome is unknown", effect_attempted=True,
                                         unavailable=True, release_id=_release_id(release), **_provenance(release),
                                         target=entry["target"])
+            if control == "interrupt":
+                _close_interrupted_turn(bot, spec.bot_dir)
             return _bot_result(BotControlResult, release, destination.fleet.name, bot, _release_id(release),
                                     entry["target"], control, "submitted")
+
+
+def _close_interrupted_turn(bot: str, bot_dir: Path) -> None:
+    """An interrupt's Escape ends the turn, and Claude Code runs no Stop hook for it,
+    so the turn-open flag (turn-marker.sh) would outlive the turn, and a later resumed
+    start would read the cancelled turn as one a restart cut off. Once the Escape is
+    submitted the flag goes. If the Escape did not cancel the turn, its next tool call
+    opens the flag again (bot-vitals.sh). A flag that cannot be removed is said on
+    stderr; the interrupt stays submitted."""
+    try:
+        (bot_dir / "data" / ".turn-open").unlink(missing_ok=True)
+    except OSError as exc:
+        if sys.stderr is None:  # Closed when Python started: print would write to stdout.
+            return
+        try:
+            print(f"bot interrupt {bot}: data/.turn-open was not removed ({exc.strerror or exc}); "
+                  "a resumed start may send a recovery prompt for the interrupted turn",
+                  file=sys.stderr, flush=True)
+        except (OSError, ValueError):
+            pass  # A closed or broken stderr: the line is lost, and the interrupt stays submitted.
 
 
 def _record_lifecycle(root: Path, fleet: str, bot: str, event: str, *, by: str,
@@ -1361,13 +1384,15 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     _expected_provenance=None, fresh: bool = False) -> BotLifecycleResult:
     """Start, stop or restart one exact selected bot; prove native effects.
 
-    A restart continues the exact native session unless ``fresh`` asks for a
-    new one, which resumes from the bot's saved handoff (#2696).
+    A start or restart continues the exact native session unless ``fresh`` asks
+    for a new one, which resumes from the bot's saved handoff (#2696). A start
+    takes it as a restart does: the way out for a bot whose start refuses to
+    continue its session (#2713).
     """
     if restart and not running:
         raise BotLifecycleError("restart requires a running target")
-    if fresh and not restart:
-        raise BotLifecycleError("only a restart chooses a fresh session")
+    if fresh and not running:
+        raise BotLifecycleError("a stop chooses no session")
     if reason is not None and running:
         raise BotLifecycleError("a reason is recorded only for a stop")
     try:
@@ -1504,7 +1529,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 if native_state not in {"active", "inactive"}:
                     raise BotLifecycleError(f"bot native state is {native_state or 'unknown'}; wait or inspect the exact unit",
                                             unavailable=True)
-            handoff = "not_applicable"
+            handoff = "fresh_session" if fresh else "not_applicable"
             restart_checkpoint = None
             if restart:
                 session = _native(adapter, "svc_bot_session_observe", spec.bot_dir,
@@ -1538,6 +1563,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                         # The idle wait above can outlast the handoff it began with.
                         _fresh_self_handoff(spec.bot_dir)
                     handoff = "fresh_session"
+            stop_first = False
             if unit.installed and not restart:
                 props = dict(unit.properties)
                 if (props.get("ActiveState") == "active"
@@ -1545,6 +1571,9 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     session = _native(adapter, "svc_bot_session_observe", spec.bot_dir,
                                       spec.label, spec.environment["TMUX_TMPDIR"])
                     if session == "ready":
+                        if fresh:
+                            raise BotLifecycleError("bot is running its current session; "
+                                                    "bot restart --fresh replaces it")
                         _confirm_running(adapter, installed, entry["target"], manager,
                                          session_ready=True)
                         recording, kept = _started(root, destination.fleet.name, bot, spec.bot_dir,
@@ -1553,7 +1582,11 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                                   entry["target"], "running", False,
                                                   "current_session_ready",
                                                   recording=recording, stop_record_kept=kept)
-                    if session != "absent":
+                    if fresh:
+                        # #2713: loaded with no ready session, as a start the service
+                        # manager keeps relaunching leaves it: stopped first, below.
+                        stop_first = True
+                    elif session != "absent":
                         raise BotLifecycleError("current bot session readiness is indeterminate; "
                                                 "inspect the session or explicitly restart",
                                                 unavailable=True)
@@ -1565,8 +1598,10 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     except (RuntimeEvidenceError, OSError) as exc:
                         raise BotLifecycleError("stopped bot session cannot be proved quiet",
                                                 unavailable=True) from exc
-                elif manager == "Linux" and props.get("ActiveState") == "activating":
-                    raise BotLifecycleError(f"bot native state is {props['ActiveState']}; use bot stop, then bot start")
+                elif props.get("ActiveState") == "activating":
+                    if not fresh:
+                        raise BotLifecycleError(f"bot native state is {props['ActiveState']}; use bot stop, then bot start")
+                    stop_first = True  # a start its service manager keeps retrying (#2713)
                 else:
                     raise BotLifecycleError(f"bot native state is {props.get('ActiveState') or 'unknown'}; wait or inspect the exact unit",
                                             unavailable=True)
@@ -1588,6 +1623,35 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 except (NativeSessionError, InventoryError, OSError) as exc:
                     raise BotLifecycleError(str(exc), unavailable=True) from exc
             renewed = None
+            if stop_first:
+                # #2713: bot stop, then bot start --fresh, as one command. The job is
+                # stopped as bot stop stops it, without a stop record: a start that
+                # fails after this leaves the bot reported down, never meant stopped.
+                stopping = False
+                try:
+                    _native(adapter, "svc_bot_disenroll_exact", declaration.source, installed,
+                            entry["target"], spec.bot_dir, spec.label,
+                            spec.environment["TMUX_TMPDIR"])
+                    stopping = True
+                    _confirm_stopped(adapter, installed, entry["target"], socket,
+                                     effect_attempted=True, settle_s=_STOP_SETTLE_S)
+                    if _observed(root, declarations, adapter, entry["target"], installed).installed:
+                        raise BotLifecycleError("bot unit remains installed")
+                except SessionStillExiting as exc:
+                    # The stop door's own answer (#2981): the unit is gone and only its
+                    # session outlasted the wait. Nothing was renewed or started yet.
+                    raise SessionStillExiting(exc.processes, settle_s=exc.settle_s,
+                                              effect_attempted=True,
+                                              release_id=_release_id(release), **_provenance(release),
+                                              target=entry["target"]) from exc
+                except (BotLifecycleError, RuntimeEvidenceError, InventoryError, OSError) as exc:
+                    stage = str(exc) if isinstance(exc, BotLifecycleError) else type(exc).__name__
+                    raise BotLifecycleError(
+                        f"bot start --fresh could not first stop the job that has no ready session: {stage}",
+                        effect_attempted=stopping or (isinstance(exc, BotLifecycleError)
+                                                      and exc.effect_attempted),
+                        unavailable=True, release_id=_release_id(release), **_provenance(release),
+                        target=entry["target"]) from exc
             if fresh:
                 # Last before the effect, so a refusal above keeps the retained
                 # session. The launch starts the new identity as a fresh session.
@@ -1595,10 +1659,16 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     renewed = renew(spec.bot_dir, spec.label, spec.environment["TMUX_TMPDIR"],
                                     checkpoint_account(spec.bot_dir, spec.label, adapter))
                 except (NativeSessionError, InventoryError, OSError, subprocess.SubprocessError) as exc:
-                    raise BotLifecycleError(str(exc), unavailable=True) from exc
+                    raise BotLifecycleError(str(exc), unavailable=True,
+                                            effect_attempted=stop_first) from exc
+            # Why this start happens, for the unit's start-bot.sh: the rolling or
+            # weekly restart's cause, else operator. The enroll verb notes it
+            # just before the call that starts the unit, and drops it if that
+            # call fails, so a refusal above leaves no note.
+            cause = os.environ.get("CLAUDLOBBY_START_CAUSE") or "operator"
             try:
                 _native(adapter, "svc_bot_enroll_exact", declaration.source, installed, entry["target"],
-                        timeout=enroll_budget)
+                        spec.bot_dir, cause, timeout=enroll_budget)
                 _observed(root, declarations, adapter, entry["target"], installed)
                 readiness = _native(adapter, "svc_activation_bot_ready", root, spec.bot_dir,
                                     fence[0], fence[1], spec.environment["TMUX_TMPDIR"], timeout=int(fence[0]) + 30)

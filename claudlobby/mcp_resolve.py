@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
 
     from .config import BotConfig, McpEntry
     from .paths import Paths
@@ -100,6 +101,21 @@ def resolve_placeholders(
     return val
 
 
+def referenced_vars(val: object) -> set[str]:
+    """Every ``${VAR}`` name *val* holds, in strings, lists and dicts alike.
+
+    The launcher arguments name these (#3399, 1d): read after
+    :func:`resolve_placeholders`, they are the canonical names the server will
+    read from its environment."""
+    if isinstance(val, str):
+        return set(_VAR_RE.findall(val))
+    if isinstance(val, dict):
+        return set().union(*(referenced_vars(v) for v in val.values()))
+    if isinstance(val, list):
+        return set().union(*(referenced_vars(v) for v in val))
+    return set()
+
+
 class ContractVar(NamedTuple):
     """One operator-facing env var enumerated from an env contract.
 
@@ -149,6 +165,10 @@ class ContractVar(NamedTuple):
     # Set by whichever enumerator labelled this var; empty from the bare walk,
     # which does not know which surface asked.
     origin: str = ""
+    # The connector launcher starts nothing while this is empty (#3399, 1d):
+    # a `secret` var of a SHIPPED fragment. A fleet's own fragment may not need
+    # every key it marks secret, so its server starts and the key is reported.
+    required: bool = False
 
     @property
     def name(self) -> str:
@@ -161,8 +181,14 @@ class ContractVar(NamedTuple):
 RequiredVar = ContractVar
 
 
+def is_shipped_fragment(frag_path: Path | None, paths: Paths) -> bool:
+    """A fragment from the install's own library, not a fleet's overlay: the
+    one whose secret vars are ``required`` (see :class:`ContractVar`)."""
+    return frag_path is not None and frag_path.parent == paths.base_mcp
+
+
 def iter_operator_contract_vars(
-    contract: dict, entry: McpEntry
+    contract: dict, entry: McpEntry, *, shipped: bool = False
 ) -> Iterator[ContractVar]:
     """Single home for the operator-facing MCP ``_env_contract`` walk.
 
@@ -173,8 +199,10 @@ def iter_operator_contract_vars(
     (.env scaffolding + doctor) — consumes this, so the skip and naming rules can
     never drift again (#568, finishes #233).
 
-    NOT for ``compose_mcp_json``: that must KEEP composer-provided vars to
-    substitute them into the real ``.mcp.json``, so it reads the contract directly.
+    ``compose_mcp_json`` uses it only to name what each server reads and needs:
+    it substitutes values from the contract directly, because it must KEEP the
+    composer-provided vars this walk skips. ``shipped`` (see
+    :func:`is_shipped_fragment`) marks each secret var ``required``.
     """
     for var_name, meta in contract.items():
         if not isinstance(meta, dict):
@@ -189,6 +217,7 @@ def iter_operator_contract_vars(
         # and False is the safe direction: it under-alerts on a malformed
         # fragment rather than firing a credential alert for every var in it.
         secret = bool(meta.get("secret", False))
+        required = secret and shipped
         source = meta.get("source")
         if scope == "instance":
             for inst in entry.instances:
@@ -199,10 +228,12 @@ def iter_operator_contract_vars(
                     description,
                     secret,
                     source,
+                    required=required,
                 )
         else:
             yield ContractVar(
-                var_name, default_tier, None, description, secret, source
+                var_name, default_tier, None, description, secret, source,
+                required=required,
             )
 
 
@@ -234,12 +265,13 @@ def required_vars(bot: BotConfig, paths: Paths) -> list[RequiredVar]:
             _log.warning("failed to parse %s, skipping", frag_path)
             continue
         contract = frag.get("_env_contract", {})
+        shipped = is_shipped_fragment(frag_path, paths)
         # Shared operator-facing walk: skips provided_by:composer + applies
         # instance naming (one home, no drift — #568, was #547). Re-labelled
         # with this declaring surface; every other field is carried as-is, so
         # a new contract field is one edit rather than a hand-written re-pack
         # whose permuted slots would mis-bind silently.
-        for cv in iter_operator_contract_vars(contract, entry):
+        for cv in iter_operator_contract_vars(contract, entry, shipped=shipped):
             out.append(cv._replace(origin=f"mcp/{entry.name}"))
 
     # --- Integration doc contracts ---

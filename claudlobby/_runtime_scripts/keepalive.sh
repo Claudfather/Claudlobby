@@ -2,12 +2,14 @@
 # Bot keepalive — restart dead sessions, log idle state.
 # Usage: keepalive.sh /path/to/bot/dir
 #
-# IMPORTANT: this script does NOT press Enter on idle panes EXCEPT for two gated
-# paths below, the reload and the compaction. Pressing Enter at an empty prompt
-# submits any "ghost" text — including Claude Code's greyed-out auto-completion
-# suggestions — which causes the bot to act on input the user never typed. Both
-# paths are safe because each types a FIXED slash command as the first input,
-# then Enter (so Enter submits that command, never ghost text). The reload path
+# IMPORTANT: this script does NOT press Enter on idle panes EXCEPT for three
+# gated paths below, the reload, the compaction and the recovery prompt.
+# Pressing Enter at an empty prompt submits any "ghost" text — including Claude
+# Code's greyed-out auto-completion suggestions — which causes the bot to act on
+# input the user never typed. Each path is safe because it types FIXED text as
+# the first input, then Enter (so Enter submits that text, never ghost text).
+# The recovery prompt (work_resume_tick) is typed once, for a turn a restart
+# cut off (data/.interrupted, written by start-bot.sh). The reload path
 # fires ONLY when a fleet reload is pending (data/.reload-pending) and the pane
 # is confirmed IDLE: the single activation point for Mechanism 1 of the fleet
 # update lifecycle (reload-fleet.sh marks bots; keepalive performs the /reload at
@@ -220,8 +222,9 @@ restart_bot_service() {
     fi
     # Distinguish a failed output redirect from the selected action status:
     # if the log cannot open, svc_kick never ran and must not license fallback.
+    # Both starts below carry their cause, watchdog, into bot_session_started.
     {
-        svc_kick "$BOT_DIR" _keepalive_before_restart "${BOT_SERVICE:-}" "$BOT_NAME" || rc=$?
+        CLAUDLOBBY_START_CAUSE=watchdog svc_kick "$BOT_DIR" _keepalive_before_restart "${BOT_SERVICE:-}" "$BOT_NAME" || rc=$?
     } 3>&1 4>&2 >>"$LOG" 2>&1 || output_rc=$?
     if [ "$output_rc" -ne 0 ]; then return "$output_rc"; fi
     if [ "$SVC_KICK_SELECTED" -eq 0 ]; then
@@ -231,7 +234,7 @@ restart_bot_service() {
         fi
         echo "$(ts_iso) RESTART — $_keepalive_restart_reason, falling back to start-bot.sh $BOT_DIR" >> "$LOG"
         emit_keepalive_event "RESTART" "$_keepalive_restart_reason, falling back to start-bot.sh"
-        "$LIB_DIR/start-bot.sh" "$BOT_DIR" >>"$LOG" 2>&1
+        CLAUDLOBBY_START_CAUSE=watchdog "$LIB_DIR/start-bot.sh" "$BOT_DIR" >>"$LOG" 2>&1
     else
         # Unguarded return restores the caller's errexit/ERR-trap boundary
         # after the status capture above; a failed restart remains script_error.
@@ -415,8 +418,8 @@ fi
 #     compaction, and no new session, since it; for a request made at a close,
 #     a context still at or over the floor; and no composed PreCompact hook that
 #     would refuse the first compaction;
-#   - the turn markers (PR 1): the last turn ended COMPACT_TURN_SETTLE_S (10 s)
-#     ago or more, after the last input and the last tool call;
+#   - the turn markers (PR 1): no turn open (data/.turn-open, turn-marker.sh),
+#     and the last turn ended COMPACT_TURN_SETTLE_S (10 s) ago or more;
 #   - the whole screen (pane_compact_ready): no running turn, no menu or dialog,
 #     no text in the box, and a prompt;
 #   - the host's compaction slot (compaction-slot.py): free, and taken.
@@ -457,13 +460,13 @@ _compact_guard() {
 }
 
 # _compact_markers_idle: prints why the turn markers do not say idle, or
-# nothing (rc 0) when the last turn ended long enough ago, after the last input
-# and the last tool call.
+# nothing (rc 0) when no turn is open and the last turn ended long enough ago.
+# The turn-open flag is a prompt or a tool call since the last turn's end
+# (turn-marker.sh, bot-vitals.sh).
 _compact_markers_idle() {
     local ended="$BOT_DIR/data/.turn-ended" e now
     e=$(stat_mtime "$ended" 2>/dev/null) || { printf 'no_turn_end'; return 1; }
-    marker_is_newer "$ended" "$BOT_DIR/data/.turn-input" || { printf 'input_after_turn_end'; return 1; }
-    marker_is_newer "$ended" "$BOT_DIR/data/.last-tool-call" || { printf 'tool_call_after_turn_end'; return 1; }
+    [ ! -e "$BOT_DIR/data/.turn-open" ] || { printf 'turn_open'; return 1; }
     now=$(date +%s)
     if [ "$(( now - e ))" -lt "${COMPACT_TURN_SETTLE_S:-10}" ]; then
         printf 'turn_ended_%ss_ago' "$(( now - e ))"
@@ -763,6 +766,53 @@ held_press_tick() {
         *) echo "$(ts_iso) HELD-PRESS — no Enter for $id: rc $rc" >> "$LOG" ;;
     esac
     return 0
+}
+
+# ---------------------------------------------------------------------------
+# The recovery prompt for a turn a restart cut off
+# ---------------------------------------------------------------------------
+# start-bot.sh writes data/.interrupted when it resumes a conversation whose
+# last turn was still open (data/.turn-open; see turn-marker.sh). Claude Code
+# closes such a turn itself when it resumes, and does not carry on. On the
+# first IDLE tick that tried nothing else (no reload, no later press),
+# work_resume_tick removes the marker with a plain rm, and only the run whose
+# rm succeeded types: two overlapping runs send once. It types one fixed
+# prompt, with no time in it, through pane_send_verified, idle only. A
+# submitted prompt is work_resume_prompt (notice). A send refused before
+# anything was typed (rc 4: the pane went busy, held text, showed a menu or
+# could not be read) used no attempt: the marker goes back for a later idle
+# tick, with one log line and no page. Any other outcome, or a marker that
+# cannot go back, is the critical work_resume_failed, raised as a FLEET ALERT
+# (the plane, the manager's pane and the alert channel), and nothing sends it
+# again. A tick that tried it types no /compact.
+_WORK_RESUME_PROMPT="Recovery check: a restart cut off your last turn. Before you continue, check what was in flight: a command that may not have finished, a change left half made, a message you meant to send. For anything with an effect outside this machine, check whether it already happened before doing it again. Then carry on. If you cannot tell whether something happened, say so in your next report, or to the operator in your channel if you have no manager."
+
+work_resume_tick() {
+    local rc=0 why
+    if ! rm "$BOT_DIR/data/.interrupted" 2>/dev/null; then
+        echo "$(ts_iso) RESUME-PROMPT — data/.interrupted was not removed (another run took it, or it cannot be removed); no prompt from this run" >> "$LOG"
+        return 0
+    fi
+    _work_resume_tried=1
+    PANE_SEND_IDLE_ONLY=1 pane_send_verified "$TMUX_SOCKET" "$TMUX_SESSION" "$_WORK_RESUME_PROMPT" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        echo "$(ts_iso) RESUME-PROMPT — sent the recovery prompt for the turn a restart cut off" >> "$LOG"
+        emit_fleet_event work_resume_prompt keepalive '{"outcome":"submitted"}' "$BOT_DIR" "$BOT_NAME" || true
+        return 0
+    fi
+    if [ "$rc" -eq 4 ] && { : >"$BOT_DIR/data/.interrupted"; } 2>/dev/null; then
+        echo "$(ts_iso) RESUME-PROMPT — not sent, nothing typed: the pane went busy, held text, showed a menu or could not be read (rc 4); data/.interrupted put back for a later idle tick" >> "$LOG"
+        return 0
+    fi
+    case "$rc" in
+        3) why="typed but not submitted, so it may sit in the input box" ;;
+        4) why="refused before anything was typed, and data/.interrupted could not be put back" ;;
+        75) why="the pane send lock was busy" ;;
+        *) why="a keystroke failed" ;;
+    esac
+    echo "$(ts_iso) RESUME-PROMPT — NOT sent: $why (rc $rc); nothing retries" >> "$LOG"
+    emit_failure_alert "$(dirname "$BOT_DIR")" work_resume_failed \
+        "$BOT_NAME: a restart cut off its last turn, and keepalive could not send its one recovery prompt ($why, rc $rc). Nothing retries: look at its pane, and if it is idle, ask it to check what was in flight and carry on." || true
 }
 
 # ---------------------------------------------------------------------------
@@ -1194,6 +1244,12 @@ case "$state" in
                 echo "$(ts_iso) RELOAD — not submitted; left pending for the next idle tick" >> "$LOG"
             fi
         fi
+        # A turn a restart cut off gets its one recovery prompt (see
+        # work_resume_tick), on a tick that tried no reload and no later press.
+        if [ -f "$BOT_DIR/data/.interrupted" ] && [ -z "${_reload_tried:-}" ] \
+            && [ -z "${_held_press_tried:-}" ]; then
+            work_resume_tick
+        fi
         # Tier-2 Telegram-bridge self-heal — gated OFF by default (F6b). Runs here, on
         # a confirmed-IDLE pane, so a heal bounce never interrupts in-flight work.
         _bridge_heal
@@ -1227,9 +1283,11 @@ case "$state" in
         ;;
 esac
 # #1053: a pending compaction request (see compact_tick), on any tick but a
-# usage limit's, one that tried to type a reload or one that tried the later
-# press (#3041), whatever that send or key returned.
-if [ "$state" != LIMIT ] && [ -z "${_reload_tried:-}" ] && [ -z "${_held_press_tried:-}" ]; then
+# usage limit's, one that tried to type a reload, one that tried the later
+# press (#3041) or one that tried the recovery prompt, whatever that send or
+# key returned.
+if [ "$state" != LIMIT ] && [ -z "${_reload_tried:-}" ] && [ -z "${_held_press_tried:-}" ] \
+    && [ -z "${_work_resume_tried:-}" ]; then
     compact_tick
 fi
 _channel_check

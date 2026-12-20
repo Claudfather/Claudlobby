@@ -1215,7 +1215,7 @@ def test_losing_one_private_server_spares_its_peer(fleet):
 
 def test_forecast_reads_the_installed_offline_fleet_without_disruption(fleet):
     from claudlobby.canary import Canary
-    from claudlobby.git_update import UpdateStore
+    from claudlobby.git_update import _PLAN_SECONDS, UpdateStore
     from claudlobby.installation import install_updater
 
     fixture = Canary(fleet.fixture_id)
@@ -1243,7 +1243,7 @@ def test_forecast_reads_the_installed_offline_fleet_without_disruption(fleet):
         started = time.monotonic()
         read = subprocess.run([install.cli, "--root", root, "host", "update", "plan", revision,
                                "--inputs", "published", "--json"], cwd=fixture.base, env=fixture.environment(),
-                              capture_output=True, text=True, timeout=10)
+                              capture_output=True, text=True, timeout=_PLAN_SECONDS + 7)
         print(f"installed forecast stopped={stopped}: {time.monotonic() - started:.3f} s")
         assert read.returncode == 6 and not read.stderr
         frame = json.loads(read.stdout)

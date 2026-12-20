@@ -176,6 +176,12 @@ def summarize(installation, head, requested, inputs, deadline):
         adapter = Adapter(package, batch_launchd=True, remaining=lambda: _remaining(until))
         return _read_operator_context(root, adapter=adapter)
 
+    def changed():
+        # Past the deadline a refused or differing read proves nothing about
+        # the fleet: the forecast ran out of time, so report the time-out.
+        _remaining(deadline)
+        return {**header, "blockers": ["observation_changed"]}
+
     settle_end = min(deadline, time.monotonic() + 2.0)
     attempts = 0
 
@@ -194,19 +200,17 @@ def summarize(installation, head, requested, inputs, deadline):
     except (TimeoutError, subprocess.TimeoutExpired):
         if attempts < 2:
             raise
-        return {**header, "blockers": ["observation_changed"]}
+        return changed()
     except CommandFailure as exc:
         if exc.error.code == "conflict":
-            blocker = "operator_required"
-        elif _moved(exc) or (attempts > 1 and time.monotonic() >= settle_end):
-            blocker = "observation_changed"
-        else:
-            blocker = "operator_evidence_unavailable"
-        return {**header, "blockers": [blocker]}
+            return {**header, "blockers": ["operator_required"]}
+        if _moved(exc) or (attempts > 1 and time.monotonic() >= settle_end):
+            return changed()
+        return {**header, "blockers": ["operator_evidence_unavailable"]}
     record = read_update(installation)
     if _pending(record):
         if stamps != _stamps(installation):
-            return {**header, "blockers": ["observation_changed"]}
+            return changed()
         return {**header, "request_id": record["request_id"], "blockers": ["open_request"],
                 "inspect": "claudlobby host update status"}
 
@@ -219,11 +223,11 @@ def summarize(installation, head, requested, inputs, deadline):
     try:
         latest, native = gate()
     except CommandFailure:
-        return {**header, "blockers": ["observation_changed"]}
+        return changed()
     if (latest != current or not _same_native(inventory, native)
             or (services, stops) != forecast(latest, native)
             or observed != observe_inputs(latest) or stamps != _stamps(installation)):
-        return {**header, "blockers": ["observation_changed"]}
+        return changed()
     _remaining(deadline)
     if services["unknown_bots"]:
         blockers.append("bot_state_unknown")

@@ -183,9 +183,74 @@ svc_kick() {
     fi
     rc=0
     case "$kind" in
-        systemd) systemctl --user restart "$target" || rc=$? ;;
-        launchd) launchctl kickstart -k "$target" || rc=$? ;;
+        systemd) _svc_noted_start "$bot_dir" "${CLAUDLOBBY_START_CAUSE:-}" systemctl --user restart "$target" || rc=$? ;;
+        launchd) _svc_noted_start "$bot_dir" "${CLAUDLOBBY_START_CAUSE:-}" launchctl kickstart -k "$target" || rc=$? ;;
     esac
+    return "$rc"
+}
+
+# svc_start_cause_note <bot_dir> <cause>
+# A unit runs start-bot.sh with its own fixed environment, so the
+# CLAUDLOBBY_START_CAUSE of whoever asked for the start never reaches it. The
+# verb that starts the unit writes the cause, with this boot's ID
+# (host_boot_id), into data/.start-cause just before its start call
+# (_svc_noted_start), and start-bot.sh reads and removes it (start_cause_take).
+# The boot-ID reader and the word check live in lib-common.sh, which the
+# native adapter does not source, so the note loads it in a subshell
+# (_svc_start_cause_write), as the other verbs that need it do. An empty cause
+# writes nothing. A cause that is not one lowercase word, no boot ID, a
+# lib-common.sh that does not load, or a write that fails is said on stderr and
+# never stops the start: that start then records the cause it can prove, or
+# unattributed.
+svc_start_cause_note() {
+    local rc=0
+    [ -n "$2" ] || return 0
+    _svc_start_cause_write "$1" "$2" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        printf 'start cause %s not recorded: lib-common.sh did not load (rc %s)\n' "$2" "$rc" >&2
+    fi
+    return 0
+}
+
+# The note itself, in a subshell that loads lib-common.sh (a no-op where it is
+# already loaded). Every refusal is said here and returns 0, so a nonzero rc
+# means the load itself failed: lib-common.sh exits when it cannot start.
+_svc_start_cause_write() (
+    local bot_dir="$1" cause="$2" boot
+    . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
+    if ! _start_cause_word "$cause"; then
+        printf 'start cause not recorded: %s is not one lowercase word\n' "$cause" >&2
+        return 0
+    fi
+    boot=$(host_boot_id)
+    if [ -z "$boot" ]; then
+        printf 'start cause %s not recorded: no boot ID\n' "$cause" >&2
+        return 0
+    fi
+    if ! { mkdir -p "$bot_dir/data" && printf '%s %s\n' "$cause" "$boot" >"$bot_dir/data/.start-cause"; } 2>/dev/null; then
+        printf 'start cause %s not recorded in %s/data/.start-cause\n' "$cause" "$bot_dir" >&2
+    fi
+    return 0
+)
+
+# _svc_noted_start <bot_dir> <cause> <command...>
+# Run the command that starts a bot's unit with CAUSE noted for its start-bot.sh
+# just before it, and remove the note when that command fails, so a note never
+# outlives a start that did not happen. An empty BOT_DIR or CAUSE runs the
+# command alone. A note that cannot be removed is said on stderr. Returns the
+# command's rc.
+_svc_noted_start() {
+    local bot_dir="$1" cause="$2" rc=0
+    shift 2
+    if [ -z "$bot_dir" ] || [ -z "$cause" ]; then
+        "$@"
+        return $?
+    fi
+    svc_start_cause_note "$bot_dir" "$cause"
+    "$@" || rc=$?
+    if [ "$rc" -ne 0 ] && ! rm -f "$bot_dir/data/.start-cause" 2>/dev/null; then
+        printf 'start cause note left in %s/data/.start-cause after a failed start\n' "$bot_dir" >&2
+    fi
     return "$rc"
 }
 
@@ -387,8 +452,10 @@ svc_disenroll() {
 # saved installed placement and target from the active activation journal after
 # checking the complete native inventory. These verbs never discover a label
 # from mutable bot.conf and never remove a differently owned definition.
+# SOURCE INSTALLED TARGET [BOT_DIR CAUSE]: the call that starts the unit notes
+# CAUSE for its start-bot.sh (_svc_noted_start).
 svc_bot_enroll_exact() {
-    local source="$1" installed="$2" target="$3" state
+    local source="$1" installed="$2" target="$3" bot_dir="${4:-}" cause="${5:-}" state
     case "$source" in /*) ;; *) return 3 ;; esac
     case "$installed" in /*) ;; *) return 3 ;; esac
     [ "${source##*/}" = "${installed##*/}" ] || return 3
@@ -411,18 +478,19 @@ svc_bot_enroll_exact() {
     case "$_OS:$state" in
         Linux:*' loaded active')
             systemctl --user enable "$target" || return $?
-            systemctl --user restart "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user restart "$target" || return $?
             ;;
         Linux:*' loaded inactive')
-            systemctl --user enable --now "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now "$target" || return $?
             ;;
         Linux:*' loaded failed')
             systemctl --user reset-failed "$target" || return $?
-            systemctl --user enable --now "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user enable --now "$target" || return $?
             ;;
-        Darwin:'unchanged unloaded inactive') launchctl bootstrap "${target%/*}" "$installed" || return $? ;;
-        Darwin:'unchanged loaded inactive') launchctl kickstart -k "$target" || return $? ;;
-        Darwin:'unchanged loaded active') launchctl kickstart -k "$target" || return $? ;;
+        Darwin:'unchanged unloaded inactive')
+            _svc_noted_start "$bot_dir" "$cause" launchctl bootstrap "${target%/*}" "$installed" || return $? ;;
+        Darwin:'unchanged loaded inactive'|Darwin:'unchanged loaded active')
+            _svc_noted_start "$bot_dir" "$cause" launchctl kickstart -k "$target" || return $? ;;
         *) return 3 ;;
     esac
 }
@@ -808,12 +876,13 @@ EOF
     esac
 }
 
-# First adoption uses the existing session handoff and exact private tmux
-# server. The coordinator supplies paths/socket from frozen, verified unit
+# bot handoff asks the running session for a handoff on its exact private tmux
+# server; the session keeps running. Its one mode is explicit: there is no stop
+# mode. The coordinator supplies paths/socket from frozen, verified unit
 # ownership; no fleet walk or process-table search occurs.
 svc_activation_handoff() (
-    local bot_dir="$1" expected="$2" tmpdir="$3" mode="${4:-stop}" actual session sessions declared_tmpdir
-    case "$mode" in stop|explicit) ;; *) return 3 ;; esac
+    local bot_dir="$1" expected="$2" tmpdir="$3" mode="${4:-}" actual session sessions declared_tmpdir
+    [ "$mode" = explicit ] || return 3
     [ -d "$bot_dir" ] || return 3
     case "$tmpdir" in /*) ;; *) return 3 ;; esac
     case "$tmpdir" in *$'\n'*|*$'\t'*) return 3 ;; esac
@@ -826,11 +895,7 @@ svc_activation_handoff() (
     session=$(tmux_session_name "$bot_dir") || return 3
     sessions=$(bot_tmux "$expected" list-sessions -F '#{session_name}' 2>/dev/null) || return 3
     [ "$sessions" = "$session" ] || return 3
-    if [ "$mode" = explicit ]; then
-        "$_SUPERVISOR_LIB_DIR/pre-stop-handoff.sh" "$bot_dir" --explicit
-    else
-        "$_SUPERVISOR_LIB_DIR/pre-stop-handoff.sh" "$bot_dir"
-    fi
+    "$_SUPERVISOR_LIB_DIR/pre-stop-handoff.sh" "$bot_dir" --explicit
 )
 
 svc_activation_stop_private_server() (
@@ -1157,8 +1222,10 @@ svc_activation_pause() {
     case "$_OS:$SVC_ACT_LOAD" in Linux:masked|Darwin:unloaded) return 0 ;; *) return 3 ;; esac
 }
 
+# FILE TARGET SAVED [BOT_DIR CAUSE]: the call that starts a bot's unit notes
+# CAUSE for its start-bot.sh (_svc_noted_start).
 svc_activation_resume() {
-    local file="$1" target="$2" saved="$3"
+    local file="$1" target="$2" saved="$3" bot_dir="${4:-}" cause="${5:-}"
     [ -f "$file" ] || { _svc_activation_unknown "restore installed file before resume: $file"; return 3; }
     _svc_activation_saved "$saved" || return 3
     _svc_activation_read "$file" "$target" || return 3
@@ -1169,11 +1236,13 @@ svc_activation_resume() {
             esac
             _svc_activation_read "$file" "$target" || return 3
             [ "$SVC_ACT_FILE_STATE $SVC_ACT_LOAD" = "$SVC_ACT_OLD_FILE $SVC_ACT_OLD_LOAD" ] || return 3
-            if [ "$SVC_ACT_OLD_ACTIVE" = active ]; then systemctl --user start "$target" || return $?; fi
+            if [ "$SVC_ACT_OLD_ACTIVE" = active ]; then
+                _svc_noted_start "$bot_dir" "$cause" systemctl --user start "$target" || return $?
+            fi
             ;;
         Darwin)
             if [ "$SVC_ACT_OLD_LOAD" = loaded ] && [ "$SVC_ACT_LOAD" = unloaded ]; then
-                launchctl bootstrap "${target%/*}" "$file" || return $?
+                _svc_noted_start "$bot_dir" "$cause" launchctl bootstrap "${target%/*}" "$file" || return $?
             fi
             ;;
     esac
@@ -1187,8 +1256,10 @@ svc_activation_resume() {
 # Exact candidate start after the publication owner verified bytes and quiet
 # ownership. The coordinator holds EX and arms the release-bound unit grant.
 # No enable/install/discovery: timers are started by their exact .timer target.
+# FILE TARGET [BOT_DIR CAUSE]: the call that starts a bot's unit notes CAUSE
+# for its start-bot.sh (_svc_noted_start).
 svc_activation_start() {
-    local file="$1" target="$2"
+    local file="$1" target="$2" bot_dir="${3:-}" cause="${4:-}"
     [ -f "$file" ] || { _svc_activation_unknown "missing candidate: $file"; return 3; }
     case "$_OS" in
         Linux)
@@ -1211,16 +1282,16 @@ svc_activation_start() {
             }
             _svc_activation_read "$file" "$target" || return 3
             [ "$SVC_ACT_LOAD $SVC_ACT_ACTIVE" = 'loaded inactive' ] || return 3
-            systemctl --user start "$target" || return $?
+            _svc_noted_start "$bot_dir" "$cause" systemctl --user start "$target" || return $?
             ;;
         Darwin)
             _svc_activation_read "$file" "$target" || return 3
             [ "$SVC_ACT_ACTIVE" = inactive ] || return 3
             if [ "$SVC_ACT_LOAD" = unloaded ]; then
                 # RunAtLoad is allowed only inside the already-armed scope.
-                launchctl bootstrap "${target%/*}" "$file" || return $?
+                _svc_noted_start "$bot_dir" "$cause" launchctl bootstrap "${target%/*}" "$file" || return $?
             else
-                launchctl kickstart "$target" || return $?
+                _svc_noted_start "$bot_dir" "$cause" launchctl kickstart "$target" || return $?
             fi
             ;;
         *) return 3 ;;
@@ -1596,8 +1667,23 @@ raise SystemExit(0 if allowed else 3)
 
 # launchd can acknowledge bootout before the job leaves the domain. Issue
 # one stop, then observe only that target. Never infer unload from receipt.
+# A running job can take the whole exit timeout launchd reports for it: the
+# bootout sends SIGTERM, launchd sends SIGKILL that many seconds later, and
+# start-bot.sh (bash 3.2 with an EXIT trap) acts on SIGTERM only once its
+# current command substitution returns. Wait that long and one second more;
+# without a reported timeout, two seconds.
 _svc_bootout_and_wait() {
-    local file="$1" target="$2" remaining=20
+    local file="$1" target="$2" remaining=20 printed line
+    printed=$(launchctl print "$target" 2>/dev/null) || printed=""
+    while IFS= read -r line; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        case "$line" in
+            'exit timeout = '[1-9]|'exit timeout = '[1-9][0-9]|'exit timeout = '[1-9][0-9][0-9])
+                remaining=$(( (${line#exit timeout = } + 1) * 10 )); break ;;
+        esac
+    done <<EOF
+$printed
+EOF
     launchctl bootout "$target" || return $?
     while :; do
         _svc_activation_read "$file" "$target" || {

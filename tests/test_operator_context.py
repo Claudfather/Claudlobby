@@ -305,6 +305,21 @@ def test_a_moving_catalog_and_unobservable_jobs_share_one_settle_budget(monkeypa
     assert len(reads) == 4 and waits == [1.0, 2.0, 0.5] and starts == [0.0, 1.5, 4.0, 5.0] and now[0] == 5.5
 
 
+def test_the_settled_reads_of_a_re_read_stop_at_the_caller_s_deadline(monkeypatch, tmp_path):
+    """The first read finds only loaded jobs it could not observe, then the catalog moves under every re-read:
+    the re-read's settled reads get what is left of the caller's 5 s, not a whole ``settle_s`` from the
+    re-read's start, so the last starts at 5 s and the moved catalog's refusal stands at once after it."""
+    from claudlobby.supervision_inventory import CatalogChanged
+    changed = CatalogChanged("incomplete enrollment inventory: installed/loaded catalog changed during inventory")
+    refusal = _unobservable_refusal(tmp_path)
+    reads = _gate_stand_ins(monkeypatch, tmp_path, [refusal, changed])
+    now, waits, starts = _slow_reads(monkeypatch, 0.5)
+    with pytest.raises(CommandFailure) as refused:
+        require_operator_context(tmp_path, settle_s=5)
+    assert refused.value.__cause__ is changed
+    assert len(reads) == 4 and waits == [1.0, 1.0, 1.5] and starts == [0.0, 1.5, 3.0, 5.0] and now[0] == 5.5
+
+
 def test_a_moving_catalog_still_takes_the_settled_reads_path_through_the_gate(monkeypatch):
     from claudlobby.commands import operator_context
     from claudlobby.supervision_inventory import SETTLE_S
