@@ -19,6 +19,8 @@
 #   check.rejected, check.lacks_permission
 #                 HTTP statuses that mean the key is not valid, or valid but
 #                 unable to do what the bot needs. Defaults [401] and [403].
+#                 A lacks_permission status counts only with a JSON body: any
+#                 other body is no answer from the provider.
 #   check.wrong_value
 #                 {status: NAME}: the key works and NAME is at fault.
 #   check.status_page
