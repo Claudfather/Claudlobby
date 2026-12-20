@@ -531,6 +531,28 @@ def test_staged_unit_comparison_requires_owned_empty_host_tree(staging_case, pla
     jobs["plane-host-probe"]["enroll"] = True
     added = render("c" * 40)
     assert compare(current, added) == "changed"
+    enrolled = snapshot_from_plan(added, installation, added.revision)
+    assert compare(enrolled, added) == "same"
+
+    def assert_conflict(plan):
+        conflict = snapshot_from_plan(plan, installation, plan.revision)
+        assert compare(conflict, added) == "unknown"
+        assert compare(enrolled, plan) == "unknown"
+        assert compare(conflict, plan) == "unknown"
+
+    # A host never writes fleet manifests, even for a disabled job.
+    stem = Path(enrolled["units"][0]["source"]).stem
+    for name in ("DORMANT", "BRIEFING_EXPECTED"):
+        stale = deepcopy(added)
+        content = composer._timers_manifest_text(name, {stem}).encode()
+        digest = hashlib.sha256(content).hexdigest()
+        (stale.directory / "files" / digest).write_bytes(content)
+        _changes(stale)[timers].after["files"][name] = {"mode": 0o644, "sha256": digest}
+        assert_conflict(stale)
+    dormant = deepcopy(added)
+    for unit in dormant.effects["units"]:
+        unit["enroll"] = False
+    assert_conflict(dormant)
 
     # Dropping one platform's declarations and files cannot prove an empty host.
     partial = snapshot_from_plan(added, installation, added.revision)
@@ -677,6 +699,30 @@ def test_staged_unit_comparison_respects_explicit_job_eligibility(staging_case, 
     assert _compare_staged_git_units(current, plan, "Linux", installation=case.package.installation,
                                      current_fingerprint=current["fingerprint"],
                                      render_fingerprint=plan.fingerprint) == "same"
+
+
+def test_staged_unit_comparison_rejects_dormant_manager_checkin_for_singleton(staging_case, monkeypatch):
+    case = staging_case
+    installation = case.package.installation
+    manifest = case.paths.fleet_yaml
+    manifest.write_text(manifest.read_text().split("    primary-worker:\n")[0])
+    # Simulate a producer that kept the complete dormant family after losing its worker.
+    with monkeypatch.context() as patch:
+        patch.setattr(composer, "LEAF_MANAGER_GATED_JOBS", frozenset())
+        stale = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    files = _files(stale, _changes(stale)[case.paths.runtime_fleet / "timers"])
+    assert b"com.primary.manager-checkin" in files["DORMANT"]
+    retained = snapshot_from_plan(stale, installation, stale.revision)
+
+    def assert_conflict(plan):
+        for platform in ("Linux", "Darwin"):
+            assert _compare_staged_git_units(retained, plan, platform, installation=installation,
+                                             current_fingerprint=retained["fingerprint"],
+                                             render_fingerprint=plan.fingerprint) == "unknown"
+
+    assert_conflict(stale)
+    shutil.rmtree(stale.directory)
+    assert_conflict(config_staging.render_git_configuration([case.paths], revision=case.package.source_revision))
 
 
 def test_stage_renders_bots_timers_and_host_guards_without_live_writes(staging_case):

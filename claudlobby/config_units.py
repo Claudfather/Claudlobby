@@ -379,6 +379,7 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
         suffixes = (".plist",) if platform == "Darwin" else (".service", ".timer")
         shared = ("scope", "phase", "fleet", "bot", "working_directory", "enroll", "admission")
         host_timers = str(installation.data_root / "runtime/_host/timers")
+        fleet_manifests = {"DORMANT", "BRIEFING_EXPECTED"}
         for snapshot, rows in ((current, before), (candidate, after)):
             # Validation binds each present bot row to its exact native file.
             # Require a row for every bot declared by this side's own roster.
@@ -392,6 +393,8 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
             scheduled = {fleet: {} for fleet in contexts}
             required_linux, declared_linux = set(), set()
             for row in snapshot["units"]:
+                if row["scope"] == "host" and not row["enroll"]:
+                    return "unknown"
                 if row["admission"] is None:
                     declared_linux.add(row["source"])
                     continue
@@ -414,6 +417,9 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
                 elif state["kind"] == "tree" and Path(target).name == "timers":
                     timers[target] = state["files"]
                     owned.update(str(Path(target) / name) for name in state["files"] if name.endswith(suffixes))
+            # Unarmed host jobs produce no units or membership manifests.
+            if timers[host_timers].keys() & fleet_manifests:
+                return "unknown"
             expected = {host_timers}
             for fleet, ctx in contexts.items():
                 directory = str(ctx.paths.runtime_fleet / "timers")
@@ -435,6 +441,8 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
                     declaration = yaml.safe_load(snapshot["fleets"][fleet]["fleet"].encode())["fleet"]
                     explicit.update((declaration.get("defaults") or {}).get("jobs") or {})
                     if not ctx.fleet.leaf_manager_bots():
+                        if any(f"{prefix}.{job}" in jobs for job in LEAF_MANAGER_GATED_JOBS):
+                            return "unknown"
                         explicit.difference_update(LEAF_MANAGER_GATED_JOBS)
                     if any(f"{prefix}.{job}" not in jobs for job in explicit):
                         return "unknown"
@@ -448,7 +456,7 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
                     dormant = {name for name, enrolled in jobs.items() if not enrolled}
                     if explicit or jobs.keys() - independent or dormant or "DORMANT" in files:
                         manifests["DORMANT"] = dormant
-                if files.keys() & {"DORMANT", "BRIEFING_EXPECTED"} != manifests.keys():
+                if files.keys() & fleet_manifests != manifests.keys():
                     return "unknown"
                 for name, units in manifests.items():
                     digest = hashlib.sha256(_timers_manifest_text(name, units).encode()).hexdigest()
