@@ -1,11 +1,13 @@
 """Consumer invariants over a captured, actual 0.28 store envelope."""
 
+from contextlib import closing
 from copy import deepcopy
 from datetime import datetime, timezone, timedelta
 import json
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -22,8 +24,8 @@ from claudlobby.plane.registry_emit import run_generate_scan
 from claudlobby.plane.queue_paths import spool_path
 from claudlobby.plane.schema_state import PendingMigrationError
 from claudlobby.plane.spool import SpoolWriteError
-from tests.conftest import load_lib_module
-from tests.package_fixtures import source_package
+from tests.conftest import constructed_env, load_lib_module
+from tests.package_fixtures import git_package, source_package
 from tests.plane_setup import initialize_plane
 
 FIXTURES = Path(__file__).parent / "fixtures/claudna_export"
@@ -52,7 +54,7 @@ def world(tmp_path, monkeypatch, scratch_plane_env):
     entry = {
         "schema": se.ENTRYPOINT_SCHEMA,
         "plugin_version": "0.28.0",
-        "python": "/usr/bin/python3",
+        "python": sys.executable,
         "entrypoint": str(store / "door.py"),
         "agent_cli": "claude",
     }
@@ -138,6 +140,13 @@ def state(world):
     return json.loads((world[1].fleet_state / "session-export/lead.json").read_text())
 
 
+def summary_rows(root, fleet):
+    reader = load_lib_module("plane-readers")
+    with closing(sqlite3.connect(root / "state/plane/plane.db")) as conn:
+        conn.row_factory = sqlite3.Row
+        return reader.fleet_events(conn, fleet, event_type="session_summary")
+
+
 def test_events_are_reader_visible_and_one_item_lands_before_each_session_ack(world):
     log, raw = [], []
     door = Door(log=log)
@@ -168,11 +177,7 @@ def test_events_are_reader_visible_and_one_item_lands_before_each_session_ack(wo
         )
         assert event["observed_at"] == NOW.isoformat()
         assert data["session_uid"] == derive_session_uid(item["sid"], "claude")
-    reader = load_lib_module("plane-readers")
-    conn = sqlite3.connect(world[0] / "state/plane/plane.db")
-    conn.row_factory = sqlite3.Row
-    rows = reader.fleet_events(conn, "canary", event_type="session_summary")
-    conn.close()
+    rows = summary_rows(world[0], "canary")
     assert {r["data"]["status"] for r in rows} == {"ok", "skipped"}
     ok = next(r["data"] for r in rows if r["data"]["status"] == "ok")
     assert (
@@ -194,6 +199,49 @@ def test_events_are_reader_visible_and_one_item_lands_before_each_session_ack(wo
     assert skip["prompts"] == 1
     again = export(world, door)
     assert again.duplicate == 2 and again.acked == result.acked
+
+
+def test_subprocess_acks_each_cursor_again_without_duplicating_rows(world):
+    root, paths, fleet, store = world
+    doc = envelope()
+    (store / "envelope.json").write_text(json.dumps(doc))
+    door = store / "door.py"
+    door.write_text(
+        """import sys
+from pathlib import Path
+
+def argument(name):
+    return sys.argv[sys.argv.index(name) + 1]
+
+root = Path(argument("--root"))
+if "--ack" in sys.argv:
+    with (root / "acks").open("a") as log:
+        print(argument("--sid"), argument("--through"), file=log)
+    print("{}")
+else:
+    print((root / "envelope.json").read_text())
+"""
+    )
+
+    def consume():
+        return se.export_bot(root, fleet.name, "lead", store, fleet_state=paths.fleet_state)
+
+    expected = sorted(f"{sid} {through}" for sid, through in doc["next"].items())
+    first = consume()
+    assert first.emitted == 2 and first.acked == doc["next"]
+    log = store / "acks"
+    assert sorted(log.read_text().splitlines()) == expected
+    replay = consume()
+    assert replay.duplicate == 2 and replay.acked == doc["next"]
+    door.unlink()
+    assert consume().skipped == "stale_entrypoint"
+    assert sorted(log.read_text().splitlines()) == sorted(expected * 2)
+
+    rows = summary_rows(root, fleet.name)
+    assert sorted(row["data"]["status"] for row in rows) == ["ok", "skipped"]
+    for row in rows:
+        data = row["data"]
+        assert data["session_uid"] == derive_session_uid(data["session_id"], "claude")
 
 
 def test_replay_of_unacked_segment_does_not_wedge_new_segment(world):
@@ -558,12 +606,44 @@ def test_dry_run_runs_export_without_state_emit_or_ack(world):
     assert not (world[1].fleet_state / "session-export/lead.json").exists()
 
 
-def test_off_tick_is_loud_and_runs_nothing(monkeypatch, capsys):
-    from claudlobby.commands.session_export import tick
+def test_session_export_defaults_and_timer_opt_out(tmp_path):
+    from claudlobby.composer import compose_fleet, compose_fleet_timers
 
-    monkeypatch.setenv("SESSION_EXPORT_ENABLED", "0")
-    assert tick(SimpleNamespace()) == 0
-    assert "OFF here" in capsys.readouterr().out
+    manifest = tmp_path / "fleet.yaml"
+    manifest.write_text(
+        "fleet:\n  name: canary\n  service_prefix: com.canary\n  manager: lead\n"
+        "  bots:\n    lead: {expertise: [orchestration], channels: []}\n"
+    )
+    (tmp_path / ".env").write_text("SESSION_EXPORT_ENABLED=0\n")
+    fleet, merged = load_fleet(manifest)
+    paths = Paths(root=tmp_path, package=git_package(tmp_path))
+    compose_fleet(fleet, paths)
+    compose_fleet_timers(fleet, paths, merged)
+    lead = paths.bot_runtime("lead")
+    conf = (lead / "bot.conf").read_text()
+    settings = (lead / ".claude/settings.local.json").read_text()
+    assert 'export CLAUDNA_STATE_DIR="$BOT_DIR/data/claudna"' in conf.splitlines()
+    assert "export CLAUDNA_SESSION_SUMMARY=0" in conf.splitlines()
+    assert "export CLAUDNA_PRECOMPACT_REFLECT=0" in conf.splitlines()
+    for retired in ("SESSION_DIGEST", "transcript-digest"):
+        assert retired not in conf and retired not in settings
+    config = json.loads(settings)
+    assert config["skillOverrides"] == {"auto-mode-setup": "off"}
+    assert config["autoCompactWindow"] == 700000 and "modelSettings" not in config
+    timer = tmp_path / "runtime/fleet/timers/com.canary.session-export.service"
+    assert "Environment=SESSION_EXPORT_ENABLED=0" in timer.read_text().splitlines()
+
+
+def test_off_tick_is_loud_and_runs_nothing(tmp_path, test_cli, scratch_plane_env):
+    # The global Plane silencer returns first. Leave it off to exercise the fleet switch.
+    result = subprocess.run(
+        [test_cli, "--root", tmp_path, "_session-export-tick", "canary"],
+        env=constructed_env(SESSION_EXPORT_ENABLED="0", **scratch_plane_env(tmp_path)),
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "session-export: OFF here (SESSION_EXPORT_ENABLED=0)" in result.stdout
 
 
 def test_doctor_missing_invalid_stalled_stale_and_skip(world):
