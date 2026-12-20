@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import fcntl
 import hashlib
@@ -216,15 +216,16 @@ def _approved(root, accounts, expected):
     return plugins, evidence
 
 
-def publish(root, binary, accounts, selected, *, fleet, source_revision, config_fingerprint,
-            verify_only=False, refresh=None, preflight=False):
-    """Validate all consumers before changing any. A retry observes both native steps again."""
+@contextmanager
+def _reviewed_profiles(root, binary, accounts, selected, *, fleet, source_revision, config_fingerprint,
+                       verify_only, refresh=None, writing=False):
+    """Inspect the selection under shared locks, or hold exclusive locks through publication."""
     _require(record_enrollment(root), "plugin review is not enrolled")
     with ExitStack() as stack:
         # A sibling start can still be installing the same account. Share reads
         # and allow time for one registration and install, across all locks.
         deadline = time.monotonic() + 120
-        lock = fcntl.LOCK_SH if preflight or verify_only or refresh == () else fcntl.LOCK_EX
+        lock = fcntl.LOCK_EX if writing else fcntl.LOCK_SH
         for profile in sorted(selected):
             fd = os.open(_physical(profile), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             stack.callback(os.close, fd)
@@ -258,10 +259,16 @@ def publish(root, binary, accounts, selected, *, fleet, source_revision, config_
                      "approval or provider changed")
             return steps
 
-        steps = inspect()
-        if preflight:
-            return
-        for profile, stage in stages:
+        yield inspect(), inspect, expected["provider_sha256"]
+
+
+def publish(root, binary, accounts, selected, *, fleet, source_revision, config_fingerprint,
+            verify_only=False, refresh=None):
+    """Validate all consumers before changing any. A retry observes both native steps again."""
+    with _reviewed_profiles(root, binary, accounts, selected, fleet=fleet, source_revision=source_revision,
+                            config_fingerprint=config_fingerprint, verify_only=verify_only, refresh=refresh,
+                            writing=not verify_only and refresh != ()) as (steps, inspect, provider_sha256):
+        for profile, stage in steps:
             for _ in range(2):
                 step = steps[profile, stage]
                 if step == "ready":
@@ -272,7 +279,7 @@ def publish(root, binary, accounts, selected, *, fleet, source_revision, config_
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
                                env=dict(os.environ, CLAUDE_CONFIG_DIR=str(profile), DISABLE_AUTOUPDATER="1"),
                                cwd=profile, umask=0o022)
-                _require(_digest(binary) == expected["provider_sha256"], "provider changed")
+                _require(_digest(binary) == provider_sha256, "provider changed")
                 steps = inspect()
         _require(all(step == "ready" for step in steps.values()), "native plugin publication incomplete")
 
@@ -380,8 +387,10 @@ def check_update(store, record, package=None, *, rendered=None):
             _require(verify or not ctx.fleet.plugins.marketplaces, "automatic marketplace provisioning")
             binaries = {_provider(ctx, bot) for bot in ctx.fleet.bots.values() if required_plugins(bot, ctx.fleet)}
             for binary in binaries:
-                publish(store.root, binary, accounts, selected, fleet=name, source_revision=snapshot["revision"],
-                        config_fingerprint=snapshot["fingerprint"], verify_only=verify, preflight=True)
+                with _reviewed_profiles(store.root, binary, accounts, selected, fleet=name,
+                                        source_revision=snapshot["revision"],
+                                        config_fingerprint=snapshot["fingerprint"], verify_only=verify):
+                    pass  # Preflight never invokes the installer.
         except (OSError, ValueError, RuntimeError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as exc:
             raise PluginHold("check the plugin approval, provider and retained stages for the candidate") from exc
 
