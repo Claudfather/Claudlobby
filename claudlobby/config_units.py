@@ -363,8 +363,9 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
     establish the owners and paths only. All compared values come from the
     original rows, including dormant jobs and inherited settings.
     """
+    import yaml
     from .active_config import _validate_snapshot, snapshot_from_plan
-    from .composer import job_failed_template
+    from .composer import LEAF_MANAGER_GATED_JOBS, job_failed_template
     try:
         if current["fingerprint"] != current_fingerprint or rendered.fingerprint != render_fingerprint:
             return "unknown"
@@ -403,17 +404,23 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
             if families["Linux"] != families["Darwin"] or required_linux != declared_linux:
                 return "unknown"
             expected = {host_timers}
-            for ctx in contexts.values():
+            for fleet, ctx in contexts.items():
                 directory = ctx.paths.runtime_fleet / "timers"
                 expected.add(str(directory))
-                # Frozen declarations identify these jobs even if an entire
-                # family is missing. Only a bound oneshot requires a timer.
-                explicit = {str(directory / f"{ctx.fleet.service_prefix}.briefing-{bot_id}-{slot}.timer")
-                            for bot_id, bot in ctx.fleet.bots.items() if bot.briefing
-                            for slot in bot.briefing.slots}
+                # The merged defaults include the reader's inherited jobs.
+                # Only names in this frozen declaration prove membership.
+                explicit = set()
+                if ctx.fleet.system_defaults.enabled and ctx.fleet.system_defaults.timers:
+                    declaration = yaml.safe_load(snapshot["fleets"][fleet]["fleet"].encode())["fleet"]
+                    explicit.update((declaration.get("defaults") or {}).get("jobs") or {})
+                    if not ctx.fleet.leaf_manager_bots():
+                        explicit.difference_update(LEAF_MANAGER_GATED_JOBS)
+                explicit.update(f"briefing-{bot_id}-{slot}" for bot_id, bot in ctx.fleet.bots.items()
+                                if bot.briefing for slot in bot.briefing.slots)
                 if ctx.fleet.sweep_enabled():
-                    explicit.add(str(directory / f"{ctx.fleet.service_prefix}.code-audit-sweep.timer"))
-                if not explicit.issubset(required_linux):
+                    explicit.add("code-audit-sweep")
+                if any(str(directory / f"{ctx.fleet.service_prefix}.{job}.timer") not in required_linux
+                       for job in explicit):
                     return "unknown"
             timers = {}
             owned = set()
@@ -429,5 +436,5 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
             if not rows and (contexts or timers[host_timers]):
                 return "unknown"
         return "same" if before == after else "changed"
-    except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError, OverflowError):
+    except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError, OverflowError, yaml.YAMLError):
         return "unknown"

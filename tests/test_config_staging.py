@@ -549,8 +549,12 @@ def test_staged_unit_comparison_requires_every_timer_tree_with_other_units_prese
     installation = case.package.installation
     external = _fleet(case.root, tmp_path / "vault/fleets/other", "other", case.package)
     original = external.fleet_yaml.read_text()
+    authored = original.replace("channels: []", """channels: []
+    jobs:
+      keepalive: {enroll: false}
+      extra: {enroll: false, script: "$CLAUDLOBBY_NATIVE_DIR/keepalive-all.sh"}""")
     external.fleet_yaml.write_text(
-        original + '      briefing: {slots: {morning: "*-*-* 08:30:00", evening: "*-*-* 17:30:00"}}\n'
+        authored + '      briefing: {slots: {morning: "*-*-* 08:30:00", evening: "*-*-* 17:30:00"}}\n'
         '  sweep: {enabled: true, owner_bot: other-worker, repos: [example/project]}\n')
     jobs = {name: {"enroll": False} for name in config.load_host_jobs()}
     _write(config.host_override_path(), json.dumps({"host": {"jobs": jobs}}))
@@ -586,10 +590,11 @@ def test_staged_unit_comparison_requires_every_timer_tree_with_other_units_prese
 
     # Leave the declarations intact and omit one complete family at a time.
     morning = "com.other.briefing-other-worker-morning"
-    for stem in (morning, "com.other.code-audit-sweep"):
+    for stem in (morning, "com.other.code-audit-sweep", "com.other.keepalive", "com.other.extra"):
         missing = deepcopy(plan)
         files = _changes(missing)[template.parent].after["files"]
         assert morning.encode() in missing.blob(files["BRIEFING_EXPECTED"]["sha256"])
+        assert b"com.other.keepalive" in missing.blob(files["DORMANT"]["sha256"])
         for suffix in (".service", ".timer", ".plist"):
             del files[stem + suffix]
         missing.effects["units"] = [row for row in plan.effects["units"] if Path(row["source"]).stem != stem]
@@ -599,12 +604,33 @@ def test_staged_unit_comparison_requires_every_timer_tree_with_other_units_prese
     shutil.rmtree(plan.directory)
     external.fleet_yaml.write_text(original)
     removed = config_staging.render_git_configuration([case.paths, external], revision=case.package.source_revision)
+    assert "com.other.extra.timer" not in _changes(removed)[template.parent].after["files"]
     assert compare(current, removed) == "changed"
     after_removal = snapshot_from_plan(removed, installation, removed.revision)
     shutil.rmtree(removed.directory)
     external.fleet_yaml.write_text(original + "    extra-worker: {expertise: [stage-role]}\n")
     added = config_staging.render_git_configuration([case.paths, external], revision=case.package.source_revision)
     assert compare(after_removal, added) == "changed"
+
+
+@pytest.mark.parametrize("disabled", [None, "enabled", "timers"])
+def test_staged_unit_comparison_respects_explicit_job_eligibility(staging_case, disabled):
+    case = staging_case
+    manifest = case.paths.fleet_yaml
+    # A singleton never gets manager-checkin, even if explicitly armed.
+    source = manifest.read_text().split("    primary-worker:\n")[0]
+    if disabled:
+        source = source.replace("system_defaults:\n", f"system_defaults:\n    {disabled}: false\n")
+    manifest.write_text(source.replace(
+        "channels: []", "channels: []\n    jobs: {manager-checkin: {enroll: true}, keepalive: {enroll: false}}"))
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    files = _changes(plan)[case.paths.runtime_fleet / "timers"].after["files"]
+    assert "com.primary.manager-checkin.timer" not in files
+    assert ("com.primary.keepalive.timer" in files) == (disabled is None)
+    current = snapshot_from_plan(plan, case.package.installation, plan.revision)
+    assert _compare_staged_git_units(current, plan, "Linux", installation=case.package.installation,
+                                     current_fingerprint=current["fingerprint"],
+                                     render_fingerprint=plan.fingerprint) == "same"
 
 
 def test_stage_renders_bots_timers_and_host_guards_without_live_writes(staging_case):
