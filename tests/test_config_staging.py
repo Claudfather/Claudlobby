@@ -506,6 +506,33 @@ def test_staged_unit_comparison_requires_owned_empty_host_tree(staging_case, pla
     assert compare(partial, added) == "unknown"
 
 
+@pytest.mark.parametrize("platform", ["Linux", "Darwin"])
+def test_staged_unit_comparison_requires_every_timer_tree_with_other_units_present(staging_case, tmp_path, platform):
+    case = staging_case
+    installation = case.package.installation
+    external = _fleet(case.root, tmp_path / "vault/fleets/other", "other", case.package)
+    jobs = {name: {"enroll": False} for name in config.load_host_jobs()}
+    _write(config.host_override_path(), json.dumps({"host": {"jobs": jobs}}))
+    plan = config_staging.render_git_configuration([case.paths, external], revision=case.package.source_revision)
+    current = snapshot_from_plan(plan, installation, plan.revision)
+    host = case.root / "runtime/_host/timers"
+    assert _files(plan, _changes(plan)[host]) == {}
+
+    def compare(snapshot, staged):
+        return _compare_staged_git_units(snapshot, staged, platform, installation=installation,
+                                         current_fingerprint=snapshot["fingerprint"],
+                                         render_fingerprint=staged.fingerprint)
+
+    assert compare(current, plan) == "same"
+    for target in (host, case.paths.runtime_fleet / "timers", external.runtime_fleet / "timers"):
+        # Remove the whole tree and its declarations, leaving other owners intact.
+        units = [row for row in plan.effects["units"] if Path(row["source"]).parent != target]
+        missing = replace(plan, effects={**plan.effects, "units": units},
+                          changes=tuple(c for c in plan.changes if c.target != str(target)))
+        assert compare(current, missing) == "unknown"
+        assert compare(snapshot_from_plan(missing, installation, missing.revision), plan) == "unknown"
+
+
 def test_stage_renders_bots_timers_and_host_guards_without_live_writes(staging_case):
     case = staging_case
     worker = case.paths.bot_runtime("primary-worker")

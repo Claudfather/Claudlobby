@@ -381,21 +381,24 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
         suffixes = (".plist",) if platform == "Darwin" else (".service", ".timer")
         host_timers = str(installation.data_root / "runtime/_host/timers")
         for snapshot, rows in ((current, before), (candidate, after)):
+            # Even a disabled owner stages a tree. The validated manifest's
+            # parent is the runtime base for both root and external fleets.
+            expected = {str(Path(fleet["manifest"]).parent / "runtime/fleet/timers")
+                        for fleet in snapshot["fleets"].values()}
+            expected.add(host_timers)
+            timers = {}
             owned = set()
-            host_files = None
             for output in snapshot["owned_outputs"]:
                 target, state = output["target"], output["state"]
                 if state["kind"] == "file" and target.endswith(suffixes):
                     owned.add(target)
                 elif state["kind"] == "tree" and Path(target).name == "timers":
-                    if target == host_timers:
-                        host_files = state["files"]
+                    timers[target] = state["files"]
                     owned.update(str(Path(target) / name) for name in state["files"] if name.endswith(suffixes))
-            if rows.keys() != owned:
+            if timers.keys() != expected or rows.keys() != owned:
                 return "unknown"
-            # With no teams and every host job disabled, staging still owns
-            # an empty timer tree. A missing tree or platform is inconclusive.
-            if not rows and (snapshot["fleets"] != {} or snapshot["units"] or host_files != {}):
+            # One absent platform cannot establish an empty host.
+            if not rows and (snapshot["fleets"] or snapshot["units"] or timers[host_timers]):
                 return "unknown"
         return "same" if before == after else "changed"
     except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError, OverflowError):
