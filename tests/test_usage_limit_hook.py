@@ -7,13 +7,18 @@ limit (captured in a hermetic run against a stand-in API; identifiers faked).
 from __future__ import annotations
 
 import json
+import os
+import shlex
+import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 HOOK = REPO / "claudlobby/_runtime_scripts/usage-limit-hook.sh"
+TURNS = REPO / "claudlobby/_runtime_scripts/turn-marker.sh"
 LINE = "You've hit your session limit · resets 10:45am (America/New_York)"
 
 
@@ -28,16 +33,22 @@ def _payload(event: str, **extra) -> str:
     return json.dumps(p, separators=(",", ":"))  # compact, as Claude Code sends it
 
 
-def _run(bot: Path | None, payload: str) -> subprocess.CompletedProcess:
+def _env(bot: Path | None) -> dict[str, str]:
     env = {"PATH": "/usr/bin:/bin", "PLANE_EMIT_DISABLED": "1"}
     if bot is not None:
         env["BOT_DIR"] = str(bot)
+    return env
+
+
+def _run(
+    bot: Path | None, payload: str, script: Path = HOOK
+) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["bash", str(HOOK)],
+        ["bash", str(script)],
         input=payload,
         capture_output=True,
         text=True,
-        env=env,
+        env=_env(bot),
         timeout=30,
     )
 
@@ -46,6 +57,38 @@ def _run(bot: Path | None, payload: str) -> subprocess.CompletedProcess:
 def bot(tmp_path):
     (tmp_path / "data").mkdir()
     return tmp_path
+
+
+STOP = _payload("Stop", stop_hook_active=False)
+LIMIT = _payload("StopFailure", error="rate_limit", last_assistant_message=LINE)
+
+
+def _earlier_stop(bot: Path) -> None:
+    """The record of a limit stop from long before."""
+    marker = bot / "data/.usage-limit"
+    marker.write_text("1\nan earlier limit line\n")
+    os.utime(marker, (1, 1))
+
+
+def _prompt(bot: Path) -> None:
+    """Input reaches the session: the hook that dates it, as composed."""
+    _run(bot, _payload("UserPromptSubmit", prompt="/checkin"), TURNS)
+    assert (bot / "data/.turn-input").is_file()
+
+
+def _record(bot: Path) -> str:
+    """The record's limit line, or "" when there is no record."""
+    marker = bot / "data/.usage-limit"
+    return marker.read_text().splitlines()[1] if marker.exists() else ""
+
+
+@pytest.fixture(params=[False, True], ids=["no-old-record", "old-record"])
+def prompted(request, bot):
+    """A bot at work on a prompt that a limit is about to stop."""
+    if request.param:
+        _earlier_stop(bot)
+    _prompt(bot)
+    return bot
 
 
 def test_a_rate_limit_stop_writes_the_record(bot):
@@ -78,10 +121,101 @@ def test_another_failure_leaves_the_record_as_it_is(bot):
 
 def test_a_turn_that_ends_normally_clears_the_record(bot):
     marker = bot / "data/.usage-limit"
-    marker.write_text("1\n" + LINE + "\n")
-    r = _run(bot, _payload("Stop", stop_hook_active=False))
+    _earlier_stop(bot)
+    _prompt(bot)
+    r = _run(bot, STOP)
     assert (r.returncode, r.stdout) == (0, "")
     assert not marker.exists()
+
+
+# When a limit stops a forked slash command, Claude Code can run Stop hooks too:
+# this hook runs twice for the one stop, for StopFailure and for Stop, in either
+# order or at once (#3589).
+def test_a_stop_after_the_limit_keeps_the_record(prompted):
+    _run(prompted, LIMIT)
+    _run(prompted, STOP)
+    assert _record(prompted) == LINE
+
+
+def test_a_stop_before_the_limit_keeps_the_record(prompted):
+    _run(prompted, STOP)
+    _run(prompted, LIMIT)
+    assert _record(prompted) == LINE
+
+
+def test_a_stop_under_way_keeps_the_record_written_meanwhile(bot):
+    """At once, no old record: the Stop has started and looks after the write."""
+    _prompt(bot)
+    stop = subprocess.Popen(
+        ["bash", str(HOOK)], stdin=subprocess.PIPE, text=True, env=_env(bot)
+    )
+    _run(bot, LIMIT)
+    stop.communicate(STOP, timeout=30)
+    assert _record(bot) == LINE
+
+
+def test_a_stop_removing_an_older_record_keeps_the_new_one(bot, tmp_path):
+    """At once, old record there: the Stop has judged the old record and is held
+    at its removal while the limit's hook runs. That hook must not slip its
+    record in between: a look and a removal with no lock over both lose it."""
+    _earlier_stop(bot)
+    _prompt(bot)
+    held, go, stub = tmp_path / "held", tmp_path / "go", tmp_path / "bin/python3"
+    hold = f"""import os, time
+def unlink(path, real=os.unlink):
+    open({str(held)!r}, "w").close()
+    end = time.monotonic() + 2
+    while time.monotonic() < end and not os.path.exists({str(go)!r}):
+        time.sleep(0.01)
+    real(path)
+os.unlink = unlink
+"""
+    python = shutil.which("python3", path="/usr/bin:/bin")
+    stub.parent.mkdir()
+    # The hook runs `python3 -S -E -c PROGRAM RECORD`: the same, with the hold before it.
+    stub.write_text(
+        f'#!/bin/bash\nexec {python} -S -E -c {shlex.quote(hold)}"$4" "$5"\n'
+    )
+    stub.chmod(0o755)
+    env = {**_env(bot), "PATH": f"{stub.parent}:/usr/bin:/bin"}
+    stop = subprocess.Popen(
+        ["bash", str(HOOK)], stdin=subprocess.PIPE, text=True, env=env
+    )
+    stop.stdin.write(STOP)
+    stop.stdin.close()
+    end = time.monotonic() + 20
+    while not held.exists() and time.monotonic() < end:
+        time.sleep(0.01)
+    assert held.exists(), "the Stop never came to remove the old record"
+    _run(bot, LIMIT)
+    go.touch()
+    assert stop.wait(timeout=30) == 0
+    assert _record(bot) == LINE
+
+
+@pytest.mark.parametrize("dated", [False, True], ids=["no-input", "same-tick"])
+def test_a_stop_with_no_newer_input_keeps_the_record(bot, dated):
+    """Two writes in one tick of the file clock carry one time: not newer."""
+    _earlier_stop(bot)
+    if dated:
+        _prompt(bot)
+        os.utime(bot / "data/.turn-input", (1, 1))
+    _run(bot, STOP)
+    assert _record(bot) == "an earlier limit line"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens a folder of any mode")
+def test_without_the_lock_a_stop_removes_nothing_and_a_limit_is_recorded(bot):
+    _earlier_stop(bot)
+    _prompt(bot)
+    (bot / "data").chmod(0o300)  # it cannot be opened, so it cannot be locked
+    try:
+        _run(bot, STOP)
+        kept = _record(bot)
+        _run(bot, LIMIT)
+        assert (kept, _record(bot)) == ("an earlier limit line", LINE)
+    finally:
+        (bot / "data").chmod(0o700)
 
 
 @pytest.mark.parametrize("payload", [
