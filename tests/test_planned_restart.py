@@ -122,6 +122,57 @@ def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(est
     assert calls == [held.message_id]
 
 
+@pytest.mark.parametrize("outcome", ["failed", "unknown", "reserved", "legacy", "no-reservation"])
+def test_interrupted_drain_never_spends_a_second_attempt(estate, monkeypatch, outcome):
+    from claudlobby.request_receipts import RequestStore
+
+    route, package, _ = estate
+    root = route.selected.paths.root
+    update, request_id = str(uuid4()), str(uuid4())
+    _update(root, update)
+    planned_restart.write_marker(_worker_dir(route), request_id=update, reason="update")
+    sent = _call(route, package, request_id, transport=_gone)
+    planned_restart.clear_marker(_worker_dir(route))
+    [(path, item)] = planned_restart.held(root)
+    if outcome == "legacy":
+        item.pop("transmission_event_id", None)
+        path.write_text(json.dumps(item))
+    calls = []
+
+    def transport(*args, **kwargs):
+        calls.append(kwargs["message_id"])
+        if outcome == "reserved":
+            raise SystemExit("interrupted after reservation")
+        return TransportOutcome("unknown") if outcome == "unknown" else _gone()
+
+    def interrupt(*args, **kwargs):
+        raise OSError("cannot write")
+
+    send = partial(messages.send_message, transport=transport, notify=lambda *a, **k: None,
+                   clear=lambda *a, **k: None)
+    drain = partial(planned_restart.deliver_held, root, package, resolve=lambda *a, **k: route, send=send)
+    if outcome == "no-reservation":
+        monkeypatch.setattr(RequestStore, "begin_native_attempt", interrupt)
+        assert drain()["example"]["undelivered"] == ["worker"]
+        assert not calls and len(_receipt(route, request_id).message_attempts) == 1
+        return
+
+    # Interrupt before the held entry can be removed. Reservation may be the only proof.
+    with monkeypatch.context() as patch:
+        unlink = type(path).unlink
+        patch.setattr(type(path), "unlink", lambda p, **kw: interrupt() if p == path else unlink(p, **kw))
+        with pytest.raises((SystemExit, OSError)):
+            drain()
+    assert path.exists() and calls == [sent.message_id]
+    prior = _receipt(route, request_id)
+    assert len(prior.message_attempts) == 2
+    if outcome == "reserved":
+        assert prior.message_attempts[-1].observation is None
+    assert drain()["example"]["undelivered"] == ["worker"]
+    assert calls == [sent.message_id] and _receipt(route, request_id) == prior
+    assert not planned_restart.held(root)
+
+
 def test_a_gone_session_with_no_running_update_stays_an_ordinary_failure(estate):
     route, package, _ = estate
     root = route.selected.paths.root

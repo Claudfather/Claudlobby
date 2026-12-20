@@ -2378,6 +2378,7 @@ def _two_bots(tmp_path):
         (tmp_path / bot).mkdir()
         data["consumers"][key] = {"intent": {
             "manager": "Linux", "target": key, "scheduled": False, "phase": "bots",
+            "installed": [{"path": str(tmp_path / (bot + ".service"))}],
             "bot_binding": [str(tmp_path / bot), bot, "/tmp/private"], "disposition": "running",
             "declaration": {"scope": "bot", "fleet": "example", "bot": bot}}}
     data["scope"] = _scope(data["consumers"])
@@ -2439,14 +2440,31 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
     monkeypatch.setattr(operation, "_notify_lead",
                         lambda context, package, notice, request_id: notices.append(
                             (context.fleet.name, context.fleet.manager, notice)))
-    result = operation.restore_operation(store, None)
+    class Sessions(SessionAdapter):
+        absent = None
+
+        def call(self, function, *args, timeout=30):
+            self.answer = "absent" if args[-1] == self.absent else "ready"
+            return super().call(function, *args, timeout=timeout)
+
+    sessions = Sessions()
+    result = operation.restore_operation(store, sessions)
     if failed_bot:
         assert result["phase"] == "done" and set(result["health_errors"]) == blocked
         assert not result.get("restarted_notified") and not seen and not notices
         assert all(planned_restart.marker_path(tmp_path / bot).exists() for bot in ("lead", "worker"))
-        # The same update continues. A timer still pending must not keep the team waiting.
+        # The other bot lost its session after its successful restore was saved.
         blocked.remove(failed_bot)
-        result = operation.restore_operation(store, None)
+        sessions.absent = "bot" if failed_bot == "a-worker" else "a-worker"
+        result = operation.restore_operation(store, sessions)
+        assert set(result["health_errors"]) == {sessions.absent, "timer"}
+        assert not result.get("restarted_notified") and not seen and not notices
+        assert all(planned_restart.marker_path(tmp_path / bot).exists() for bot in ("lead", "worker"))
+        # The same update continues. A timer still pending must not keep the team waiting.
+        sessions.absent = None
+        sessions.calls.clear()
+        result = operation.restore_operation(store, sessions)
+        assert sorted(args[-1] for _, args in sessions.calls) == ["a-worker", "bot"]
         assert set(result["health_errors"]) == {"timer"}
     assert result["phase"] == "done" and result["restarted_notified"]
     assert seen == [[False, False]], "markers are cleared before anything held is sent again"
@@ -2457,3 +2475,49 @@ def test_restore_clears_markers_delivers_held_and_tells_the_lead_once(tmp_path, 
     done = operation.restore_operation(store, None)
     assert done["request_id"] == "original" and not done["health_errors"]
     assert len(seen) == 1 and len(notices) == 1
+
+
+def test_interrupted_notice_keeps_original_counts_and_reserves_only_its_fleet(tmp_path, monkeypatch):
+    from claudlobby import planned_restart
+    data = _two_bots(tmp_path)
+    data.update(phase="done", config_committed=True, health_errors={"bot": "not ready"})
+    for key, item in data["consumers"].items():
+        item["restore"] = "pending" if key == "bot" else "done"
+    store = Store(data)
+    monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: data["candidate_config"])
+    monkeypatch.setattr(operation, "_fleets", lambda *_: {"first": "first", "second": "second"})
+    drains, notices = [], []
+
+    def restore(store, key, *_):
+        assert key == "bot"
+        current = store.load()
+        current["consumers"][key]["restore"] = "done"
+        store.save(current)
+
+    def deliver(*_):
+        drains.append(True)
+        return {fleet: {"delivered": ["worker"], "undelivered": []} for fleet in ("first", "second")}
+
+    class Cut(BaseException):
+        pass
+
+    def notify(fleet, package, body, request_id):
+        notices.append((fleet, body, request_id))
+        if fleet == "first":
+            raise Cut()
+        return "submitted"
+
+    monkeypatch.setattr(operation, "restore_consumer", restore)
+    monkeypatch.setattr(planned_restart, "deliver_held", deliver)
+    monkeypatch.setattr(operation, "_notify_lead", notify)
+    with pytest.raises(Cut):
+        operation.restore_operation(store, SessionAdapter())
+    interrupted = store.load()
+    assert interrupted["phase"] != "done" or interrupted["health_errors"]
+    done = operation.restore_operation(store, SessionAdapter())
+    body = planned_restart.lead_notice(1, 0, reason="projects change")
+    assert notices == [("first", body, "original"), ("second", body, "original")]
+    assert drains == [True]
+    assert done["restarted_notified"] and not done["health_errors"]
+    assert done["restart_notices"] == {"first": {"message": body, "status": "unknown"},
+                                       "second": {"message": body, "status": "submitted"}}

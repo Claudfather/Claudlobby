@@ -147,10 +147,11 @@ def held_message_ids(root: Path) -> set[str]:
 
 
 def held_record(route, *, request_id: str, message_id: str, kind: str,
-                parent_message_id: str | None, body: str, marker: dict) -> dict:
+                parent_message_id: str | None, body: str, marker: dict, transmission_event_id: str) -> dict:
     """What redelivery needs. The frozen parties come back from the request itself; the
     text is kept only where the fleet keeps message bodies (the caller checks)."""
     return {"request_id": request_id, "message_id": message_id, "kind": kind, "parent_message_id": parent_message_id, "body": body,
+            "transmission_event_id": transmission_event_id,
             "fleet_uid": route.selected_fleet_uid, "selected_fleet": route.selected.fleet.name,
             "sender_fleet": route.origin.fleet.name if route.origin is not None else None,
             "sender_bot": route.origin.bot_id if route.origin is not None else None,
@@ -184,8 +185,13 @@ def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, l
         delivered = False
         try:
             receipt = read_request(Path(root), item["fleet_uid"], item["request_id"])
-            if receipt.message_id != item["message_id"] or receipt.route is None:
+            if receipt.message_id != item["message_id"] or receipt.route is None or not receipt.transmissions:
                 raise ValueError("held message differs from its request")
+            # Older updaters did not retain the attempt ID. Only their original
+            # attempt is safe to retry, never an intervening retry of that request.
+            attempt = item.get("transmission_event_id", receipt.transmissions[0].transmission_event_id)
+            if not isinstance(attempt, str) or not attempt:
+                raise ValueError("held message has no original attempt")
             route = resolve(receipt.route, root=Path(root), package=package,
                             selected_fleet=item["selected_fleet"], sender_fleet=item.get("sender_fleet"),
                             sender_bot=item.get("sender_bot"), human_alias=item.get("human_alias"))
@@ -193,7 +199,8 @@ def deliver_held(root: Path, package, *, resolve=None, send=None) -> dict[str, l
             result = send(route, package, MessageBody.from_input(item["body"]),
                           request_id=item["request_id"], kind=item["kind"],
                           parent_message_id=item.get("parent_message_id"),
-                          retry_uncertain=True, trusted_tiers=tiers)
+                          retry_uncertain=True, require_durable_request=True, _held_attempt=attempt,
+                          trusted_tiers=tiers)
             delivered = result.delivery == "submitted"
         except Exception as exc:  # One held message never stops the others.
             print(f"held-messages: one held message was not delivered ({type(exc).__name__})",
