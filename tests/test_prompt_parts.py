@@ -5,7 +5,7 @@ import json
 import yaml
 
 from claudlobby import composer, context, prompt_parts
-from tests.test_config_staging import staging_case, _write  # noqa: F401  (fixture)
+from tests.test_config_staging import staging_case, _tree, _write  # noqa: F401  (fixture)
 
 
 # Long shipped names, so the size bound below is measured on long entries.
@@ -67,6 +67,12 @@ def test_a_source_the_render_does_not_hold_as_written_is_unattributed(staging_ca
     assert _adds_up(report)
 
 
+def test_each_block_takes_its_own_span_the_longest_placed_first():
+    assert prompt_parts._found("AAA short BBB", ["short", "AAA short BBB"]) == [False, True]
+    assert prompt_parts._found("x y x", ["x", "x"]) == [True, True]
+    assert prompt_parts._found("x y", ["x", "x"]) == [True, False]
+
+
 def test_largest_is_five_sorted_and_the_whole_list_needs_the_flag(staging_case):
     bot, fleet = _equipped(staging_case)
     short = prompt_parts.size_report(bot, fleet, staging_case.paths)
@@ -108,10 +114,10 @@ def test_a_render_that_fails_reads_unknown_with_the_reason(staging_case):
 
 def test_measuring_writes_nothing_and_leaves_the_composed_text_as_it_was(staging_case):
     bot, fleet = _equipped(staging_case)
-    installed = staging_case.paths.bot_runtime(bot.bot_id) / "CLAUDE.md"
+    staged = _tree(staging_case.root)
     before = composer.compose_claude_md(bot, fleet, staging_case.paths)
 
     prompt_parts.size_report(bot, fleet, staging_case.paths, full=True)
 
     assert composer.compose_claude_md(bot, fleet, staging_case.paths) == before
-    assert not installed.exists()
+    assert _tree(staging_case.root) == staged
