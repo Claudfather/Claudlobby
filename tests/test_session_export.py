@@ -52,7 +52,8 @@ def world(tmp_path, monkeypatch, scratch_plane_env):
     store = paths.bot_runtime("lead") / "data/claudna"
     store.mkdir(parents=True)
     entry = {
-        "schema": se.ENTRYPOINT_SCHEMA,
+        # Keep the producer's v1 record independent of the consumer under test.
+        "schema": "claudna.entrypoint/1",
         "plugin_version": "0.28.0",
         "python": sys.executable,
         "entrypoint": str(store / "door.py"),
@@ -142,9 +143,9 @@ def state(world):
 
 def summary_rows(root, fleet, *, bot=None):
     reader = load_lib_module("plane-readers")
-    with closing(sqlite3.connect(root / "state/plane/plane.db")) as conn:
-        conn.row_factory = sqlite3.Row
-        return reader.fleet_events(conn, fleet, bot=bot, event_type="session_summary")
+    with closing(reader.connect(str(root))) as conn:
+        rows = reader.fleet_events(conn, fleet, bot=bot, event_type="session_summary")
+        return [reader.public(row) for row in rows]
 
 
 def test_events_are_reader_visible_and_one_item_lands_before_each_session_ack(world):
@@ -233,13 +234,17 @@ else:
     assert sorted(log.read_text().splitlines()) == expected
     replay = consume()
     assert replay.duplicate == 2 and replay.acked == doc["next"]
+    replay_log = log.read_text()
+    assert sorted(replay_log.splitlines()) == sorted(expected * 2)
     door.unlink()
     assert consume().skipped == "stale_entrypoint"
-    assert sorted(log.read_text().splitlines()) == sorted(expected * 2)
+    assert log.read_text() == replay_log
 
     rows = summary_rows(root, fleet.name, bot="lead")
     assert sorted(row["data"]["status"] for row in rows) == ["ok", "skipped"]
+    assert {row["data"]["session_id"] for row in rows} == set(doc["next"])
     for row in rows:
+        assert row["bot"] == "lead"
         data = row["data"]
         assert data["session_uid"] == derive_session_uid(data["session_id"], "claude")
 
@@ -643,7 +648,9 @@ def test_off_tick_is_loud_and_runs_nothing(tmp_path, test_cli, scratch_plane_env
         capture_output=True,
     )
     assert result.returncode == 0, result.stderr
-    assert "session-export: OFF here (SESSION_EXPORT_ENABLED=0)" in result.stdout
+    assert result.stdout.splitlines() == [
+        "session-export: OFF here (SESSION_EXPORT_ENABLED=0); nothing is exported"
+    ]
 
 
 def test_doctor_missing_invalid_stalled_stale_and_skip(world):
@@ -763,6 +770,7 @@ def test_private_tick_json_and_malformed_call(monkeypatch, capsys):
 def test_tick_estate_silencer_never_exports_or_acks(monkeypatch, capsys):
     from claudlobby.commands.session_export import tick
 
+    monkeypatch.setenv("SESSION_EXPORT_ENABLED", "1")
     monkeypatch.setenv("PLANE_EMIT_DISABLED", "1")
     assert tick(SimpleNamespace()) == 0
     assert "PLANE_EMIT_DISABLED=1" in capsys.readouterr().out
