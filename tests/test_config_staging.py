@@ -604,6 +604,13 @@ def test_staged_unit_comparison_requires_every_timer_tree_with_other_units_prese
     bot_file = next(Path(row["source"]) for row in current["units"]
                     if row["platform"] == platform and row["bot"] == "other-worker")
     template = external.runtime_fleet / "timers" / composer.job_failed_template("com.other")
+    for target in (bot_file, template):
+        dormant = deepcopy(plan)
+        for row in dormant.effects["units"]:
+            if Path(row["source"]).with_suffix("") == target.with_suffix(""):
+                row["enroll"] = False
+        assert_incomplete(dormant)
+
     for target in (host, case.paths.runtime_fleet / "timers", template.parent, bot_file, template):
         # Remove one tree or file and its matching declarations.
         units = [row for row in plan.effects["units"] if not Path(row["source"]).is_relative_to(target)]
@@ -692,7 +699,6 @@ def test_staged_unit_comparison_sweep_can_share_a_default_basename(staging_case,
     files = _changes(plan)[directory].after["files"]
     assert {name for name in files if name.endswith(".timer")} == {"com.primary.code-audit-sweep.timer"}
     assert ("DORMANT" in files) == timers
-    current = snapshot_from_plan(plan, case.package.installation, plan.revision)
     wrong = deepcopy(plan)
     if timers:
         del _changes(wrong)[directory].after["files"]["DORMANT"]
@@ -700,6 +706,11 @@ def test_staged_unit_comparison_sweep_can_share_a_default_basename(staging_case,
         for row in wrong.effects["units"]:
             if Path(row["source"]).stem == "com.primary.code-audit-sweep":
                 row["enroll"] = False
+    _assert_unit_conflict(case, plan, wrong)
+
+
+def _assert_unit_conflict(case, plan, wrong):
+    current = snapshot_from_plan(plan, case.package.installation, plan.revision)
     conflict = snapshot_from_plan(wrong, case.package.installation, wrong.revision)
 
     def compare(snapshot, staged, platform):
@@ -725,13 +736,23 @@ def test_staged_unit_comparison_respects_explicit_job_eligibility(staging_case, 
     manifest.write_text(source.replace(
         "channels: []", "channels: []\n    jobs: {manager-checkin: {enroll: true}, keepalive: {enroll: false}}"))
     plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
-    files = _changes(plan)[case.paths.runtime_fleet / "timers"].after["files"]
+    directory = case.paths.runtime_fleet / "timers"
+    files = _changes(plan)[directory].after["files"]
     assert "com.primary.manager-checkin.timer" not in files
     assert ("com.primary.keepalive.timer" in files) == (disabled is None)
-    current = snapshot_from_plan(plan, case.package.installation, plan.revision)
-    assert _compare_staged_git_units(current, plan, "Linux", installation=case.package.installation,
-                                     current_fingerprint=current["fingerprint"],
-                                     render_fingerprint=plan.fingerprint) == "same"
+
+    # Move a real resident pair under fleet ownership, preserving its bytes and bindings.
+    wrong = deepcopy(plan)
+    changes = _changes(wrong)
+    fleet_files = changes[directory].after["files"]
+    resident = config.host_unit_name("plane-view")
+    for row in wrong.effects["units"]:
+        source = Path(row["source"])
+        if source.stem == resident:
+            fleet_files[source.name] = changes[source.parent].after["files"].pop(source.name)
+            row.update(source=str(directory / source.name), scope="fleet", fleet="primary")
+    assert {resident + ".service", resident + ".plist"} <= fleet_files.keys()
+    _assert_unit_conflict(case, plan, wrong)
 
 
 def test_staged_unit_comparison_rejects_dormant_manager_checkin_for_singleton(staging_case, monkeypatch):

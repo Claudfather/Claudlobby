@@ -393,11 +393,14 @@ def _compare_staged_git_units(current: dict, rendered: RenderedConfiguration, pl
             scheduled = {fleet: {} for fleet in contexts}
             required_linux, declared_linux = set(), set()
             for row in snapshot["units"]:
-                if row["scope"] == "host" and not row["enroll"]:
+                # Only scheduled fleet jobs can be composed but dormant.
+                if not row["enroll"] and (row["scope"] != "fleet" or is_unit_template(Path(row["source"]).name)):
                     return "unknown"
                 if row["admission"] is None:
                     declared_linux.add(row["source"])
                     continue
+                if row["scope"] == "fleet" and row["admission"]["mode"] != "oneshot":
+                    return "unknown"
                 stem = row["source"].rsplit(".", 1)[0]
                 families[row["platform"]][stem] = tuple(row[key] for key in shared)
                 if row["admission"]["mode"] == "oneshot":
