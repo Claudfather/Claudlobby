@@ -33,6 +33,8 @@ def carrier(tmp_path, profile, monkeypatch):
 
     current = [profile[3]["iat"]]
     monkeypatch.setattr(guide, "time", SimpleNamespace(time=lambda: current[0]))
+    from claudlobby.plane import owner_read_entry
+    monkeypatch.setattr(owner_read_entry, "time", SimpleNamespace(time=lambda: current[0]))
     def keys(supplied, _):
         assert supplied == issuer
         return json.dumps({"keys": [profile[1]]}).encode()
