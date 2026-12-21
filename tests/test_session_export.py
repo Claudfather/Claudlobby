@@ -18,10 +18,11 @@ from claudlobby.paths import Paths
 from claudlobby.plane import emit_api
 from claudlobby.plane.contracts import ContractViolation
 from claudlobby.plane.emit_api import emit_batch
+from claudlobby.plane.health import scan_staged
 from claudlobby.plane.ids import derive_session_uid, derive_uid
 from claudlobby.plane.migrations import SCHEMA_USER_VERSION, DowngradeError
 from claudlobby.plane.registry_emit import run_generate_scan
-from claudlobby.plane.queue_paths import spool_path
+from claudlobby.plane.queue_paths import scan_spool, spool_path
 from claudlobby.plane.schema_state import PendingMigrationError
 from claudlobby.plane.spool import SpoolWriteError
 from tests.conftest import constructed_env, load_lib_module
@@ -236,10 +237,19 @@ else:
     assert replay.duplicate == 2 and replay.acked == doc["next"]
     replay_log = log.read_text()
     assert sorted(replay_log.splitlines()) == sorted(expected * 2)
-    door.unlink()
+    # Leave the last working producer callable so a cached fallback would be visible.
+    record = store / "entrypoint.json"
+    entry = json.loads(record.read_text())
+    entry["entrypoint"] = str(store / "missing.py")
+    record.write_text(json.dumps(entry))
     assert consume().skipped == "stale_entrypoint"
     assert log.read_text() == replay_log
 
+    # This fixture has no daemon to finish a queued write after the read.
+    staged = scan_staged(root)
+    spool = scan_spool(root)
+    assert staged.state == "ok" and staged.count == 0
+    assert spool.spool_state == "ok" and not spool.pending and not spool.inflight
     rows = summary_rows(root, fleet.name, bot="lead")
     assert sorted(row["data"]["status"] for row in rows) == ["ok", "skipped"]
     assert {row["data"]["session_id"] for row in rows} == set(doc["next"])
