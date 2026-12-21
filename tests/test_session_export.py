@@ -4,6 +4,7 @@ from contextlib import closing
 from copy import deepcopy
 from datetime import datetime, timezone, timedelta
 import json
+import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -22,7 +23,7 @@ from claudlobby.plane.health import scan_staged
 from claudlobby.plane.ids import derive_session_uid, derive_uid
 from claudlobby.plane.migrations import SCHEMA_USER_VERSION, DowngradeError
 from claudlobby.plane.registry_emit import run_generate_scan
-from claudlobby.plane.queue_paths import scan_spool, spool_path
+from claudlobby.plane.queue_paths import scan_spool, spool_path, staged_dir
 from claudlobby.plane.schema_state import PendingMigrationError
 from claudlobby.plane.spool import SpoolWriteError
 from tests.conftest import constructed_env, load_lib_module
@@ -216,27 +217,28 @@ def argument(name):
     return sys.argv[sys.argv.index(name) + 1]
 
 root = Path(argument("--root"))
-if "--ack" in sys.argv:
-    with (root / "acks").open("a") as log:
-        print(argument("--sid"), argument("--through"), file=log)
-    print("{}")
-else:
-    print((root / "envelope.json").read_text())
+with (root / "calls").open("a") as log:
+    if "--ack" in sys.argv:
+        print("ack", argument("--sid"), argument("--through"), file=log)
+        print("{}")
+    else:
+        print("export", file=log)
+        print((root / "envelope.json").read_text())
 """
     )
 
     def consume():
         return se.export_bot(root, fleet.name, "lead", store, fleet_state=paths.fleet_state)
 
-    expected = sorted(f"{sid} {through}" for sid, through in doc["next"].items())
+    expected = ["export"] + [f"ack {sid} {through}" for sid, through in doc["next"].items()]
     first = consume()
     assert first.emitted == 2 and first.acked == doc["next"]
-    log = store / "acks"
-    assert sorted(log.read_text().splitlines()) == expected
+    log = store / "calls"
+    assert log.read_text().splitlines() == expected
     replay = consume()
     assert replay.duplicate == 2 and replay.acked == doc["next"]
     replay_log = log.read_text()
-    assert sorted(replay_log.splitlines()) == sorted(expected * 2)
+    assert replay_log.splitlines() == expected * 2
     # Leave the last working producer callable so a cached fallback would be visible.
     record = store / "entrypoint.json"
     entry = json.loads(record.read_text())
@@ -246,6 +248,9 @@ else:
     assert log.read_text() == replay_log
 
     # This fixture has no daemon to finish a queued write after the read.
+    for queue in (staged_dir(root), spool_path(root)):
+        if queue.exists():
+            assert os.access(queue, os.R_OK | os.X_OK), queue
     staged = scan_staged(root)
     spool = scan_spool(root)
     assert staged.state == "ok" and staged.count == 0
@@ -777,10 +782,14 @@ def test_private_tick_json_and_malformed_call(monkeypatch, capsys):
     assert exc.value.code == 2
 
 
-def test_tick_estate_silencer_never_exports_or_acks(monkeypatch, capsys):
+@pytest.mark.parametrize("fleet_setting", [None, "0", "1"], ids=["default", "off", "on"])
+def test_tick_estate_silencer_never_exports_or_acks(monkeypatch, capsys, fleet_setting):
     from claudlobby.commands.session_export import tick
 
-    monkeypatch.setenv("SESSION_EXPORT_ENABLED", "1")
+    if fleet_setting is None:
+        monkeypatch.delenv("SESSION_EXPORT_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("SESSION_EXPORT_ENABLED", fleet_setting)
     monkeypatch.setenv("PLANE_EMIT_DISABLED", "1")
     assert tick(SimpleNamespace()) == 0
     assert "PLANE_EMIT_DISABLED=1" in capsys.readouterr().out
@@ -941,7 +950,6 @@ def test_interleaved_items_keep_next_session_order_and_each_item_order(world):
 
 
 def test_native_export_evidence_distinguishes_output_empty_and_skipped(tmp_path, monkeypatch):
-    import os
     from claudlobby.commands.session_export import tick
 
     monkeypatch.delenv("PLANE_EMIT_DISABLED", raising=False)
