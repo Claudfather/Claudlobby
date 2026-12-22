@@ -29,7 +29,8 @@ from pathlib import Path
 from .config import FleetConfig
 from .plane.presence import derive_presence
 from .paths import Paths, tmux_socket_for_bot
-from .stop_record import read_stop, unit_installed
+from .claude_signin import signed_out
+from .stop_record import read_stop, stop_evidence, unit_installed
 from .task_work_queries import CurrentWork, read_fleet_work
 from .uptime import _fmt_duration
 
@@ -86,7 +87,7 @@ _SVC_UNDETERMINED = "undetermined"
 @dataclass
 class BotStatus:
     name: str
-    state: str = "unknown"  # idle/working/blocked/offline/unknown/stopped
+    state: str = "unknown"  # idle/working/blocked/signed_out/offline/unknown/stopped
     current_task: str | None = None
     # How many assignments are open: more than one means current_task is the
     # first by state, then latest transition, of several (#2179).
@@ -122,6 +123,8 @@ class BotStatus:
     stopped_since: str | None = None
     stopped_by: str | None = None
     stop_reason: str | None = None
+    # state "signed_out": when Claude first refused this bot's sign-in
+    signed_out_since: str | None = None
     # the live context (#2206): transcript_usage.current_context's answer,
     # tokens None with its reason when the transcript cannot answer; model
     # (#2979) is the same call's, None with them
@@ -448,6 +451,22 @@ def _first_call_of(row: dict | None, session: str | None) -> dict | None:
             "model": data.get("model")}
 
 
+def _recorded_stop(bot_dir: Path, installed: bool | None) -> tuple[str | None, dict]:
+    """#2243 F8: what the stop door's record says of a bot whose session is gone, and the record.
+
+    ``stopped`` takes fleet-pulse's two facts: no ``installed`` unit file (svc_is_registered)
+    and the record. A missing unit with no record is never ``stopped`` (the sweep calls it
+    unit_missing). ``unknown``: the record is damaged, or nobody can tell about the unit (None).
+    None: the record says nothing, so the state stays."""
+    if installed:
+        return None, {}
+    evidence = stop_evidence(bot_dir.resolve())[0]
+    if evidence == "unknown" or (installed is None and evidence == "recorded"):
+        return "unknown", {}
+    record = read_stop(bot_dir)
+    return (None, {}) if installed is None or record is None else ("stopped", record)
+
+
 def collect_fleet_status(
     fleet: FleetConfig,
     paths: Paths,
@@ -561,21 +580,22 @@ def collect_fleet_status(
             bs.state = "unknown"
         else:
             bs.state = "unknown"
-        # #2243 F8: stopped on purpose, not down. fleet-pulse's two facts: no
-        # installed unit file (svc_is_registered) and the stop door's record. A
-        # missing unit with no record is never `stopped` (the sweep calls it
-        # unit_missing), nor is a bot whose session is still up.
-        unenrolled = not bs.tmux_alive and (
-            current_services[bot_id][2] is False if current_services is not None
-            else bool(label) and not unit_installed(label, system=platform.system()))
-        if unenrolled:
-            record = read_stop(bot_dir)
-            if record is not None:
-                bs.state = "stopped"
-                bs.stopped_since, bs.stopped_by, bs.stop_reason = (
-                    value if isinstance(value, str) else None
-                    for value in (record.get("stopped_at"), record.get("by"),
-                                  record.get("reason")))
+        refused = signed_out(bot_dir) if bs.tmux_alive else None
+        if refused is not None:  # its own record, so it holds with the plane unreachable too
+            bs.state, bs.signed_out_since = "signed_out", refused["since"]
+        if not bs.tmux_alive:
+            if current_services is not None:
+                installed = current_services[bot_id][2]
+            else:
+                try:
+                    installed = unit_installed(label, system=platform.system()) if label else None
+                except OSError:
+                    installed = None
+            state, record = _recorded_stop(bot_dir, installed)
+            bs.state = state or bs.state
+            bs.stopped_since, bs.stopped_by, bs.stop_reason = (
+                value if isinstance(value, str) else None
+                for value in (record.get("stopped_at"), record.get("by"), record.get("reason")))
 
         results.append(bs)
 
@@ -586,7 +606,7 @@ def collect_fleet_status(
 
 
 def _health_indicator(bs: BotStatus) -> str:
-    """Single-char health: o healthy, ~ stale, ! blocked, x down, ? not known,
+    """Single-char health: o healthy, ~ stale, ! blocked or signed out of Claude, x down, ? not known,
     - stopped on purpose (#2243)."""
     if bs.state == "stopped":
         return _dim("-")
@@ -597,6 +617,8 @@ def _health_indicator(bs: BotStatus) -> str:
         # never undetermined, so the sentinel is only consulted once we know
         # the unit was not reported active.
         return _yellow("?") if bs.service_undetermined else _red("x")
+    if bs.state == "signed_out":
+        return _red("!")
     if bs.plane_unreachable or bs.work_unavailable or bs.work_unresolved:
         # up by tmux and the service, but the recorded half is unreadable:
         # NOT known healthy (a plane outage read as an all-green fleet is the
@@ -622,7 +644,7 @@ def _state_display(bs: BotStatus) -> str:
         return _green(s)
     if s == "blocked":
         return _yellow(s)
-    if s == "offline" or s == "down":
+    if s in {"offline", "down", "signed_out"}:
         return _red(s)
     if s == "stale" or s == "sampling":
         return _yellow(s)      # the record went quiet / not yet polled -- NOT idle
@@ -826,7 +848,7 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
     hdr = (
         f"  {'':1}  "
         f"{'NAME':<{name_w}}  "
-        f"{'STATE':<8}  "
+        f"{'STATE':<10}  "
         f"{'SVC':<4}  "
         f"{'TMUX':<4}  "
         f"{'HEARTBEAT':<10}  "
@@ -862,7 +884,7 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
         row = (
             f"  {indicator}  "
             f"{_pad(bs.name, name_w)}  "
-            f"{_pad(_state_display(bs), 8)}  "
+            f"{_pad(_state_display(bs), 10)}  "
             f"{_pad(_service_display(bs), 4)}  "
             f"{_pad(_tmux_display(bs), 4)}  "
             f"{_pad(_heartbeat_display(bs), 10)}  "
@@ -903,6 +925,9 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
         summary_parts.append(f"{working} working")
     if blocked:
         summary_parts.append(_yellow(f"{blocked} blocked"))
+    refused = sum(1 for bs in statuses if bs.state == "signed_out")
+    if refused:
+        summary_parts.append(_red(f"{refused} signed out of Claude"))
     lines.append("  " + ", ".join(summary_parts))
 
     return "\n".join(lines) + "\n"
@@ -924,6 +949,8 @@ def format_bot_detail(bs: BotStatus) -> str:
     if bs.state == "stopped":
         lines.append(f"  Stopped:    {_stopped_note(bs)}"
                      + (f" ({bs.stop_reason})" if bs.stop_reason else ""))
+    if bs.state == "signed_out":
+        lines.append(f"  Claude:     signed out since {bs.signed_out_since or 'unknown'}; it needs a new sign-in")
     lines.append(f"  Service:    {_service_display(bs)} ({bs.service_sub})")
     lines.append(f"  Tmux:       {_tmux_display(bs)}")
     lines.append(f"  Heartbeat:  {_heartbeat_display(bs)}"
@@ -993,6 +1020,8 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 "stopped_since": bs.stopped_since,
                 "stopped_by": bs.stopped_by,
                 "stop_reason": bs.stop_reason,
+                # null unless state is "signed_out"
+                "signed_out_since": bs.signed_out_since,
             }
         )
     payload: dict = {"fleet": fleet_name, "bots": bots}

@@ -1,6 +1,6 @@
 ---
 name: fleet-status
-description: "Use when asked how your fleet is doing, or before you dispatch work and need to know which bots are free. Quick health check across your own fleet's bots — session and service observations, reported context-degraded state, who's idle/working/down/unknown."
+description: "Use when asked how your fleet is doing, or before you dispatch work and need to know which bots are free. Quick health check across your own fleet's bots — session and service observations, reported context-degraded state, who's idle/working/stopped/signed out/down/unknown."
 argument-hint: "[bot-name]"
 ---
 
@@ -80,6 +80,8 @@ Bots (from claudlobby fleet status):
   <bot-a>: running (idle)
   <bot-b>: running (working — current task)
   <bot-c>: down (declared, no private session observed)
+  <bot-e>: signed out of Claude since <time> (send it no work; a person must sign in to Claude again)
+  <bot-f>: stopped on purpose since <time> by <who>
   <bot-d>: unknown (which source could not answer)
 ```
 

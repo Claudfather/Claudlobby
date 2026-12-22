@@ -1,6 +1,7 @@
 #!/bin/bash
 # usage-limit-hook.sh — StopFailure and Stop hook (#996): the bot's own record
-# of a usage-limit stop, for keepalive to act on.
+# of a usage-limit stop, for keepalive to act on, and of a Claude sign-in that
+# Claude refused, for every read of the bot's state.
 #
 # Claude Code ends a turn that a claude.ai usage limit stopped with a
 # StopFailure hook whose payload names the error and the limit line itself
@@ -13,11 +14,19 @@
 #   StopFailure, error rate_limit  writes data/.usage-limit: the epoch it ran
 #                                  (line 1) and the limit line (line 2), and
 #                                  records usage_limit_hit on the plane
-#   StopFailure, any other error   leaves the marker as it is: an overloaded
-#                                  or network error says nothing about a limit
-#   Stop                           removes the marker when input reached the
+#   StopFailure, error authentication_failed
+#                                  writes data/.signed-out: the epoch of the
+#                                  first such failure since a turn last
+#                                  succeeded. The file's own time is the newest
+#                                  one's (claudlobby/claude_signin.py reads it)
+#   StopFailure, any other error   leaves both markers as they are: an
+#                                  overloaded or network error says nothing
+#                                  about a limit or a sign-in
+#   Stop                           removes each marker when input reached the
 #                                  session after it was written: a newer turn
 #                                  ended normally, so no limit holds the bot
+#                                  and Claude took its sign-in. A limit does the
+#                                  same to .signed-out: Claude knew the account
 #
 # A Stop alone does not say that: when a limit stops a forked slash command (a
 # skill with context: fork), Claude Code can run Stop hooks too, so this hook
@@ -26,7 +35,7 @@
 # equal times keep the marker. So does a turn that ended normally with no such
 # input since the stop: keepalive passes over the marker after the next tool
 # call, and the next prompt ends it. The look at the marker and its removal,
-# and the write, each hold one lock, on data/ itself: a Stop that judged an
+# and each write, hold one lock, on data/ itself: a Stop that judged an
 # older marker cannot remove a newer one. Without the lock a StopFailure still
 # writes and a Stop removes nothing.
 #
@@ -39,11 +48,11 @@ PLANE_EMIT_CLASS=hook   # a live Claude Code turn waits on its plane record: its
 [ -d "$BOT_DIR/data" ] || exit 0
 PAYLOAD="$(cat 2>/dev/null || true)"
 [ -n "$PAYLOAD" ] || exit 0
-MARKER="$BOT_DIR/data/.usage-limit"
+MARKER="$BOT_DIR/data/.usage-limit"   # .signed-out is written beside it
 # Every turn end runs this hook, and nearly every one is a Stop with no record
 # to clear: answer those without starting python (Claude Code's JSON carries no
 # space after a colon; any other spelling falls through to the parse below).
-if [ ! -e "$MARKER" ]; then
+if [ ! -e "$MARKER" ] && [ ! -e "$BOT_DIR/data/.signed-out" ]; then
     case "$PAYLOAD" in
         *'"hook_event_name":"Stop"'*) exit 0 ;;
     esac
@@ -54,32 +63,48 @@ IFS= read -r -d '' PYPROG <<'PYEOF' || true
 import fcntl, json, os, sys, tempfile, time
 marker = sys.argv[1]
 data = os.path.dirname(marker)
+signed_out = os.path.join(data, ".signed-out")
 try:
     p = json.loads(sys.stdin.read() or "{}")
 except ValueError:
     sys.exit(0)
-event = p.get("hook_event_name")
-if event != "Stop" and (event != "StopFailure" or p.get("error") != "rate_limit"):
+event, error = p.get("hook_event_name"), p.get("error")
+if event != "Stop" and (event != "StopFailure" or error not in ("rate_limit", "authentication_failed")):
     sys.exit(0)
 try:
     fcntl.flock(os.open(data, os.O_RDONLY), fcntl.LOCK_EX)  # held until this process ends
     locked = True
 except OSError:
     locked = False
+if error != "authentication_failed":
+    # Equal times keep a marker; so does an input time or a marker that cannot be read.
+    for path in (marker, signed_out) if event == "Stop" else (signed_out,):
+        try:
+            if locked and os.stat(os.path.join(data, ".turn-input")).st_mtime_ns > os.stat(path).st_mtime_ns:
+                os.unlink(path)
+        except OSError:
+            pass
 if event == "Stop":
+    sys.exit(0)
+
+def write(path, text):
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", dir=data)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(text)
+    os.replace(tmp, path)
+
+if error == "authentication_failed":
+    since = ""
     try:
-        dated = os.stat(os.path.join(data, ".turn-input")).st_mtime_ns
-        if locked and dated > os.stat(marker).st_mtime_ns:
-            os.unlink(marker)
-    except OSError:
+        with open(signed_out) as fh:
+            since = fh.read(32).strip()
+    except (OSError, ValueError):
         pass
+    write(signed_out, "%d\n" % (int(since) if since.isascii() and since.isdigit() else time.time()))
     sys.exit(0)
 text = str(p.get("last_assistant_message") or "").split("\n", 1)[0]
 text = "".join(c for c in text if c.isprintable())[:300]
-fd, tmp = tempfile.mkstemp(prefix=".usage-limit.", dir=data)
-with os.fdopen(fd, "w") as fh:
-    fh.write("%d\n%s\n" % (int(time.time()), text))
-os.replace(tmp, marker)
+write(marker, "%d\n%s\n" % (int(time.time()), text))
 print("hit\t" + text)
 PYEOF
 

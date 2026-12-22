@@ -910,10 +910,10 @@ class TestRecordedStop:
                 "stopped_at": "2026-10-09T20:40:00Z", "stopped_epoch": 1791578400},
                 sort_keys=True) + "\n")
 
-    def _alice(self, mock_fleet, mock_paths):
+    def _alice(self, mock_fleet, mock_paths, sessions=()):
         with (
             patch("claudlobby.status.platform.system", return_value="Linux"),
-            patch("claudlobby.status._check_tmux_sessions", return_value=set()),
+            patch("claudlobby.status._check_tmux_sessions", return_value=set(sessions)),
             patch("claudlobby.status._check_systemd_service", return_value=(False, "dead")),
         ):
             results = collect_fleet_status(mock_fleet, mock_paths)
@@ -928,6 +928,36 @@ class TestRecordedStop:
             "stopped", "bot:test-fleet/bob", "2026-10-09T20:40:00Z", "parked")
         assert "stopped" in format_table([alice], "test-fleet")
 
+    def test_a_damaged_record_is_not_called_a_stop(self, tmp_path, mock_fleet, mock_paths, monkeypatch):
+        self._stage(tmp_path, mock_paths, monkeypatch, record=True, unit=False)
+        (mock_paths.bot_runtime("alice") / "data/.stopped").write_text('{"by": "bot:test-fleet/bob"}')
+        alice, row = self._alice(mock_fleet, mock_paths)
+        assert (alice.state, row["stopped_by"], row["stopped_since"]) == ("unknown", None, None)
+
+    @pytest.mark.parametrize("installed, record, state", [
+        (False, True, "stopped"), (None, True, "unknown"), (True, True, None),
+        (False, False, None), (None, False, None)])
+    def test_a_record_counts_only_when_the_unit_is_known_to_be_gone(
+            self, tmp_path, mock_paths, monkeypatch, installed, record, state):
+        from claudlobby.status import _recorded_stop
+        self._stage(tmp_path, mock_paths, monkeypatch, record=record, unit=False)
+        found, kept = _recorded_stop(mock_paths.bot_runtime("alice"), installed)
+        assert found == state and bool(kept) is (state == "stopped")
+
+    @pytest.mark.parametrize("cannot_tell", ["no label", "refused"])
+    def test_a_unit_nobody_can_tell_about_is_not_a_missing_one(
+            self, tmp_path, mock_fleet, mock_paths, monkeypatch, cannot_tell):
+        import claudlobby.status as status
+        self._stage(tmp_path, mock_paths, monkeypatch, record=True, unit=False)
+        if cannot_tell == "no label":
+            (mock_paths.bot_runtime("alice") / "bot.conf").write_text("")
+        else:
+            def refused(*args, **kwargs):
+                raise PermissionError("a synthetic refusal")
+            monkeypatch.setattr(status, "unit_installed", refused)
+        alice, row = self._alice(mock_fleet, mock_paths)
+        assert (alice.state, row["stopped_by"], row["stopped_since"]) == ("unknown", None, None)
+
     def test_a_missing_unit_with_no_record_is_not_stopped(self, tmp_path, mock_fleet, mock_paths, monkeypatch):
         self._stage(tmp_path, mock_paths, monkeypatch, record=False, unit=False)
         alice, row = self._alice(mock_fleet, mock_paths)
@@ -937,6 +967,16 @@ class TestRecordedStop:
         self._stage(tmp_path, mock_paths, monkeypatch, record=True, unit=True)
         alice, row = self._alice(mock_fleet, mock_paths)
         assert alice.state != "stopped" and row["stopped_by"] is None
+
+    def test_a_refused_claude_sign_in_is_named_while_the_session_is_up(self, tmp_path, mock_fleet, mock_paths, monkeypatch):
+        self._stage(tmp_path, mock_paths, monkeypatch, record=False, unit=True)
+        (mock_paths.bot_runtime("alice") / "data/.signed-out").write_text("1791578400\n")
+        alice, row = self._alice(mock_fleet, mock_paths, sessions={"alice"})
+        assert (row["state"], row["signed_out_since"]) == ("signed_out", "2026-10-09T20:40:00Z")
+        assert "1 signed out of Claude" in format_table([alice], "test-fleet")
+        assert "it needs a new sign-in" in format_bot_detail(alice)
+        alice, row = self._alice(mock_fleet, mock_paths)  # its session is gone: that comes first
+        assert row["signed_out_since"] is None and row["state"] != "signed_out"
 
 
 # -- each bot's live context (#2206) -------------------------------------------

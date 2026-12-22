@@ -216,6 +216,10 @@ def test_config_explain_names_the_role_default_of_remote_control(world, capsys, 
     text = ["--root", str(paths.root), "--fleet", "acme", "config", "explain"]
     assert main([*text, "bot.remote_control", "--bot", "helper"]) == 0
     assert "bot.remote_control: set from role default (fleet.manager)" in capsys.readouterr().out
+    # The role a bot signs its GitHub posts with follows fleet.manager the same way.
+    assert main([*argv, "bot.role", "--bot", "helper"]) == 0
+    result = json.loads(capsys.readouterr().out)["data"]
+    assert (result["source"], result["declaration"], result["state"]) == ("role_default", "fleet.manager", "set")
 
     manifest.write_text(two_bots + "      remote_control: true\n")
     assert main([*argv, "bot.remote_control", "--bot", "helper"]) == 0

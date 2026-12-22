@@ -284,6 +284,35 @@ def read_fleet_events(root, *, allow_absent=False):
         for row in rows)
 
 
+def socket_misses(root):
+    """Why each door under <root> that tried the daemon had to stage, oldest first."""
+    log = Path(root) / "state/plane/.socket-arms"
+    return [row.split("\t")[5] for row in log.read_text().splitlines()] if log.exists() else []
+
+
+def replay_staged(root, *, served_after=None):
+    """Record what the doors under <root> staged, as a daemon's next start does.
+    A door that waits out its one-second deadline stages its batch, and so do the
+    doors in the cooldown that follows. A fixture that stops its daemon beats the
+    replay that would record them, so it calls this before a test reads rows.
+
+    A fixture that served a daemon passes how many misses preceded it. Only a
+    slow daemon may cause one after that: a door that could not reach the daemon,
+    or was refused, must not pass because its batch is replayed here."""
+    if served_after is not None:
+        misses = socket_misses(root)[served_after:]
+        assert set(misses) <= {"timeout"}, misses
+    if not any((Path(root) / "state/plane/staged").glob("*.batch")):
+        return
+    from claudlobby.plane.daemon import PlaneDaemon
+    daemon = PlaneDaemon(root)
+    try:
+        report = daemon._replay_staged()
+        assert not report.error and not report.quarantined and not report.spooled, report
+    finally:
+        daemon.writer.close()
+
+
 class ScratchPlaneEnv:
     """Couple a recording opt-in to storage and transports owned by pytest."""
 

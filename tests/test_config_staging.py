@@ -172,8 +172,8 @@ def test_host_plan_probes_shared_vault_once_and_refreshes_next_request(staging_c
         manifest.write_text(manifest.read_text().replace("    channels: []\n",
             f"    channels: []\n    claudron_vault_path: {vault}\n"))
     actual_which = validator.shutil.which
-    monkeypatch.setattr(validator.shutil, "which", lambda exe:
-        "/fake/claudron" if exe == "claudron" else actual_which(exe))
+    monkeypatch.setattr(validator.shutil, "which", lambda exe, *args, **kwargs:
+        "/fake/claudron" if exe == "claudron" else actual_which(exe, *args, **kwargs))
     calls = []
     def run(argv, **kwargs):
         calls.append(argv)
@@ -839,7 +839,9 @@ def test_stage_renders_bots_timers_and_host_guards_without_live_writes(staging_c
     assert "Bash(echo *)" in settings["permissions"]["allow"]
     assert "Skill(stage-skill)" in settings["permissions"]["allow"]
     tools = changes[worker / "tools"]
-    assert _files(plan, tools) == {"stage-tool.sh": f"#!/bin/sh\necho '{worker}/data'\n".encode()}
+    staged_tools = _files(plan, tools)  # the declared tool, and the composer's gh wrapper and signature
+    assert set(staged_tools) == {"stage-tool.sh", "gh", "github-signature.json"}
+    assert staged_tools["stage-tool.sh"] == f"#!/bin/sh\necho '{worker}/data'\n".encode()
     assert tools.after["files"]["stage-tool.sh"]["mode"] == 0o755
     skills = _files(plan, changes[worker / ".claude/skills"])
     assert skills["stage-skill/SKILL.md"] == (case.root / "library/skills/stage-skill/SKILL.md").read_bytes()

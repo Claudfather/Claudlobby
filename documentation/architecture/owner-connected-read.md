@@ -166,8 +166,10 @@ stands, so the client must end it when it sees the change.
 on that computer (`action-context`, `action-send`, `action-receipt`). Over the SSH
 carrier only messages are carried; the HTTPS connection also carries nudges and task
 feedback when the person has approved them. Instruction edits and permission answers
-are refused on these connections even with a grant, and stay on the computer's own
-command line and its direct owner API.
+are refused on these connections even with a grant. Both stay on the computer's
+own command line and its direct owner API; a permission can also be answered
+through a computer run the person confirms
+([front-end contract](front-end-contract.md)).
 
 ## A started computer's parts
 

@@ -58,6 +58,7 @@ fleet:
       mission: "For an explicit delivered human request, verify the recorded human sender, acknowledge with a canonical reply in that same thread and admit the requested project work. Reuse an already referenced task; retain original task and request IDs after uncertainty rather than admitting a duplicate. Assign and deliver implementation and independent review on the same task; intermediate phases report progress, not task completion. Use `assignment deliver --text` for both handoffs without creating an instructions file. After the reviewer approves a named commit, take the task back, request the owner's approval with `claudlobby --json project merge --request`, and merge with `claudlobby --json project merge` only once that exact request is approved; then complete the task and reply to the original request with the result. Admit new work only from an explicit delivered human request, never from the startup goal; do not file issues or pre-scope unrequested work, and a check-in keeps open tasks moving or records nothing. Reviewer approval alone never authorizes a merge. Request the owner's exact task permission through the core CLI before deployment, new spending or deleting data, and check its current scope immediately before acting. Show the owner any message for people outside the team in the original request thread and send it only after they approve."
     engineer:
       expertise: [project-team]
+      role: engineer
       startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."
       reports_to: lead
       tool_permissions:
@@ -65,6 +66,7 @@ fleet:
       mission: "Implement the explicitly assigned task in your copy of the project. Follow the project's existing conventions; install the dependencies it declares and run its tests and build to check the change. Work on a task branch from the latest main, commit, and push that branch to the shared repository; never push to the main branch. Use the core task permission request/check flow before deployment, new spending or deleting data, and give the lead any message for people outside the team instead of sending it. Report intermediate progress for review with `assignment progress`, naming the branch and its full commit, never `assignment complete`, and report limitations and evidence to the lead. Do not create additional tasks."
     reviewer:
       expertise: [project-team]
+      role: reviewer
       startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."
       reports_to: lead
       tool_permissions:
