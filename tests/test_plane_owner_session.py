@@ -23,6 +23,16 @@ def test_root_without_current_session_is_a_plain_refusal(browser, method, expire
     assert client.get('/api/tasks').status_code == 403
 
 
+def test_a_session_finds_no_page(browser):
+    _, client, store, _, _ = browser
+    _pair_locally(client, store)
+    assert _post(client, 'login').status_code == 200
+    assert client.get('/api/tasks').status_code == 200
+    for path in ['/', '/index.html', '/app.js', '/api-client.js']:
+        response = client.get(path, follow_redirects=False)
+        assert response.status_code == 404 and response.headers['cache-control'] == 'no-store'
+
+
 @pytest.mark.parametrize('headers', [{'Host': 'other.example.test'},
     {'Origin': 'https://other.example.test'}])
 def test_root_boundary_refusal_is_never_redirected(browser, headers):
