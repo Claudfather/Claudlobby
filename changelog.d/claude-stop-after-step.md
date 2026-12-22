@@ -13,10 +13,9 @@ conversation is being compacted, or its screen can't be read. There is no time l
 - Nothing restarts, reloads or prompts a bot that is stopping, new messages to it are refused, and a stop pressed while
   a start or a restart is on its way wins, for a whole team's start too.
 - `bot status` and `fleet status` show a stop that waits: who asked, since when, what it waits for, and whether the
-  every-minute job has stopped looking at the bot.
-- `presence` carries `stopping_since`, `stopping_by`, `stopping_waits_for`, `stopping_waits_on` and
+  every-minute job has stopped looking at the bot. They say so too when that stop can't be read.
+- `presence` carries `stopping` (`waiting` or `unreadable`), `stopping_since`, `stopping_by`, `stopping_waits_for`, `stopping_waits_on` and
   `stopping_looked_at`.
-
 - A lead may take back a stop that a bot asked for, and never one that a person asked for.
 
 While an update replaces Claudlobby itself every command is refused, as before; a stop pressed then is not recorded.

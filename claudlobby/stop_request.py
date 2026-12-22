@@ -152,28 +152,26 @@ def read_request(root: Path, label: str) -> StopRequest | None:
     return _read(request_path(root, label))
 
 
-def pending_labels(root: Path) -> list[str]:
-    """Every bot with a request, from the folder: a bot whose stop was cut short may
-    have no service left to be found by."""
+#: A stop is on record and cannot be read: never carried out, while messages to the bot
+#: are still refused, so every view has to say it.
+UNREADABLE = "unreadable"
+
+
+def on_record(root: Path, bot_dir: Path) -> StopRequest | str | None:
+    """The stop that waits for this bot, ``UNREADABLE``, or None, for the views. Found by
+    the name a sender looks for (lib-common.sh, stop_is_waiting)."""
+    from .paths import tmux_socket_for_bot
+
     try:
-        names = os.listdir(Path(root) / "state/stop-requests")
-    except FileNotFoundError:
-        return []
-    labels = (name.removesuffix(".json") for name in names if name.endswith(".json"))
-    return sorted(label for label in labels if _LABEL.fullmatch(label))
-
-
-def pending(root: Path) -> list[StopRequest]:
-    """Every stop on record that can be read, for the views."""
-    found = []
-    for label in pending_labels(root):
-        try:
-            request = read_request(root, label)
-        except StopRequestError:
-            continue
-        if request is not None:
-            found.append(request)
-    return found
+        label = tmux_socket_for_bot(Path(bot_dir))
+    except ValueError:
+        return None
+    if not label:
+        return None
+    try:
+        return read_request(root, label)
+    except StopRequestError:
+        return UNREADABLE
 
 
 #: What a stop waits for, in words.
@@ -209,6 +207,11 @@ def waiting_line(*, since: str, by: str, now: bool, waits_for: str | None, waits
     """One stop that waits, in the words every command uses for it."""
     why = f"{waits_on}, which it started, is still running" if waits_on else _WORDS[waits_for]
     return f"stopping {'as soon as it can' if now else 'after this step'} (asked {since} by {by}): {why}."
+
+
+def unreadable_line(bot: str) -> str:
+    return (f"a stop is on record here but can't be read; run bot stop {bot} --cancel to clear it, "
+            "or --now to stop it. Until then new messages to it are refused.")
 
 
 def waiting_hints(bot: str, *, now: bool, waits_for: str | None, nobody: bool) -> tuple[str, ...]:

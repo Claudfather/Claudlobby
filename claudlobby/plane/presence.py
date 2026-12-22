@@ -34,7 +34,7 @@ import json
 from dataclasses import dataclass
 from datetime import datetime
 
-from ..stop_request import iso
+from ..stop_request import UNREADABLE, iso
 from ..turn_marks import CANT_TELL, NONE, step
 
 # 3 keepalive ticks: a recording quiet this long has stopped being current.
@@ -71,8 +71,11 @@ class Presence:
     stopped_by: str | None = None
     signed_out_since: str | None = None   # with `signed_out` only: the first refusal
     step: str = CANT_TELL                 # in the middle of a step: running | none | cant_tell
-    # Only while a stop waits for the step to end (stop_request.py): since when, who asked,
-    # what it waits for (a background command by its program's name) and the last look.
+    # Only while a stop waits for the step to end (stop_request.py): `waiting`, since when, who
+    # asked, what it waits for (a background command by its program's name) and the last look.
+    # `unreadable`, with the rest null: one is on record that cannot be read, so nothing
+    # carries it out while messages to the bot are refused.
+    stopping: str | None = None
     stopping_since: str | None = None
     stopping_by: str | None = None
     stopping_waits_for: str | None = None
@@ -104,8 +107,8 @@ def derive_presence(heartbeats, live_panes, *, now, stops=None, signed_out=None,
       found. ``step`` comes from them and the pane, beside the verdict, and never
       changes it. ``down`` is no proof that nothing runs, since a look that timed
       out reads the same: only a recorded stop is, and any other is ``cant_tell``.
-    stopping: ``{alias: stop_request.StopRequest}`` for the bots with a stop that
-      waits. The verdict stays what it is: the bot is still at work.
+    stopping: ``{alias: stop_request.on_record(...)}`` for the bots with a stop that
+      waits, or one that cannot be read. The verdict stays what it is: the bot is still at work.
     now: a timezone-aware datetime (the caller's clock — injected, never
       read here, so the function stays pure and testable).
 
@@ -189,7 +192,8 @@ def derive_presence(heartbeats, live_panes, *, now, stops=None, signed_out=None,
             signed_out_since=signed_out[alias]["since"] if presence == "signed_out" else None,
             step=NONE if presence == "stopped" else step(
                 marks.get(alias, (CANT_TELL, 0)), panes.get(alias, {}), now.timestamp()),
-            **({} if waits is None else {
+            **({} if waits is None else {"stopping": UNREADABLE} if waits == UNREADABLE else {
+                "stopping": "waiting",
                 "stopping_since": iso(waits.requested_ns), "stopping_by": waits.by,
                 "stopping_waits_for": waits.waits_for, "stopping_waits_on": waits.waits_on,
                 "stopping_looked_at": iso(waits.looked_ns)})))

@@ -95,11 +95,17 @@ def test_a_stop_that_waits_is_said_beside_the_verdict(live, stop, said):
     rows = [derive_presence([_hb(BOT, "BUSY")], [_pane("f", "erlich", live)], now=NOW, stopping=stopping,
                             stops={BOT: stop} if stop else {})[0] for stopping in ({BOT: waits}, {})]
     assert rows[0].presence == rows[1].presence
+    assert [r.stopping for r in rows] == ["waiting" if said else None, None]
     said_of = [(r.stopping_since, r.stopping_by, r.stopping_waits_for, r.stopping_waits_on, r.stopping_looked_at)
                for r in rows]
     assert said_of[0] == (("1970-01-01T00:01:00Z", "operator", "background_command", "npm", "1970-01-01T00:02:00Z")
                           if said else (None,) * 5)
     assert said_of[1] == (None,) * 5
+
+
+def test_a_stop_that_cannot_be_read_is_said_as_that():
+    (r,) = derive_presence([_hb(BOT, "IDLE")], [_pane("f", "erlich", "up")], now=NOW, stopping={BOT: "unreadable"})
+    assert (r.presence, r.stopping, r.stopping_since, r.stopping_waits_for) == ("idle", "unreadable", None, None)
 
 
 @pytest.mark.parametrize("heartbeat, live, presence", [

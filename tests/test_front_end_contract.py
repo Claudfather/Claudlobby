@@ -398,6 +398,8 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         stop_request.looked(busy, label, request_id="1", waits_for="background_command", waits_on="npm",
                             now_ns=(NOW - 20) * 10**9)
         ask(read, "a-bot-that-is-stopping", "presence" + here)
+        stop_request.request_path(busy, label).write_text("{")
+        ask(read, "a-bot-whose-stop-cannot-be-read", "presence" + here)
         stop_request.cancel(busy, label, by="operator")
         (marks / "engineer/data/.turn-open").unlink()
         refused = marks / "engineer/data/.signed-out"

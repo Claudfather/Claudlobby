@@ -62,6 +62,7 @@ In the setup cases that can't be read, the test damages the computer's real file
 | A failed task | `failed` in `reads/task`; the "Publish the site" card in `reads/tasks` |
 | A bot Claude has signed out | `a-bot-signed-out-of-claude` in `reads/presence` |
 | A bot that finishes its step and then stops | `a-bot-that-is-stopping` in `reads/presence` |
+| A bot whose waiting stop can't be read | `a-bot-whose-stop-cannot-be-read` in `reads/presence` |
 | A bot or a team stopped on purpose | `a-team-stopped-on-purpose` in `reads/presence` |
 | A bot or a team that isn't running and wasn't stopped | the reviewer in `a-team-at-work`, and `a-team-that-crashed`, in `reads/presence`; `a-team-that-stopped` in `setup/state` |
 | A waiting question | `question` in `reads/task`; "List the shop's opening hours" in `reads/tasks` |
@@ -302,13 +303,15 @@ out. A team is stopped when every one of its bots is `stopped`. The reason someb
 purpose: it is private text, and `bot status` on the computer shows it.
 
 **Stopping.** `bot stop` lets a bot finish its step first, and `bot stop --now` does not. While a stop waits, `presence`
-stays what it is and five fields say so: `stopping_since` and `stopping_by` (named as in `stopped_by`),
-`stopping_waits_for`, `stopping_waits_on` (the program's name when that is a command left running, and null when it
-isn't known) and `stopping_looked_at`, the last try. All five are null for every other bot. It waits as long as it
-takes: show how long it has waited, with "Stop now" and "Keep running" (`bot stop --cancel`) beside it. The computer
-tries again every minute, so when `stopping_looked_at` is much older than that, say that nothing on the computer will
-finish the stop. New messages to a stopping bot are refused. A step somebody cancelled by hand in the bot's own window
-counts as a step until the bot's next one ends, so offer "Stop now" from the start. While an update replaces
+stays what it is, `stopping` is `waiting`, and five fields say more: `stopping_since` and `stopping_by` (named as in
+`stopped_by`), `stopping_waits_for`, `stopping_waits_on` (the program's name when that is a command left running, and
+null when it isn't known) and `stopping_looked_at`, the last try. All six are null for every other bot. It waits as long
+as it takes: show how long it has waited, with "Stop now" and "Keep running" (`bot stop --cancel`) beside it. The
+computer tries again every minute, so when `stopping_looked_at` is much older than that, say that nothing on the
+computer will finish the stop. New messages to a stopping bot are refused. When `stopping` is `unreadable`, a stop is on
+record that can't be read: nothing carries it out, the other five are null, and messages are refused all the same, so
+say so and offer "Keep running" and "Stop now", which both clear it. A step somebody cancelled by hand in the bot's own
+window counts as a step until the bot's next one ends, so offer "Stop now" from the start. While an update replaces
 Claudlobby itself every command is refused, a stop too: nothing is recorded, so offer the button again.
 
 Three records are easy to misread. `expected_by` is the due time on record, and nothing says whether somebody
@@ -347,6 +350,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `provider.state`, `provider.link` | `linked`, `not_linked`; `available`, `not_here` |
 | `provider.signin.phase` | `approved` (no try yet, and `state` is null), `waiting`, `ended`; there is no `signin` without a link approval |
 | a sign-in's `state` | `starting`, `waiting`, `connected`, `cancelled`, *`needs_attention`*, *`unknown`* |
+| `stopping` | null, `waiting`, `unreadable` |
 | `stopping_waits_for` | null, *`step`*, *`queued_message`*, *`background_command`*, *`compaction`*, *`unsent_message`* (a message sits in its box), *`unreadable_screen`*, *`other_command`* and *`update`* (it comes after them). Null while a stop waits means nobody has looked yet. |
 | a sign-in's `reason` | null, `effect_uncertain`, *`timeout`*, *`interrupted`*, *`service_stopped`*, *`provider_failed`*, *`child_quiet_unproven`*, *`credential_already_present`*, *`storage_uncertain`*, and more for a computer that isn't as it should be: word those by `state` |
 | `team.state` in `setup/state` | `none`, `launch_unfinished` (a team is being set up, or that stopped before its end or can't be read), *`approved`* (the older guided setup only). A project change doesn't alter it. |

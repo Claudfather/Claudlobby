@@ -126,7 +126,7 @@ class BotStatus:
     stop_reason: str | None = None
     # the stop that waits for this bot's step to end (bot_stop.py), and whether the
     # every-minute job, which would finish it, has stopped looking
-    stopping: stop_request.StopRequest | None = None
+    stopping: stop_request.StopRequest | str | None = None  # or stop_request.UNREADABLE
     stopping_nobody_looks: bool = False
     # state "signed_out": when Claude first refused this bot's sign-in
     signed_out_since: str | None = None
@@ -526,8 +526,6 @@ def collect_fleet_status(
     work_unavailable = work_unavailable or plane_unreachable
 
     results: list[BotStatus] = []
-    stopping = {request.bot: request for request in stop_request.pending(paths.root)
-                if request.fleet == fleet.name}
 
     for bot_id in bots:
         bs = BotStatus(name=bot_id)
@@ -604,8 +602,10 @@ def collect_fleet_status(
                 value if isinstance(value, str) else None
                 for value in (record.get("stopped_at"), record.get("by"), record.get("reason")))
 
-        if bs.state != "stopped" and bot_id in stopping:
-            bs.stopping, bs.stopping_nobody_looks = stopping[bot_id], stop_request.nobody_looks(bot_dir)
+        if bs.state != "stopped":
+            bs.stopping = stop_request.on_record(paths.root, bot_dir)
+            bs.stopping_nobody_looks = (isinstance(bs.stopping, stop_request.StopRequest)
+                                        and stop_request.nobody_looks(bot_dir))
 
         results.append(bs)
 
@@ -960,6 +960,8 @@ def _stopped_note(bs: BotStatus) -> str:
 def _stopping_note(bs: BotStatus) -> str:
     """The stop that waits, as `bot stop` said it."""
     stop = bs.stopping
+    if stop == stop_request.UNREADABLE:
+        return stop_request.unreadable_line(bs.name)
     return stop_request.waiting_line(since=stop_request.iso(stop.requested_ns), by=stop.by,
                                      now=stop.mode == stop_request.NOW, waits_for=stop.waits_for,
                                      waits_on=stop.waits_on)
@@ -976,9 +978,10 @@ def format_bot_detail(bs: BotStatus) -> str:
                      + (f" ({bs.stop_reason})" if bs.stop_reason else ""))
     if bs.stopping is not None:
         lines.append(f"  Stopping:   {_stopping_note(bs)}")
-        lines += [f"              {hint}" for hint in stop_request.waiting_hints(
-            bs.name, now=bs.stopping.mode == stop_request.NOW, waits_for=bs.stopping.waits_for,
-            nobody=bs.stopping_nobody_looks)]
+        if bs.stopping != stop_request.UNREADABLE:
+            lines += [f"              {hint}" for hint in stop_request.waiting_hints(
+                bs.name, now=bs.stopping.mode == stop_request.NOW, waits_for=bs.stopping.waits_for,
+                nobody=bs.stopping_nobody_looks)]
     if bs.state == "signed_out":
         lines.append(f"  Claude:     signed out since {bs.signed_out_since or 'unknown'}; it needs a new sign-in")
     lines.append(f"  Service:    {_service_display(bs)} ({bs.service_sub})")
@@ -1015,7 +1018,7 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
     """JSON output for scripting."""
     bots = []
     for bs in statuses:
-        stop = bs.stopping
+        stop = bs.stopping if isinstance(bs.stopping, stop_request.StopRequest) else None
         bots.append(
             {
                 "name": bs.name,
@@ -1052,7 +1055,8 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 "stopped_by": bs.stopped_by,
                 "stop_reason": bs.stop_reason,
                 # The stop that waits for its step to end, as `presence` names it;
-                # null for every other bot.
+                # null for every other bot, and all but `stopping` when it is `unreadable`.
+                "stopping": "waiting" if stop else bs.stopping,
                 "stopping_since": stop and stop_request.iso(stop.requested_ns),
                 "stopping_by": stop and stop.by,
                 "stopping_now": stop and stop.mode == stop_request.NOW,

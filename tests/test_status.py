@@ -932,8 +932,8 @@ class TestRecordedStop:
         from claudlobby import stop_request
         self._stage(tmp_path, mock_paths, monkeypatch, record=False, unit=True)
         (mock_paths.root / "state").mkdir(exist_ok=True)
-        for team, bot in ((mock_fleet.name, "alice"), ("another", "bob")):
-            stop_request.ask(mock_paths.root, f"com.{team}.{bot}", request_id="1", fleet=team, bot=bot,
+        for label, bot in (("com.test.alice", "alice"), ("com.another.bob", "bob")):
+            stop_request.ask(mock_paths.root, label, request_id="1", fleet="f", bot=bot,
                              mode="after_step", by="operator", now_ns=60 * 10**9)
         alice, row = self._alice(mock_fleet, mock_paths, sessions=["alice"])
         assert (row["stopping_since"], row["stopping_by"], row["stopping_now"]) == (
@@ -944,6 +944,13 @@ class TestRecordedStop:
         with patch("claudlobby.status._check_tmux_sessions", return_value=set()):
             others = [bs.name for bs in collect_fleet_status(mock_fleet, mock_paths) if bs.stopping]
         assert others == ["alice"]  # never another team's bot of the same name
+
+        stop_request.request_path(mock_paths.root, "com.test.alice").write_text("{")
+        alice, row = self._alice(mock_fleet, mock_paths, sessions=["alice"])
+        assert (row["stopping"], row["stopping_since"], row["stopping_nobody_looks"]) == ("unreadable", None, None)
+        for shown in (format_table([alice], "test-fleet"), format_bot_detail(alice)):
+            assert ("a stop is on record here but can't be read; run bot stop alice --cancel to clear it, "
+                    "or --now to stop it") in shown
 
         self._stage(tmp_path, mock_paths, monkeypatch, record=True, unit=False)
         monkeypatch.setenv("HOME", str(tmp_path / "empty"))

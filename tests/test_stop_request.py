@@ -23,13 +23,13 @@ def ask(root, request_id="one", *, by="operator", mode=AFTER_STEP, at=100, reaso
                             mode=mode, by=by, reason=reason, now_ns=at)
 
 
-def test_a_request_reads_back_whole_and_is_listed_by_its_file(root):
-    assert stop_request.read_request(root, LABEL) is None and stop_request.pending_labels(root) == []
+def test_a_request_reads_back_whole_beside_another_bots(root):
+    assert stop_request.read_request(root, LABEL) is None
     asked = ask(root, reason="parked until the review lands")
     assert stop_request.read_request(root, LABEL) == asked
     assert (asked.mode, asked.by, asked.begun, asked.waits_for) == (AFTER_STEP, "operator", False, None)
     ask(root, "two", label="com.example.other")
-    assert stop_request.pending_labels(root) == ["com.example.other", LABEL]
+    assert stop_request.read_request(root, "com.example.other").request_id == "two"
     folder = stop_request.request_path(root, LABEL).parent
     assert folder.stat().st_mode & 0o777 == 0o700
     assert sorted(path.name for path in folder.iterdir()) == ["com.example.other.json", LABEL + ".json"]
@@ -67,7 +67,7 @@ def test_a_stop_that_has_begun_cannot_be_cancelled_and_one_cancelled_cannot_begi
     begun = stop_request.begin(root, LABEL, request_id="one", mode=AFTER_STEP)
     assert begun.begun and stop_request.cancel(root, LABEL, by="operator") == ("begun", begun)
     # Cut short here: the request is still found, begun, under the same ID.
-    assert stop_request.pending_labels(root) == [LABEL]
+    assert stop_request.read_request(root, LABEL) == begun
     assert stop_request.begin(root, LABEL, request_id="one", mode=AFTER_STEP) == begun
     assert stop_request.finish(root, LABEL, request_id="one") is True
     assert stop_request.finish(root, LABEL, request_id="one") is False
@@ -175,7 +175,11 @@ def test_a_request_that_cannot_be_trusted_is_never_carried_out_and_can_be_replac
                 lambda: ask(root, "two", by=LEAD)):
         with pytest.raises(StopRequestError):
             act()
-    assert stop_request.pending_labels(root) == [LABEL]  # still seen, so it can be shown
+    bot = root / "worker"
+    bot.mkdir()
+    assert stop_request.on_record(root, bot) is None  # a bot with no name of its own
+    (bot / "bot.conf").write_text(f"BOT_SERVICE={LABEL}\n")
+    assert stop_request.on_record(root, bot) == stop_request.UNREADABLE
     assert ask(root, "two").request_id == "two"
     assert stop_request.read_request(root, LABEL).request_id == "two"
 
@@ -184,7 +188,7 @@ def test_a_person_can_cancel_a_request_that_cannot_be_read(root):
     ask(root)
     stop_request.request_path(root, LABEL).write_text("{")
     assert stop_request.cancel(root, LABEL, by="operator") == ("cancelled", None)
-    assert stop_request.pending_labels(root) == []
+    assert stop_request.read_request(root, LABEL) is None
 
 
 @pytest.mark.parametrize("label", ["", "../worker", ".hidden", "a/b", "a\nb", None])

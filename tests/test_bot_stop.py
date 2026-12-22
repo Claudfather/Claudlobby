@@ -320,6 +320,15 @@ def test_status_shows_a_waiting_stop_in_the_same_words(worker, capsys):
     assert "stopping as soon as it can" in now and "--now" not in now
 
 
+@pytest.mark.parametrize("flag, left", [("--cancel", []), ("--now", ["stop"])])
+def test_a_stop_that_cannot_be_read_is_ended_as_the_status_says(worker, flag, left):
+    worker.ask()
+    stop_request.request_path(worker.root, LABEL).write_text("{")
+    assert stop_request.on_record(worker.root, worker.dir) == stop_request.UNREADABLE
+    worker.call("bot", "stop", "worker", flag)
+    assert worker.request() is None and worker.native.actions == left
+
+
 def test_the_minute_job_carries_out_its_own_teams_stops_and_restarts_none_of_them(tmp_path):  # noqa: F811
     """From the folder of stops, so also for a bot whose service is already gone."""
     native = tmp_path / "native"
