@@ -92,6 +92,23 @@ class TestSixResults:
         answer = one(found, "RAILWAY_TOKEN")
         assert answer.result == "no_answer" and "URLError" in answer.detail
 
+    @pytest.mark.parametrize("broken", [
+        {"kind": "http"},
+        {"kind": "http", "request": "GET http://127.0.0.1:9/x", "status_page": {"component": "API"}},
+        {"kind": "http", "request": "GET http://[bad/x"},
+    ])
+    def test_a_row_that_cannot_be_read_fails_only_its_own_key(self, estate, fake, broken):
+        fake.on("POST", "/railway/graphql", body={"data": {"me": {"email": "x"}}})
+        rows = table(fake)
+        rows["example"] = {"TOKEN": kc.Row("example", "TOKEN", False, broken)}
+        estate.table = rows
+        estate.add("manager", RAILWAY, decl("TOKEN", "integration/example"),
+                   levels={"RAILWAY_TOKEN": ("tok-123456", "fleet"), "TOKEN": ("tok-abcdef", "fleet")})
+        found = estate.check()
+        assert one(found, "RAILWAY_TOKEN").result == "works"
+        answer = one(found, "TOKEN")
+        assert answer.checked and answer.result in {"unknown", "no_answer"}
+
     def test_a_request_that_outlasts_its_timeout_is_no_answer(self, estate, fake, monkeypatch):
         monkeypatch.setattr(kc, "TIMEOUT_S", 0.3)
 
@@ -481,18 +498,20 @@ class TestGhSignIn:
 
     def test_only_the_computers_sign_in_is_sent(self, estate, fake, tmp_path, monkeypatch):
         """#1377, for `host credentials check` and `host doctor --live` alike: a token
-        only in the caller's shell, and a bot's own tools/gh first on PATH, are not
-        the computer's sign-in, and neither reaches GitHub."""
-        installed, tools = tmp_path / "installed", tmp_path / "tools"
-        for folder, said in ((installed, '${GH_TOKEN:-${GITHUB_TOKEN:-' + PAT + '}}'),
-                             (tools, "ghs_the_bots_own_login")):
-            folder.mkdir()
-            (folder / "gh").write_text(f'#!/bin/sh\nprintf "%s" "{said}"\n')
+        or a gh profile only in the caller's shell, and a bot's own tools/gh first on
+        PATH, are not the computer's sign-in, and none of them reaches GitHub."""
+        tools = estate.root / "local/f/runtime/bots/manager/tools"
+        installed = tmp_path / "an-unusual-folder"
+        shell = "$GH_CONFIG_DIR$GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN"
+        for folder, said in ((tools, "echo ghs_the_bots_own_login"),
+                             (installed, f'[ -z "{shell}" ] && echo {PAT} || echo ghp_from_the_shell')):
+            folder.mkdir(parents=True)
+            (folder / "gh").write_text(f"#!/bin/sh\n{said}\n")
             (folder / "gh").chmod(0o755)
-        monkeypatch.setattr(kc, "_SEARCH_PATH", str(installed))
-        monkeypatch.setenv("PATH", os.pathsep.join([str(tools), os.environ["PATH"]]))
-        monkeypatch.setenv("GH_TOKEN", "ghp_only_in_the_shell")
-        monkeypatch.setenv("GITHUB_TOKEN", "ghp_also_only_in_the_shell")
+        monkeypatch.setenv("PATH", os.pathsep.join([str(tools), str(installed), os.environ["PATH"]]))
+        for name in ("GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+                     "GITHUB_ENTERPRISE_TOKEN"):
+            monkeypatch.setenv(name, "only-in-the-shell")
         fake.on("GET", r"/gh/user/repos\?per_page=1", body=[{"id": 1}])
         self.project_bot(estate)
         assert one(estate.check(gh=kc._FIND), kc.SIGN_IN).result == "works"

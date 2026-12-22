@@ -144,6 +144,7 @@ class Estate:
         self.fake = fake
         self.home = tmp_path / "home"
         self.home.mkdir()
+        self.root = tmp_path / "root"
         monkeypatch.setenv("HOME", str(self.home))
         self.bots: dict[str, BotConfig] = {}
         self.needs: dict[str, list] = {}
@@ -173,6 +174,6 @@ class Estate:
         manager = "manager" if "manager" in self.bots else sorted(self.bots)[0]
         fleet = FleetConfig(name="f", manager=manager, service_prefix="t", bots=self.bots,
                             telegram_group_chat_id=self.chat, fleet_pulse=self.pulse)
-        return kc.check_fleet(SimpleNamespace(), fleet, endpoints=endpoints(self.fake),
+        return kc.check_fleet(SimpleNamespace(root=self.root), fleet, endpoints=endpoints(self.fake),
                               table=self.table or table(self.fake), resolve=self.resolve, gh=gh,
                               **kwargs)

@@ -85,11 +85,11 @@ _DEGRADED = frozenset({"degraded_performance", "partial_outage", "major_outage",
 _SEARCH_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 #: ``check_fleet``'s default for ``gh``: look for it on the search path.
 _FIND = object()
-#: What ``gh`` reads before its own sign-in. The check tests the computer's
-#: sign-in, so none of these reaches it: a token that is only in the caller's
-#: shell is never sent (#1377).
-_GH_TOKEN_VARS = frozenset({"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
-                            "GITHUB_ENTERPRISE_TOKEN"})
+#: What in a shell makes ``gh`` answer for another login than the computer's
+#: sign-in, which is what the check tests: none of these reaches it, and a token
+#: that is only in the caller's shell is never sent (#1377).
+_GH_SHELL_VARS = frozenset({"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+                            "GITHUB_ENTERPRISE_TOKEN", "GH_CONFIG_DIR"})
 
 
 @dataclass(frozen=True)
@@ -400,6 +400,16 @@ def _request_url(check: dict, values: dict[str, str]) -> tuple[str, str]:
     return method.upper() or "GET", _expand(url.strip(), values)
 
 
+def _row_hosts(check: dict, values: dict[str, str]) -> tuple[str, ...]:
+    """The addresses a check row contacts, its status page included. A row that
+    cannot be read names none here, and its own test then says what is wrong."""
+    try:
+        page = check.get("status_page")
+        return (_host(_request_url(check, values)[1]), *([_host(str(page["url"]))] if page else []))
+    except (KeyError, TypeError, ValueError):
+        return ()
+
+
 def _http_check(session: _Session, row: Row, values: dict[str, str]) -> Answer:
     check = row.check
     method, url = _request_url(check, values)
@@ -570,10 +580,14 @@ def _telegram_chat(session: _Session, token: str, chat: str) -> Answer:
     return _telegram_failure(session, reply, "getChat")
 
 
-def _gh_executable() -> str | None:
-    # The usual folders first: a bot's shell puts its own tools/gh first on PATH,
-    # and that one answers with the bot's login, not the computer's.
-    return shutil.which("gh", path=os.pathsep.join([_SEARCH_PATH, os.environ.get("PATH", "")]))
+def _gh_executable(root: Path) -> str | None:
+    """The ``gh`` installed on this computer, on the caller's PATH or in a usual
+    folder. One inside ``root`` is passed over: a bot's shell puts the bot's own
+    tools/gh first, and that one answers with the bot's login."""
+    root = root.resolve()
+    folders = [*os.environ.get("PATH", "").split(os.pathsep), *_SEARCH_PATH.split(os.pathsep)]
+    return shutil.which("gh", path=os.pathsep.join(
+        f for f in folders if f and not Path(f).resolve().is_relative_to(root)))
 
 
 def _gh_sign_in(session: _Session) -> Answer:
@@ -583,7 +597,7 @@ def _gh_sign_in(session: _Session) -> Answer:
     try:
         proc = subprocess.run([session.gh, "auth", "token", "--hostname", "github.com"],
                               capture_output=True, text=True, timeout=TIMEOUT_S, check=False,
-                              env={k: v for k, v in os.environ.items() if k not in _GH_TOKEN_VARS})
+                              env={k: v for k, v in os.environ.items() if k not in _GH_SHELL_VARS})
     except (OSError, subprocess.SubprocessError) as exc:
         return Answer("unknown", f"gh could not be run ({type(exc).__name__})")
     token = proc.stdout.strip()
@@ -716,9 +730,7 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
         target.signature = (row.service, row.short, tuple(sorted(inputs.items())))
         target.run = lambda: _http_check(session, row, inputs)
         # The address from the other values only: the key never names a host.
-        url = _request_url(check, {k: v for k, v in inputs.items() if k != row.short})[1]
-        page = check.get("status_page")
-        target.hosts = (_host(url),) + ((_host(str(page["url"])),) if page else ())
+        target.hosts = _row_hosts(check, {k: v for k, v in inputs.items() if k != row.short})
     return target
 
 
@@ -953,7 +965,7 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
     cannot: either way its keys would read as needing nothing (#2968).
     """
     started = time.monotonic()
-    session = _Session(endpoints, _gh_executable() if gh is _FIND else gh)
+    session = _Session(endpoints, _gh_executable(paths.root) if gh is _FIND else gh)
     table = load_table() if table is None else table
 
     targets: list[_Target] = []
@@ -962,7 +974,7 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
     for bot_id in sorted(fleet.bots):
         bot = fleet.bots[bot_id]
         declarations, values = read[bot_id]
-        declared = {d.name for d in declarations}
+        names = {d.name for d in declarations}
         seen: set[str] = set()
         bot_targets: list[_Target] = []
         telegram = _telegram_target(session, bot_id, bot, values)
@@ -981,7 +993,7 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
                 row = Row(decl.origin, decl.name, False, {"kind": "github", "login": "token"})
             else:
                 row = _row_for(table, service, decl.name, decl.instance)
-            reads = _read_names(row, decl, declared) if row else []
+            reads = _read_names(row, decl, names) if row else []
             planned.append((decl, service, row, reads))
             for name, _short in reads:
                 covered.setdefault(name, decl.name)

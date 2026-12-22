@@ -1204,7 +1204,21 @@ class TestTheCredentialsRungReadsTheKeyCheck:
         assert (" ago): 1 work, 0 not checked; whether it covers the fleet's current keys cannot be "
                 "told: the key check could not be planned (RuntimeError); ") in row.detail
 
-    def test_no_record_warns_and_names_the_live_check(self, doctor_fleet, tmp_path, monkeypatch):
+    def test_no_record_yet_warns_and_says_what_records_one(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+
+        from tests.plane_fixtures import plane_root
+
+        self._no_network(monkeypatch)
+        monkeypatch.setattr("claudlobby.key_checks.plan_fleet", lambda paths, fleet, **kw: SimpleNamespace(
+            pairs={("manager", "GITHUB_PAT")}, answers_nothing=False))
+        row = self._rung(SimpleNamespace(name="f"),
+                         SimpleNamespace(root=plane_root(tmp_path, initialize=True)), declared=self.NOTHING)
+        assert (row.status, row.detail) == (
+            "warn", "no key answer is recorded for this fleet: the hourly creds-check job records one; "
+                    "`claudlobby --fleet f host doctor --live` checks now")
+
+    def test_an_unreadable_record_warns_and_names_the_live_check(self, doctor_fleet, tmp_path, monkeypatch):
         """The fleet needs GITHUB_PAT and nothing has checked it: a warning,
         never a guess, and still no provider contacted."""
         _, fleet, paths = doctor_fleet
@@ -1215,7 +1229,7 @@ class TestTheCredentialsRungReadsTheKeyCheck:
         assert row.detail.startswith("the key check's record cannot be read (")
         assert row.detail.endswith("`claudlobby --fleet test-fleet host doctor --live` checks now")
 
-    def test_a_fleet_with_no_key_to_check_passes_with_no_record(self, monkeypatch):
+    def test_a_fleet_with_no_key_to_check_passes_without_a_readable_record(self, monkeypatch):
         from types import SimpleNamespace
 
         from claudlobby.key_problems import RecordUnusable
