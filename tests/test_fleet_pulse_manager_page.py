@@ -8,12 +8,12 @@ alert's debounce marker (`<marker>.paged`) and is cleared with it. A push the ma
 pane refused, at a menu or a held box, was not delivered, so it leaves the alert's window
 open (rc 3); 4 means only that the manager has no session.
 
-Each case drives the REAL sweep (the repo's claudlobby/_runtime_scripts/, linked file by
+The alert cases drive the REAL sweep (the repo's claudlobby/_runtime_scripts/, linked file by
 file) over a fleet of two declared bots with live sessions: the manager, whose pane is a
 stand-in (an input box that logs each line it is submitted, or a menu that records every
 byte typed into it), and a worker. Stand-ins: tg-post.sh (appends each page to a file),
-plane-lookup.py and dispatch-overdue.py (nothing to read) and systemctl; the sweep
-records nothing (PLANE_EMIT_DISABLED=1).
+plane-lookup.py and dispatch-overdue.py (nothing to read) and systemctl; the default
+sweep disables recording. The #934 pulse cases capture events on a private Plane.
 """
 
 from __future__ import annotations
@@ -31,6 +31,9 @@ import pytest
 
 from tests.conftest import _write_exec
 from tests.plane_fixtures import F, REPO, plane_root
+from tests.test_activity_stuck_no_turn import _age
+from tests.test_fleet_pulse_events_plane import _pulse
+from tests.test_fleet_pulse_usage_limit import _events
 
 LIB = REPO / "claudlobby/_runtime_scripts"
 FIXTURES = REPO / "tests/fixtures"
@@ -172,6 +175,58 @@ def fleet(tmp_path):
 
 def about(posts: list[str], text: str) -> list[str]:
     return [p for p in posts if text in p]
+
+
+@pytest.mark.parametrize("worker", ["idle", "no-tool-call"])
+def test_stale_activity_only_pages_for_a_running_turn_with_a_tool_call(
+    fleet, scratch_plane_env, worker,
+):
+    """#934 S1/S2. Require a real alert and manager submission in the same sweep."""
+    log = fleet.start_box()
+    now = time.time()
+    for bot in ("mgr", "w1"):
+        data = fleet.bots / bot / "data"
+        (data / ".observed").touch()
+        missing = bot == "w1" and worker == "no-tool-call"
+        _age(data / ".spawn", now, (25 if missing else 1) * HOUR)
+        if not missing:
+            _age(data / ".last-tool-call", now, 25 * HOUR)
+    if worker == "idle":
+        fleet.idle("w1")
+
+    (fleet.root / ".claudlobby-harness-root").write_text(str(fleet.root.resolve()))
+    result = _pulse(fleet.root, fleet.lib, scratch_plane_env=scratch_plane_env,
+                    TMUX_TMPDIR=str(fleet.tmux), BROWSER_SCAN_PROC=str(fleet.proc))
+    assert result.returncode == 0, result.stderr
+    assert [alias.split("/")[-1] for alias, _ in _events(fleet.root, "activity_stuck")] == ["mgr"]
+    assert not _events(fleet.root, "boot_stranded")
+    submitted = log.read_text()
+    assert "mgr activity_stuck" in submitted and "w1 activity_stuck" not in submitted, submitted
+
+
+def test_reconcile_reports_session_presence_even_with_a_pre_spawn_tool_call(fleet):
+    """#934 S3. Characterize the legacy healthy bucket, which checks liveness only."""
+    home = fleet.root / "home"
+    for folder, suffix in ((".config/systemd/user", ".service"), ("Library/LaunchAgents", ".plist")):
+        (home / folder).mkdir(parents=True)
+        for bot in ("w1", "mgr"):
+            (home / folder / (bot + suffix)).touch()
+
+    # Only the worker has a session. Its last tool call predates this boot by 7d5h.
+    data = fleet.bots / "w1" / "data"
+    _age(data / ".last-tool-call", time.time(), (7 * 24 + 5) * HOUR)
+    (data / ".spawn").touch()
+    result = subprocess.run(
+        ["bash", str(LIB / "reconcile-fleet.sh"), F],
+        env={"PATH": os.environ["PATH"], "HOME": str(home), "TMUX_TMPDIR": str(fleet.tmux),
+             "CLAUDLOBBY_ROOT": str(fleet.root), "PLANE_EMIT_DISABLED": "1"},
+        capture_output=True, text=True, timeout=30, check=True,
+    )
+    for bucket, expected in (("healthy:", "w1"), ("missing:", "mgr")):
+        line, = [line for line in result.stdout.splitlines() if bucket in line.split()]
+        assert line.partition(bucket)[2].split() == [expected], result.stdout
+    assert not (Path.home() / ".config/systemd/user/w1.service").exists()
+    assert not (Path.home() / "Library/LaunchAgents/w1.plist").exists()
 
 
 def test_an_alert_about_the_manager_posts_to_the_channel_once_an_episode(fleet):
