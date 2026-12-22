@@ -257,6 +257,35 @@ class TestDataSweep:
         assert not (bots / "c" / "data" / "old.bak").exists()
         _one_script_error(root, "data-sweep.sh", "could not read b/data")
 
+    def test_a_list_of_old_files_cut_short_never_deletes_a_file_to_keep(
+            self, tmp_path, three_bots, *, scratch_plane_env):
+        """As on a full disk: the list for bot b ends inside `notes.md.bak`, at `notes.md`."""
+        root, bots, _ = three_bots
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        _write_exec(bindir / "find", '#!/bin/bash\ncase "$1 $*" in */b/data*-mtime*)\n'
+                                     'printf "%s\\0%s" "$1/old.bak" "$1/notes.md"; exit 1 ;; esac\n'
+                                     f'exec {shutil.which("find")} "$@"\n')
+        r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path,
+                 {"PATH": f"{bindir}:{os.environ['PATH']}"},
+                 scratch_plane_env=scratch_plane_env, serve=True)
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert (bots / "b" / "data" / "notes.md").exists()
+        assert not (bots / "b" / "data" / "old.bak").exists()
+        _one_script_error(root, "data-sweep.sh", "could not read b/data")
+
+    def test_a_failed_delete_that_leaves_no_file_behind_still_fails_the_job(
+            self, tmp_path, three_bots, *, scratch_plane_env):
+        root, _, _ = three_bots
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        _write_exec(bindir / "rm", '#!/bin/bash\n/bin/rm "$@"\ncase "$*" in */b/data/*) exit 1 ;; esac\n')
+        r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path,
+                 {"PATH": f"{bindir}:{os.environ['PATH']}"},
+                 scratch_plane_env=scratch_plane_env, serve=True)
+        assert r.returncode == 1, r.stdout + r.stderr
+        _one_script_error(root, "data-sweep.sh", "could not delete from b/data")
+
     @NOT_ROOT
     @pytest.mark.parametrize("script, args", [("data-sweep.sh", ["--purge", "f7"]),
                                               ("disk-monitor.sh", ["--threshold", "100"])])

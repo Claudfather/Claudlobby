@@ -142,16 +142,22 @@ for bot_dir in "$BOTS_DIR"/*/; do
         # A scan that fails here and not above is named too, and still purges what it found.
         find_stale_ephemeral "$data_dir" "$DAYS" >"$OLD_FILES" \
             || [ -n "$partial" ] || left_undone "could not read" "$data_dir"
-        # A failed delete is seen below, by the file still being there.
-        [ ! -s "$OLD_FILES" ] || xargs -0 rm -f <"$OLD_FILES" 2>/dev/null || true
+        # Only whole names go to rm: on a full disk the list can end in the middle
+        # of one, and that part can be the name of a file to keep.
+        failed=""
+        while IFS= read -r -d '' file; do printf '%s\0' "$file"; done <"$OLD_FILES" \
+            | xargs -0 rm -f 2>/dev/null || failed="$data_dir"
         purged=0
         while IFS= read -r -d '' file; do
             if [ -e "$file" ]; then
                 left_undone "could not delete from" "${file%/*}"
+                failed=""
             else
                 purged=$((purged + 1))
             fi
         done <"$OLD_FILES"
+        # A delete failed, and no file above says where.
+        [ -z "$failed" ] || left_undone "could not delete from" "$failed"
         if [ "$purged" -gt 0 ]; then
             echo "    purged $purged ephemeral files older than $DAYS days" | tee -a "$LOG"
         fi
