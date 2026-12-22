@@ -12,6 +12,8 @@ repos: [Claudfather/Claudlobby, Claudfather/clauDNA, Claudfather/Claudron]
 
 # Runtime-neutral observability and memory for mixed Claude/Codex teams
 
+> **Status, audited 2026-12-22: IN PROGRESS.** The goal is not met ([#2145](https://github.com/Claudfather/Claudlobby/issues/2145)). Done: P0, the clauDNA and Claudron parts of P1, Claudlobby's Half A, P3's code and P4. Not done: Half B, the OTel pipeline and Codex execution. §10.0b below is out of date: [#2360](https://github.com/Claudfather/Claudlobby/pull/2360) and [#2364](https://github.com/Claudfather/Claudlobby/pull/2364) are closed, and Half B's redo is draft [#3466](https://github.com/Claudfather/Claudlobby/pull/3466) and [#3468](https://github.com/Claudfather/Claudlobby/pull/3468). clauDNA 0.37.0 ended automatic Codex summaries, which replaces F10(a) for Codex.
+
 > **Status:** in progress; the goal is not met. Current delivery and remaining gates are in §10.0b and the single run log; dated checkpoints remain historical. **Forks F1–F18 locked (F3, F4, F5, F17 amended 2026-10-05); no open
 > amendments; no holds.** F1–F17 were ratified by the operator on 2026-10-04 (F4 as amended there); on 2026-10-05 the
 > operator ruled every open item — F18 locked (a), D2 ratified, A-F3, A-F4 (with A-F4b), A-F5 and A-F17 ratified, A-F1,
@@ -2154,11 +2156,11 @@ One plan per PR beside this file, each with `epic:` pointing here. P4 and the co
 
 | Plan | §10 order | File | Repo | Size |
 |---|---|---|---|---|
-| 1 | 4 | `2026-10-04-runtime-neutral-observability-p1-claudron-boundary-spec.md` | Claudron | S |
+| 1 | 4 | `archive/2026-10-04-runtime-neutral-observability-p1-claudron-boundary-spec.md` | Claudron | S |
 | 2 | 5 (Half A), 9 (Half B) | `2026-10-04-runtime-neutral-observability-p1-claudlobby-runtime-and-join-key.md` | Claudlobby | M — Half A S–M (release N: Tasks 1–5 with the F18 mission text, Task 7b if C10 leaked — its own PR if C10 is still open at review — Task 9b, the row-10 flip, Task 11's Half A gate; no receipt touched), then Half B S–M (Task 6 — the null-normalized receipt projection, F17(c) — Tasks 7–9, Task 10's docs and CHANGELOG, Task 11's door observation and 48 h keepalive; after Half A merges, C11 is in the run log and, if C10 leaked, Task 7b is live on every bot; release N or later) |
-| 3 | 6 | `2026-10-04-runtime-neutral-observability-p1-claudna-runtime-at-open.md` | clauDNA | M (carries the D2 mission text, Task 5 Step 2b) |
+| 3 | 6 | `archive/2026-10-04-runtime-neutral-observability-p1-claudna-runtime-at-open.md` | clauDNA | M (carries the D2 mission text, Task 5 Step 2b) |
 | 4 | 2 (P2-b), 7 (P2-a1), 8 (P2-a2) | `2026-10-04-runtime-neutral-observability-p2-otel-pipeline.md` | Claudlobby | P2-b S (Tasks 1–2, first) + P2-a1 M (Tasks 3–8: telemetry composition, the intake's raw writer and receiver, the A-F4b warning, the switch rows and docs, the gate and one-week canary) + P2-a2 S–M (Task 9: the plane leg, the first reader's repoint, the harness scenario, its own gate) — P2-a M in total, from L (no Collector, A-F4) |
-| 5 | 7 | `2026-10-04-runtime-neutral-observability-p3-claudna-export-contract.md` | clauDNA | M (nearer S–M); Task 1's `segment` object is `{sealed_at, sealed_by, counts}` (A-F6 declined) |
+| 5 | 7 | `archive/2026-10-04-runtime-neutral-observability-p3-claudna-export-contract.md` | clauDNA | M (nearer S–M); Task 1's `segment` object is `{sealed_at, sealed_by, counts}` (A-F6 declined) |
 | 6 | 3 (Task 1 Steps 1–2), 7 (6b), 8 (6a) | `2026-10-04-runtime-neutral-observability-p3-claudlobby-summaries.md` | Claudlobby | ~~M → L (eight tasks; seam after the Claudron pin)~~ **M → L** for the reason plan 6 now gives — Task 4's wedge-proofing (ironclad cycle 2) — in three PRs: order 3 (Task 1 Steps 1–2; Step 2 the operator-run canary-root check and F14(a)'s seal), 6b (Task 1 Steps 3–11, Tasks 2, 4–7, 7c and 8; Task 7's runbook document ships in 6b and the operator runs it after 6b), then 6a S (Task 3, the pin bump) |
 
 **Measured P4 plan:** [Lobby hook conformance at the recorded source commit](https://github.com/Claudfather/Claudlobby/blob/94088c2bdf61c9daa72561e3d34ef6a28383068a/documentation/plans/2026-10-16-runtime-neutral-p4-lobby-hook-conformance.md) (S; C1 recorded 2026-10-16). Owner plans follow their own measured dependencies.

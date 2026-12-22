@@ -156,6 +156,11 @@ def _sweep_session_roots(parent, own, now):
         shutil.rmtree(root, ignore_errors=True)
 
 
+# Set to 1 where the host itself is thrown away after the run (test.yml). A
+# passed session then leaves its root behind: deleting every test's files took
+# a Linux shard up to 80 seconds, charged to whichever test ran last.
+_DISPOSABLE_HOST = "CLAUDLOBBY_TEST_DISPOSABLE_HOST"
+
 # The session directory a failed session kept, for pytest_terminal_summary to name.
 _KEPT_SESSION_DIRECTORY = pytest.StashKey[Path]()
 
@@ -189,7 +194,7 @@ def _isolate_plane_session(tmp_path_factory, request):
         # that test failed (#3102); pytest_terminal_summary names it instead.
         (base / _KEPT_MARKER).touch()
         request.config.stash[_KEPT_SESSION_DIRECTORY] = base
-    else:
+    elif os.environ.get(_DISPOSABLE_HOST) != "1":
         shutil.rmtree(base)
 
 
