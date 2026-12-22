@@ -88,7 +88,7 @@ class OwnerStdio:
         self._pending = None
         self._named = False
         self._partial_since = None
-        self._extra = {}
+        self._computer = False
         #: The digest and expiry of the last proposal approved, for a caller that binds its yes to that exact card.
         self.approved = self.approved_expires_at = None
 
@@ -148,12 +148,12 @@ class OwnerStdio:
             value = json.loads(raw, object_pairs_hook=unique_object,
                 parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
             kind = value.get("type") if isinstance(value, dict) else None
-            fields = _BASE | _FIELDS.get(kind, set()) | self._extra.get(kind, set())
+            fields = _BASE | _FIELDS.get(kind, set())
             if kind == "decide" and (self._pending == "actor_alias" or self._named):
                 fields |= {"actor_alias"}
-            if kind == "start" and "update_record" in self._extra.get("start", ()):
+            if kind == "start" and self._computer:
                 # The computer run's intents, each sent only when asked: link, team, answer and project.
-                fields |= {"link_claude", "start_team", "answer", "project"} & value.keys()
+                fields |= {"update_record"} | {"link_claude", "start_team", "answer", "project"} & value.keys()
             if (kind not in _FIELDS or set(value) != fields or wire(value) != raw + b"\n"
                     or type(value["version"]) is not int or value["version"] != 1
                     or type(value["seq"]) is not int or value["seq"] != self._input_seq + 1
@@ -188,8 +188,7 @@ class OwnerStdio:
         projects. That start alone may be ``START_BYTES`` long. With the answer, team or project
         intent and a null ``update_record`` its ``binding_sha256`` may be null: the intent-first
         run, which the computer admits by its own reads (``host_owner_setup._intent_first``)."""
-        if computer:
-            self._extra = {"start": {"update_record"}}
+        self._computer = computer
         value = self._read({"start"}, limit=START_BYTES if computer else FRAME_BYTES)
         # Intent-first: the computer run's start with no binding; its conditions are checked below.
         first = computer and value["binding_sha256"] is None
@@ -446,9 +445,9 @@ def dispatch(args):
     try:
         channel.hello()
         _selectors(args)
-        request = channel.start(computer=True) if computer else channel.start()
+        request = channel.start(computer=computer)
         paths = _admit(args, request)
-        profile = FixedOwnerProfile(paths, request, computer=True) if computer else FixedOwnerProfile(paths, request)
+        profile = FixedOwnerProfile(paths, request, computer=computer)
         # The managed Mac runtime has no admitted HTTPS ingress: its guide is
         # the explicit SSH-controlled lifecycle. Capture the server tuple here,
         # before the fixed profile replaces the environment; a missing or

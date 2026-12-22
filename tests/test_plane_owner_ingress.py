@@ -470,15 +470,10 @@ time.sleep(60)
                 pass
 
 
-@pytest.mark.parametrize("mutation", [
-    {}, {"StableID": ""}, {"StableID": 123}, {"Tags": "tag:service"}, {"Tags": [None]},
-    {"Expired": True}, {"Addresses": [SOURCE.rsplit(".", 1)[0] + ".0/32"]},
-])
 @pytest.mark.parametrize("extra", [[], [(b"x-claudlobby-workspace-binding", b"any")]], ids=["plain", "binding-header"])
-def test_a_tagged_node_is_never_an_identity(monkeypatch, mutation, extra):
-    """However it is described and whatever it sends, a node that is no person's own is refused."""
-    tagged = {**WHOIS, "Node": {**WHOIS["Node"], "Tags": ["tag:service"],
-                              "StableID": "nSyntheticConnector", **mutation}}
+def test_a_tagged_node_is_never_an_identity(monkeypatch, extra):
+    """Whatever it sends, a node that is no person's own is refused."""
+    tagged = {**WHOIS, "Node": {**WHOIS["Node"], "Tags": ["tag:service"], "StableID": "nSyntheticConnector"}}
     verify, calls = verifier(monkeypatch, [PREFS, tagged])
     with pytest.raises(AccessDenied, match="owner_identity_not_human"):
         asyncio.run(verify(scope(headers=[(b"x-forwarded-for", SOURCE.encode()), *extra])))

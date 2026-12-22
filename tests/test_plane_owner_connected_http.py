@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from claudlobby.plane.owner_access import AccessUnavailable, VerifiedReader
 from claudlobby.plane.owner_browser import COOKIE_NAME
+from claudlobby.plane.owner_source import SourceDenied
 from claudlobby.plane.session_assertion import PURPOSE
 from claudlobby.plane.workspace_assertion import verify_workspace_assertion
 from tests.test_plane_owner_workspace_http import http, token as enrollment_token, OWNER, HOST, PLANE
@@ -211,6 +212,29 @@ def test_rotate_logout_and_source_outage_preflight_preserves_token(connected_htt
         assert post(client, "logout", token=token).json() == {"version": 1, "state": "signed_out"}
         assert client.get(PREFIX + "status", headers=headers(token)).status_code == 403
         assert access.current_grant().active and access.workspace().status()[0] == "active"
+
+
+@pytest.mark.parametrize("action", ["challenge", "issue"])
+def test_source_refused_during_sign_in_gives_the_browser_nothing(connected_http, monkeypatch, action):
+    """The recorder is checked again after the slow part of a sign-in, before anything is handed over."""
+    app, access, _, _, _ = connected_http
+    with TestClient(app, base_url=HOST) as client:
+        body = {}
+        if action == "issue":
+            c = post(client, "challenge").json()
+            body = {"nonce": c["nonce"], "assertion": assertion(connected_http, c)}
+        real, calls = app.connected_reads._source, []
+        def refused_on_the_second_check():
+            calls.append(None)
+            if len(calls) == 2:
+                raise SourceDenied("owner source denied")
+            return real()
+        monkeypatch.setattr(app.connected_reads, "_source", refused_on_the_second_check)
+        response = post(client, action, body)
+        assert len(calls) == 2
+        assert response.status_code == 403 and response.json() == {"state": "denied"}
+    with sqlite3.connect(access.path) as conn:
+        assert conn.execute("SELECT count(*) FROM connected_sessions").fetchone() == (0,)
 
 
 def test_current_native_loss_and_binding_revoke_gate_both_status_and_read(connected_http):

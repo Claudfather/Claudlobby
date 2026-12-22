@@ -357,6 +357,15 @@ def test_shell_api_mode_is_one_exact_word(arguments, operation):
                                          "code": "invalid_request", "retry": False}
 
 
+@pytest.mark.parametrize("word", ["connector-status", "connector-revoke", "connector-enroll", "connector-login"])
+def test_shell_retired_connector_words_are_refused_like_any_unknown_word(word):
+    result = subprocess.run(["/bin/sh", str(SCRIPT), word], input=frame(),
+                            env=constructed_env(), capture_output=True, timeout=5)
+    assert result.returncode == 2 and result.stderr == b""
+    assert json.loads(result.stdout) == {"schema_version": 1, "operation": "owner-guide-v1", "state": "refused",
+                                         "code": "invalid_request", "retry": False}
+
+
 def test_generated_selector_list_stays_with_canonical_owner():
     from claudlobby.commands.host_owner import _GENERATED
     assert payload().GENERATED == set(_GENERATED)
