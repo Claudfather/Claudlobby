@@ -23,6 +23,7 @@ The [vault sync rehearsal](../documentation/runbooks/vault-sync.md#rehearsing-it
 - `freshbox-boot-gate.sh` — boots a bot on a fresh config dir; checks composed permissions hold
 - `freshbox_boot_gate.py` — checks composed permissions and the two freshbox transcripts
 - `naked-bot-observe.py` — records what a bot gets from a fleet that declares nothing
+- `gh-wrapper-real-gh.py` — drives a composed `tools/gh` through the installed gh against a fake GitHub on a Unix socket, with outbound IP refused (macOS)
 - `boot-strand-sampler.sh` — real-boot sampler for startup prompts left unsubmitted
 - `reliability_baseline.py` — summarize a saved uptime read and canary observations with missing coverage
 - `boot-strand-summary.py` — statistics for `boot-strand-sampler.sh`
