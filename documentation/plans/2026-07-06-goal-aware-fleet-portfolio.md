@@ -11,7 +11,7 @@ ironclad: "cycle-1 complete (9 lenses, 2 Blockers + 7 Risks + 12 Gaps — ALL fo
 
 # Goal-Aware Fleet: Fleet Mission, Projects Tier, Workstream Registry, Task IDs, Ignition
 
-> **Status, audited 2026-12-22: IN PROGRESS.** P1–P3 shipped. P4 and P5 shipped and were later reshaped: `mint_task_id()` is gone, and the verb is `claudlobby workstream`. P6's sprint trigger was removed and the [manager check-in](2026-09-13-manager-checkin-design.md) now does the ignition. Not built: workstream alerts in `fleet-pulse`, `gate_pending` closure gates, the soak checklist and P7's gates section. The `lib/` paths and file observations below predate the move to `claudlobby/_runtime_scripts/`.
+> **Status, audited 2026-12-22: IN PROGRESS.** P1–P3 shipped. P4 and P5 shipped and were later reshaped: `mint_task_id()` is gone, and the verb is `claudlobby workstream`. P6's sprint trigger was removed and the [manager check-in](2026-09-13-manager-checkin-design.md) now does the ignition, for fleets that turn its timer on (it is off by default). Not built: workstream alerts in `fleet-pulse`, `gate_pending` closure gates, the soak checklist and P7's gates section. The `lib/` paths and file observations below predate the move to `claudlobby/_runtime_scripts/`.
 
 ## Outcome (recorded 2026-08-28, re-audit against the live repo)
 

@@ -13,7 +13,7 @@ repos: Claudfather/Claudlobby
 
 # P3 — summaries owned by clauDNA: the session-export job, `session_summary`, the Claudron pin, and two hooks retired (Claudlobby)
 
-> **Status, audited 2026-12-22: IN PROGRESS.** The code shipped ([#2172](https://github.com/Claudfather/Claudlobby/pull/2172), [#2361](https://github.com/Claudfather/Claudlobby/pull/2361), [#2363](https://github.com/Claudfather/Claudlobby/pull/2363)). Not recorded as done: the operator steps (state-directory cutover, per-host vault migration) and the canary observation.
+> **Status, audited 2026-12-22: IN PROGRESS.** The code shipped ([#2172](https://github.com/Claudfather/Claudlobby/pull/2172), [#2361](https://github.com/Claudfather/Claudlobby/pull/2361), [#2363](https://github.com/Claudfather/Claudlobby/pull/2363)). The run log records the per-bot state directory live on one host (2026-10-06). Not recorded as done: the state-directory cutover runbook (including the rename of the old root), the per-host vault migration and the canary observation for the export job.
 
 > **Status:** draft, authored by `/claudna:forge` on 2026-10-04 from epic plan §6 P3 (Claudlobby bullets) and its two
 > `#### Spec:` subsections (`the session_summary plane event`, `the clauDNA export contract additions`). Code references

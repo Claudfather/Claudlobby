@@ -10,7 +10,7 @@ updated: 2026-07-06
 
 # Codify the Rolling Code-Audit Sweep — Implementation Plan
 
-> **Status, audited 2026-12-22: IN PROGRESS.** The sweep shipped in [#408](https://github.com/Claudfather/Claudlobby/pull/408), so the line below calling the decision forks open is out of date. Not built: the Phase 6 removal of the old skills (`library/skills/sweep/` and `sweep-personal/` still exist).
+> **Status, audited 2026-12-22: IN PROGRESS.** The sweep shipped in [#408](https://github.com/Claudfather/Claudlobby/pull/408), so the line below calling the decision forks open is out of date. Not built: the Phase 6 removal of the old skills (`library/skills/sweep/` and `sweep-personal/` still exist, and `fleet.yaml.example` still lists `sweep`), and the sweep step in the Pi setup runbook.
 
 ## Implementation Status
 
