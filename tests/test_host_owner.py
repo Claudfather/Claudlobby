@@ -15,6 +15,7 @@ from claudlobby.commands import host_owner
 from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.plane.db import db_file
 from claudlobby.plane.owner_access import AccessDenied, OwnerAccess, PrincipalRef
+from tests.connected_session import connect, pair
 
 
 PRINCIPAL = PrincipalRef("test-verifier", "human-001")
@@ -104,14 +105,13 @@ def test_pairing_flag_never_enters_managed_service_command(tmp_path):
 def test_status_reports_pairing_then_revocation_without_secret(owner, capsys):
     challenge = owner.begin_pairing(PRINCIPAL)
     grant = owner.confirm_pairing(challenge.token, expected_principal=PRINCIPAL)
-    session = owner.open_session(PRINCIPAL)
     assert call(owner, "status", "--json") == 0
     output = capsys.readouterr().out
     data = json.loads(output)["data"]
     assert data["state"] == "paired"
     assert data["owner"]["revision"] == grant.revision
     assert data["message_grants"] == []
-    assert challenge.token not in output and session.token not in output
+    assert challenge.token not in output
     owner.revoke_owner(expected_revision=grant.revision)
     assert call(owner, "status", "--json") == 0
     assert json.loads(capsys.readouterr().out)["data"]["state"] == "revoked"
@@ -195,13 +195,13 @@ def test_expiry_between_preview_and_confirmation_refuses(owner, monkeypatch):
 
 
 def test_revoke_invalidates_sessions_and_does_not_revoke_replacement(owner, monkeypatch):
-    challenge = owner.begin_pairing(PRINCIPAL)
-    original = owner.confirm_pairing(challenge.token, expected_principal=PRINCIPAL)
-    session = owner.open_session(PRINCIPAL)
+    original = pair(owner)
+    _, reader, authorization = connect(owner, original)
+    assert authorization.authorize_read(reader.token, reader.principal, host_uid=original.host_uid) == original
     terminal(monkeypatch, iter(["REVOKE\n"]))
     assert call(owner, "revoke") == 0
     with pytest.raises(AccessDenied):
-        owner.authorize_read(session.token, PRINCIPAL, host_uid=original.host_uid)
+        authorization.authorize_read(reader.token, reader.principal, host_uid=original.host_uid)
     challenge = owner.begin_pairing(PRINCIPAL)
     owner.confirm_pairing(challenge.token, expected_principal=PRINCIPAL)
 

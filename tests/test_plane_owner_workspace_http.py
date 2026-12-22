@@ -100,9 +100,8 @@ def test_preflight_native_owner_required_and_no_mutation(http):
         assert conn.execute("SELECT count(*) FROM workspace_challenges").fetchone()[0] == 0
 
 
-def test_direct_lifecycle_not_widened_and_methods_preserved(http):
+def test_methods_preserved(http):
     with TestClient(http[0], base_url=HOST) as client:
-        assert client.post("/api/owner/login", json={}, headers={"Origin": PLANE}).status_code == 403
         response = client.get("/api/owner/workspace/challenge", headers={"Origin": PLANE})
         assert response.status_code == 405 and response.headers["allow"] == "POST, OPTIONS"
 
@@ -472,8 +471,6 @@ def test_fresh_owner_workspace_pairing_uses_no_recorder_or_read_session(tmp_path
         assert response.status_code == 202
         proposal = store.workspace().inspect(challenge.json()["nonce"])
         store.workspace().confirm(expected_proposal=proposal)
-        assert client.post("/api/owner/login", json={}, headers={"Origin": HOST,
-            "X-Claudlobby-Owner": "1", "Sec-Fetch-Site": "same-origin"}).status_code == 503
         assert client.get("/api/overview").status_code == 403
         connected = client.post("/api/owner/connected/challenge", json={}, headers={
             "Origin": PLANE, "X-Claudlobby-Owner": "1", "Sec-Fetch-Site": "cross-site"})

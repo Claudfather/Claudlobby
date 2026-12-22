@@ -17,6 +17,13 @@ for recording, standalone-shell, and census conventions.
 
 **`python3 bin/test-local.py [pytest args]` does all of the above for a few tests.** It exports this working tree, makes a Python 3.11 venv with uv, prepares resources, runs the named tests (or, when no argument names a test path, the test files changed against `origin/main`) with a scratch HOME/TMPDIR and the venv on `PATH`, and removes the export and venv afterwards. Run it unsandboxed. It runs only what you name. CI runs the full suite. For a before/after comparison, run it once at each commit.
 
+**Run `python3 bin/test-local.py --pins` before you push, with `origin/main` merged in.** It runs only the tests marked `pin`:
+exact lists and counts that an ordinary change has to refresh, such as the canary bots' expected
+files. A failure names the list and where its refresh steps are; the command never refreshes one.
+When a list that is not marked breaks a branch on CI, mark its test too, beside the test:
+`@pytest.mark.pin("<the list>", steps="<where>")`. The front-end samples are left out, because they
+take minutes.
+
 **Three things about the test suite that will otherwise cost you an hour.**
 
 *Run it unsandboxed — and do not diff sandboxed runs either.* `claudlobby/_runtime_scripts/` scripts call `mktemp -d`
@@ -52,7 +59,7 @@ the other two cannot** (#1035). Drop any one and a live hole reopens.
 
 | rc | situation | what the naive check did |
 |---|---|---|
-| 0 / 1 | passed / real failures | missed every failure — `addopts = "-rs"` **replaces** pytest's default `fE` reportchars (`-r` is store, not append), so no `FAILED` line is ever printed |
+| 0 / 1 | passed / real failures | missed every failure — `addopts` was `-rs` then (`-rsfE` now), which **replaced** pytest's default `fE` reportchars (`-r` is store, not append), so no `FAILED` line was ever printed |
 | 2 | collection error, suite aborted | printed `ERROR`, not `FAILED` — and the count line reads `1 error` rather than `N failed, M passed`, so counts do not catch this one either; the rc gate does |
 | 4 | bad path or flag | **invented a failure** — `ERROR: file or directory not found:` matches, so a typo in the *after* run fabricates a regression |
 | 5 | nothing collected | nothing to match — reads clean |
@@ -98,7 +105,8 @@ validation harness (`@pytest.mark.harness`) beside them, on Linux with Python 3.
 shards behind a gate; below) and on macOS;
 the macOS jobs follow the PR rules below;
 and `quarantine.yml` runs every test marked `@pytest.mark.quarantine(issue=<N>)`. The `pytest`
-job runs the shards' selection on Linux with Python 3.11, on push to main only. The `[vault]`
+job runs the shards' selection on Linux with Python 3.11, on main only: four tests at a time on a
+push, and in one process at night. The `[vault]`
 tests skip in the shards and in `pytest`, and run in conformance's `vault-tests`. Fix a flaky
 test when its cause is clear and small. Otherwise quarantine it: it leaves the required lanes
 (the shards, both platforms' harness, `pytest`, conformance's `vault-tests`) but still runs on every
@@ -114,9 +122,9 @@ merge base to its head against the same paths as the rollout check
 (`documentation/**`, `README.md`, `CHANGELOG.md` and
 `changelog.d/**`). Both paths of a rename count. Any change outside those paths, an empty diff,
 or an unverifiable diff keeps macOS enabled for a ready PR. Linux runs on every PR and push to
-main. A push to main runs macOS only when the merged PR has no passing `supported (macos-latest,
-py3.11)` result on its head (unknown means it runs). Every night a scheduled run tests main on
-macOS and opens or comments on a `nightly-macos` issue when it fails. Cold-host validation still applies to changes to onboarding commands.
+main, and every push to main runs macOS too. Every night a scheduled run tests main and
+opens or comments on a `nightly-macos` issue when macOS or `pytest` fails. Its `pytest` job is the only
+run of the whole suite in one process, so a test that fails only after another one shows up there. Cold-host validation still applies to changes to onboarding commands.
 
 Open a PR as a draft while you iterate and mark it ready when its Linux lanes are green. Marking
 it ready starts a fresh run that checks whether macOS is needed. An unlabeled draft skips its
@@ -134,12 +142,21 @@ workflow for a PR with a merge conflict, so cancel that run by hand when you clo
 five slots (two shards and `harness-macos`). When macOS ran on every PR push, the median runner wait was 19 minutes across 14 runs
 (2026-11-21).
 
+**Main's runs take turns.** The pushes to main share one concurrency group: the run going now
+finishes, and GitHub keeps only the newest push waiting and cancels the ones it replaces. The
+next run tests every merge since the last one that finished. A failed run does not hold up the next.
+To find it, look at `gh run list --workflow tests --branch main --event push`. A run marked `failure`
+failed. A run marked `cancelled` was replaced if none of its jobs started; if some did, a job ran
+into its time limit or somebody stopped the run, so open it. The cause is in one of the merges since
+the previous finished run. Re-run an old main run only when no newer one is waiting, because the
+re-run takes the waiting one's place.
+
 **CI's shards.** Linux's suite runs in `TEST_SPLITS` (four) shard jobs (`test.yml`),
 `supported (ubuntu-latest, py3.10) shard 1` to `shard 4`, and macOS's in `MACOS_TEST_SPLITS` (two),
 `supported (macos-latest, py3.11) shard 1` and `shard 2`. A shard runs one test per core of its
 runner at a time (pytest-xdist: `-n 4` on Linux, `-n 3` on macOS, with a short `--basetemp` because
-xdist's nested worker directories push Unix socket paths past macOS's 104-byte limit); nothing
-else passes `-n`, so local runs stay serial. pytest-split
+xdist's nested worker directories push Unix socket paths past macOS's 104-byte limit). `pytest` does
+the same on a push to main; nothing else passes `-n`, so local runs stay serial. pytest-split
 hands each shard a share by the recorded times in `.test_durations`. Each shard first lists the
 whole suite it collected, in the step and environment it runs it in. The platform's gate job
 carries its check name, `supported (ubuntu-latest, py3.10)` or `supported (macos-latest,

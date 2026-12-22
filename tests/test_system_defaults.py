@@ -787,6 +787,7 @@ class TestComposeFleetTimers:
             "log-rotation",
             "creds-check",
             "reload-fleet",
+            "connector-copies",
             "weekly-worker-restart",
         ]:
             assert (timers_dir / f"com.test.{name}.service").is_file()
@@ -900,6 +901,7 @@ _ALL_JOB_NAMES = {
     "log-rotation",
     "creds-check",
     "reload-fleet",
+    "connector-copies",
     "weekly-worker-restart",
     "data-sweep",
     "task-recheck",

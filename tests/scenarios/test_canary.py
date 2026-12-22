@@ -1224,8 +1224,8 @@ def test_losing_one_private_server_spares_its_peer(fleet):
         if exits is not None:
             events = exits.poll(10_000)
             assert events and events[0][1] & select.POLLIN, ("worker subreaper still alive", events)
-        # The shipped operator command persists a failed delivery. This does
-        # not test the separate caller-side send_miss event in the old harness.
+        # The operator command persists a failed delivery. The nested fleet
+        # test in test_fleet_pulse_manager_page.py checks caller-side send_miss.
         send = ("message", "send", "--to", "worker", "--text", "Offline canary", "--request-id", str(uuid4()))
         failure = (5, "delivery_failed")
         missed = fleet(*send, expected_error=failure)

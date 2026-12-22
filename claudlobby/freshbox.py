@@ -344,11 +344,13 @@ def _env_file_findings(
     """The F5 rung: a path-classified value in a ``.env`` file — the runtime-sourced
     surface generate physically cannot see — is denied unless anchored or declared.
     Fleet-owned tiers FAIL, host tiers WARN. The value is masked (R4): the finding
-    names the key and file but never prints the value, which may be a secret."""
+    names the key and file but never prints the value, which may be a secret.
+    A path under this fleet's own key files (``dotenv.set_key_file``) is known."""
     from . import dotenv
-    from .path_audit import denied_source_paths
+    from .path_audit import ExternalDecl, denied_source_paths
 
-    decls = list(bot.external_paths)
+    decls = [*bot.external_paths,
+             ExternalDecl(path=f"{paths.root / dotenv.KEY_FILES / fleet.name}/**", purpose="this fleet's key files")]
     findings: list[Finding] = []
     for path, severity in _env_tier_files(bot, fleet, paths, home=home):
         for key, value in dotenv.read(path).items():
