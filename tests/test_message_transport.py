@@ -453,29 +453,34 @@ def _read_submissions(log, expected):
     return log.read_bytes() if log.exists() else b""
 
 
-def test_overlapping_chunked_sends_submit_two_intact_messages_to_one_pane():
-    """#2036. Compare actual submissions with a deliberately interleaved control."""
-    a, b = ("".join(f"{letter}{i:04d} " for i in range(1, 301)) for letter in "AB")
-    other = "msg_" + "b" * 32
-
-    # Bypass the sender lock. A refusal or a dropped chunk cannot pass this control.
+def test_receiver_records_deliberately_interleaved_chunks():
+    """#2036. Only mixed bytes count as interleaving, never a refused send."""
     with _private_recipient("-mixed-") as (native, _, log, _, _):
-        chunks = (a[:300], b[:300], a[300:600])
+        chunks = ("A" * 300, "B" * 300, "A" * 300)
         for chunk in chunks:
             native("send-keys", "-t", "worker", "-l", "--", chunk)
         native("send-keys", "-t", "worker", "Enter")
         mixed = ("".join(chunks) + "\n").encode()
         assert _read_submissions(log, mixed) == mixed
 
+
+@pytest.mark.parametrize("shared", [False, True], ids=["independent-locks", "shared-lock"])
+def test_overlapping_chunked_sends_to_one_pane(shared):
+    """#2036. A second sender either sees held input or waits for the shared lock."""
+    a, b = ("".join(f"{letter}{i:04d} " for i in range(1, 301)) for letter in "AB")
+    other = "msg_" + "b" * 32
+
     with _private_recipient("-pair-") as (native, wait_for, log, destination, package):
         native("resize-window", "-t", "worker", "-x", "250", "-y", "60")
 
         def runner(command, *, env, **kwargs):
             if env["PLANE_MSG_ID"] == MSG:
-                env["PANE_SEND_CHUNK_SETTLE_S"] = "0.3"
+                env["PANE_SEND_CHUNK_SETTLE_S"] = "0.5"
             else:
                 # Launch B once the box shows A's first chunk, before its last.
                 assert "A0300" not in wait_for("A0001")
+                if not shared:
+                    env["PANE_SEND_LOCK_DIR"] = str(destination.root / "different-lock")
             return transport._run(command, env=env, **kwargs)
 
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -484,8 +489,13 @@ def test_overlapping_chunked_sends_submit_two_intact_messages_to_one_pane():
             second = transport.send(package, destination, message_id=other,
                                     body=b, timeout=30, runner=runner)
         assert first.result().status == "submitted", first.result()
-        assert second.status == "submitted", second
-        expected = f"{a} ⟦plane:{MSG}⟧\n{b} ⟦plane:{other}⟧\n".encode()
+        expected = f"{a} ⟦plane:{MSG}⟧\n".encode()
+        if shared:
+            assert second.status == "submitted", second
+            expected += f"{b} ⟦plane:{other}⟧\n".encode()
+        else:
+            assert second == transport.TransportOutcome(
+                "failed", reason="recipient input already held text; nothing was sent")
         assert _read_submissions(log, expected) == expected
 
 

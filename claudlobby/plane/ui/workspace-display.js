@@ -150,7 +150,10 @@ export function recheckLine(message, thread = null) {
       || message.command_type !== "query" || typeof message.body !== "string"
       || !/^(?:\[Claudlobby task recheck\] |Bookkeeping ask in digest )/.test(message.body)) return null;
   const title = taskName(thread?.title);
-  return `${role(message.recipient_short)} was asked for an update on ${title ? `“${title}”` : "an open task"}.`;
+  // Only the digest is sent, so the read gives its result to every ask in it. An older computer's read has no
+  // `recheck`; there the digest's own sending row still says that it failed.
+  const failed = message.recheck ? message.recheck.state === "not_sent" : sendingFailed(message);
+  return `${role(message.recipient_short)} ${failed ? "could not be" : "was"} asked for an update on ${title ? `“${title}”` : "an open task"}.`;
 }
 // A key notice is the hourly key check telling a bot to pause work or take it up again: an event, never a message from
 // a person. Its recording door alone tells it apart, so a notice whose text is not shown is an event line too.

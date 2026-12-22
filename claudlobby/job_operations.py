@@ -326,7 +326,7 @@ def stop_job(root, name, *, fleet=None, adapter=None):
 
 def _owner_listener(socket, pins):
     """Pin this listener's existing lease; never create a socket or lock."""
-    from .plane.owner_server import _private_directory
+    from .plane.owner_server import _private_directory, _record_names
 
     if socket.parent.resolve() != socket.parent:
         raise JobStopError("owner endpoint directory is redirected")
@@ -360,11 +360,11 @@ def _owner_listener(socket, pins):
                 or record is not None and (
                     type(record) is not dict or set(record) != {"version", "parent", "socket"}
                     or type(record["version"]) is not int or record["version"] != 1
-                    or record["parent"] != list(parent or ())
                     or any(not isinstance(record[key], list) or len(record[key]) != 2
                            or any(type(value) is not int or value < 0 for value in record[key])
-                           for key in ("parent", "socket")))
-                or node is not None and (record is None or record["socket"] != list(node))):
+                           for key in ("parent", "socket"))
+                    or not _record_names(record["parent"], parent))
+                or node is not None and (record is None or not _record_names(record["socket"], node))):
             raise JobStopError("owner listener lease does not bind its endpoint")
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -633,7 +633,7 @@ svc_bot_native_session() (
         actual=$("$_SUPERVISOR_LIB_DIR/claude-session-pid.sh" --from "$caller") || return 3
         [ "$actual" = "$pane" ] || return 3
     fi
-    text=$(bot_tmux "$expected" capture-pane -t "$session" -p -S -80) || return 3
+    text=$(pane_capture "$expected" "$session" -S -80) || return 3
     region=$(pane_input_region "$text")
     if [ -n "$region" ] && ! pane_is_busy "$text" && ! pane_is_menu "$text" \
             && pane_is_idle "$text" && ! pane_is_held "$text" \

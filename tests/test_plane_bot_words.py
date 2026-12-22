@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from claudlobby.known_values import KNOWN_MODELS, MODEL_TIER_TRANSLATIONS, NATIVE_1M_MODELS
 from claudlobby.plane import team_words
 
 FIXTURE = json.loads((Path(__file__).resolve().parent / "fixtures/bot-words.json").read_text())
@@ -25,3 +26,10 @@ def test_each_role_s_title_and_its_line_that_rests_on_no_rule():
 def test_the_model_words():
     assert [list(pair) for pair in team_words.MODELS] == FIXTURE["models"]
     assert team_words.model_words("gpt") == FIXTURE["model_default"]
+
+
+def test_every_known_model_family_has_words():
+    # A bot on a family with no words reads just "Claude" (Fable did). `default` and `best` name no family: Claude
+    # Code picks the model. test_the_model_words above carries a new pair on to the fixture, and so to the view.
+    names = {*KNOWN_MODELS, *NATIVE_1M_MODELS, *MODEL_TIER_TRANSLATIONS["claude"]["families"]}
+    assert {name for name in names if team_words.model_words(name) == FIXTURE["model_default"]} == {"default", "best"}
