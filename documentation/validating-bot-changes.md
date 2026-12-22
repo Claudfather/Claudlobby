@@ -36,7 +36,10 @@ send calls to overlap and both message IDs to have delivered byte integrity.
 With `--worker-activity turn`, verify a fresh control receipt after both sends.
 In `bot logs manager`, expect exactly three new `other` lines in
 `canary-input.log` after the first control, including the closing control.
-Keep the shell control that deliberately splits the lock.
+For the lock control, run `test_overlapping_chunked_sends_to_one_pane`
+in `tests/test_message_transport.py`. With independent locks the second
+sender must refuse held input. With a shared lock both messages arrive intact.
+Keep the separate held-input control in `tests/test_pane_send_lock.sh`.
 
 For a manual run, use `claudlobby --json canary up` without a root, fleet or seed
 selector. Keep the launching Python environment available until teardown.
@@ -187,7 +190,10 @@ to be marked. Run `canary tick ID`, waiting two seconds first only for
 held and stalled workers so the simulated Reads age past their one-second
 activity window. Only the idle manager should receive both reload commands.
 The turn and tool workers must stay BUSY on an interrupt hint alone or
-a recent Read at an empty prompt, respectively.
+a recent Read at an empty prompt, respectively. The corresponding public
+scenario is `test_pane_stuck_spares_busy_worker`. To check the pending
+and idle markers directly, run `test_busy_tick_keeps_reload_pending` in
+`tests/test_plane_keepalive_door.py`.
 
 For the tool case, pulse again after the BUSY tick while the Read is
 still recent. Expect no worker `pane_stuck`. Wait just over two seconds
@@ -417,7 +423,9 @@ For the observability / trust-loop behaviors, this harness *is* the Observe step
 bash harness/validate-bot-change.sh   # exit 0 = behavior matched intent
 ```
 
-When you add a new pulse check or event type, extend the harness with an assertion for it. That keeps "the behavior fires" under test, not just "the config composes."
+Cover new pulse checks with a public canary scenario when the CLI exposes
+the behavior. For internal observations, extend an existing Python test.
+Keep the shell checks until their replacements demonstrate the same effects.
 
 > This harness already earned its keep: it caught a `fleet-pulse.sh` bug where a `bot.conf` missing a `BOT_SERVICE` line aborted the **entire** fleet sweep under `set -euo pipefail` — invisible to every composer unit test, because composition was fine; only *running* the sweep exposed it.
 
@@ -459,7 +467,7 @@ Any change that affects **how a bot behaves at runtime** (claudlobby/_runtime_sc
 2. **Add config** — set the relevant field(s) in the canary's authored `fleet.yaml`.
 3. **Apply in an independent canary** — a separate installation with its own data root and native labels (distinct fleet/bot labels, host `unit_prefix`, Plane state and throwaway channels). Prepare it per [Getting started](getting-started.md) and apply the reviewed commit with `host update apply FULL_COMMIT` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)); inspect with `host update status`. Confirm config, skills and permissions in the published output; `config diff` covers published-output drift only. An update is a whole-installation operation, so never use a production root to simulate a single-bot canary.
 4. **Observe** — run it and watch the real behavior:
-   - For observability/trust-loop behaviors: `bash harness/validate-bot-change.sh` stands up a throwaway bot + tmux sessions and asserts the events fire end-to-end. Extend it when you add a new event/check.
+   - For observability/trust-loop behaviors: `bash harness/validate-bot-change.sh` stands up a throwaway bot + tmux sessions and asserts the events fire end-to-end. Use the public scenarios above for new coverage.
    - For other behavior: use the canary's stable CLI to drive the affected path, then inspect `event list --bot BOT` and the receiving session. Keep existing production no-restart holds in force.
 
 **Cite the observation in the PR body** ("ran `validate-bot-change.sh` → activity_stuck + overdue_dispatch fired; manager notified") — claimed evidence is not evidence.

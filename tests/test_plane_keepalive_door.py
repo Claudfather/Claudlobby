@@ -164,14 +164,26 @@ def test_idle_tick_records_the_heartbeat_only(tmp_path, *, scratch_plane_env):
     assert rows[0]["subject_uid"].startswith("boti_")
 
 
-def test_busy_marker_tick_carries_marker_age(tmp_path, *, scratch_plane_env):
-    libdir, bot, env = _rig(tmp_path, fresh_marker=True, scratch_plane_env=scratch_plane_env)
+@pytest.mark.parametrize("fresh", [True, False], ids=["tool", "turn"])
+def test_busy_tick_keeps_reload_pending(tmp_path, scratch_plane_env, fresh):
+    """A fresh tool call or a visibly active turn alone must defer a reload."""
+    libdir, bot, env = _rig(
+        tmp_path, pane="> " if fresh else "Thinking... (esc to interrupt)",
+        fresh_marker=fresh, scratch_plane_env=scratch_plane_env,
+    )
+    pending = bot / "data/.reload-pending"
+    pending.touch()
     r = _tick(libdir, bot, env)
     assert r.returncode == 0, r.stderr
     hb = next(json.loads(s["value"]) for s in _wait_samples(tmp_path)
               if s["metric"] == "bot.heartbeat")
     assert hb["state"] == "BUSY"
-    assert isinstance(hb["marker_age_s"], int) and hb["marker_age_s"] >= 0
+    if fresh:
+        assert isinstance(hb["marker_age_s"], int) and hb["marker_age_s"] >= 0
+    else:
+        assert "marker_age_s" not in hb
+    assert pending.exists()
+    assert not (bot / "data/.idle").exists()
 
 
 def test_unknown_pane_records_unknown(tmp_path, *, scratch_plane_env):
