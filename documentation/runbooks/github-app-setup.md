@@ -50,7 +50,9 @@ Go to `https://github.com/organizations/<org>/settings/apps/new` and set:
 Grant nothing else unless a fleet workflow needs it. Then:
 
 1. **Generate a private key** (App settings → Private keys → Generate). A `.pem` downloads.
-   Treat it as the crown jewel — it mints tokens indefinitely and never expires.
+   Treat it as the crown jewel — it mints tokens indefinitely and never expires. Bots run
+   as the installation's OS user ([safety model](../../README.md#safety-model)), which can
+   read this key once it is on the host, so install the App only where the fleet should work.
 2. **Install the App** on the target org (App settings → Install App → pick repos or *All
    repositories* per your policy). Installing does not change the Installation ID later.
 3. **Record three values** — you will hand them to the setup script:
@@ -71,6 +73,9 @@ and adjust:
 - Target: the default branch.
 - Rules: restrict deletion, restrict non-fast-forward, require a pull request with **at
   least 1 approving review**.
+- Also turn on **Dismiss stale pull request approvals when new commits are pushed** and
+  **Require approval of the most recent reviewable push**, so an approval covers the commits
+  that merge. The example JSON leaves both off.
 - **Bypass list: do NOT add the App.** Leave the admin team there for emergencies if you
   must, but keeping `<slug>[bot]` out of bypass is the whole point — the bot is then subject
   to every rule even while humans can override.
@@ -143,11 +148,13 @@ Three shapes, from the schema reference
   this only when the fleet works solely in orgs the App is installed on — a helper failure has
   nowhere to silently fall back to, which is the point.
 - **App on some orgs, operator on the rest — the mixed case.** `github_app:` with
-  `orgs: [AppOrg]`. Repos whose **remote** is `github.com/AppOrg/*` commit with the App's email via
-  the App; **every other repo keeps the operator identity and never touches the App.** This is
+  `orgs: [AppOrg]`. For `git`, repos whose **remote** is `github.com/AppOrg/*` commit with the
+  App's email via the App; **every other repo keeps the operator identity.** This is
   the important one: a fleet can commit to the App's org as the bot and to *your company's* org
-  as you, and **the App needs zero permissions on the company org** — those pushes route through
-  the host's default git helper, entirely outside the App.
+  as you, and **the App needs zero permissions on the company org** for those pushes, which
+  route through the host's default git helper. `orgs:` scopes `git` only: the bot's `gh` runs
+  as the App in every repo unless `GH_TOKEN` or `GITHUB_TOKEN` is set, so `gh pr create` on a
+  company repo acts as the App.
 
 Worked example — a fleet that works in both `AcmeBot`'s repos (as the bot) and your company
 `AcmeCorp`'s repos (as you):
@@ -187,9 +194,10 @@ root and fleet tiers, not a bot's own values. There is **no single host-level `g
 
 ## Step 5 — verify (the proofs that matter)
 
-Run these on the host, as the bot would. `git` and `gh` on an App bot resolve the App
-identity automatically (the composed gitconfig routes credentials through the App helper; the
-`tools/gh` wrapper mints per call).
+Do Step 2 first, then ask the App bot to run these in its own session. `git` and `gh` there
+resolve the App identity automatically (the composed gitconfig routes credentials through the
+App helper; the `tools/gh` wrapper mints per call when neither `GH_TOKEN` nor `GITHUB_TOKEN`
+is set). Do not run them in your own shell: there `git` and `gh` use your login.
 
 ```bash
 # 1. The bot can push a branch to a repo the App is installed on.
@@ -198,6 +206,7 @@ git commit --allow-empty -m "app-auth smoke test"
 git push origin HEAD:app-auth-smoke      # succeeds silently — helper minted a ghs_ token
 
 # 2. Scoping: a repo NOT in the App's installation is refused.
+#    (with `orgs:`, pick a repo in one of those orgs)
 git ls-remote https://github.com/<org>/<repo-the-app-cannot-see>.git   # 404 / auth failure
 
 # 3. Branch protection blocks the bot from main — even for an admin operator.
@@ -205,8 +214,8 @@ git push origin HEAD:main
 # Expected: GH013: Repository rule violations found — Cannot push to this protected branch
 
 # 4. The bot cannot merge its own unreviewed PR.
-token=$(claudlobby host github-app token) && GH_TOKEN=$token gh pr create --fill --head app-auth-smoke --base main
-token=$(claudlobby host github-app token) && GH_TOKEN=$token gh pr merge --squash <PR#>
+gh pr create --fill --head app-auth-smoke --base main
+gh pr merge --squash <PR#>
 # Expected: HTTP 405 — the PR is not mergeable (lacks a required approval from a non-author)
 ```
 
