@@ -410,6 +410,9 @@ def _lines(text):
 def _environment_format(text, *, replaces=False):
     if any(ord(c)<32 and c not in "\r\n" for c in text): raise SigninRefused("environment_format")
     for line in _lines(text):
+        # The shared writer also counts a sign-in line that only other readers' line breaks set apart.
+        if any(re.match(r"\s*(?:export\s+)?CLAUDE_CODE_OAUTH_TOKEN\s*=", row) for row in line.splitlines()[1:]):
+            raise SigninRefused("environment_format")
         if not line.strip(" ") or line.lstrip(" ").startswith("#"): continue
         match = re.fullmatch(r"(?:export )?([A-Za-z_][A-Za-z0-9_]*)=(?:'[^'\r\n]*'|\"[^\"$`\\\r\n]*\"|[^\s'\"`$\\;|&()<>#\r\n]*)", line)
         if not match: raise SigninRefused("environment_format")

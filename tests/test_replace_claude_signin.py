@@ -15,9 +15,11 @@ from uuid import uuid4
 
 import pytest
 
+from claudlobby.command_result import CommandFailure
 from claudlobby.commands import host_owner_setup as guide
 from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import StdioRefused
+from claudlobby.dotenv import set_key
 from claudlobby.plane import provider_signin
 from claudlobby.plane.owner_access import AccessDenied
 from claudlobby.plane.provider_signin import LinkStore, SigninRefused, environment_ready, store_token
@@ -50,7 +52,7 @@ NEW_LINE = f"export CLAUDE_CODE_OAUTH_TOKEN='{NEW}'\n"
     ("CLAUDE_CODE_OAUTH_TOKEN=", NEW_LINE),
     ("export A=1", "export A=1\n" + NEW_LINE),
     ("# one\r\n" + SAVED + "# two\r\n", "# one\r\n" + NEW_LINE + "# two\r\n"),
-    ("# one\u2028CLAUDE_CODE_OAUTH_TOKEN=x\nexport A=1\n", "# one\u2028CLAUDE_CODE_OAUTH_TOKEN=x\nexport A=1\n" + NEW_LINE),
+    ("# one\u2028two\nexport A=1\n", "# one\u2028two\nexport A=1\n" + NEW_LINE),
 ])
 def test_a_replacing_write_leaves_one_sign_in_and_every_other_line(tmp_path, before, after):
     root, env = _env(tmp_path, before)
@@ -123,13 +125,18 @@ def test_an_empty_file_that_goes_away_meanwhile_is_not_made_again(tmp_path):
 
 @pytest.mark.parametrize("between", ["\r", "\u2028", "\u0085"])
 def test_only_a_newline_ends_a_line(tmp_path, between):
-    """As in a shell: what follows is still the same value, or the same comment."""
+    """As in a shell: what follows is still the same value, or the same comment. The writer refuses a sign-in line
+    hidden there, so the check before anybody signs in does too."""
     root, env = _env(tmp_path, f"CLAUDE_CODE_OAUTH_TOKEN=x{between}export B=2\n")
     with pytest.raises(SigninRefused, match="^environment_format$"):
         environment_ready(root, replaces=True)
-    env.write_bytes(f"# a{between}CLAUDE_CODE_OAUTH_TOKEN=x\n".encode())
-    environment_ready(root)
-    assert not provider_signin.environment_linked(root)
+    for hidden in (f"# a{between}CLAUDE_CODE_OAUTH_TOKEN=x\n", f"A='b{between}export CLAUDE_CODE_OAUTH_TOKEN=x'\n"):
+        env.write_bytes(hidden.encode())
+        with pytest.raises(SigninRefused, match="^environment_format$"):
+            environment_ready(root)
+        with pytest.raises(CommandFailure):
+            set_key(env, "CLAUDE_CODE_OAUTH_TOKEN", NEW)
+        assert not provider_signin.environment_linked(root)
     env.write_bytes((SAVED + f"# a{between}b\n").encode())
     assert provider_signin.environment_linked(root)
 
