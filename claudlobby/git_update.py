@@ -26,6 +26,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import uuid
@@ -1801,6 +1802,8 @@ def _run_prepared_update(store):
 _RUNTIME_POLL = 0.05
 #: Seconds between readings of who holds it, for this wait's row in the record.
 _RUNTIME_SCAN = 30
+#: Seconds between looks at the command the job runs, to tell a person of a long one.
+_COMMAND_LOOK = 30
 #: Seconds the updater waits before it names the holders to the alert chat, and goes
 #: on waiting: the longest a bounded reader can ask for (brief --startup-wait).
 _RUNTIME_TELL = 300
@@ -1969,6 +1972,79 @@ def _wait_for_readers(store, fd, lock, gate):
         time.sleep(_RUNTIME_POLL)
     _record_wait(store, {**row, "outcome": "taken", "seconds": round(time.monotonic() - started, 1),
                          "told": told, "holders": list(seen.values())})
+
+
+def _end_command(record):
+    """What ends the job's run at once, for a person who will go on with the update later."""
+    job = record["updater_job"]
+    return (f"systemctl --user stop {job['target']}" if job["manager"] == "Linux"
+            else f"launchctl kill SIGTERM {job['target']}")
+
+
+def _long_command_text(root, record, name, seconds):
+    """The notice for a command of the job, outside a stage, that has run past `_RUNTIME_TELL` (#3529)."""
+    request, down = record["request_id"], _bots_down(record)
+    pin = f" --expected-request {request}" if _canonical_request_id(request) else ""
+    return (f"FLEET ALERT: host update {request} is waiting for {name}, running since {_utc(_epoch() - seconds)} "
+            f"(root {root}, phase {record['phase']}). It goes on by itself when that ends. "
+            f"{down + ' until then. ' if down else ''}To end it instead, run {_end_command(record)}, then "
+            f"claudlobby host update continue{pin}, from a shell outside any bot session.")
+
+
+@contextmanager
+def _telling_long_commands(store):
+    """Tell a person, once each, of a command this job runs past `_RUNTIME_TELL` s (#3529).
+
+    It only looks and tells: the command goes on, and so does the update. A stage has its own limit, and a
+    wait for the runtime lock its own notice.
+    """
+    over, told = threading.Event(), set()
+
+    def look():
+        while not over.wait(_COMMAND_LOOK):
+            try:
+                for child, (parent, seconds, program) in (_process_rows() or {}).items():
+                    if parent != os.getpid() or seconds < _RUNTIME_TELL or child in told:
+                        continue
+                    name = _child_name(child, program)
+                    if not name.endswith(" stage"):
+                        told.add(child)
+                        _notify(store, f"this update is waiting for {name}",
+                                lambda record: _long_command_text(store.root, record, name, seconds))
+            except Exception:  # a look must never touch the update
+                continue
+
+    try:
+        threading.Thread(target=look, daemon=True).start()
+    except RuntimeError as exc:
+        print(f"claudlobby update: a long wait will not be told: {exc}", file=sys.stderr)
+    try:
+        yield
+    finally:
+        over.set()
+
+
+class _Ended(SystemExit):
+    """SIGTERM ended this run. It stops as at any error, so its command ends, its lock is freed and its reason stays."""
+
+    def __str__(self):
+        return "the run was ended from outside (SIGTERM), by a person or because the computer shut down"
+
+
+@contextmanager
+def _ending_with_a_reason():
+    def end(number, _frame):
+        signal.signal(number, signal.SIG_DFL)  # a second one ends the run at once
+        raise _Ended(128 + number)
+
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    previous = signal.signal(signal.SIGTERM, end)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 @contextmanager
@@ -2732,7 +2808,7 @@ def _said(exc):
     if not isinstance(exc, (subprocess.TimeoutExpired, subprocess.CalledProcessError)):
         line = " ".join(str(exc).split()) or type(exc).__name__
         named = type(exc).__name__
-        return line if isinstance(exc, UpdateError) or line == named else f"{named}: {line}"
+        return line if isinstance(exc, (UpdateError, _Ended)) or line == named else f"{named}: {line}"
     command = [str(part) for part in exc.cmd] if isinstance(exc.cmd, (list, tuple)) else str(exc.cmd).split()
     # Only Git's arguments are ours to quote, from its subcommand on. Another command's can hold a whole script.
     name = Path(command[0]).name
@@ -3090,7 +3166,8 @@ def _run_native_update(installation):
                                    "entered_at": record["runner_progress"]["entered"]["at"]}
             store.save(record)
             entered = True
-            result = run_prepared_update(store)
+            with _ending_with_a_reason(), _telling_long_commands(store):
+                result = run_prepared_update(store)
             returned = True
             return result
         except BaseException as exc:  # whatever stops a run, its record says what
@@ -3987,9 +4064,7 @@ def _add_now(installation, frame):
     elif "running" in now:
         frame["running"] = now["running"]["message"]
         if frame["next"] == "investigate":
-            job = record["updater_job"]
-            frame["end"] = (f"systemctl --user stop {job['target']}" if job["manager"] == "Linux"
-                            else f"launchctl kill SIGTERM {job['target']}")
+            frame["end"] = _end_command(record)
 
 
 def _follow_progress(installation, args):

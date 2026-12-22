@@ -2280,6 +2280,78 @@ def test_a_refused_git_command_keeps_what_git_wrote(update):
     assert "Unable to create '<installation>/src/.git/index.lock': File exists." in said
 
 
+def _hold_git(installation, directory):
+    """A clean filter that holds each Git command that reads one file of the checkout, until `release` exists."""
+    release, hold = directory / "release", directory / "hold.sh"
+    hold.write_text(f'#!/bin/sh\nwhile [ ! -e "{release}" ]; do sleep 0.05; done\ncat\n')
+    hold.chmod(0o755)
+    _run(["git", "-C", installation.source, "config", "filter.hold.clean", str(hold)], directory)
+    (installation.source / ".git/info").mkdir(exist_ok=True)
+    (installation.source / ".git/info/attributes").write_text("claudlobby/__init__.py filter=hold\n")
+    os.utime(installation.source / "claudlobby/__init__.py", (1, 1))
+    return release
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["team-up", "team-stopped"])
+def test_a_held_git_is_told_once_and_ending_it_lets_the_update_go_on_later(update, tmp_path, monkeypatch, stopped):
+    """#3529: the notice, then a person's SIGTERM while Git is held, then `continue`."""
+    import signal
+    import threading
+    from claudlobby import git_update as updater
+    bot = {"intent": {"installed": [{"path": "/example/bot.service"}], "disposition": "running",
+                      "bot_binding": ["/example/bot", "worker", "/example"]}, **({"stop": "done"} if stopped else {})}
+    installation, _ = _notice_job(update, monkeypatch, _lines(
+        'for row in record["consumers"].values(): row["restore"]="done"',
+        'record.update(phase="done", health_errors={})'), consumers={"bot.service": bot})
+    monkeypatch.setattr(updater, "_RUNTIME_TELL", 1)
+    monkeypatch.setattr(updater, "_COMMAND_LOOK", 0.1)
+    release, held = _hold_git(installation, tmp_path), []
+
+    def waiting():
+        return [line for line in _posted(installation) if "is waiting for" in line[-1]]
+
+    def person():
+        until = time.monotonic() + 30
+        while not waiting() and time.monotonic() < until:
+            time.sleep(0.1)
+        time.sleep(1)  # later looks tell nothing more
+        held.extend(pid for pid, (parent, _, program) in updater._process_rows().items()
+                    if parent == os.getpid() and program == "git")
+        if signal.getsignal(signal.SIGTERM) in (signal.SIG_DFL, signal.SIG_IGN, None):
+            release.touch()  # no handler: a signal would end the test run itself
+        else:
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    asked = threading.Thread(target=person)
+    asked.start()
+    try:
+        with pytest.raises(SystemExit) as ended:
+            updater._run_native_update(installation)
+        assert ended.value.code == 143
+        assert len(held) == 1
+        with pytest.raises(ProcessLookupError):
+            os.kill(held[0], 0)
+    finally:
+        release.touch()
+        asked.join()
+    told, = waiting()
+    assert re.search(r"is waiting for git update-index, running since \S+Z \(root .*, phase restore\)\. "
+                     r"It goes on by itself when that ends\. ", told[-1])
+    assert ("The team is stopped until then. " in told[-1]) is stopped
+    assert "To end it instead, run systemctl --user stop example-updater.service, then claudlobby host update continue" in told[-1]
+    message = updater.stopped_view(read_update(installation))["message"]
+    assert "the run was ended from outside (SIGTERM)" in message
+    assert ("The team is stopped: claudlobby host update continue" in message) is stopped
+    with UpdateStore(installation) as store:  # the lock is free
+        record = store.load()
+        record["job_dispatch"] = {"state": "pending", "attempt": 2}
+        store.save(record)
+    assert updater.healthy_done(updater._run_native_update(installation))
+    record = read_update(installation)
+    assert record["consumers"]["bot.service"]["restore"] == "done" and "stage_error" not in record
+    assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+
+
 def _update_status(installation, *flags):
     shown = subprocess.run([str(installation.cli), "host", "update", "status", *flags], env=constructed_env(),
                            cwd=installation.data_root, capture_output=True, text=True, timeout=30)
@@ -2289,7 +2361,7 @@ def _update_status(installation, *flags):
 
 @pytest.mark.parametrize("ending", ["SIGTERM", "SIGKILL"])
 def test_status_names_what_a_run_waits_for_and_a_killed_run_goes_on_later(update, tmp_path, monkeypatch, ending):
-    """#3529, with a real job process held inside a real `git status`. Fixture native observations only.
+    """#3529, with a real job process held inside a real Git command. Fixture native observations only.
 
     SIGTERM is what `launchctl kill` and `systemctl stop` send first."""
     import signal
@@ -2311,35 +2383,31 @@ def test_status_names_what_a_run_waits_for_and_a_killed_run_goes_on_later(update
         record = store.load()
         record.update(job_dispatch={"state": "pending", "attempt": 1}, native_install_directory=str(directory))
         store.save(record)
-    # A clean filter holds `git status` while it reads this file again.
-    held, release = installation.source / "claudlobby/__init__.py", tmp_path / "release"
-    hold = tmp_path / "hold.sh"
-    hold.write_text(f'#!/bin/sh\nwhile [ ! -e "{release}" ]; do sleep 0.05; done\ncat\n')
-    hold.chmod(0o755)
-    _run(["git", "-C", installation.source, "config", "filter.hold.clean", str(hold)], tmp_path)
-    (installation.source / ".git/info").mkdir(exist_ok=True)
-    (installation.source / ".git/info/attributes").write_text("claudlobby/__init__.py filter=hold\n")
-    os.utime(held, (1, 1))
+    release = _hold_git(installation, tmp_path)
     command = [str(installation.bin / "claudlobby-update"), "_run"]
     job = subprocess.Popen(command, env=constructed_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         for _ in range(100):
             now = _update_status(installation).get("running", {}).get("message", "")
-            if "git status" in now:
+            if "git " in now:
                 break
             time.sleep(0.1)
-        assert re.fullmatch(r"The updater's job is running, in quiesce: git status, since "
+        assert re.fullmatch(r"The updater's job is running, in quiesce: git update-index, since "
                             r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\.", now), now
         # A setup that waits through this update takes no other key than these from `--full`.
         assert set(_update_status(installation, "--full")) == {"read_only", "update"}
         job.send_signal(getattr(signal, ending))
-        assert job.wait(timeout=10) == -getattr(signal, ending)
+        # On SIGTERM the job stops its Git and says so. SIGKILL gives it no time to.
+        code, message = {
+            "SIGTERM": (143, r"The update stopped during quiesce at \S+Z: the run was ended from outside \(SIGTERM\), .*"),
+            "SIGKILL": (-9, r"The update stopped during quiesce, at or after \S+Z, without giving a reason: "
+                            r"its process ended before it could save one\.")}[ending]
+        assert job.wait(timeout=30) == code
         saved = (installation.data_root / "state/update.json").read_bytes()
         for flags in ((), ("--full",)):
             shown = _update_status(installation, *flags)
             assert "running" not in shown and shown["stopped"]["next"] == "claudlobby host update continue"
-            assert re.fullmatch(r"The update stopped during quiesce, at or after \S+Z, without giving a reason: "
-                                r"its process ended before it could save one\.", shown["stopped"]["message"])
+            assert re.fullmatch(message, shown["stopped"]["message"])
         assert (installation.data_root / "state/update.json").read_bytes() == saved
     finally:
         release.touch()
