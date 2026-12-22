@@ -246,7 +246,8 @@ class Team:
 
 
 #: The computer's live look at each bot's terminal. ``down`` is a bot that is not running; its stop record says which kind.
-PANES = [{"fleet": FLEET, "bot": "lead", "status": "up", "lines": "> ", "captured_ago_s": 1.0, "focused": False},
+PANES = [{"fleet": FLEET, "bot": "lead", "status": "up", "lines": "> ", "captured_ago_s": 1.0, "focused": False,
+          "no_turn": True},
          {"fleet": FLEET, "bot": "engineer", "status": "up", "lines": "Editing contact.html", "captured_ago_s": 1.0,
           "focused": False},
          {"fleet": FLEET, "bot": "reviewer", "status": "down", "lines": "", "captured_ago_s": 1.0, "focused": False}]
@@ -384,7 +385,14 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
             folder = busy / "local" / FLEET / "runtime/bots" / bot
             (folder / "data").mkdir(parents=True)
             (folder / "bot.conf").write_text(f"BOT_SERVICE=com.example.sample.{bot}\n")
-        refused = busy / "local" / FLEET / "runtime/bots/engineer/data/.signed-out"
+        marks = busy / "local" / FLEET / "runtime/bots"
+        (marks / "engineer/data/.turn-open").touch()
+        ended = marks / "lead/data/.turn-ended"
+        ended.touch()
+        os.utime(ended, (NOW - 600, NOW - 600))
+        ask(read, "a-team-in-the-middle-of-a-step", "presence" + here)
+        (marks / "engineer/data/.turn-open").unlink()
+        refused = marks / "engineer/data/.signed-out"
         refused.write_text(f"{NOW - 1200}\n")
         ask(read, "a-bot-signed-out-of-claude", "presence" + here)
         panes[:] = [{**pane, "status": "down", "lines": ""} for pane in PANES]  # last: every terminal is gone
