@@ -99,6 +99,11 @@ class Bot:
         path = self.state / "calls.jsonl"
         return [json.loads(ln) for ln in path.read_text().splitlines()] if path.exists() else []
 
+    def received(self) -> list[dict]:
+        """Every text each call to the fake read, from its command, a file or standard input."""
+        path = self.state / "received.jsonl"
+        return [json.loads(ln) for ln in path.read_text().splitlines()] if path.exists() else []
+
     def rows(self, event: str) -> list[dict]:
         readers = load_lib_module("plane-readers")
         try:
@@ -427,19 +432,23 @@ def broken_native(tmp_path: Path, old: str, new: str) -> Path:
 @pytest.mark.parametrize("login", ["owner", "app"])
 @pytest.mark.parametrize("old, new", [
     ("import uuid  # noqa: E402\n", "import uuid, no_such_module\n"),
-    ("            sent, stream = post.command_line()\n", "            raise RuntimeError('broken')\n"),
-    ("    code, reply = _run(gh, sent, stream)\n", "    os.abort()\n"),
+    ("        sent = post.command_line()\n", "        raise RuntimeError('broken')\n"),
+    ("    code, reply = _run(gh, sent)\n", "    os.abort()\n"),
 ], ids=["at start", "after reading the text", "just before gh"])
-def test_when_the_signer_crashes_the_post_goes_out_as_typed_and_is_reported_once(tmp_path, plane, login, old, new):
+@pytest.mark.parametrize("source", ["-", "<(printf %s \"$G\")"], ids=["stdin", "process substitution"])
+def test_when_the_signer_crashes_the_post_goes_out_as_given_and_is_reported_once(tmp_path, plane, login, old, new,
+                                                                                 source):
+    """A source the signer has read is not read again: gh gets the signer's copy."""
     bot = Bot(tmp_path, plane.env, native=broken_native(tmp_path, old, new))
     given = "Words from standard input.\n\n"
-    p = bot.gh("issue", "create", "-t", "T", "-F", "-", stdin=given,
+    feed = 'printf %s "$G" | ' if source == "-" else ""
+    p = bot.sh(f"{feed}gh issue create -t T -F {source}", G=given,
                **({"GH_TOKEN": "placeholder"} if login == "app" else {}))
     assert p.returncode == 0 and p.stderr.count("gh: the signer failed") == 1, p.stderr
     post, = bot.posts()
     assert post["body"] == given and post["login"] == login and post["html_url"] in p.stdout
     report, = bot.wait_for("script_error")
-    assert report["script"] == "gh-post.sh" and "went out as typed" in report["message"]
+    assert report["script"] == "gh-post.sh" and "went out as gh was given it" in report["message"]
     assert len([c for c in bot.calls() if "create" in c["args"]]) == 1
 
 
@@ -479,25 +488,23 @@ def test_a_command_that_posts_nothing_runs_as_typed_with_no_record(bot, args):
     assert not any(bot.rows(e) for e in ("github_post", "github_post_sent"))
 
 
-@pytest.mark.parametrize("args, kind, why", [
-    (["pr", "create", "--fill"], "pr create", "--fill takes its text from the commits"),
-    (["api", "graphql", "-f", "query=mutation { addComment(input: $i) { url } }", "-f", "body=x"], "graphql",
-     "a post through GraphQL is not signed"),
-    (["api", f"{R}/issues/1/comments", "-F", "body=in {repo}"], "comment", "gh fills in a placeholder in its body"),
-])
-def test_a_form_that_cannot_be_read_or_signed_goes_out_as_typed_and_is_reported(bot, args, kind, why):
-    for _ in range(3):
-        bot.seed("old")
-    p = bot.gh(*args)
-    assert p.returncode == 0, p.stderr
-    assert p.stderr.count("\n") == 1 and why in p.stderr, p.stderr
-    assert bot.calls() == [{"args": args, "login": "owner"}]
+def test_fill_without_a_body_goes_out_unsigned_and_says_so(bot):
+    why = "--fill takes its body from the commits"
+    p = bot.gh("pr", "create", "--fill")
+    assert p.returncode == 0 and p.stderr.count("\n") == 1 and why in p.stderr, p.stderr
+    assert bot.calls() == [{"args": ["pr", "create", "--fill"], "login": "owner"}]
     recorded, = bot.rows("github_post")
-    assert recorded["kind"] == kind
     sent, = bot.wait_for("github_post_sent")
-    assert sent["id"] == recorded["id"] and sent["reason"] == why
-    if kind == "pr create":  # --fill: the one text no part of claudlobby reads
-        assert "@octofriend" in bot.posts()[-1]["body"]
+    assert recorded["kind"] == "pr create" and sent["id"] == recorded["id"] and sent["reason"] == why
+    assert "@octofriend" in bot.posts()[-1]["body"]  # the one text no part of claudlobby reads
+
+
+def test_a_placeholder_in_a_field_is_still_filled_in_by_gh(bot):
+    """A field typed with -F keeps -F, so gh still fills in {repo}."""
+    bot.seed("old")
+    assert bot.gh("api", f"{R}/issues/1/comments", "-F", "body=in {repo} for @w1").returncode == 0
+    field, = [a for a in bot.calls()[-1]["args"] if a.startswith("--field=body=")]
+    assert field.startswith("--field=body=in {repo} for `w1`\n\n— Laura") and MARK.search(field)
 
 
 @pytest.mark.parametrize("args, n, why", [
@@ -628,6 +635,133 @@ def test_a_mention_at_the_start_of_a_line_of_an_input_document_is_rewritten(body
     assert bot.posts()[-1]["body"].startswith("verdict\n`w1` please re-run\n\n— Laura")
 
 
+# --- what main's hook stopped, form by form ---------------------------------------------------------
+# Main's PreToolUse hook rewrote the whole command string of a gh call it knew as a writer,
+# and refused a file, standard input or an --input document that held a mention. Each of
+# those forms, and the forms it did not know, now reaches GitHub with the rule applied.
+
+FORMS_OF_MAIN = [  # (what main's hook did, the command)
+    ("rewrote", 'gh issue comment 1 --body "$M"'),
+    ("rewrote", 'gh pr comment 2 -b "$M"'),
+    ("rewrote", 'gh issue create -t "$M" -b x'),
+    ("rewrote", 'gh issue edit 1 --title "$M"'),
+    ("rewrote", 'gh pr edit 2 --body "$M"'),
+    ("rewrote", 'gh pr review 2 --comment -b "$M"'),
+    ("rewrote", 'gh pr create -t T -b "$M"'),
+    ("rewrote", 'gh pr create --fill --body "$M"'),
+    ("rewrote", 'gh pr create --fill -t "$M" -b x'),
+    ("rewrote", 'gh release create v1 --notes "$M"'),
+    ("rewrote", 'gh release create v1 -t "$M" -n x'),
+    ("rewrote", 'gh api {R}/issues/1/comments -f body="$M"'),
+    ("rewrote", 'gh api {R}/issues -f title="$M" -f body=x'),
+    ("rewrote", "gh api {R}/pulls/2/reviews -f event=COMMENT -f body=x -f 'comments[][path]=a.py' "
+                "-f 'comments[][body]='\"$M\""),
+    ("rewrote", 'gh api {R}/issues/1/comments -F body="in {{repo}}: $M"'),
+    ("rewrote", 'gh api graphql -f query="mutation {{ x }}" -f body="$M"'),
+    ("rewrote", 'gh issue comment 1 --body "$(cat m.md)"'),
+    ("refused", "gh issue comment 1 --body-file m.md"),
+    ("refused", "gh release create v1 --notes-file m.md"),
+    ("refused", "gh api {R}/issues/1/comments -F body=@m.md"),
+    ("refused", "gh api {R}/issues -F title=@m.md -f body=x"),
+    ("refused", "gh api {R}/pulls/2/reviews --input m.json"),
+    ("refused", "gh api graphql --input q.json"),
+    ("refused", "cat m.md | gh issue comment 1 --body-file -"),
+    ("refused", "cat m.md | gh api {R}/issues/1/comments -F body=@-"),
+    ("refused", "cat m.json | gh api {R}/pulls/2/reviews --input -"),
+    ("refused", "gh issue comment 1 --body-file bad.md"),
+    ("missed", 'gh api graphql -f query="$Q"'),
+    ("missed", "gh api {R}/pulls/2/reviews -f event=COMMENT -f 'comments[][path]=a.py' "
+               "-f 'comments[][body]='\"$M\""),
+    ("missed", 'gh issue close 1 -c "$M"'),
+    ("missed", 'gh issue reopen 1 --comment "$M"'),
+    ("missed", 'gh pr close 2 -c "$M"'),
+    ("missed", 'gh pr reopen 2 -c "$M"'),
+    ("missed", 'gh pr merge 2 --subject "$M" --body "$M"'),
+    ("missed", "gh pr merge 2 -F m.md"),
+    ("missed", 'gh pr revert 2 -t "$M" -b "$M"'),
+    ("missed", 'gh release edit v1 --notes "$M"'),
+    ("missed", "gh release edit v1 --notes-file m.md"),
+]
+GRAPHQL = 'mutation {{ addComment(input: {{subjectId: "I_1", body: "{}"}}) {{ clientMutationId }} }}'
+
+
+@pytest.mark.parametrize("main, command", FORMS_OF_MAIN, ids=[f"{m}: {c}"[:60] for m, c in FORMS_OF_MAIN])
+def test_every_form_main_stopped_or_missed_reaches_github_with_the_rule(bot, main, command):
+    seeded(bot)
+    (bot.work / "m.md").write_text(MENTIONS)
+    (bot.work / "bad.md").write_bytes(b"\xff " + MENTIONS.encode())
+    (bot.work / "m.json").write_text(json.dumps({"event": "COMMENT", "body": MENTIONS}))
+    (bot.work / "q.json").write_text(json.dumps({"query": GRAPHQL.format(MENTIONS)}))
+    p = bot.sh(command.format(R=R), M=MENTIONS, Q=GRAPHQL.format(MENTIONS))
+    assert p.returncode == 0, p.stderr
+    texts = [v for got in bot.received() for v in got.values() if isinstance(v, str) and "thanks" in v]
+    assert texts and all(QUIET in v and MENTIONS not in v for v in texts), bot.received()
+    assert (bot.work / "m.md").read_text() == MENTIONS  # the author's file is never changed
+
+
+# --- a source is read once, and gh gets what was read ------------------------------------------------
+# A pipe, a heredoc, /dev/stdin, <(…) and a FIFO can be read only once. Each form gh reads a
+# text from gets the signer's copy, on every road, changed or not.
+
+SOURCES = {
+    "pipe": ("printf %s \"$T\" | ", "-", ""),
+    "heredoc": ("", "-", " <<'EOF'\n{text}EOF"),
+    "/dev/stdin": ("printf %s \"$T\" | ", "/dev/stdin", ""),
+    "<(…)": ("", "<(printf %s \"$T\")", ""),
+    "FIFO": ("mkfifo p && { printf %s \"$T\" >p & } && ", "p", ""),
+}
+TAKERS = [  # (the command, with {src} for the source; the text; which post; its body afterwards)
+    ("issue edit 1 --body-file {src}", "New body\n", 0, "New body\n"),  # unchanged, unsigned
+    ("release create v1 --notes-file {src}", "New body\n", -1, "New body\n"),
+    ("api -X PATCH {R}/issues/comments/3 -F body=@{src}", "New body\n", 2, "New body\n"),
+    ("api -X PATCH {R}/issues/comments/3 --input {src}", '{"body": "New body\\n"}\n', 2, "New body\n"),
+    ("issue comment 1 --edit-last --body-file {src}", "New body\n", 2, "New body\n"),
+    ("issue comment 1 --body-file {src}", "New body\n", -1, "signed"),
+    ("issue comment 1 --body-file {src}", "New body for @w1\n", -1, "New body for `w1`\n"),
+]
+
+
+@pytest.mark.parametrize("source", SOURCES)
+@pytest.mark.parametrize("command, text, n, after", TAKERS, ids=[f"{i}: {c.split(' {')[0]}" for i, (c, *_) in enumerate(TAKERS)])
+def test_a_text_read_once_reaches_github_whole(bot, source, command, text, n, after):
+    seeded(bot)
+    feed, src, tail = SOURCES[source]
+    p = bot.sh(f"{feed}gh {command.format(src=src, R=R)}{tail.format(text=text)}", T=text)
+    assert p.returncode == 0, p.stderr
+    body = bot.posts()[n]["body"]
+    if after == "signed":
+        assert body == "New body" + ENDS.search(body)[0], body
+    elif "`" in after:
+        assert body.startswith(after.rstrip()) and ENDS.search(body), body
+    else:
+        assert body == after
+
+
+def test_standard_input_reaches_gh_byte_for_byte(bot):
+    """A request body that is not JSON goes out as read, NUL bytes and all."""
+    blob = bytes(range(256)) * 4
+    (bot.work / "blob").write_bytes(blob)
+    p = bot.sh(f"cat blob | gh api {R}/issues/1/comments --input -")
+    assert p.returncode == 0 and "its --input is not JSON" in p.stderr, p.stderr
+    assert bytes.fromhex(bot.received()[-1]["input_hex"]) == blob
+
+
+def test_each_field_that_reads_standard_input_gets_what_gh_gives_it(bot):
+    """The first reader of standard input takes it all, as in gh, and no field is added."""
+    (bot.work / "body.md").write_text(TEXT)
+    p = bot.sh(f"printf 'The title' | gh api {R}/issues -F title=@- -F body=@body.md")
+    assert p.returncode == 0, p.stderr
+    post, = bot.posts()
+    assert post["title"] == "The title" and post["body"] == TEXT + ENDS.search(post["body"])[0]
+
+
+def test_the_last_method_given_is_the_one_gh_uses(bot):
+    seeded(bot)
+    p = bot.sh(f'gh api -X GET {R}/issues/1/comments -X POST -f body="$M"', M=MENTIONS)
+    assert p.returncode == 0, p.stderr
+    assert bot.posts()[-1]["body"].startswith(QUIET) and ENDS.search(bot.posts()[-1]["body"])
+
+
 def test_without_the_list_of_bot_names_the_rule_still_runs_and_says_so(bot):
     """A bot name on the allowlist is the one mention that then passes."""
     (bot.root / "runtime" / "_host" / "bot-handles").unlink()
@@ -658,6 +792,8 @@ def road(bot, tmp_path):
     ["api", f"{R}/issues/1"], ["api", "-X", "GET", f"{R}/issues", "-f", "state=all"],
     ["api", f"{R}/issues", "--method=GET", "-F", "per_page=5"],
     ["api", "graphql", "-f", "query={ viewer { login } }"],
+    ["issue", "close", "1"], ["pr", "merge", "2", "--squash"], ["pr", "close", "2", "-d"],
+    ["release", "edit", "v1", "--draft=false"], ["api", "-X", "POST", f"{R}/issues", "-X", "GET", "-f", "state=all"],
 ])
 def test_what_cannot_send_text_goes_straight_to_gh(road, args):
     bot, seen = road
@@ -673,6 +809,10 @@ def test_what_cannot_send_text_goes_straight_to_gh(road, args):
     ["api", f"{R}/issues", "-f", "title=T"], ["api", "-X", "PATCH", f"{R}/issues/1", "-F", "state=closed"],
     ["api", f"{R}/pulls/2/reviews", "--input", "-"], ["api", "graphql", "-f", "query=mutation { x }"],
     ["api", "graphql", "-F", "query=@q.graphql"], ["api", "graphql", "--input", "q.json"],
+    ["issue", "close", "1", "-c", "x"], ["issue", "reopen", "1", "--comment=x"], ["pr", "close", "2", "-dc", "x"],
+    ["pr", "reopen", "2", "-c", "x"], ["pr", "merge", "2", "-s", "--subject", "x"], ["pr", "merge", "2", "-b", "x"],
+    ["pr", "revert", "2", "-t", "x"], ["release", "edit", "v1", "--notes", "x"], ["release", "edit", "v1", "-F", "x"],
+    ["api", "-X", "GET", f"{R}/issues/1/comments", "-X", "POST", "-f", "body=x"],
 ])
 def test_what_may_send_text_goes_through_the_signer(road, args):
     bot, seen = road
@@ -716,11 +856,18 @@ def guarded(bot, tmp_path):
 @pytest.mark.parametrize("listed, signed", [
     ("reads the file\n", True),  # the body is the hook's to judge
     ("laura\n", False),
-    (None, False),
-])
+    (None, True),  # no list: the hook allows every write, and nothing is held
+    ("# none yet\n", True),
+    (b"\xff\n", False),  # a list that cannot be read
+    ("dir", False),
+], ids=["a word of the body", "a word of the signature", "absent", "empty", "not UTF-8", "a directory"])
 def test_only_the_signature_line_is_checked_against_the_list(guarded, listed, signed):
     bot, terms = guarded
-    if listed is not None:
+    if listed == "dir":
+        terms.mkdir()
+    elif isinstance(listed, bytes):
+        terms.write_bytes(listed)
+    elif listed is not None:
         terms.write_text(listed)
     p = bot.gh("issue", "create", "-R", "octo/repo", "-t", "T", "-b", "Reads the file")
     assert p.returncode == 0
@@ -777,5 +924,13 @@ def test_the_shared_reader_takes_arguments_as_gh_does(args, group, verb, words, 
 
 def test_the_shared_reader_rebuilds_only_what_it_is_asked_to():
     command = load_lib_module("gh-command").read(["-R", "o/r", "pr", "create", "-dbold", "-t", "T", "--head", "b"])
-    assert command.rebuilt(command.given("body"), ["--body-file", "-"]) == [
-        "-R", "o/r", "pr", "create", "--body-file", "-", "-d", "-t", "T", "--head", "b"]
+    body, = command.given("body")
+    assert command.rebuilt({body: "new"}, ["--label=x"]) == [
+        "-R", "o/r", "pr", "create", "--label=x", "-d", "--body=new", "-t", "T", "--head", "b"]
+
+
+@pytest.mark.parametrize("key, name", [("body", "body"), ("comments[][body]", "body"), ("a[b][Title]", "title"),
+                                       ("[]", "")])
+def test_a_field_is_named_by_its_last_key(key, name):
+    command = load_lib_module("gh-command").read(["api", "x", "-f", f"{key}=v"])
+    assert command.fields()[0].name == name

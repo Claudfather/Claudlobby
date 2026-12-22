@@ -4,7 +4,9 @@
     .venv/bin/python harness/gh-wrapper-real-gh.py
 
 macOS. Composes one worker bot's tools/ from this checkout and runs each command
-below twice under the installed gh: once as gh itself, once through the wrapper.
+below twice in bash under the installed gh: once with gh itself first on PATH, once
+with the wrapper first. A text comes from the command, a file, a pipe, a heredoc,
+/dev/stdin, <(…) or a FIFO, each of which gh or the signer can read only once.
 gh sends every request over plain HTTP to a Unix socket (its `http_unix_socket`
 setting) where this script answers as GitHub, with fixed answers that do not echo
 what they were sent. Each run has a private HOME and GH_CONFIG_DIR, a fake
@@ -16,9 +18,10 @@ against what it received from gh alone: exactly one signature (none for a
 release; an edit keeps the one the post had), each mention outside code
 rewritten, the rest of the text byte for byte (before a signature, less the
 trailing blank space the signer trims), and every other field of the request
-the same; then that gh's exit status, standard output and standard error are
-the same as without the wrapper. A command gh alone cannot complete fails: the
-fake's answer for it is wrong.
+the same; a request body that is not JSON byte for byte; then that gh's exit
+status, standard output and standard error are the same as without the wrapper,
+less the one line the signer says when it cannot read a form. A command gh alone
+cannot complete fails: the fake's answer for it is wrong.
 
 Exit 0 when every check held, 1 when one failed (each is named), 2 when gh,
 sandbox-exec or the socket setting is missing; it tries no other way to GitHub.
@@ -53,18 +56,34 @@ DEFUSED = {"@laura": "`laura`", "@someone": "`someone`"}  # @octoteam is on the 
 KEPT = "gp_" + "a" * 32
 SIGNATURE = re.compile(r"\n\n— Laura, worker\n<!-- claudlobby:(gp_[0-9a-f]{32}) -->\Z")
 MARKS = re.compile(r"<!-- claudlobby:gp_[0-9a-f]{32} -->")
-R = ["-R", "octo/repo"]
-COMMANDS = [  # (name, gh arguments, the signature it must carry: "new", "kept" or None)
-    ("pr create", ["pr", "create", *R, "--head", "feature", "--base", "main", "--title", TITLE, "--body", TEXT], "new"),
-    ("pr comment", ["pr", "comment", "5", *R, "--body", TEXT], "new"),
-    ("pr review --comment", ["pr", "review", "5", *R, "--comment", "--body", TEXT], "new"),
-    ("issue create", ["issue", "create", *R, "--title", TITLE, "--body", TEXT], "new"),
-    ("issue comment", ["issue", "comment", "7", *R, "--body", TEXT], "new"),
-    ("issue edit --body-file", ["issue", "edit", "7", *R, "--body-file", "body.md"], "kept"),
-    ("release create --notes-file", ["release", "create", "v1", *R, "--notes-file", "body.md"], None),
-    ("api -F body=@file", ["api", "repos/octo/repo/issues/7/comments", "-F", "body=@body.md"], "new"),
-    ("api --input", ["api", "repos/octo/repo/pulls/5/reviews", "--input", "review.json"], "new"),
+PLAIN = "Plain notes, no handles.\n\nA tab\there, trailing spaces   \nCafé ☕ — the end.\n"
+FIFO = 'rm -f p && mkfifo p && { printf %s "$TEXT" >p & } && '
+# (a bash command, with $TEXT, $TITLE and $PLAIN set; the signature it must carry: "new", "kept",
+# None for none, or "bytes" for a request body that is not JSON, which goes out as read)
+COMMANDS = [
+    ('gh pr create -R octo/repo --head feature --base main --title "$TITLE" --body "$TEXT"', "new"),
+    ('gh pr comment 5 -R octo/repo --body "$TEXT"', "new"),
+    ('gh pr review 5 -R octo/repo --comment --body "$TEXT"', "new"),
+    ('gh issue create -R octo/repo --title "$TITLE" --body "$TEXT"', "new"),
+    ('gh issue comment 7 -R octo/repo --body "$TEXT"', "new"),
+    ("gh issue edit 7 -R octo/repo --body-file body.md", "kept"),
+    ("gh release create v1 -R octo/repo --notes-file body.md", None),
+    ("gh api repos/octo/repo/issues/7/comments -F body=@body.md", "new"),
+    ("gh api repos/octo/repo/pulls/5/reviews --input review.json", "new"),
+    # read once: a text without mentions must reach GitHub whole, unchanged
+    ('printf %s "$PLAIN" | gh release create v1 -R octo/repo --notes-file -', None),
+    ('printf %s "$PLAIN" | gh release create v1 -R octo/repo --notes-file /dev/stdin', None),
+    ('gh release create v1 -R octo/repo --notes-file <(printf %s "$PLAIN")', None),
+    ('printf %s "$TEXT" | gh issue edit 7 -R octo/repo --body-file -', "kept"),
+    (f"gh issue comment 7 -R octo/repo --body-file - <<'EOF'\n{TEXT}EOF", "new"),
+    ('printf %s "$TEXT" | gh api repos/octo/repo/issues/7/comments -F body=@/dev/stdin', "new"),
+    ('gh issue comment 7 -R octo/repo --body-file <(printf %s "$TEXT")', "new"),
+    (FIFO + "gh issue comment 7 -R octo/repo --body-file p", "new"),
+    (FIFO + "gh release create v1 -R octo/repo --notes-file p", None),
+    ("cat review.json | gh api repos/octo/repo/pulls/5/reviews --input -", "new"),
+    ("cat blob | gh api repos/octo/repo/issues/7/comments --input -", "bytes"),
 ]
+UNREAD = "gh: this went out as gh was given it, unchecked for mentions: its --input is not JSON\n"
 
 # GitHub's answers: GraphQL by operation name or mutation field, REST by method and path.
 REPO_INFO = {"id": "R_1", "name": "repo", "owner": {"login": "octo"}, "hasIssuesEnabled": True,
@@ -141,9 +160,13 @@ class Handler(BaseHTTPRequestHandler):
         else:
             write = self.command != "GET"
             status, reply = REST.get((self.command, self.path), (status, reply))
+        try:
+            parsed = json.loads(sent) if sent else None
+        except ValueError:
+            parsed = None
         with self.server.lock:
             self.server.received.append({"method": self.command, "path": self.path, "write": write,
-                                         "json": json.loads(sent) if sent else None})
+                                         "json": parsed, "bytes": sent})
         out = json.dumps(reply).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -193,7 +216,7 @@ def split(request: dict) -> tuple[dict, dict]:
             return out
         return [walk(item) for item in value] if isinstance(value, list) else value
 
-    return {**request, "json": walk(request["json"])}, texts
+    return {**request, "json": walk(request["json"]), "bytes": None}, texts
 
 
 def defused(text: str) -> str:
@@ -206,12 +229,17 @@ def judge(signed: str | None, alone, through) -> list[str]:
     """What is wrong with the run through the wrapper, measured against gh alone."""
     if alone[0]:
         return [f"gh alone failed, so the fake GitHub's answer is wrong: {alone[2]!r}"]
+    said = through[2].replace(UNREAD.encode(), b"", 1) if signed == "bytes" else through[2]
     problems = [f"{what} differs: {a!r} without the wrapper, {b!r} with it"
                 for what, a, b in (("exit status", alone[0], through[0]), ("standard output", alone[1], through[1]),
-                                   ("standard error", alone[2], through[2])) if a != b]
+                                   ("standard error", alone[2], said)) if a != b]
     writes = [[r for r in received if r["write"]] for received in (alone[3], through[3])]
     if [len(w) for w in writes] != [1, 1]:
         return problems + [f"writes received: {len(writes[0])} without the wrapper, {len(writes[1])} with it"]
+    if signed == "bytes":
+        sent = [w[0]["bytes"] for w in writes]
+        return problems + ([] if sent[0] == sent[1] and said != through[2] else
+                           [f"{len(sent[1])} of {len(sent[0])} bytes, or no line saying why: {through[2]!r}"])
     (rest_alone, texts_alone), (rest_through, texts_through) = split(writes[0][0]), split(writes[1][0])
     if rest_alone != rest_through:
         problems.append(f"the request outside its text differs:\n  {rest_alone}\n  {rest_through}")
@@ -248,9 +276,11 @@ def main() -> int:
             folder.mkdir()
         (work / "body.md").write_text(TEXT)
         (work / "review.json").write_text(json.dumps({"event": "COMMENT", "body": TEXT}, ensure_ascii=False))
+        (work / "blob").write_bytes(bytes(range(256)) * 4)
         server = FakeGitHub(str(top / "github.sock"))
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        env = {"PATH": f"{bot_dir / 'tools'}:{Path(gh).parent}:/usr/bin:/bin:/usr/sbin:/sbin",
+        path = f"{Path(gh).parent}:/usr/bin:/bin:/usr/sbin:/sbin"
+        env = {"TEXT": TEXT, "TITLE": TITLE, "PLAIN": PLAIN,
                "HOME": str(home), "TMPDIR": str(top), "LANG": "en_US.UTF-8", "GH_CONFIG_DIR": str(config),
                "GH_TOKEN": "fake-token-for-a-local-fake-github", "GH_NO_UPDATE_NOTIFIER": "1",
                "GH_TELEMETRY": "0", "GH_PROMPT_DISABLED": "1", "GH_SPINNER_DISABLED": "1",
@@ -258,25 +288,27 @@ def main() -> int:
                "CLAUDLOBBY_NATIVE_DIR": str(REPO / "claudlobby" / "_runtime_scripts"),
                "BOT_ID": "w1", "FLEET_NAME": "f"}
 
-        def run(program: str, args: list[str]):
+        def run(command: str, wrapped: bool = False):
             server.received.clear()
-            p = subprocess.run(["sandbox-exec", "-p", NO_NETWORK, program, *args], cwd=work, env=env,
-                               stdin=subprocess.DEVNULL, capture_output=True)
+            p = subprocess.run(["sandbox-exec", "-p", NO_NETWORK, "/bin/bash", "-c", command], cwd=work,
+                               env={**env, "PATH": f"{bot_dir / 'tools'}:{path}" if wrapped else path},
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
             return p.returncode, p.stdout, p.stderr, list(server.received)
 
-        code, _, said, _ = run(gh, ["config", "set", "http_unix_socket", str(top / "github.sock")])
+        code, _, said, _ = run(f"gh config set http_unix_socket {top / 'github.sock'}")
         if code:
             print(f"gh-wrapper-real-gh: setting gh's socket failed: {said.decode(errors='replace')}", file=sys.stderr)
             return 2
-        if not run(gh, ["api", "repos/octo/repo/issues/7"])[3]:
+        if not run("gh api repos/octo/repo/issues/7")[3]:
             print(f"gh-wrapper-real-gh: {gh} sent nothing to the socket; no other way to GitHub is tried",
                   file=sys.stderr)
             return 2
         failed = 0
-        for name, args, signed in COMMANDS:
-            problems = judge(signed, run(gh, args), run(str(bot_dir / "tools" / "gh"), args))
+        for command, signed in COMMANDS:
+            problems = judge(signed, run(command), run(command, wrapped=True))
             failed += bool(problems)
-            print(f"{'FAIL' if problems else 'ok  '} gh {name}" + "".join(f"\n    {p}" for p in problems))
+            name = command.split("\n")[0].replace('"$TEXT"', "TEXT").replace('"$PLAIN"', "PLAIN")
+            print(f"{'FAIL' if problems else 'ok  '} {name}" + "".join(f"\n    {p}" for p in problems))
         server.shutdown()
         print(f"=== {len(COMMANDS) - failed} passed, {failed} failed ({gh}) ===")
         return 1 if failed else 0

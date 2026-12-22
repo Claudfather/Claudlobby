@@ -907,8 +907,8 @@ UNRESOLVED = {
 # above. A quoted word that is not one variable alone is not read at all.
 SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/fleet-pulse.sh": ["$_summary_tmp", "$limit_marker"],
-    # $@: _run gives python3, and the gh the bot's wrapper found, the standard input gh was given.
-    "claudlobby/_runtime_scripts/gh-post.sh": ["$@"],
+    # $_gh: the gh the bot's wrapper found, run when the signer fails.
+    "claudlobby/_runtime_scripts/gh-post.sh": ["$_gh"],
     "claudlobby/_runtime_scripts/git-credential-github-app": ["$dep"],
     "claudlobby/_runtime_scripts/keepalive-all.sh": ["$KEEPALIVE"],
     "claudlobby/_runtime_scripts/keepalive.sh": ["$pidf"],

@@ -5,7 +5,8 @@ It reads a command the way gh does (its own argparse tables, never the reader un
 test), keeps every post and release it receives in $FAKE_GITHUB/posts.json, and
 answers as gh would: the post's link for a posting verb, nothing for `pr review`, the
 post's JSON for `gh api`. Every call goes to $FAKE_GITHUB/calls.jsonl with its arguments and the
-login it ran with. It never opens a network connection.
+login it ran with, and every text it read, from the command, a file or standard input,
+to $FAKE_GITHUB/received.jsonl. It never opens a network connection.
 
   - a blank comment and a body over 65,536 characters are refused, as GitHub does;
   - $FAKE_GH_LOSE_REPLY: the post is stored, and the caller sees a failed call;
@@ -16,6 +17,7 @@ The login is "app" when a GH_TOKEN is set and "owner" when none is.
 """
 
 import argparse
+import atexit
 import json
 import os
 import re
@@ -26,6 +28,10 @@ STATE = Path(os.environ["FAKE_GITHUB"])
 ME = "app" if os.environ.get("GH_TOKEN") else "owner"
 FILL = ("Add the reader", "Reads the file.\n\nThanks @octofriend for the report")
 REPO = "octo/repo"
+
+
+RECEIVED = {}  # every text this call read, by flag or field
+atexit.register(lambda: RECEIVED and (STATE / "received.jsonl").open("a").write(json.dumps(RECEIVED) + "\n"))
 
 
 def stop(line, code=1):
@@ -92,8 +98,27 @@ def number_of(word, kind="pr"):
 def read_body(args):
     if args.body_file:
         data = sys.stdin.buffer.read() if args.body_file == "-" else Path(args.body_file).read_bytes()
-        return data.decode()
+        RECEIVED["body"] = data.decode("utf-8", "replace")
+        return RECEIVED["body"]
+    if args.body is not None:
+        RECEIVED["body"] = args.body
     return args.body
+
+
+def said(argv, *flags):
+    """A verb that sends a text and posts nothing this file keeps: close, reopen, merge,
+    revert, release edit. Its texts go to received.jsonl."""
+    p = argparse.ArgumentParser(allow_abbrev=False)
+    p.add_argument("-R", "--repo")
+    for short, long in flags:
+        p.add_argument(*[f for f in (short, long) if f])
+    p.add_argument("on", nargs="*")
+    a = p.parse_known_args(argv)[0]
+    for key, value in vars(a).items():
+        if key in ("body_file", "notes_file") and value:
+            RECEIVED[key[:-5]] = (sys.stdin.buffer.read() if value == "-" else Path(value).read_bytes()).decode()
+        elif key not in ("repo", "on") and value is not None:
+            RECEIVED[key] = value
 
 
 def release(argv):
@@ -104,6 +129,8 @@ def release(argv):
     p.add_argument("-F", "--notes-file", dest="body_file")
     p.add_argument("tag")
     a = p.parse_args(argv)
+    if a.title is not None:
+        RECEIVED["title"] = a.title
     posts = load()
     url = f"https://github.com/{a.repo}/releases/tag/{a.tag}"
     post = {"n": len(posts) + 1, "kind": "release", "repo": a.repo, "on": None, "title": a.title,
@@ -144,6 +171,8 @@ def verb(group, name, argv):
     if name == "list":
         p.add_argument("-S", "--search")
     a = p.parse_args(argv)
+    if getattr(a, "title", None) is not None:
+        RECEIVED["title"] = a.title
     where = re.search(r"github\.com/([^/]+/[^/]+)/", a.on[0]) if a.on else None
     repo = where[1] if where else a.repo
     on = a.on[0] if a.on else None
@@ -216,11 +245,18 @@ def api(argv):
             value = sys.stdin.buffer.read().decode() if value == "@-" else Path(value[1:]).read_text()
         sent[key] = value
     if a.input:
-        sent = json.loads(sys.stdin.buffer.read() if a.input == "-" else Path(a.input).read_bytes())
+        data = sys.stdin.buffer.read() if a.input == "-" else Path(a.input).read_bytes()
+        try:
+            sent = json.loads(data)
+        except ValueError:  # a request body that is not JSON: kept byte for byte
+            RECEIVED["input_hex"] = data.hex()
+            print("{}")
+            return
+    RECEIVED.update(sent)
     method = a.method or ("POST" if sent else "GET")
     if a.endpoint == "graphql":
         if "mutation" in sent["query"]:
-            post = add("comment", REPO, sent["body"], on=1)
+            post = add("comment", REPO, sent.get("body", ""), on=1)
             print(json.dumps({"data": {"addComment": {"url": post["html_url"]}}}))
         else:
             print('{"data": {}}')
@@ -271,6 +307,14 @@ elif args[:1] == ["api"]:
     api(args[1:])
 elif args[:2] in (["release", "create"], ["release", "new"]):
     release(args[2:])
+elif args[:2] == ["release", "edit"]:
+    said(args[2:], ("-t", "--title"), ("-n", "--notes"), ("-F", "--notes-file"))
+elif args[:2] in (["issue", "close"], ["issue", "reopen"], ["pr", "close"], ["pr", "reopen"]):
+    said(args[2:], ("-c", "--comment"))
+elif args[:2] == ["pr", "merge"]:
+    said(args[2:], ("-t", "--subject"), ("-b", "--body"), ("-F", "--body-file"))
+elif args[:2] == ["pr", "revert"]:
+    said(args[2:], ("-t", "--title"), ("-b", "--body"), ("-F", "--body-file"))
 else:
     flags, names = [], []
     while len(names) < 2:  # `gh -R owner/name pr create`, `gh pr -R owner/name create`

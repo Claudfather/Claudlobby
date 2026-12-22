@@ -2038,37 +2038,43 @@ if [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
 fi
 """
 
-# Straight to gh only what cannot carry text: a pr or issue edit with no title or
-# body flag, gh api with GET or with no field, and a GraphQL query that names no
-# mutation and reads no file. Anything else that may send text goes through
-# gh-post.sh, which runs it as typed when it has nothing to do.
+# Straight to gh only what cannot carry text: a pr, issue or release verb that sends
+# text only through a flag, given none of them; gh api with GET (the last method
+# given), with no field, or a GraphQL query that names no mutation and reads no
+# file. Anything else that may send text goes through gh-post.sh, which runs it as
+# typed when it has nothing to do.
 _GH_RUN = """# The road: through the signer when the command may send text, else straight to gh.
-_group='' _sends='' _edit='' _text='' _fields='' _get='' _graphql='' _unsure='' _prev=''
+_group='' _sends='' _edit='' _text='' _fields='' _method='' _graphql='' _unsure='' _prev=''
 for _arg in "$@"; do
     case "$_group:$_arg" in
     :pr | :issue | :release | :api) _group=$_arg ;;
     pr:create | pr:new | pr:comment | pr:review | issue:create | issue:new | issue:comment) _sends=1 ;;
     release:create | release:new) _sends=1 ;;
-    pr:edit | issue:edit) _edit=1 ;;
-    pr:--title* | pr:--body* | issue:--title* | issue:--body*) _text=1 ;;
-    pr:--* | issue:--*) ;;
-    pr:-*[tbF]* | issue:-*[tbF]*) _text=1 ;;
+    pr:edit | pr:close | pr:reopen | pr:merge | pr:revert | issue:edit | issue:close | issue:reopen) _edit=1 ;;
+    release:edit) _edit=1 ;;
+    pr:--title* | pr:--body* | pr:--subject* | pr:--comment* | issue:--title* | issue:--body* | issue:--comment*) _text=1 ;;
+    release:--title* | release:--notes*) _text=1 ;;
+    pr:--* | issue:--* | release:--*) ;;
+    pr:-*[tbFc]* | issue:-*[tbFc]* | release:-*[tnF]*) _text=1 ;;
     api:graphql) _graphql=1 ;;
     api:--input*) _fields=1 _unsure=1 ;;
     api:--field* | api:--raw-field*) _fields=1 ;;
-    api:-XGET | api:--method=GET) _get=1 ;;
+    api:--method=*) _method=${_arg#--method=} ;;
+    api:-X?*) _method=${_arg#-X} _method=${_method#=} ;;
     api:--*) ;;
     api:-*[fF]*) _fields=1 ;;
     esac
-    case "$_group:$_prev:$_arg" in api:-X:GET | api:--method:GET) _get=1 ;; esac
+    case "$_group:$_prev" in api:-X | api:--method) _method=$_arg ;; esac
     case "$_group:$_arg" in api:*mutation* | api:*=@*) _unsure=1 ;; esac
     _prev=$_arg
 done
 _via=''
 case "$_group" in
-pr | issue) if [ -n "$_sends" ] || { [ -n "$_edit" ] && [ -n "$_text" ]; }; then _via=1; fi ;;
-release) _via=$_sends ;;
-api) if [ -n "$_fields" ] && [ -z "$_get" ] && { [ -z "$_graphql" ] || [ -n "$_unsure" ]; }; then _via=1; fi ;;
+pr | issue | release) if [ -n "$_sends" ] || { [ -n "$_edit" ] && [ -n "$_text" ]; }; then _via=1; fi ;;
+api)
+    case "$_method" in [Gg][Ee][Tt]) _fields='' ;; esac
+    if [ -n "$_fields" ] && { [ -z "$_graphql" ] || [ -n "$_unsure" ]; }; then _via=1; fi
+    ;;
 esac
 if [ -n "$_via" ]; then
     if [ -x "${CLAUDLOBBY_NATIVE_DIR:-}/gh-post.sh" ]; then

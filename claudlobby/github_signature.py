@@ -1,38 +1,33 @@
 """Check and sign what a bot sends to GitHub with ``gh``, and record each post on the Plane.
 
 The composed ``tools/gh`` wrapper passes a command that may send text through
-``_runtime_scripts/gh-post.sh``, which runs this file as a program. It is the
-standard library only and starts no claudlobby CLI, because a bot waits on every
-call. A signed post ends with
+``_runtime_scripts/gh-post.sh``, which runs this file as a program: the standard library
+only, and no claudlobby CLI, because a bot waits on every call. A signed post ends in
 
     — Laura, reviewer
     <!-- claudlobby:gp_3f9c… -->
 
-The first line is the bot's name and role, which the composer writes into
-``tools/github-signature.json``. The hidden ID is random. It says nothing about the
-task or the computer, and ``claudlobby event show ev_3f9c…`` (the same digits) reads
-the post's record on the computer that made it. This is a label, not cryptographic
-proof: anyone can type one.
+the bot's name and role from ``tools/github-signature.json``, and a random ID that says
+nothing about the task or the computer: ``claudlobby event show ev_3f9c…`` (the same
+digits) reads the post's record on the computer that made it. It is a label, not
+cryptographic proof: anyone can type one.
 
-One command, in order:
-  1. read the text it sends, through the reader the public-write guard uses
-     (``gh-command.py``): a title, a body or release notes, ``gh api`` fields and
-     an ``--input`` document, from the command, a file or standard input;
-  2. apply the mention rule (``mention-rewrite.py``) to that text, and add the
-     signature to a post's body;
-  3. record ``github_post``: the ID, the bot, its open tasks, the repository and
-     the kind of post, never its text;
-  4. run the same ``gh``, with the login it already has;
-  5. record ``github_post_sent``, the ID and the link gh printed, once the bot has
-     its answer, with the reason when the post went out unsigned.
+One command, in order: read each text it sends with the reader the public-write guard
+uses (``gh-command.py``); apply the mention rule (``mention-rewrite.py``) to each, and sign
+a post's body; record ``github_post`` (the ID, the bot, its open tasks, the repository and
+the kind, never the text); run gh with the login it already has; record
+``github_post_sent`` (the ID, the link gh printed, and why a post went out unsigned).
 
-Nothing here stops a post. A form whose text this file cannot read goes out as typed,
-and a post it cannot sign goes out unsigned; either is said once on standard error
-and carried by ``github_post_sent``. A bug sends the command as typed too:
-``gh-post.sh`` runs it when this program ends without saying that gh has started.
+gh always gets the text read here. ``Sources.read`` reads a file or standard input once
+and puts a copy in its place, on every road: a signed post, the mention rule alone, a form
+this file cannot follow, a body too long to sign, a signature the host's list holds, and a
+failure of this program (``gh-post.sh`` then runs the command ``Sources`` last wrote).
 
-An edit keeps the post's signature, the first author's, and adds none to a post that
-had none. The record says who made the edit.
+Nothing here stops a post: a form it cannot follow goes out as gh was given it, and a post
+it cannot sign goes out unsigned, each said once on standard error and in
+``github_post_sent``. An edit keeps the first author's signature, or none. A release, a
+merge or revert, a comment given to ``close`` or ``reopen`` and a GraphQL mutation get the
+mention rule and no signature.
 """
 
 from __future__ import annotations
@@ -42,25 +37,30 @@ import sys
 if __name__ == "__main__":  # the folder that holds the package, never the package's own files
     sys.path[0] = __file__.rsplit("/", 2)[0]
 
+import gc  # noqa: E402
 import importlib.util  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
 import subprocess  # noqa: E402
+import tempfile  # noqa: E402
 import uuid  # noqa: E402
 from pathlib import Path  # noqa: E402
+from typing import NamedTuple  # noqa: E402
 
 _PACKAGE = Path(__file__).resolve().parent
 _NATIVE = _PACKAGE / "_runtime_scripts"
 
 MAX_BODY = 65536  # GitHub refuses a longer body, counted in characters
 _STARTED_FD = 3  # gh-post.sh reads this to learn that gh has started
+_STDIN = ("-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0")
 
 _SIGNATURE = re.compile(r"(?m)^(?:— [^\n]*\n)?<!-- claudlobby:(gp_[0-9a-f]{32}) -->[ \t\r]*$")
-_FENCE = re.compile(r"([ ]{0,3})(`{3,}|~{3,})(.*)")
 _LINK = re.compile(
     r"https://\S+/(?:pull|issues)/\d+(?:#(?:issuecomment-|discussion_r|pullrequestreview-)\d+)?"
 )
+# A GraphQL string, block string or comment.
+_GRAPHQL_TEXT = re.compile(r'"""(?:\\"""|(?!""")[\s\S])*"""|"(?:\\.|[^"\\\n])*"|#[^\n]*')
 
 _POST_VERBS = {
     ("pr", "create"): "pr create",
@@ -91,7 +91,8 @@ _REPO_PATH = re.compile(r"(?:https://api\.github\.com)?/?repos/[^/]+/[^/]+/([^?]
 
 
 class Unreadable(Exception):
-    """The command's text cannot be read, so it goes out as typed. Its text says why."""
+    """The command's text cannot be followed, so it goes out as gh was given it. Its
+    text says why."""
 
 
 def _beside(name: str):
@@ -102,29 +103,16 @@ def _beside(name: str):
     return module
 
 
+_RULES = _beside("mention-rewrite")  # the mention rule, and the fence parser it shares
+
+
 # --- the signature in a text ------------------------------------------------------------
-
-
-def _fences(text: str) -> tuple[list[tuple[int, int]], str]:
-    """(the ranges inside fenced code, the line that would close a fence left open)."""
-    inside, at, opened, close = [], 0, 0, ""
-    for line in text.splitlines(keepends=True):
-        m = _FENCE.match(line.rstrip("\r\n"))
-        if close:
-            if m and m.group(2).startswith(close.strip()) and not m.group(3).strip():
-                inside.append((opened, at + len(line)))
-                close = ""
-        elif m and not (m.group(2)[0] == "`" and "`" in m.group(3)):
-            opened, close = at, m.group(1) + m.group(2)
-        at += len(line)
-    if close:
-        inside.append((opened, at))
-    return inside, close
 
 
 def signatures(text: str) -> list[re.Match]:
     """The signatures in a text. One in a quotation or in code is text."""
-    inside = _fences(text)[0]
+    closed, left_open = _RULES.fences(text)
+    inside = closed + ([(left_open[0], len(text))] if left_open else [])
     return [m for m in _SIGNATURE.finditer(text) if not any(a <= m.start() < b for a, b in inside)]
 
 
@@ -138,9 +126,9 @@ def with_signature(text: str, signature: str) -> str:
     """The text ending in exactly this signature. A code block left open is closed
     first, or the signature would be part of the code."""
     text = unsigned(text)
-    close = _fences(text)[1]
-    if close:
-        text = text.rstrip("\n") + "\n" + close
+    left_open = _RULES.fences(text)[1]
+    if left_open:
+        text = text.rstrip("\n") + "\n" + left_open[1]
     text = text.rstrip()
     return f"{text}\n\n{signature}" if text else signature
 
@@ -155,28 +143,99 @@ class Mentions:
 
     def __init__(self):
         host = Path(os.environ.get("CLAUDLOBBY_ROOT", "")) / "runtime" / "_host"
-        self.rules = _beside("mention-rewrite")
         self.bots_file = os.environ.get("GH_MENTION_HANDLES_FILE") or str(host / "bot-handles")
         self.missing = not os.access(self.bots_file, os.R_OK)
         self.used = False
-        self._bots = self.rules._load(self.bots_file)
-        self._allowed = self.rules._load(
-            os.environ.get("GH_MENTION_ALLOWLIST_FILE") or str(host / "mention-allowlist"))
+        self._bots = _RULES._load(self.bots_file)
+        self._allowed = _RULES._load(os.environ.get("GH_MENTION_ALLOWLIST_FILE") or str(host / "mention-allowlist"))
 
     def __call__(self, text: str) -> str:
         self.used = True
-        return self.rules.rewrite(text, self._bots, self._allowed)
+        return _RULES.rewrite(text, self._bots, self._allowed)
 
     def within(self, document):
         self.used = True
-        return self.rules.within(document, self._bots, self._allowed)
+        return _RULES.within(document, self._bots, self._allowed)
+
+    def graphql(self, query: str) -> str:
+        """A GraphQL document with the rule applied inside its strings when it is a
+        mutation: what a mutation posts is in them, and a directive such as
+        ``@include`` is outside them. A string is read with its escapes, as GitHub
+        reads it."""
+        if not re.search(r"\bmutation\b", _GRAPHQL_TEXT.sub(" ", query)):
+            return query
+
+        def one(m: re.Match) -> str:
+            given = m.group(0)
+            if given[0] == "#":
+                return given
+            if given.startswith('"""'):
+                return f'"""{self(given[3:-3])}"""'
+            try:
+                text = json.loads(given)
+            except ValueError:
+                return self(given)
+            new = self(text)
+            return given if new == text else json.dumps(new, ensure_ascii=False)
+
+        return _GRAPHQL_TEXT.sub(one, query)
 
 
-def _holds(value, key: str) -> bool:
-    """Whether a decoded JSON value has this key at any depth."""
-    if isinstance(value, dict):
-        return key in value or any(_holds(v, key) for v in value.values())
-    return isinstance(value, list) and any(_holds(v, key) for v in value)
+# --- where the text comes from ---------------------------------------------------------------
+
+
+class Sources:
+    """The files and the standard input the command's text comes from, each read here
+    once. ``read`` keeps what it read in a copy in the private folder gh-post.sh made,
+    puts the copy in the command where the source was, and writes that command to
+    ``argv`` in the folder before it returns, for gh-post.sh to run if this program
+    fails. Every road to gh starts from ``args``, so gh never reads a source again."""
+
+    def __init__(self, command, folder: str, held: bool):
+        self.command, self.folder, self.held = command, folder, held
+        self.values: dict = {}  # flag -> its value, with a copy where the source was
+        self._stdin_read = False
+
+    def read(self, flag, path: str, field: str | None = None) -> bytes:
+        """What gh would read from ``path`` for this flag (for this ``gh api`` field)."""
+        if not self.folder:
+            raise Unreadable("there is no private folder to keep its text in")
+        if path in _STDIN:
+            if not self.held:
+                raise Unreadable("its standard input was not held")
+            data = b"" if self._stdin_read else sys.stdin.buffer.read()  # gh's first reader takes it all
+            self._stdin_read = True
+        else:
+            try:
+                data = Path(path).read_bytes()
+            except OSError as exc:
+                raise Unreadable(f"{path} cannot be read ({exc.strerror or type(exc).__name__})") from None
+        copy = self.write(data)
+        self.values[flag] = copy if field is None else f"{field}=@{copy}"
+        part = os.path.join(self.folder, "argv.part")
+        with open(part, "wb") as f:
+            f.write(b"".join(os.fsencode(a) + b"\0" for a in self.args()))
+        os.replace(part, os.path.join(self.folder, "argv"))
+        return data
+
+    def write(self, data: bytes) -> str:
+        """A new file in the folder that holds ``data``."""
+        fd, path = tempfile.mkstemp(dir=self.folder)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        return path
+
+    def args(self, changes: dict | None = None, add: list[str] = ()) -> list[str]:
+        """The command with each copy in place, and these values too."""
+        return self.command.rebuilt({**self.values, **(changes or {})}, add)
+
+
+class Text(NamedTuple):
+    flag: object  # the flag that gives it, from gh-command.py
+    key: str  # title, subject, comment, body (release notes too), or a gh api field's key
+    text: str  # as gh reads it
+    read: bool  # from a file or standard input, now a copy; else typed in the command
+    field: bool  # a gh api field, whose value is ``key=text``
 
 
 # --- one command ---------------------------------------------------------------------------
@@ -185,15 +244,14 @@ def _holds(value, key: str) -> bool:
 class Post:
     """One ``gh`` command that sends text, and what it will send instead."""
 
-    def __init__(self, gh: str, command, shared, who: dict, stdin):
-        self.gh, self.command, self.shared, self.who, self._stdin = gh, command, shared, who, stdin
+    def __init__(self, gh: str, command, shared, who: dict, sources: Sources):
+        self.gh, self.command, self.shared, self.who, self.sources = gh, command, shared, who, sources
         self.mentions = Mentions()
         self.hex = uuid.uuid4().hex
         self.id = f"gp_{self.hex}"
-        self.kind = ""  # the kind of post; empty for a command that sends text but posts nothing
-        self.title: str | None = None  # as given; None when the command gives none
-        self.body: str | None = None  # a body or release notes, as given
-        self.fields: dict[str, str] = {}  # the gh api fields the mention rule reads, as given
+        self.kind = ""  # the kind of post; empty for a command that sends text but is not signed
+        self.texts: list[Text] = []
+        self.body: Text | None = None  # the post's body, or a release's notes
         self.document: dict | None = None  # gh api --input, decoded
         self.signature = ""  # what the post ends in, empty when it is not signed
         self.edits: str | None = None  # the ID of the post an edit changes
@@ -204,24 +262,25 @@ class Post:
     def is_edit(self) -> bool:
         return self.kind.endswith(" edit")
 
-    def read(self) -> bool:
-        """Whether the command sends text this file handles. Raises Unreadable when it
-        does in a way this file cannot follow."""
-        if self.command.has("help", "-h"):
-            return False
-        return self._read_api() if self.command.group == "api" else self._read_verb()
+    def read(self) -> None:
+        """Read the texts the command sends. Raises Unreadable when it sends one in a way
+        this file cannot follow."""
+        if self.command.group == "api":
+            self._read_api()
+        else:
+            self._read_verb()
 
-    def _text(self, source: str, value: str) -> str:
-        """A text from where the command says it is, as gh would read it."""
-        try:
-            data = (os.fsencode(value) if source == "text"
-                    else self._stdin() if source == "stdin" else Path(value).read_bytes())
-            return data.decode("utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            raise Unreadable(f"its {source} cannot be read ({type(exc).__name__})") from None
+    def _typed(self, flag, key: str, value: str, field: bool = False) -> None:
+        self.texts.append(Text(flag, key, os.fsencode(value).decode("utf-8", "replace"), False, field))
 
-    def _file(self, name: str) -> str:
-        return self._text("stdin" if name == "-" else "file", name)
+    def _read(self, flag, key: str, path: str, field: bool = False) -> None:
+        data = self.sources.read(flag, path, key if field else None)
+        self.texts.append(Text(flag, key, data.decode("utf-8", "replace"), True, field))
+
+    def _given_body(self) -> str | None:
+        if self.document is not None:
+            return self.document.get("body") if isinstance(self.document.get("body"), str) else None
+        return None if self.body is None else self.body.text
 
     def _ask(self, *args: str) -> str:
         """What gh answers to a read, with the login of the post itself."""
@@ -247,140 +306,127 @@ class Post:
         line = f"— {self.who['name']}, {self.who['role']}"
         if self.who.get("public_write_guard"):  # the hook judged the rest of the text
             p = subprocess.run([str(_NATIVE / "public-write-guard.py"), "--count"], input=line.encode(),
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if p.returncode:
-                self.unsigned = ("the host's public-write list holds a word of the signature" if p.returncode == 1
-                                 else "the host's public-write list cannot be read")
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            if p.returncode == 1:
+                self.unsigned = "the host's public-write list holds a word of the signature"
+                return
+            if p.returncode and not p.stderr.rstrip().endswith(b": absent"):  # no list: nothing to hold
+                self.unsigned = "the host's public-write list cannot be read"
                 return
         self.signature = f"{line}\n<!-- claudlobby:{self.id} -->"
 
     # gh's own verbs
 
-    def _read_verb(self) -> bool:
+    def _read_verb(self) -> None:
         c = self.command
         self.kind = _POST_VERBS.get((c.group, c.verb), "")
-        title, source = c.values("title"), c.body()
-        approves = self.kind == "review" and c.has("approve", "-a")
-        fills = self.kind == "pr create" and c.has("fill", "-f", "fill-first", "fill-verbose")
-        if (c.group, c.verb) == ("release", "create"):
-            pass  # release notes: the mention rule, never a signature
-        elif not self.kind or c.has("web", "-w", "dry-run", "delete-last") or (
-            source is None and not (fills or approves or self.is_edit and title)
-        ):
+        if c.has("web", "-w", "dry-run", "delete-last"):
             self.kind = ""
-            return False  # labels, reviewers and the like, or a post gh refuses and says why
+            return  # gh sends nothing
         if c.has("editor", "-e") or c.given("recover"):
             raise Unreadable("its text comes from an editor or a saved draft")
-        if fills:
-            raise Unreadable("--fill takes its text from the commits")
-        self.title = os.fsencode(title[-1]).decode("utf-8", "replace") if title else None
-        if source is not None:
-            self.body = self._text(*source)
-        if self.is_edit and self.body is None:
-            self.kind = ""  # a title alone: the mention rule, and no post to sign
-        if not self.kind:
-            return True
-        if not (self.body or "").strip() and self.kind in ("comment", "review") and not approves:
-            self.kind = ""
-            return False  # a blank comment: gh refuses it, and says so
-        if c.has("edit-last"):
+        for name in ("title", "subject", "comment"):
+            for flag in c.given(name)[-1:]:
+                self._typed(flag, name, flag.value)
+        files = [f for f in c.given("body-file", "notes-file") if f.value]  # a file beats text, as in gh
+        if files:
+            self._read(files[-1], "body", files[-1].value)
+        for flag in c.given("body", "notes")[-1:] if not files else []:
+            self._typed(flag, "body", flag.value)
+        self.body = next((t for t in self.texts if t.key == "body"), None)
+        approves = self.kind == "review" and c.has("approve", "-a")
+        fills = self.kind == "pr create" and c.has("fill", "-f", "fill-first", "fill-verbose")
+        if self.is_edit and self.body is None or self.kind and self.body is None and not (approves or fills):
+            self.kind = ""  # a new title, or no text: gh refuses it or asks for it, and says why
+        elif self.kind in ("comment", "review") and not approves and not self.body.text.strip():
+            self.kind = ""  # a blank comment: gh refuses it, and says so
+        elif c.has("edit-last"):
             self.kind, self.unsigned = "comment edit", "--edit-last is not signed"
-        elif self.is_edit and self.body is not None:
-            if len(c.words) > 1:
-                self.unsigned = "one body goes to several posts"
-            else:
-                repo = c.values("repo")
-                self._editing(c.group, "view", *[w for _, w in c.words[:1]],
-                              *(["-R", repo[-1]] if repo else []), "--json", "body,url")
-        elif not self.is_edit:
+        elif self.is_edit and len(c.words) > 1:
+            self.unsigned = "one body goes to several posts"
+        elif self.is_edit:
+            repo = c.values("repo")
+            self._editing(c.group, "view", *[w for _, w in c.words[:1]],
+                          *(["-R", repo[-1]] if repo else []), "--json", "body,url")
+        elif fills and self.body is None:
+            self.unsigned = "--fill takes its body from the commits"
+        elif self.kind:
             self._sign_as_new()
-        return True
 
     # gh api
 
-    def _read_api(self) -> bool:
+    def _read_api(self) -> None:
         c = self.command
-        fields, inputs = c.fields(), c.values("input")
+        fields, inputs = c.fields(), c.given("input")
         method = (c.values("method") or ["POST" if fields or inputs else "GET"])[-1].upper()
-        named = [f for f in fields if f.key in self.mentions.rules.FIELDS]
-        if method not in ("POST", "PATCH", "PUT") or not (named or inputs):
-            return False
-        path = _REPO_PATH.fullmatch(c.endpoint())
-        self.kind = next((kind for pattern, kind in _POST_ENDPOINTS if path and pattern.fullmatch(path.group(1))), "")
+        if method not in ("POST", "PATCH", "PUT"):
+            return
+        graphql = c.endpoint() == "graphql"
+        for f in fields:
+            if f.name in _RULES.FIELDS or graphql and f.key == "query":
+                if f.raw or f.value[:1] != "@":
+                    self._typed(f.flag, f.key, f.value, field=True)
+                else:
+                    self._read(f.flag, f.key, f.value[1:], field=True)
         if inputs:
+            data = self.sources.read(inputs[-1], inputs[-1].value)
             try:
-                self.document = json.loads(self._file(inputs[-1]))
+                self.document = json.loads(data.decode("utf-8", "replace"))
             except ValueError:
                 raise Unreadable("its --input is not JSON") from None
             if not isinstance(self.document, dict):
                 raise Unreadable("its --input is not a JSON object")
-        self.fields = {f.key: self._field(f) for f in named}
-        if c.endpoint() == "graphql":
-            if "body" in self.fields or _holds(self.document, "body"):
-                self.kind, self.unsigned = "graphql", "a post through GraphQL is not signed"
-            return True
-        given = self.document if self.document is not None else self.fields
-        self.title, self.body = (given.get(k) if isinstance(given.get(k), str) else None for k in ("title", "body"))
-        if self.is_edit and self.body is None:
+        if graphql:
+            return  # the mention rule, never a signature
+        path = _REPO_PATH.fullmatch(c.endpoint())
+        self.kind = next((kind for pattern, kind in _POST_ENDPOINTS if path and pattern.fullmatch(path.group(1))), "")
+        self.body = next((t for t in reversed(self.texts) if t.key == "body"), None)
+        given = self._given_body()
+        if self.is_edit and given is None:
             self.kind = ""  # a title, labels, a state: the mention rule, and no post to sign
-        if self.kind in ("comment", "review comment") and not (self.body or "").strip():
-            self.kind = ""
-            return False  # GitHub refuses it, and says so
-        if self.is_edit and self.body is not None:
+        elif self.kind in ("comment", "review comment") and not (given or "").strip():
+            self.kind = ""  # GitHub refuses it, and says so
+        elif self.is_edit:
             host = [a for h in c.values("hostname")[-1:] for a in ("--hostname", h)]
             self._editing("api", re.sub(r"/events/?(?=$|\?)", "", c.endpoint()), *host)
-        elif self.kind and not self.is_edit:
+        elif self.kind:
             self._sign_as_new()
-        return True
-
-    def _field(self, field) -> str:
-        if not field.raw and field.value[:1] != "@" and re.search(r"\{(?:owner|repo|branch)\}", field.value):
-            raise Unreadable(f"gh fills in a placeholder in its {field.key}")
-        if field.raw or field.value[:1] != "@":
-            return self._text("text", field.value)
-        return self._file(field.value[1:])
 
     # what goes out
 
     def final_body(self) -> str | None:
         """The body that goes out: the mention rule, and the signature when it fits."""
-        m = self.mentions
+        given, m = self._given_body(), self.mentions
         if not self.signature:
-            return None if self.body is None else m(self.body)
-        body = m(with_signature(self.body or "", self.signature))
+            return None if given is None else m(given)
+        body = m(with_signature(given or "", self.signature))
         if len(body) > MAX_BODY:
-            body, self.unsigned = m(unsigned(self.body or "")), f"with it the body is over GitHub's {MAX_BODY} characters"
+            body, self.unsigned = m(unsigned(given or "")), f"with it the body is over GitHub's {MAX_BODY} characters"
         return body
 
-    def command_line(self) -> tuple[list[str], bytes | None]:
-        """The arguments to run gh with, and its standard input when this file gives
-        one: the same command, with the final text in place of the one given."""
-        c, m = self.command, self.mentions
-        title = None if self.title is None else m(self.title)
+    def command_line(self) -> list[str]:
+        """The arguments to run gh with: the command with each copy in place, and the
+        final text in place of each text it changes. A text keeps its form: one typed
+        in the command stays typed, and one from a file or standard input is a file."""
+        m, changes = self.mentions, {}
         body = self.final_body()
-        if c.group == "api" and self.document is not None:
+        for t in self.texts:
+            new = body if t is self.body else m.graphql(t.text) if t.key == "query" else m(t.text)
+            if new != t.text:
+                value = self.sources.write(new.encode()) if t.read else new
+                changes[t.flag] = f"{t.key}={'@' if t.read else ''}{value}" if t.field else value
+        if self.document is not None:
             document = m.within(self.document)
+            if self.command.endpoint() == "graphql" and isinstance(document.get("query"), str):
+                document["query"] = m.graphql(document["query"])
             if body is not None:
                 document["body"] = body
-            if document == self.document:
-                return c.args, None
-            return c.rebuilt(c.given("input"), ["--input", "-"]), json.dumps(document).encode()
-        if c.group == "api":
-            final = {key: m(text) for key, text in self.fields.items()}
-            if body is not None:
-                final["body"] = body
-            final = {key: text for key, text in final.items() if text != self.fields.get(key)}
-            drop = [f.flag for f in c.fields() if f.key in final]
-            add = [a for key, text in final.items() if key != "body" for a in ("-f", f"{key}={text}")]
-            add += ["-F", "body=@-"] if "body" in final else []
-            return c.rebuilt(drop, add), final["body"].encode() if "body" in final else None
-        new_title = title is not None and title != self.title
-        new_body = body is not None and body != self.body
-        drop = (c.given("title") if new_title else []) + (
-            c.given("body", "body-file", "notes", "notes-file") if new_body else [])
-        add = ([f"--title={title}"] if new_title else []) + (
-            ["--notes-file" if c.group == "release" else "--body-file", "-"] if new_body else [])
-        return c.rebuilt(drop, add), body.encode() if new_body else None
+            if document != self.document:
+                changes[self.command.given("input")[-1]] = self.sources.write(json.dumps(document).encode())
+        add = []
+        if body is not None and self.body is None and self.document is None:
+            add = [f"--raw-field=body={body}" if self.command.group == "api" else f"--body={body}"]
+        return self.sources.args(changes, add)
 
     def data(self) -> dict:
         repo = self.shared.repository(self.command, os.getcwd(), os.environ.get("GH_REPO"))
@@ -460,6 +506,9 @@ def _afterwards(who: dict, events) -> None:
     if os.fork():
         return
     try:
+        # An object from before the fork may own a descriptor closed below; were the
+        # collector to free it later, it would close whatever then had that number.
+        gc.freeze()
         os.setsid()
         null = os.open(os.devnull, os.O_RDWR)
         for fd in (0, 1, 2):
@@ -506,11 +555,12 @@ def _close_started(word: bytes = b"") -> None:
         pass  # run without gh-post.sh
 
 
-def _run(gh: str, args: list[str], stdin: bytes | None) -> tuple[int, bytes]:
-    p = subprocess.Popen([gh, *args], stdin=None if stdin is None else subprocess.PIPE,
-                         stdout=subprocess.PIPE)
+def _run(gh: str, args: list[str]) -> tuple[int, bytes]:
+    """Run gh. Standard input is where the reads here left it: a text read from it is
+    now a copy, and a later reader gets nothing, as it would in gh."""
+    p = subprocess.Popen([gh, *args], stdout=subprocess.PIPE)
     _close_started(b"started")
-    reply = p.communicate(stdin)[0]
+    reply = p.communicate()[0]
     sys.stdout.buffer.write(reply)
     sys.stdout.flush()
     return p.returncode if p.returncode >= 0 else 128 - p.returncode, reply
@@ -523,34 +573,29 @@ def main(argv: list[str]) -> int:
         _close_started()
 
 
-def _main(gh: str, identity: str, *args: str) -> int:
+def _main(gh: str, identity: str, folder: str, stdin: str, *args: str) -> int:
+    """``folder`` is the private folder gh-post.sh made, empty when it could make none;
+    ``stdin`` is ``held`` when standard input is gh-post.sh's copy of it."""
     shared = _beside("gh-command")
-    held: list[bytes] = []
-
-    def stdin() -> bytes:
-        if not held:
-            held.append(sys.stdin.buffer.read())
-        return held[0]
-
+    command = shared.read(list(args))
     with open(identity, encoding="utf-8") as f:
         who = json.load(f)
-    post, why, typed = Post(gh, shared.read(list(args)), shared, who, stdin), "", False
-    sent, stream = list(args), None
+    post = Post(gh, command, shared, who, Sources(command, folder, stdin == "held"))
+    why, typed = "", False
     try:
-        if post.read():
-            sent, stream = post.command_line()
+        if not command.has("help", "-h"):
+            post.read()
+        sent = post.command_line()
     except Unreadable as exc:
-        sent, stream, why, typed = list(args), None, str(exc), True
-    if stream is None and held:
-        stream = held[0]  # what the command reads, as it was given
+        sent, why, typed = post.sources.args(), str(exc), True
     if post.kind:
         problem = _record([_event("github_post", who, post.data(), f"ev_{post.hex}")], waits=True)
         if problem:
             _say(f"this post's record is not on the Plane: {problem}")
-    code, reply = _run(gh, sent, stream)
+    code, reply = _run(gh, sent)
     why = (why or post.unsigned) if code == 0 else ""
     if why:
-        _say(f"this went out as typed, unchecked for mentions{', unsigned' if post.kind else ''}: {why}"
+        _say(f"this went out as gh was given it, unchecked for mentions{', unsigned' if post.kind else ''}: {why}"
              if typed else f"this went out without a signature: {why}")
     missing = post.mentions.missing and post.mentions.used
     if missing:

@@ -100,9 +100,37 @@ _HANDLE = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?"
 # alone; that behaviour moved here from the lookbehind, where it never belonged.
 _MENTION = re.compile(rf"(?<![A-Za-z0-9])@({_HANDLE})(?![A-Za-z0-9-])")
 
-_FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+# A fence line as CommonMark reads it: up to three spaces, then three or more of
+# one character, then the rest of the line (an info string, or nothing on a close).
+_FENCE = re.compile(r"([ ]{0,3})(`{3,}|~{3,})(.*)")
+# Markdown's lines: they end at \n, \r\n or \r, never at the other breaks str.splitlines() knows.
+_LINES = re.compile(r"[^\r\n]*(?:\r\n?|\n)|[^\r\n]+$")
 # A URL run — never rewrite inside one; an @ there is userinfo, not a mention.
 _URL = re.compile(r"\b(?:https?://|www\.)\S+")
+
+
+def fences(text: str) -> tuple[list[tuple[int, int]], tuple[int, str] | None]:
+    """(the character ranges of CLOSED fenced code blocks, the start of a block left
+    open and the line that would close it, or None).
+
+    Shared with the signer, which must not read a signature inside code as one and
+    closes a block left open before it signs. A backtick fence whose info string
+    holds a backtick is text, and a close is the same character, at least as long,
+    with nothing after it but blanks, as on GitHub.
+    """
+    closed: list[tuple[int, int]] = []
+    pos = opened = 0
+    close = ""
+    for line in _LINES.findall(text):
+        m = _FENCE.match(line.rstrip("\r\n"))
+        if close:
+            if m and m.group(2).startswith(close.strip()) and not m.group(3).strip():
+                closed.append((opened, pos + len(line)))
+                close = ""
+        elif m and not (m.group(2)[0] == "`" and "`" in m.group(3)):
+            opened, close = pos, m.group(1) + m.group(2)
+        pos += len(line)
+    return closed, (opened, close) if close else None
 
 
 def _fenced_regions(text: str) -> list[tuple[int, int]]:
@@ -112,22 +140,7 @@ def _fenced_regions(text: str) -> list[tuple[int, int]]:
     that never closes is treated as prose and gets rewritten. A stray triple
     backtick in a PR body would otherwise hide every mention after it.
     """
-    regions: list[tuple[int, int]] = []
-    pos = 0
-    open_at: int | None = None
-    marker = ""
-    for line in text.splitlines(keepends=True):
-        end = pos + len(line)
-        m = _FENCE.match(line)
-        if open_at is None:
-            if m:
-                open_at, marker = pos, m.group(1)[0] * 3
-        elif m and m.group(1).startswith(marker):
-            regions.append((open_at, end))
-            open_at = None
-        pos = end
-    # open_at is not None here => unterminated fence => deliberately dropped.
-    return regions
+    return fences(text)[0]
 
 
 def _inline_regions(text: str, skip: list[tuple[int, int]]) -> list[tuple[int, int]]:

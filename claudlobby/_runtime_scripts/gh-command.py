@@ -135,6 +135,12 @@ class Field(NamedTuple):
     raw: bool  # ``-f``: the value is text, whatever it starts with
     flag: Flag
 
+    @property
+    def name(self) -> str:
+        """The field's own name: ``body`` for ``body`` and for ``comments[][body]``."""
+        names = re.findall(r"[A-Za-z_]+", self.key)
+        return names[-1].lower() if names else ""
+
 
 class Command:
     """One ``gh`` command, as its arguments spell it (without ``gh`` itself)."""
@@ -224,19 +230,22 @@ class Command:
     def values(self, *names: str) -> list[str]:
         return [f.value for f in self.given(*names)]
 
-    def rebuilt(self, drop: list[Flag], add: list[str]) -> list[str]:
-        """The arguments with these flags and their values taken out, and others put
-        right after the verb."""
-        gone = {k: f for f in drop for k in range(f.first, f.last + 1)}
-        out = []
+    def rebuilt(self, values: dict[Flag, str], add: list[str] = ()) -> list[str]:
+        """The arguments with each of these flags given this value where it was typed,
+        as ``--name=value``, and others put right after the verb. In place, a flag
+        typed more than once still has its last value last."""
+        at = {f.first: f for f in values}
+        gone = {k for f in values for k in range(f.first, f.last + 1)}
+        out: list[str] = []
         for k, a in enumerate(self.args):
             if k == self.after:
                 out += add
-            if k not in gone:
+            if k in at:
+                f = at[k]
+                out += [f"-{f.before}"] * bool(f.before) + [f"--{f.name}={values[f]}"]
+            elif k not in gone:
                 out.append(a)
-            elif k == gone[k].first and gone[k].before:
-                out.append(f"-{gone[k].before}")
-        return out if self.after < len(self.args) else out + add
+        return out if self.after < len(self.args) else out + list(add)
 
     def body(self) -> tuple[str, str] | None:
         """``("text", words)``, ``("file", path)`` or ``("stdin", "-")``; None when the

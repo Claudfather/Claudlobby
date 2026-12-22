@@ -885,12 +885,6 @@ def _gh_repository(cmd, here: str | None, assigns: dict[str, str]):
     )
 
 
-def _api_key(key: str) -> str:
-    """A ``gh api`` field's own name: ``body`` for ``body`` and for ``comments[][body]``."""
-    names = re.findall(r"[A-Za-z_]+", key)
-    return names[-1].lower() if names else ""
-
-
 def _gh_api(cmd, c: _Cmd, st: _State, pipe_in: _Cmd | None) -> Write | None:
     method = (cmd.values("method") or ["POST"])[-1].upper()
     fields = cmd.fields()
@@ -905,7 +899,7 @@ def _gh_api(cmd, c: _Cmd, st: _State, pipe_in: _Cmd | None) -> Write | None:
     body.text(
         "the command",
         [f.key if f in named else f"{f.key}={f.value}" for f in fields],
-        [f"{f.key}={f.value}" for f in fields if _api_key(f.key) in _API_CONTENT_KEYS],
+        [f"{f.key}={f.value}" for f in fields if f.name in _API_CONTENT_KEYS],
     )
     for f in files:
         body.file(f)
