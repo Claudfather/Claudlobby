@@ -22,7 +22,7 @@ import pytest
 
 from claudlobby import boot, composer, context, dotenv
 from claudlobby.command_result import CommandFailure
-from claudlobby.dotenv import read, remove_key, set_key
+from claudlobby.dotenv import read, remove_key, set_key, set_key_file
 from claudlobby.known_values import HEADLESS_TRIM_VARS
 from tests.conftest import constructed_env
 
@@ -147,7 +147,7 @@ def test_a_value_outside_the_grammar_is_refused_without_being_shown(tmp_path, va
                          ids=["empty", "lowercase", "digit", "hyphen", "newline", "semicolon", "a-token"])
 def test_a_name_outside_the_grammar_is_refused_without_being_repeated(tmp_path, name):
     env = _env(tmp_path)
-    for call in ((set_key, env, name, NEW), (remove_key, env, name)):
+    for call in ((set_key, env, name, NEW), (remove_key, env, name), (set_key_file, tmp_path, "crew", name, b"x")):
         message = _refusal(*call)
         assert "capital letters" in message and (not name.strip() or name.strip() not in message)
     assert _names(tmp_path) == [".env"]
@@ -493,6 +493,47 @@ def test_a_saved_key_reaches_a_bot_through_every_level(tmp_path, shell):
     assert not list(tmp_path.rglob("pwned"))
 
 
+# --- keys that are files -----------------------------------------------------
+
+
+def test_a_key_file_is_private_and_replaced_in_one_step(tmp_path, monkeypatch):
+    body = b"-----BEGIN FAKE KEY-----\nit's \xff\n-----END FAKE KEY-----\n"
+    old_umask = os.umask(0)
+    try:
+        path = set_key_file(tmp_path, "crew", "GITHUB_APP_KEY", body)
+        mine = set_key_file(tmp_path, "crew", "GITHUB_APP_KEY", b"mine", bot="solo")
+    finally:
+        os.umask(old_umask)
+    keys = tmp_path / "state" / "keys"
+    assert path == keys / "crew" / "GITHUB_APP_KEY" and mine == keys / "crew" / "solo" / "GITHUB_APP_KEY"
+    assert path.read_bytes() == body and mine.read_bytes() == b"mine"
+    assert {stat.S_IMODE(folder.stat().st_mode) for folder in (keys, keys / "crew", keys / "crew" / "solo")} == {0o700}
+    assert {stat.S_IMODE(saved.stat().st_mode) for saved in (path, mine)} == {0o600}
+    with monkeypatch.context() as patched:
+        _fail_rename(patched)
+        with pytest.raises(OSError):
+            set_key_file(tmp_path, "crew", "GITHUB_APP_KEY", b"next")
+    assert path.read_bytes() == body and _names(path.parent) == ["GITHUB_APP_KEY", "solo"]
+    (keys / "crew").chmod(0o755)
+    set_key_file(tmp_path, "crew", "GITHUB_APP_KEY", b"next")
+    assert path.read_bytes() == b"next" and stat.S_IMODE((keys / "crew").stat().st_mode) == 0o700
+
+
+def test_a_key_file_never_leaves_its_folder(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    for fleet, bot in (("..", None), ("a/b", None), ("", None), ("crew", ".."), ("crew", "a/b")):
+        assert "plain name" in _refusal(set_key_file, tmp_path, fleet, "KEY", b"x", bot=bot)
+    (tmp_path / "state" / "keys").mkdir(parents=True)
+    (tmp_path / "state" / "keys" / "crew").symlink_to(outside)
+    assert "not a folder" in _refusal(set_key_file, tmp_path, "crew", "KEY", b"x")
+    (outside / "target").write_text("kept")
+    set_key_file(tmp_path, "other", "FIRST", b"x")
+    (tmp_path / "state" / "keys" / "other" / "KEY").symlink_to(outside / "target")
+    assert "symlink" in _refusal(set_key_file, tmp_path, "other", "KEY", b"x")
+    assert _names(outside) == ["target"] and (outside / "target").read_text() == "kept"
+
+
 # --- there is one writer -----------------------------------------------------
 
 
@@ -545,7 +586,7 @@ def test_only_these_functions_write_a_env_file():
         "canary_fixture.py:_env_tiers",                # the canary's made-up keys
     }
     assert private == {
-        "dotenv.py:edit",
+        "dotenv.py:edit", "dotenv.py:set_key_file",
         "commands/scaffolding.py:cmd_new_bot", "commands/setup.py:_copy_config", "commands/setup.py:_restore_config",  # fleet.yaml
     }
     assert others == {

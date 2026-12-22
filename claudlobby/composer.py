@@ -3429,6 +3429,10 @@ def compose_settings_local(
         sandbox_cfg["filesystem"] = {"allowWrite": list(sandbox.filesystem_allow_write)}
     if sandbox.auto_allow_bash is not None:
         sandbox_cfg["autoAllowBashIfSandboxed"] = sandbox.auto_allow_bash
+    if sandbox.enabled and bot.isolation.shared_config and bot.github_app:
+        # Claude Code applies a Read deny inside the sandbox too, and Layer 0b denies the folder that holds
+        # a GitHub App's key. gh and git sign in with that key, so they run outside the sandbox.
+        sandbox_cfg["excludedCommands"] = ["gh *", "git *"]
 
     # Inject shared docs write access
     if paths.shared_docs:

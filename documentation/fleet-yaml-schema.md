@@ -845,6 +845,8 @@ Sandbox network and filesystem allowlists, written to `settings.local.json`. Mer
 - `filesystem_allow_write` — additional writable paths beyond the bot directory
 - `auto_allow_bash` — skip Bash tool permission prompts when running in sandbox mode
 
+A bot with the sandbox on, `isolation.shared_config: true` and a `github_app` also gets `excludedCommands: ["gh *", "git *"]`. Claude Code applies the isolation rules inside the sandbox, where the App's key could not be read, so these two run outside it. Claude Code keeps some forms inside, such as `cd project && git push` and a command with a redirection.
+
 ### `fleet.defaults.projects` / `bots.<name>.projects`
 
 The git projects a bot works on. Each bot keeps its own clone of each one at
@@ -1178,7 +1180,7 @@ defaults:            # or bots.<bot>:, which wins over defaults
 | `history` | `history.jsonl` in each config dir on the host | Read + Edit |
 | `credentials` | `.credentials.json` in each config dir | Read + Edit |
 | `account_config` | `.config.json*` and `.claude.json*` in each config dir, and `~/.claude.json*` | Read + Edit |
-| `env` | `~/.env*`, the root `.env` and `.env.bak*`, every fleet's `.env*`, and every bot's `.env*` — **its own included** | Read + Edit |
+| `env` | `~/.env*`, the root `.env` and `.env.bak*`, every fleet's `.env*`, every bot's `.env*` — **its own included** — and [the keys that are files](env-file-grammar.md#keys-that-are-files), `state/keys/` | Read + Edit |
 | `install_root` | the install's `claudlobby/_runtime_scripts/`, `claudlobby/`, `library/`, `templates/`, `bin/` | Edit only |
 | `telegram` | every other bot's Telegram state dir, token included | Read + Edit |
 | `config_surfaces` | `settings.json`, `settings.local.json`, `CLAUDE.md`, `hooks/`, `skills/`, `plugins/`, `agents/`, `commands/` in each config dir | Edit only |

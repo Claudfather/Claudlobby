@@ -8,6 +8,7 @@ files, not the full POSIX env-var grammar. Helpers:
   - edit(path, change)       → what set_key, remove_key and a render's empty
                                lines go through: one lock, one private atomic
                                write
+  - set_key_file(...)        → save a key that is a file, under state/keys/
   - _write_config(...)       → the one private writer: 0600 temp file, fsync,
                                read back, atomic replace (shared with fleet
                                setup); the file keeps an existing one's owner
@@ -353,3 +354,39 @@ def _refuse_shared_line(row: bytes, name: str, where: str) -> None:
         raise CommandFailure(
             "conflict", f"conflict: {where} sets {name} and something else; nothing was changed",
             hint="give each name its own line, then run the command again")
+
+
+# ----------------------------------------------------------------------
+# Keys that are files
+# ----------------------------------------------------------------------
+
+#: Where keys that are files live, under the data root: ``<fleet>/<NAME>``, or ``<fleet>/<bot>/<NAME>``.
+KEY_FILES = "state/keys"
+_FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def set_key_file(root: Path, fleet: str, name: str, content: bytes, *, bot: str | None = None) -> Path:
+    """Save a key that is a file, for the fleet or for one ``bot``, and return its path.
+
+    0600 in 0700 folders, replaced in one step as ``set_key`` replaces a line. A service whose own
+    program finds its file through a variable also needs that variable saved once, with this path,
+    through ``set_key``.
+    """
+    if not _NAME.fullmatch(name):
+        raise CommandFailure("invalid_argument", name_refusal(name))
+    owners = [fleet] if bot is None else [fleet, bot]
+    if not all(_FOLDER.fullmatch(owner) for owner in owners):
+        raise CommandFailure("invalid_argument", "a key file belongs to a fleet or a bot, by its plain name")
+    folder = root / KEY_FILES
+    folder.parent.mkdir(exist_ok=True)
+    for private in (folder, *(folder.joinpath(*owners[:depth]) for depth in range(1, len(owners) + 1))):
+        if not os.path.lexists(private):
+            private.mkdir(mode=0o700, exist_ok=True)
+        info = private.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            raise CommandFailure("conflict", f"conflict: {private} is not a folder this account owns; nothing was saved")
+        private.chmod(0o700)
+    path = folder.joinpath(*owners, name)
+    refuse_unsafe_destination(path)
+    _write_config(path, content, replace=True, prefix=".tmp-")
+    return path

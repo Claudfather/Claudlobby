@@ -57,3 +57,15 @@ Three readers take a line of this form alike: `parse_env_file` in
 shell, which sources the file. They also accept other lines that people write by hand, but not all
 in the same way: `parse_env_file` skips any other line that holds `;`, `|`, a backtick or `$(`, and
 a line without `export` usually does not reach the bot.
+
+## Keys that are files
+
+Some services give a file instead of a value, such as a GitHub App's private key. `set_key_file`
+saves it under the data root, 0600 in 0700 folders, replaced in one step:
+
+- `state/keys/<fleet>/<NAME>` for the fleet
+- `state/keys/<fleet>/<bot>/<NAME>` for one bot
+
+A service whose own program finds its file through a variable also needs that variable saved, once,
+with this path. A line that names a file of your own keeps working. A bot with
+[shared-config isolation](fleet-yaml-schema.md) on cannot read this folder with Claude's own tools.
