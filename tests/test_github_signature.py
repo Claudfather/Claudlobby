@@ -457,7 +457,7 @@ GH_STARTS = "                             stdout=subprocess.PIPE if link else No
 
 
 @pytest.mark.parametrize("old, new, code, said", [
-    (GH_STARTS, GH_STARTS + "    p.wait()\n    os.kill(os.getpid(), 9)\n", 137, ""),
+    (GH_STARTS, GH_STARTS + "        p.wait()\n        os.kill(os.getpid(), 9)\n", 137, ""),
     ("        p = subprocess.Popen([gh, *args]", "        p = subprocess.Popen(['/no/gh', *args]", 0,
      "gh: the signer failed"),
 ], ids=["killed once gh has started", "gh cannot start"])
