@@ -1,18 +1,20 @@
 #!/bin/bash
-# gh-post.sh — run a gh command that may post to GitHub through the signer.
+# gh-post.sh — run a gh command that may send text to GitHub through the signer.
 #
 #   gh-post.sh <real gh> <the bot's tools directory> <gh arguments...>
 #
-# The composed tools/gh wrapper execs this for `pr` and `issue` create, edit,
-# comment and review, and for a `gh api` call that may write. The wrapper has
-# already chosen the login, so this file and everything it starts use it as is.
+# The composed tools/gh wrapper execs this for `pr` and `issue` create, comment
+# and review, an edit with a title or body, `release create`, and a `gh api` call
+# that may write. The wrapper has already chosen the login, so this file and
+# everything it starts use it as is.
 #
-# claudlobby/github_signature.py does the work: it signs the post, records it on
-# the Plane and runs gh. It writes "started" to descriptor 3 once gh runs. When it
-# ends without that word it never reached gh (a bug, a missing identity file, no
-# python3), so the post is sent here exactly as typed, with the same login and the
-# same standard input, and the failure is reported once: one line for the bot and
-# one script_error on the Plane. Signing never costs a post.
+# claudlobby/github_signature.py does the work: it applies the mention rule, signs
+# a post, records it on the Plane and runs gh. It writes "started" to descriptor 3
+# once gh runs. When it ends without that word it never reached gh (a bug, a
+# missing identity file, no python3), so the command is sent here exactly as typed,
+# with the same login and the same standard input, and the failure is reported
+# once: one line for the bot and one script_error on the Plane. The signer never
+# costs a post.
 #
 # A standard input that gh would read as the text is held in a variable, because
 # the signer can fail after reading it. It is read only when an argument says that
@@ -28,8 +30,8 @@ _lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _reads="" _held="" _before=""
 for _arg in "$@"; do
     case "$_arg" in
-    -) case "$_before" in --body-file | --input | -*F) _reads=1 ;; esac ;;
-    --body-file=- | --input=- | -[!-]*F- | -F- | -*F=-) _reads=1 ;;
+    -) case "$_before" in --body-file | --notes-file | --input | -*F) _reads=1 ;; esac ;;
+    --body-file=- | --notes-file=- | --input=- | -[!-]*F- | -F- | -*F=-) _reads=1 ;;
     *[[:space:]]*) ;; # text, whatever it ends with
     *=@-) _reads=1 ;;
     esac
@@ -54,11 +56,11 @@ _code=$?
 exec 5>&-
 [ "$_word" = started ] && exit "$_code"
 
-printf 'gh: signing failed (exit %s), so this command runs as typed and adds no signature\n' "$_code" >&2
+printf 'gh: the signer failed (exit %s), so this command runs as typed, unsigned and unchecked for mentions\n' "$_code" >&2
 (
     unset GH_TOKEN GITHUB_TOKEN
     # shellcheck source=lib-common.sh
     . "$_lib/lib-common.sh" &&
-        emit_script_error "${BOT_DIR:-}" "gh-post.sh" "$_code" "a GitHub post could not be signed and went out as typed"
+        emit_script_error "${BOT_DIR:-}" "gh-post.sh" "$_code" "a gh command that may send text failed in the signer and went out as typed"
 ) </dev/null >/dev/null 2>&1 &
 _run "$_gh" "$@"

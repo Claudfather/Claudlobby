@@ -86,9 +86,8 @@ scope and allowed.
 THE CEILING: this reads the shell the way people write it, not the way a shell
 runs it. ``eval``, a function, an alias, or a script file that runs git or gh
 are not followed (the commands inside a command substitution are). Three
-writes publish content that is not a word of the command, and are not read here:
-``gh pr create --fill`` (its title and body come from the commits; the bot's
-``tools/gh`` wrapper shows this hook that text, as a tool call, before it posts),
+writes publish content that is not a word of the command, and are not read:
+``gh pr create --fill`` (its title and body come from commits already pushed),
 ``gh repo create --source --push`` (the local history) and the asset files of
 ``gh release create`` and ``upload``. It keeps accidents out of public
 repositories; it is not a boundary against a caller trying to get past it.

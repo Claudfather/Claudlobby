@@ -1742,11 +1742,11 @@ class TestSourceGuardParity:
         assert not any("/opt/tool/bin/run" in e for e in report.errors)
 
     @pytest.mark.parametrize("target", ["gh", "github-signature.json"])
-    def test_a_tool_named_like_the_github_wrapper_is_an_error_as_in_generate(
+    def test_a_tool_named_like_the_gh_wrapper_gives_way_to_it_with_a_warning(
         self, fleet_dir, monkeypatch, target
     ):
         from claudlobby.composer import compose_tool_outputs
-        from claudlobby.config import GithubAppConfig, ToolEntry
+        from claudlobby.config import ToolEntry
 
         self._env_patch(monkeypatch)
         tool_dir = fleet_dir / "library" / "tools" / "mine"
@@ -1756,14 +1756,10 @@ class TestSourceGuardParity:
         fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
         bot, paths = fleet.bots["lead"], _make_paths(fleet_dir)
         bot.tools = [ToolEntry(name="mine", params={})]
-        bot.github_app = GithubAppConfig()
-        assert any(f"renders '{target}'" in e for e in validate(fleet, paths).errors)
-        with pytest.raises(ValueError, match="rename the tool"):
-            compose_tool_outputs(bot, fleet, paths, fleet_dir)
-        # Without GitHub the bot gets no wrapper, so the name is the tool's.
-        bot.github_app, bot.mcp = None, []
-        assert not any(f"renders '{target}'" in e for e in validate(fleet, paths).errors)
-        assert compose_tool_outputs(bot, fleet, paths, fleet_dir) == {target: "mine\n"}
+        report = validate(fleet, paths)
+        assert not any(target in e for e in report.errors)
+        assert any(f"renders '{target}'" in w for w in report.warnings)
+        assert compose_tool_outputs(bot, fleet, paths, fleet_dir)[target] != "mine\n"
 
 
 class TestMissionFileAbsolute:

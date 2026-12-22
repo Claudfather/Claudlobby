@@ -466,6 +466,12 @@ class TestCoerceBot:
         assert _coerce_bot("worker", {"expertise": ["eng"]}, {"role": "lead"}).role is None
         assert _coerce_bot("worker", {"expertise": ["eng"], "role": ""}, {}).role is None
 
+    def test_an_unset_role_follows_the_fleet_manager(self):
+        bots = {name: _coerce_bot(name, {"expertise": ["eng"], **extra}, {})
+                for name, extra in (("lead", {}), ("w", {}), ("r", {"role": "reviewer"}))}
+        FleetConfig(name="f", service_prefix="com.f", manager="lead", bots=bots)
+        assert {name: bot.role for name, bot in bots.items()} == {"lead": "manager", "w": "worker", "r": "reviewer"}
+
     @pytest.mark.parametrize("role", [["reviewer"], 7, "reviewer\n<!-- x -->"])
     def test_role_must_be_one_line_of_text(self, role):
         with pytest.raises(ValueError, match="bot 'worker': role"):

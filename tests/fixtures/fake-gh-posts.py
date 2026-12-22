@@ -2,9 +2,9 @@
 """A stand-in for `gh` and for GitHub, for the signed-posts tests (#3405).
 
 It reads a command the way gh does (its own argparse tables, never the reader under
-test), keeps every post it receives in $FAKE_GITHUB/posts.json, and answers as gh
-would: the post's link for a posting verb, nothing for `pr review`, the post's JSON
-for `gh api`. Every call goes to $FAKE_GITHUB/calls.jsonl with its arguments and the
+test), keeps every post and release it receives in $FAKE_GITHUB/posts.json, and
+answers as gh would: the post's link for a posting verb, nothing for `pr review`, the
+post's JSON for `gh api`. Every call goes to $FAKE_GITHUB/calls.jsonl with its arguments and the
 login it ran with. It never opens a network connection.
 
   - a blank comment and a body over 65,536 characters are refused, as GitHub does;
@@ -96,6 +96,22 @@ def read_body(args):
     return args.body
 
 
+def release(argv):
+    p = argparse.ArgumentParser(allow_abbrev=False)
+    p.add_argument("-R", "--repo", default=os.environ.get("GH_REPO", REPO))
+    p.add_argument("-t", "--title")
+    p.add_argument("-n", "--notes", dest="body")
+    p.add_argument("-F", "--notes-file", dest="body_file")
+    p.add_argument("tag")
+    a = p.parse_args(argv)
+    posts = load()
+    url = f"https://github.com/{a.repo}/releases/tag/{a.tag}"
+    post = {"n": len(posts) + 1, "kind": "release", "repo": a.repo, "on": None, "title": a.title,
+            "body": read_body(a) or "", "login": ME, "html_url": url}
+    save(posts + [post])
+    print(url)
+
+
 def verb(group, name, argv):
     p = argparse.ArgumentParser(allow_abbrev=False)
     p.add_argument("-R", "--repo", default=os.environ.get("GH_REPO", REPO))
@@ -105,6 +121,7 @@ def verb(group, name, argv):
     if name in ("create", "edit"):
         p.add_argument("-t", "--title")
         p.add_argument("--add-label")
+        p.add_argument("--add-reviewer")
         p.add_argument("-l", "--label")
     if name == "create":
         p.add_argument("-d", "--draft", action="store_true")
@@ -124,13 +141,17 @@ def verb(group, name, argv):
         p.add_argument("-r", "--request-changes", action="store_true")
     if name == "view":
         p.add_argument("--json")
+    if name == "list":
+        p.add_argument("-S", "--search")
     a = p.parse_args(argv)
     where = re.search(r"github\.com/([^/]+/[^/]+)/", a.on[0]) if a.on else None
     repo = where[1] if where else a.repo
     on = a.on[0] if a.on else None
     body = read_body(a)
 
-    if name == "view":
+    if name == "list":
+        print("[]")
+    elif name == "view":
         n = number_of(on, group)
         post = next((x for x in load() if x["n"] == n and x["repo"] == repo), None) or stop("not found")
         comments = [{"body": c["body"], "url": c["html_url"], "viewerDidAuthor": c["login"] == ME}
@@ -244,8 +265,12 @@ with open(STATE / "calls.jsonl", "a") as log:
     log.write(json.dumps({"args": args, "login": ME}) + "\n")
 if os.environ.get("FAKE_GH_OFFLINE"):
     stop("error connecting to api.github.com")
-if args[:1] == ["api"]:
+if args == ["--version"]:
+    print("gh version 0.0.0 (stand-in)")
+elif args[:1] == ["api"]:
     api(args[1:])
+elif args[:2] in (["release", "create"], ["release", "new"]):
+    release(args[2:])
 else:
     flags, names = [], []
     while len(names) < 2:  # `gh -R owner/name pr create`, `gh pr -R owner/name create`

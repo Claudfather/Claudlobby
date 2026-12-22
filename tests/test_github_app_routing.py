@@ -224,7 +224,7 @@ class TestGithubAppComposedText:
         bare = _bare_bot()
         conf2 = comp.compose_bot_conf(bare, fleet, make_paths(tmp_path))
         assert "GIT_CONFIG_GLOBAL" not in conf2
-        assert "$BOT_DIR/tools:$PATH" not in conf2
+        assert 'export PATH="$BOT_DIR/tools:$PATH"' in conf2  # every bot's gh is the wrapper
 
     def test_non_declaring_bot_composes_nothing_new(self, tmp_path, monkeypatch):
         # The dormancy pin: without github_app, the composed gitconfig for a
@@ -267,15 +267,14 @@ class TestPathAudit:
 
 
 class TestGhShim:
-    def test_shim_composed_for_app_bots_and_absent_otherwise(self, tmp_path):
+    def test_only_an_app_bots_wrapper_mints(self, tmp_path):
         bot = _app_bot()
         fleet = _fleet(bot)
         outputs = comp.compose_tool_outputs(bot, fleet, make_paths(tmp_path), tmp_path)
-        assert "gh" in outputs
         assert "mint-github-token.sh" in outputs["gh"]
         assert "exec" in outputs["gh"]
         bare = _bare_bot()
-        assert comp.compose_tool_outputs(bare, fleet, make_paths(tmp_path), tmp_path) == {}
+        assert "mint-github-token.sh" not in comp.compose_tool_outputs(bare, fleet, make_paths(tmp_path), tmp_path)["gh"]
 
     def test_shim_mints_and_execs_the_real_gh(self, tmp_path):
         # Behavioral: run the composed shim with a stub mint CLI (via

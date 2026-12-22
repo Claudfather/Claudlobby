@@ -190,6 +190,7 @@ WARNING_CATEGORIES: dict[str, str] = {
     "checkin-role": "the checkin protocol is declared on a bot that is not a leaf manager",
     "topology": "reports_to, manages or a team member names a bot this fleet does not have",
     "name-collision": "a bot name is also used by another fleet on this host",
+    "tool-shadowed": "a declared tool renders a file the composer writes into every bot's tools/, so it is not installed",
     # shared-config isolation (#1665 Layer 0b)
     "isolation-env-read": "a bot with shared-config isolation on is told to read ~/.env itself, a read its own rules deny",
     "isolation-gap": "a bot's shared-config isolation rules fall short of the host roster",
@@ -1180,15 +1181,14 @@ def _validate_bots(
                 )
             else:
                 tool_targets[target] = tool_entry.name
-            # Mirror the generate-time gh-wrapper collision as a validate error so
-            # `validate` ≡ `generate` (the contract this function stands on): a
-            # bot with GitHub gets these from the composer, so a declared tool
-            # also rendering one would only fail at generate otherwise.
-            if target in ("gh", GITHUB_SIGNATURE_FILENAME) and bot.uses_github:
-                report.errors.append(
-                    f"bot '{bot_name}': tool '{tool_entry.name}' renders '{target}', "
-                    f"but a bot with GitHub gets a tools/{target} from the composer — "
-                    "rename the tool"
+            # Every bot gets these from the composer, which writes over a declared
+            # tool of the same name.
+            if target in ("gh", GITHUB_SIGNATURE_FILENAME):
+                report.warn(
+                    "tool-shadowed",
+                    f"bot '{bot_name}': tool '{tool_entry.name}' renders '{target}', which "
+                    f"the composer writes into every bot's tools/, so the tool is not "
+                    "installed — rename it"
                 )
             for var in manifest.get("env") or []:
                 if not _env_has_value(effective_env, var):

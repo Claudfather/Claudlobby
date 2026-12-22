@@ -253,12 +253,11 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "briefing_missed": "notice",
     # #3405: a post a bot makes on GitHub with gh. github_post is recorded before
     # it is sent (its hidden ID, kind, repository and the bot's open tasks, never
-    # its text), github_post_sent holds its link. github_post_unsigned says why a
-    # post went out without a signature. None is on retention's prune list: they
-    # say who wrote what for as long as the Plane lives.
+    # its text), github_post_sent holds its link, and the reason when it went out
+    # unsigned. Neither is on retention's prune list: they say who wrote what for
+    # as long as the Plane lives.
     "github_post": "notice",
     "github_post_sent": "notice",
-    "github_post_unsigned": "notice",
     # manager check-in (spec section 5): the beat fired, or it did not and why.
     # Ratelimit and unreachable are deliberately NOT rows -- the first is
     # derivable from checkin_triggered, the second cannot reach the plane.

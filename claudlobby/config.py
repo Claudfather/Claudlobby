@@ -932,7 +932,7 @@ class BotConfig:
     bot_id: str  # dict key — immutable system slug
     name: str  # display name (defaults to bot_id)
     expertise: list[str]  # list of library/expertise/<name>.md
-    role: str | None = None  # signs its GitHub posts; None = "manager" or "worker"
+    role: str | None = None  # signs its GitHub posts; its fleet sets "manager" or "worker" when unset
     voice: str | None = None
     mission: str | None = None  # one-paragraph charter
     reports_to: str | None = None  # bot_id this bot reports to
@@ -1084,16 +1084,6 @@ class BotConfig:
     isolation: IsolationConfig = field(default_factory=IsolationConfig)
     claudna: ClaudnaConfig = field(default_factory=ClaudnaConfig)
 
-    @property
-    def uses_github(self) -> bool:
-        """Whether this bot has GitHub today: the server, an App block or a GitHub
-        project. Each such bot gets the ``gh`` wrapper (#3405)."""
-        return bool(
-            self.github_app
-            or any("github" in entry.name for entry in self.mcp)
-            or any(project.github for project in self.projects)
-        )
-
 
 @dataclass
 class TeamConfig:
@@ -1226,6 +1216,8 @@ class FleetConfig:
         for bot in self.bots.values():
             if bot.remote_control is None:
                 bot.remote_control = bot.bot_id in managers
+            if bot.role is None:
+                bot.role = "manager" if bot.bot_id in managers else "worker"
 
     def sweep_enabled(self) -> bool:
         """True when the opt-in code-audit sweep is configured and enabled."""
@@ -2940,7 +2932,9 @@ def scalar_config_origin(fleet_yaml: Path, merged_defaults: dict, field: str,
                        f"system.yaml.defaults.{field}" if source == "system_defaults" else None)
         return source, declaration
     if field in _EXPLAIN_BOT_LOCAL_SCALARS:
-        return ("bot", f"fleet.bots.{bot}.{field}") if field in raw_bot else ("built_in", None)
+        if field in raw_bot:
+            return "bot", f"fleet.bots.{bot}.{field}"
+        return ("role_default", "fleet.manager") if field == "role" else ("built_in", None)
     head, dot, sub = field.partition(".")
     if dot and sub in _STRICT_MAPPING_FIELDS.get(head, {}):
         for source, mapping, declaration in (

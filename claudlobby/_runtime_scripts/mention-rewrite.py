@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Rewrite `@handle` out of GitHub-bound text so a bot cannot notify a stranger.
 
-Consumed by ``claudlobby/_runtime_scripts/gh-mention-guard.sh`` (#1019). Standalone stdlib, no imports
-from claudlobby — the ``dispatch-overdue.py`` precedent — because a fence-and-
+Consumed by ``claudlobby/_runtime_scripts/gh-mention-guard.sh`` (#1019), for the GitHub server's
+tools, and by ``claudlobby/github_signature.py``, for everything a bot sends with
+``gh``. Standalone stdlib, no imports from claudlobby — the ``dispatch-overdue.py`` precedent — because a fence-and-
 inline-span parser inside a security control needs real unit tests, and `sed`
 cannot carry the invariant below legibly.
 
@@ -156,23 +157,13 @@ def protected_regions(text: str) -> list[tuple[int, int]]:
     )
 
 
-def rewrite(
-    text: str,
-    bot_names: set[str],
-    allowlist: set[str],
-    *,
-    style: str = "backtick",
-) -> str:
-    """Return *text* with notifying mentions defused.
+# The text a GitHub write carries, by key: in an MCP tool's input, a ``gh api``
+# field and a request document alike.
+FIELDS = ("body", "title", "commit_message", "message", "comment")
 
-    ``style="backtick"``  →  ``@vera`` becomes ``\\`vera\\```   (MCP / JSON fields)
-    ``style="bare"``      →  ``@vera`` becomes ``vera``        (shell commands)
 
-    The shell surface must NOT get backticks: a comment body normally sits
-    inside a double-quoted shell string, where a backtick is command
-    substitution — the naive rewrite would make the shell EXECUTE the handle,
-    turning a notification bug into arbitrary code execution.
-    """
+def rewrite(text: str, bot_names: set[str], allowlist: set[str]) -> str:
+    """Return *text* with each notifying ``@vera`` made ``\\`vera\\```."""
     if not text:
         return text
     lowered_bots = {n.lower() for n in bot_names}
@@ -187,59 +178,21 @@ def rewrite(
         # Deny-override: a bot name is rewritten even if someone allowlisted it.
         if low not in lowered_bots and low in lowered_alw:
             return m.group(0)
-        return handle if style == "bare" else f"`{handle}`"
+        return f"`{handle}`"
 
     return _MENTION.sub(_sub, text)
 
 
-def report(text: str, bot_names: set[str], allowlist: set[str]) -> list[tuple[int, str]]:
-    """(line_no, handle) for every mention that WOULD be rewritten.
-
-    Used to explain a refusal. A block that says "this file has a mention" is
-    barely better than a silent rewrite; one that names the line and the handle
-    lets the author fix it in the same turn without re-deriving anything.
-
-    Evaluated over the WHOLE text, never line by line. A first cut scanned each
-    line independently, which loses fence context and reported a mention inside
-    a closed code block — so a file would have been REFUSED for a mention that
-    could never have notified. Report and rewrite must agree exactly about what
-    counts, or the refusal is arguing with the fix it recommends.
-    """
-    lowered_bots = {n.lower() for n in bot_names}
-    lowered_alw = {n.lower() for n in allowlist}
-    guarded = protected_regions(text)
-    starts = [m.start() for m in re.finditer(r"\n", text)]
-
-    def line_of(pos: int) -> int:
-        return sum(1 for s in starts if s < pos) + 1
-
-    hits: list[tuple[int, str]] = []
-    for m in _MENTION.finditer(text):
-        if any(a <= m.start() < b for a, b in guarded):
-            continue
-        low = m.group(1).lower()
-        if low not in lowered_bots and low in lowered_alw:
-            continue
-        hits.append((line_of(m.start()), m.group(1)))
-    return hits
-
-
-def json_strings(obj) -> list[str]:
-    """Every string value in a decoded JSON document, keys excepted.
-
-    A request body passed with `gh api --input FILE` is JSON, and in its raw text
-    a body line that starts with a handle reads `\n@handle`: the `n` of the
-    escape sits before the sigil, so `_MENTION` cannot see it, and a code fence
-    is not at a line start either. Decoded, each value is the text GitHub will
-    render, so report() sees it exactly as it sees a body file.
-    """
-    if isinstance(obj, str):
-        return [obj]
-    if isinstance(obj, dict):
-        return [s for v in obj.values() for s in json_strings(v)]
-    if isinstance(obj, list):
-        return [s for v in obj for s in json_strings(v)]
-    return []
+def within(value, bot_names: set[str], allowlist: set[str], key: str = ""):
+    """A decoded JSON value with every string under a key in FIELDS rewritten, at
+    any depth: a review's ``comments`` carry bodies of their own."""
+    if isinstance(value, dict):
+        return {k: within(v, bot_names, allowlist, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [within(v, bot_names, allowlist, key) for v in value]
+    if isinstance(value, str) and key in FIELDS:
+        return rewrite(value, bot_names, allowlist)
+    return value
 
 
 def _load(path: str | None) -> set[str]:
@@ -253,53 +206,12 @@ def _load(path: str | None) -> set[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Read an MCP tool's input as JSON on stdin and print it rewritten."""
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--bots", help="file of composed bot names, one per line")
     ap.add_argument("--allow", help="file of intended-mention handles, one per line")
-    ap.add_argument("--style", choices=("backtick", "bare"), default="backtick")
-    ap.add_argument(
-        "--report",
-        action="store_true",
-        help="print line:handle for mentions that would be rewritten; exit 1 if any",
-    )
-    ap.add_argument(
-        "--json-strings",
-        action="store_true",
-        help="with --report: read stdin as JSON and report on each string value "
-        "(text that is not JSON is read as text)",
-    )
-    ap.add_argument(
-        "--field",
-        action="append",
-        default=[],
-        help="JSON mode: rewrite this key (repeatable)",
-    )
     args = ap.parse_args(argv)
-
-    bots, allow = _load(args.bots), _load(args.allow)
-    raw = sys.stdin.read()
-
-    if args.report:
-        texts = [raw]
-        if args.json_strings:
-            try:
-                texts = json_strings(json.loads(raw))
-            except ValueError:
-                texts = [raw]  # not JSON: what gh sends is this text, so read it as text
-        hits = [hit for text in texts for hit in report(text, bots, allow)]
-        for n, h in hits:
-            print(f"{n}:{h}")
-        return 1 if hits else 0
-
-    if not args.field:
-        sys.stdout.write(rewrite(raw, bots, allow, style=args.style))
-        return 0
-
-    obj = json.loads(raw)
-    for key in args.field:
-        if isinstance(obj.get(key), str):
-            obj[key] = rewrite(obj[key], bots, allow, style=args.style)
-    json.dump(obj, sys.stdout)
+    json.dump(within(json.loads(sys.stdin.read()), _load(args.bots), _load(args.allow)), sys.stdout)
     return 0
 
 
