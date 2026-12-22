@@ -7,10 +7,9 @@ the index and the rules.
 
 The [fleet equipment canary](fleet-canary/README.md) measures installed equipment, staged inputs and a challenged assignment on the isolated Claude control.
 
-For public CLI scenarios, see `tests/scenarios/` and the
-[isolated canary procedure](../documentation/validating-bot-changes.md)
-for `claudlobby --json canary up`. The [vault sync rehearsal](../documentation/runbooks/vault-sync.md#rehearsing-it)
-runs separately in `tests/test_vault_sync.py`.
+Run `tests/scenarios/` for public CLI coverage. For manual checks, follow
+[the canary procedure](../documentation/validating-bot-changes.md) starting with `claudlobby --json canary up`.
+The [vault sync rehearsal](../documentation/runbooks/vault-sync.md#rehearsing-it) is in `tests/test_vault_sync.py`.
 
 ## Index
 

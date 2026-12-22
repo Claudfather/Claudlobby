@@ -90,11 +90,9 @@ in the pre-sync health verdict sends another alert. Identical failures
 stay quiet. The first successful sync after a failure sends one recovery
 notice.
 
-The debounce marker holds `ok` when the sync
-succeeded and `bad:<health-verdict>` when it did not, so the health verdict is
-part of the compared state *only while the sync is failing*. A verdict that
+The debounce marker holds `ok` or `bad:<health-verdict>`, so a verdict that
 changes while the sync keeps succeeding — `clean` → `unknown` because
-`sync --check` stopped answering, and back — therefore pages **zero** times.
+`sync --check` stopped answering, and back — pages **zero** times.
 Measured: three ticks across that transition, marker `ok` throughout, no page,
 while a real failure on the next tick paged normally.
 
