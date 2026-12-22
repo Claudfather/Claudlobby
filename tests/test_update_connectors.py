@@ -2,7 +2,8 @@
 
 The computer is tests/no_team_start.py's, with two teams. The connectors stage runs as a computer
 runs it, `update_entry.main` in a process of its own, with this checkout's code; `npm` is a stand-in
-on PATH that lays out a package, fails, or never ends, by the package's name.
+beside the installed command, first on the jobs' PATH, that lays out a package, fails, or never ends,
+by the package's name.
 """
 
 from __future__ import annotations
@@ -10,9 +11,14 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import platform
+import plistlib
+import re
 import signal
 import sys
+import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -45,9 +51,13 @@ NPM = """#!/bin/bash
 # npm install --prefix DIR ... SPEC
 spec="${@: -1}"
 echo "$spec ${npm_config_registry:-}" >> "@BASE@/calls"
+echo "$PATH" > "@BASE@/path"
 case "$spec" in
     bad@*) echo "npm error code E404" >&2; exit 1 ;;
-    stuck@*) sleep 300 & echo "$$ $!" > "@BASE@/stuck"; wait ;;
+    bytes@*) printf 'npm error caf\\351 closed\\n' >&2; exit 1 ;;
+    says@*) echo "npm error 401 GET ${npm_config_registry}says" >&2
+            echo "npm error //registry.example/:_authToken=made-up-1 //registry.example/:_password=made-up-2" >&2; exit 1 ;;
+    stuck@*) [ -e "@BASE@/stuck" ] || { sleep 300 & echo "$$ $! $PPID" > "@BASE@/stuck"; wait; } ;;
     moves@*) echo "SEEN=1" > "@ROOT@/.env" ;;
 esac
 mkdir -p "$3/node_modules/${spec%@*}"
@@ -68,11 +78,11 @@ class Computer:
         monkeypatch.setattr(updater, "_STAGE_IMPORT", STAGE)
         self.case = Case(tmp_path, monkeypatch)
         self.root, self.base = self.case.root, tmp_path / "npm"
-        (self.base / "bin").mkdir(parents=True)
-        npm = self.base / "bin/npm"
-        npm.write_text(NPM.replace("@BASE@", str(self.base)).replace("@ROOT@", str(self.root)))
-        npm.chmod(0o755)
-        monkeypatch.setenv("PATH", f"{npm.parent}:{os.environ['PATH']}")
+        self.base.mkdir()
+        self.npm = self.case.installation.cli.parent / "npm"
+        self.npm.write_text(NPM.replace("@BASE@", str(self.base)).replace("@ROOT@", str(self.root)))
+        self.npm.chmod(0o755)
+        monkeypatch.setenv("PATH", f"{self.npm.parent}:{os.environ['PATH']}")  # never the real npm
         monkeypatch.setattr(updater, "_application_stage", self.stage)
         monkeypatch.setattr(updater, "_STAGE_POLL", 0.05)
         self.case.start()
@@ -104,8 +114,8 @@ class Computer:
                 {"_resolve_as_of": "2026-05-09",
                  package: {"command": "npx", "args": ["-y", f"{package}@{version}"]}}))
 
-    def update(self):
-        return updater.apply_or_continue(self.case.installation, target=self.case.add_target())["update"]
+    def update(self, message="Later source"):
+        return updater.apply_or_continue(self.case.installation, target=self.case.add_target(message))["update"]
 
     def calls(self):
         return (self.base / "calls").read_text().splitlines() if (self.base / "calls").exists() else []
@@ -165,16 +175,17 @@ def test_a_copy_that_fails_is_named_and_the_rest_install_before_any_bot_stops(tm
 
 def test_an_update_with_every_copy_there_downloads_and_renders_nothing_again(tmp_path, monkeypatch, capsys):
     computer = Computer(tmp_path, monkeypatch, alpha=["good"])
+    capsys.readouterr()  # the first team's own
     record = computer.update()
     assert record["connectors"] == {_label("good"): "present"} and computer.calls() == []
     assert computer.case.trace == ["authorize", "retire-render", "render", "connectors", "prepare"]
-    assert "connector copy" not in capsys.readouterr().err
+    assert "connector cop" not in capsys.readouterr().err
     computer.case.run_job()
     [check] = _doctor(computer)
     assert check.status == "pass"
 
 
-def test_an_installer_that_never_ends_is_stopped_whole_and_the_copies_after_it_install(tmp_path, monkeypatch):
+def test_an_installer_that_never_ends_is_stopped_whole_and_the_copies_after_it_install(tmp_path, monkeypatch, capsys):
     """The stage limit is reached once, by the stuck copy alone; npm and the script it started are gone."""
     computer = Computer(tmp_path, monkeypatch, alpha=["good"])
     computer.declare("alpha", ["good", "stuck", "z-last"], "2.0.0")
@@ -188,7 +199,113 @@ def test_an_installer_that_never_ends_is_stopped_whole_and_the_copies_after_it_i
     assert computer.case.trace.count("connectors") == 2
     for pid in map(int, (computer.base / "stuck").read_text().split()):
         assert _gone(pid), "part of the stuck install outlived its stage"
+    # The stuck copy and the last one, or all three when `good` was still installing.
+    assert re.search("update: connector copies still to install: [23]; every bot keeps running", capsys.readouterr().err)
     assert computer.case.run_job()["phase"] == "done"
+
+
+def test_a_stage_killed_alone_leaves_nothing_running_and_the_copy_installs_next_time(tmp_path, monkeypatch):
+    """Such as by the system when memory runs out: its installer is stopped with it, and the folder it was
+    building in goes at the next install beside it."""
+    computer = Computer(tmp_path, monkeypatch, alpha=["good"])
+    computer.declare("alpha", ["stuck", "z-last"], "2.0.0")
+    (computer.root / "local/alpha/fleet.yaml").write_bytes(computer.fleet("alpha", ["stuck", "z-last"]))
+    stuck = computer.base / "stuck"
+
+    def kill():
+        deadline = time.monotonic() + 60
+        while not (stuck.exists() and stuck.read_text().endswith("\n")) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        os.kill(int(stuck.read_text().split()[2]), signal.SIGKILL)
+
+    killer = threading.Thread(target=kill)
+    killer.start()
+    record = computer.update()
+    killer.join()
+    for pid in map(int, stuck.read_text().split()):
+        assert _gone(pid), "part of the install outlived its stage"
+    assert record["phase"] == "quiesce" and record["connectors"] == {
+        _label("stuck", "2.0.0"): "application stage connectors refused (exit -9): no application error detail",
+        _label("z-last", "2.0.0"): "installed"}
+    copies = computer.copy("stuck", "2.0.0").parent
+    assert sorted(path.name for path in copies.iterdir()) == ["good@1.0.0", "z-last@2.0.0"]
+    assert computer.case.run_job()["phase"] == "done"
+    assert computer.update("Latest source")["connectors"] == {
+        _label("stuck", "2.0.0"): "installed", _label("z-last", "2.0.0"): "present"}
+
+
+def test_a_copy_s_reason_is_redacted_wherever_it_goes_and_readable_in_any_encoding(tmp_path, monkeypatch, capsys):
+    computer = Computer(tmp_path, monkeypatch, alpha=["good"])
+    names = ["bytes", "later", "says"]
+    computer.declare("alpha", names, "2.0.0")
+    (computer.root / "local/alpha/fleet.yaml").write_bytes(computer.fleet("alpha", names))
+    (computer.root / "local/alpha/.env").write_text(
+        "npm_config_registry=https://team:made-up-0@registry.example.invalid/\n")
+    record = computer.update()
+    said = ("npm install exited 1: npm error 401 GET https://[redacted]@registry.example.invalid/says; npm error "
+            "//registry.example/:_authToken=[redacted] //registry.example/:_password=[redacted]")
+    assert record["connectors"] == {
+        _label("bytes", "2.0.0"): "npm install exited 1: npm error caf\ufffd closed",
+        _label("later", "2.0.0"): "installed", _label("says", "2.0.0"): said}
+    assert "https://team:made-up-0@" in "".join(computer.calls()), "npm was not given the team's registry"
+    printed = capsys.readouterr().err
+    assert f"update: connector copy {_label('says', '2.0.0')}: {said}" in printed
+    computer.case.run_job()
+    [check] = _doctor(computer)
+    assert said in check.detail
+    for text in (printed, check.detail, (computer.root / "state/update.json").read_text(),
+                 json.dumps(updater.status_view(read_update(computer.case.installation)))):
+        assert "made-up" not in text
+
+
+def test_a_browser_set_up_mac_s_stage_finds_npm_on_the_daily_job_s_path(tmp_path, monkeypatch):
+    """That computer's updater gives its stages the managed tools' own PATH, which holds no npm. The daily
+    job's units, launchd's and systemd's, carry the PATH the stage takes, and doctor's cache check looks there."""
+    from claudlobby import composer, doctor, installation as policy
+    from claudlobby.paths import Paths
+    computer = Computer(tmp_path, monkeypatch, alpha=["good"])
+    computer.declare("alpha", ["later"])
+    (computer.root / "local/alpha/fleet.yaml").write_bytes(computer.fleet("alpha", ["later"]))
+    home = Path(os.environ["HOME"])
+    tools = home / ".local/share/claudlobby-browser/runtime/profile"
+    profile = SimpleNamespace(home=home, root=tools, bin=tools / "bin", python=Path(sys.executable).resolve(),
+                              tmux=tools / "tmux", git_exec_path=tools / "git", ca_bundle=tools / "ca.pem")
+    fixed = policy._darwin_runtime()
+    fixed._verify_profile = lambda _profile: None  # its files are not there; the values are the code's own
+    managed = fixed.environment(profile)
+    assert managed["PATH"] == f"{tools}/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    asked = []
+    with monkeypatch.context() as patch:
+        patch.setattr(platform, "system", lambda: "Darwin")
+        patch.setattr(policy, "managed_browser_environment", lambda _installation: managed)
+        paths = Paths(computer.root, package=computer.case.package(computer.case.target))
+        expected = composer._scheduler_tool_path(paths)
+        composer._write_timer_units(tmp_path, "alpha.connector-copies", "connector-copies",
+                                    {"type": "interval", "seconds": 60, "startup": 10},
+                                    "$CLAUDLOBBY_CLI _connector-copies-tick", "oneshot", "alpha", paths)
+        patch.setattr(doctor.subprocess, "run", lambda _argv, **options: asked.append(options["env"]["PATH"])
+                      or SimpleNamespace(returncode=0))
+        doctor.check_npx_cache(paths, doctor.DoctorReport())
+    assert asked == [expected]
+    unit = plistlib.loads((tmp_path / "alpha.connector-copies.plist").read_bytes())
+    assert unit["EnvironmentVariables"]["PATH"] == expected
+    assert f"PATH={expected}" in (tmp_path / "alpha.connector-copies.service").read_text()
+
+    def stage(store, name, **options):
+        with monkeypatch.context() as patch:
+            if name == "connectors":
+                patch.setattr(policy, "managed_browser_runtime", lambda _installation: profile)
+                patch.setattr(policy, "managed_browser_environment", lambda _installation: managed)
+            return computer.stage(store, name, **options)
+
+    monkeypatch.setattr(updater, "_application_stage", stage)
+    monkeypatch.setattr(updater, "_STAGE_IMPORT", STAGE.replace("raise SystemExit(", (
+        "import os, platform\nfrom claudlobby import installation\n"
+        f"assert os.environ['PATH'] == {managed['PATH']!r}\n"
+        "platform.system = lambda: 'Darwin'\n"
+        f"installation.managed_browser_environment = lambda _installation: {managed!r}\nraise SystemExit(")))
+    assert computer.update()["connectors"] == {_label("later"): "installed"}
+    assert (computer.base / "path").read_text().strip() == expected
 
 
 @pytest.mark.parametrize("ending", ["hangs", "crashes"])
@@ -264,7 +381,7 @@ def test_finished_copies_count_as_progress(tmp_path, monkeypatch):
     names = ["a", "b", "c", "d"]
     computer.declare("alpha", names, "2.0.0")
     (computer.root / "local/alpha/fleet.yaml").write_bytes(computer.fleet("alpha", names))
-    npm = computer.base / "bin/npm"
+    npm = computer.npm
     npm.write_text(npm.read_text().replace('case "$spec" in', 'sleep 1.5\ncase "$spec" in', 1))
     monkeypatch.setattr(updater, "_STAGE_TIMEOUT", 5)
     assert set(computer.update()["connectors"].values()) == {"installed"}
@@ -285,7 +402,7 @@ def test_a_target_without_the_stage_updates_and_says_so(tmp_path, monkeypatch):
     """Going back to a release older than the stage: its entry refuses the name, as argparse does."""
     computer = Computer(tmp_path, monkeypatch, alpha=["good"])
     monkeypatch.setattr(updater, "_STAGE_IMPORT", (
-        "import argparse, sys\nparser = argparse.ArgumentParser(prog='update_entry')\n"
+        "import argparse, sys\nparser = argparse.ArgumentParser(prog='update_entry token=made-up')\n"
         "parser.add_argument('installation'); parser.add_argument('stage', choices=['render', 'prepare'])\n"
         "parser.parse_args(sys.argv[2:4])\n"))
     record = computer.update()
@@ -293,6 +410,7 @@ def test_a_target_without_the_stage_updates_and_says_so(tmp_path, monkeypatch):
     assert list(record["connectors"]) == ["step"]
     assert record["connectors"]["step"].startswith("application stage connectors refused (exit 2): ")
     assert "invalid choice: 'connectors'" in record["connectors"]["step"]
+    assert "token=[redacted]" in record["connectors"]["step"]
     assert "no update operation" not in record["connectors"]["step"]
     assert computer.case.run_job()["phase"] == "done"
 

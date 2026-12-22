@@ -285,10 +285,14 @@ def _render_candidate(store, record, package):
 
 def _install_connectors(store, record, package):
     """Install the pinned copies the rendered teams' servers start from, keeping a row for each in
-    `record["connectors"]` (git_update._install_connectors)."""
+    `record["connectors"]` (git_update._install_connectors). npm and uv are the daily job's, found on
+    its PATH: the updater's own can hold the managed tools alone."""
     from .active_config import context_from_plan
     from .commands.core import install_for_update
+    from .composer import _scheduler_tool_path
     from .config_plan import read_rendered
+    from .paths import Paths
+    os.environ["PATH"] = _scheduler_tool_path(Paths(store.root, package=package))
     rendered = read_rendered(store.root, record["candidate_render"])
     contexts = [context_from_plan(rendered, fleet, package=package) for fleet in rendered.fleets]
     record["connectors"] = record["connectors"] or {}

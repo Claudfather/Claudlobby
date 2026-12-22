@@ -1106,6 +1106,18 @@ def _finished_units(store, stage):
     return progress["done"] if progress else 0
 
 
+def _tell_copies(store):
+    """Say on the terminal what the connectors stage is at, once it knows; returns whether it was said."""
+    try:
+        rows = store.load()["connectors"] or {}
+    except UpdateError:
+        return False
+    left = sum(said in ("waiting", "installing") for said in rows.values())
+    if left:
+        print(f"update: connector copies still to install: {left}; every bot keeps running", file=sys.stderr, flush=True)
+    return left > 0
+
+
 def _unit_done(row, field):
     return isinstance(row, dict) and row.get(field) == "done" and "restore_error" not in row
 
@@ -1278,19 +1290,22 @@ def _run_stage(store, stage, command, **options):
     turn saves as often as a healthy one. The pipes are read all the while, and
     what the process wrote goes up with the timeout, as subprocess.run's does.
     The connectors stage leads a process group of its own, which is stopped
-    whole: npm and the install scripts it runs outlive a stage killed alone.
+    whole however the stage ends: npm and the install scripts it runs outlive a
+    stage killed alone.
     """
     grouped = stage == "connectors"
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                           start_new_session=grouped, **options) as process:
         try:
             counted = grouped or stage in _STAGE_UNITS
+            told = not grouped
             best = _finished_units(store, stage) if counted else 0
             deadline = time.monotonic() + _STAGE_TIMEOUT
             while True:
                 try:
                     output, errors = process.communicate(timeout=_STAGE_POLL)
                 except subprocess.TimeoutExpired as exc:
+                    told = told or _tell_copies(store)
                     finished = _finished_units(store, stage) if counted else 0
                     if finished > best:
                         best, deadline = finished, time.monotonic() + _STAGE_TIMEOUT
@@ -1300,11 +1315,12 @@ def _run_stage(store, stage, command, **options):
                 else:
                     return subprocess.CompletedProcess(command, process.returncode, output, errors)
         except BaseException:
+            process.kill()
+            raise
+        finally:
             if grouped:
                 with suppress(ProcessLookupError, PermissionError):  # already gone; macOS says EPERM of a zombie
                     os.killpg(process.pid, signal.SIGKILL)
-            process.kill()
-            raise
 
 
 def _pending(record):
