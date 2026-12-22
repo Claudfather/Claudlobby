@@ -1106,6 +1106,12 @@ def _finished_units(store, stage):
     return progress["done"] if progress else 0
 
 
+def _say(line):
+    """Tell whoever ran the update. A reader that is gone, such as a closed terminal, ends nothing."""
+    with suppress(OSError, ValueError):
+        print(line, file=sys.stderr, flush=True)
+
+
 def _tell_copies(store):
     """Say on the terminal what the connectors stage is at, once it knows; returns whether it was said."""
     try:
@@ -1114,7 +1120,7 @@ def _tell_copies(store):
         return False
     left = sum(said in ("waiting", "installing") for said in rows.values())
     if left:
-        print(f"update: connector copies still to install: {left}; every bot keeps running", file=sys.stderr, flush=True)
+        _say(f"update: connector copies still to install: {left}; every bot keeps running")
     return left > 0
 
 
@@ -1511,7 +1517,7 @@ def _install_connectors(store, *, source, python):
         store.save(record)
     for label, said in rows.items():
         if said not in ("present", "installed"):
-            print(f"update: connector copy {label}: {said}", file=sys.stderr)
+            _say(f"update: connector copy {label}: {said}")
     return any(said != "present" for said in rows.values())
 
 
@@ -2254,7 +2260,7 @@ def clear_unfinalized_addition(store, *, admitted=False):
     (store.state / "update.json").unlink()
     _sync(store.state)
     if kept:
-        print("update: a changed team file was kept at " + ", ".join(kept), file=sys.stderr)
+        _say("update: a changed team file was kept at " + ", ".join(kept))
     return None
 
 

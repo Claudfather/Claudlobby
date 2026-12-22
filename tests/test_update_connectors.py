@@ -23,8 +23,8 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import git_update as updater
-from claudlobby.git_update import UpdateStore, read_update
-from tests.no_team_start import Case
+from claudlobby.git_update import UpdateError, UpdateStore, read_update
+from tests.no_team_start import Case, nobody_reads
 from tests.test_update_addition import _start
 
 REPO = Path(__file__).resolve().parents[1]
@@ -58,6 +58,7 @@ case "$spec" in
     says@*) echo "npm error 401 GET ${npm_config_registry}says" >&2
             echo "npm error //registry.example/:_authToken=made-up-1 //registry.example/:_password=made-up-2" >&2; exit 1 ;;
     stuck@*) [ -e "@BASE@/stuck" ] || { sleep 300 & echo "$$ $! $PPID" > "@BASE@/stuck"; wait; } ;;
+    slow@*) sleep 1 ;;
     moves@*) echo "SEEN=1" > "@ROOT@/.env" ;;
 esac
 mkdir -p "$3/node_modules/${spec%@*}"
@@ -201,6 +202,18 @@ def test_an_installer_that_never_ends_is_stopped_whole_and_the_copies_after_it_i
         assert _gone(pid), "part of the stuck install outlived its stage"
     # The stuck copy and the last one, or all three when `good` was still installing.
     assert re.search("update: connector copies still to install: [23]; every bot keeps running", capsys.readouterr().err)
+    assert computer.case.run_job()["phase"] == "done"
+
+
+def test_an_update_whose_output_nobody_reads_goes_on(tmp_path, monkeypatch):
+    """Both lines `apply` prints, how many copies are left and why one is missing, find a closed pipe."""
+    computer = Computer(tmp_path, monkeypatch, alpha=["good"])
+    computer.declare("alpha", ["bad", "slow"], "2.0.0")
+    (computer.root / "local/alpha/fleet.yaml").write_bytes(computer.fleet("alpha", ["bad", "slow"]))
+    with nobody_reads():
+        record = computer.update()
+    assert record["phase"] == "quiesce" and record["connectors"] == {
+        _label("bad", "2.0.0"): "npm install exited 1: npm error code E404", _label("slow", "2.0.0"): "installed"}
     assert computer.case.run_job()["phase"] == "done"
 
 
