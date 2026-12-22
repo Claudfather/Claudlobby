@@ -5,10 +5,13 @@ stops in the same call. One in the middle of a step is left alone, and the every
 job (keepalive-all.sh, `bot stop BOT --carry-out`) looks again until the step ends. The
 stop itself is `bot_operations.set_bot_running`, under its lock and with its proof.
 
-- A stop that cannot be made this moment, because another command or an update holds the
-  computer, stays on record and is carried out after it.
+- A stop that cannot be made this moment, because another command or an update is
+  restarting bots, stays on record and is carried out after it. While an update replaces
+  the code itself, the launcher refuses every command before this runs: then nothing is
+  recorded, and the stop has to be asked for again.
 - A stop refused before anything was stopped leaves nothing behind, unless it was already
-  waiting: whoever reads "refused" must not find the bot stopped a minute later.
+  waiting or somebody joined it meanwhile: whoever reads "refused" must not find the bot
+  stopped a minute later, and whoever reads "recorded" must not find it running.
 - The every-minute job runs as the operator, so it lends its authority to nobody: it takes
   only a stop on record, and a bot that asked must still lead that team.
 """
@@ -35,6 +38,7 @@ _SILENT_S = 600
 
 class StopPending(BotLifecycleError):
     """`--now` could not be carried out this moment; it is on record and comes next."""
+    nobody_looks = False
 
 
 @dataclass(frozen=True)
@@ -87,12 +91,13 @@ def stop_bot(*, root: Path, fleet: str | None, bot: str, now: bool = False,
     try:
         return _try(scope, request)
     except StopPending as exc:
+        _put_off(scope, request, exc)
         if now:
             raise
         return _stopping(scope, request, waits_for=exc.skip_reason)
     except BaseException:
         if request.request_id == mine:  # nothing stopped: see _try, which keeps one that began
-            stop_request.withdraw(scope.root, scope.label, request_id=mine)
+            stop_request.withdraw(scope.root, scope.label, asked=request)
         raise
 
 
@@ -104,10 +109,11 @@ def carry_out(*, root: Path, fleet: str | None, bot: str) -> BotLifecycleResult 
         if request is None:
             return StopCancelResult(scope.fleet, bot, "none_pending")
         if request.by.startswith("bot:") and request.by != f"bot:{scope.fleet}/{scope.manager}":
-            stop_request.withdraw(scope.root, scope.label, request_id=request.request_id)
+            stop_request.withdraw(scope.root, scope.label, asked=request)
             return StopCancelResult(scope.fleet, bot, "cancelled")
         return _try(scope, request)
     except StopPending as exc:
+        _put_off(scope, request, exc)
         return _stopping(scope, request, waits_for=exc.skip_reason)
     except StopRequestError as exc:
         raise _refused(exc) from exc
@@ -150,6 +156,15 @@ def _try(scope: _Scope, request: StopRequest) -> BotLifecycleResult:
     if result.state != "stopping":
         return result
     return _stopping(scope, request, result=result)
+
+
+def _put_off(scope: _Scope, request: StopRequest, exc: StopPending) -> None:
+    """Note what the stop waits for, so a page can tell a long wait from a forgotten stop."""
+    exc.nobody_looks = nobody_looks(scope.bot_dir)
+    try:
+        stop_request.looked(scope.root, scope.label, request_id=request.request_id, waits_for=exc.skip_reason)
+    except (OSError, StopRequestError):
+        pass  # the stop itself is on record
 
 
 def _stopping(scope, request, *, waits_for=None, result=None) -> BotLifecycleResult:

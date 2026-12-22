@@ -118,8 +118,8 @@ done
 _kf_name="${_kf_fleet:-$(basename "$(dirname "$(dirname "$BOTS_DIR")")")}"
 for request in "$CLAUDLOBBY_ROOT"/state/stop-requests/*.json; do
     [ -f "$request" ] || continue
-    [ "$(sed -n 's/.*"fleet": "\([^"]*\)".*/\1/p' "$request")" = "$_kf_name" ] || continue
-    bot_name=$(sed -n 's/.*"bot": "\([^"]*\)".*/\1/p' "$request")
+    [ "$(sed -n 's/.*"fleet": "\([^"]*\)".*/\1/p' "$request" 2>/dev/null)" = "$_kf_name" ] || continue
+    bot_name=$(sed -n 's/.*"bot": "\([^"]*\)".*/\1/p' "$request" 2>/dev/null) || continue # taken back meanwhile
     [ -n "$bot_name" ] && [ -d "$BOTS_DIR/$bot_name" ] || continue
     claudlobby_cli --root "$CLAUDLOBBY_ROOT" --fleet "$_kf_name" --json \
         bot stop "$bot_name" --carry-out >>"$LOG" 2>&1 \

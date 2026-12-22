@@ -204,6 +204,7 @@
           "Bash(claudlobby --json bot show *)",
           "Bash(claudlobby --json bot start worker)",
           "Bash(claudlobby --json bot status *)",
+          "Bash(claudlobby --json bot stop worker --cancel)",
           "Bash(claudlobby --json bot stop worker --now --reason *)",
           "Bash(claudlobby --json bot stop worker --now)",
           "Bash(claudlobby --json bot stop worker --reason *)",

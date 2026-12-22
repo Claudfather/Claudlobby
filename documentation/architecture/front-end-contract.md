@@ -304,10 +304,12 @@ purpose: it is private text, and `bot status` on the computer shows it.
 **Stopping.** `bot stop` lets a bot finish its step first, and `bot stop --now` does not. While a stop waits, `presence`
 stays what it is and five fields say so: `stopping_since` and `stopping_by` (named as in `stopped_by`),
 `stopping_waits_for`, `stopping_waits_on` (the program's name when that is a command left running, and null when it
-isn't known) and `stopping_looked_at`, the last look. All five are null for every other bot. It waits as long as it
+isn't known) and `stopping_looked_at`, the last try. All five are null for every other bot. It waits as long as it
 takes: show how long it has waited, with "Stop now" and "Keep running" (`bot stop --cancel`) beside it. The computer
-looks again every minute, so when `stopping_looked_at` is much older than that, say that nothing on the computer will
-finish the stop. New messages to a stopping bot are refused.
+tries again every minute, so when `stopping_looked_at` is much older than that, say that nothing on the computer will
+finish the stop. New messages to a stopping bot are refused. A step somebody cancelled by hand in the bot's own window
+counts as a step until the bot's next one ends, so offer "Stop now" from the start. While an update replaces
+Claudlobby itself every command is refused, a stop too: nothing is recorded, so offer the button again.
 
 Three records are easy to misread. `expected_by` is the due time on record, and nothing says whether somebody
 set it or the lead's setting filled it in at hand-out (24 hours unless changed); null is no due time.
@@ -345,7 +347,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `provider.state`, `provider.link` | `linked`, `not_linked`; `available`, `not_here` |
 | `provider.signin.phase` | `approved` (no try yet, and `state` is null), `waiting`, `ended`; there is no `signin` without a link approval |
 | a sign-in's `state` | `starting`, `waiting`, `connected`, `cancelled`, *`needs_attention`*, *`unknown`* |
-| `stopping_waits_for` | null, *`step`*, *`queued_message`*, *`background_command`*, *`compaction`*, *`unsent_message`* (a message sits in its box), *`unreadable_screen`*. Null while a stop waits means nobody has looked yet. |
+| `stopping_waits_for` | null, *`step`*, *`queued_message`*, *`background_command`*, *`compaction`*, *`unsent_message`* (a message sits in its box), *`unreadable_screen`*, *`other_command`* and *`update`* (it comes after them). Null while a stop waits means nobody has looked yet. |
 | a sign-in's `reason` | null, `effect_uncertain`, *`timeout`*, *`interrupted`*, *`service_stopped`*, *`provider_failed`*, *`child_quiet_unproven`*, *`credential_already_present`*, *`storage_uncertain`*, and more for a computer that isn't as it should be: word those by `state` |
 | `team.state` in `setup/state` | `none`, `launch_unfinished` (a team is being set up, or that stopped before its end or can't be read), *`approved`* (the older guided setup only). A project change doesn't alter it. |
 | `team.state` in `setup/team` | `not_started`; `team` is null once a team is being started, or an older guided setup has a plan |

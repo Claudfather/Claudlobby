@@ -121,6 +121,23 @@ def test_fleet_start_does_not_skip_de_enrolled_refusal(tmp_path, monkeypatch):
     assert failed.value.bot == "worker-a" and failed.value.completed == ()
 
 
+def test_a_fleet_start_gives_way_to_a_stop_pressed_while_it_runs(tmp_path, monkeypatch):
+    destination, origin, selected = _scope(tmp_path)
+    monkeypatch.setattr(fleet, "_scope", lambda *_a, **_k: (destination, origin, selected))
+    asked = []
+
+    def start(**kwargs):
+        asked.append(kwargs["_asked_ns"])
+        if kwargs["bot"] == "worker-b":
+            raise BotLifecycleError("was asked to stop after this start", skip_reason="stopping")
+        return BotLifecycleResult("example", kwargs["bot"], None, "unit", "running", True, "bridge_ready")
+    monkeypatch.setattr(fleet, "set_bot_running", start)
+    done = fleet.set_fleet_running(root=tmp_path, fleet="example", action="start")
+    assert [(row.bot, row.state) for row in done.completed] == [
+        ("worker-a", "running"), ("worker-b", "skipped"), ("manager", "running")]
+    assert len(set(asked)) == 1  # one press, one time, whichever bot it has got to
+
+
 def test_generated_worker_cannot_mutate_selected_fleet(tmp_path, monkeypatch):
     destination, _, selected = _scope(tmp_path)
     worker = SimpleNamespace(fleet=destination.fleet, bot_id="worker-a")

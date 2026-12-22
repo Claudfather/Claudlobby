@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import time
 
 from .supervision_runtime import assert_private_endpoint_quiet, assert_quiescent
 from .activation_state import ActivationError
@@ -97,6 +98,7 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
     """Run one bot at a time; a later refusal cannot erase earlier outcomes."""
     if action not in {"start", "stop", "restart"} or type(workers_only) is not bool:
         raise FleetLifecycleError("select start, stop or restart and a boolean worker scope")
+    asked_ns = time.time_ns()
     destination, origin, selected = _scope(root, fleet, mutating=True)
     if origin is not None and not workers_only:
         # A manager's own stop cuts off this process; its detached self-restart
@@ -109,13 +111,14 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
         try:
             result = set_bot_running(root=destination.paths.root, fleet=destination.fleet.name,
                                      bot=bot, running=action != "stop",
-                                     restart=action == "restart",
+                                     restart=action == "restart", _asked_ns=asked_ns,
                                      _expected_provenance=(None, runtime_provenance(selected)))
         except BotLifecycleError as exc:
-            if (action == "restart" and exc.skip_reason in {"de_enrolled", "disabled", "stopping"}
-                    and not exc.effect_attempted):
+            if ((action == "restart" and exc.skip_reason in {"de_enrolled", "disabled"}
+                 or exc.skip_reason == "stopping") and not exc.effect_attempted):
                 # Like the native rolling/weekly restart doors, a deliberately
-                # stopped or disabled bot stays untouched; continue past it.
+                # stopped or disabled bot stays untouched; continue past it. So does one
+                # that is stopping, for a start too: its stop came later, or is a person's.
                 completed.append(BotLifecycleResult(
                     destination.fleet.name, bot, exc.release_id or _release_id(selected),
                     exc.target or "", "skipped", False, "not_checked", reason=exc.skip_reason,

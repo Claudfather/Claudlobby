@@ -169,6 +169,11 @@ def test_a_stop_behind_another_command_is_on_record_and_comes_next(worker):
         # --now promises a bot that is down, so it says that it is not down yet.
         refused = worker.call("bot", "stop", "worker", "--now", expected=4)
         assert refused["data"]["state"] == "stopping" and refused["error"]["retryable"] is True
+        assert "nobody_looks" not in refused["data"]
+        assert worker.request().waits_for == "other_command" and worker.request().looked_ns
+        old = time.time() - 700
+        os.utime(worker.dir / "data/.observed", (old, old))
+        assert worker.call("bot", "stop", "worker", "--now", expected=4)["data"]["nobody_looks"] is True
     assert worker.native.actions == [] and worker.request().mode == "now"
     assert worker.call("bot", "stop", "worker", "--carry-out")["data"]["state"] == "stopped"
 
@@ -199,6 +204,40 @@ def test_a_stop_refused_before_it_did_anything_leaves_nothing_behind(worker, mon
         worker.call("bot", "stop", "worker", "--carry-out", expected=6)
         assert worker.request().begun is False
     assert worker.call("bot", "stop", "worker", "--carry-out")["data"]["state"] == "stopped"
+
+
+@pytest.mark.parametrize("again", [{"mode": "now"}, {"by": "operator"}], ids=["now", "plain"])
+def test_a_refused_stop_leaves_the_one_that_somebody_joined(worker, again):
+    def look():
+        worker.ask(request_id="other", **again)
+        raise OSError("the look failed")
+    worker.native.look = look
+    worker.call("bot", "stop", "worker", expected=6)
+    assert worker.request() is not None and worker.native.actions == []
+
+
+def test_a_stop_refused_with_no_unit_is_not_left_begun(worker, monkeypatch):
+    worker.call("bot", "stop", "worker", "--now")
+
+    def alive(*_a, **_k):
+        raise bot_operations.BotLifecycleError("bot native/session quiescence is unavailable", unavailable=True)
+    monkeypatch.setattr(bot_operations, "_confirm_stopped", alive)
+    worker.call("bot", "stop", "worker", expected=6)
+    assert worker.request() is None
+    worker.ask()  # one already waiting goes on waiting, and can be taken back
+    worker.call("bot", "stop", "worker", "--carry-out", expected=6)
+    assert worker.request().begun is False
+    stop_request.begin(worker.root, LABEL, request_id="earlier", mode="after_step")
+    worker.call("bot", "stop", "worker", "--carry-out", expected=6)
+    assert worker.request().begun is True  # an earlier try took the unit away
+
+
+def test_a_start_asked_for_before_the_stop_gives_way_to_it(worker):
+    before = time.time_ns()
+    worker.ask()
+    with pytest.raises(bot_operations.BotLifecycleError, match="after this start") as refused:
+        bot_operations.set_bot_running(root=worker.root, fleet="example", bot="worker", running=True, _asked_ns=before)
+    assert refused.value.skip_reason == "stopping" and worker.request() is not None
 
 
 @pytest.mark.parametrize("after", ["the first effect", "the unit file"])

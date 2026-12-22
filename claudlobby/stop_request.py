@@ -36,9 +36,9 @@ from .stdio_json import unique_object
 from .stop_record import _BY, StopRecordError, check_reason, replace_json
 
 AFTER_STEP, NOW = "after_step", "now"
-#: What a look can find that keeps a stop waiting.
+#: What keeps a stop waiting: what a look finds, or what kept it from looking.
 WAITS_FOR = frozenset({"step", "queued_message", "background_command", "compaction",
-                       "unsent_message", "unreadable_screen"})
+                       "unsent_message", "unreadable_screen", "other_command", "update"})
 _LABEL = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,200}")
 _MAX_BYTES = 16384
 
@@ -264,13 +264,15 @@ def give_back(root: Path, label: str, *, request_id: str) -> None:
     _change(root, label, request_id, begun=False)
 
 
-def withdraw(root: Path, label: str, *, request_id: str | None = None) -> None:
-    """Remove a stop that has not begun, or, with no ID, whatever is there: the bot has
-    been stopped by another door."""
+def withdraw(root: Path, label: str, *, asked: StopRequest | None = None) -> None:
+    """Remove ``asked`` when it has not begun and nobody has asked again since, or, with
+    none given, whatever is there: the bot has been stopped by another door."""
     with _locked(root, label) as path:
-        if request_id is not None:
+        if asked is not None:
             standing = _read(path)
-            if standing is None or standing.request_id != request_id or standing.begun:
+            if (standing is None or standing.begun
+                    or (standing.request_id, standing.asked_ns, standing.by, standing.mode)
+                    != (asked.request_id, asked.asked_ns, asked.by, asked.mode)):
                 return
         path.unlink(missing_ok=True)
 

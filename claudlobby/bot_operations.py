@@ -1465,7 +1465,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     identity: RuntimeIdentity | None = None,
                     adapter: Adapter | None = None, _self_child: bool = False,
                     _on_lock=None, reason: str | None = None, _request_id: str | None = None,
-                    _expected_provenance=None, fresh: bool = False) -> BotLifecycleResult:
+                    _expected_provenance=None, fresh: bool = False,
+                    _asked_ns: int | None = None) -> BotLifecycleResult:
     """Start, stop or restart one exact selected bot; prove native effects.
 
     A start or restart continues the exact native session unless ``fresh`` asks
@@ -1475,9 +1476,10 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
 
     A stop here is at once. ``_request_id`` names the stop on record it carries out
     (bot_stop.py), which may let the bot's step finish first: then the state is
-    ``stopping`` and nothing was stopped.
+    ``stopping`` and nothing was stopped. ``_asked_ns`` is when a start that takes several
+    bots was asked for: a stop pressed since then wins.
     """
-    asked_ns = time.time_ns()
+    asked_ns = time.time_ns() if _asked_ns is None else _asked_ns
     if restart and not running:
         raise BotLifecycleError("restart requires a running target")
     if fresh and not running:
@@ -1535,7 +1537,10 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
             socket = Path(spec.environment["TMUX_TMPDIR"]) / f"tmux-{os.getuid()}" / spec.label
             unit = _observed(root, declarations, adapter, entry["target"], installed)
             request_id = str(uuid4())
+            resumed = False
             if not running and _request_id is not None:
+                standing = stop_request.read_request(root, label)
+                resumed = standing is not None and standing.begun
                 # With no unit nothing of ours runs the bot: this only records the stop,
                 # and never waits.
                 begun = _begin_stop(root, spec, adapter, _request_id, look=bool(unit.installed))
@@ -1595,6 +1600,15 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                          settle_s=_STOP_SETTLE_S)
                     except SessionStillExiting as exc:
                         exiting = exc
+                    except BotLifecycleError:
+                        # Something still runs with no unit to stop it by. Refused before any
+                        # effect, so it has not begun, unless an earlier try took the unit away.
+                        if _request_id is not None and not resumed:
+                            try:
+                                stop_request.give_back(root, label, request_id=_request_id)
+                            except (OSError, stop_request.StopRequestError):
+                                pass
+                        raise
                 row = _record_lifecycle(root, destination.fleet.name, bot, "bot_stopped", by=by,
                                         reason=reason, request_id=request_id,
                                         changed=bool(unit.installed),

@@ -29,6 +29,10 @@ _WAITS = {"step": "it is in the middle of a step",
           "other_command": "another command is changing a bot on this computer"}
 
 
+_NOBODY_LOOKS = ("Nothing on this computer will finish this stop: its every-minute job has not "
+                 "looked at this bot lately.")
+
+
 def stopping_lines(result) -> tuple[str, ...]:
     """A stop that waits: what for, and how to end the wait."""
     who = f"{result.fleet}/{result.bot}"
@@ -38,9 +42,11 @@ def stopping_lines(result) -> tuple[str, ...]:
     lines = [f"{who}: stopping after this step (asked {result.stopping_since}): {why}.",
              f"To stop it at once, run bot stop {result.bot} --now; to keep it running, run "
              f"bot stop {result.bot} --cancel."]
+    if result.waits_for == "step":
+        lines.append("A step somebody cancelled by hand in the bot's own window still counts as running. "
+                     "If that is all it is doing, use --now.")
     if result.nobody_looks:
-        lines.append("Nothing on this computer will finish this stop: its every-minute job has not "
-                     "looked at this bot lately. Use --now, or turn that job back on.")
+        lines.append(f"{_NOBODY_LOOKS} Use --now, or turn that job back on.")
     return tuple(lines)
 
 
@@ -223,9 +229,12 @@ def dispatch(args) -> CommandOutput:
             data.update(source_revision=exc.source_revision, config_fingerprint=exc.config_fingerprint)
         if isinstance(exc, StopPending):
             data.update(state="stopping", waits_for=exc.skip_reason)
+            todo = "nothing more is needed"
+            if exc.nobody_looks:
+                data["nobody_looks"] = True
+                todo = f"{_NOBODY_LOOKS} Run bot stop {args.bot_id} --now again when that is over"
             raise CommandFailure("conflict", str(exc), data=data, retryable=True,
-                                 hint=f"nothing more is needed; to take it back, run bot stop {args.bot_id} "
-                                      "--cancel") from exc
+                                 hint=f"{todo}; to take it back, run bot stop {args.bot_id} --cancel") from exc
         if exc.busy:
             raise CommandFailure("conflict", str(exc), data=data, retryable=True,
                                  hint="retry after the running bot lifecycle operation finishes") from exc
