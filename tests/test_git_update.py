@@ -2912,6 +2912,10 @@ def test_the_notice_never_quotes_text_shaped_like_a_credential(update, monkeypat
     ("fetch https://user:hunter@2@example.invalid/repo.git", "fetch https://[redacted]@example.invalid/repo.git"),
     ("//user:hunter@2@example.invalid/npm/", "//[redacted]@example.invalid/npm/"),
     ("https_proxy=user:hunter@2@example.invalid:3128", "https_proxy=[redacted]@example.invalid:3128"),
+    ("proxy `user:hunter2@example.invalid:3128`", "proxy `[redacted]@example.invalid:3128`"),
+    ("proxies [user:hunter2@example.invalid:3128]", "proxies [[redacted]@example.invalid:3128]"),
+    ("proxy <user:hunter2@example.invalid:3128>", "proxy <[redacted]@example.invalid:3128>"),
+    ("no_proxy,user:hunter2@example.invalid:3128", "no_proxy,[redacted]@example.invalid:3128"),
     ("push refused for ghp_xxxxxxxxxxxxxxxxxxxx", "push refused for [redacted]"),
     ("github_pat_" + "x" * 30, "[redacted]"),
     ("xoxb-0000000000-xxxxxxxxxxxx", "[redacted]"),
@@ -2934,6 +2938,13 @@ def test_the_notice_redacts_each_credential_shape_and_keeps_what_it_needs(text, 
     """#2715: the shapes the redaction takes, and what it leaves for the reader."""
     from claudlobby.git_update import _redacted
     assert _redacted(text) == (text if shown is None else shown)
+
+
+def test_a_long_line_of_almost_credentials_is_read_once():
+    """The updater redacts between two steps of an update. Without a longest length this line takes over 30 s."""
+    from claudlobby.git_update import _redacted
+    line, started = "=a:" * 50_000, time.monotonic()
+    assert _redacted(line) == line and time.monotonic() - started < 10
 
 
 def test_the_notice_redacts_before_it_clips():

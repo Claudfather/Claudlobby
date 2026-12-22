@@ -2934,7 +2934,8 @@ _CREDENTIALS = re.compile(
     r"(?i:\b(?:bearer|basic)\s+[a-z0-9._~+/=-]{8,})"  # an HTTP authorization value
     r"|(?<=://)[^\s/]+(?=@)"  # a URL's user and password
     r"|(?<=//)[^\s/:@]+:[^\s/]+(?=@)"  # the same in //user:password@host
-    r"|(?<![^\s\"'=(])[\w.%+-]+:[^\s/]+(?=@[\w.-]+:[0-9]{1,5}(?!\w))"  # and in user:password@host:port
+    # And in user:password@host:port. Its parts have a longest length, so that no long line is read over and over.
+    r"|(?<![^\s\"'=(`\[<,])[\w.%+-]{1,100}:[^\s/]{1,1000}(?=@[\w.-]{1,255}:[0-9]{1,5}(?!\w))"
     r"|(?<![0-9])[0-9]{5,}:[A-Za-z0-9_-]{20,}"  # a Telegram bot token, in an API URL too
     r"|(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}"  # GitHub
     r"|xox[abposr]-[A-Za-z0-9-]{10,}"  # Slack
