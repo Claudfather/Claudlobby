@@ -2065,6 +2065,54 @@ def test_the_notice_is_sent_when_the_outcome_cannot_be_saved(update, monkeypatch
     assert "posted that this update did not finish" in stderr
 
 
+@pytest.mark.parametrize("lost", ['sys.exit("lost")', "time.sleep(300)"], ids=["exited", "stopped"])
+def test_a_restore_that_finished_the_update_leaves_no_error_when_its_reply_is_lost(
+        update, monkeypatch, capsys, lost):
+    """#3529: kept, that error stayed for good, for `continue` then finds nothing pending."""
+    from claudlobby import git_update as updater
+    installation, _ = _notice_job(update, monkeypatch, _lines(
+        'for row in record["consumers"].values(): row["restore"]="done"',
+        'record.update(phase="done", health_errors={})', "store.save(record)", lost))
+    monkeypatch.setattr(updater, "_STAGE_TIMEOUT", 3)
+    monkeypatch.setattr(updater, "_STAGE_POLL", 0.2)
+    assert updater._run_native_update(installation)["phase"] == "done"
+    record = read_update(installation)
+    assert updater.healthy_done(record) and record["job_outcome"]["result"] == "finished"
+    assert "stage_error" not in record and _posted(installation) == []
+    assert "claudlobby update: the restore stage finished the update, then " in capsys.readouterr().err
+
+
+def test_a_restore_that_left_a_unit_down_keeps_its_error(update, monkeypatch):
+    """The other side: done with a health error is still pending, so `continue` can clear the error."""
+    from claudlobby import git_update as updater
+    installation, _ = _notice_job(update, monkeypatch, _lines(
+        'record.update(phase="done", health_errors={"example.service": "not ready"})',
+        "store.save(record)", 'sys.exit("lost")'))
+    with pytest.raises(UpdateError, match="application stage restore refused"):
+        updater._run_native_update(installation)
+    record = read_update(installation)
+    assert record["phase"] == "done" and record["stage_error"] == {"stage": "restore", "detail": "lost\n"}
+
+
+def test_a_stages_reason_outlives_a_failed_save_of_it(update, monkeypatch, capsys):
+    """#3529: the save fails once. The stage's own failure still ends the run, and its last words stay."""
+    from claudlobby import git_update as updater
+    installation, _ = _notice_job(update, monkeypatch, 'sys.exit("the unit file changed")')
+    save, failed = UpdateStore.save, []
+    def once(store, record):
+        if "stage_error" in record and not failed:
+            failed.append(record["stage_error"]["stage"])
+            raise OSError(28, "No space left on device")
+        return save(store, record)
+    monkeypatch.setattr(UpdateStore, "save", once)
+    with pytest.raises(UpdateError, match="application stage restore refused"):
+        updater._run_native_update(installation)
+    assert failed == ["restore"]
+    assert ("why stage restore stopped was not recorded: OSError; it stopped for: the unit file changed"
+            in capsys.readouterr().err)
+    assert "exited 1: the unit file changed" in read_update(installation)["stage_error"]["detail"]
+
+
 def _refusing_git(monkeypatch, line):
     """Git as it is, except that `git status` fails and writes `line`."""
     from claudlobby import installation as policy

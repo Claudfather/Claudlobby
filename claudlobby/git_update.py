@@ -1402,6 +1402,27 @@ def _stage_owns(record, stage):
     return record is not None and (stage != "authorize" or _pending(record))
 
 
+def _restore_finished(record, stage, why):
+    """Whether the restore stage saved a finished update before its reply was lost: nothing is left to go on with.
+
+    Kept as an error, it would stay for good: `continue` finds nothing pending, and only a run clears one (#3529).
+    """
+    if stage != "restore" or record is None or _pending(record):
+        return False
+    print(f"claudlobby update: the restore stage finished the update, then {why}", file=sys.stderr)
+    return True
+
+
+def _keep_stage_error(store, record, stage, detail):
+    """Save a stage's own reason. The stage's failure still stands when that fails, and stderr has the reason."""
+    record["stage_error"] = {"stage": stage, "detail": detail}
+    try:
+        store.save(record)
+    except Exception as exc:
+        print(f"claudlobby update: why stage {stage} stopped was not recorded: {type(exc).__name__}; "
+              f"it stopped for: {_stage_reason(record, detail)}", file=sys.stderr)
+
+
 def _application_environment(installation, python):
     if not python.is_file() or not os.access(python, os.X_OK):
         raise UpdateError("application stage interpreter is unavailable")
@@ -1457,18 +1478,21 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
         record = store.load()
         if not _stage_owns(record, stage):
             raise UpdateError(f"application stage {stage} interrupted before an update operation was recorded") from exc
+        if _restore_finished(record, stage, f"was interrupted: {_interruption(exc, stage)}"):
+            return record
         # Keep why, as a refusal does: status shows it, and the job's notice names it (#2702).
-        record["stage_error"] = {"stage": stage, "detail": _interruption(exc, stage)}
-        store.save(record)
+        _keep_stage_error(store, record, stage, _interruption(exc, stage))
         raise UpdateError(f"application stage {stage} interrupted; continue the same operation") from exc
     if result.returncode:
         record = store.load()
+        if _restore_finished(record, stage, f"exited {result.returncode}"):
+            return record
         if _stage_owns(record, stage):
-            record["stage_error"] = {"stage": stage, "detail": result.stderr[-2000:]}
-            store.save(record)
+            _keep_stage_error(store, record, stage, result.stderr[-2000:])
             if result.returncode == _MISSION_CONFLICT_EXIT and record.get("mission_edit") and stage in {"render", "prepare"}:
                 raise MissionConflict("The host configuration changed. Review the local edits before previewing again.")
-            raise UpdateError(f"application stage {stage} refused; continue the retained operation")
+            raise UpdateError(f"application stage {stage} refused; continue the retained operation") from (
+                subprocess.CalledProcessError(result.returncode, [str(python)], stderr=result.stderr[-2000:]))
         lines = result.stderr.strip().splitlines()
         detail = " ".join(lines[-1].split()) if lines else "no application error detail"
         detail = "".join(character for character in detail if character.isprintable())[:500]
