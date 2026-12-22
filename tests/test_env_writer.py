@@ -5,6 +5,7 @@ Every key here is made up. A failed comparison never prints one: these values pr
 
 from __future__ import annotations
 
+import ast
 import inspect
 import json
 import os
@@ -490,3 +491,74 @@ def test_a_saved_key_reaches_a_bot_through_every_level(tmp_path, shell):
         assert {name: found.get(name) for name in keys} == keys
     assert session["TELEGRAM_BOT_TOKEN"] == keys["TELEGRAM_TOKEN_SOLO"]
     assert not list(tmp_path.rglob("pwned"))
+
+
+# --- there is one writer -----------------------------------------------------
+
+
+def _calls(function: ast.AST):
+    for node in ast.walk(function):
+        if isinstance(node, ast.Call):
+            called = node.func
+            yield (called.attr if isinstance(called, ast.Attribute) else getattr(called, "id", "")), node
+
+
+def _writes(function: ast.AST) -> bool:
+    """Whether a function writes, makes or moves a file itself."""
+    for name, call in _calls(function):
+        text = ast.unparse(call)
+        if name in {"write_text", "write_bytes", "touch", "link", "symlink", "symlink_to", "hardlink_to", "rename", "copy",
+                    "copy2", "copyfile", "move", "mkstemp", "NamedTemporaryFile", "_write_config"}:
+            return True
+        if name == "replace" and (text.startswith("os.") or len(call.args) == 1 and not call.keywords):
+            return True
+        if name == "open" and re.search(r"O_WRONLY|O_RDWR|O_CREAT|O_APPEND|(?:, |\(|mode=)'[^']*[wax+][^']*'", text):
+            return True
+    return False
+
+
+def _functions():
+    for source in sorted(PACKAGE.rglob("*.py")):
+        if "_resources" in source.parts:
+            continue
+        for node in ast.walk(ast.parse(source.read_text())):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                yield f"{source.relative_to(PACKAGE).as_posix()}:{node.name}", node
+
+
+def test_only_these_functions_write_a_env_file():
+    """A function that changes a .env file calls the writer; nothing else names one and writes a file."""
+    through, private, others = set(), set(), set()
+    for where, function in _functions():
+        names = {name for name, _ in _calls(function)}
+        if names & {"set_key", "remove_key"} or "dotenv.edit(" in ast.unparse(function):
+            through.add(where)
+        if "_write_config" in names:
+            private.add(where)
+        texts = {node.value for node in ast.walk(function) if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+        attributes = {node.attr for node in ast.walk(function) if isinstance(node, ast.Attribute)}
+        if (any(re.search(r"(^|/)\.env$", text) for text in texts) or attributes & {"env_file"}) and _writes(function):
+            others.add(where)
+    assert through == {
+        "commands/scaffolding.py:cmd_new_bot",         # bot create: a Telegram token
+        "composer.py:_scaffold_env_merge",             # a render: the empty lines of missing keys
+        "canary_fixture.py:_env_tiers",                # the canary's made-up keys
+    }
+    assert private == {
+        "dotenv.py:edit",
+        "commands/scaffolding.py:cmd_new_bot", "commands/setup.py:_copy_config", "commands/setup.py:_restore_config",  # fleet.yaml
+    }
+    assert others == {
+        "commands/scaffolding.py:cmd_new_bot",         # writes fleet.yaml, and .env through set_key
+        "canary_fixture.py:_env_tiers",                # makes an empty file, then set_key
+        "commands/owner_setup_consent.py:prepare_directories",  # makes an empty private file for a new computer
+        "plane/provider_signin.py:store_token",        # Claude's sign-in: adds its one line to a file that has none
+    }
+
+
+def test_no_script_writes_a_env_file():
+    writes = re.compile(r"""(>>?|\btee\b(?: -a)?|\bsed -i\b.*|\bmv\b.*|\bcp\b.*)\s*"?[^"\s]*\.env"?(\s|;|$)""")
+    assert writes.search('printf x >> "$ROOT/.env"')  # the search works
+    found = [f"{script.name}: {line.strip()}" for folder in (SCRIPTS, REPO / "library") for script in sorted(folder.rglob("*.sh"))
+             for line in script.read_text().splitlines() if not line.lstrip().startswith("#") and writes.search(line)]
+    assert not found
