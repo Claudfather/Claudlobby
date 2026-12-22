@@ -8,7 +8,7 @@ from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.plane.owner_access import AccessDenied, OwnerAccess, PrincipalRef
 from claudlobby.plane.owner_browser import create_owner_browser_app
 from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
-from tests.connected_session import raw_http
+from tests.connected_session import answered_unread, raw_http
 from tests.deadline_clock import bounded, move_clock, status
 from tests.package_fixtures import source_package
 
@@ -154,6 +154,14 @@ def test_pairing_requires_verified_native_human_principal(fresh, identity):
     selected[0] = identity
     with TestClient(app, base_url=HOST) as client:
         assert post(client).status_code == 403
+    assert retained(access)["challenges"] == 0
+
+
+def test_pairing_refuses_a_stranger_before_reading_what_they_send(fresh):
+    _, access, selected, _ = fresh
+    app = app_for(fresh)
+    selected[0] = AccessDenied("synthetic_refusal")
+    assert answered_unread(app, PATH, RAW) == 403
     assert retained(access)["challenges"] == 0
 
 

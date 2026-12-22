@@ -1,6 +1,7 @@
 """Actual canonical reads/crypto over synthetic current native authority."""
 import asyncio
 import contextlib
+from dataclasses import replace
 import json
 import sqlite3
 import threading
@@ -11,10 +12,11 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from claudlobby.plane.owner_access import AccessUnavailable, VerifiedReader
+from claudlobby.plane.owner_access import AccessUnavailable, PrincipalRef, VerifiedReader
 from claudlobby.plane.owner_source import SourceDenied
 from claudlobby.plane.session_assertion import PURPOSE
 from claudlobby.plane.workspace_assertion import verify_workspace_assertion
+from tests.connected_session import answered_unread
 from tests.test_plane_owner_workspace_http import http, token as enrollment_token, OWNER, HOST, PLANE
 from tests.test_plane_workspace_assertion import profile
 
@@ -149,6 +151,48 @@ def test_wrong_boundary_or_credential_door_never_creates_nonce(connected_http, e
             assert "access-control-allow-origin" not in result.headers
     with sqlite3.connect(connected_http[1].path) as conn:
         assert conn.execute("SELECT count(*) FROM connected_challenges").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("action,why,status", [
+    *((action, why, status) for action in ("challenge", "issue", "renew", "logout") for why, status in
+      (("stranger", 403), ("no link", 403), ("another website", 403), ("source unavailable", 503))),
+    ("renew", "invented session", 403), ("logout", "invented session", 403)])
+def test_a_refusal_comes_before_the_body_is_read(connected_http, monkeypatch, action, why, status):
+    app, access, identity, _, _ = connected_http
+    token = login(TestClient(app, base_url=HOST), connected_http)["token"]
+    if why == "stranger":
+        identity[0] = PrincipalRef(OWNER.namespace, "1002")
+    elif why == "no link":
+        access.workspace().revoke(expected_binding=access.workspace().status()[1], expected_owner=access.current_grant())
+    elif why == "another website":
+        monkeypatch.setattr(app.connected_reads, "config",
+                            replace(app.connected_reads.config, issuer="https://other.example.test"))
+    elif why == "source unavailable":
+        def unavailable():
+            raise AccessUnavailable()
+        monkeypatch.setattr(app.connected_reads, "_source", unavailable)
+    else:
+        token = "A" * 43
+    credential = [] if action in {"challenge", "issue"} else [(b"authorization", b"Bearer " + token.encode())]
+    assert answered_unread(app, PREFIX + action, [(b"host", b"host.example.test"), (b"origin", PLANE.encode()),
+        (b"content-type", b"application/json"), (b"x-claudlobby-owner", b"1"), *credential]) == status
+
+
+def test_a_source_lost_while_the_body_arrives_keeps_the_session(connected_http, monkeypatch):
+    app, *_ = connected_http
+    client = TestClient(app, base_url=HOST)
+    token = login(client, connected_http)["token"]
+    real, calls = app.connected_reads._source, []
+    def lost_after_the_first_check():
+        calls.append(None)
+        if len(calls) > 1:
+            raise AccessUnavailable()
+        return real()
+    with monkeypatch.context() as lost:
+        lost.setattr(app.connected_reads, "_source", lost_after_the_first_check)
+        assert post(client, "renew", token=token).status_code == 503
+        assert len(calls) == 2
+    assert client.get(PREFIX + "status", headers=headers(token)).status_code == 200
 
 
 def test_explicit_init_missing_unavailable_not_cookie_or_status_repair(http):
