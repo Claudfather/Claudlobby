@@ -82,6 +82,10 @@ config and installs nothing on your PATH (the compositor owns per-bot git routin
 **validates the credentials end to end through the real mint path**, writes the operator
 config file, and prints the exact fleet values to wire.
 
+**On a Mac that has already launched, run `setup` and `token` in a Terminal window at the Mac, not
+over SSH or inside tmux.** There the operator check may be unable to verify the caller, and then it
+refuses with `operator ancestry could not be verified`.
+
 ```bash
 # On the host, with the key already copied to e.g. ~/.config/claudlobby/my-app.pem
 chmod 600 ~/.config/claudlobby/my-app.pem

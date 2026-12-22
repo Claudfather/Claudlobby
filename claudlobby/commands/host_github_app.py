@@ -32,10 +32,10 @@ def _require_operator(root: Path) -> None:
     try:
         fresh_owner_setup(root, allow_absent=True)
     except AccessUnavailable as exc:
+        hint = ("the data root holds earlier state but no active configuration; inspect claudlobby host status"
+                if root.is_dir() else f"data root not found: {root}; check --root or CLAUDLOBBY_ROOT")
         raise CommandFailure(
-            "unavailable", f"operator ancestry could not be verified: {exc}",
-            hint="the data root holds earlier state but no active configuration; inspect claudlobby host status",
-        ) from exc
+            "unavailable", f"operator ancestry could not be verified: {exc}", hint=hint) from exc
     require_operator_context()
 
 
@@ -104,6 +104,10 @@ def _token(root: Path, native: Path) -> CommandOutput:
     result = _invoke(native / "mint-github-token.sh", [], root, timeout=60)
     token = result.stdout
     if result.returncode or not token.startswith("ghs_") or "\n" in token:
-        raise CommandFailure("unavailable", "GitHub App mint failed; inspect native diagnostics")
+        if _launched(root):
+            raise CommandFailure("unavailable", "GitHub App mint failed; inspect native diagnostics")
+        raise CommandFailure(
+            "unavailable", "GitHub App mint failed; no diagnostics are recorded before the first launch",
+            hint="run claudlobby host github-app setup to check the App ID, installation ID and key")
     # The token command is the one deliberately secret-bearing public door.
     return CommandOutput({"token": token}, lines=(token,))

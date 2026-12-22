@@ -139,8 +139,18 @@ def test_a_launched_computer_asks_which_unit_runs_the_caller(
 def test_a_computer_with_earlier_state_and_no_configuration_is_refused(tmp_path, capsys, invoked, command):
     (tmp_path / "state/migrations").mkdir(parents=True)
     assert main(["--root", str(tmp_path), "host", "github-app", *COMMANDS[command]]) == 6
-    assert "operator ancestry could not be verified" in capsys.readouterr().err
+    refusal = capsys.readouterr().err
+    assert "operator ancestry could not be verified" in refusal and "holds earlier state" in refusal
     assert invoked == []
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_missing_data_root_is_named(tmp_path, capsys, invoked, command):
+    missing = tmp_path / "missing"
+    assert main(["--root", str(missing), "host", "github-app", *COMMANDS[command]]) == 6
+    refusal = capsys.readouterr().err
+    assert f"data root not found: {missing}" in refusal and "earlier state" not in refusal
+    assert invoked == [] and not missing.exists()
 
 
 def test_a_failed_run_before_the_first_launch_leaves_the_computer_fresh(
@@ -158,8 +168,24 @@ def test_a_failed_run_before_the_first_launch_leaves_the_computer_fresh(
                  "CLAUDLOBBY_GITHUB_APP_CONF"):
         monkeypatch.delenv(name, raising=False)
     assert main(["--root", str(root), "host", "github-app", "token"]) == 6
-    assert "GitHub App mint failed" in capsys.readouterr().err
+    failure = capsys.readouterr().err
+    assert "no diagnostics are recorded before the first launch" in failure
+    assert "run claudlobby host github-app setup" in failure
     fresh_owner_setup(root, allow_absent=True)
+
+
+def test_a_failed_mint_on_a_launched_computer_points_to_its_diagnostics(tmp_path, monkeypatch):
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.commands import host_github_app
+
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state/config.json").write_text("{}")
+    monkeypatch.setattr(host_github_app, "_invoke", lambda *_a, **_k: subprocess.CompletedProcess(
+        [], 1, "", "key path or provider secret"))
+    with pytest.raises(CommandFailure) as failed:
+        host_github_app._token(tmp_path, tmp_path)
+    assert failed.value.error.message == "GitHub App mint failed; inspect native diagnostics"
+    assert failed.value.error.hint is None
 
 
 def test_a_launched_computer_keeps_recording(tmp_path, monkeypatch):
