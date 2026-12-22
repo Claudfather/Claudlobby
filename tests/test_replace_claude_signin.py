@@ -174,7 +174,7 @@ def test_a_new_sign_in_that_does_not_work_leaves_the_saved_one(replacing, said, 
     before = replacing.env.read_bytes()
     replacing.answer(said)
     ended = _signin_ended(replacing.engine, replacing.approval, replacing.reader, _send_code(replacing))
-    assert (ended["state"], ended["reason"], ended["retryable"]) == ("needs_attention", reason, False)
+    assert (ended["state"], ended["reason"]) == ("needs_attention", reason) and "retryable" not in ended
     assert replacing.env.read_bytes() == before and replacing.token not in json.dumps(ended)
 
 
