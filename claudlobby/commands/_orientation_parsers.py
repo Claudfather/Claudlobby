@@ -6,6 +6,10 @@ from . import lazy
 from ..command_result import execute
 
 
+# Accepted before a plain stop learns to let a step finish; until then the two do the same.
+_STOP_NOW = "Stop at once, even in the middle of a step"
+
+
 def _dispatch(args):
     return execute(args.public_command,
                    lambda: import_module(".orientation", __package__).dispatch(args),
@@ -162,6 +166,8 @@ def register_orientation_subparsers(sub, *, list_only=None):
                 if action in {"start", "stop", "restart"}:
                     route.add_argument("--workers", action="store_true",
                                        help="Operate workers serially, leaving the manager running")
+                if action == "stop":
+                    route.add_argument("--now", action="store_true", help=_STOP_NOW)
                 route.set_defaults(func=_fleet_runtime_dispatch, public_command=f"fleet.{action}")
             from ._message_write_parsers import register_report_write_subparsers
             register_report_write_subparsers(children)
@@ -267,6 +273,7 @@ def register_orientation_subparsers(sub, *, list_only=None):
                 elif verb == "stop":
                     route.add_argument("--reason", metavar="TEXT",
                                        help="Why it is stopped, recorded with the stop (#2243)")
+                    route.add_argument("--now", action="store_true", help=_STOP_NOW)
                 elif verb == "handoff":
                     route.add_argument("--check", action="store_true",
                                        help="Send nothing; read whether the last requested handoff "
