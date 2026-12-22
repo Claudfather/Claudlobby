@@ -82,14 +82,15 @@ def _check(request: StopRequest) -> StopRequest:
     if (not all(isinstance(text, str) and text and text.isprintable() for text in texts)
             or request.mode not in (AFTER_STEP, NOW)
             or not isinstance(request.by, str) or not _BY.fullmatch(request.by)
-            or not all(type(value) is int and value >= 0 for value in times)
+            or not all(type(value) is int and 0 <= value < 2**63 for value in times)
             or type(request.begun) is not bool
-            or request.waits_for is not None and request.waits_for not in WAITS_FOR
+            or request.waits_for is not None and not (
+                isinstance(request.waits_for, str) and request.waits_for in WAITS_FOR)
             or request.waits_on is not None and not (
                 isinstance(request.waits_on, str) and request.waits_on.isprintable()
                 and 0 < len(request.waits_on) <= 64)
-            or request.looked_ns is not None and (type(request.looked_ns) is not int
-                                                 or request.looked_ns < 0)):
+            or request.looked_ns is not None and not (
+                type(request.looked_ns) is int and 0 <= request.looked_ns < 2**63)):
         raise StopRequestError("the stop request is not valid")
     try:
         check_reason(request.reason)
@@ -157,6 +158,13 @@ def read_request(root: Path, label: str) -> StopRequest | None:
 UNREADABLE = "unreadable"
 
 
+def any_on_record(root: Path) -> bool:
+    try:
+        return any(name.endswith(".json") for name in os.listdir(Path(root) / "state/stop-requests"))
+    except OSError:
+        return False
+
+
 def on_record(root: Path, bot_dir: Path) -> StopRequest | str | None:
     """The stop that waits for this bot, ``UNREADABLE``, or None, for the views. Found by
     the name a sender looks for (lib-common.sh, stop_is_waiting)."""
@@ -184,27 +192,36 @@ _WORDS = {None: "nobody has looked at it yet",
           "unreadable_screen": "its screen cannot be read",
           "update": "the computer is updating",
           "other_command": "another command is changing a bot on this computer"}
-NOBODY_LOOKS = ("Nothing on this computer will finish this stop: its every-minute job has not "
-                "looked at this bot lately.")
+NOBODY_LOOKS = ("Nothing on this computer is finishing this stop: its every-minute job has not "
+                "managed to look at this bot lately.")
 #: fleet-pulse's own bound for a live bot the every-minute job stopped looking at
 #: (OBSERVABILITY_KEEPALIVE_SILENT_THRESHOLD).
 _SILENT_S = 600
 
 
-def nobody_looks(bot_dir: Path, *, now: float | None = None) -> bool:
+def nobody_looks(bot_dir: Path, request: StopRequest | None = None, *, now: float | None = None) -> bool:
     """Has the every-minute job, which would finish this stop, stopped looking at the bot?
-    It stamps ``data/.observed`` on each look; a bot just started has only ``.spawn``."""
+    It stamps ``data/.observed`` on each look; a bot just started has only ``.spawn``. The
+    job's own try at the stop can fail while those looks go on, so a view gives the
+    ``request`` too, for when it was last tried."""
+    now = time.time() if now is None else now
+    if request is not None and now - max(request.requested_ns, request.looked_ns or 0) / 10**9 > _SILENT_S:
+        return True
     seen = 0.0
     for name in (".observed", ".spawn"):
         try:
             seen = max(seen, os.stat(Path(bot_dir) / "data" / name).st_mtime)
         except OSError:
             pass
-    return (time.time() if now is None else now) - seen > _SILENT_S
+    return now - seen > _SILENT_S
 
 
-def waiting_line(*, since: str, by: str, now: bool, waits_for: str | None, waits_on: str | None) -> str:
+def waiting_line(*, since: str, by: str, now: bool, waits_for: str | None, waits_on: str | None,
+                 begun: bool = False) -> str:
     """One stop that waits, in the words every command uses for it."""
+    if begun:
+        return (f"being stopped (asked {since} by {by}): the last try was cut short, and it is tried "
+                "again every minute.")
     why = f"{waits_on}, which it started, is still running" if waits_on else _WORDS[waits_for]
     return f"stopping {'as soon as it can' if now else 'after this step'} (asked {since} by {by}): {why}."
 
@@ -214,15 +231,16 @@ def unreadable_line(bot: str) -> str:
             "or --now to stop it. Until then new messages to it are refused.")
 
 
-def waiting_hints(bot: str, *, now: bool, waits_for: str | None, nobody: bool) -> tuple[str, ...]:
-    """How a person ends that wait."""
-    keep = f"to keep it running, run bot stop {bot} --cancel."
+def waiting_hints(bot: str, *, now: bool, waits_for: str | None, nobody: bool,
+                  begun: bool = False) -> tuple[str, ...]:
+    """How a person ends that wait. A stop that has begun is past taking back."""
+    keep = f"to keep it running, run bot {f'start {bot}' if begun else f'stop {bot} --cancel'}."
     lines = [keep[0].upper() + keep[1:] if now else f"To stop it at once, run bot stop {bot} --now; {keep}"]
-    if waits_for == "step" and not now:
+    if waits_for == "step" and not (now or begun):
         lines.append("A step somebody cancelled by hand in the bot's own window still counts as running. "
                      "If that is all it is doing, use --now.")
     if nobody:
-        lines.append(f"{NOBODY_LOOKS} Use --now, or turn that job back on.")
+        lines.append(f"{NOBODY_LOOKS} Use --now, or see that the job is running.")
     return tuple(lines)
 
 
@@ -275,10 +293,12 @@ def cancel(root: Path, label: str, *, by: str) -> tuple[str, StopRequest | None]
         return "cancelled", standing
 
 
-def clear_for_start(root: Path, label: str, *, by: str, asked_ns: int) -> StopRequest | None:
+def clear_for_start(root: Path, label: str, *, by: str, asked_ns: int,
+                    locked: bool = True) -> StopRequest | None:
     """Clear a stop asked for before this start was. Returns the request that stands when
     the stop came later: the start must then give way. The caller holds the lifecycle
-    lock, so a stop that had begun is not running now: it was cut short."""
+    lock, so a stop that had begun is not running now: it was cut short. A caller without
+    it (``locked`` false) leaves one that has begun, and is told that it stands."""
     with _locked(root, label) as path:
         standing = _read(path)
         if standing is None:
@@ -286,6 +306,8 @@ def clear_for_start(root: Path, label: str, *, by: str, asked_ns: int) -> StopRe
         if standing.asked_ns >= asked_ns:
             return standing
         _may_undo(standing, by)
+        if standing.begun and not locked:
+            return standing
         path.unlink()
         return None
 
@@ -335,13 +357,3 @@ def _change(root, label, request_id, *, mode=None, **changes):
         if mode == NOW != standing.mode:
             return None
         return _write(path, replace(standing, **changes))
-
-
-def finish(root: Path, label: str, *, request_id: str) -> bool:
-    """Remove the request once its stop is proved. False when it is no longer there."""
-    with _locked(root, label) as path:
-        standing = _read(path)
-        if standing is None or standing.request_id != request_id:
-            return False
-        path.unlink()
-        return True

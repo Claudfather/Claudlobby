@@ -127,6 +127,10 @@ def test_a_background_command_is_named_by_its_program_and_never_by_its_arguments
     comm = "  100 bash\n  101 claude\n  102 /bin/zsh\n  103 npm run dev --token hunter2\n  104 node\n  105 node\n"
     (look.dir / "comm").write_text(comm)
     assert look(_screen("⏵⏵ auto mode on · 1 shell")) == "background_command\tnpm"
+    for title in ("/opt/app/server --token ab/hunter2", "/opt/my app/hunter2", "bin/server --token ab/hunter2"):
+        (look.dir / "comm").write_text(comm.replace("npm run dev --token hunter2", title))
+        assert look(_screen("⏵⏵ auto mode on · 1 shell")) == (
+            "background_command\t" + ("" if title.startswith("/") else "server"))
     # Two programs are not one name, and a helper has none.
     (look.dir / "args").write_text((look.dir / "args").read_text() + "  106   102 sleep 60\n")
     (look.dir / "comm").write_text(comm + "  106 /bin/sleep\n")
@@ -157,5 +161,5 @@ def test_a_stopping_bot_takes_no_new_message_and_the_sender_is_told_why(tmp_path
     (requests / f"{LABEL}.json").write_text("{}")
     refused = _send(tmp_path)
     assert refused.returncode == 4 and "typed" not in refused.stdout
-    assert any(line.decode() in refused.stderr and "finishing a step" in why for line, why in _REFUSALS.items())
+    assert any(line.decode() in refused.stderr and "a stop is on record" in why for line, why in _REFUSALS.items())
     assert "typed" in _send(tmp_path, accepted="1").stdout  # one it was already owed

@@ -1136,6 +1136,7 @@ def handoff_bot(*, root: Path, fleet: str | None, bot: str,
                                         entry["target"], "skipped", "no_session")
             if session != "ready":
                 raise BotLifecycleError("private bot session is unverified", unavailable=True)
+            _refuse_while_stopping(root, spec.bot_dir, bot)
             try:
                 prior_request = _read_handoff_request(spec.bot_dir)
             except BotLifecycleError as exc:
@@ -1285,6 +1286,8 @@ def control_bot(*, root: Path, fleet: str | None, bot: str, control: str,
                               spec.environment["TMUX_TMPDIR"], entry["installed"], entry["target"])
             if session != "ready":
                 raise BotLifecycleError("private bot session is not ready", unavailable=True)
+            if control == "compact":  # an interrupt ends the step the stop waits for
+                _refuse_while_stopping(root, spec.bot_dir, bot)
             try:
                 outcome = adapter.call("svc_bot_control_exact", spec.bot_dir, spec.label,
                                        spec.environment["TMUX_TMPDIR"], control, timeout=45)
@@ -1438,6 +1441,28 @@ def _start_past_stop(root: Path, label: str, bot: str, *, by: str, asked_ns: int
     raise BotLifecycleError(f"{bot} was asked to stop after this start; it stops", skip_reason="stopping")
 
 
+def _start_ahead_of_stop(root: Path, fleet: str | None, bot: str, asked_ns: int) -> bool:
+    """Take back an older stop that has not begun; the look then finds it gone. Everything
+    else is for the check under the lock."""
+    if not stop_request.any_on_record(root):
+        return False
+    destination, origin = resolve_operation_scope(root=root, fleet=fleet)
+    by, label = check_operator(destination, origin, bot), stop_label(destination, bot)
+    if not stop_request.request_path(root, label).exists():
+        return False
+    try:
+        return stop_request.clear_for_start(root, label, by=by, asked_ns=asked_ns, locked=False) is None
+    except stop_request.StopRequestError:
+        return False
+
+
+def _refuse_while_stopping(root: Path, bot_dir: Path, bot: str) -> None:
+    """Before anything is recorded or typed: the send itself would be refused."""
+    if stop_request.on_record(root, bot_dir) is not None:
+        raise BotLifecycleError(f"a stop is on record for {bot}, so nothing was sent; "
+                                f"bot status {bot} says what it waits for", skip_reason="stopping")
+
+
 def _begin_stop(root: Path, spec, adapter, request_id: str, *, look: bool):
     """The stop on record, begun; or a pair of what it waits for, noted on it; or None when
     it was taken back. Under the lifecycle lock, just before the first effect."""
@@ -1506,6 +1531,9 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                           bot=bot, ceiling=ceiling, fresh=fresh,
                                           bot_dir=destination.paths.bot_runtime(bot))
     identity = identity or RuntimeIdentity.current()
+    # Before the lock, which the every-minute job holds while it looks at a stopping bot: a
+    # start pressed in that moment is told "busy", and must still beat the older stop.
+    kept_running = running and not restart and _start_ahead_of_stop(root, fleet, bot, asked_ns)
     with mutation_admission(root, identity=identity,
                             expected_release=os.environ.get("CLAUDLOBBY_RELEASE_ID")) as release:
         with _operation_lock(root):
@@ -1519,11 +1547,10 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
             if _self_child and (not restart or origin is None or origin.bot_id != bot):
                 raise BotLifecycleError("self restart lost its exact generated origin")
             label = stop_label(destination, bot)
-            kept_running = False
             if restart:
                 _give_way(root, label, bot)
             elif running:
-                kept_running = _start_past_stop(root, label, bot, by=by, asked_ns=asked_ns)
+                kept_running |= _start_past_stop(root, label, bot, by=by, asked_ns=asked_ns)
             elif (_request_id is not None
                     and planned_restart.active(destination.paths.bot_runtime(bot), destination.paths.root)):
                 raise BotLifecycleError("an update is restarting this bot", busy=True)

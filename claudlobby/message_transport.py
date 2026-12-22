@@ -264,7 +264,7 @@ _REFUSALS = {
     b"pane_send: recipient-input-held; no payload or Enter was sent\n":
         "recipient input already held text; nothing was sent",
     b"pane_send: recipient-stopping; no payload or Enter was sent\n":
-        "the recipient is finishing a step and then stops; nothing was sent",
+        "a stop is on record for the recipient (see its bot status); nothing was sent",
     b"pane_send: recipient-menu-open; no payload or Enter was sent\n":
         "recipient pane showed a menu; nothing was sent",
     b"pane_send: recipient-copy-mode; no payload or Enter was sent\n":
@@ -340,7 +340,7 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
         env["PANE_SEND_IDLE_ONLY"] = "1"
     if message_id is not None:
         # One held while an update restarted the bot was accepted before any stop now
-        # waiting, and gets this single try (planned_restart.deliver_held).
+        # waiting (message_operations._held_for_restart), and gets this single try (planned_restart.deliver_held).
         from .planned_restart import held_message_ids
         if message_id in held_message_ids(destination.root):
             env["PANE_SEND_ACCEPTED"] = "1"

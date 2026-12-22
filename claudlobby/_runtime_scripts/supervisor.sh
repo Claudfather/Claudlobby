@@ -736,13 +736,14 @@ _svc_stop_look_locked() {
 # is not one name. Claude Code runs a command in a shell that loads its own snapshot
 # file; the program is that shell's child. Only the name is printed, never the
 # arguments, which can hold a secret: some programs put them in their title, so it is
-# the first word.
+# the first word. A path with a space in it may be a folder name or a path and its
+# arguments: nobody can tell, so that program has no name.
 svc_background_name() {
     case "$1" in ''|*[!0-9]*) return 0 ;; esac
     { ps -axwwo pid=,ppid=,args= && echo '--' && ps -axo pid=,comm=; } 2>/dev/null | LC_ALL=C awk -v root="$1" '
         $0 == "--" { names = 1; next }
         !names { up[$1] = $2; if (index($0, "/shell-snapshots/")) shell[$1] = 1; next }
-        { pid = $1; sub(/^ *[0-9]+ +/, ""); if (/^\//) sub(/^.*\//, ""); sub(/ .*/, ""); sub(/^.*\//, ""); name[pid] = $0 }
+        { pid = $1; sub(/^ *[0-9]+ +/, ""); sub(/ +$/, ""); if (/^\/.* /) $0 = ""; sub(/ .*/, ""); sub(/^.*\//, ""); name[pid] = $0 }
         END {
             for (pid in up) {
                 if (!(up[pid] in shell) || pid in shell) continue

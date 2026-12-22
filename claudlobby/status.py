@@ -605,7 +605,7 @@ def collect_fleet_status(
         if bs.state != "stopped":
             bs.stopping = stop_request.on_record(paths.root, bot_dir)
             bs.stopping_nobody_looks = (isinstance(bs.stopping, stop_request.StopRequest)
-                                        and stop_request.nobody_looks(bot_dir))
+                                        and stop_request.nobody_looks(bot_dir, bs.stopping))
 
         results.append(bs)
 
@@ -964,7 +964,7 @@ def _stopping_note(bs: BotStatus) -> str:
         return stop_request.unreadable_line(bs.name)
     return stop_request.waiting_line(since=stop_request.iso(stop.requested_ns), by=stop.by,
                                      now=stop.mode == stop_request.NOW, waits_for=stop.waits_for,
-                                     waits_on=stop.waits_on)
+                                     waits_on=stop.waits_on, begun=stop.begun)
 
 
 def format_bot_detail(bs: BotStatus) -> str:
@@ -981,7 +981,7 @@ def format_bot_detail(bs: BotStatus) -> str:
         if bs.stopping != stop_request.UNREADABLE:
             lines += [f"              {hint}" for hint in stop_request.waiting_hints(
                 bs.name, now=bs.stopping.mode == stop_request.NOW, waits_for=bs.stopping.waits_for,
-                nobody=bs.stopping_nobody_looks)]
+                nobody=bs.stopping_nobody_looks, begun=bs.stopping.begun)]
     if bs.state == "signed_out":
         lines.append(f"  Claude:     signed out since {bs.signed_out_since or 'unknown'}; it needs a new sign-in")
     lines.append(f"  Service:    {_service_display(bs)} ({bs.service_sub})")

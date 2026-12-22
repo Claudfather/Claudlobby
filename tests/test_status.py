@@ -940,6 +940,9 @@ class TestRecordedStop:
             "1970-01-01T00:01:00Z", "operator", False)
         assert row["stopping_nobody_looks"] is True  # nothing has ever stamped this bot
         (mock_paths.bot_runtime("alice") / "data/.observed").touch()
+        # The bot is looked at, and the stop itself has not been tried for ten minutes.
+        assert self._alice(mock_fleet, mock_paths, sessions=["alice"])[1]["stopping_nobody_looks"] is True
+        stop_request.looked(mock_paths.root, "com.test.alice", request_id="1", waits_for="step")
         assert self._alice(mock_fleet, mock_paths, sessions=["alice"])[1]["stopping_nobody_looks"] is False
         with patch("claudlobby.status._check_tmux_sessions", return_value=set()):
             others = [bs.name for bs in collect_fleet_status(mock_fleet, mock_paths) if bs.stopping]

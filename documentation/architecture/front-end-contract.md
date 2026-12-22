@@ -307,12 +307,14 @@ stays what it is, `stopping` is `waiting`, and five fields say more: `stopping_s
 `stopped_by`), `stopping_waits_for`, `stopping_waits_on` (the program's name when that is a command left running, and
 null when it isn't known) and `stopping_looked_at`, the last try. All six are null for every other bot. It waits as long
 as it takes: show how long it has waited, with "Stop now" and "Keep running" (`bot stop --cancel`) beside it. The
-computer tries again every minute, so when `stopping_looked_at` is much older than that, say that nothing on the
-computer will finish the stop. New messages to a stopping bot are refused. When `stopping` is `unreadable`, a stop is on
-record that can't be read: nothing carries it out, the other five are null, and messages are refused all the same, so
-say so and offer "Keep running" and "Stop now", which both clear it. A step somebody cancelled by hand in the bot's own
-window counts as a step until the bot's next one ends, so offer "Stop now" from the start. While an update replaces
-Claudlobby itself every command is refused, a stop too: nothing is recorded, so offer the button again.
+computer tries again every minute, so when `stopping_looked_at` (or `stopping_since` while that is null) is more than
+ten minutes old, say that nothing on the computer is finishing the stop. "Keep running" can come too late: then the
+answer's `outcome` is `begun`, and only `bot start` brings the bot back. New messages to a stopping bot are refused.
+When `stopping` is `unreadable`, a stop is on record that can't be read: nothing carries it out, the other five are
+null, and messages are refused all the same, so say so and offer "Keep running" and "Stop now", which both clear it. A
+step somebody cancelled by hand in the bot's own window counts as a step until the bot's next one ends, so offer "Stop
+now" from the start. While an update replaces Claudlobby itself every command is refused, a stop too: nothing is
+recorded, so offer the button again.
 
 Three records are easy to misread. `expected_by` is the due time on record, and nothing says whether somebody
 set it or the lead's setting filled it in at hand-out (24 hours unless changed); null is no due time.

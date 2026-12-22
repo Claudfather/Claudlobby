@@ -69,15 +69,16 @@ def test_a_stop_that_has_begun_cannot_be_cancelled_and_one_cancelled_cannot_begi
     # Cut short here: the request is still found, begun, under the same ID.
     assert stop_request.read_request(root, LABEL) == begun
     assert stop_request.begin(root, LABEL, request_id="one", mode=AFTER_STEP) == begun
-    assert stop_request.finish(root, LABEL, request_id="one") is True
-    assert stop_request.finish(root, LABEL, request_id="one") is False
+    stop_request.withdraw(root, LABEL, asked=begun)  # a refused call never removes one that began
+    assert stop_request.read_request(root, LABEL) == begun
+    stop_request.withdraw(root, LABEL)
+    assert stop_request.read_request(root, LABEL) is None
 
     ask(root, "two")
     stop_request.cancel(root, LABEL, by="operator")
     assert stop_request.begin(root, LABEL, request_id="two", mode=AFTER_STEP) is None
     ask(root, "three")
     assert stop_request.begin(root, LABEL, request_id="two", mode=AFTER_STEP) is None
-    assert stop_request.finish(root, LABEL, request_id="two") is False
     assert not stop_request.read_request(root, LABEL).begun
 
 
@@ -113,9 +114,32 @@ def test_a_cancel_or_a_start_racing_the_stop_has_one_true_answer(root, take_back
         left = stop_request.read_request(root, LABEL)
         if take_back == "cancel":
             assert (answers["undo"] == "begun") is (answers["stop"] is not None) is (left is not None)
-            stop_request.finish(root, LABEL, request_id=str(attempt))
+            stop_request.withdraw(root, LABEL)
         else:  # the start clears it either way; the lifecycle lock keeps a running stop out
             assert answers["undo"] is None and left is None
+
+
+def test_a_start_without_the_lifecycle_lock_leaves_a_stop_that_has_begun(root):
+    ask(root)
+    begun = stop_request.begin(root, LABEL, request_id="one", mode=AFTER_STEP)
+    started = {"by": "operator", "asked_ns": 200}
+    assert stop_request.clear_for_start(root, LABEL, locked=False, **started) == begun
+    assert stop_request.clear_for_start(root, LABEL, **started) is None
+    ask(root, "two")
+    assert stop_request.clear_for_start(root, LABEL, locked=False, **started) is None
+    assert stop_request.read_request(root, LABEL) is None
+
+
+@pytest.mark.parametrize("damage", [{"waits_for": []}, {"waits_for": {}}, {"requested_ns": 10**40},
+                                    {"looked_ns": 10**40}, {"mode": []}, {"by": 1}])
+def test_a_record_with_wrong_values_is_unreadable_and_breaks_no_view(root, damage):
+    ask(root)
+    path = stop_request.request_path(root, LABEL)
+    path.write_text(json.dumps({**json.loads(path.read_text()), **damage}))
+    bot = root / "worker"
+    bot.mkdir()
+    (bot / "bot.conf").write_text(f"BOT_SERVICE={LABEL}\n")
+    assert stop_request.on_record(root, bot) == stop_request.UNREADABLE
 
 
 @pytest.mark.parametrize("asked, started, stands", [(100, 200, False), (200, 100, True), (200, 200, True)])

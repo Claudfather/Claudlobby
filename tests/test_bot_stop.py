@@ -124,6 +124,28 @@ def test_start_takes_back_an_older_stop_and_the_bot_carries_on(worker):
     assert "stop_withdrawn" not in worker.call("bot", "start", "worker")["data"]
 
 
+def test_a_start_pressed_during_the_look_beats_the_older_stop(worker):
+    """The look holds the lifecycle lock, so that start is told that another command runs."""
+    def look():
+        refused = worker.call("bot", "start", "worker", expected=4)
+        assert refused["error"]["retryable"] is True
+        return "none"
+    worker.ask()
+    worker.native.look = look
+    assert worker.call("bot", "stop", "worker", "--carry-out")["data"]["state"] == "running"
+    assert worker.native.actions == [] and worker.request() is None
+
+
+@pytest.mark.parametrize("command", ["handoff", "compact"])
+def test_a_stopping_bot_is_asked_for_nothing_and_the_answer_says_why(worker, command):
+    worker.ask()
+    worker.native.calls.clear()
+    refused = worker.call("bot", command, "worker", expected=4)
+    assert "a stop is on record for worker" in refused["error"]["message"]
+    assert not {"svc_activation_handoff", "svc_bot_control_exact"} & set(worker.native.calls)
+    assert not (worker.dir / "data" / bot_operations._HANDOFF_REQUEST).exists()
+
+
 @pytest.mark.parametrize("running", [True, False], ids=["restart", "start"])
 def test_a_stop_pressed_while_the_bot_is_brought_back_wins(worker, monkeypatch, running):
     if not running:
@@ -318,6 +340,9 @@ def test_status_shows_a_waiting_stop_in_the_same_words(worker, capsys):
     worker.ask(request_id="2", mode="now")
     now = format_bot_detail(BotStatus(name="worker", stopping=worker.request()))
     assert "stopping as soon as it can" in now and "--now" not in now
+    stop_request.begin(worker.root, LABEL, request_id=worker.request().request_id, mode="now")
+    cut = format_bot_detail(BotStatus(name="worker", stopping=worker.request()))
+    assert "the last try was cut short" in cut and "bot start worker" in cut and "--cancel" not in cut
 
 
 @pytest.mark.parametrize("flag, left", [("--cancel", []), ("--now", ["stop"])])
