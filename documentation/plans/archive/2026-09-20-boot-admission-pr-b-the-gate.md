@@ -1,16 +1,18 @@
 ---
 title: PR B — the admission gate extends the boot lock, and one boot-progress marker
 type: plan
-status: approved
+status: archived
 owner: chrisrogers37
 created: 2026-09-20
-updated: 2026-09-21
+updated: 2026-12-22
 epic: documentation/plans/2026-09-20-boot-admission-plan.md
 spec: documentation/plans/2026-09-20-boot-admission-and-supervision-consolidation-design.md
 issue: "#1573"
 ---
 
 # PR B — the admission gate extends the boot lock, and one boot-progress marker
+
+> **Status, audited 2026-12-22: DROPPED.** Never merged, and [#1573](https://github.com/Claudfather/Claudlobby/issues/1573) was closed as not planned. The problem moved to [#1964](https://github.com/Claudfather/Claudlobby/issues/1964) and [#3069](https://github.com/Claudfather/Claudlobby/issues/3069).
 
 > **Paths moved under #1989 (2026-09-30):** the runtime scripts this document cites as `lib/<script>` now live at `claudlobby/_runtime_scripts/<script>`, and `lib/validate-bot-change.sh` at `harness/validate-bot-change.sh`. Citations pinned to a named commit remain correct at that commit.
 
