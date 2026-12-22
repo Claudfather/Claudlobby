@@ -17,9 +17,32 @@
 > **Existing files are retained** as the composition fallback for **non-vault** fleets (a fleet with
 > no `claudron_vault_path` still renders the lessons it lists in `fleet.yaml`). They also carry the
 > provenance behind the protocols/guardrails they motivated. The referential subset has been
-> migrated to the vault via `claudlobby migration lessons`; the per-note verdicts are the
-> classification in `claudlobby/commands/lessons_migrate.py`. Removal of these files is a
+> migrated to the vault once, by a converter that has since been removed; the per-note verdicts
+> are recorded in "Where each note went" below. Removal of these files is a
 > later, scheduled release — not this one.
+
+## Where each note went
+
+The verdict recorded for every note when this directory was frozen (2026-07-23). A new note
+is not listed here: it goes to the vault or to a protocol or guardrail, as above.
+
+**Referential, copied to the vault** (the extra recall tags beyond `lesson` and the topic folder are in parentheses):
+
+- `dbt/dim-first-architecture.md`, `dbt/incremental-unique-key-discipline.md`, `dbt/parse-vs-execute-time.md`, `dbt/semantic-layer-discipline.md`
+- `design/addition-earns-place.md`, `design/whitespace-earns-weight.md`
+- `migration/dotenv-export-prefix.md` (env), `migration/preserve-existing-env.md` (env), `migration/tmux-server-env-inheritance.md` (tmux, env)
+- `railway/fail-loud.md`
+- `raspberry-pi/sdhci-uhs-quirk.md` (hardware)
+- `review/empirical-verification.md`, `review/mutation-testing-default.md`, `review/root-cause-not-symptom.md`, `review/stacked-pr-squash-corruption.md` (git)
+- `snowflake/clustering-earns-its-cost.md`, `snowflake/transient-table-recovery.md`
+- `telegram/mcp-drops.md`, `telegram/orphaned-poller-single-consumer.md`, `telegram/plain-text-escape-incident.md`
+- `private-repo-screenshots.md` (github, screenshots), `telegram-bot-group-setup.md` (telegram, setup)
+
+**Behavior rules, not copied; they render in context from their home:**
+
+- `messaging-channel-discipline.md` → `protocols/messaging-channel-discipline`
+- `tmux-dispatch-shell-expansion.md` → `protocols/dispatch` (already carries `set +H;`)
+- `orchestration/consensus-before-escalation.md` → `protocols/consensus-loop` (already carries the loop)
 
 "We learned this the hard way" notes. Specific incidents, retro findings, or empirically-discovered failure modes that bots should know about — distinct from rules (guardrails) or workflow patterns (protocols).
 

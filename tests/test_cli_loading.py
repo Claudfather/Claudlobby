@@ -103,8 +103,6 @@ def test_inventory_parser_selection_leaves_other_commands_and_help_intact(argv, 
     (("task", "permission", "approve", "--help"), "--scope-sha256"),
     (("workstream", "open", "--help"), "--request-id"),
     (("checkin", "record", "--help"), "--selection-file"),
-    (("migration", "memory", "--help"), "--force"),
-    (("migration", "lessons", "--help"), "--vault-fleet"),
 ])
 def test_help_needs_only_stdlib(argv, expected, tmp_path):
     result = _run(PARSE, *argv, tmp_path=tmp_path)
