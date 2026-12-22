@@ -13,8 +13,8 @@ A pull request runs the rest of the suite on Linux with Python 3.10, in shards
 that pytest-split divides it into. The macOS Python 3.11 lane runs on ready PRs
 with changes outside the docs-only paths, on PRs with the ``macos-on-draft``
 label, and on main on every push and every night.
-``pytest``, Linux with Python 3.11, runs on push
-to main only (#1945). Each platform's gate job carries the platform's check
+``pytest``, Linux with Python 3.11, runs on main
+only (#1945). Each platform's gate job carries the platform's check
 name and passes only when its shards ran the suite they collected, each test
 once (tests/ci_shards.py, tests/test_ci_shards.py).
 
@@ -390,12 +390,12 @@ MACOS_LANE = {
 MACOS_GATE_NAME_KEY = "macos-ci-not-selected"
 
 
-def test_the_linux_311_lane_runs_on_push_to_main_only():
+def test_the_linux_311_lane_runs_on_main_only():
     """A pull request runs the Linux suite once, on 3.10, the floor version;
-    3.11 runs on Linux in the push run after the merge. The other Linux test
+    3.11 runs on Linux on main, after the merge and every night. The other Linux test
     jobs run on every event; `report` files a failed nightly run's issue."""
     jobs = _workflow("test.yml")["jobs"]
-    assert jobs["pytest"]["if"] == "github.event_name == 'push'"
+    assert jobs["pytest"]["if"] == "github.event_name != 'pull_request'"
     others = {
         job: spec.get("if") for job, spec in jobs.items()
         if job not in {"pytest", "report", MACOS_SCOPE, *MACOS_LANE}
@@ -566,9 +566,10 @@ def test_a_failed_nightly_run_files_one_issue_and_nothing_else_does():
     # always(), not failure(): a job that hits its timeout ends cancelled.
     assert report["if"] == (
         "always() && github.event_name == 'schedule' && "
-        "(needs.supported-macos.result != 'success' || needs.harness-macos.result != 'success')"
+        "(needs.pytest.result != 'success' || needs.supported-macos.result != 'success' || "
+        "needs.harness-macos.result != 'success')"
     )
-    assert report["needs"] == [GATES[MACOS_SHARDS][0], HARNESS_MACOS[1]]
+    assert report["needs"] == [PYTEST[1], GATES[MACOS_SHARDS][0], HARNESS_MACOS[1]]
     assert report["permissions"] == {"issues": "write"}
     run = " ".join(step["run"] for step in report["steps"])
     assert "gh issue list --label nightly-macos --state open" in run
@@ -764,21 +765,27 @@ def test_a_shard_step_lists_and_runs_its_suite_in_one_environment(
             shutil.rmtree(scratch)
 
 
-def test_only_the_supported_shards_run_tests_in_parallel_under_a_short_base():
+def test_only_the_full_suite_lanes_run_tests_in_parallel_under_a_short_base():
     """A shard runs one test per core of its runner (pytest-xdist): four on
     Linux, three on macOS. Its worker temp dirs nest one level deeper, past the
     Unix socket path limit (104 bytes on macOS, 108 on Linux) unless --basetemp
     is short. pytest-split cannot store durations then, so the Linux gate reads
-    the times that refresh .test_durations from its shards' JUnit reports. Every
-    other job is serial: the harness's canaries share one service manager."""
+    the times that refresh .test_durations from its shards' JUnit reports. `pytest`
+    runs four on a push and one process at night, the only run of the whole suite in
+    one process. Every other job is serial: the harness's canaries share one service
+    manager."""
     for lane, workers in ((MACOS_SHARDS, "3"), (UBUNTU_SHARDS, "4")):
         run = _run_argvs(_shard_step(lane)["run"])[1]
         assert run[run.index("-n") + 1] == workers, run
         assert "/tmp/pt." in run[run.index("--basetemp") + 1], run
         assert "--store-durations" not in run, run
+    whole, = _pytest_argvs(PYTEST)
+    assert whole[whole.index("-n") + 1] == "$TEST_WORKERS", whole
+    assert "/tmp/pt." in whole[whole.index("--basetemp") + 1], whole
+    assert _job(PYTEST)["env"]["TEST_WORKERS"] == "${{ github.event_name == 'push' && '4' || '0' }}"
     addopts = [line for line in CONFIG.read_text().splitlines() if line.startswith("addopts")]
     assert not any(" -n" in line for line in addopts), addopts  # local runs stay serial
-    for lane in set(_jobs_running_pytest()) - {MACOS_SHARDS, UBUNTU_SHARDS}:
+    for lane in set(_jobs_running_pytest()) - {MACOS_SHARDS, UBUNTU_SHARDS, PYTEST}:
         for argv in _pytest_argvs(lane):
             assert not any(arg.startswith(("-n", "--numprocesses")) for arg in argv), (lane, argv)
     for lane, gate in ((MACOS_SHARDS, "supported-macos"), (UBUNTU_SHARDS, "supported-ubuntu")):

@@ -98,7 +98,8 @@ validation harness (`@pytest.mark.harness`) beside them, on Linux with Python 3.
 shards behind a gate; below) and on macOS;
 the macOS jobs follow the PR rules below;
 and `quarantine.yml` runs every test marked `@pytest.mark.quarantine(issue=<N>)`. The `pytest`
-job runs the shards' selection on Linux with Python 3.11, on push to main only. The `[vault]`
+job runs the shards' selection on Linux with Python 3.11, on main only: four tests at a time on a
+push, and in one process at night. The `[vault]`
 tests skip in the shards and in `pytest`, and run in conformance's `vault-tests`. Fix a flaky
 test when its cause is clear and small. Otherwise quarantine it: it leaves the required lanes
 (the shards, both platforms' harness, `pytest`, conformance's `vault-tests`) but still runs on every
@@ -114,8 +115,9 @@ merge base to its head against the same paths as the rollout check
 (`documentation/**`, `README.md`, `CHANGELOG.md` and
 `changelog.d/**`). Both paths of a rename count. Any change outside those paths, an empty diff,
 or an unverifiable diff keeps macOS enabled for a ready PR. Linux runs on every PR and push to
-main, and every push to main runs macOS too. Every night a scheduled run tests main on
-macOS and opens or comments on a `nightly-macos` issue when it fails. Cold-host validation still applies to changes to onboarding commands.
+main, and every push to main runs macOS too. Every night a scheduled run tests main and
+opens or comments on a `nightly-macos` issue when macOS or `pytest` fails. Its `pytest` job is the only
+run of the whole suite in one process, so a test that fails only after another one shows up there. Cold-host validation still applies to changes to onboarding commands.
 
 Open a PR as a draft while you iterate and mark it ready when its Linux lanes are green. Marking
 it ready starts a fresh run that checks whether macOS is needed. An unlabeled draft skips its
@@ -143,8 +145,8 @@ one that finished. A failed run does not hold up the next. To find it: `gh run l
 `supported (ubuntu-latest, py3.10) shard 1` to `shard 4`, and macOS's in `MACOS_TEST_SPLITS` (two),
 `supported (macos-latest, py3.11) shard 1` and `shard 2`. A shard runs one test per core of its
 runner at a time (pytest-xdist: `-n 4` on Linux, `-n 3` on macOS, with a short `--basetemp` because
-xdist's nested worker directories push Unix socket paths past macOS's 104-byte limit); nothing
-else passes `-n`, so local runs stay serial. pytest-split
+xdist's nested worker directories push Unix socket paths past macOS's 104-byte limit). `pytest` does
+the same on a push to main; nothing else passes `-n`, so local runs stay serial. pytest-split
 hands each shard a share by the recorded times in `.test_durations`. Each shard first lists the
 whole suite it collected, in the step and environment it runs it in. The platform's gate job
 carries its check name, `supported (ubuntu-latest, py3.10)` or `supported (macos-latest,
