@@ -297,6 +297,29 @@ def test_what_a_person_reads(worker, capsys):
     assert "it keeps running" in capsys.readouterr().out
 
 
+def test_status_shows_a_waiting_stop_in_the_same_words(worker, capsys):
+    from claudlobby.commands.bot_runtime import stopping_lines
+    from claudlobby.status import BotStatus, format_bot_detail, format_json, format_table
+
+    worker.native.look = "background_command\tnpm"
+    said = stopping_lines(bot_stop.stop_bot(root=worker.root, fleet="example", bot="worker"))
+    assert "(asked " in said[0] and " by operator): npm, which it started, is still running." in said[0]
+    row = BotStatus(name="worker", state="working", stopping=worker.request())
+    line = said[0].removeprefix("example/worker: ")
+    detail = format_bot_detail(row)
+    assert line in detail and all(hint in detail for hint in said[1:])
+    assert f"worker: {line}" in format_table([row], "example")
+    silent = BotStatus(name="worker", stopping=worker.request(), stopping_nobody_looks=True)
+    assert stop_request.NOBODY_LOOKS in format_bot_detail(silent)
+    assert stop_request.NOBODY_LOOKS in format_table([silent], "example")
+    told = json.loads(format_json([silent, BotStatus(name="other")], "example"))["bots"]
+    assert [bot["stopping_waits_on"] for bot in told] == ["npm", None]
+    assert [bot["stopping_nobody_looks"] for bot in told] == [True, None]
+    worker.ask(request_id="2", mode="now")
+    now = format_bot_detail(BotStatus(name="worker", stopping=worker.request()))
+    assert "stopping as soon as it can" in now and "--now" not in now
+
+
 def test_the_minute_job_carries_out_its_own_teams_stops_and_restarts_none_of_them(tmp_path):  # noqa: F811
     """From the folder of stops, so also for a bot whose service is already gone."""
     native = tmp_path / "native"

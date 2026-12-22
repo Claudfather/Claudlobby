@@ -18,36 +18,15 @@ def lifecycle_notes(result) -> tuple[str, ...]:
     return ()
 
 
-#: What a stopping bot is waiting for, in words (stop_request.WAITS_FOR, bot_stop.py).
-_WAITS = {"step": "it is in the middle of a step",
-          "queued_message": "it has a message queued to answer",
-          "background_command": "a command it started is still running",
-          "compaction": "its conversation is being compacted",
-          "unsent_message": "a message is sitting in its box, not sent",
-          "unreadable_screen": "its screen cannot be read",
-          "update": "the computer is updating",
-          "other_command": "another command is changing a bot on this computer"}
-
-
-_NOBODY_LOOKS = ("Nothing on this computer will finish this stop: its every-minute job has not "
-                 "looked at this bot lately.")
-
-
 def stopping_lines(result) -> tuple[str, ...]:
     """A stop that waits: what for, and how to end the wait."""
-    who = f"{result.fleet}/{result.bot}"
-    why = _WAITS.get(result.waits_for, "")
-    if result.waits_on:
-        why = f"{result.waits_on}, which it started, is still running"
-    lines = [f"{who}: stopping after this step (asked {result.stopping_since}): {why}.",
-             f"To stop it at once, run bot stop {result.bot} --now; to keep it running, run "
-             f"bot stop {result.bot} --cancel."]
-    if result.waits_for == "step":
-        lines.append("A step somebody cancelled by hand in the bot's own window still counts as running. "
-                     "If that is all it is doing, use --now.")
-    if result.nobody_looks:
-        lines.append(f"{_NOBODY_LOOKS} Use --now, or turn that job back on.")
-    return tuple(lines)
+    from ..stop_request import waiting_hints, waiting_line
+
+    now, waits = bool(result.stopping_now), result.waits_for
+    said = waiting_line(since=result.stopping_since, by=result.stopping_by, now=now, waits_for=waits,
+                        waits_on=result.waits_on)
+    return (f"{result.fleet}/{result.bot}: {said}",
+            *waiting_hints(result.bot, now=now, waits_for=waits, nobody=bool(result.nobody_looks)))
 
 
 _CAUSE_LIMIT = 500
@@ -175,6 +154,7 @@ def dispatch(args) -> CommandOutput:
                                   SessionStillExiting, check_handoff, control_bot, handoff_bot,
                                   set_bot_running)
     from ..bot_stop import StopCancelResult, StopPending, cancel_stop, carry_out, stop_bot
+    from ..stop_request import NOBODY_LOOKS
     from ..compact_request import CompactRequestResult
     from ..config_plan import PlanError
     from ..context import resolve_paths
@@ -232,7 +212,7 @@ def dispatch(args) -> CommandOutput:
             todo = "nothing more is needed"
             if exc.nobody_looks:
                 data["nobody_looks"] = True
-                todo = f"{_NOBODY_LOOKS} Run bot stop {args.bot_id} --now again when that is over"
+                todo = f"{NOBODY_LOOKS} Run bot stop {args.bot_id} --now again when that is over"
             raise CommandFailure("conflict", str(exc), data=data, retryable=True,
                                  hint=f"{todo}; to take it back, run bot stop {args.bot_id} --cancel") from exc
         if exc.busy:

@@ -176,6 +176,53 @@ def pending(root: Path) -> list[StopRequest]:
     return found
 
 
+#: What a stop waits for, in words.
+_WORDS = {None: "nobody has looked at it yet",
+          "step": "it is in the middle of a step",
+          "queued_message": "it has a message queued to answer",
+          "background_command": "a command it started is still running",
+          "compaction": "its conversation is being compacted",
+          "unsent_message": "a message is sitting in its box, not sent",
+          "unreadable_screen": "its screen cannot be read",
+          "update": "the computer is updating",
+          "other_command": "another command is changing a bot on this computer"}
+NOBODY_LOOKS = ("Nothing on this computer will finish this stop: its every-minute job has not "
+                "looked at this bot lately.")
+#: fleet-pulse's own bound for a live bot the every-minute job stopped looking at
+#: (OBSERVABILITY_KEEPALIVE_SILENT_THRESHOLD).
+_SILENT_S = 600
+
+
+def nobody_looks(bot_dir: Path, *, now: float | None = None) -> bool:
+    """Has the every-minute job, which would finish this stop, stopped looking at the bot?
+    It stamps ``data/.observed`` on each look; a bot just started has only ``.spawn``."""
+    seen = 0.0
+    for name in (".observed", ".spawn"):
+        try:
+            seen = max(seen, os.stat(Path(bot_dir) / "data" / name).st_mtime)
+        except OSError:
+            pass
+    return (time.time() if now is None else now) - seen > _SILENT_S
+
+
+def waiting_line(*, since: str, by: str, now: bool, waits_for: str | None, waits_on: str | None) -> str:
+    """One stop that waits, in the words every command uses for it."""
+    why = f"{waits_on}, which it started, is still running" if waits_on else _WORDS[waits_for]
+    return f"stopping {'as soon as it can' if now else 'after this step'} (asked {since} by {by}): {why}."
+
+
+def waiting_hints(bot: str, *, now: bool, waits_for: str | None, nobody: bool) -> tuple[str, ...]:
+    """How a person ends that wait."""
+    keep = f"to keep it running, run bot stop {bot} --cancel."
+    lines = [keep[0].upper() + keep[1:] if now else f"To stop it at once, run bot stop {bot} --now; {keep}"]
+    if waits_for == "step" and not now:
+        lines.append("A step somebody cancelled by hand in the bot's own window still counts as running. "
+                     "If that is all it is doing, use --now.")
+    if nobody:
+        lines.append(f"{NOBODY_LOOKS} Use --now, or turn that job back on.")
+    return tuple(lines)
+
+
 def iso(at_ns: int | None) -> str | None:
     return None if at_ns is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at_ns // 10**9))
 

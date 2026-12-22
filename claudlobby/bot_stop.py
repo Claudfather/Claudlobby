@@ -18,9 +18,7 @@ stop itself is `bot_operations.set_bot_running`, under its lock and with its pro
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-import os
 from pathlib import Path
-import time
 from uuid import uuid4
 
 from . import planned_restart, stop_request
@@ -30,10 +28,6 @@ from .bot_operations import (BotLifecycleError, BotLifecycleResult, SessionStill
 from .operation_context import resolve_operation_scope
 from .stop_record import StopRecordError, check_reason
 from .stop_request import AFTER_STEP, NOW, StopRequest, StopRequestDenied, StopRequestError
-
-#: fleet-pulse's own bound for a live bot the every-minute job stopped looking at
-#: (OBSERVABILITY_KEEPALIVE_SILENT_THRESHOLD).
-_SILENT_S = 600
 
 
 class StopPending(BotLifecycleError):
@@ -160,7 +154,7 @@ def _try(scope: _Scope, request: StopRequest) -> BotLifecycleResult:
 
 def _put_off(scope: _Scope, request: StopRequest, exc: StopPending) -> None:
     """Note what the stop waits for, so a page can tell a long wait from a forgotten stop."""
-    exc.nobody_looks = nobody_looks(scope.bot_dir)
+    exc.nobody_looks = stop_request.nobody_looks(scope.bot_dir)
     try:
         stop_request.looked(scope.root, scope.label, request_id=request.request_id, waits_for=exc.skip_reason)
     except (OSError, StopRequestError):
@@ -171,17 +165,6 @@ def _stopping(scope, request, *, waits_for=None, result=None) -> BotLifecycleRes
     if result is None:
         result = BotLifecycleResult(scope.fleet, scope.bot, None, scope.label, "stopping", False,
                                     "not_checked", waits_for=waits_for)
-    return replace(result, stopping_since=stop_request.iso(request.requested_ns),
-                   nobody_looks=nobody_looks(scope.bot_dir) or None)
-
-
-def nobody_looks(bot_dir: Path, *, now: float | None = None) -> bool:
-    """Has the every-minute job, which would finish this stop, stopped looking at the bot?
-    It stamps ``data/.observed`` on each look; a bot just started has only ``.spawn``."""
-    seen = 0.0
-    for name in (".observed", ".spawn"):
-        try:
-            seen = max(seen, os.stat(Path(bot_dir) / "data" / name).st_mtime)
-        except OSError:
-            pass
-    return (time.time() if now is None else now) - seen > _SILENT_S
+    return replace(result, stopping_since=stop_request.iso(request.requested_ns), stopping_by=request.by,
+                   stopping_now=request.mode == NOW or None,
+                   nobody_looks=stop_request.nobody_looks(scope.bot_dir) or None)

@@ -928,6 +928,28 @@ class TestRecordedStop:
             "stopped", "bot:test-fleet/bob", "2026-10-09T20:40:00Z", "parked")
         assert "stopped" in format_table([alice], "test-fleet")
 
+    def test_a_stop_that_waits_is_shown_until_the_bot_is_stopped(self, tmp_path, mock_fleet, mock_paths, monkeypatch):
+        from claudlobby import stop_request
+        self._stage(tmp_path, mock_paths, monkeypatch, record=False, unit=True)
+        (mock_paths.root / "state").mkdir(exist_ok=True)
+        for team, bot in ((mock_fleet.name, "alice"), ("another", "bob")):
+            stop_request.ask(mock_paths.root, f"com.{team}.{bot}", request_id="1", fleet=team, bot=bot,
+                             mode="after_step", by="operator", now_ns=60 * 10**9)
+        alice, row = self._alice(mock_fleet, mock_paths, sessions=["alice"])
+        assert (row["stopping_since"], row["stopping_by"], row["stopping_now"]) == (
+            "1970-01-01T00:01:00Z", "operator", False)
+        assert row["stopping_nobody_looks"] is True  # nothing has ever stamped this bot
+        (mock_paths.bot_runtime("alice") / "data/.observed").touch()
+        assert self._alice(mock_fleet, mock_paths, sessions=["alice"])[1]["stopping_nobody_looks"] is False
+        with patch("claudlobby.status._check_tmux_sessions", return_value=set()):
+            others = [bs.name for bs in collect_fleet_status(mock_fleet, mock_paths) if bs.stopping]
+        assert others == ["alice"]  # never another team's bot of the same name
+
+        self._stage(tmp_path, mock_paths, monkeypatch, record=True, unit=False)
+        monkeypatch.setenv("HOME", str(tmp_path / "empty"))
+        alice, row = self._alice(mock_fleet, mock_paths)
+        assert (alice.state, row["stopping_since"]) == ("stopped", None)
+
     def test_a_damaged_record_is_not_called_a_stop(self, tmp_path, mock_fleet, mock_paths, monkeypatch):
         self._stage(tmp_path, mock_paths, monkeypatch, record=True, unit=False)
         (mock_paths.bot_runtime("alice") / "data/.stopped").write_text('{"by": "bot:test-fleet/bob"}')

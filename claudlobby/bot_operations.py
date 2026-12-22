@@ -223,6 +223,8 @@ class BotLifecycleResult:
     waits_for: str | None = None
     waits_on: str | None = None
     stopping_since: str | None = None
+    stopping_by: str | None = None
+    stopping_now: bool | None = None  # asked for with --now
     nobody_looks: bool | None = None
     # A start that took back a stop still waiting: the bot keeps running.
     stop_withdrawn: bool | None = None
