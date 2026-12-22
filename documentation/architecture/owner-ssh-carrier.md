@@ -181,7 +181,8 @@ the CLI, needs owner recovery.
 carrier. Status replies carry `"retryable": true` only when the attempt ended
 `needs_attention` with reason `timeout`, or `cancelled` with reason
 `effect_uncertain` (an explicit cancel, or the drain of a lost or idle
-conversation), its record says no code reached the CLI
+conversation) or `service_stopped` (the process running a link sign-in was told
+to stop, as when its tab closes), its record says no code reached the CLI
 (the host commits that before it types a code; a row from before that column
 existed never qualifies), fewer than ten attempts exist for the approval, and no
 worker of it is alive in the answering process. A worker writes its terminal row
@@ -474,7 +475,7 @@ client reads: `request_id`, `kind` (`update`, `start`, `first_team` or
 
 | Field | Values | Read from the record |
 |---|---|---|
-| `stage` | an updater stage (`authorize`, `retire-render`, `render`, `prepare`, `conversion-check`, `quiesce`, `quiet`, `publish`, `restore`), `other`, or `null` | `stage_error.stage`; `null` when there is no stage error |
+| `stage` | an updater stage (`authorize`, `retire-render`, `render`, `connectors`, `prepare`, `conversion-check`, `quiesce`, `quiet`, `publish`, `restore`), `other`, or `null` | `stage_error.stage`; `null` when there is no stage error |
 | `units` | `{"done": n, "total": n}` or `null` | `consumers`: during `quiesce` the units whose `stop` is done, during `restore` those whose `restore` is done; a unit with a `restore_error` is not done. `null` in any other phase or with no units |
 | `runner` | `none`, `pending`, `entered` or `finished` | `job_dispatch.state` |
 | `pending_seconds`, `entered_seconds` | whole seconds, or `null` | the computer's clock less `job_clock.pending_at` / `job_clock.entered_at` |

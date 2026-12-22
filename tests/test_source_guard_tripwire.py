@@ -19,6 +19,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 import claudlobby
 from claudlobby.path_audit import denied_source_paths
 
@@ -91,8 +93,6 @@ _BLESSED_RAW_READS = {
     ("composer.py", "access_path.read_text()"),
     ("composer.py", "json.loads(access_path.read_text())"),
     ("composer.py", "int_path.read_text()"),
-    ("composer.py", "env_path.read_text()"),
-    ("composer.py", "dotenv.read(env_path)"),
     # The selected account's settings.json supplies only enabledPlugins keys.
     # Compose validates it as a string-to-bool map, then sets each key's value
     # from this bot's selected equipment; the account's bools are not grants,
@@ -171,6 +171,7 @@ _BLESSED_RAW_READS = {
 }
 
 
+@pytest.mark.pin("the file reads in config.py and composer.py", steps="_BLESSED_RAW_READS in tests/test_source_guard_tripwire.py")
 def test_no_unguarded_raw_source_reads():
     found = _scan("config.py") | _scan("composer.py")
     new = found - _BLESSED_RAW_READS

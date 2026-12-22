@@ -241,6 +241,16 @@ def _isolate_host_override(monkeypatch):
 from tests.quarantine_policy import pytest_collection_modifyitems  # noqa: F401
 
 
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Say which list a failed ``pin`` test holds, and where its refresh steps are."""
+    report = (yield).get_result()
+    mark = item.get_closest_marker("pin")
+    if mark is not None and report.failed:
+        name, steps = "".join(mark.args[:1]), mark.kwargs.get("steps")
+        report.sections.append(("Pinned list", f"{name}. If the change is meant, refresh it: {steps}."))
+
+
 # Captures chat id, the (expanded) state dir the caller resolved, and the
 # message — the observation point for the emit_* fleet-signal paths.
 TG_STUB = (

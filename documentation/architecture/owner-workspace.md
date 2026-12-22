@@ -2,7 +2,7 @@
 
 A workspace binding records the paired Tailscale owner's approval for one
 workspace on this host. The connected read service checks the binding when
-issuing a session and serving reads. Direct owner access and fleet action
+issuing a session and serving reads. The pairing and the fleet action
 grants have their own lifecycles. [Connected read sessions](owner-connected-read.md)
 
 A local operator uses an explicit data root, outside generated bot/fleet/timer
@@ -59,8 +59,8 @@ Pending proposals still refuse time before their creation or at/after expiry.
 Re-pairing cannot revive a stale binding;
 a current native owner must explicitly revoke it before approving a replacement.
 Revocation requires REVOKE-WORKSPACE, changes only this binding revision and clears
-pending workspace proposals. Reapproval creates a new generation. Direct owner
-sessions, action grants and running fleets are unaffected.
+pending workspace proposals. Reapproval creates a new generation. The pairing,
+action grants and running fleets are unaffected.
 
 Removing the saved computer from the website removes its entry from the
 workspace list. An existing connected session can still read the host.
@@ -74,8 +74,7 @@ The foreground owner server accepts `--workspace-issuer` and
 `--workspace-origin` together as exact fixed HTTPS origins. Its bootstrap
 routes accept POST and OPTIONS at `/api/owner/workspace/challenge` and
 `/api/owner/workspace/stage`. Startup checks the optional schema and dependencies
-without initializing them or fetching keys. Direct lifecycle, cookies, reads
-and actions keep their original Origin boundary. No ambient configuration is used.
+without initializing them or fetching keys. No ambient configuration is used.
 
 The operational caller omits host credentials; these routes reject Cookie and
 Authorization and require exact configured operational Origin, host, JSON and
