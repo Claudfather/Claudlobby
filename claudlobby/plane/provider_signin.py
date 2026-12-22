@@ -482,6 +482,23 @@ def trial_refusal(code, output):
     return "new_signin_refused" if result.get("api_error_status") in (401,403) else "new_signin_untested"
 
 
+def _trial_ended(process):
+    """Has the trial's Claude exited? It is left unreaped, so its group's id stays its own for ``_end_trial``.
+    A Mac's Python before 3.13 cannot look without reaping; the sign-in that has a trial runs on Linux only."""
+    if process.returncode is not None or not hasattr(os,"waitid"): return process.poll() is not None
+    return os.waitid(os.P_PID,process.pid,os.WEXITED|os.WNOWAIT|os.WNOHANG) is not None
+
+
+def _end_trial(process):
+    """Stop the trial's Claude and whatever it started and left running: all of them hold the new sign-in.
+    Nothing in the trial is worth a gentler end. A process that began a session of its own is not reached."""
+    if process.returncode is not None: return
+    if hasattr(os,"waitid") or process.poll() is None:
+        try: os.killpg(process.pid,signal.SIGKILL)
+        except (ProcessLookupError,PermissionError): pass  # Darwin's words for a group that is exiting
+    process.wait(timeout=2)
+
+
 def store_token(root, token, admit, replaces=False, waiting=None):
     """Save the sign-in as the one line that holds it in ``.env``; every other line keeps its bytes and order.
 
@@ -1057,7 +1074,8 @@ class ProviderSignin:
                         if lease is None:
                             raise AccessDenied("signin_unconfirmed" if current is not None and current['state'] in _TERMINAL
                                                else "signin_original_attempt_required")
-                        # A crash can leave these; with the lease held, nobody is using one.
+                        # A crash can leave these. With the lease held no worker uses one; a trial whose worker
+                        # was killed may still be ending, and can save nothing.
                         for left in staging(self.store.access.root).glob(_TRIAL_FOLDER+"*"): shutil.rmtree(left,ignore_errors=True)
                     if current is not None:
                         conn.execute("UPDATE setup_provider SET retired=1 WHERE attempt_id=?", (current['attempt_id'],))
@@ -1173,7 +1191,7 @@ class ProviderSignin:
     def _run(self, reader, grant, attempt, lease=None):
         process = None
         master = slave = binary_fd = staged_fd = None
-        staged = staged_info = trial = answer = None
+        staged = staged_info = trial = answer = tried = None
         screen = TokenScreen()
         state,reason = "needs_attention","provider_failed"
         detail = None  # a refusal_detail(), only beside the output refusal that carried it
@@ -1271,14 +1289,15 @@ class ProviderSignin:
                             if _node(staged_info)!=_node(os.fstat(staged_fd)) or _node(staged_info)!=_node(staged.lstat()):
                                 raise SigninRefused("unsupported_provider")
                             with self._runtime(reader,grant):
-                                process=subprocess.Popen([str(staged),*_TRIAL],cwd=trial,env=trial_env,
+                                process=tried=subprocess.Popen([str(staged),*_TRIAL],cwd=trial,env=trial_env,
                                     stdin=subprocess.DEVNULL,stdout=answer,stderr=subprocess.DEVNULL,
                                     start_new_session=True,close_fds=True)
                         trial_ends=min(deadline,time.monotonic()+TRIAL_SECONDS)
-                        while process.poll() is None:
+                        while not _trial_ended(process):
                             if self._cancel.wait(0.1): raise SigninRefused("effect_uncertain")
                             self._admit(reader,grant)
                             if time.monotonic()>=trial_ends: raise SigninRefused("new_signin_untested")
+                        _end_trial(process)
                         answer.seek(0)
                         refusal=trial_refusal(process.returncode,answer.read(65536))
                         if refusal is not None: raise SigninRefused(refusal)
@@ -1301,7 +1320,8 @@ class ProviderSignin:
             state,reason="needs_attention","boundary_or_process_failure"
         finally:
             try:
-                if process is not None and process.poll() is None:
+                if tried is not None: _end_trial(tried)
+                elif process is not None and process.poll() is None:
                     # The unreaped child pins the PID, and with it its group's id; never signal a
                     # replacement. A child that exits after the poll is a zombie, and on Darwin getpgid
                     # on one raises ESRCH. Its descendants may still hold its group (it started its own
