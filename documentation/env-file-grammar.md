@@ -29,32 +29,40 @@ A refusal names the rule and never the value.
 ## How a key is saved
 
 `set_key` and `remove_key` in `claudlobby/dotenv.py` change only the lines that set that name, and
-every other byte of the file stays. A line sets the name with or without `export`, indented, or
-with spaces around `=`. The first such line becomes the new one, in its place, and the others go. A
-comment or a lone `;` at the end of a replaced line goes with it. A name that is not there yet goes
-on the last line.
+every other byte of the file stays. The first such line becomes the new one, in its place, and the
+others go. A name that is not there yet goes on the last line.
 
-The file is read as a shell reads it, from the top, following quotes, brackets and backslashes. A
-row inside another name's value is part of that value, so it stays, even when it looks like
-`NAME=x`.
+A line that sets the name is one row: the name, `=`, and one value. It may have `export` before it,
+spaces before it or around `=`, and a comment or a lone `;` at its end, which goes with it. Outside
+quotes the value holds no space, `;`, `|`, backtick or `$(`. So `KEY=<your-token>` and
+`KEY=https://example.com/?a=1&b=2` are such lines.
 
-These are left as they are, with a message that names the line and says what to do:
+These are left as they are, with a message that names the line and says what to change:
 
-- a line that sets the name and does something else too: `NAME=a; OTHER=b`, or a second word
-- a line that changes the name in another way: `export OTHER=b NAME=a`, `NAME+=x`, `unset NAME`, or a
-  line inside an `if` or a function
-- a value that runs over several lines
-- a new name, when the file's last line is not finished: a quote that is never closed, or a
-  backslash at its end
+- any other row that starts like `KEY=` or `export KEY=`: one that does something else too
+  (`KEY=a; OTHER=b` or `KEY= OTHER=b`), one whose value goes on in the next row, and one that is
+  part of another name's value or of a here-document
+- a row that changes the name in another way: `export OTHER=b KEY=a`, `KEY+=x`, `unset KEY`,
+  `read KEY`, `for KEY in`, `printf -v KEY`, `${KEY:=x}`, or a line inside an `if` or a function. A
+  word that only looks so, as in `echo KEY=x`, counts too
+- a row that holds the name in a statement of several rows. Shells do not all agree on where a
+  statement such as `OTHER="${A:-it's}"` ends, so it may be one that goes on
+- a new name, when the file's last statement is not finished: a quote or a bracket that is never
+  closed, a backslash at its end, or a here-document
 
-Any other line, however strange, never stops a save. What a line runs is not followed: a file it
-sources, or a name it builds, can still set the name again.
+Any other line, however strange, never stops a save. The new content is checked once more before it
+replaces the file: the only row that sets the name is the new one, or there is none after a removal.
+
+The file is read, never run, so a few lines can still set the name again unnoticed: one that sources
+another file, builds a name or a command (`eval "A=1; KEY=x"`), does arithmetic such as
+`((KEY=1))`, or gives the name to a rarer command, such as `mapfile KEY` or `select KEY in`.
 
 These are left as they are too:
 
 - a `.env` that is a link: the message names the real file, so you can change that one
 - a `.env` that is not a regular file, has a second name (a hard link), or is another account's
 - a `.env` that changed while the key was being saved, in an editor for example
+- a `.env` whose lock file cannot be opened, because it is a folder or a link for example
 
 The new file is written beside the old one, 0600, synced, read back and only then renamed over it,
 so the old key stays until the new one is in place. A caller can add a last check of its own
