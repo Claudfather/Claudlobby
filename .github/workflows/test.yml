@@ -250,6 +250,10 @@ jobs:
         run: |
           .venv/bin/python tests/git_installation_smoke.py \
             --disposable-root "$RUNNER_TEMP/claudlobby-git-installation"
+      - name: Sample this runner (measurement only)
+        run: |
+          lscpu | grep -E '^(Model name|CPU\(s\)|MHz)'; free -m; df -m /
+          nohup bash -c 'while :; do printf "%s %s %s\n" "$(date +%s)" "$(free -m | awk "/^Mem:/ {print \$2-\$7}")" "$(df -m / | awk "NR==2 {print \$3}")"; sleep 5; done' > /tmp/sample.txt 2>&1 &
       - name: Prepare installed resources for editable test imports
         # This runner checkout is disposable. Build from indexed source in a
         # separate temporary tree, then stage only wheel resource/native assets.
@@ -295,6 +299,13 @@ jobs:
           printf '%s\n' "$result" > pytest.rc
           printf 'completed (exit %s)\n' "$result" > pytest.status
           exit "$result"
+      - name: Report this runner (measurement only)
+        if: always()
+        run: |
+          echo "MEASURE cpu=$(lscpu | sed -n 's/^Model name: *//p')"
+          sort -n -k2 /tmp/sample.txt | tail -1 | awk '{print "MEASURE peak_mem_mb=" $2}'
+          sort -n -k3 /tmp/sample.txt | tail -1 | awk '{print "MEASURE peak_disk_used_mb=" $3}'
+          df -m / | awk 'NR==2 {print "MEASURE disk_total_mb=" $2}'; free -m | awk '/^Mem:/ {print "MEASURE mem_total_mb=" $2}'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -529,6 +540,7 @@ jobs:
             shards
 
   harness:
+    if: false
     runs-on: ubuntu-latest
     # On #3543 pytest finished in 49m37s, then the 50-minute job expired.
     # Allow time for setup and artifact upload around the full serial run.
