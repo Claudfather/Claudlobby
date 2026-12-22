@@ -1790,13 +1790,14 @@ mkdir -p "$_CH_BIN"
 _CH_SLUG="$("$VAL_PY" -I -B -c 'import os, sys; sys.path.insert(0, sys.argv[1]); from claudlobby.isolation import transcript_slug; print(transcript_slug(os.path.realpath(sys.argv[2])))' "$VAL_REPO" "$RB_DIR")"
 case "$_OS" in Darwin) _CH_CACHE="$RB_HOME/Library/Caches" ;; *) _CH_CACHE="$RB_HOME/.cache" ;; esac
 _CH_LOGDIR="$_CH_CACHE/claude-cli-nodejs/$_CH_SLUG/mcp-logs-plugin-telegram-telegram"
-# One second in, as a real session names its log seconds after the spawn; the
+# Two seconds in, as a real session names its log seconds after the spawn: this
+# name is cut to its second and must not fall before the spawn marker. The
 # decision file says which fixture this boot's log holds (none: no log at all).
 # Then 2b-bis's production-shaped poller tree, under this process.
 cat > "$_CH_BIN/claude" <<STUB
 #!/bin/bash
 if [ "\${1:-}" = --version ]; then echo '2.1.281 (Claude Code)'; exit 0; fi
-sleep 1
+sleep 2
 _d="\$(cat "$_CH_BIN/decision" 2>/dev/null || true)"
 if [ "\$_d" != none ]; then
     mkdir -p "$_CH_LOGDIR"
@@ -1810,22 +1811,13 @@ cp "$RB_DIR/bot.conf" "$RB_ROOT/bot.conf.pre2423"
 printf 'STARTUP_PROMPT=""\n' >> "$RB_DIR/bot.conf"
 
 _ch_boot() {  # <refused|registered|none> -> boots valrb once; prints the boot's fence token
-    local tok newest
+    local tok
     printf '%s\n' "$1" > "$_CH_BIN/decision"
     rm -f "$RB_DIR/logs/startup.log" "$RB_DIR/state/bot.pid"
     tmux kill-session -t "$RB_SESSION" 2>/dev/null || true
     sleep 0.3
-    # The reader tells a previous session's log from this one's by whole
-    # seconds, so a boot started in the second the boot before it named its log
-    # reads that log as its own (#2450). A boot's checks take any log already on
-    # disk as a previous session's, so each boot starts only once the clock is
-    # past the second the newest one is named for.
-    newest="$(ls "$_CH_LOGDIR" 2>/dev/null | tail -n 1 || true)"
-    newest="${newest:0:19}"
-    newest="${newest//[!0-9]/}"
-    until [ "$(date -u +%Y%m%d%H%M%S)" -gt "${newest:-0}" ]; do sleep 0.1; done
     tok="$(bridge_fence_write "$RB_DIR")"
-    TMPDIR="$RB_ROOT/tmp" BOOT_LOCK_HOLD_S=0 RC_READY_TIMEOUT_S=20 \
+    TMPDIR="$RB_ROOT/tmp" BOOT_LOCK_HOLD_S=0 RC_READY_TIMEOUT_S=20 CHANNEL_DECISION_WAIT_S=1 \
         CLAUDE_BIN="$_CH_BIN/claude" CLAUDE_CONFIG_DIR='' XDG_CACHE_HOME="$RB_HOME/.cache" \
         HOME="$RB_HOME" PATH="$RB_ROOT/bin:$PATH" CLAUDLOBBY_ROOT="$RB_ROOT" PLANE_SOCKET="$RB_PLANE_SOCKET" \
         "$LIB_DIR/start-bot.sh" "$RB_DIR" >"$RB_ROOT/startbot.channel-$1.out" 2>&1 || true
