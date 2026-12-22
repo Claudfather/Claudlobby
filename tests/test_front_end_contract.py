@@ -45,6 +45,7 @@ from claudlobby.plane.owner_setup import managed_setup
 from claudlobby.plane.owner_source import bind_source
 from claudlobby.report_payload import ReportPayload
 from claudlobby.stdio_json import wire as frame_bytes
+from claudlobby.stop_record import write_stop
 from tests import (test_host_install as host, test_owner_computer_run as link_run,
                    test_plane_owner_connected_actions_http as actions_door,
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
@@ -244,7 +245,7 @@ class Team:
         moment.at = NOW
 
 
-#: The computer's live look at each bot's terminal. ``down`` is a bot that is not running: stopped or crashed.
+#: The computer's live look at each bot's terminal. ``down`` is a bot that is not running; its stop record says which kind.
 PANES = [{"fleet": FLEET, "bot": "lead", "status": "up", "lines": "> ", "captured_ago_s": 1.0, "focused": False},
          {"fleet": FLEET, "bot": "engineer", "status": "up", "lines": "Editing contact.html", "captured_ago_s": 1.0,
           "focused": False},
@@ -347,7 +348,8 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
     team.scan(library, model="opus")
     team.work()
     last = team.conn.execute("SELECT max(ingest_seq) FROM ingest_ledger").fetchone()[0]
-    with connected(busy, profile, PANES) as read:
+    panes = list(PANES)
+    with connected(busy, profile, panes) as read:
         ask(read, "a-team-at-work", "summary", "overview", "fleets", *(name + here for name in (
             "channel", "tasks", "identities", "inventory", "org", "utilization", "grid", "presence")),
             "equipment?alias=bot:web-app/engineer", "search?q=form&fleet=web-app", "trust", f"stream?cursor={last - 3}&once=1")
@@ -370,6 +372,20 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         refuse("no-bot-named", "equipment")
         refuse("no-session", "tasks", Authorization=None)
         refuse("another-website", "tasks", Origin="https://other.example.test")
+        for bot in BOTS:
+            folder = busy / "local" / FLEET / "runtime/bots" / bot
+            (folder / "data").mkdir(parents=True)
+            (folder / "bot.conf").write_text(f"BOT_SERVICE=com.example.sample.{bot}\n")
+        refused = busy / "local" / FLEET / "runtime/bots/engineer/data/.signed-out"
+        refused.write_text(f"{NOW - 1200}\n")
+        ask(read, "a-bot-signed-out-of-claude", "presence" + here)
+        panes[:] = [{**pane, "status": "down", "lines": ""} for pane in PANES]  # last: every terminal is gone
+        (folder / "data/.stopped").write_text("half a rec")
+        ask(read, "a-team-that-crashed", "presence" + here)
+        for number, bot in enumerate(BOTS):
+            write_stop(busy / "local" / FLEET / "runtime/bots" / bot, by="operator", reason="Back on Monday.",
+                       request_id=f"stop-{number}", now=NOW - 3600 + number)
+        ask(read, "a-team-stopped-on-purpose", "presence" + here)
         refuse("a-write", "tasks", method="POST")
         refuse("no-such-team", "tasks?fleet=shop")
         with monkeypatch.context() as slow:

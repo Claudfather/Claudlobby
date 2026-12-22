@@ -1,3 +1,8 @@
+### Added — setup says when the computer's Claude sign-in was refused
+
+`provider.state` in `setup/state` is `signed_out`, with `signed_out_since`, when a sign-in is saved and Claude refused a
+bot that uses it. It is `linked` again once a new one is saved.
+
 ### Fixed — setup no longer says "not linked" when it can't tell
 
 When the computer's `.env` was there but couldn't be read, `provider.state` in `setup/state` said `not_linked`. It now

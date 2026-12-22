@@ -793,7 +793,8 @@ class SetupEngine:
         none yet and None where it cannot be read; ``not_started`` beside that None means "can't tell".
         ``provider`` is ``linked`` exactly when a Claude sign-in line is saved on this computer, by the check every sign-in
         attempt already makes (the line's value is never read out); no approval and no attempt's record
-        decides it. It is ``unknown`` when the file is there and cannot be read (``saved_signin``). ``teams`` is a
+        decides it. It is ``unknown`` when the file is there and cannot be read (``saved_signin``),
+        and ``signed_out``, with ``signed_out_since``, when Claude refused a bot that uses it (``computer_signed_out``). ``teams`` is a
         count, not a running state: it is also true mid-Launch, after a failed Launch and after a stop.
         ``provider.link`` is ``available`` on a started Linux computer (phase 1's ``start_state``) with no team
         approval or Launch retained, where Claude is linked with a link approval; ``not_here`` on every other
@@ -816,6 +817,8 @@ class SetupEngine:
         from .owner_source import STARTED, start_state
         from .provider_signin import _TEAM_TABLES, _names, saved_signin, team_retained
         from .team_start import team_state
+        from .sampler import discover_bot_dirs
+        from ..claude_signin import computer_signed_out
         self.store.session(reader)
         package=managed_setup(self.root)
         installation=package.installation
@@ -833,6 +836,7 @@ class SetupEngine:
         provider=saved_signin(self.root)
         linked=provider=="linked"
         signin=self._link_signin_part(replacing=linked)  # linked wins, except over an approval to replace it
+        refused=computer_signed_out(self.root,[path for _,_,path in discover_bot_dirs(self.root)]) if linked else None
         unfinished=launch_unfinished(installation)  # an unreadable record counts: the guide's own view stays
         approved=False
         if not unfinished and fleets is not None:
@@ -847,7 +851,7 @@ class SetupEngine:
         try: start=team_state(self.store.access,installation,live=self.live)
         except (AccessDenied,AccessUnavailable,OSError,ValueError,KeyError,TypeError): start={"state":"unknown"}
         return {"version":1,"revision":package.source_revision,"computer":"started" if started else "not_started",
-            "provider":{"state":provider,"link":link,**({"signin":signin} if signin is not None else {})},
+            "provider":{**({"state":provider} if refused is None else {"state":"signed_out","signed_out_since":refused["since"]}),"link":link,**({"signin":signin} if signin is not None else {})},
             "team":{"state":team,"start":start,"requests_waiting":self._requests_waiting(package),
                     "projects_change":self._projects_change(package)},
             "teams":teams,"bots":[],"helper":{"state":"later" if linked else "asleep"}}

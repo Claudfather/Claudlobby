@@ -176,7 +176,7 @@ SSH route). It is admitted by the
 connected session alone, checked before and after, and it writes nothing. It
 answers
 
-`{"version":1,"revision":<installed source revision>,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked"|"unknown","link":"available"|"not_here"},"team":{"state":"none","start":{"state":"none"}},"teams":<count>|null,"bots":[],"helper":{"state":"asleep"|"later"}}`
+`{"version":1,"revision":<installed source revision>,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked"|"signed_out"|"unknown","link":"available"|"not_here"},"team":{"state":"none","start":{"state":"none"}},"teams":<count>|null,"bots":[],"helper":{"state":"asleep"|"later"}}`
 
 `revision` is the installed source revision, so a view can tell when the
 computer is behind the website. `computer` is `started` for a computer started with
@@ -193,7 +193,10 @@ is never read out, and no approval and no attempt's record decides it. It is
 `unknown` when there is a `.env` and the check cannot read it: one that is not a
 single-link regular file of this user with mode 0600 and at most 64 KiB, that
 changes while read, or that has a line before the sign-in line the check cannot
-read. A screen says it can't tell, and never offers a first sign-in as if none were
+read. It is `signed_out`, with `signed_out_since` beside it (UTC, or null when the
+time can't be read), when a sign-in is saved and Claude refused a bot that uses it,
+with nothing saved in that `.env` since. It comes from the same record as
+`presence`'s `signed_out`. For `unknown`, a screen says it can't tell, and never offers a first sign-in as if none were
 saved. These read as `not_linked`: no `.env`; an empty value
 (`CLAUDE_CODE_OAUTH_TOKEN=`, `''` or `""`); and an API key or Claude's own
 `claude login` files, which are not this line. `provider.link` says whether

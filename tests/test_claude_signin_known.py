@@ -32,6 +32,34 @@ def test_a_link_in_its_place_is_not_a_missing_sign_in(tmp_path):
     assert saved_signin(tmp_path) == "unknown"
 
 
+def test_the_computer_says_signed_out_when_a_bot_that_uses_its_sign_in_was_refused(link_signin):  # noqa: F811
+    link, bots = link_signin, link_signin.access.root / "local/shop/runtime/bots"
+    link.env.write_text(SAVED)
+    os.utime(link.env, (100, 100))
+
+    def refused(name, since):
+        (bots / name / "data").mkdir(parents=True)
+        (bots / name / "bot.conf").write_text(f"BOT_SERVICE=com.example.{name}\n")
+        (bots / name / "data/.signed-out").write_text(since)
+
+    def provider():
+        found = link.engine.state(link.reader)["provider"]
+        return found["state"], found.get("signed_out_since", "left out")
+    refused("own", "1791578000\n")
+    (bots / "own/.env").write_text(SAVED)
+    (bots / "own/.env").chmod(0o600)
+    os.utime(bots / "own/.env", (100, 100))
+    assert provider() == ("linked", "left out"), "that bot has a sign-in of its own"
+    refused("damaged", "soon")
+    assert provider() == ("signed_out", None)
+    refused("lead", "1791578400\n")
+    assert provider() == ("signed_out", "2026-10-09T20:40:00Z")
+    os.utime(link.env)  # a new one is saved
+    for name in ("damaged", "lead"):
+        os.utime(bots / name / "data/.signed-out", (200, 200))
+    assert provider() == ("linked", "left out")
+
+
 def test_a_replacing_sign_in_is_found_again_while_the_old_one_is_saved(link_signin, monkeypatch):  # noqa: F811
     monkeypatch.setattr(owner_setup, "_linux", lambda: True)
     link = link_signin
