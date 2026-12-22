@@ -29,6 +29,10 @@ env:
   # and a full run holds three, the two shards and harness-macos.
   TEST_SPLITS: "4"
   MACOS_TEST_SPLITS: "2"
+  # GitHub discards each runner, so a passed session leaves its temporary files
+  # for that instead of deleting them one by one (tests/conftest.py). The pytest
+  # job still deletes them.
+  CLAUDLOBBY_TEST_DISPOSABLE_HOST: "1"
 
 # Linux 3.10 runs on every PR and push to main. macOS 3.11 runs on ready PRs
 # with changes outside the docs-only paths, on PRs with the macos-on-draft
@@ -133,6 +137,10 @@ jobs:
     # 3.11 on macOS (#1945).
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    env:
+      # Deleting the files fails the run when a test left some that cannot be
+      # deleted. This job has no one waiting on it, so it keeps that check.
+      CLAUDLOBBY_TEST_DISPOSABLE_HOST: "0"
     steps:
       - uses: actions/checkout@v4
         with:
