@@ -181,7 +181,8 @@ the CLI, needs owner recovery.
 carrier. Status replies carry `"retryable": true` only when the attempt ended
 `needs_attention` with reason `timeout`, or `cancelled` with reason
 `effect_uncertain` (an explicit cancel, or the drain of a lost or idle
-conversation), its record says no code reached the CLI
+conversation) or `service_stopped` (the process running a link sign-in was told
+to stop, as when its tab closes), its record says no code reached the CLI
 (the host commits that before it types a code; a row from before that column
 existed never qualifies), fewer than ten attempts exist for the approval, and no
 worker of it is alive in the answering process. A worker writes its terminal row
