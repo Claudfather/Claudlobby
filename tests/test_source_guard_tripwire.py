@@ -91,7 +91,6 @@ _BLESSED_RAW_READS = {
     ("composer.py", "access_path.read_text()"),
     ("composer.py", "json.loads(access_path.read_text())"),
     ("composer.py", "int_path.read_text()"),
-    ("composer.py", "dotenv.read(env_path)"),
     # The selected account's settings.json supplies only enabledPlugins keys.
     # Compose validates it as a string-to-bool map, then sets each key's value
     # from this bot's selected equipment; the account's bools are not grants,
