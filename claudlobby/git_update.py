@@ -93,7 +93,8 @@ def _valid_edit(edit):
     else:
         shape = valid_mission_target(mission_target(edit)) and set(edit) - {"target"} == _MISSION_EDIT
         digests = ("source", "proposed", "instructions", "snapshot", "review")
-        texts = ("fleet", "authority", "mission")
+        texts = ("fleet", "authority")
+        shape = shape and isinstance(edit["mission"], str)  # empty: no mission
     return (shape and all(isinstance(edit[key], str) and _SHA.fullmatch(edit[key]) for key in digests)
             and all(isinstance(edit[key], str) and edit[key] for key in texts))
 

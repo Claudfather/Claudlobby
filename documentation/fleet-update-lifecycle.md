@@ -208,6 +208,22 @@ the earlier status protocol until they opt in.
    reaches every member on their next session. A personal mission changes only that member's
    instructions. The manager's longer charter in `mission_file` stays intact.
 
+#### Go back to an earlier mission
+
+The host keeps every mission a change replaces, so a change can be taken back at any time, also after
+later updates. `claudlobby --fleet sample config mission history --team --json` lists the current mission
+and the earlier ones, newest first, with who changed each and when. A text with neither was not set by
+one of these changes: the team started with it, or somebody wrote it in the team file. `changed_in_file`
+says that the current text was written there too.
+
+Preview and recompose as above, with `--earlier ID` in place of `--mission TEXT`, where `ID` is the
+text's `id` in that list. Going back is a change like any other, so it can be taken back too. An earlier
+text returns whole, even one longer than the 2,000 characters a typed mission may have, and going back
+to an empty one leaves the team or member with no mission.
+
+The texts stay on the host, in `state/mission-texts/`, readable only by the account that runs the fleet.
+Missions replaced before this was added were not kept.
+
 Mission editing is available on the command line (`claudlobby config mission ...`). The
 website's connections, both the HTTPS connection and the SSH carrier, refuse every
 `mission-*` operation with 403, until the workspace carries instruction edits as runs the

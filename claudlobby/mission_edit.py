@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from pathlib import Path
+import re
 import stat
 import subprocess
 from uuid import uuid4
 
 import yaml
 
+from . import mission_texts
 from .active_config import read_current_config
 from .config import load_fleet_snapshot
 from .git_update import (
@@ -57,10 +59,29 @@ def replace_mission(content, mission, target=ENGINEER):
     return _splice_mission(content, mission, _member(target))
 
 
-def _splice_mission(content, mission, member):
-    if (not isinstance(mission, str) or not mission.strip() or len(mission) > 2000
-            or not mission.isprintable() or len(mission.splitlines()) != 1):
+def _typed(mission):
+    """A mission a person types: a goal's rule (``team_start._one_paragraph``), with spaces allowed at the
+    ends. A text this computer already had is not held to it: it was accepted once."""
+    from .plane.team_start import _one_paragraph
+
+    if not isinstance(mission, str) or len(mission) > 2000 or not _one_paragraph(mission.strip()):
         raise MissionError("Enter a single paragraph of up to 2000 printable characters.")
+    return mission
+
+
+#: What JSON writes as it is and YAML would refuse or read as a line break.
+_ESCAPED = re.compile("[\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff]")
+
+
+def _quoted(mission):
+    """One double-quoted YAML scalar on one line."""
+    return _ESCAPED.sub(lambda char: f"\\u{ord(char[0]):04x}", json.dumps(mission, ensure_ascii=False))
+
+
+def _splice_mission(content, mission, member):
+    """An empty mission is written as an empty text, which reads as none."""
+    if not isinstance(mission, str):
+        raise MissionError("The mission must be a text field.")
     try:
         text = content.decode()
         keys = ("fleet",) if member is None else ("fleet", "bots", member)
@@ -74,7 +95,7 @@ def _splice_mission(content, mission, member):
             parent = parent[key]
         parent["mission"] = mission
         scalar = _key(node, "mission")
-        quoted = json.dumps(mission, ensure_ascii=False)
+        quoted = _quoted(mission)
         if scalar is not None:
             if not isinstance(scalar, yaml.ScalarNode):
                 raise MissionError("The mission must be a text field.")
@@ -134,6 +155,27 @@ def read_mission(package, fleet, target=None):
     targets = ["team", *("bot:" + name for name in sorted(team.bots))]
     selected = target if target is not None else (ENGINEER if ENGINEER in targets else "team")
     return {"mission": _mission(team, _member(selected)), "target": selected, "targets": targets}
+
+
+def mission_history(package, fleet, target=None):
+    """The current mission and the ones before it, newest first (``mission_texts.texts``).
+
+    ``changed_in_file``: the current text is not the last one a kept change wrote, so somebody wrote it in
+    the team file; when is not known."""
+    current = read_mission(package, fleet, target)
+    earlier = mission_texts.texts(package.installation, fleet, current["target"])
+    return {**current, "changed_in_file": bool(earlier) and earlier[0]["mission"] != current["mission"], "texts": earlier}
+
+
+def _wanted(package, fleet, mission, earlier, target):
+    """The text to set: the one a person typed, or the kept one ``earlier`` names."""
+    if earlier is None:
+        return _typed(mission)
+    _member(target)
+    for kept in mission_texts.texts(package.installation, fleet, target):
+        if kept["id"] == earlier:
+            return kept["mission"]
+    raise MissionError("This computer has no earlier mission with that identifier for this team or member.")
 
 
 def _id(value):
@@ -210,17 +252,19 @@ def _review(package, fleet, mission, request_id, authority, target):
     # A custom template can show the proposed words without reading this field.
     # Verify its substitution with a distinct in-memory value, never published.
     probe = None
-    if (paths.overlay_templates / "claude.md.j2").is_file():
+    # Instructions show a mission without the space around it.
+    shown = mission.strip()
+    if shown and (paths.overlay_templates / "claude.md.j2").is_file():
         # Same length, distinct first character, stable across case transformations.
-        marker = ("^" if mission.startswith("~") else "~") * len(mission)
-        probe = (marker, _load(path, _splice_mission(content, marker, member), item["projects"]))
+        marker = ("^" if shown.startswith("~") else "~") * len(shown)
+        probe = (marker, _load(path, _splice_mission(content, mission.replace(shown, marker, 1), member), item["projects"]))
     for name in recipients:
         prior = compose_claude_md(current_team.bots[name], current_team, paths)
         output = str(paths.bot_runtime(name) / "CLAUDE.md")
         if _digest(prior.encode()) != published.get(output, {}).get("sha256"):
             raise MissionError("The team has unpublished instruction changes. Review those before recomposing.")
         proposed = compose_claude_md(new.bots[name], new, paths)
-        if not _renders_mission(proposed, mission, probe, name, paths):
+        if not _renders_mission(proposed, shown, probe, name, paths):
             raise MissionError("The selected template does not render the proposed mission.")
         hashes[name] = _digest(proposed.encode())
         if prior != proposed:
@@ -236,7 +280,8 @@ def _review(package, fleet, mission, request_id, authority, target):
              "request_id": request_id, "review": review}, {**intent, "review": review})
 
 
-def preview_mission(package, fleet, mission, *, target=ENGINEER):
+def preview_mission(package, fleet, mission=None, *, earlier=None, target=ENGINEER):
+    mission = _wanted(package, fleet, mission, earlier, target)
     return _review(package, fleet, mission, str(uuid4()), _OPERATOR, target)[0]
 
 
@@ -259,24 +304,37 @@ def _mission_refusal(code, detail=None):
     return MissionError(detail if code == "conflict" else _MISSION_REFUSALS[code])
 
 
-def recompose_mission(package, fleet, mission, request_id, review, *, target=ENGINEER):
+def recompose_mission(package, fleet, mission, request_id, review, *, earlier=None, target=ENGINEER):
     """Accept the reviewed source under the updater's single writer lock."""
+    mission, replaced = _wanted(package, fleet, mission, earlier, target), None
+
     def replay(existing):
-        if (mission_target(existing) != target or existing["review"] != review or not isinstance(mission, str)
+        if (mission_target(existing) != target or existing["review"] != review
                 or existing.get("mission_digest") != _digest(mission.encode())):
             raise MissionError("The operation identifier belongs to another preview.")
         return public_mission_outcome(existing)
 
     def reviewed(authority):
+        nonlocal replaced
         preview, intent = _review(package, fleet, mission, request_id, authority, target)
         if preview["review"] != review:
             raise MissionError("The declaration or approval changed. Preview the current mission again.")
         if not preview["changed"]:
             raise MissionError("This mission is already set.")
+        replaced = preview["old"]
         return intent
 
+    @contextmanager
+    def keeping():
+        try:
+            mission_texts.keep(package.installation, request_id, fleet=fleet, target=target, before=replaced,
+                               after=mission, by=_OPERATOR)
+        except (OSError, ValueError, KeyError, TypeError, UpdateError) as exc:
+            raise MissionError("The current mission could not be kept, so nothing was changed.") from exc
+        yield
+
     return _apply_reviewed(package, fleet, request_id, reviewed=reviewed, replay=replay, authorize=lambda: _OPERATOR,
-                           guard=nullcontext, status=mission_status, refuse=_mission_refusal)
+                           guard=keeping, status=mission_status, refuse=_mission_refusal)
 
 
 def _apply_reviewed(package, fleet, request_id, *, reviewed, replay, authorize, guard, status, refuse):
