@@ -626,7 +626,7 @@ def main(argv=None) -> int:
         _report("connector_npx_fallback" if launch.how == "npx" else "connector_uvx_fallback", entry,
                 f"{entry.server} starts through {launch.how} "
                 f"({launch.spec or 'no package'}: {launch.reason}).",
-                "Run `claudlobby host cache warm`; the daily reload also runs it."
+                "Run `claudlobby host cache warm`; the daily connector-copies job also runs it."
                 if launch.reason in WARM_FIXES else
                 f"It keeps {launch.how}, which works but leaves {_RESIDENT[launch.how]} "
                 "resident beside it.",

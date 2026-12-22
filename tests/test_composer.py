@@ -453,6 +453,7 @@ def _expected_default_fleet_ops_allow() -> list[str]:
         "Bash(claudlobby --json fleet start --workers)",
         "Bash(claudlobby --json fleet stop --workers)",
         "Bash(claudlobby --json fleet restart --workers)",
+        "Bash(claudlobby --json fleet stop --workers --now)",
         "Bash(claudlobby --json bot session solo)",
         "Bash(claudlobby --json bot logs solo)",
         "Bash(claudlobby --json bot logs solo --lines *)",
@@ -544,6 +545,11 @@ class TestComposeSettingsLocal:
         assert "Bash(claudlobby --json bot compact worker)" in lead_grants
         assert "Bash(claudlobby --json bot stop worker --reason *)" in lead_grants
         assert "Bash(claudlobby --json bot stop lead --reason *)" not in lead_grants
+        stops_now = [g for g in lead_grants if "stop" in g and "--now" in g]
+        assert stops_now == ["Bash(claudlobby --json fleet stop --workers --now)",
+                             "Bash(claudlobby --json bot stop worker --now)",
+                             "Bash(claudlobby --json bot stop worker --now --reason *)"]
+        assert not any("--now" in g for g in worker_grants)
         assert "Bash(claudlobby --json fleet notify --level * --event * --message *)" in lead_grants
         assert "Bash(claudlobby --json bot handoff lead)" not in lead_grants
         assert "Bash(claudlobby --json bot restart worker)" in worker_grants
@@ -4936,7 +4942,7 @@ class TestPerOrgGitCredentialRouting:
     is no most-specific-wins rule. `useHttpPath` is a fourth line but is not one
     of the three; see its own test for what it does and does not do.
 
-    Spec: documentation/plans/2026-07-27-per-org-git-credential-routing.md
+    Spec: documentation/plans/archive/2026-07-27-per-org-git-credential-routing.md
     """
 
     def _render(self, tmp_path, monkeypatch, creds=None, bot=None):

@@ -8,10 +8,11 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from claudlobby.plane.owner_access import AccessDenied, OwnerAccess, PrincipalRef
+from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess, PrincipalRef
 from claudlobby.plane.owner_browser import create_owner_browser_app
 from claudlobby.plane.owner_source import bind_source
 from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
+from tests.connected_session import answered_unread
 from tests.deadline_clock import bounded, move_clock, status
 from tests.test_plane_two_fleets import _Sampler, _seed
 from tests.test_plane_workspace_assertion import profile
@@ -98,6 +99,22 @@ def test_preflight_native_owner_required_and_no_mutation(http):
         assert client.options("/api/owner/workspace/challenge", headers=headers).status_code == 403
     with sqlite3.connect(http[1].path) as conn:
         assert conn.execute("SELECT count(*) FROM workspace_challenges").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("path", ["challenge", "stage"])
+@pytest.mark.parametrize("why,status", [("stranger", 403), ("revoked owner", 403), ("source unavailable", 503)])
+def test_a_refusal_comes_before_the_body_is_read(http, monkeypatch, path, why, status):
+    app, store, identity, _, _ = http
+    if why == "stranger":
+        identity[0] = PrincipalRef(OWNER.namespace, "1002")
+    elif why == "revoked owner":
+        store.revoke_owner(expected_revision=store.current_grant().revision)
+    else:
+        def unavailable():
+            raise AccessUnavailable()
+        monkeypatch.setattr(app.workspace_bootstrap, "_setup_source", unavailable)
+    assert answered_unread(app, "/api/owner/workspace/" + path, [(b"host", b"host.example.test"),
+        (b"origin", PLANE.encode()), (b"content-type", b"application/json"), (b"x-claudlobby-owner", b"1")]) == status
 
 
 def test_methods_preserved(http):

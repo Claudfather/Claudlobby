@@ -763,7 +763,7 @@ def test_without_openssl_a_signing_key_is_unknown(service, fake, monkeypatch):  
 @pytest.fixture
 def sourced(service, estate):  # noqa: F811
     """Check one service's key with the bot's levels in a real .env file: each
-    value quoted as ``dotenv.format_file`` writes it, except those given here,
+    value quoted as ``shlex.quote`` writes it, except those given here,
     which are written as they stand."""
     def check(case, extra="", **written):
         service(case, run=False)

@@ -512,7 +512,9 @@ def test_add_and_remove_through_the_updater(tmp_path, monkeypatch, scratch_plane
         # A request id is never replayed.
         _refused("preview_lapsed", edit.apply_projects, package, "sample", preview["change"], preview["request_id"],
                  preview["review"], authorize=lambda: LABEL)
-        record = read_update(host.installation)["mission_edit"]
+        record = read_update(host.installation)
+        assert "connectors" not in record  # a reviewed edit changes no server: nothing is downloaded
+        record = record["mission_edit"]
         assert record["authority"] == LABEL and set(record) == {
             "kind", "fleet", "snapshot", "source", "proposed", "change", "authority", "review"}
         host.run_job()
