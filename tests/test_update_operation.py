@@ -2,6 +2,7 @@
 from copy import deepcopy
 import os
 import shutil
+import signal
 import socket
 import tempfile
 from pathlib import Path
@@ -629,6 +630,42 @@ def test_failed_consumer_keeps_committed_configuration_and_other_consumers_resto
     assert result["phase"] == "done"
 
 
+@pytest.fixture
+def ended():
+    """SIGTERM raises here, instead of ending the test run as it ends a stage."""
+    class Ended(BaseException):
+        pass
+
+    def end(*_):
+        raise Ended()
+    previous = signal.signal(signal.SIGTERM, end)
+    yield Ended
+    signal.signal(signal.SIGTERM, previous)
+
+
+@pytest.mark.parametrize("field, first", [("stop", "timer"), ("restore", "recorder")])
+def test_an_ended_stage_first_finishes_the_unit_it_is_at(monkeypatch, ended, field, first):
+    """#3529: a row saved as pending is only looked at again, so a stop or a start cut off would never be made."""
+    data = record()
+    if field == "restore":
+        data.update(phase="restore", config_committed=True)
+    store = Store(data)
+    monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: (
+        data["candidate_config"] if field == "restore" else {"fingerprint": "previous"}))
+    monkeypatch.setattr(operation, "read_rendered", lambda *_: SimpleNamespace(check_inputs=lambda: None))
+
+    def unit(store, key, *_):
+        for said in ("pending", "done"):
+            current = store.load()
+            current["consumers"][key][field] = said
+            store.save(current)
+            signal.raise_signal(signal.SIGTERM)
+    monkeypatch.setattr(operation, {"stop": "quiesce_consumer", "restore": "restore_consumer"}[field], unit)
+    with pytest.raises(ended):
+        getattr(operation, {"stop": "quiesce_operation", "restore": "restore_operation"}[field])(store, SessionAdapter())
+    assert {key: row[field] for key, row in store.record["consumers"].items() if field in row} == {first: "done"}
+
+
 def _with_owner_and_view():
     """The record with the host's owner and view services, declared as the composer writes them."""
     data = record()
@@ -1045,6 +1082,22 @@ def test_initialize_unknown_registry_is_reobserved_without_new_scan(initial_stor
             operation._initialize_identities(store, rendered)
         assert store.load()["initialization"]["registry"]["state"] == "pending"
     assert calls == ["scan", "read"]
+
+
+def test_an_ended_first_registry_scan_is_finished_first(initial_store, monkeypatch, ended):
+    """#3529: the scan is sent once, so one cut off would leave the first install with nothing to read."""
+    from claudlobby import resources
+    store, sent = initial_store, []
+    store.record["initialization"] = {}
+    monkeypatch.setattr(resources, "get_resources", lambda **_: object())
+
+    def scan(*_args, **_kwargs):
+        signal.raise_signal(signal.SIGTERM)
+        sent.append(store.load()["initialization"]["registry"])
+    monkeypatch.setattr(operation, "scan_registry", scan)
+    with pytest.raises(ended):
+        operation._initialize_identities(store, SimpleNamespace())
+    assert sent == [{"state": "pending"}]
 
 
 def test_initialize_quiet_has_no_current_snapshot_or_database(initial_store, monkeypatch):

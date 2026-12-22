@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -13,6 +14,7 @@ import time
 
 import pytest
 
+from claudlobby import git_update
 from claudlobby.installation import install_launcher, install_updater
 from claudlobby.git_update import UpdateError, UpdateStore, read_update
 from tests.conftest import constructed_env
@@ -712,14 +714,14 @@ store.__exit__()
         assert outcome.returncode != 0 and "parent" in outcome.stderr
 
 
-def _runner_source(installation, commit):
+def _runner_source(installation, commit, *, entry=None, quiet_read=""):
     root = Path(__file__).resolve().parents[1]
     package = installation.source / "claudlobby"
     for name in ("git_update.py", "supervision_runtime.py"):
         shutil.copy2(root / "claudlobby" / name, package / name)
     (package / "_runtime_scripts/supervisor.sh").write_text(
-        'svc_activation_quiet() { printf "inactive\\tcgroup-empty\\n"; }\n')
-    entry = '''import json,pathlib,sys
+        f'svc_activation_quiet() {{\n{quiet_read}printf "inactive\\tcgroup-empty\\n"\n}}\n')
+    entry = entry or '''import json,pathlib,sys
 from .git_update import UpdateStore,_verify_inherited_lock
 from .installation import read_installation
 VERSION = "OLD"
@@ -822,12 +824,11 @@ def test_independent_quiet_rechecks_added_consumer_absence(update, monkeypatch, 
                 _independent_quiet(store)
             assert store.load()["quiet"] == {}
         else:
-            run, seen = subprocess.run, []
-            monkeypatch.setattr(subprocess, "run", lambda *args, **options: seen.append(options) or run(*args, **options))
+            seen = _limits(monkeypatch)
             _independent_quiet(store)
             assert store.load()["quiet"]["example.service"]["identity"] == record["scope"]["example.service"]
             # The bots are down here: a slow native read must not end the run (#3529).
-            assert seen and not any(options.get("timeout") for options in seen)
+            assert seen and not any(limit for _, limit in seen)
 
 
 def test_runner_waits_for_previously_admitted_start_before_quiescing(update, monkeypatch):
@@ -2291,11 +2292,11 @@ def test_a_clean_up_that_cannot_be_done_leaves_the_update_finished(update, monke
     import signal
     from claudlobby import git_update as updater
     installation, source = _done_with_candidate(update, monkeypatch)
-    said = "candidate checkout has changed; leave its files intact"
+    said = ": candidate checkout has changed; leave its files intact"
     if cause == "changed":
         (source / "foreign.txt").write_text("retain")
     else:
-        said = "the run was ended from outside (SIGTERM)"
+        said = "."
         def ended(*_args):
             if signal.getsignal(signal.SIGTERM) in (signal.SIG_DFL, signal.SIG_IGN, None):
                 raise UpdateError("no handler")  # the signal would end the test run itself
@@ -2309,11 +2310,19 @@ def test_a_clean_up_that_cannot_be_done_leaves_the_update_finished(update, monke
     assert "stopped" not in shown and set(shown["update"]) <= updater._LEGACY_FIELDS
     message = shown["finished"]["message"]
     assert message.startswith("The update is done and has started the team again. Its temporary folder, <data root>/")
-    assert f"/{source.name}, is still there: {said}" in message and message.endswith(". The next update removes it first.")
-    assert message in capsys.readouterr().err
+    assert f"/{source.name}, is still there{said}" in message and message in capsys.readouterr().err
     monkeypatch.undo()
-    (source / "foreign.txt").unlink(missing_ok=True)
-    with UpdateStore(installation) as store:  # as the next update does before it prepares
+    if cause == "changed":  # the next update refuses too, as it does before it prepares, until a person runs the command
+        with UpdateStore(installation) as store, pytest.raises(UpdateError, match="candidate checkout has changed"):
+            updater.cleanup_candidate(store)
+        assert (source / "foreign.txt").exists()
+        assert "The next update refuses for the same reason until the folder is gone." in message
+        subprocess.run(shlex.split(message.split("To remove it with all that is in it: ")[1]), check=True,
+                       capture_output=True, timeout=30)
+        assert not source.exists() and "finished" not in updater.status_view(read_update(installation))
+    else:
+        assert message.endswith("is still there. The next update removes it first.")
+    with UpdateStore(installation) as store:
         assert updater.cleanup_candidate(store)["candidate_cleaned"]
     assert not source.exists() and "finished" not in updater.status_view(read_update(installation))
 
@@ -2332,7 +2341,7 @@ def test_a_run_cut_off_after_its_update_finished_leaves_it_finished(update, monk
     assert _events(installation) == _posted(installation) == []
 
 
-def test_a_finished_update_whose_run_failed_later_never_reads_as_stopped():
+def test_a_finished_update_whose_run_failed_later_never_reads_as_stopped(tmp_path):
     """#3529: a record an older updater left: `done`, every unit restored, and yet an `unfinished` outcome."""
     from claudlobby import git_update as updater
     record = _progress_record()
@@ -2340,14 +2349,15 @@ def test_a_finished_update_whose_run_failed_later_never_reads_as_stopped():
         row.update(stop="done", restore="done")
     record["runner_progress"].pop("wait")
     record.update(phase="done", health_errors={}, maintenance=False, config_committed=True, git_complete=True,
-                  data_root="/data", candidate_source="/data/work/candidate-1", job_outcome={
+                  data_root=str(tmp_path), candidate_source=str(tmp_path / "candidate-1"), job_outcome={
                       "attempt": 2, "at": 135, "result": "unfinished"})
+    (tmp_path / "candidate-1").mkdir()
     record["job_dispatch"]["state"] = "finished"
     assert updater.stopped_view(record) is None and updater._bots_down(record) == ""
     assert updater._unfinished_text("/data", record, UpdateError("Git observation or cutover did not complete")) is None
     shown = updater.status_view(record)
     assert "stopped" not in shown and shown["finished"] == {"message": (
-        "The update is done and has started the team again. Its temporary folder, <data root>/work/candidate-1, "
+        "The update is done and has started the team again. Its temporary folder, <data root>/candidate-1, "
         "is still there. The next update removes it first.")}
 
 
@@ -2355,7 +2365,11 @@ def test_a_run_that_left_a_unit_down_is_one_plane_event(update, monkeypatch):
     from claudlobby import git_update as updater
     installation, _ = _notice_job(update, monkeypatch,
                                   'record.update(phase="done", health_errors={"example.service": "/home/x: not ready"})')
+    record_event, told = updater._record_event, []
+    monkeypatch.setattr(updater, "_record_event",
+                        lambda *args: (told.append(len(_posted(installation))), record_event(*args)))
     updater._run_native_update(installation)
+    assert told == [1]  # the alert goes out first: the computer may be shutting down
     assert [event["reason"] for event in _events(installation)] == ["The update left 1 unit unhealthy: example.service"]
 
 
@@ -2392,20 +2406,27 @@ def test_the_dispatch_after_a_killed_run_records_its_one_event(update, monkeypat
         assert store.load()["runner_progress"]["prior_error"]["attempt"] == 2
 
 
+def _limits(monkeypatch):
+    """Every command started from now on, with the time limit it was given."""
+    seen = []
+    class Recorded(subprocess.Popen):
+        def communicate(self, input=None, timeout=None):
+            seen.append((self.args, timeout))
+            return super().communicate(input, timeout)
+    monkeypatch.setattr(subprocess, "Popen", Recorded)
+    return seen
+
+
 def test_the_updaters_local_commands_run_to_their_end(update, monkeypatch):
     """#3529: a slow computer is not a broken checkout. Every Git command shares one set of flags."""
     from claudlobby import git_update as updater
     from claudlobby.installation import _GIT_FLAGS, _managed_git_flags
     installation, _, _, _ = update
-    run, seen = subprocess.run, []
-    def record(command, **options):
-        seen.append((command, options))
-        return run(command, **options)
-    monkeypatch.setattr(subprocess, "run", record)
+    seen = _limits(monkeypatch)
     updater._head(installation)
     updater._git(installation, "rev-parse", "HEAD")
     updater.run_dependency_command([sys.executable, "-c", ""])
-    assert len(seen) == 6 and not any(options.get("timeout") for _, options in seen)
+    assert len(seen) == 6 and not any(limit for _, limit in seen)
     assert all(tuple(command[1:len(_GIT_FLAGS) + 1]) == _GIT_FLAGS for command, _ in seen[:5])
     assert "core.fsmonitor=false" in _GIT_FLAGS and tuple(_managed_git_flags()[:len(_GIT_FLAGS)]) == _GIT_FLAGS
 
@@ -2420,10 +2441,11 @@ def test_an_ordinary_command_ends_a_stuck_git_after_15_s(update, monkeypatch):
         limits.append(options.get("timeout"))
         raise subprocess.TimeoutExpired(command, options.get("timeout"))
     monkeypatch.setattr(subprocess, "run", stuck)
-    for check in (installation.preflight, lambda: get_resources(installation=installation)):
+    for check in (installation.preflight, lambda: get_resources(installation=installation),
+                  lambda: get_resources(installation=installation, limit=None)):  # the last as a stage calls it
         with pytest.raises(InstallationError, match="^explicit installation Git checkout is unavailable$"):
             check()
-    assert limits == [15, 15]
+    assert limits == [15, 15, None]
 
 
 def test_a_reason_in_several_lines_is_kept_whole(update):
@@ -2435,6 +2457,15 @@ def test_a_reason_in_several_lines_is_kept_whole(update):
         updater._head(installation)
     said = updater._reason({}, refused.value)
     assert said.startswith("managed source is dirty; leave these paths unchanged: ?? left.txt") and said.count("dirty") == 1
+
+
+def test_a_failed_pip_keeps_its_own_error():
+    from claudlobby import git_update as updater
+    wrote = "Looking in links\nERROR: No access to https://user:hunter2@example.invalid/simple\nnote: read the log"
+    with pytest.raises(UpdateError, match="dependency preparation or rebuild refused") as refused:
+        updater.run_dependency_command([sys.executable, "-c", f"raise SystemExit({wrote!r})", "-m", "pip", "install"])
+    assert ("; caused by pip exited 1: ERROR: No access to https://[redacted]@example.invalid/simple (at "
+            in updater._reason({}, refused.value))
 
 
 def test_a_refused_git_command_keeps_what_git_wrote(update):
@@ -2506,39 +2537,195 @@ def _all_gone(pids):
     return False
 
 
-@pytest.mark.parametrize("ending", ["SIGTERM", "limit"])
-def test_nothing_a_stage_started_outlives_the_end_of_its_run(update, monkeypatch, tmp_path, ending):
-    """#3529: a stage's native calls run in sessions of their own, so ending the stage alone leaves them."""
+_HELD_ENTRY = '''import pathlib,time
+from .git_update import UpdateStore,undivided
+from .installation import read_installation
+HOLD=pathlib.Path("@HOLD@")
+VERSION = "OLD"
+def held(name):
+    if (HOLD/"at").read_text()==name:
+        (HOLD/"held").touch()
+        while not (HOLD/"release").exists():
+            time.sleep(0.02)
+def main(args):
+    directory,stage,fd,parent,request,*_=args
+    store=UpdateStore.from_parent(read_installation(pathlib.Path(directory)),fd=int(fd),parent_pid=int(parent),request_id=request)
+    record=store.load(); row=record["consumers"]["bot.service"]; bot=HOLD/"bot"
+    field={"quiesce":"stop","restore":"restore"}.get(stage)
+    if field is None:
+        held(stage)
+    elif row.get(field)!="done":
+        with undivided():  # as the real stages do: a pending row is only looked at again
+            if row.get(field) is None:
+                row[field]="pending"; store.save(record)
+                held(stage)
+                bot.unlink() if stage=="quiesce" else bot.touch()
+            if bot.exists() is (stage=="quiesce"):
+                raise SystemExit("the bot's "+stage+" is still pending")
+            row[field]="done"; store.save(record)
+    if stage=="quiet":
+        record["quiet"]={key:{"identity":value,"evidence_sha256":"c"*64} for key,value in record["scope"].items()}
+    elif stage=="publish":
+        record.update(phase="restore",maintenance=False,config_committed=True)
+    elif stage=="restore":
+        record.update(phase="done",health_errors={})
+    store.save(record)
+    store.__exit__()
+    return 0
+'''
+
+
+def _held_update(update, monkeypatch, tmp_path, at):
+    """A whole update of one running bot, whose job waits at `at`: a stage, the quiet check's native read, or one of
+    the updater's Git commands. `held` says that it is there, `release` lets it go on, `bot` is there while the bot runs.
+    """
+    from claudlobby import git_update as updater
+    installation, _, _, commit = update
+    hold = tmp_path / "hold"
+    hold.mkdir()
+    (hold / "at").write_text(at)
+    (hold / "bot").touch()
+    (installation.source / "claudlobby/_runtime_scripts").mkdir(parents=True, exist_ok=True)
+    _, target = _runner_source(installation, commit, entry=_HELD_ENTRY.replace("@HOLD@", str(hold)), quiet_read=(
+        f'if [ "$(cat "{hold}/at")" = svc_activation_quiet ]; then\n    : > "{hold}/held"\n'
+        f'    while [ ! -e "{hold}/release" ]; do sleep 0.05; done\nfi\n'))
+    with UpdateStore(installation) as store:
+        record = prepare(store, target, consumers={"bot.service": {"intent": {
+            "installed": [{"path": str(installation.data_root / "bot.service")}], "disposition": "running",
+            "bot_binding": ["/example/bot", "worker", "/example"]}}})
+        record.update(phase="quiesce", job_dispatch={"state": "pending", "attempt": 1})
+        store.save(record)
+        (store.state / "runtime-use.lock").touch()
+        jobs, _ = _bound_native_job(store)
+    jobs.verify_update_job_runner = lambda *_args, **_kwargs: {"native_member": True}
+    monkeypatch.setattr(updater, "_retained_job", lambda _: (jobs, installation, object()))
+    monkeypatch.setattr(updater, "_send_notice", lambda *_args: ("carrier_accepted", "1"))
+    if at.startswith("git "):
+        script = hold / "hold.sh"
+        script.write_text(f'#!/bin/sh\n: > "{hold}/held"\nwhile [ ! -e "{hold}/release" ]; do sleep 0.05; done\ncat\n')
+        script.chmod(0o755)
+        # The merge writes the stage entry; the refresh reads a file that changed since the index was written.
+        side, path = ("smudge", "update_entry.py") if at == "git merge" else ("clean", "__init__.py")
+        _run(["git", "-C", installation.source, "config", f"filter.hold.{side}", str(script)], tmp_path)
+        (installation.source / ".git/info").mkdir(exist_ok=True)
+        (installation.source / ".git/info/attributes").write_text(f"claudlobby/{path} filter=hold\n")
+        if side == "clean":
+            os.utime(installation.source / "claudlobby" / path, (1, 1))
+    return installation, hold
+
+
+def _continue(installation):
+    from claudlobby import git_update as updater
+    with UpdateStore(installation) as store:  # the lock is free
+        record = store.load()
+        record["job_dispatch"] = {"state": "pending", "attempt": 2}
+        store.save(record)
+    return updater._run_native_update(installation)
+
+
+def _index_files(installation):
+    return sorted(path.name for path in (installation.source / ".git").glob("index*"))
+
+
+#: The stages before any bot is stopped: those of the command that starts an update, and a sealed host's
+#: conversion-check. The job runs every other, a new one too. Ending `connectors`, which can run long, is in
+#: tests/test_update_connectors.py.
+_BEFORE_THE_JOB = {"authorize", "retire-render", "render", "connectors", "prepare", "conversion-check"}
+
+
+@pytest.mark.parametrize("at", ["git update-index", "svc_activation_quiet", "git merge",
+                                *sorted(git_update._STAGES - _BEFORE_THE_JOB)])
+def test_a_run_ended_at_any_point_goes_on_later_and_brings_the_bot_up(update, monkeypatch, tmp_path, at):
+    """#3529: SIGTERM while the job waits at `at`. What only counts whole, a stop, a start or the merge, is finished
+    first. Fixture native observations only."""
     import signal
     import threading
     from claudlobby import git_update as updater
-    pids = tmp_path / "pids"
-    installation, _ = _notice_job(update, monkeypatch, _lines(
-        "import subprocess",
-        f"subprocess.Popen(['/bin/sh','-c','sleep 300 & echo $$ $! > \"$0.new\"; mv \"$0.new\" \"$0\"; wait',{str(pids)!r}],"
-        "start_new_session=True)", "time.sleep(300)"))
+    installation, hold = _held_update(update, monkeypatch, tmp_path, at)
+    whole, seen, over = at in {"quiesce", "restore", "git merge"}, {}, threading.Event()
+
     def person():
-        while not pids.exists() and time.monotonic() < until:
+        until = time.monotonic() + 30
+        while not (hold / "held").exists() and not over.is_set() and time.monotonic() < until:
             time.sleep(0.05)
-        if signal.getsignal(signal.SIGTERM) not in (signal.SIG_DFL, signal.SIG_IGN, None):
+        seen["held"] = (hold / "held").exists()
+        for _ in range(2):  # a second one changes nothing
             os.kill(os.getpid(), signal.SIGTERM)
-    until = time.monotonic() + 30
-    if ending == "SIGTERM":
-        monkeypatch.setattr(updater, "_STAGE_TIMEOUT", 60)
-        threading.Thread(target=person, daemon=True).start()
-    with pytest.raises(SystemExit if ending == "SIGTERM" else UpdateError):
-        updater._run_native_update(installation)
-    left = [int(pid) for pid in pids.read_text().split()]
+            time.sleep(0.3)
+        if whole:
+            seen["waited"] = read_update(installation).get("job_outcome") is None
+        else:
+            over.wait(30)
+        (hold / "release").touch()
+
+    def nothing(*_):
+        """What the test run itself does on SIGTERM meanwhile."""
+    previous = signal.signal(signal.SIGTERM, nothing)
+    asked = threading.Thread(target=person)
+    asked.start()
     try:
-        assert len(left) == 2 and _all_gone(left)
+        with pytest.raises(SystemExit) as ended:
+            updater._run_native_update(installation)
+        assert signal.getsignal(signal.SIGTERM) is nothing
     finally:
-        for pid in left:
-            try:
-                os.kill(pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-    with UpdateStore(installation):  # the lock is free
-        pass
+        over.set()
+        asked.join()
+        signal.signal(signal.SIGTERM, previous)
+    assert ended.value.code == 143 and seen == {"held": True, **({"waited": True} if whole else {})}
+    record = read_update(installation)
+    assert "the run was ended from outside (SIGTERM)" in record["stage_error"]["detail"]
+    assert record["job_outcome"]["result"] == "unfinished" and _index_files(installation) == ["index"]
+    if at == "git merge":
+        assert installation.preflight() == record["target"]
+    assert updater.healthy_done(_continue(installation))
+    assert (hold / "bot").exists() and read_update(installation)["job_outcome"]["result"] == "finished"
+
+
+def test_a_run_killed_during_the_refresh_leaves_no_lock_and_goes_on_later(update, monkeypatch, tmp_path):
+    """#3529: SIGKILL of the job and of all it had started, as a crash or a power cut ends them."""
+    import signal
+    from claudlobby import git_update as updater
+    installation, hold = _held_update(update, monkeypatch, tmp_path, "git update-index")
+    job = os.fork()
+    if not job:
+        try:
+            os.setsid()
+            updater._run_native_update(installation)
+        finally:
+            os._exit(1)
+    for _ in range(300):
+        if (hold / "held").exists():
+            break
+        time.sleep(0.1)
+    os.killpg(job, signal.SIGKILL)
+    assert os.waitstatus_to_exitcode(os.waitpid(job, 0)[1]) == -signal.SIGKILL and (hold / "held").exists()
+    left = _index_files(installation)
+    assert "index.lock" not in left and len([name for name in left if name.startswith("index.claudlobby-")]) == 2
+    (hold / "release").touch()
+    assert updater.healthy_done(_continue(installation))
+    assert (hold / "bot").exists() and _index_files(installation) == ["index"]
+
+
+@pytest.mark.parametrize("down", [False, True], ids=["team-up", "team-stopped"])
+def test_a_leftover_index_lock_is_told_before_any_bot_stops(update, monkeypatch, tmp_path, down):
+    """#3529: the merge cannot succeed then. The file is never removed: the Git that made it may be at work."""
+    from claudlobby import git_update as updater
+    installation, hold = _held_update(update, monkeypatch, tmp_path, "nothing")
+    lock = installation.source / ".git/index.lock"
+    if down:  # it appears after the check in quiesce
+        checked = updater._prepare_quiet_support
+        monkeypatch.setattr(updater, "_prepare_quiet_support", lambda store: (checked(store), lock.touch()))
+    else:
+        lock.touch()
+    with pytest.raises(UpdateError, match="Git's index is locked by "):
+        updater._run_native_update(installation)
+    record = read_update(installation)
+    message = updater.stopped_view(record)["message"]
+    assert (record["phase"], (hold / "bot").exists()) == (("git", False) if down else ("quiesce", True))
+    assert "/src/.git/index.lock, so the update cannot change the checkout." in message
+    assert "If `pgrep -x git` prints nothing, no Git is at work: remove the file, then run claudlobby host update continue" in message
+    assert ("The team is stopped" in message) is down
+    assert _index_files(installation) == ["index", "index.lock"]
 
 
 @pytest.mark.parametrize("held, stopped", [("git", False), ("git", True), ("native read", True)],
@@ -2557,22 +2744,26 @@ def test_a_held_command_is_told_once_and_ending_it_lets_the_update_go_on_later(
         retained=held != "git")
     monkeypatch.setattr(updater, "_RUNTIME_TELL", 1)
     monkeypatch.setattr(updater, "_COMMAND_LOOK", 0.1)
-    release, ran = (_hold_git if held == "git" else _hold_native_read)(installation, tmp_path), {}
+    release, ran = (_hold_git if held == "git" else _hold_native_read)(installation, tmp_path), []
     name, phase = ("git update-index", "restore") if held == "git" else ("bash svc_activation_quiet", "publish")
 
     def waiting():
         return [line for line in _posted(installation) if f"is waiting for {name}, " in line[-1]]
 
     def person():
-        until = time.monotonic() + 30
-        while not waiting() and time.monotonic() < until:
-            time.sleep(0.1)
-        time.sleep(1)  # later looks tell nothing more
-        ran.update(_started(os.getpid()))
-        if signal.getsignal(signal.SIGTERM) in (signal.SIG_DFL, signal.SIG_IGN, None):
-            release.touch()  # no handler: a signal would end the test run itself
-        else:
-            os.kill(os.getpid(), signal.SIGTERM)
+        try:
+            until = time.monotonic() + 30
+            while not waiting() and time.monotonic() < until:
+                time.sleep(0.1)
+            time.sleep(1)  # later looks tell nothing more
+            started = _started(os.getpid())
+            # The held command: a child of the job, with something started under it.
+            ran.extend(pid for pid, parent in started.items() if parent == os.getpid() and pid in started.values())
+        finally:
+            if not ran or signal.getsignal(signal.SIGTERM) in (signal.SIG_DFL, signal.SIG_IGN, None):
+                release.touch()  # no handler: a signal would end the test run itself
+            else:
+                os.kill(os.getpid(), signal.SIGTERM)
 
     asked = threading.Thread(target=person)
     asked.start()
@@ -2580,9 +2771,8 @@ def test_a_held_command_is_told_once_and_ending_it_lets_the_update_go_on_later(
         with pytest.raises(SystemExit) as ended:
             updater._run_native_update(installation)
         assert ended.value.code == 143
-        # The held command ran as a child of the job, with something started under it. All of it is gone.
-        assert [pid for pid, parent in ran.items() if parent == os.getpid() and pid in ran.values()]
-        assert _all_gone(ran)
+        # What it had started itself is left to the service manager, which clears the job's process group.
+        assert len(ran) == 1 and _all_gone(ran) and _index_files(installation) == ["index"]
     finally:
         release.touch()
         asked.join()
@@ -2591,7 +2781,8 @@ def test_a_held_command_is_told_once_and_ending_it_lets_the_update_go_on_later(
                      r"It goes on by itself when that ends\. ", told[-1])
     assert told[-1].endswith("A command that waits for the disk ends only when the disk answers.")
     assert ("The team is stopped until then. " in told[-1]) is stopped
-    assert "To end it instead, run systemctl --user stop example-updater.service, then claudlobby host update continue" in told[-1]
+    assert ("To end it instead, run systemctl --user kill --kill-who=main -s SIGTERM example-updater.service, "
+            "then claudlobby host update continue") in told[-1]
     message = updater.stopped_view(read_update(installation))["message"]
     assert "the run was ended from outside (SIGTERM)" in message
     assert ("The team is stopped: claudlobby host update continue" in message) is stopped
@@ -2748,7 +2939,7 @@ def test_a_run_that_ended_while_status_looked_is_never_called_killed(monkeypatch
 
 
 @pytest.mark.parametrize("manager, target, command", [
-    ("Linux", "example.service", "systemctl --user stop example.service"),
+    ("Linux", "example.service", "systemctl --user kill --kill-who=main -s SIGTERM example.service"),
     ("Darwin", "gui/501/example", "launchctl kill SIGTERM gui/501/example")])
 def test_a_long_wait_says_what_runs_and_how_to_end_it(monkeypatch, manager, target, command):
     updater, record, _ = _entered_record(monkeypatch, {4242: (1, 101, "python3", False), 4243: (4242, 90, "lsof", False)})
@@ -2761,6 +2952,34 @@ def test_a_long_wait_says_what_runs_and_how_to_end_it(monkeypatch, manager, targ
     frame["next"] = "investigate"
     updater._add_now(None, frame)
     assert frame["end"] == command and command in updater._progress_text(frame)
+
+
+@pytest.mark.parametrize("rows, name, safe", [
+    ([("git", "git status")], "git status", True),
+    ([("git", "git merge")], "git merge", False),
+    ([("git", "git worktree")], "git worktree", False),
+    ([("bash", "bash svc_activation_quiet")], "bash svc_activation_quiet", True),  # the updater's own reads
+    ([("python3", "the quiesce stage")], "the quiesce stage", False),
+    ([("python3", "the quiesce stage"), ("bash", "bash svc_activation_pause")], "the quiesce stage", False),
+    ([("python3", "the restore stage"), ("git", "git status")], "git status in the restore stage", True),
+], ids=lambda value: value if isinstance(value, str) else None)
+def test_a_run_is_offered_to_be_ended_only_while_that_leaves_nothing_half_done(monkeypatch, rows, name, safe):
+    """#3529: decided by the command. Each row here is a child of the one before it."""
+    listed = {4242: (1, 101, "python3", False)}
+    names = {}
+    for pid, (program, said) in enumerate(rows, 4243):
+        listed[pid], names[pid] = (pid - 1, 95, program, False), said
+    updater, record, _ = _entered_record(monkeypatch, listed)
+    monkeypatch.setattr(updater, "_child_name", lambda pid, _program: names[pid])
+    record["updater_job"] = {"manager": "Darwin", "target": "gui/501/example"}
+    frame = updater.progress_view(None, None, {"at": 1, "monotonic": 1})
+    frame.update(request_id=record["request_id"], next="investigate")
+    updater._add_now(None, frame)
+    text = updater._progress_text(frame)
+    assert f": {name}, since " in text and ("launchctl kill SIGTERM gui/501/example" in text) is safe
+    assert ("It goes on by itself. Let it finish: ended now, it would only be half done." in text) is not safe
+    notice = updater._long_command_text("/data", record, name, 400, safe)
+    assert ("launchctl kill" in notice) is safe and "It goes on by itself when that ends. " in notice
 
 
 def test_progress_says_why_the_last_run_stopped():
@@ -3099,6 +3318,38 @@ def test_a_refreshed_index_leaves_git_no_file_to_read_again(update, tmp_path, wo
     assert _racy(checkout) == [] and "" == _run(["git", "-C", checkout, "status", "--porcelain"], tmp_path)
 
 
+def test_a_refresh_never_hides_a_change_nor_another_gits_index(update, monkeypatch, tmp_path):
+    """#3529: a change of the same size, made in the index's own second, shows only while the index keeps its time."""
+    from claudlobby import git_update as updater
+    installation, _, _, _ = update
+    path, index = installation.source / "templates/changed.txt", installation.source / ".git/index"
+    for _ in range(10):
+        time.sleep(1 - time.time() % 1)
+        started = int(time.time())
+        path.write_text("one\n")
+        _run(["git", "-C", installation.source, "add", path], tmp_path)
+        path.write_text("two\n")
+        if int(time.time()) == started:
+            break
+    else:
+        pytest.skip("this computer cannot stage a file and change it within one second")
+    updater._fresh_index(installation, installation.source)
+    assert _run(["git", "-C", installation.source, "status", "--porcelain"], tmp_path) == "AM templates/changed.txt\n"
+    # Another Git's index, written while the copy was refreshed, stays.
+    path.write_text("one\n")
+    git = updater._git
+    def meanwhile(installation, *args, **options):
+        result = git(installation, *args, **options)
+        if "update-index" in args:
+            (installation.source / "templates/other.txt").write_text("staged by a person\n")
+            _run(["git", "-C", installation.source, "add", "templates/other.txt"], tmp_path)
+        return result
+    monkeypatch.setattr(updater, "_git", meanwhile)
+    updater._fresh_index(installation, installation.source)
+    assert "templates/other.txt" in _run(["git", "-C", installation.source, "diff", "--cached", "--name-only"], tmp_path)
+    assert _index_files(installation) == ["index"] and index.is_file()
+
+
 @pytest.mark.parametrize("phase", ["quiesce", "git", "environment", "publish", "restore"])
 def test_a_run_that_goes_on_refreshes_the_index_before_its_first_look(update, monkeypatch, phase):
     """#3529: whichever updater left the record, and with the team already stopped."""
@@ -3119,12 +3370,14 @@ def test_a_run_that_goes_on_refreshes_the_index_before_its_first_look(update, mo
     assert calls == [installation.source, "look"]
 
 
-@pytest.mark.parametrize("cause", ["File exists", "Permission denied"], ids=["leftover-lock", "read-only"])
+@pytest.mark.parametrize("cause", ["another Git changes it, or was cut off", "Permission denied"],
+                         ids=["leftover-lock", "read-only"])
 def test_a_failed_index_refresh_is_one_line_and_the_update_goes_on(update, monkeypatch, capsys, cause):
+    """A run past its merge: no lock on the index can stop it any more."""
     from claudlobby import git_update as updater
     installation, _ = _notice_job(update, monkeypatch, 'record.update(phase="done", health_errors={})')
     git = installation.source / ".git"
-    if cause == "File exists":
+    if cause.startswith("another Git"):
         (git / "index.lock").touch()
     else:
         git.chmod(0o500)
@@ -3134,7 +3387,8 @@ def test_a_failed_index_refresh_is_one_line_and_the_update_goes_on(update, monke
         git.chmod(0o700)
     line, = [line for line in capsys.readouterr().err.splitlines() if "index" in line]
     assert line.startswith("claudlobby update: Git's index was not refreshed, so its checks stay slow: ")
-    assert f"index.lock': {cause}" in line
+    assert cause in line and ("/.git/index.lock" in line) is cause.startswith("another Git")
+    assert not [name for name in _index_files(installation) if name.startswith("index.claudlobby-")]
     assert "stage_error" not in read_update(installation) and _posted(installation) == _events(installation) == []
 
 
