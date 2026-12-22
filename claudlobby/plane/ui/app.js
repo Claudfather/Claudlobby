@@ -11,6 +11,7 @@
 // disagreed live with the SQL reducer.
 
 import { clip, esc, ago, renderState, stateBlock } from "./panel-state.js";
+import { isWebAddress, messageNodes } from "./bot-text.js";
 import { jget, createEventSource } from "./api-client.js";
 import * as interactionApi from "./api-client.js";
 import { mountMissionForm } from "./mission-form.js";
@@ -375,14 +376,8 @@ function nudgeReason(m, thread) {
 
 function reportLink(label, value) {
   // Report evidence also allows non-web URLs (for example s3:); keep those text-only.
-  let clickable = false;
-  try {
-    const url = new URL(value);
-    clickable = /^https?:\/\//i.test(value) && !/[\s\\]/u.test(value)
-      && ["http:", "https:"].includes(url.protocol) && !url.username && !url.password;
-  } catch { /* Unusable URLs remain readable evidence. */ }
   const text = esc(value);
-  return `<li><span>${esc(label)}:</span> ${clickable
+  return `<li><span>${esc(label)}:</span> ${isWebAddress(value)
     ? `<a href="${text}" target="_blank" rel="noopener noreferrer">${text}</a>` : text}</li>`;
 }
 
@@ -497,45 +492,13 @@ function channelReceiptKey(t) {
   return JSON.stringify([t.messages.map(m => [m.msg_id, m.delivery, m.delivery_state, m.tx]), t.task_link || null]);
 }
 
-// A safe subset of Markdown for message text: **bold**, `inline code`, bullet lines ("- ", "* " or "• ") and line
-// breaks. It reads the literal text of an element marked data-md and rebuilds that element's children from
-// createElement and textContent only, so no message text is ever parsed as HTML. Everything else stays literal text.
-const MD_INLINE = /\*\*([^*\n]+?)\*\*|`([^`\n]+)`/g;
-const MD_BULLET = /^\s{0,3}(?:[-*•])\s+(.*)$/;
-function mdInline(document, parent, text) {
-  let last = 0;
-  for (const match of text.matchAll(MD_INLINE)) {
-    if (match.index > last) parent.append(document.createTextNode(text.slice(last, match.index)));
-    const node = document.createElement(match[1] !== undefined ? 'strong' : 'code');
-    node.textContent = match[1] ?? match[2];
-    parent.append(node);
-    last = match.index + match[0].length;
-  }
-  if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
-}
-function renderSafeMarkdown(document, el) {
-  const text = el.textContent ?? '';
-  const out = [];
-  let list = null, needBreak = false;
-  for (const line of text.split('\n')) {
-    const bullet = MD_BULLET.exec(line);
-    if (bullet) {
-      if (!list) { list = document.createElement('ul'); list.className = 'md-list'; out.push(list); }
-      const item = document.createElement('li'); mdInline(document, item, bullet[1]); list.append(item);
-      needBreak = false;
-      continue;
-    }
-    list = null;
-    const holder = document.createElement('span'); holder.className = 'md-line';
-    mdInline(document, holder, line);
-    if (needBreak) out.push(document.createElement('br'));
-    out.push(holder); needBreak = true;
-  }
-  el.replaceChildren(...out);
-  el.removeAttribute('data-md');
-}
+// Message text marked data-md is redrawn by bot-text.js as nodes, never as HTML. This page has always shown hidden
+// characters as they were sent, so it keeps `asSent`.
 function renderSafeMarkdownIn(document, root) {
-  for (const el of [...(root.querySelectorAll?.('[data-md]') ?? [])]) renderSafeMarkdown(document, el);
+  for (const el of [...(root.querySelectorAll?.('[data-md]') ?? [])]) {
+    el.replaceChildren(...messageNodes(document, el.textContent, { asSent: true }));
+    el.removeAttribute('data-md');
+  }
 }
 
 function threadArticle(t, taskOpener = true) {
