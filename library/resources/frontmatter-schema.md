@@ -61,8 +61,8 @@ Claudron's ratified vocabulary absorbs the table above and extends it:
 | links | list[string] | paths or URLs | Related docs, PRs, issues |
 | supersedes | string | path | Doc this replaces |
 | pr | string | URL or #N | Associated PR |
-| source_type | enum | url, file, inline | How content was ingested (for /learn) |
-| source_url | string | URL | Original source (for /learn dedup) |
+| source_type | enum | url, file, inline | How content was ingested (for /claudna:capture) |
+| source_url | string | URL | Original source (for /claudna:capture dedup) |
 | slug | string | kebab-case | Canonical short reference for wikilinks |
 
 ## Slug Convention

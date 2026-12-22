@@ -38,7 +38,7 @@
       "mode": "0600"
     },
     "_telegram-formatting.md": {
-      "sha256": "5f9d62d4285d1088e1fb3b5144ee382434513957156d8e990ade683e6f0b4c90",
+      "sha256": "a0543d975e8bcfa63bd079adbb6ffb7e4146ee67e76c0828e958a1df9e9dd641",
       "mode": "0600"
     }
   },
@@ -95,6 +95,16 @@
           "marker": "manager-amber",
           "mode": "0755",
           "sha256": "79be44f8d7afc89f2fe882639dcd84caf822e512171b76d54cd57c65d860463b"
+        }
+      },
+      "composed_tools": {
+        "gh": {
+          "mode": "0755",
+          "sha256": "2936d6367c84f4155c21d59252f1ae166f8cc4c3ff449682c4bd3ab62396c417"
+        },
+        "github-signature.json": {
+          "mode": "0644",
+          "sha256": "ec74865dbc673cdecd6c51ef913479c26a63dcfa6f426981a184b699e71f2dea"
         }
       },
       "servers": {
@@ -439,6 +449,16 @@
           "marker": "worker-indigo",
           "mode": "0755",
           "sha256": "55a12658a05eaef8b22a809748319c3ce759e8664c4f3052281c52d8cdc33eca"
+        }
+      },
+      "composed_tools": {
+        "gh": {
+          "mode": "0755",
+          "sha256": "2936d6367c84f4155c21d59252f1ae166f8cc4c3ff449682c4bd3ab62396c417"
+        },
+        "github-signature.json": {
+          "mode": "0644",
+          "sha256": "2907e14077a0906a19e09cf67faa484d4eab6ec4c0154c292293b12c806b9bb6"
         }
       },
       "servers": {

@@ -13,6 +13,7 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from .bot_operations import _bind_committed_target, _stop_recorded
+from .claude_signin import signed_out
 from .config_units import unit_declaration
 from .fleet_operations import observe_bound_session
 from .plane.db import open_ro
@@ -228,6 +229,8 @@ def observe_bots(directory: PublishedDirectory, deadline: float | None = None) -
             if orphan:
                 warnings.append(f"{fleet.name}/{bot} has a ready session without enrollment")
             activity = presence[f"bot:{fleet.name}/{bot}".lower()].presence
+            if session != "absent" and signed_out(context.paths.bot_runtime(bot)) is not None:
+                activity = "signed_out"
             beat = beats.get(bot.lower())
             items.append({
                 "host": "local", "fleet": fleet.name, "bot_id": bot,

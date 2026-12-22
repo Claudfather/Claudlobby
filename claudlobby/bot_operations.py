@@ -41,7 +41,7 @@ from .compact_request import (CompactRequestError, CompactRequestResult,
 from .stop_record import StopRecordError, check_reason, clear_stop, read_stop, record_path, write_stop
 from .supervision import build_supervision_spec
 from .supervision_inventory import (Adapter, InventoryError, _catalog, collect_enrollment,
-                                    read_bounded_regular, remaining_processes)
+                                    read_bounded_regular, read_settled, remaining_processes)
 
 
 _SELF_RESPONSE_WAIT_S = 30
@@ -1063,9 +1063,10 @@ def _stop_recorded(bot_dir):
 
 
 def _observed(root, declarations, adapter, target, installed):
-    inventory = collect_enrollment(root, declarations, adapter=adapter,
-                                   only_names=frozenset({installed.name}),
-                                   stop_recorded=_stop_recorded).require_complete()
+    # Only reads, so a service that changes state during one is read again (#3646).
+    inventory = read_settled(lambda: collect_enrollment(
+        root, declarations, adapter=adapter, only_names=frozenset({installed.name}),
+        stop_recorded=_stop_recorded).require_complete(), settle_s=_STOP_SETTLE_S)
     matches = [unit for unit in inventory.units if unit.target == target]
     if len(matches) != 1:
         raise BotLifecycleError("bot has no unique native inventory observation")

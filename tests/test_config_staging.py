@@ -172,8 +172,8 @@ def test_host_plan_probes_shared_vault_once_and_refreshes_next_request(staging_c
         manifest.write_text(manifest.read_text().replace("    channels: []\n",
             f"    channels: []\n    claudron_vault_path: {vault}\n"))
     actual_which = validator.shutil.which
-    monkeypatch.setattr(validator.shutil, "which", lambda exe:
-        "/fake/claudron" if exe == "claudron" else actual_which(exe))
+    monkeypatch.setattr(validator.shutil, "which", lambda exe, *args, **kwargs:
+        "/fake/claudron" if exe == "claudron" else actual_which(exe, *args, **kwargs))
     calls = []
     def run(argv, **kwargs):
         calls.append(argv)
@@ -839,7 +839,9 @@ def test_stage_renders_bots_timers_and_host_guards_without_live_writes(staging_c
     assert "Bash(echo *)" in settings["permissions"]["allow"]
     assert "Skill(stage-skill)" in settings["permissions"]["allow"]
     tools = changes[worker / "tools"]
-    assert _files(plan, tools) == {"stage-tool.sh": f"#!/bin/sh\necho '{worker}/data'\n".encode()}
+    staged_tools = _files(plan, tools)  # the declared tool, and the composer's gh wrapper and signature
+    assert set(staged_tools) == {"stage-tool.sh", "gh", "github-signature.json"}
+    assert staged_tools["stage-tool.sh"] == f"#!/bin/sh\necho '{worker}/data'\n".encode()
     assert tools.after["files"]["stage-tool.sh"]["mode"] == 0o755
     skills = _files(plan, changes[worker / ".claude/skills"])
     assert skills["stage-skill/SKILL.md"] == (case.root / "library/skills/stage-skill/SKILL.md").read_bytes()
@@ -961,7 +963,7 @@ def test_each_skill_link_beside_its_directory_resolves_in_a_bot_copy(staging_cas
             assert str(library / key) in plan.inputs
             checked.append(key)
     assert checked, "no skill links a file beside its own directory, so this checked nothing"
-    assert outside == [("bootstrap/SKILL.md", "../../../documentation/getting-started.md")] * 2, (
+    assert outside == [], (
         f"a link out of library/skills/ names nothing in a bot's copy (#2633): {outside}")
 
 

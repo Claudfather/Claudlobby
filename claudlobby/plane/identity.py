@@ -3,7 +3,8 @@
 Doors speak aliases (bash cannot mint uuids sanely); rows store uids. First
 sight of an alias mints a PROVISIONAL identity — doctor lists provisionals so
 a typo'd alias becomes a visible finding instead of a phantom colleague. A
-generate-time registry pass (Phase 2+) confirms real bots (provisional=0).
+registry keyframe confirms real bots (provisional=0); the scan that records
+them runs at first-team set-up.
 
 Race rule: INSERT OR IGNORE then SELECT — two emitters resolving one new
 alias concurrently converge on the winner's uid.

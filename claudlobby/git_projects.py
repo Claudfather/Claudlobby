@@ -107,12 +107,15 @@ def _git(git_dir: Path, *args: str, **kwargs) -> str:
     return result.stdout.strip()
 
 
+def commit_title(bot_id: str, name: str) -> str:
+    """The name a bot commits and signs with: its display name, else its id made readable."""
+    title = name if name != bot_id else bot_id.replace("-", " ").title()
+    return title if title.isprintable() else bot_id
+
+
 def commit_identity(bot_id: str, name: str, fleet: str) -> tuple[str, str]:
     """A bot's commit author: its title, and `<bot>@<fleet>.invalid` (a domain that never resolves)."""
-    title = name if name != bot_id else bot_id.replace("-", " ").title()
-    if not title.isprintable():
-        title = bot_id
-    return title, f"{bot_id}@{fleet}.invalid".lower()
+    return commit_title(bot_id, name), f"{bot_id}@{fleet}.invalid".lower()
 
 
 def create_local_project(path: Path, name: str) -> None:

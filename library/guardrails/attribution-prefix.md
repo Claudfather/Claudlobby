@@ -1,11 +1,13 @@
 ---
-title: Attribution prefix — GitHub only
+title: Attribution prefix — GitHub server tools only
 ---
 
-# Attribution prefix — GitHub only
+# Attribution prefix — GitHub server tools only
 
-When the fleet shares one GitHub identity — one PAT for all bots, OR one fleet-scope GitHub App (App-auth #1270), where every bot commits as the same `<slug>[bot]` — prefix `[<BotName>]` on PR/issue/review comments so reviewers can tell which bot wrote what.
+What you post to GitHub with `gh` is signed for you when you give its text with `--body`, `--body-file` or a `gh api` field or `--input` file: the post ends in your name and role. `--fill`, an editor and `--edit-last` post unsigned, so give the text instead. Do not add a `[<BotName>]` prefix to a `gh` post, do not write a signature yourself, and leave the one you find when you edit a post.
 
-**Never prefix** Telegram (handle already shows identity), Slack (bot user shown), or Notion (integration shown). Prefix is GitHub-only.
+A post you make with the GitHub server's tools (`mcp__github__*`, `mcp__github-app__*`) is not signed yet. Start it with `[<BotName>]`, so a reader can tell which bot wrote it: one login is shared by every bot. Prefer `gh` for a post.
 
-Goes away when the fleet graduates to **per-bot** GitHub Apps (#252) — not merely to the fleet-scope App, which still shares one identity across the fleet.
+A review's verdict line keeps its form either way (`**[<bot>] [VERDICT] approve**`): it is read by name.
+
+**Never prefix or sign** Telegram (handle already shows identity), Slack (bot user shown), or Notion (integration shown).

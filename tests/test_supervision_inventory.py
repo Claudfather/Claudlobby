@@ -1507,3 +1507,25 @@ def test_darwin_job_child_policy_imports_exact_source_in_isolated_child(tmp_path
         env=constructed_env(CLAUDLOBBY_NATIVE_PYTHON=str(python)), capture_output=True, text=True)
     assert result.returncode == (3 if "abandon" in policy else 0), result.stderr
     assert "ModuleNotFoundError" not in result.stderr
+
+
+@pytest.mark.parametrize("seen", ["second-list", "print", "both"])
+def test_a_declared_launchd_job_that_moves_during_the_read_is_a_catalog_change(tmp_path, seen):
+    """#3646: a declared job that starts or exits between the reads proves nothing either way, so a
+    caller may read again, as on Linux. The refusal keeps its words."""
+    obs = Observations(tmp_path)
+    obs.manager = "Darwin"
+    name = "com.fixture.worker.plist"
+    installed = obs.add(name, scope="bot")
+    if seen != "second-list":
+        obs.launchd[name] = observed_print("gui/501/com.fixture.worker", plistlib.loads(installed.read_bytes()),
+                                           installed, active=False)
+    runner, _ = _second_catalog(obs, lambda text: text if seen == "print" else text.replace("710\t", "-\t"))
+    printed = f"{name}: cannot observe effective definition: launchd list/print activity changed"
+    changed = f"{name}: declared launchd activity changed during inventory"
+    with pytest.raises(inventory.CatalogChanged) as moved:
+        collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package, runner=runner,
+                           only_names=frozenset({name})).require_complete()
+    assert changed in str(moved.value) if seen == "second-list" else printed in str(moved.value)
+    if seen == "both":
+        assert str(moved.value).endswith(f"{printed}; {changed}")
