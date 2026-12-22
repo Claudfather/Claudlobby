@@ -123,12 +123,11 @@ EVENTS="$BOT_DIR/data/events"   # the marker/idle files still live under data/; 
 # ---------------------------------------------------------------------------
 # The plane is the ONLY record every claudlobby/_runtime_scripts/ door writes (F18 closure, R1). No
 # door appends a JSONL row any more, so every observation this harness makes
-# of a fleet event, a dispatch or a report is read back FROM THE PLANE, and
-# every ledger row it used to seed is seeded AS PLANE ROWS instead.
+# of a fleet event is read back FROM THE PLANE.
 #
 # Every door emits through claudlobby/_runtime_scripts/plane-emit.sh to its root's private daemon.
 # Each throwaway root gets its own db and short socket (sun_path is 104 bytes
-# on macOS). The CLI remains selected for fixture seeding and Plane reads.
+# on macOS). The selected CLI serves each daemon and reads the Plane.
 # ---------------------------------------------------------------------------
 VAL_REPO="$(cd "$LIB_DIR/../.." && pwd)"
 # The stand-in for every pane a send must land in (the budgets above): an input

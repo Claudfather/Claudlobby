@@ -1,4 +1,4 @@
-"""fleet-pulse pages a manager once per overdue assignment (#2457).
+"""fleet-pulse assignment alerts: overdue pages (#2457) and idle workers (#1024).
 
 An assignment past its deadline with no terminal linked report pages its bot's
 manager once. The page stands while the assignment stays open and past due:
@@ -179,10 +179,10 @@ class Fleet:
         shutil.rmtree(self.tmux, ignore_errors=True)
 
 
-def pages(log: Path, bot: str = "w1") -> list[str]:
-    """The overdue pages about *bot* that the manager was submitted."""
+def pages(log: Path, bot: str = "w1", kind: str = "overdue_dispatch") -> list[str]:
+    """The *kind* pages about *bot* that the manager was submitted."""
     return [line for line in log.read_text().splitlines()
-            if line.startswith(f"[FLEET-PULSE] {bot} overdue_dispatch")]
+            if line.startswith(f"[FLEET-PULSE] {bot} {kind}")]
 
 
 @pytest.fixture
@@ -307,9 +307,8 @@ def test_worker_unassigned_after_a_terminal_report(fleet, scratch_plane_env, cas
         fleet.sweep(**scratch_plane_env(fleet.root, socket=socket))
     expected = ["w1", "w2"] if case == "amended" else ["w1"]
     assert sorted(bot.split("/")[-1] for bot, _ in _events(fleet.root, "worker_unassigned")) == expected
-    pushes = [line.split()[1] for line in log.read_text().splitlines()
-              if line.startswith("[FLEET-PULSE] ") and " worker_unassigned " in line]
-    assert sorted(pushes) == expected
+    for bot in ("w1", "w2"):
+        assert len(pages(log, bot, "worker_unassigned")) == expected.count(bot), log.read_text()
 
 
 def test_a_manager_restart_does_not_page_the_assignment_again(fleet):
