@@ -14,7 +14,7 @@ def lifecycle_notes(result) -> tuple[str, ...]:
                 "deliberate stop and pages no one.",)
     if result.state == "stopped" and result.recording == "degraded":
         return ("The stop's local record or its plane row did not land; "
-                "run bot stop again to record it.",)
+                f"run bot stop {result.bot} --now again to record it.",)
     return ()
 
 
@@ -101,7 +101,7 @@ def still_exiting_failure(exc, action: str, bot: str, reason: str | None, data: 
                    f"stop's {exc.settle_s} s wait ended: {left}")
         keep = " (with the same --reason: a stop records its reason again)" if reason else ""
         hint = (f"the stop is recorded and needs nothing more; to confirm it, wait {exc.settle_s} s "
-                f"and run bot stop {bot} again{keep}: while the session is still exiting, that and "
+                f"and run bot stop {bot} --now again{keep}: while the session is still exiting, that and "
                 "every other lifecycle door refuse this bot before any effect and say so")
     else:
         message = f"{bot}'s stopped session is still exiting: {left}; this is temporary"
@@ -249,7 +249,7 @@ def dispatch(args) -> CommandOutput:
             message = (str(exc) if action in {"stop", "restart"} or fresh
                        else "bot native or session readiness cannot be established")
             hint = (f"inspect the exact bot's native unit and private session; the way out is "
-                    f"bot stop {args.bot_id}, then bot start {args.bot_id} --fresh" if fresh
+                    f"bot stop {args.bot_id} --now, then bot start {args.bot_id} --fresh" if fresh
                     else "inspect the exact private session; use bot restart for an intentional bounce")
             raise CommandFailure("unavailable", message, data=data, hint=hint) from exc
         raise CommandFailure("conflict", str(exc), data=data) from exc

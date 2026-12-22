@@ -1526,7 +1526,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                             target=entry["target"])
                 native_state = properties.get("ActiveState")
                 if native_state in {"failed", "activating"} and manager == "Linux":
-                    raise BotLifecycleError(f"bot native state is {native_state}; use bot stop, then bot start")
+                    raise BotLifecycleError(f"bot native state is {native_state}; "
+                                            f"use bot stop {bot} --now, then bot start {bot}")
                 if native_state not in {"active", "inactive"}:
                     raise BotLifecycleError(f"bot native state is {native_state or 'unknown'}; wait or inspect the exact unit",
                                             unavailable=True)
@@ -1601,7 +1602,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                                 unavailable=True) from exc
                 elif props.get("ActiveState") == "activating":
                     if not fresh:
-                        raise BotLifecycleError(f"bot native state is {props['ActiveState']}; use bot stop, then bot start")
+                        raise BotLifecycleError(f"bot native state is {props['ActiveState']}; "
+                                                f"use bot stop {bot} --now, then bot start {bot}")
                     stop_first = True  # a start its service manager keeps retrying (#2713)
                 else:
                     raise BotLifecycleError(f"bot native state is {props.get('ActiveState') or 'unknown'}; wait or inspect the exact unit",
