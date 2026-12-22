@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from claudlobby.dotenv import read
+from claudlobby.dotenv import read, written
 
 
 class TestRead:
@@ -45,3 +45,16 @@ class TestRead:
         env_file = tmp_path / ".env"
         env_file.write_text("REF=$OTHER\n")
         assert read(env_file) == {"REF": "$OTHER"}
+
+
+class TestWritten:
+    """written() keeps each name's last line as the file holds it."""
+
+    def test_each_names_last_line_exactly(self, tmp_path):
+        env = tmp_path / ".env"
+        env.write_text("# a comment\nexport A='a$b'\nB=x\r\n D = d\xa0\nexport C= c\nA=2\nno equals here\n")
+        assert written(env) == {"A": "A=2", "B": "B=x\r", "D": " D = d\xa0", "C": "export C= c"}
+        assert set(written(env)) == set(read(env))
+
+    def test_a_missing_file_is_empty(self, tmp_path):
+        assert written(tmp_path / "absent") == {}
