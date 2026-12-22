@@ -1,10 +1,10 @@
 {
   "door": "POST /api/owner/connected/setup/requests",
-  "about": "The approvals that wait for the person, newest first, 20 at most. Needs only the connected session. To answer one, start an answer run. In the test the waiting ones are read from another test computer than the one that is asked.",
+  "about": "The approvals that wait for the person, newest first, 20 at most. Needs only the connected session. `unread` names the teams that could not be read in full, where more may wait than is listed; it is null when the computer can't say which teams it has. To answer one, start an answer run. In the test the waiting ones are read from another test computer than the one that is asked.",
   "command_line": "`claudlobby task permission list`, for one team at a time.",
   "guesses": {
     "answer.requests[].answerable": "Checked when asked. The answer run checks again and can still refuse.",
-    "answer.requests": "A team whose records cannot be read is left out without a word."
+    "answer.requests": "All that wait only when `unread` is empty and `more` is false."
   },
   "cases": {
     "nothing-waits": {
@@ -18,7 +18,8 @@
       "answer": {
         "version": 1,
         "requests": [],
-        "more": false
+        "more": false,
+        "unread": []
       }
     },
     "two-wait": {
@@ -53,7 +54,36 @@
             "project": "first-project"
           }
         ],
-        "more": false
+        "more": false,
+        "unread": []
+      }
+    },
+    "a-team-it-cannot-read-in-full": {
+      "about": "One of the team's two approvals can't be read. The other is listed, and `unread` names the team. `team.requests_waiting` in `setup/state` is null then.",
+      "world": "answers",
+      "request": {
+        "post": "/api/owner/connected/setup/requests",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "requests": [
+          {
+            "permission_id": "perm_00000000000000000000000000000002",
+            "fleet": "web-app",
+            "kind": "merge",
+            "asked_by": "lead",
+            "task_title": "Add the shop page",
+            "asked_at": "2027-01-15T07:40:00.123456+00:00",
+            "answerable": true,
+            "project": "first-project"
+          }
+        ],
+        "more": false,
+        "unread": [
+          "web-app"
+        ]
       }
     }
   }

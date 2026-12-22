@@ -63,16 +63,18 @@ def dispatch(args):
             with closing(connect_ro(db_file(root))) as conn:
                 conn.execute("BEGIN")
                 require_current_schema(conn)
-                rows, more = cli_rows(conn, root, selected.fleet, bindings)
+                rows, more, unread = cli_rows(conn, root, selected.fleet, bindings)
             selection.check(root, package=selected.paths.package,
                             message="host selection changed during permission read")
-            lines = ["No requests waiting."] if not rows else [
+            lines = [
                 f"{row['permission_id']}\t{row['kind']}\t{row['asked_by']}\t{row['task_id']}\t{row['task_title']}"
                 f"\t{row['target']}" for row in rows]
-            if more:
+            if unread:
+                lines.append("Some requests could not be read, so more may be waiting than are listed.")
+            elif more:
                 lines.append("More requests are waiting than are listed.")
-            data = {"requests": rows, "more": more, **provenance}
-            return CommandOutput(data, release_id=release_id, lines=tuple(lines))
+            data = {"requests": rows, "more": more, "unread": unread, **provenance}
+            return CommandOutput(data, release_id=release_id, lines=tuple(lines) or ("No requests waiting.",))
         if verb == "show":
             selection = runtime_read_stamp(root, package=selected.paths.package)
             if selection is None:
