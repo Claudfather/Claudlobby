@@ -36,7 +36,7 @@ PASSES_LAST = "def test_passes_last():\n    pass\n"
 FAILS_LAST = "def test_fails_last():\n    assert False\n"
 
 
-def _child_session(tmp_path, *tests, flags=()):
+def _child_session(tmp_path, *tests, flags=(), **variables):
     """Run the tests, in this order, in one child pytest through the real conftest."""
     roots = tmp_path / "roots"
     roots.mkdir(exist_ok=True)
@@ -44,7 +44,7 @@ def _child_session(tmp_path, *tests, flags=()):
         probe = Path(directory) / "test_probe.py"
         probe.write_text("\n\n".join(tests))
         env = constructed_env(HOME=tmp_path / "home", PYTHONPATH=REPO,
-                              CLAUDLOBBY_TEST_TMPDIR=roots)
+                              CLAUDLOBBY_TEST_TMPDIR=roots, **variables)
         result = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider",
                                  *flags, str(probe)],
                                 cwd=REPO, env=env, capture_output=True, text=True, timeout=120)
@@ -94,6 +94,17 @@ def test_a_passing_session_keeps_nothing_and_names_nothing(tmp_path):
     assert result.returncode == 0, output
     assert "retained failed-test files" not in output
     assert not list(roots.iterdir()), output
+
+
+def test_a_passing_session_on_a_disposable_host_leaves_its_files_and_names_nothing(tmp_path):
+    result, roots = _child_session(tmp_path, PASSES, CLAUDLOBBY_TEST_DISPOSABLE_HOST="1")
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "retained failed-test files" not in output
+    left, = roots.iterdir()
+    # Unmarked, so a later session on this host would sweep it once idle.
+    assert SESSION_DIRECTORIES <= {path.name for path in left.iterdir()}
+    assert not (left / ".retained").exists()
 
 
 HOUR = 60 * 60
