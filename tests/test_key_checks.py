@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import key_checks as kc
+from claudlobby.composer import _GH_APP_SHIM
 from claudlobby.config import (BotConfig, FleetConfig, FleetPulseConfig, GitProject,
                                GithubAppConfig, TelegramConfig)
 from tests.fixtures.fake_provider import Estate, Fake, decl, endpoints, fake, table  # noqa: F401
@@ -109,8 +110,10 @@ class TestSixResults:
         answer = one(found, "TOKEN")
         assert answer.checked and answer.result in {"unknown", "no_answer"}
 
-    def test_a_row_names_its_address_even_when_its_status_page_has_none(self):
-        assert kc._row_hosts({"request": "GET http://api.example/x", "status_page": {"component": "API"}},
+    @pytest.mark.parametrize("page", [{"component": "API"}, "https://status.example",
+                                      {"url": "https://[bad"}, None])
+    def test_a_row_names_its_address_even_when_its_status_page_cannot_be_read(self, page):
+        assert kc._row_hosts({"request": "GET http://api.example/x", "status_page": page},
                              {}) == ("api.example",)
 
     def test_a_request_that_outlasts_its_timeout_is_no_answer(self, estate, fake, monkeypatch):
@@ -504,13 +507,14 @@ class TestGhSignIn:
         """#1377, for `host credentials check` and `host doctor --live` alike: a token
         or a gh profile only in the caller's shell, and a bot's own tools/gh first on
         PATH, are not the computer's sign-in, and none of them reaches GitHub."""
-        tools = estate.root / "local/f/runtime/bots/manager/tools"
+        tools = tmp_path / "a-fleet-kept-anywhere/runtime/bots/manager/tools"
+        wrapper = "\n".join([*_GH_APP_SHIM.splitlines()[:2], "echo ghs_the_bots_own_login"])
         installed = tmp_path / "an-unusual-folder"
         shell = "$GH_CONFIG_DIR$GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN"
-        for folder, said in ((tools, "echo ghs_the_bots_own_login"),
-                             (installed, f'[ -z "{shell}" ] && echo {PAT} || echo ghp_from_the_shell')):
+        for folder, text in ((tools, wrapper), (installed, (
+                f'#!/bin/sh\n[ -z "{shell}" ] && echo {PAT} || echo ghp_from_the_shell'))):
             folder.mkdir(parents=True)
-            (folder / "gh").write_text(f"#!/bin/sh\n{said}\n")
+            (folder / "gh").write_text(text + "\n")
             (folder / "gh").chmod(0o755)
         monkeypatch.setenv("PATH", os.pathsep.join([str(tools), str(installed), os.environ["PATH"]]))
         for name in ("GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",

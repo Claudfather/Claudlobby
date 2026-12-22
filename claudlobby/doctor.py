@@ -2,7 +2,7 @@
 
 Consolidates credential, npx-cache and supervision checks (check-npx-cache.sh,
 reconcile-fleet.sh) into a single Python entry point with structured output.
-It contacts no provider unless asked: the `credentials` rung reads the key
+It contacts no provider to test a key unless asked: the `credentials` rung reads the key
 check's recorded answers, and `--live` runs that check now (#3400).
 """
 
