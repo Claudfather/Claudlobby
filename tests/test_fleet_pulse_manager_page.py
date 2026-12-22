@@ -220,9 +220,13 @@ def test_reconcile_reports_session_presence_even_with_a_pre_spawn_tool_call(flee
     data = fleet.bots / "w1" / "data"
     _age(data / ".last-tool-call", time.time(), (7 * 24 + 5) * HOUR)
     (data / ".spawn").touch()
+    # The missing manager triggers native diagnostics even in audit mode.
+    for tool in ("launchctl", "journalctl"):
+        _write_exec(fleet.bin / tool, "#!/bin/sh\nexit 1\n")
     result = subprocess.run(
         ["bash", str(LIB / "reconcile-fleet.sh"), F],
-        env={"PATH": os.environ["PATH"], "HOME": str(home), "TMUX_TMPDIR": str(fleet.tmux),
+        env={"PATH": f"{fleet.bin}:{os.environ['PATH']}", "HOME": str(home),
+             "TMUX_TMPDIR": str(fleet.tmux),
              "CLAUDLOBBY_ROOT": str(fleet.root), "PLANE_EMIT_DISABLED": "1"},
         capture_output=True, text=True, timeout=30, check=True,
     )

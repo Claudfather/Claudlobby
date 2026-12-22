@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import re
 import sqlite3
 
-from .plane.ids import mint_msg_id
+from .plane.ids import ID_PATTERNS, mint_msg_id
 from .request_facts import reconcile_facts
 from .request_queries import RequestQueryError, read_request
 from .request_receipts import MessageRouteBinding, ReceiptConflict, locked_request, semantic_digest
@@ -20,10 +21,21 @@ from .task_state import Task, TaskIssue, read_tasks
 
 MAX_ROWS = 8
 REF_PREFIX = "task-recheck:"
-# The openings of a recheck's recorded bodies. The Plane reads them to show a recheck as an
-# event line, never as a message from a person (plane/ui/workspace-display.js recheckLine).
+# The openings of a recheck's recorded bodies. A screen knows a recheck by them and shows it as
+# an event line, never as a message from a person, so changing one means changing the website too.
 DIGEST_OPENING = "[Claudlobby task recheck] "
 BOOKKEEPING_OPENING = "Bookkeeping ask in digest "
+
+
+def digest_message_id(msg_id: str, body: str) -> str | None:
+    """The one message of a recheck that is sent: the digest itself, or the one a bookkeeping ask names (`recheck`
+    writes both bodies). None for any other body."""
+    if body.startswith(DIGEST_OPENING):
+        return msg_id
+    if not body.startswith(BOOKKEEPING_OPENING):
+        return None
+    named = body.removeprefix(BOOKKEEPING_OPENING).partition(": ")[0]
+    return named if re.fullmatch(ID_PATTERNS["msg"], named) else None
 
 
 class RecheckUnresolved(TaskOperationUnavailableError):

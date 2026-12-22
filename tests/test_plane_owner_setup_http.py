@@ -856,15 +856,12 @@ def test_requests_read_is_a_session_only_read_with_exact_keys(setup_http,monkeyp
     assert app.connected_setup.response_seconds({"setup_operation":"requests"})==15
 
 
-def test_requests_travel_the_ssh_route_and_the_browser_transport():
-    from pathlib import Path
+def test_requests_travel_the_ssh_route():
     from claudlobby.commands.owner_api_stdio import operation_request
     assert operation_request("setup-requests", {}, "A" * 43, None)[:4] == ("POST", "/api/owner/connected/setup/requests", b"", b"{}")
     for value, token in [({"fleet": "shop"}, "A" * 43), ({"permission_id": "x"}, "A" * 43), ({}, None)]:
         with pytest.raises(ValueError):
             operation_request("setup-requests", value, token, None)
-    transport=(Path(__file__).resolve().parent.parent/"claudlobby/plane/ui/browser-owner-transport.js").read_text()
-    assert "'setup-requests':[]" in transport
 
 
 def test_team_reads_travel_the_ssh_route():
@@ -946,25 +943,19 @@ def test_state_carries_the_projects_change_beside_the_requests_waiting(setup_htt
             assert post(client,'state',token).json()['team']['projects_change']==expected
 
 
-def test_projects_travel_the_ssh_route_and_the_browser_transport():
-    from pathlib import Path
+def test_projects_travel_the_ssh_route():
     from claudlobby.commands.owner_api_stdio import operation_request
     assert operation_request("setup-projects", {}, "A" * 43, None)[:4] == ("POST", "/api/owner/connected/setup/projects", b"", b"{}")
     for value, token in [({"fleet": "shop"}, "A" * 43), ({"generation": "x"}, "A" * 43), ({}, None)]:
         with pytest.raises(ValueError):
             operation_request("setup-projects", value, token, None)
-    transport=(Path(__file__).resolve().parent.parent/"claudlobby/plane/ui/browser-owner-transport.js").read_text()
-    assert "'setup-projects':[]" in transport
 
 
 def test_the_setup_operation_lists_agree():
-    """Every operation the SSH route knows is one the HTTP door serves, and the browser transport lists the same inputs."""
-    import re
-    from pathlib import Path
+    """The SSH route knows every operation the HTTP door serves. The browser side lists the same operations and inputs."""
     from claudlobby.commands.owner_api_stdio import _FIELDS
     from claudlobby.plane import owner_setup_http
-    transport=(Path(__file__).resolve().parent.parent/"claudlobby/plane/ui/browser-owner-transport.js").read_text()
     for operation in owner_setup_http.OPERATIONS:
-        assert "setup-"+operation in _FIELDS and re.search(r"'setup-"+operation+r"':\[",transport),operation
+        assert "setup-"+operation in _FIELDS,operation
     assert owner_setup_http.SESSION_ONLY<=owner_setup_http.OPERATIONS and owner_setup_http.NO_GENERATION<=owner_setup_http.OPERATIONS
     assert "projects" in owner_setup_http.SESSION_ONLY and "projects" in owner_setup_http.NO_GENERATION

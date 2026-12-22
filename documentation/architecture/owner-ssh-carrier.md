@@ -137,14 +137,13 @@ Every call is compiled by the same `operation_request` and sent through the same
 policy route as any other operation, so the principal, bearer token, workspace
 binding, grant, generation and expiry are checked again each time. The carrier
 keeps nothing from an earlier call as authority, and adds no session renewal.
-The canonical browser client therefore holds its own renewal while a conversation
+The browser side therefore holds its own renewal while a conversation
 is admitted or live (explicit, automatic and setup-only alike), renews once
 before begin unless at least 645 seconds remain, and does not begin if that
 renewal is not confirmed. That margin covers the 630-second conversation plus
 admission. Begin waits for any renewal already in
-flight (a redundant request never replaces it), and the guided panel keeps its
-approved context across that confirmed pre-begin renewal; real expiry, sign-out,
-reference change or disposal still clear it. It never extends a session locally;
+flight (a redundant request never replaces it), and the approval stands across that
+confirmed renewal; real expiry, sign-out or a changed reference still end it. It never extends a session locally;
 disconnect, expiry or disposal ends the hold, an unknown answer does not.
 The attempt's worker keeps the reader it was started with: a renewed, revoked or
 expired session stops the attempt, and its final state may then be unreadable.
@@ -217,42 +216,30 @@ process stopped: an expired bound starts the drain, and the drain still joins
 the worker without a timeout of its own. The process never exits, and so never
 releases its runtime reader, while that worker is alive.
 
-**Progress in the canonical UI.** While the original attempt is `starting` or
-`waiting`, the setup panel sends one status call about every two seconds (at most
-315 in 630 seconds), never overlapping a code, cancel or manual check. While the
-page is hidden (the Claude sign-in tab in front) it keeps the same read-only call
-every 25 seconds instead, inside the 45-second idle bound, so authorizing at the
-provider does not drain the conversation and cancel the attempt. Polling
-stops on a terminal state, an error, expiry, a context change or disposal, and
-never begins again, replays, mints a new attempt ID or clears the retained
-attempt. Only an explicit **Try again**, shown while the latest answer carries
-`retryable`, mints a new attempt ID and begins it. A `waiting` reply that carries
-the link also carries `expires_at`: in whole host-clock seconds, the last moment the
-host accepts a code, 20 seconds before the earlier of the attempt's timeout and the
-setup approval's expiry. A later code is refused (`signin_code_unavailable`), so a
-code is never cut off mid-exchange by the timeout. An attempt with no code taken by
-that moment ends there as `needs_attention`/`timeout`, so Try again is offered at
-once rather than after a link nobody can use. A begin is refused
-(`signin_approval_ending`) before anything is staged when the approval has less than
-50 seconds left (the 20-second margin plus a 30-second code window), and
-`retryable` is reported only under the same check, so the panel never offers a Try
-again that begin would refuse; it says instead that the approval expired or ends
-too soon. The panel shows `expires_at` in local time as **Paste the code by …**; it
-is text only and starts no timer. A Try again keeps the ID it replaces beside the
-new one in storage until a host answer names the new one; the record is written
-before anything changes in memory. A refused or never-sent Try again (also one this
-browser could not save) restores the ended attempt at once, in memory and in storage, even if the
-connection changed meanwhile. After a lost answer, a context that still names the
-replaced attempt shows only that the new ID is not admitted yet: its begin can
-still commit after the browser stopped waiting. The panel then follows the ended
-attempt and keeps the new ID beside it as its accepted alternate, and follows the
-new one once an answer names it (admitting it retires the ended one for good). Only
-an answer naming the new ID, or another Try again, drops the alternate; any third ID
-is refused. While a Try again is unsettled, a refused status check reads the
-context once instead of reporting the refusal. The link and code are cleared
-when it is lost. Preview and Launch stay
-unavailable in the panel while that sign-in is open; the canonical policy and the
-drain remain the authority.
+**Following an attempt.** While the attempt is `starting` or `waiting`, a client may
+send one status call about every two seconds (at most 315 in 630 seconds), never
+overlapping a code, cancel or another check. It keeps the same read-only call going,
+no more than 45 seconds apart, while the person is in the provider's own tab: an idle
+conversation drains and cancels the attempt. It stops at a terminal state, an error or
+an expiry, and never begins again by itself. Only the person's own try again, offered
+while the latest answer carries `retryable`, mints a new attempt ID.
+
+A `waiting` reply that carries the link also carries `expires_at`: in whole host-clock
+seconds, the last moment the host accepts a code, 20 seconds before the earlier of the
+attempt's timeout and the setup approval's expiry. A later code is refused
+(`signin_code_unavailable`), so a code is never cut off mid-exchange by the timeout. An
+attempt with no code taken by that moment ends there as `needs_attention`/`timeout`. A
+begin is refused (`signin_approval_ending`) before anything is staged when the approval
+has less than 50 seconds left (the 20-second margin plus a 30-second code window), and
+`retryable` is reported only under the same check, so an offered try again is never one
+that begin would refuse.
+
+A client saves the ID a try again replaces beside the new one before it sends the begin.
+After a lost answer, a context that still names the replaced attempt shows only that the
+new ID is not admitted yet: its begin can still commit. The client keeps both until an
+answer names the new one, and refuses a third. The link and code are cleared when the
+attempt is lost. Preview and Launch stay blocked while a sign-in is open; the canonical
+policy and the drain remain the authority.
 
 **Afterwards.** Once the process has exited, `setup-signin-status` on
 `owner-api-v1` with the original generation and attempt ID reads the retained
@@ -680,8 +667,7 @@ A saved reference may carry a `transport` field.
 | anything else | Refused |
 
 The `endpoint_origin` stays the logical authority key in both cases. For an SSH
-computer it is not a claim that HTTPS is reachable. The Plane UI carries an SSH
-reference only through the browser owner transport: without it the workspace
-document is refused, and no native fetch to the origin is ever made. A reference
+computer it is not a claim that HTTPS is reachable. A client reaches an SSH
+reference only through this carrier and never fetches its origin. A reference
 that gains or loses its transport is not the same reference. Passwords, handles
 and bearer tokens are never part of a saved reference.
