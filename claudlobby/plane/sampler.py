@@ -210,6 +210,7 @@ class PaneSampler:
 
     async def _capture(self, pane: dict, lines: int, scrollback: int = 0) -> None:
         proc = None
+        asked = time.monotonic()  # a slow look may show the screen as it was when it began
         try:
             proc = await asyncio.create_subprocess_exec(
                 *self._capture_argv(pane, scrollback),
@@ -239,7 +240,7 @@ class PaneSampler:
         if alive:
             self._samples[key] = PaneSample(
                 True, "\n".join(text.splitlines()[-lines:]),
-                time.monotonic(), shows_no_turn(text))
+                asked, shows_no_turn(text))
         else:
             # A FAILED capture must not overwrite the last good frame or its
             # timestamp — §16's last-successful-observation. Keep the frame;

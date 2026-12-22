@@ -1,5 +1,6 @@
 """Which bots are in the middle of a step (claudlobby/turn_marks.py)."""
 
+import asyncio
 import os
 from pathlib import Path
 import subprocess
@@ -7,7 +8,7 @@ import time
 
 import pytest
 
-from claudlobby.plane.sampler import PaneSample, PaneSampler
+from claudlobby.plane.sampler import THUMB_LINES, PaneSample, PaneSampler
 from claudlobby.turn_marks import shows_no_turn, step, turn_marks
 
 REPO = Path(__file__).resolve().parents[1]
@@ -91,6 +92,9 @@ def test_only_an_empty_box_shows_no_turn():
     ("❯ an older message\n● Done.\n", "❯ ", True),
     ("✻ Working…\n" + "  ☐ a task\n" * 12, "❯ ", False),                    # above the last ten lines
     ("● Compacting conversation… (0s)\n", "❯ ", False),
+    ("✻ fixing the parser (step 2)… (3s · 1k tokens)\n", "❯ ", False),
+    ("✻ Émettant… (3s)\n", "❯ ", False),
+    ("* Thinking…\n", "❯ ", False),
     ("", "❯ half a mess", False),
     ("", "❯ Press up to edit queued messages", False),
     ("❯ \n────\n", "❯ 1. Yes\n  2. No", False),
@@ -106,3 +110,16 @@ def test_a_stalled_poll_shows_nothing_about_now(tmp_path):
     poll._samples = {("f", "fresh"): PaneSample(True, "", now, True), ("f", "old"): PaneSample(True, "", now - 60, True),
                      ("f", "gone"): PaneSample(False, "", now, True), ("f", "busy"): PaneSample(True, "", now, False)}
     assert [pane["bot"] for pane in poll.snapshot()["panes"] if pane["no_turn"]] == ["fresh"]
+
+
+def test_the_live_poll_judges_the_whole_screen_not_the_lines_it_keeps(tmp_path):
+    tmux, screen = tmp_path / "tmux", tmp_path / "screen"
+    tmux.write_text(f'#!/bin/sh\ncat "{screen}"\n')
+    tmux.chmod(0o755)
+    poll = PaneSampler(tmp_path, tmux=str(tmux))
+    poll._panes = [pane] = [{"fleet": "f", "bot": "b", "socket": "s"}]
+    for first, calm in (("✻ Working…", False), ("● Done.", True)):
+        screen.write_text(first + "\n" + "  ☐ a task\n" * THUMB_LINES + "────\n❯ \n────\n")
+        asyncio.run(poll._capture(pane, THUMB_LINES))
+        (seen,) = poll.snapshot()["panes"]
+        assert first not in seen["lines"] and seen["no_turn"] is calm

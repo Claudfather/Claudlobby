@@ -284,11 +284,13 @@ its limit is not signed out: it is never `signed_out`.
 
 **In the middle of a step.** `step` in `presence` is `running`, `none` or `cant_tell`, from the bot's own marks and a look
 at its screen a few seconds old, so it can differ from `presence`, which follows a heartbeat that can be minutes old.
-`none` takes both: the last step is marked ended, and a screen seen after that shows an empty box and no other. A bot stopped on purpose is
-`none` too. Everything else is `cant_tell`, also a bot that is `down`, whose look may only have failed, and one with typed text or a menu on its screen. Count the
+`running` means its marks say a step is open. `none` takes both: the last step is marked ended, and a screen seen after
+that shows an empty box and no step running. A bot stopped on purpose is `none` too. Everything else is `cant_tell`: also
+a bot that is `down`, whose look may only have failed, and one with typed text or a menu on its screen. Count the
 `cant_tell` bots apart, and say "nobody is in the middle of a step" only when every bot is `none`. A command or a helper
 the bot left running in the background doesn't count here. If somebody pressed Escape in the bot's own window, it reads
-`running` until its next step ends. A computer that doesn't send the field can't tell.
+`running` until its next step ends. A bot interrupted by command reads `cant_tell` until its next step ends. One that shows
+a suggested prompt in its box reads `cant_tell` too. A computer that doesn't send the field can't tell.
 
 **Stopped or crashed.** `stopped_since` is the time in UTC and `stopped_by` is the computer's own name for whoever
 asked, such as `operator` or `bot:web-app/lead`: never show it as a person's name. Both are null unless `presence` is

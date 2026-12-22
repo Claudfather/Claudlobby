@@ -18,8 +18,9 @@ import re
 RUNNING, NONE, CANT_TELL = "running", "none", "cant_tell"
 
 _COLOUR = re.compile(r"\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-#: The signs of a turn lib-common.sh's pane_is_busy has built in, taken wider: any words before the ellipsis.
-_TURN = re.compile(r"[Ee]sc to int|^[^\x00-\x7f] +[A-Z][^(\n]*…(?: \(|\s*$)", re.M)
+#: The signs of a turn lib-common.sh's pane_is_busy has built in, taken wider: any words
+#: before the ellipsis, since a line that only looks like one costs a "can't tell".
+_TURN = re.compile(r"[Ee]sc to int|^[^\S\n]*(?:[^\x00-\x7f]|\*) +\S.*…(?: \(|\s*$)", re.M)
 _PROMPT = re.compile(r"\s*[❯>](?:\s+(.*))?$")
 _HINT = re.compile(r'Try ".*"$|(?:Resend your|Send a) message to try again$')
 
