@@ -15,7 +15,8 @@ from claudlobby.plane import provider_signin
 from claudlobby.plane.owner_access import AccessDenied
 from claudlobby.plane.provider_signin import LinkStore, SigninRefused, environment_ready, store_token
 from tests.test_owner_computer_run import Channel, LinkComputer, _link_rows
-from tests.test_owner_stdio import pipes, read_frame, start, wire  # noqa: F401  (pipes is a fixture)
+from tests.test_owner_stdio import (  # noqa: F401  (fixtures)
+    _dispatch_computer, fixed_profile, pipes, read_frame, start, wire)
 from tests.test_plane_owner_setup import (  # noqa: F401  (fixtures, and the helpers they come with)
     _link_row, _signin_ended, _signin_until, link_signin, setup_authority, team_setup)
 
@@ -28,7 +29,7 @@ def _env(tmp_path, text):
     root = tmp_path / "data"
     root.mkdir(mode=0o700)
     env = root / ".env"
-    env.write_text(text)
+    env.write_bytes(text.encode())
     env.chmod(0o600)
     return root, env
 
@@ -38,13 +39,14 @@ def _env(tmp_path, text):
     (SAVED + "CLAUDE_CODE_OAUTH_TOKEN=\n" + SAVED, ""),
     ("CLAUDE_CODE_OAUTH_TOKEN=", ""),
     ("export A=1", "export A=1\n"),
+    ("# one\r\n" + SAVED + "# two\r\n", "# one\r\n# two\r\n"),
     ("# one\u2028CLAUDE_CODE_OAUTH_TOKEN=x\nexport A=1\n", "# one\u2028CLAUDE_CODE_OAUTH_TOKEN=x\nexport A=1\n"),
 ])
 def test_a_replacing_write_leaves_one_sign_in_and_every_other_line(tmp_path, before, kept):
     root, env = _env(tmp_path, before)
     (root / provider_signin.NEW_ENVIRONMENT).write_text("left by a crash")
     store_token(root, NEW, lambda: None, replaces=True)
-    assert env.read_text() == kept + f"export CLAUDE_CODE_OAUTH_TOKEN='{NEW}'\n"
+    assert env.read_bytes().decode() == kept + f"export CLAUDE_CODE_OAUTH_TOKEN='{NEW}'\n"
     assert stat.S_IMODE(env.stat().st_mode) == 0o600 and os.listdir(root) == [".env"]
 
 
@@ -79,6 +81,20 @@ def test_a_write_that_fails_keeps_the_saved_sign_in_and_no_copy_of_the_new_one(t
     assert env.read_text() == expected and os.listdir(root) == [".env"]
 
 
+def test_a_failure_after_the_swap_is_uncertain_and_leaves_the_new_sign_in(tmp_path, monkeypatch):
+    root, env = _env(tmp_path, SAVED)
+    real = os.fsync
+
+    def folder_fails(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError("a synthetic disk error")
+        real(fd)
+    monkeypatch.setattr(os, "fsync", folder_fails)
+    with pytest.raises(SigninRefused, match="storage_uncertain"):
+        store_token(root, NEW, lambda: None, replaces=True)
+    assert NEW in env.read_text() and OLD not in env.read_text() and os.listdir(root) == [".env"]
+
+
 def test_a_saved_sign_in_still_refuses_without_the_word(tmp_path):
     root, env = _env(tmp_path, SAVED)
     for call in (lambda: environment_ready(root), lambda: store_token(root, NEW, lambda: None)):
@@ -109,7 +125,10 @@ def test_the_saved_sign_in_stays_until_the_new_one_is_complete(link_signin):
     link.engine.signin_cancel(link.reader, approval.generation, first)
     assert _signin_ended(link.engine, approval, link.reader, first)["state"] == "cancelled"
     assert link.env.read_text() == "export ROUTE=private\n" + SAVED
+    left = link.access.root / provider_signin.NEW_ENVIRONMENT
+    left.write_text("left by a crash")
     second = _begin(link, approval.generation)
+    assert not left.exists()
     _signin_until(link.engine, approval, link.reader, second, "waiting")
     link.engine.signin_code(link.reader, approval.generation, second, CODE)
     _signin_until(link.engine, approval, link.reader, second, "connected")
@@ -172,3 +191,16 @@ def test_the_start_takes_the_word_replace(pipes, value, admitted):  # noqa: F811
         return
     with pytest.raises(StdioRefused, match="invalid_request"):
         console.start(computer=True)
+
+
+@pytest.mark.parametrize("sent, replaces", [(True, False), ("replace", True)])
+def test_only_the_word_reaches_the_run_as_a_replacement(fixed_profile, monkeypatch, sent, replaces):  # noqa: F811
+    from claudlobby.command_result import CommandOutput
+    seen = []
+
+    def run_computer(args, admitted, store, *, consent, profile):
+        seen.append((args.link_claude, args.replace_claude))
+        return CommandOutput({"state": "link_ready", "generation": str(uuid4())})
+    code, _ = _dispatch_computer(fixed_profile, monkeypatch,
+                                 dict(fixed_profile[1], update_record=None, link_claude=sent), run_computer)
+    assert code == 0 and seen == [(True, replaces)]
