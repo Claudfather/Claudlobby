@@ -11,22 +11,33 @@ from __future__ import annotations
 
 import os
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
+from claudlobby import update_services
 from tests.conftest import constructed_env
 from tests.fixtures.current_runtime import current_runtime as cold  # noqa: F401
 from tests.test_bot_operations import _worker_cli
-from tests.test_telegram_token_env_name import GOOD_NAME, LIB_COMMON, _channel_bot
+from tests.test_telegram_token_env_name import GOOD_NAME, LIB_COMMON
+from tests.test_telegram_token_env_name import _channel_bot as _named_bot
 
 FENCE = "RR_FENCE_1_b1"
 MISSING_LINE = "BRIDGE_MISSING no_token — escalated tmux-first; keepalive CANNOT heal this one"
-# Limits of several waits, so that one given up partway is seen: the first waits
-# a second at a time here, the second counts three.
+# Limits of several waits, so that one given up partway is seen: here the first
+# waits one second at a time, the second three.
 STATE_WAIT = 'wait_bridge_ready_state "$2" 7 "" "$(resolve_bot_telegram_token "$2" 2>/dev/null)"'
 LOG_WAIT = f'wait_bridge_ready "$2" 7 {FENCE}'
 
 as_user = pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file no one may read")
+
+
+def _channel_bot(tmp_path, name):
+    """A channel bot with a channel folder of its own, as the composer gives each one."""
+    bot = _named_bot(tmp_path, name)
+    with (bot / "bot.conf").open("a") as conf:
+        conf.write(f'export TELEGRAM_STATE_DIR="{tmp_path}/channel"\n')
+    return bot
 
 
 @pytest.fixture
@@ -102,6 +113,25 @@ def not_a_file(tmp_path, bot):
     (bot / ".env").mkdir()
 
 
+def channel_folder_token(tmp_path, bot):
+    (tmp_path / "channel").mkdir()
+    (tmp_path / "channel" / ".env").write_text("TELEGRAM_BOT_TOKEN=x\n")
+
+
+def unreadable_channel_file(tmp_path, bot):
+    channel_folder_token(tmp_path, bot)
+    (tmp_path / "channel" / ".env").chmod(0)
+
+
+def plugins_own_name(tmp_path, bot):
+    (bot / ".env").write_text("TELEGRAM_BOT_TOKEN=x\n")
+
+
+def no_channel_folder_named(tmp_path, bot):
+    _named_bot(tmp_path, GOOD_NAME)
+    (bot / ".env").unlink()
+
+
 def unreadable_conf(tmp_path, bot):
     (bot / "bot.conf").chmod(0)
 
@@ -109,6 +139,7 @@ def unreadable_conf(tmp_path, bot):
 MISSING = [no_tier, other_keys, empty_value, no_name]
 UNKNOWN = [pytest.param(unreadable_file, marks=as_user), pytest.param(unreadable_empty_file, marks=as_user),
            pytest.param(unsearchable_folder, marks=as_user), dangling_link, not_a_file,
+           pytest.param(unreadable_channel_file, marks=as_user), no_channel_folder_named,
            pytest.param(unreadable_conf, marks=as_user)]
 
 
@@ -128,8 +159,22 @@ def test_a_token_that_cannot_be_read_is_not_known_to_be_missing(tmp_path, bot, c
     assert missing(tmp_path, bot) == "no"
 
 
-def test_a_token_that_is_there_is_not_missing(tmp_path, bot):
+def named_token(tmp_path, bot):
     (bot / ".env").write_text(f"{GOOD_NAME}=x\n")
+
+
+@pytest.mark.parametrize("case", [named_token, channel_folder_token, plugins_own_name])
+def test_a_token_that_is_there_is_not_missing(tmp_path, bot, case):
+    case(tmp_path, bot)
+    assert missing(tmp_path, bot) == "no"
+
+
+def test_the_bots_own_env_is_where_a_missing_token_belongs(tmp_path, bot):
+    """The composer leaves an empty line there, read last: it hides a token set for the whole host."""
+    (tmp_path / "home" / ".env").write_text(f"{GOOD_NAME}=x\n")
+    (bot / ".env").write_text(f"export {GOOD_NAME}=''\n")
+    assert missing(tmp_path, bot) == "yes"
+    (bot / ".env").write_text(f"export {GOOD_NAME}='x'\n")
     assert missing(tmp_path, bot) == "no"
 
 
@@ -202,6 +247,15 @@ def test_the_person_is_told_the_token_is_missing_and_what_to_do(cold, monkeypatc
     assert failed["error"]["code"] == "unavailable"
     assert failed["error"]["message"] == "worker has no Telegram token, so no Telegram message can reach it"
     assert failed["error"]["hint"] == (
-        "in fleet.yaml, worker's telegram token_env names a variable: add that variable, with the token, "
-        "to the fleet's .env file; then run bot stop worker --now and bot start worker")
+        f"in {worker.root / 'runtime/bots/worker/.env'}, give the token to the variable that "
+        "telegram.token_env names for worker in fleet.yaml, in place of its empty line if there is one "
+        "(with no token_env there, add one and use host update apply first); then run bot stop worker --now "
+        "and bot start worker")
     assert failed["data"]["native_outcome"] == "unknown" and failed["data"]["target"] == worker.native.target
+
+
+def test_a_host_update_does_not_take_a_missing_token_for_ready(tmp_path):
+    row = {"target": "worker", "bot_binding": [str(tmp_path), "worker", str(tmp_path)]}
+    native = SimpleNamespace(call=lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="no-token", stderr=""))
+    with pytest.raises(update_services.UpdateError, match="original start remains pending"):
+        update_services._wait_bot_readiness({"readiness": {"ceiling": 1, "token": FENCE}}, row, native, tmp_path, None)

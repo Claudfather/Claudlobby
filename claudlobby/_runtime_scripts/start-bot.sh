@@ -712,7 +712,7 @@ case "$_bridge_verdict" in
         echo "$(ts_iso) BRIDGE_UNVERIFIED — Telegram poller up, but the channel decision could not be read ($_bridge_detail); not ready: Claude Code records it only in the plugin MCP log, and an unread decision is never taken as registered" >> "$LOG" ;;
     expected:no_token) echo "$(ts_iso) BRIDGE_SKIP — no token by design (EXPECT_NO_TOKEN); canary/throwaway, no alert" >> "$LOG" ;;
     missing:no_token) # keepalive never restarts a bot for this: no restart brings a token
-        echo "$(ts_iso) BRIDGE_MISSING no_token — escalated tmux-first; keepalive CANNOT heal this one: no Telegram token could be read for this bot, so check the fleet's .env file, then stop and start the bot" >> "$LOG" ;;
+        echo "$(ts_iso) BRIDGE_MISSING no_token — escalated tmux-first; keepalive CANNOT heal this one: start-bot.sh found no Telegram token for this bot; set it in the bot's own .env file, then stop and start the bot" >> "$LOG" ;;
     missing:*)
         # "keepalive owns heal" is right for every other cause of a missing bridge
         # but one. With the host-global MCP auth cache armed, keepalive restarts the

@@ -200,9 +200,10 @@ def dispatch(args) -> CommandOutput:
             raise CommandFailure(
                 "unavailable", f"{exc}, so no Telegram message can reach it", data=data,
                 release_id=exc.release_id,
-                hint=(f"in fleet.yaml, {args.bot_id}'s telegram token_env names a variable: add that "
-                      f"variable, with the token, to the fleet's .env file; then run bot stop "
-                      f"{args.bot_id} --now and bot start {args.bot_id}")) from exc
+                hint=(f"in {exc.env_file}, give the token to the variable that telegram.token_env names "
+                      f"for {args.bot_id} in fleet.yaml, in place of its empty line if there is one "
+                      "(with no token_env there, add one and use host update apply first); then run "
+                      f"bot stop {args.bot_id} --now and bot start {args.bot_id}")) from exc
         if exc.effect_attempted:
             data["native_outcome"] = "unknown"
             data["release_id"] = exc.release_id

@@ -1371,16 +1371,22 @@ resolve_bot_telegram_token() {
 }
 
 # bot_token_missing <bot_dir>
-# True only when this bot is KNOWN to have no Telegram token: bot.conf and every
-# .env tier was read, or is proved absent, and resolve_bot_telegram_token finds
-# none in them. Its empty answer alone does not say that, because it reads a file
-# it cannot open as one that is not there. False means a token exists or nobody
-# can tell, so a caller keeps waiting.
+# True only when the Telegram plugin is KNOWN to get no token: bot.conf, every
+# .env tier and the channel folder's .env were read, or are proved absent, and none
+# gives one. The empty answer of resolve_bot_telegram_token alone does not say
+# that: it reads a file it cannot open as one that is not there, and it does not
+# look for the two tokens the plugin finds itself, a TELEGRAM_BOT_TOKEN in a tier
+# and the one in the channel folder. False means a token exists or nobody can
+# tell, so a caller keeps waiting.
 bot_token_missing() {
     local bot_dir="${1:?Usage: bot_token_missing /path/to/bot/dir}"
     (
         [ -r "$bot_dir/bot.conf" ] || exit 1
+        # shellcheck disable=SC2030  # subshell-local by design: never touch the calling env
+        TELEGRAM_STATE_DIR="" TELEGRAM_BOT_TOKEN=""
         load_bot_conf "$bot_dir" >/dev/null 2>&1 || exit 1
+        [ -n "$TELEGRAM_STATE_DIR" ] || exit 1 # the plugin then reads a folder of its own choice
+        channel="$TELEGRAM_STATE_DIR"
         # shellcheck disable=SC2030  # subshell-local by design: never touch the calling env
         BOT_DIR="$bot_dir"
         while IFS= read -r row; do
@@ -1400,8 +1406,11 @@ bot_token_missing() {
                 path="${path%/*}"
             done
             [ -d "${path:-/}" ] && [ -x "${path:-/}" ] || exit 1
-        done < <(env_tier_rows)
-        [ -z "$(resolve_bot_telegram_token "$bot_dir" 2>/dev/null)" ]
+        done < <(env_tier_rows; printf 'channel\t%s/.env\tabsent\n' "$channel")
+        [ -z "$(resolve_bot_telegram_token "$bot_dir" 2>/dev/null)" ] || exit 1
+        [ -z "$(channel_state_token "$channel")" ] || exit 1
+        source_env_tiered 2>/dev/null || true
+        [ -z "${TELEGRAM_BOT_TOKEN:-}" ]
     )
 }
 

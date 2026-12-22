@@ -2,5 +2,7 @@
 
 `bot start` and `bot restart` answered "bot lifecycle effect is unverified; inspect
 native state" for a bot without a Telegram token. They now say that the bot has no
-token and where to add it. They still fail with exit 6. The start-up log no longer
-says that keepalive will heal a missing token: no restart brings one.
+token and which file to put it in. They still fail with exit 6. The start-up log no
+longer says that keepalive will heal a missing token: no restart brings one. A token
+that is only in the bot's channel folder, where the Telegram plugin finds it, is not
+called missing.
