@@ -4537,10 +4537,7 @@ def main(argv=None):
             # Unsorted, so `phase` and `target` lead what a reader sees first (#2783).
             print(json.dumps(_status(installation, args.action)))
             return 0
-        record = read_update(installation)
-        # Not `running`: a setup waiting through this update reads `--full`, and an older one takes no such key.
-        stopped = stopped_view(record) or _status_now(installation, record).get("stopped")
-        result = {"update": record, "read_only": True, **({"stopped": stopped} if stopped else {})}
+        result = {"update": read_update(installation), "read_only": True}
     else:
         if args.fleet or args.seed:
             raise UpdateError("host update cannot select a fleet")

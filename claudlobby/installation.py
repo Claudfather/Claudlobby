@@ -1612,8 +1612,7 @@ def _setup_status(installation, environment, cancelled, *, seconds=10):
                                 parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
         except (ValueError, UnicodeError, RecursionError):
             raise InstallationError("original update status was malformed") from None
-        # `stopped` says in words what the record says of a run that ended early.
-        if type(result) is not dict or set(result) - {"stopped"} != {"read_only", "update"} or result["read_only"] is not True or type(result["update"]) is not dict:
+        if type(result) is not dict or set(result) != {"read_only", "update"} or result["read_only"] is not True or type(result["update"]) is not dict:
             raise InstallationError("original update status is unavailable")
         return result["update"]
     finally:

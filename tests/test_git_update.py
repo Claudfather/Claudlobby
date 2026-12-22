@@ -2201,10 +2201,9 @@ def test_an_error_between_two_stages_keeps_its_reason_until_the_next_run(update,
     assert str(installation.directory.parent) not in detail
     stopped = {"message": f"The update stopped during restore at 2027-01-15T08:00:00Z: {detail}",
                "next": "claudlobby host update continue"}
-    for flags in ((), ("--full",)):
-        shown = subprocess.run([str(installation.cli), "host", "update", "status", *flags], env=constructed_env(),
-                               cwd=installation.data_root, capture_output=True, text=True, timeout=30)
-        assert json.loads(shown.stdout)["stopped"] == stopped, shown.stderr
+    assert _update_status(installation)["stopped"] == stopped
+    # `--full` is the record alone, which the installer and a waiting setup read within a limit of their own.
+    assert _update_status(installation, "--full") == {"read_only": True, "update": record}
     # One Plane event a run, kept in the queue while the update has the Plane stopped.
     assert _events(installation) == [{"reason": stopped["message"], "request_id": record["request_id"],
                                       "phase": "restore", "attempt": 1}]
@@ -2623,7 +2622,6 @@ def test_status_names_what_a_run_waits_for_and_a_killed_run_goes_on_later(update
             time.sleep(0.1)
         assert re.fullmatch(r"The updater's job is running, in quiesce: git update-index, since "
                             r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\.", now), now
-        # A setup that waits through this update takes no other key than these from `--full`.
         assert set(_update_status(installation, "--full")) == {"read_only", "update"}
         job.send_signal(getattr(signal, ending))
         # On SIGTERM the job stops its Git and says so. SIGKILL gives it no time to.
@@ -2633,10 +2631,10 @@ def test_status_names_what_a_run_waits_for_and_a_killed_run_goes_on_later(update
                             r"its process ended before it could save one\.")}[ending]
         assert job.wait(timeout=30) == code
         saved = (installation.data_root / "state/update.json").read_bytes()
-        for flags in ((), ("--full",)):
-            shown = _update_status(installation, *flags)
-            assert "running" not in shown and shown["stopped"]["next"] == "claudlobby host update continue"
-            assert re.fullmatch(message, shown["stopped"]["message"])
+        shown = _update_status(installation)
+        assert "running" not in shown and shown["stopped"]["next"] == "claudlobby host update continue"
+        assert re.fullmatch(message, shown["stopped"]["message"])
+        assert set(_update_status(installation, "--full")) == {"read_only", "update"}
         assert (installation.data_root / "state/update.json").read_bytes() == saved
     finally:
         release.touch()
@@ -3054,6 +3052,26 @@ def test_a_refreshed_index_leaves_git_no_file_to_read_again(update, tmp_path, wo
     assert _racy(checkout)
     updater._fresh_index(installation, checkout)
     assert _racy(checkout) == [] and "" == _run(["git", "-C", checkout, "status", "--porcelain"], tmp_path)
+
+
+@pytest.mark.parametrize("phase", ["quiesce", "git", "environment", "publish", "restore"])
+def test_a_run_that_goes_on_refreshes_the_index_before_its_first_look(update, monkeypatch, phase):
+    """#3529: whichever updater left the record, and with the team already stopped."""
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    calls = []
+    def look(_installation):
+        calls.append("look")
+        raise UpdateError("the first look")
+    monkeypatch.setattr(updater, "_fresh_index", lambda _installation, checkout: calls.append(checkout))
+    with UpdateStore(installation) as store:
+        record = prepare(store, target)
+        record.update(phase=phase, maintenance=phase in {"git", "environment", "publish"})
+        store.save(record)
+        monkeypatch.setattr(updater, "_head", look)
+        with pytest.raises(UpdateError, match="the first look"):
+            updater._run_prepared_update(store)
+    assert calls == [installation.source, "look"]
 
 
 @pytest.mark.parametrize("cause", ["File exists", "Permission denied"], ids=["leftover-lock", "read-only"])
