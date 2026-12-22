@@ -57,6 +57,7 @@ from ..report_payload import decode_report_body
 from ..message_payload import MESSAGE_EMITTER
 from ..task_queries import TaskQueryError, task_board_candidates, task_board_candidate_pages, task_escalations_from_snapshot
 from ..task_permissions import EMITTER as PERMISSION_EMITTER, list_task_permissions
+from ..task_recheck import digest_message_id
 
 try:  # §14: optional UI features degrade without disabling the core ledger
     from fastapi import FastAPI, Request
@@ -511,6 +512,14 @@ def _delivery_phrase(row: dict) -> str | None:
     return _DELIVERY_PHRASE.get(status, status)
 
 
+def _digest_state(delivery: str | None, tx: list) -> str:
+    """Whether a recheck's digest was sent. Only a recorded failure is `not_sent`; a send with no proof either way is
+    `unknown`, never failed."""
+    if delivery:
+        return "sent"
+    return "not_sent" if tx and tx[-1]["event"] == "failed" else "unknown"
+
+
 def _channel_lineage(conn, comms):
     """Close recent reply ancestry with indexed metadata, never historic bodies.
 
@@ -719,7 +728,11 @@ def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
             " ORDER BY ingest_seq DESC LIMIT ?", (limit,)).fetchall()]
     if not comms:
         return {"threads": [], **checkins}
-    msg_ids = [c["msg_id"] for c in comms]
+    # A recheck records one ask per task but sends only its digest, whose result is every ask's (#3596).
+    digest_of = {c["msg_id"]: digest for c in comms if c["emitter"] == TASK_EMITTER
+                 and (digest := digest_message_id(c["msg_id"], c["body"] or ""))}
+    # A digest can be older than this window while the asks that name it are inside.
+    msg_ids = sorted({c["msg_id"] for c in comms} | set(digest_of.values()))
     ph = ",".join("?" * len(msg_ids))
     # fold F4: `received` is the RECEIVER's proof, consumed ONLY by the delivery
     # JOIN below (rendered as delivery_state). It must NOT enter the display tx
@@ -808,6 +821,9 @@ def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
         _dv = delivery_by_msg.get(c["msg_id"], {})
         c["delivery"] = _dv.get("delivery")
         c["delivery_state"] = _delivery_phrase(_dv)
+        if digest := digest_of.get(c["msg_id"]):
+            c["recheck"] = {"state": _digest_state(delivery_by_msg.get(digest, {}).get("delivery"),
+                                                   tx_by_msg.get(digest, []))}
         t["messages"].append(c)
 
     wi_ids = [t["work_item_id"] for t in threads.values() if t["work_item_id"]]

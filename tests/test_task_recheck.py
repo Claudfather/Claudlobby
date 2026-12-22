@@ -6,11 +6,15 @@ from datetime import datetime, timedelta, timezone
 import sqlite3
 from uuid import uuid4
 
+import pytest
+
 from claudlobby import message_operations, operation_context
 from claudlobby.__main__ import main
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.db import db_file
+from claudlobby.plane.view import _fetch_channel
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — active fixture dependencies
+from tests.plane_fixtures import ro
 from tests.test_releases import installed  # noqa: F401 — dependency of cold
 from tests.test_task_write_cli import _call, active  # noqa: F401 — shared private activated fixture
 from tests.test_task_state import (_assignment, _deadline_fact, _read, _task,  # noqa: F401 — reducer rows
@@ -84,6 +88,31 @@ def test_recheck_caps_one_digest_and_debounces_per_canonical_task(active, monkey
     second = _recheck(capsys, root, expected=5)
     assert second["data"]["task_ids"] == ids[8:]
     assert second["data"]["held"] == 8 and len(sent) == 2
+
+
+@pytest.mark.parametrize(("outcome", "state"), [
+    (TransportOutcome("failed"), "not_sent"),
+    (TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0), "sent"),
+    (TransportOutcome("unknown"), "unknown"),
+])
+def test_the_room_carries_whether_each_task_s_ask_was_sent(active, monkeypatch, capsys, outcome, state):  # noqa: F811
+    """One digest is sent for all its tasks, so its result is every task's (#3596)."""
+    root, _release = active
+    monkeypatch.setattr(operation_context, "_local_operator_alias", lambda: "human:operator")
+    strict = message_operations.send_committed_native_attempt
+    monkeypatch.setattr(message_operations, "send_committed_native_attempt",
+                        lambda *args, **kwargs: strict(*args, transport=lambda *_, **__: outcome, **kwargs))
+    ids = [_admit(capsys, root, f"Queued {index}") for index in range(3)]
+    _recheck(capsys, root, expected=5)
+
+    def asks(limit):
+        with ro(root) as conn:
+            threads = _fetch_channel(conn, {}, limit, "example")["threads"]
+        return {m["work_item_id"]: m.get("recheck") for thread in threads for m in thread["messages"]}
+
+    assert asks(120) == dict.fromkeys(ids, {"state": state})
+    # The newest ask alone in the room's window, its digest's own message outside it.
+    assert asks(1) == {ids[-1]: {"state": state}}
 
 
 def test_known_failure_retries_next_tick_and_empty_uuid_stays_empty(active, monkeypatch, capsys):  # noqa: F811
