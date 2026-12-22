@@ -50,7 +50,7 @@ from pathlib import Path
 from ..context import resolve_paths
 from ..planned_restart import held_message_ids
 from .health import staged_summary
-from ..paths import Paths, load_lib_module
+from ..paths import Paths, load_lib_module, tmux_socket_for_bot
 from ..resources import PackageResources
 from ..task_state import TASK_EMITTER, TaskStateError, read_tasks
 from ..report_payload import decode_report_body
@@ -69,6 +69,7 @@ except ImportError as _exc:  # pragma: no cover - exercised via CLI refusal
 else:
     _IMPORT_ERROR = None
 
+from ..stop_record import deliberate_stop
 from ..source_state import (
     SOURCE_ABSENT,
     SOURCE_OK,
@@ -1631,6 +1632,27 @@ def _live_panes(sampler) -> tuple[list, bool]:
         return [], True
 
 
+def _recorded_stops(bot_dirs: dict, live: list) -> dict:
+    """The stop door's record for each pane the live poll found dead, by alias:
+    what tells a bot stopped on purpose from one that crashed (`derive_presence`)."""
+    found = {}
+    for pane in live:
+        bot_dir = bot_dirs.get((pane.get("fleet"), pane.get("bot")))
+        if pane.get("status") == "down" and bot_dir is not None:
+            try:
+                label = tmux_socket_for_bot(bot_dir)  # the unit's label by construction
+            except ValueError:
+                label = ""
+            stop = deliberate_stop(bot_dir, label)
+            if stop is not None:
+                found[f"bot:{pane['fleet']}/{pane['bot']}"] = stop
+    return found
+
+
+def _bot_dirs(root: Path) -> dict:
+    return {(fleet, bot): path for fleet, bot, path in discover_bot_dirs(root)}
+
+
 def _heartbeat_rows(conn: sqlite3.Connection) -> list[dict]:
     return [dict(zip(("alias", "value", "ingested_at"), row))
             for row in conn.execute(LATEST_HEARTBEAT_SQL)]
@@ -1808,8 +1830,8 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
         capture, capture_state = {}, "malformed"
     recorded = phase("heartbeat", lambda: _heartbeat_rows(conn))
     stale_after = _stale_after_s()
-    bot_dirs = phase("bot_directories", lambda: {
-        (fl, b): d for fl, b, d in discover_bot_dirs(root)})
+    bot_dirs = phase("bot_directories", lambda: _bot_dirs(root))
+    stops = phase("bot_directories", lambda: _recorded_stops(bot_dirs, live))
     actors = phase("fleet_actors", lambda: _fleet_actors(conn))
     pr = phase("reader_module", lambda: _plane_readers(paths))
     fl = phase("fleets", lambda: _fetch_fleets(conn, actors))
@@ -1824,7 +1846,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
         alias_of = {r["uid"]: r["alias"] for r in mine}
         rec, lv = _scope_presence(recorded, live, alias)
         verdicts = phase("presence", lambda: derive_presence(
-            rec, lv, now=now_dt, stale_after_s=stale_after))
+            rec, lv, now=now_dt, stops=stops, stale_after_s=stale_after))
         # open rows: (uid, occurred_at, source_ref, assignment_id, expected_by,
         # deadline_set_at), the deadline in force (#2469)
         open_rows = phase("open_assignments", lambda: [
@@ -2270,7 +2292,7 @@ def create_app(
     def presence(fleet: str | None = None):
         """The Lane C presence derivation (chunk 2): the latest recorded
         heartbeat per bot joined with the sampler's live liveness poll into
-        one working/idle/down/stale/unknown/sampling verdict + header
+        one working/idle/stopped/down/stale/unknown/sampling verdict + header
         counts. The two inputs have opposite failure modes and are fetched
         independently — a db that cannot answer returns the panel state
         (the sampler half still renders); the sampler being unavailable
@@ -2293,7 +2315,9 @@ def create_app(
             # the tab's verdicts and counts (U1) — both halves scoped to
             # the fleet, so the header strip is the room's, not the host's
             recorded, live = _scope_presence(recorded, live, fleet)
-        rows = derive_presence(recorded, live, now=now,
+        stops = (_recorded_stops(_bot_dirs(paths.root), live)
+                 if any(p.get("status") == "down" for p in live) else {})
+        rows = derive_presence(recorded, live, now=now, stops=stops,
                                stale_after_s=_stale_after_s())
         body = {"data": {"bots": [r.__dict__ for r in rows],
                          "counts": presence_counts(rows),

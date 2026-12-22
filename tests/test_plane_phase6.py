@@ -376,7 +376,7 @@ def test_overview_row_for_a_keyframe_only_fleet_is_quiet_not_absent(tmp_path):
     assert row["newest_report_at"] is None and row["reports_24h"] == 0
     assert row["last_activity_at"] and row["last_comm_at"] is None
     assert row["orphaned"] is None and row["orphaned_reason"]
-    assert row["presence"]["counts"] == {"working": 0, "idle": 0, "down": 0,
+    assert row["presence"]["counts"] == {"working": 0, "idle": 0, "stopped": 0, "down": 0,
                                          "stale": 0, "unknown": 0,
                                          "sampling": 0}
     assert row["capture"] == "full"
