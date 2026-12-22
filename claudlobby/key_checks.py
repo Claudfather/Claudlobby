@@ -758,6 +758,13 @@ def _alert_route(session: _Session, fleet, telegram: dict[str, tuple[str, Answer
                 chosen = {"TELEGRAM_GROUP_CHAT_ID": chat, "TELEGRAM_STATE_DIR": state_dir,
                           TELEGRAM_PLUGIN_TOKEN_VAR: token}
                 return AlertRoute(chat, bot_id, chosen, _telegram_chat(session, token, chat))
+        for bot_id, _state_dir in fit:
+            answer = telegram.get(bot_id, ("", None))[1]
+            if answer is not None and answer.result not in DEFINITE:
+                # Nothing was learned about this bot's token: it may work, and the chat be right.
+                return AlertRoute(chat, None, tiers, Answer(
+                    answer.result, "no bot in the alert chat has a Telegram token that could be "
+                                   f"confirmed; {bot_id}: {answer.detail}"))
         return AlertRoute(chat, None, tiers, Answer(
             "rejected", "no bot in the alert chat has a working Telegram token"
             if fit else "no channel bot of this fleet is in the alert chat"))
