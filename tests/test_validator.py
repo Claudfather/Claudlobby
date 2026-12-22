@@ -3016,3 +3016,59 @@ class TestTheValidatorFixtureRefusesDeadWiring:
         (fleet_dir / "lib" / "env-tiers.sh").mkdir()
         with pytest.raises(AssertionError, match="does not carry the real claudlobby/_runtime_scripts/"):
             _validate_with_real_resolver(fleet_dir, monkeypatch)
+
+
+class TestAnUnknownCredentialSourceIsAnError:
+    """#1817: an unknown `credential_sources` value is a validation error, and
+    every bot is still validated. `_validate_bots` used to bind `hint` to a
+    text hint as well, so the call to the `hint` helper raised
+    UnboundLocalError, or TypeError once a missing expertise had set the text."""
+
+    LEAD = "    lead:\n      expertise: [orchestration]\n"
+    WORKER = "    worker-1:\n      expertise: [software-engineering]\n"
+
+    def _write(self, fleet_dir, *, lead_expertise="orchestration"):
+        text = (fleet_dir / "fleet.yaml").read_text()
+        assert self.LEAD in text and self.WORKER in text, "the fixture manifest moved"
+        text = text.replace(self.LEAD, f"    lead:\n      expertise: [{lead_expertise}]\n"
+                                       "      credential_sources: {PROBE_TOKEN: 'cli:typo'}\n")
+        text = text.replace(self.WORKER, self.WORKER
+                            + "      credential_sources: {OTHER_TOKEN: 'cli:gh-tokn'}\n")
+        (fleet_dir / "fleet.yaml").write_text(text)
+
+    @pytest.mark.parametrize("lead_expertise", ["orchestration", "no-such-area"])
+    def test_each_unknown_source_is_reported_and_validation_goes_on(
+        self, fleet_dir, monkeypatch, lead_expertise
+    ):
+        monkeypatch.setenv("GITHUB_PAT", "ghp_xxxxxxxxxxxxxxxxxxxx")
+        self._write(fleet_dir, lead_expertise=lead_expertise)
+        fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
+        report = validate(fleet, _make_paths(fleet_dir))
+        sources = [e for e in report.errors if "credential_sources" in e]
+        known = "one of: cli:gh-token, literal, mint:github-app — did you mean 'cli:gh-token'?"
+        assert sources == [
+            f"bot 'lead': credential_sources['PROBE_TOKEN'] = 'cli:typo' is not in the closed "
+            f"source registry, {known}",
+            f"bot 'worker-1': credential_sources['OTHER_TOKEN'] = 'cli:gh-tokn' is not in the "
+            f"closed source registry, {known}",
+        ]
+        missing = [e for e in report.errors if "expertise 'no-such-area'" in e]
+        assert len(missing) == (lead_expertise == "no-such-area")
+
+    def test_config_validate_exits_with_the_error_and_no_traceback(
+        self, fleet_dir, monkeypatch, capsys
+    ):
+        from claudlobby.__main__ import main
+
+        monkeypatch.setenv("GITHUB_PAT", "ghp_xxxxxxxxxxxxxxxxxxxx")
+        self._write(fleet_dir)
+        rc = main(["--root", str(fleet_dir), "--json", "config", "validate"])
+        captured = capsys.readouterr()
+        result = json.loads(captured.out)
+        # A validation error is a conflict (exit 4); an exception would be an
+        # internal error (exit 1) with a diagnostic line on stderr.
+        assert rc == 4, captured
+        assert result["error"]["code"] == "conflict"
+        assert any("'cli:typo' is not in the closed source registry" in e
+                   for e in result["data"]["errors"])
+        assert "diagnostic" not in captured.err and "Traceback" not in captured.err
