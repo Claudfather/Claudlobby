@@ -96,6 +96,32 @@ def test_a_passing_session_keeps_nothing_and_names_nothing(tmp_path):
     assert not list(roots.iterdir()), output
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes from a read-only directory")
+@pytest.mark.parametrize("flags", [("-n", "0"), ("-n", "4")], ids=["one process", "four workers"])
+def test_files_that_cannot_be_deleted_fail_the_session_in_any_worker(flags, tmp_path):
+    """CI's `pytest` job keeps this check (CLAUDLOBBY_TEST_DISPOSABLE_HOST is 0
+    there) and runs four workers: each has a session directory of its own, and one
+    that cannot be deleted must still fail the run though every test passed."""
+    leaves = (
+        "import os, pathlib\n\n\n"
+        "def test_leaves_a_locked_directory():\n"
+        "    locked = pathlib.Path(os.environ['TMPDIR'], 'locked')\n"
+        "    locked.mkdir()\n"
+        "    (locked / 'file').touch()\n"
+        "    locked.chmod(0o500)\n"
+    )
+    others = [f"def test_passes_{number}():\n    pass\n" for number in range(7)]
+    try:
+        result, _ = _child_session(tmp_path, leaves, *others, flags=flags,
+                                   CLAUDLOBBY_TEST_DISPOSABLE_HOST="0")
+    finally:
+        for locked in (tmp_path / "roots").rglob("locked"):
+            locked.chmod(0o700)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert "8 passed, 1 error" in output and "PermissionError" in output
+
+
 def test_a_passing_session_on_a_disposable_host_leaves_its_files_and_names_nothing(tmp_path):
     result, roots = _child_session(tmp_path, PASSES, CLAUDLOBBY_TEST_DISPOSABLE_HOST="1")
     output = result.stdout + result.stderr
