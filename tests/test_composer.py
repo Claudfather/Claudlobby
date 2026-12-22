@@ -4936,7 +4936,7 @@ class TestPerOrgGitCredentialRouting:
     is no most-specific-wins rule. `useHttpPath` is a fourth line but is not one
     of the three; see its own test for what it does and does not do.
 
-    Spec: documentation/plans/2026-07-27-per-org-git-credential-routing.md
+    Spec: documentation/plans/archive/2026-07-27-per-org-git-credential-routing.md
     """
 
     def _render(self, tmp_path, monkeypatch, creds=None, bot=None):

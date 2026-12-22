@@ -597,7 +597,7 @@ silently never match. A declared var that is unset in every `.env` tier is a `va
 (not an error): a missing token is an operator gap, and generation still succeeds.
 
 Full root cause and the open design forks:
-[`plans/2026-07-27-per-org-git-credential-routing.md`](plans/2026-07-27-per-org-git-credential-routing.md).
+[`plans/archive/2026-07-27-per-org-git-credential-routing.md`](plans/archive/2026-07-27-per-org-git-credential-routing.md).
 
 ### `bots.<name>.model_strategy`
 
