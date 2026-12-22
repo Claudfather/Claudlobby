@@ -16,6 +16,7 @@ import signal
 import stat
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -698,7 +699,8 @@ def test_a_wait_ends_when_the_lock_is_let_go(stopped_writer, capsys, monkeypatch
 
 def test_a_wait_is_said_on_stderr_when_nobody_listens(stopped_writer, capsys, monkeypatch):
     env, child = stopped_writer
-    monkeypatch.setattr(dotenv.time, "sleep", lambda seconds: _let_go(child))
+    # dotenv's own clock only: subprocess sleeps too, while it waits for the writer to exit.
+    monkeypatch.setattr(dotenv, "time", types.SimpleNamespace(sleep=lambda seconds: _let_go(child)))
     set_key(env, "KEY", NEW)
     assert capsys.readouterr() == ("", f".env is being changed by process {child.pid}; waiting for it to finish\n")
     assert env.read_bytes() == b"OTHER=b\nTHEIRS=1\n" + SAVED
