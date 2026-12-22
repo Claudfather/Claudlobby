@@ -132,8 +132,7 @@ def _ran(where: Path) -> list[Path]:
 def _record(se, slot: int = 0) -> dict:
     """The slot's record, read as the module's own _read reads it (#2125): an
     empty or half-written file is no record yet. _acquire creates the file
-    empty, and _write cuts a longer record's tail after it writes, so a poll can
-    land between."""
+    empty before its first record is written, so a poll can land between."""
     try:
         rec = json.loads((se.state / f"slot-{slot}.lock").read_text() or "{}")
     except ValueError:

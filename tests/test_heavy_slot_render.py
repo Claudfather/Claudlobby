@@ -158,8 +158,8 @@ def _of(rs, kind: str) -> list:
 
 def _record(rs) -> dict:
     """The slot's record, read as the module's own _read reads it (#2125, #2866): an
-    empty or half-written file is no record yet. _acquire creates the file empty, and
-    _write cuts a longer record's tail after it writes, so a poll can land between."""
+    empty or half-written file is no record yet. _acquire creates the file empty
+    before its first record is written, so a poll can land between."""
     try:
         rec = json.loads((rs.state / "slot-0.lock").read_text() or "{}")
     except ValueError:
@@ -277,7 +277,8 @@ def test_a_writer_killed_in_the_middle_leaves_a_whole_record(tmp_path, step, cgr
     fd = os.open(path, os.O_RDWR)
     try:
         assert hs._read(fd) in (old, new), path.read_text()
-        hs._write(fd, {"state": "released"})  # the keeper's own write leaves no tail
+        assert _record(SimpleNamespace(state=tmp_path)) in (old, new)  # and any other reader
+        hs._write(fd, {"state": "released"})  # the keeper's own write leaves nothing of it
         assert path.read_text() == '{"state": "released"}\n'
     finally:
         os.close(fd)

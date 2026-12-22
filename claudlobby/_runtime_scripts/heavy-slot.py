@@ -1301,21 +1301,19 @@ def _public(rec: dict) -> dict:
 
 
 def _read(fd: int) -> dict:
-    """The record at the start of the file. A longer one's tail can follow it for
-    a moment, or for good when its writer was killed there (_write)."""
     try:
-        rec, _ = json.JSONDecoder().raw_decode(os.pread(fd, 65536, 0).decode("utf-8", "replace"))
+        rec = json.loads(os.pread(fd, 65536, 0).decode("utf-8", "replace") or "{}")
     except (OSError, ValueError):
         return {}
     return rec if isinstance(rec, dict) else {}
 
 
 def _write(fd: int, rec: dict, sync: bool = True) -> None:
-    """Write over the old record, then cut what is left of it, so the file is never
-    empty in between: the keeper of a runner killed there still finds the record
-    it must close (#2845)."""
+    """Write over the old record, with spaces over what is longer of it, then cut
+    those. The file is never empty in between: the keeper of a runner killed there
+    still finds the record it must close (#2845)."""
     data = (json.dumps(rec, sort_keys=True) + "\n").encode()
-    os.pwrite(fd, data, 0)
+    os.pwrite(fd, data.ljust(os.fstat(fd).st_size), 0)
     os.ftruncate(fd, len(data))
     if sync:
         os.fsync(fd)
