@@ -1,0 +1,23 @@
+name: stop-tests-on-close
+
+# Closing or merging a pull request stops what is left of its `tests` run. After a
+# merge to main, main's own run tests the merged code. This run joins the pull
+# request's concurrency group, which is what cancels it, so the group below must stay
+# the one test.yml gives a pull request (pinned by tests/test_ci_lanes.py). The job
+# exists only because a workflow needs one.
+on:
+  pull_request:
+    types: [closed]
+
+permissions: {}
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  stop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: echo "Any tests run left for this pull request is cancelled."
