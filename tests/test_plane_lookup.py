@@ -12,12 +12,14 @@ from __future__ import annotations
 
 from tests.plane_setup import initialize_plane
 
+import runpy
 import subprocess
 import sys
 from pathlib import Path
 
 from claudlobby.plane.db import connect, db_path
 from claudlobby.plane.emit_api import emit_batch
+from claudlobby.plane.ids import ID_PATTERNS, derive_session_uid
 from tests.plane_fixtures import (_checkin_triggered, _receipt, _receipt_history, _report,
                                   _report_to, _reports_acked, open_assignment_ids, plane_root)
 
@@ -408,3 +410,139 @@ def test_checkin_quiet_needs_its_flags_and_a_fleet_the_plane_never_saw_is_unreac
         assert usage.returncode == 2 and "--checkin-quiet needs" in usage.stderr, kwargs
     stranger = _quiet(root, fleet="nosuchfleet")
     assert stranger.returncode == 3 and stranger.stdout == "", stranger.stderr
+
+
+def test_session_pattern_matches_the_plane_contract():
+    assert runpy.run_path(str(LOOKUP))["SESSION_UID"].pattern == ID_PATTERNS["session"]
+
+
+def test_assignment_session_uses_latest_attributed_task_event(tmp_path):
+    root = _root(tmp_path)
+    wi, asg, msg = _dispatch(root, "a", "session-history")
+    before = _run(root, "--by-assignment", asg)
+    assert before.returncode == 0
+    assert before.stdout.split() == [wi, asg, msg, "bot:f/w1", F, "dispatch-log:session-history", "-"]
+
+    first, second = map(derive_session_uid, ("first", "second"))
+    for event, session in (("accepted", first), ("progress", second), ("nudged", None)):
+        emit_batch(root, [{"event_type": "task", "emitter": "session-canary", "fleet": F,
+                           "payload": {"work_item_id": wi, "assignment_id": asg,
+                                       "event": event, "session_uid": session}}])
+        row = _run(root, "--by-assignment", asg, "--any-state")
+        assert row.returncode == 0
+        assert row.stdout.split() == before.stdout.split()[:-1] + [session or second]
+
+
+def test_assignment_trace_includes_out_of_scope_events_in_the_raw_history(tmp_path):
+    root = _root(tmp_path)
+    wi, asg, _ = _dispatch(root, "a", "session-history")
+    for fleet in (F, "other"):
+        uid = derive_session_uid(f"recorded-{fleet}")
+        emit_batch(root, [{"event_type": "task", "emitter": "session-canary", "fleet": fleet,
+                           "payload": {"work_item_id": wi, "assignment_id": asg,
+                                       "event": "progress", "session_uid": uid}}])
+        row = _run(root, "--by-assignment", asg, "--any-state")
+        assert row.returncode == 0
+        assert row.stdout.split()[-1] == uid
+
+
+def test_session_lists_only_its_own_facts_in_ledger_order(tmp_path):
+    root = _root(tmp_path)
+    wi, asg, _ = _dispatch(root, "a", "session-target")
+    first = derive_session_uid("shared")
+    other = derive_session_uid("shared", "codex")
+    expected = []
+    for i, session in enumerate((first, other, None)):
+        msg = f"msg_{i:032x}"
+        at = f"2026-09-28T00:00:0{i}+00:00"
+        emit_batch(root, [
+            {"event_type": "communication", "emitter": "session-canary", "fleet": F, "occurred_at": at,
+             "payload": {"msg_id": msg, "sender": f"bot:{F}/w1", "recipient": f"bot:{F}/mgr",
+                         "body": "private test body", "message_class": "report", "sender_session_uid": session}},
+            {"event_type": "task", "emitter": "session-canary", "fleet": F, "occurred_at": at,
+             "payload": {"work_item_id": wi, "assignment_id": asg, "event": "progress", "session_uid": session}},
+        ])
+        if session == first:
+            expected = [f"message {msg} bot:{F}/mgr {at}", f"task {wi} {asg} progress {at}"]
+    out = _run(root, "--session", first)
+    assert out.returncode == 0 and not out.stderr
+    assert out.stdout.splitlines() == expected
+
+
+def test_session_lookup_uses_the_literal_root(tmp_path):
+    uid = derive_session_uid("shared")
+    roots = {}
+    for n, name in enumerate(("floor one", "floor%20one"), 1):
+        root = _root(tmp_path / name)
+        wi, asg, _ = _dispatch(root, n, "session-root")
+        emit_batch(root, [{"event_type": "task", "emitter": "session-canary", "fleet": F,
+                           "payload": {"work_item_id": wi, "assignment_id": asg,
+                                       "event": "accepted", "session_uid": uid}}])
+        roots[root] = (wi, asg)
+
+    for root, (wi, asg) in roots.items():
+        result = _run(root, "--session", uid)
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.split()[:4] == ["task", wi, asg, "accepted"]
+
+
+def test_session_encodes_each_recipient_in_one_field(tmp_path):
+    root = plane_root(tmp_path, initialize=True)
+    uid = derive_session_uid("sender", "codex")
+    at = "2026-09-28T00:00:00+00:00"
+    recipients = [
+        ("human:one two\nthree\t%0A\x1b", "human:one%20two%0Athree%09%250A%1B"),
+        ("human:a\u2028b", "human:a%E2%80%A8b"),
+        (None, "-"), ("-", "%2D"), ("", '""'),
+    ]
+    expected = []
+    for i, (alias, field) in enumerate(recipients):
+        msg = f"msg_{i:032x}"
+        emit_batch(root, [
+            {"event_type": "communication", "emitter": "session-canary", "fleet": F, "occurred_at": at,
+             "payload": {"msg_id": msg, "sender": f"bot:{F}/w1", "recipient": alias,
+                         "message_class": "report", "sender_session_uid": uid}},
+        ])
+        expected.append(f"message {msg} {field} {at}")
+    out = _run(root, "--session", uid)
+    assert out.returncode == 0 and not out.stderr
+    assert out.stdout.splitlines() == expected
+
+
+def test_session_rejects_overwritten_selectors(tmp_path):
+    root = plane_root(tmp_path, initialize=True)
+    first, second = derive_session_uid("one"), derive_session_uid("two")
+    for result in (
+        _run("", "--session", "raw-id", "--session", second),
+        _run(root, "--session", first, f"--session={second}"),
+        _run(root, "--session", first, "--session", first),
+        _run("", "--root", str(root), "--session", first),
+    ):
+        assert result.returncode == 2 and not result.stdout
+    # Other modes still use the last specified root.
+    assert _run("", "--root", str(root), "--task-id", "missing").returncode == 0
+
+
+def test_session_errors_take_precedence_over_empty_root():
+    uid = derive_session_uid("missing")
+    invalid = _run("", "--session", "raw-id")
+    assert invalid.returncode == 2 and "derive_session_uid" in invalid.stderr
+    conflict = _run("", "--session", uid, "--lease-days", "14")
+    assert conflict.returncode == 2 and "--session takes only" in conflict.stderr
+    valid = _run("", "--session", uid)
+    assert valid.returncode == 3 and "unreachable" in valid.stderr
+
+
+def test_session_lookup_distinguishes_bad_input_missing_facts_and_unavailable_plane(tmp_path):
+    root = _root(tmp_path)
+    _dispatch(root, "b", "session-absent")
+    uid = derive_session_uid("missing")
+    missing = _run(root, "--session", uid)
+    assert missing.returncode == 0 and not missing.stdout and "no task events" in missing.stderr
+    for invalid in ("", "raw-id", uid.upper(), uid + "a"):
+        result = _run(root, "--session", invalid)
+        assert result.returncode == 2 and "derive_session_uid" in result.stderr
+    assert _run(root, "--session", uid, "--fleet", F).returncode == 2
+    assert _run(root, "--session", uid, "--lease-days", "14").returncode == 2
+    absent = _run(tmp_path / "absent", "--session", uid)
+    assert absent.returncode == 3 and "unreachable" in absent.stderr
