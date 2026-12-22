@@ -107,7 +107,15 @@ def test_a_deliberate_stop_is_the_record_beside_no_installed_unit(tmp_path, monk
     unit = _unit(home, label)  # installed again: the record is left over, so a dead bot crashed
     assert stop_record.deliberate_stop(bot, label) is None
     unit.unlink()
-    assert stop_record.deliberate_stop(bot, "") is None
+    unreadable = {"state": "unknown", "since": None, "by": None}
+    assert stop_record.deliberate_stop(bot, "") == unreadable
+
+    def refused(label):
+        raise PermissionError("a synthetic refusal")
+    monkeypatch.setattr(stop_record, "unit_installed", refused)
+    assert stop_record.deliberate_stop(bot, label) == unreadable
+    stop_record.clear_stop(bot)  # started again
+    assert stop_record.deliberate_stop(bot, label) is None
 
 
 @pytest.mark.parametrize("damage", ["not json\n", "", "{}\n", '{"a":' * 1000])

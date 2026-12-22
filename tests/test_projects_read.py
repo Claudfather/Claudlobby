@@ -10,12 +10,12 @@ from uuid import uuid4
 import pytest
 import yaml
 
-from claudlobby import git_projects as gp
+from claudlobby import git_projects as gp, git_update
 from claudlobby.config import GitProject, load_fleet_snapshot
 from claudlobby.plane import projects_read
 from tests.test_project_create import git
 
-TEAM_KEYS = {"fleet", "editable", "projects", "change"}
+TEAM_KEYS = {"fleet", "editable", "projects", "change", "more"}
 PROJECT_KEYS = {"name", "origin", "merge", "tier", "removable", "why", "copies"}
 CHANGE_KEYS = {"state", "request_id", "line"}
 LOCAL_KEYS = {"name", "path", "teams"}
@@ -177,7 +177,7 @@ def test_a_team_lists_its_projects_each_bots_copy_and_the_repositories_here(comp
     answer = computer.read()
     assert set(answer) == {"version", "teams", "local", "more"} and answer["version"] == 1 and answer["more"] is False
     (team,) = answer["teams"]
-    assert set(team) == TEAM_KEYS and team["fleet"] == "web-app" and team["editable"] is None
+    assert set(team) == TEAM_KEYS and team["fleet"] == "web-app" and team["editable"] is None and team["more"] is False
     assert team["change"] == {"state": "none", "request_id": None, "line": None} and set(team["change"]) == CHANGE_KEYS
     projects = {project["name"]: project for project in team["projects"]}
     assert set(projects["shop"]) == PROJECT_KEYS and set(projects["site"]) == PROJECT_KEYS
@@ -243,6 +243,16 @@ def test_a_mission_edit_or_another_teams_change_says_none(computer, home):
     assert projects_read.change_record(computer.package.installation, computer.root) is None
 
 
+@pytest.mark.parametrize("error", [git_update.UpdateError("damaged"), PermissionError("closed")])
+def test_a_record_that_cannot_be_read_is_not_a_record_with_no_change(computer, home, monkeypatch, error):
+    """``change_record`` tells its callers apart what this read then shows as no change."""
+    computer.team("web-app", [local_entry(shared(home, "shop"), "shop")])
+    monkeypatch.setattr(git_update, "read_update", lambda installation: (_ for _ in ()).throw(error))
+    with pytest.raises(projects_read.RecordUnread):
+        projects_read.change_record(computer.package.installation, computer.root)
+    assert computer.read()["teams"][0]["change"] == {"state": "none", "request_id": None, "line": None}
+
+
 def test_only_teams_under_local_are_listed_and_editable_says_why_not(computer, home):
     shop = shared(home, "shop")
     entry = [local_entry(shop, "shop")]
@@ -257,19 +267,23 @@ def test_only_teams_under_local_are_listed_and_editable_says_why_not(computer, h
 
 
 def test_a_team_lists_at_most_20_projects_and_local_at_most_50(computer, home, monkeypatch):
-    names = [f"p{index:02d}" for index in range(25)]
-    computer.team("web-app", [local_entry(home / "claudfather-projects" / f"{name}.git", name) for name in names])
+    names = [f"p{index:02d}" for index in range(21)]
+    entries = [local_entry(home / "claudfather-projects" / f"{name}.git", name) for name in names]
+    computer.team("web-app", entries)
+    computer.team("web-shop", entries[:20])
     folder = home / "claudfather-projects"
     for index in range(55):
         (folder / f"r{index:02d}.git").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(projects_read, "branch_tip", lambda path, branch: "a" * 40)
     answer = computer.read()
-    assert [row["name"] for row in answer["teams"][0]["projects"]] == names[:20]
+    assert [[row["name"] for row in team["projects"]] for team in answer["teams"]] == [names[:20], names[:20]]
+    assert [team["more"] for team in answer["teams"]] == [True, False], "only the team with a 21st has others"
     assert len(answer["local"]) == 50 and answer["more"] is True
     assert answer["local"][0]["name"] == "r00" and answer["local"][-1]["name"] == "r49"
     for index in range(5, 55):
         (folder / f"r{index:02d}.git").rmdir()
-    assert computer.read()["more"] is False and len(computer.read()["local"]) == 5
+    answer = computer.read()
+    assert answer["more"] is False and len(answer["local"]) == 5 and answer["teams"][0]["more"] is True
 
 
 def test_a_repository_without_main_a_link_a_bad_name_or_another_owner_is_not_listed(computer, home, monkeypatch):

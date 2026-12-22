@@ -104,16 +104,21 @@ def stop_evidence(bot: Path) -> tuple[str, tuple[int, int] | None]:
 
 def deliberate_stop(bot_dir: Path, label: str) -> dict | None:
     """What a read may say of a bot whose session is down: None when nothing says it was
-    stopped on purpose (its unit is installed, or there is no record), else ``state``
-    ``recorded`` with ``since`` and ``by``, or ``unknown`` for a record that cannot be
-    trusted, which is neither a stop nor a crash."""
-    if not label or unit_installed(label):
-        return None
+    stopped on purpose (there is no record, or its unit is installed: a stop only half done,
+    or a bot started since), else ``state`` ``recorded`` with ``since`` and ``by``, or
+    ``unknown`` when the record cannot be trusted or nobody can tell whether the unit is
+    installed. An empty ``label`` is a unit nobody can name."""
     state, stop, _ = _strict_stop(Path(bot_dir).resolve())
     if state == "absent":
         return None
-    return {"state": state, "since": stop["stopped_at"] if stop else None,
-            "by": stop["by"] if stop else None}
+    try:
+        if label and unit_installed(label):
+            return None
+    except OSError:
+        label = ""
+    if not label or stop is None:
+        return {"state": "unknown", "since": None, "by": None}
+    return {"state": state, "since": stop["stopped_at"], "by": stop["by"]}
 
 
 def write_stop(bot_dir: Path, *, by: str, reason: str | None, request_id: str,

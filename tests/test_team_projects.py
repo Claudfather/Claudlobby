@@ -705,6 +705,18 @@ def test_open_work_that_cannot_be_read_refuses(team, monkeypatch):
         team_projects._in_use(team.access, team.package, "example", "shop", deadline=_soon())
 
 
+def test_a_request_that_cannot_be_read_refuses(team):
+    """It may wait on a merge into this project: nobody can say it does not."""
+    _task, _commit, permission = _merge_request(team)
+    receipts = team.lead.root / "state/requests" / team.lead.fleet_uid
+    kept = [path for path in receipts.iterdir() if permission.request_event_id in path.read_text()]
+    assert kept
+    for path in kept:
+        path.write_text("{")
+    with pytest.raises(AccessDenied, match="^unreadable$"):
+        team_projects._in_use(team.access, team.package, "example", "shop", deadline=_soon())
+
+
 def test_open_work_not_read_in_time_refuses(team):
     import time
     with pytest.raises(AccessDenied, match="^unreadable$"):
