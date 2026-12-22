@@ -223,6 +223,22 @@ def _head(installation):
         raise UpdateError(str(exc)) from exc
 
 
+def _fresh_index(installation, checkout):
+    """Let Git save what it knows of a checkout's files, so that later looks need not read them again (#3529).
+
+    Every look reads again each file written in the same second as the index, or changed since it was written,
+    and the looks here save nothing (`--no-optional-locks`). So this waits until the index's second is over and
+    refreshes it once, which reads what one look reads. A refresh that fails leaves the looks slow and no more.
+    """
+    try:
+        index = checkout / _git(installation, "-C", checkout, "rev-parse", "--git-path", "index").stdout.decode().strip()
+        time.sleep(min(1, max(0, int(index.stat().st_mtime) + 1 - time.time())))
+        _git(installation, "-C", checkout, "update-index", "--refresh", "--force-write-index")
+    except (OSError, UpdateError) as exc:
+        print(f"claudlobby update: Git's index was not refreshed, so its checks stay slow: {_reason({}, exc)}",
+              file=sys.stderr)
+
+
 def _fetch_prepared_target(installation, target):
     """Resolve only the preparation's trusted source, before freezing a new update."""
     before = _head(installation)
@@ -1192,7 +1208,7 @@ def _runner_birth(pid, timeout):
 
 
 #: Which Git command, native call or stage a child of the updater's job is. No other part of its arguments is told.
-_CHILD = {"git": re.compile(r"(?<!\S)(status|rev-parse|merge-base|merge|show|worktree|cat-file|fetch)(?!\S)"),
+_CHILD = {"git": re.compile(r"(?<!\S)(status|update-index|rev-parse|merge-base|merge|show|worktree|cat-file|fetch)(?!\S)"),
           "bash": re.compile(r"(?<!\S)(svc_\w+)(?!\S)"),
           "python": re.compile(r"(?<!\S)(?:-m (pip)|(" + "|".join(sorted(_STAGES)) + r"))(?!\S)")}
 
@@ -1531,6 +1547,7 @@ def prepare_candidate_render(store, *, interpreter):
         raise UpdateError("candidate render requires the unfinalized frozen target")
     if record.get("render_retirement") is not None:
         raise UpdateError("an earlier candidate render's retirement is unfinished; continue the retained operation")
+    _fresh_index(store.installation, store.installation.source)  # while every bot still runs
     if _head(store.installation) != record["before"]:
         raise UpdateError("candidate preparation requires the unchanged current checkout")
     store.prepare_dependencies(interpreter=interpreter)
@@ -1545,6 +1562,7 @@ def prepare_candidate_render(store, *, interpreter):
         raise UpdateError("candidate source ownership changed")
     if not source.exists():
         _git(store.installation, "worktree", "add", "--detach", str(source), record["target"])
+        _fresh_index(store.installation, source)
     _candidate_revision(store, source)
     python = store.installation.environment / "bin/python"
     if record["dependencies"]["before"] != record["dependencies"]["target"]:
@@ -1730,6 +1748,7 @@ def _run_prepared_update(store):
             raise UpdateError("health reconciliation requires exact target checkout")
         _application_stage(store, "restore")
         return cleanup_candidate(store)
+    _fresh_index(store.installation, store.installation.source)
     actual = _head(store.installation)
     if record["phase"] in _READER_PHASES["drain"]:
         if actual != record["before"]:
@@ -1761,6 +1780,7 @@ def _run_prepared_update(store):
                 record = store.load()
                 record["phase"] = "environment"
                 store.save(record)
+                _fresh_index(store.installation, store.installation.source)
             if store.load()["phase"] == "environment":
                 if _head(store.installation) != store.load()["target"]:
                     raise UpdateError("environment cutover requires exact target checkout")
