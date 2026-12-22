@@ -293,8 +293,9 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # The prompt tokens of the first main-chain call after a compaction, beside
     # its post_tokens, recorded once by the pulse (claudlobby.compactions, #2206).
     "compaction_first_call": "notice",
-    # #1053: a bot's request for its own compaction (`bot compact` on itself:
-    # data.request_id, data.context) and its withdrawal (`--cancel`). A reader
+    # #1053: a bot's request for its own compaction (`bot compact` on itself, or
+    # its close of an assignment past the floor: data.by, data.request_id,
+    # data.context) and its withdrawal (`--cancel`). A reader
     # acts on the request file, data/.compact-request, never on these rows.
     "compact_requested": "notice",
     "compact_cancelled": "notice",

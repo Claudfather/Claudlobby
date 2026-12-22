@@ -4,7 +4,10 @@ import builtins
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
+from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 from uuid import uuid4
 
 import pytest
@@ -19,6 +22,9 @@ from tests.package_fixtures import source_package
 from tests.conftest import load_lib_module
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — activation and short socket root
 from tests.test_releases import installed  # noqa: F401 — dependency of cold
+
+
+GUARD = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/compact-guard.py"
 
 
 @pytest.fixture
@@ -733,3 +739,172 @@ def test_open_task_list_refuses_a_ledger_path_even_with_the_right_argument_count
     assert syntax["error"]["code"] == "invalid_argument"
     assert syntax["error"]["hint"] == "inspect claudlobby task list --help"
     assert "items" not in syntax["data"]
+
+
+# --- the compaction request at a close (#1053, build PR 5) --------------------------
+
+@pytest.fixture
+def closing(active, monkeypatch, capsys, tmp_path):  # noqa: F811
+    """The worker's CLI with a transcript of its own, and a native send that reports
+    `submitted`, so every report commits and exits 5 on its unproved notification."""
+    root, release = active
+    for key, value in {"CLAUDLOBBY_ROOT": str(root), "FLEET_ROOT": str(root), "FLEET_NAME": "example",
+                       "CLAUDLOBBY_INSTALLATION": str(release.directory)}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv("COMPACT_AT_CLOSE_TOKENS", raising=False)
+    strict = message_operations.send_committed_native_attempt
+    monkeypatch.setattr(message_operations, "send_committed_native_attempt",
+                        lambda *a, **k: strict(*a, transport=lambda *_, **__: TransportOutcome(
+                            "submitted", "sha256:" + "a" * 64, 99, 0), **k))
+
+    from claudlobby import transcript_usage
+    transcripts = tmp_path / "transcripts"
+    transcripts.mkdir()
+    monkeypatch.setattr(transcript_usage, "transcript_source", lambda paths, fleet, bot_id:
+                        transcript_usage.TranscriptSource([], directory=transcripts))
+
+    class Closing:
+        def __init__(self):
+            self.root, self.transcripts = root, transcripts
+
+        def bot(self, name):
+            monkeypatch.setenv("BOT_ID", name)
+            monkeypatch.setenv("BOT_DIR", str(root / "runtime/bots" / name))
+
+        def assigned(self, bot="worker"):
+            self.bot("manager")
+            task = _call(capsys, root, "task", "admit", "--title", "Work", "--request-id",
+                         str(uuid4()))["data"]["task_id"]
+            assignment = _call(capsys, root, "task", "assign", task, "--bot", bot,
+                               "--request-id", str(uuid4()))["data"]["assignment_id"]
+            self.bot(bot)
+            return assignment
+
+        def context(self, tokens):
+            stamp = datetime.now(timezone.utc) - timedelta(seconds=30)
+            rows = [{"type": "user", "entrypoint": "cli", "message": {},
+                     "timestamp": (stamp - timedelta(hours=1)).isoformat()},
+                    {"type": "assistant", "timestamp": stamp.isoformat(), "message": {"usage": {
+                        "input_tokens": 1, "cache_read_input_tokens": tokens - 1,
+                        "cache_creation_input_tokens": 0, "output_tokens": 5}}}]
+            (transcripts / "s1.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+        def report(self, verb, assignment, request_id=None):
+            field = "--summary" if verb in ("progress", "complete") else "--reason"
+            data = _call(capsys, root, "assignment", verb, assignment, field, "Done",
+                         "--request-id", request_id or str(uuid4()), expected=5)["data"]
+            assert data["recording"] in ("committed", "unchanged")
+            return data
+
+        def request(self, bot="worker"):
+            path = root / f"runtime/bots/{bot}/data/.compact-request"
+            return json.loads(path.read_text()) if path.exists() else None
+
+        def rows(self):
+            with sqlite3.connect(db_file(root)) as conn:
+                return conn.execute("SELECT count(*) FROM events WHERE event='compact_requested'"
+                                    ).fetchone()[0]
+
+        def guard(self, bot="worker"):
+            """keepalive's guard over the same root: its verdict, and the row's data."""
+            done = subprocess.run(
+                [sys.executable, "-S", "-E", str(GUARD), "check", "--bot-dir",
+                 str(root / "runtime/bots" / bot), "--root", str(root), "--fleet", "example",
+                 "--bot", bot, "--transcripts", str(transcripts), "--loop", "0", "--reflect", "0"],
+                capture_output=True, text=True, timeout=60)
+            assert done.returncode == 0, done.stderr
+            first, data = done.stdout.splitlines()
+            return first.split("\t")[:2], json.loads(data)
+
+    return Closing()
+
+
+@pytest.mark.parametrize("verb", ["complete", "fail", "return"])
+def test_a_close_at_the_floor_asks_for_the_callers_compaction_and_one_under_it_does_not(closing, verb):
+    assignment = closing.assigned()
+    closing.context(249_999)
+    assert closing.report(verb, assignment)["compaction_request"] == "below_floor"
+    assert closing.request() is None and closing.rows() == 0
+
+    assignment, request_id = closing.assigned(), str(uuid4())
+    closing.context(250_000)
+    assert closing.report(verb, assignment, request_id)["compaction_request"] == "requested"
+    saved = closing.request()
+    assert (saved["by"], saved["request_id"]) == (f"assignment:{assignment}", request_id)
+    assert saved["context"]["tokens"] == 250_000 and closing.rows() == 1
+    # keepalive's own guard, over the same plane and transcript, lets it through.
+    verdict, data = closing.guard()
+    assert verdict == ["go", "-"], data
+    assert data["readings"]["floor"] == 250_000
+
+
+def test_progress_and_block_ask_for_nothing(closing):
+    assignment = closing.assigned()
+    closing.context(600_000)
+    for verb in ("progress", "block"):
+        assert "compaction_request" not in closing.report(verb, assignment)
+    assert closing.request() is None and closing.rows() == 0
+
+
+def test_a_replayed_close_asks_no_second_time(closing):
+    assignment, request_id = closing.assigned(), str(uuid4())
+    closing.context(300_000)
+    assert closing.report("complete", assignment, request_id)["compaction_request"] == "requested"
+    assert closing.report("complete", assignment, request_id)["compaction_request"] == "pending"
+    (closing.root / "runtime/bots/worker/data/.compact-request").unlink()  # keepalive acted on it
+    again = closing.report("complete", assignment, request_id)
+    assert again["replayed"] is True and again["compaction_request"] == "replayed"
+    assert closing.request() is None and closing.rows() == 1
+
+
+def test_a_context_nobody_can_read_asks_for_nothing_and_the_report_stands(closing, monkeypatch):
+    assert closing.report("complete", closing.assigned())["compaction_request"] == "unread"  # no transcript
+    from claudlobby import transcript_usage
+    monkeypatch.setattr(transcript_usage, "current_context",
+                        lambda *a, **k: (_ for _ in ()).throw(OSError("gone")))
+    assert closing.report("complete", closing.assigned())["compaction_request"] == "unread"
+    assert closing.request() is None and closing.rows() == 0
+
+
+def test_a_refused_row_or_file_leaves_the_report_committed(closing, monkeypatch):
+    from claudlobby import compact_request
+    closing.context(300_000)
+    assignment = closing.assigned()
+    with monkeypatch.context() as patch:
+        patch.setattr(compact_request, "_row", lambda *a, **k: "degraded")
+        assert closing.report("complete", assignment)["compaction_request"] == "degraded"
+    assert closing.request()["by"] == f"assignment:{assignment}"  # the request stands
+    (closing.root / "runtime/bots/worker/data/.compact-request").unlink()
+    with monkeypatch.context() as patch:
+        patch.setattr(compact_request, "write_request",
+                      lambda *a, **k: (_ for _ in ()).throw(OSError("full")))
+        data = closing.report("complete", closing.assigned())
+    assert data["compaction_request"] == "unrecorded" and data["state"] == "completed"
+    assert closing.request() is None
+
+
+def test_a_managers_close_of_its_own_work_is_not_a_delivery_to_it(closing):
+    """The manager's report goes to itself and names the closed assignment, in the
+    second the request is made: the guard leaves it out, and still sees a new one."""
+    assignment = closing.assigned("manager")
+    closing.context(300_000)
+    assert closing.report("complete", assignment)["compaction_request"] == "requested"
+    path = closing.root / "runtime/bots/manager/data/.compact-request"
+    saved = json.loads(path.read_text())
+    saved["requested_epoch"] -= 5  # the report is then after the request, whatever the second
+    path.write_text(json.dumps(saved, sort_keys=True) + "\n")
+    assert closing.guard("manager")[0] == ["go", "-"]
+    # The same report counts for a request that no close of that assignment made.
+    path.write_text(json.dumps({**saved, "by": "bot:example/manager"}, sort_keys=True) + "\n")
+    assert closing.guard("manager")[0] == ["drop", "delivered_since_request"]
+
+
+def test_the_floor_is_one_value_for_the_close_and_the_guard(monkeypatch):
+    from claudlobby.compact_request import close_floor
+    monkeypatch.delenv("COMPACT_AT_CLOSE_TOKENS", raising=False)
+    assert close_floor() == 250_000
+    monkeypatch.setenv("COMPACT_AT_CLOSE_TOKENS", "300000")
+    assert close_floor() == 300_000
+    monkeypatch.setenv("COMPACT_AT_CLOSE_TOKENS", "300k")
+    assert close_floor() == 250_000
+    assert "250000" in GUARD.read_text() and "400000" not in GUARD.read_text()

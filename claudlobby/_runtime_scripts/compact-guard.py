@@ -20,8 +20,10 @@ guards about the request, takes a request away, and reads the proof.
       delivered to the bot since it (``delivered_since_request``); the bot's own
       session compacted since it (``compacted_since_request``) or started after it
       (``new_session_since_request``); or, for a request made at a close (``by``
-      names an ``assignment:``), the context is under the floor (``below_floor``:
-      ``COMPACT_AT_CLOSE_TOKENS``, default 400000).
+      names an ``assignment:``), the context is under the floor the close itself
+      asked at (``below_floor``: ``compact_request.close_floor``,
+      ``COMPACT_AT_CLOSE_TOKENS``, default 250000). The closed assignment's own
+      messages are no delivery: a manager's report on its own work is to itself.
     - ``skip``: not now, and the request stays. A composed PreCompact hook would
       refuse the first compaction (``precompact_hook_refuses``, hook ``claudron``
       where the Claudron session loop is on and the engine its hook names reports
@@ -58,7 +60,7 @@ keepalive runs it as `python3 -S -E`.
 
 Test seams: COMPACT_GUARD_NOW (epoch seconds for the clock),
 COMPACT_GUARD_DELIVERIES (a JSON file, a list of {"msg_id", "occurred_at"},
-read in place of the plane), COMPACT_GUARD_VERSION_TIMEOUT_S.
+and maybe "assignment_id", read in place of the plane), COMPACT_GUARD_VERSION_TIMEOUT_S.
 """
 
 from __future__ import annotations
@@ -79,7 +81,6 @@ from pathlib import Path
 from typing import Optional
 
 MAX_AGE_S = 7200          # a request 2 hours old or more expires unsent
-FLOOR_DEFAULT = 400000    # a close's request acts at this context or more (PR 5)
 VERSION_TIMEOUT_S = 5.0   # the engine's `version`, read once per request
 FIXED_ENGINE = (0, 10, 0)  # Claudron's hook stopped refusing in 0.10.0
 CACHE_NAME = ".compact-guard-cache"
@@ -131,16 +132,19 @@ def _iso(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, timezone.utc).isoformat()
 
 
-def deliveries_since(root: str, fleet: str, bot: str, since: int) -> list:
+def deliveries_since(root: str, fleet: str, bot: str, since: int, closed: str = "") -> list:
     """The assignment deliveries recorded to the bot after ``since``, oldest
     first, at most 5: each a communication that names an assignment and the
-    bot as its recipient. Raises when the plane cannot answer."""
+    bot as its recipient. ``closed`` is the assignment whose close asked: its own
+    messages are left out, since a manager that closes its own assignment sends
+    the report to itself. Raises when the plane cannot answer."""
     seam = os.environ.get("COMPACT_GUARD_DELIVERIES")
     if seam:
         with open(seam, encoding="utf-8") as fh:
             rows = json.load(fh)
         return [r for r in rows if datetime.fromisoformat(
-            r["occurred_at"].replace("Z", "+00:00")).timestamp() > since][:5]
+            r["occurred_at"].replace("Z", "+00:00")).timestamp() > since
+            and r.get("assignment_id") != (closed or "-")][:5]
     readers = _plane_readers()
     conn = readers.connect(root)
     try:
@@ -150,10 +154,10 @@ def deliveries_since(root: str, fleet: str, bot: str, since: int) -> list:
             return []
         uids = entry["uids"]
         sql = ("SELECT msg_id, occurred_at FROM communications"
-               " WHERE assignment_id IS NOT NULL AND occurred_at > ?"
+               " WHERE assignment_id IS NOT NULL AND assignment_id <> ? AND occurred_at > ?"
                " AND recipient_uid IN (" + ",".join("?" * len(uids)) + ")"
                " ORDER BY occurred_at LIMIT 5")
-        rows = conn.execute(sql, (readers.since_form(_iso(since)), *uids)).fetchall()
+        rows = conn.execute(sql, (closed, readers.since_form(_iso(since)), *uids)).fetchall()
     finally:
         conn.close()
     return [{"msg_id": msg, "occurred_at": at} for msg, at in rows]
@@ -251,13 +255,6 @@ def precompact(bot_dir: Path, loop: str, reflect: str, request_id) -> dict:
     return out
 
 
-def _floor() -> int:
-    try:
-        return int(os.environ.get("COMPACT_AT_CLOSE_TOKENS") or FLOOR_DEFAULT)
-    except ValueError:
-        return FLOOR_DEFAULT
-
-
 def _field(value) -> str:
     text = "" if value is None else str(value)
     text = re.sub(r"[\t\r\n]", " ", text)
@@ -305,8 +302,10 @@ def check(args) -> int:
     readings["age_s"] = int(now - epoch)
     if now - epoch >= MAX_AGE_S:
         return ends("drop", "request_expired")
+    by = str(request.get("by") or "")
+    closed = by[len(cr.CLOSE_BY):] if by.startswith(cr.CLOSE_BY) else ""
     try:
-        found = deliveries_since(args.root, args.fleet, args.bot, epoch)
+        found = deliveries_since(args.root, args.fleet, args.bot, epoch, closed)
     except Exception as exc:  # noqa: BLE001 - an unread plane is named, never clear
         readings["deliveries"] = {"read": "unread", "error": f"{type(exc).__name__}: {exc}"[:300]}
         return ends("skip", "plane_unread")
@@ -323,10 +322,10 @@ def check(args) -> int:
         return ends("drop", "compacted_since_request")
     if since["session_after"]:
         return ends("drop", "new_session_since_request")
-    if str(request.get("by") or "").startswith("assignment:"):
+    if closed:
         live = tu.context_in(transcripts)
         readings["context"] = {"tokens": live["tokens"], "at": live["at"], "reason": live["reason"]}
-        readings["floor"] = _floor()
+        readings["floor"] = cr.close_floor()
         if live["tokens"] is None:
             return ends("skip", "context_unread")
         if live["tokens"] < readings["floor"]:
