@@ -31,9 +31,9 @@ OPERATIONAL_ORIGIN = 'https://plane.claudfather.ai'
 _BASE = {'version', 'type', 'seq', 'session_id'}
 _START = {'profile', 'expected_uid', 'source_revision', 'binding_sha256',
           'operation', 'input', 'token', 'last_event_id'}
-_PUBLIC = {'status', 'pair', 'workspace-challenge', 'workspace-stage', 'session-challenge', 'session-issue'}
+_PUBLIC = {'pair', 'workspace-challenge', 'workspace-stage', 'session-challenge', 'session-issue'}
 _FIELDS = {
-    'status': (), 'pair': (), 'workspace-challenge': (), 'workspace-stage': ('nonce', 'assertion'),
+    'pair': (), 'workspace-challenge': (), 'workspace-stage': ('nonce', 'assertion'),
     'session-challenge': (), 'session-issue': ('nonce', 'assertion'),
     'session-status': (), 'session-renew': (), 'session-logout': (), 'setup-context': (), 'setup-state': (),
     'setup-team': (), 'setup-requests': (), 'setup-projects': (), 'setup-instructions': ('bot',),
@@ -139,10 +139,8 @@ def operation_request(operation, payload, token, last_event_id):
     headers = [] if token is None else [(b'authorization', b'Bearer ' + token.encode('ascii'))]
     if last_event_id is not None:
         headers.append((b'last-event-id', last_event_id.encode('ascii')))
-    get = operation.startswith('read-') or operation in {'status', 'session-status'}
-    if operation == 'status':
-        path = '/api/owner/status'
-    elif operation == 'pair':
+    get = operation.startswith('read-') or operation == 'session-status'
+    if operation == 'pair':
         path = '/api/owner/bootstrap/pair'
     elif operation.startswith('workspace-'):
         path = '/api/owner/workspace/' + operation[10:]
@@ -341,9 +339,6 @@ async def shutdown_app(app):
         component = getattr(app, name, None)
         if component is not None:
             await attempt(component.shutdown)
-    tasks = list(getattr(app, '_inflight', ()))
-    if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
     if failures:
         raise failures[0]
 
@@ -352,9 +347,8 @@ def _scope(operation, payload, token, last_event_id, origin):
     """The fixed internal ASGI scope and body of one compiled operation."""
     method, path, query, body, headers = operation_request(operation, payload, token, last_event_id)
     authority = origin.removeprefix('https://')
-    headers = [(b'host', authority.encode('ascii')), *headers]
-    if operation != 'status':
-        headers.append((b'origin', OPERATIONAL_ORIGIN.encode('ascii')))
+    headers = [(b'host', authority.encode('ascii')), *headers,
+               (b'origin', OPERATIONAL_ORIGIN.encode('ascii'))]
     return {'type': 'http', 'asgi': {'version': '3.0'}, 'http_version': '1.1', 'method': method,
         'scheme': 'https', 'path': path, 'raw_path': path.encode('ascii'), 'query_string': query,
         'headers': headers, 'client': ('ssh-session', 0), 'server': ('ssh-carrier', 0)}, body
@@ -381,8 +375,6 @@ async def run_operation(channel, app, operation, payload, token, last_event_id, 
     ``emit_end=False`` and emits it only after the application lifespan has also
     shut down successfully.
     """
-    from ..plane.owner_service import owner_api_operation
-
     scope, body = _scope(operation, payload, token, last_event_id, origin)
     ack = asyncio.Queue(maxsize=1)
     cancelled, stop = asyncio.Event(), asyncio.Event()
@@ -471,8 +463,7 @@ async def run_operation(channel, app, operation, payload, token, last_event_id, 
         # This single look completes before the control reader owns the channel.
         if not await asyncio.to_thread(_pending_cancel, channel, carrier):
             reader = asyncio.create_task(controls())
-            with owner_api_operation(operation):
-                request = asyncio.create_task(app(scope, receive, send))
+            request = asyncio.create_task(app(scope, receive, send))
             cancellation = asyncio.create_task(cancelled.wait())
             try:
                 done, _ = await asyncio.wait({request, cancellation},
@@ -822,8 +813,8 @@ def owner_app(paths, verifier, origin):
         return create_owner_browser_app(paths.root, **common,
             workspace_bootstrap=WorkspaceBootstrapConfig(WEBSITE_ISSUER, OPERATIONAL_ORIGIN))
     except AccessUnavailable:
-        # Workspace authority is not prepared yet: only the status observation
-        # is reachable; every connected route stays behind the existing gate.
+        # Workspace authority is not prepared yet: no door is open, so every
+        # operation gets the app's one fixed refusal.
         return create_owner_browser_app(paths.root, **common)
 
 
@@ -895,7 +886,7 @@ async def _dispatch(args, channel):
     with profile.environment():
         verifier = SSHSessionVerifier(source, NativePrincipalResolver(tailscale_binary=MAC_TAILSCALE))
         origin = await verifier.origin()
-        # Even the public status operation must prove the captured native principal.
+        # Every operation must prove the captured native principal first.
         await verifier.resolver.resolve(source.client_ip)
         app = owner_app(paths, verifier, origin)
         await serve(channel, app, request, origin=origin)

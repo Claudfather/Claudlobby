@@ -34,6 +34,8 @@ import re
 from collections.abc import Iterator
 from pathlib import Path
 
+import pytest
+
 REPO_DIR = Path(__file__).resolve().parent.parent
 ALLOWLIST_PATH = Path(__file__).resolve().parent / "quiet_grep_ratchet_allowlist.json"
 SCOPE = ("claudlobby/_runtime_scripts", "library", "harness", "tests")
@@ -110,6 +112,7 @@ def _allowlist() -> dict[str, int]:
     return json.loads(ALLOWLIST_PATH.read_text())
 
 
+@pytest.mark.pin("the count of pipes into a quiet grep", steps="the note at the top of tests/test_quiet_grep_ratchet.py")
 def test_no_new_or_grown_pipes_into_a_quiet_grep():
     current = _current_counts()
     allowed = _allowlist()

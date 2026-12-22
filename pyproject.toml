@@ -90,4 +90,5 @@ markers = [
     "vault: requires the [vault] extra (pinned claudron); run in the vault-tests CI lane",
     "harness: the end-to-end validation harness; runs in its own CI job (test.yml harness)",
     "quarantine(issue): a known-flaky test out of CI's required lanes until its tracking issue is fixed; still runs in the quarantine workflow",
+    "pin(list, steps): checks an exact list or count that ordinary changes must refresh; steps says where. `bin/test-local.py --pins` runs only these, and they stay in their usual lane",
 ]
