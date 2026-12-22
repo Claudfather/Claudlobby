@@ -617,6 +617,27 @@ svc_bot_session_observe() (
     case "$state" in up|no_handle|no_token) printf 'ready\n' ;; *) printf 'unknown\n' ;; esac
 )
 
+# svc_refused_box_empty <bot_dir> <pane_text>
+# Is a bot Claude refused at an empty box, with nothing running? Its box holds a
+# hint ("Once fixed, send a message"), not the bare prompt pane_is_idle looks
+# for, so this asks for more: the refusal on record, the turn hooks' word that
+# the last turn ended and none is open, and a screen with no running turn, menu,
+# typed or queued text, and no background work, which Claude Code counts under
+# the box ("1 shell"). Reads lib-common.sh's pane helpers, so load that first.
+svc_refused_box_empty() {
+    local data="$1/data" text="$2" region
+    [ -f "$data/.signed-out" ] && [ -f "$data/.turn-ended" ] && [ ! -e "$data/.turn-open" ] || return 1
+    _pane_utf8_locale || return 1
+    local -x LC_ALL="$_PANE_UTF8_LOCALE"
+    region=$(pane_input_region "$text")
+    [ -n "$region" ] || return 1
+    if pane_is_busy "$text" || pane_is_menu "$text" || pane_is_held "$text" || pane_box_end_held "$text" \
+        || [[ "$text" == *'Press up to edit queued messages'* ]] \
+        || grep -qE '· [0-9]+ [a-z]' <<<"$region"; then
+        return 1
+    fi
+}
+
 # Exact native-session generation; hooks additionally prove their nearest
 # Claude ancestor is this pane, so headless/subagent hooks cannot replace it.
 svc_bot_native_session() (
@@ -635,11 +656,8 @@ svc_bot_native_session() (
     fi
     text=$(pane_capture "$expected" "$session" -S -80) || return 3
     region=$(pane_input_region "$text")
-    # A hint in the empty box (the one after a refused Claude sign-in says "Once fixed, send a
-    # message") is not the bare prompt pane_is_idle looks for. The box is empty all the same
-    # (pane_is_held), so the bot's own record that no turn is open settles it.
     if [ -n "$region" ] && ! pane_is_busy "$text" && ! pane_is_menu "$text" \
-            && { pane_is_idle "$text" || [ ! -e "$bot_dir/data/.turn-open" ]; } && ! pane_is_held "$text" \
+            && { pane_is_idle "$text" || svc_refused_box_empty "$bot_dir" "$text"; } && ! pane_is_held "$text" \
             && [[ "$text" != *'Press up to edit queued messages'* ]]; then
         idle=idle
     fi

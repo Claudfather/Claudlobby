@@ -15,7 +15,8 @@ FRAME = (Path(__file__).parent / "fixtures/pane-states/signed-out-idle.txt").rea
 FOOTER = "bypass permissions on (shift+tab to cycle)"
 HINT = 'Try "Once fixed, send a message"'
 
-# The service manager: a restart is written down and starts a session, as start-bot.sh does.
+# The service manager: a restart is written down and starts a session, doing what start-bot.sh does with the
+# turn flag. With "slow", as on a Mac, it returns first and the old session is still there.
 SERVICE = r'''
 svc_is_registered() { [ ! -e "$STUB_DIR/deenrolled" ]; }
 svc_kick() {
@@ -23,6 +24,8 @@ svc_kick() {
     [ ! -e "$STUB_DIR/kick-fails" ] || return 7
     "$2" "test unit"
     echo "$CLAUDLOBBY_START_CAUSE" >> "$STUB_DIR/kicks"
+    [ ! -e "$STUB_DIR/slow" ] || return 0
+    [ ! -e "$1/data/.turn-open" ] || mv "$1/data/.turn-open" "$1/data/.interrupted"
     touch "$1/data/.spawn"
 }
 '''
@@ -71,6 +74,37 @@ def test_a_new_sign_in_restarts_the_bot_once_and_owes_it_the_refused_message(rig
     assert rig.kicks() == ["watchdog"]
 
 
+def test_a_restart_that_is_slow_to_start_is_not_done_twice(rig):
+    (rig.stub_dir / "slow").touch()
+    rig.tick()
+    rig.tick()
+    assert rig.kicks() == ["watchdog"] and rig.keys() == []
+    assert (rig.data / ".turn-open").exists() and not (rig.data / ".interrupted").exists(), "the new session's prompt"
+
+
+def test_a_file_dated_in_the_future_gets_one_restart(rig):
+    rig.saved(ago=-86400)
+    rig.tick()
+    rig.tick()
+    assert rig.kicks() == ["watchdog"]
+    rig.saved(ago=-90000)  # saved once more
+    (rig.data / ".interrupted").unlink()
+    rig.tick()
+    assert rig.kicks() == ["watchdog"] * 2
+
+
+def test_words_typed_after_the_ticks_first_look_are_kept(rig):
+    typed = FRAME.replace(HINT, "half a message")
+    with open(rig.lib / "lib-common.sh", "a") as stream:  # they arrive while the tick waits for the send lock
+        stream.write('eval "$(declare -f _pane_with_send_lock | sed 1s/_pane_with_send_lock/_real_send_lock/)"\n'
+                     '_pane_with_send_lock() { TYPED=1; _real_send_lock "$@"; }\n'
+                     'eval "$(declare -f pane_capture | sed 1s/pane_capture/_real_capture/)"\n'
+                     'pane_capture() { if [ -n "${TYPED:-}" ]; then cat "$STUB_DIR/typed"; else _real_capture "$@"; fi; }\n')
+    (rig.stub_dir / "typed").write_text(typed, encoding="utf-8")
+    rig.tick()
+    assert rig.kicks() == [] and "the restart waits" in rig.log()
+
+
 def test_a_sign_in_saved_before_the_refusal_still_counts(rig):
     """The bot was idle when the person signed in; its next message met the old sign-in."""
     rig.saved(ago=1000)
@@ -112,17 +146,18 @@ def test_a_bot_is_left_alone(rig, case):
 def test_a_bot_stopped_meanwhile_is_not_started_and_owes_nothing(rig):
     (rig.stub_dir / "deenrolled").touch()
     rig.tick()
-    assert rig.kicks() == [] and not (rig.data / ".interrupted").exists()
+    assert rig.kicks() == [] and not (rig.data / ".interrupted").exists() and not (rig.data / ".turn-open").exists()
 
 
 def test_a_restart_that_fails_is_said_and_owes_nothing(rig):
     (rig.stub_dir / "kick-fails").touch()
     rig.tick()
     assert "failed (rc 7)" in rig.log() and not (rig.data / ".interrupted").exists()
+    assert not (rig.data / ".turn-open").exists()
 
 
 # supervisor.sh's idle answer, which bot restart and updates wait for.
-def _idle(tmp_path, frame, *, turn_open=False):
+def _idle(tmp_path, frame, marks):
     lib = tmp_path / "lib"
     lib.mkdir()
     (lib / "lib-common.sh").write_text(f'''. "{LIB}/lib-common.sh"
@@ -134,8 +169,8 @@ bot_tmux() {{ case "$2" in list-panes) echo 42 ;; *) echo 1700000000 ;; esac; }}
 ''')
     bot = tmp_path / "bot"
     (bot / "data").mkdir(parents=True)
-    if turn_open:
-        (bot / "data/.turn-open").touch()
+    for mark in marks.split():
+        (bot / "data" / mark).touch()
     (tmp_path / "frame").write_text(frame, encoding="utf-8")
     result = subprocess.run(
         ["bash", "-c", f'. "{LIB}/supervisor.sh"; _SUPERVISOR_LIB_DIR="{lib}"; svc_bot_native_session "{bot}" s /t'],
@@ -145,11 +180,17 @@ bot_tmux() {{ case "$2" in list-panes) echo 42 ;; *) echo 1700000000 ;; esac; }}
     return result.stdout.strip().split("\t")[2]
 
 
-@pytest.mark.parametrize("frame, turn_open, answer", [
-    (FRAME, False, "idle"), (FRAME, True, "unready"),
-    (FRAME.replace(HINT, "half a message"), False, "unready"),
-    (FRAME.replace("∷ Please", "✻ Baking… (3s)\n\n∷ Please"), False, "unready"),
-    (FRAME.replace("❯ " + HINT, ""), False, "unready"),
+ENDED = ".signed-out .turn-ended"
+
+
+@pytest.mark.parametrize("frame, marks, answer", [
+    (FRAME, ENDED, "idle"), (FRAME, ENDED + " .turn-open", "unready"),
+    (FRAME, ".signed-out", "unready"),  # no word from the turn hooks
+    (FRAME, ".turn-ended", "unready"),  # not refused: only a bare prompt is idle, as before
+    (FRAME.replace(FOOTER, "bypass permissions on · 1 shell · ↓ to manage"), ENDED, "unready"),
+    (FRAME.replace(HINT, "half a message"), ENDED, "unready"),
+    (FRAME.replace("∷ Please", "✻ Baking… (3s)\n\n∷ Please"), ENDED, "unready"),
+    (FRAME.replace("❯ " + HINT, ""), ENDED, "unready"),
 ])
-def test_an_empty_box_with_a_hint_is_idle_only_with_no_turn_open(tmp_path, frame, turn_open, answer):
-    assert _idle(tmp_path, frame, turn_open=turn_open) == answer
+def test_a_refused_bots_box_with_a_hint_is_idle_only_when_nothing_runs(tmp_path, frame, marks, answer):
+    assert _idle(tmp_path, frame, marks) == answer

@@ -821,57 +821,71 @@ work_resume_tick() {
 # A session reads its sign-in from the .env files once, when it starts, so a bot
 # Claude refused (data/.signed-out, usage-limit-hook.sh) stays signed out after a
 # person saves a new one. It gets one restart when an .env file it starts from is
-# newer than its session (data/.spawn). The restart renews data/.spawn, so the
-# next one waits for the next change: nothing counts tries or waits out a time.
+# newer than its session (data/.spawn). data/.signin-restart names the files and
+# times a restart was tried for, written before it: the same ones never get a
+# second try, whatever the clock says or however slowly the session comes back.
 #
-# Never on a bot at work: no turn open, no running turn on the screen, nothing in
-# the input box, no menu, and nothing running in the background, which Claude Code
-# counts under the box ("1 shell"). A bot held by one of these is looked at again
-# next tick. The refused screen reads UNKNOWN, because a hint stands in its box
-# where IDLE wants a bare prompt, so both verdicts get here.
+# Never on a bot at work: svc_refused_box_empty (supervisor.sh) reads the screen
+# again under the pane's send lock, so no message is typed between that look and
+# the restart. A bot it holds back is looked at again next tick. The refused
+# screen reads UNKNOWN, because a hint stands in its box where IDLE wants a bare
+# prompt, so both verdicts get here.
 #
-# The turn Claude refused did nothing, so the restarted bot is owed the recovery
-# prompt (data/.interrupted, work_resume_tick). That turn is also the proof: when
-# it succeeds the hook removes data/.signed-out, and when Claude refuses it the
-# bot still reads signed out.
-_signin_changed() {
+# The turn Claude refused did nothing, so it counts as cut off: data/.turn-open
+# is put back, start-bot.sh turns it into data/.interrupted once the old session
+# is gone, and work_resume_tick sends the recovery prompt. That turn is also the
+# proof: when it succeeds the hook removes data/.signed-out, and when Claude
+# refuses it the bot reads signed out again.
+
+# The .env files saved since this session started, each with its time.
+_signin_saved() {
     local path
     while IFS=$'\t' read -r _ path _; do
         [ -n "$path" ] || continue
-        if marker_is_newer "$path" "$BOT_DIR/data/.spawn"; then return 0; fi
+        if marker_is_newer "$path" "$BOT_DIR/data/.spawn"; then
+            printf '%s\t%s\n' "$path" "$(stat_mtime "$path" 2>/dev/null || true)"
+        fi
     done < <(env_tier_rows "$BOT_DIR" "${FLEET_NAME:-}")
-    return 1
 }
 
+# _signin_due: prints what _signin_saved found when it has had no restart yet.
+_signin_due() {
+    local saved
+    [ -f "$BOT_DIR/data/.signed-out" ] || return 1
+    saved=$(_signin_saved)
+    [ -n "$saved" ] && [ "$saved" != "$(cat "$BOT_DIR/data/.signin-restart" 2>/dev/null || true)" ] || return 1
+    printf '%s' "$saved"
+}
+
+# Run under the pane's send lock. Returns 5 when it tried nothing.
 _signin_restart_locked() {
-    # Read again under the lock: an overlapping tick may have restarted it.
-    { [ -f "$BOT_DIR/data/.signed-out" ] && _signin_changed; } || return 1
-    [ ! -e "$BOT_DIR/data/.turn-open" ] || return 1
-    local rc=0
-    restart_bot_service "new Claude sign-in" || rc=$?
+    local saved frame rc=0
+    saved=$(_signin_due) || return 5  # an overlapping tick got here first
+    frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || return 5
+    svc_refused_box_empty "$BOT_DIR" "$frame" || return 5
+    { printf '%s\n' "$saved" >"$BOT_DIR/data/.signin-restart"; } 2>/dev/null || return 5
+    { : >"$BOT_DIR/data/.turn-open"; } 2>/dev/null || return 5
+    # 9 is the send lock's: nothing the restart starts may keep it.
+    restart_bot_service "new Claude sign-in" 9>&- || rc=$?
     if [ "$rc" -ne 0 ]; then
-        echo "$(ts_iso) SIGN-IN — the restart for a new Claude sign-in failed (rc $rc)" >> "$LOG"
-        return "$rc"
+        rm -f "$BOT_DIR/data/.turn-open"
+        echo "$(ts_iso) SIGN-IN — the restart for a new Claude sign-in failed (rc $rc); nothing retries" >> "$LOG"
+        emit_failure_alert "$(dirname "$BOT_DIR")" signin_restart_failed \
+            "$BOT_NAME: a new Claude sign-in is saved, and the restart that would use it failed (rc $rc). Nothing retries: restart the bot." || true
+    elif ! svc_is_registered "$BOT_DIR" "${BOT_SERVICE:-}"; then
+        rm -f "$BOT_DIR/data/.turn-open"  # stopped meanwhile: not restarted, and its next start owes nothing
     fi
-    # A bot stopped meanwhile was not restarted, and its next start owes nothing.
-    svc_is_registered "$BOT_DIR" "${BOT_SERVICE:-}" || return 0
-    : >"$BOT_DIR/data/.interrupted"
 }
 
-# signin_tick: returns 0 when it restarted the bot, and the tick is over.
+# signin_tick: returns 0 when it tried the restart, and the tick is over.
 signin_tick() {
-    local region
+    local rc=0
     case "$state" in IDLE | UNKNOWN) ;; *) return 1 ;; esac
-    [ -f "$BOT_DIR/data/.signed-out" ] && [ "$_pane_read" = 1 ] || return 1
-    _signin_changed || return 1
-    region=$(pane_input_region "$pane_content")
-    if [ -z "$region" ] || [ -e "$BOT_DIR/data/.turn-open" ] || pane_is_busy "$pane_content" \
-        || pane_is_menu "$pane_content" || pane_is_held "$pane_content" \
-        || pane_box_end_held "$pane_content" || grep -qE '· [0-9]+ [a-z]' <<<"$region"; then
-        echo "$(ts_iso) SIGN-IN — a new Claude sign-in is saved; the restart waits, because the bot is not idle" >> "$LOG"
-        return 1
-    fi
-    with_lock "$BOT_DIR/data/.signin-restart.lock" _signin_restart_locked
+    _signin_due >/dev/null || return 1
+    _pane_with_send_lock signin "${SIGNIN_LOCK_WAIT_S:-5}" "$TMUX_SOCKET" "$TMUX_SESSION" _signin_restart_locked || rc=$?
+    [ "$rc" -ne 0 ] || return 0
+    echo "$(ts_iso) SIGN-IN — a new Claude sign-in is saved; the restart waits, because the bot is not known to be idle" >> "$LOG"
+    return 1
 }
 
 # ---------------------------------------------------------------------------
