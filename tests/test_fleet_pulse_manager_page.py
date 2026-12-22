@@ -14,7 +14,8 @@ stand-in (an input box that logs each line it is submitted, or a menu that recor
 byte typed into it), and a worker. Stand-ins: tg-post.sh (appends each page to a file),
 plane-lookup.py and dispatch-overdue.py (nothing to read) and systemctl; the default
 sweep disables recording. The #934 pulse cases capture events on a private Plane, and
-the #934 reconcile case runs reconcile-fleet.sh over the same two-bot fleet.
+the #934 reconcile case runs reconcile-fleet.sh over the same two-bot fleet. The #414/#602
+case nests that fleet and kills the worker's tmux server.
 """
 
 from __future__ import annotations

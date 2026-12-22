@@ -422,10 +422,8 @@ val_backdate() {
 # file — every dir is scanned, as before). Nothing is declared: since the F18
 # closure (R3) every reader reads the plane alone, no flag, no declaration.
 val_plane_ready() {
-    local root="$1" fleet="$2" fdir
+    local root="$1" fleet="$2" fdir="$1/local/$2"
     val_initialize_plane "$root"
-    fdir="$(CLAUDLOBBY_ROOT="$root" resolve_fleet_dir "$fleet" 2>/dev/null || true)"
-    [ -n "$fdir" ] || fdir="$root/local/$fleet"
     mkdir -p "$fdir"
     [ -f "$fdir/fleet.yaml" ] || printf 'fleet:\n  name: %s\n  bots: {}\n' "$fleet" > "$fdir/fleet.yaml"
     CLAUDLOBBY_ROOT="$root" CLAUDLOBBY_FLEET="$fleet" emit_fleet_event validate_started harness '{}' "" >/dev/null 2>&1 || true
