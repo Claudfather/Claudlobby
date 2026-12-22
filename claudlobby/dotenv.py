@@ -38,9 +38,7 @@ import stat
 import sys
 import tempfile
 import time
-from itertools import takewhile
 from pathlib import Path
-from typing import NamedTuple
 
 from .command_result import CommandFailure
 
@@ -317,6 +315,8 @@ def edit(path: Path, change: Callable[[bytes], bytes], *, check_only: bool = Fal
         raise CommandFailure("conflict", f"conflict: {path.parent} is missing, or this account cannot write in it; "
                                          f"{path.name} was not changed")
     if check_only:
+        if os.path.lexists(path.with_name(path.name + ".lock")):
+            os.close(_open_lock(path))
         before = _present(path)
         return change(before) != before
     with _locked(path, waiting or _say_waiting):
@@ -356,9 +356,18 @@ def _say_waiting(line: str) -> None:
         print(line, file=sys.stderr, flush=True)
 
 
+def _open_lock(path: Path) -> int:
+    lock = path.with_name(path.name + ".lock")
+    try:
+        return os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError as error:
+        raise CommandFailure("conflict", f"conflict: {lock} cannot be opened ({error.strerror}); {path.name} was not changed",
+                             hint="make it an empty file this account owns, or delete it, then run the command again") from None
+
+
 @contextmanager
 def _locked(path: Path, waiting: Callable[[str], None]):
-    fd = os.open(path.with_name(path.name + ".lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    fd = _open_lock(path)
     try:
         said = False
         while True:
@@ -381,156 +390,116 @@ def _locked(path: Path, waiting: Callable[[str], None]):
         os.close(fd)
 
 
-class _Statement(NamedTuple):
-    """One statement of a shell file: the rows a shell reads as one."""
-
-    row: int  # its first row's number
-    text: str  # its rows as they are
-    words: list[str]  # with their quotes; an operator is a word of its own, and a comment is none
-    ended: bool  # False when the file ends before the statement does
+#: What closes each quote and bracket a shell statement can open. A here-document is taken as never closed.
+_CLOSERS = {"'": "'", '"': '"', "`": "`", "(": ")", "$(": ")", "${": "}", "$'": "$", "<<": "<"}
 
 
-_SEPARATORS = frozenset(";&|<>)")
-_JOINED = re.compile(r"&&$|\|&?$")  # a statement that ends so goes on over a newline
+def _statements(text: str) -> Iterator[tuple[int, str, list[str], str]]:
+    """Each statement of a shell file: its first row's number, its rows, its words and what it leaves open.
 
-
-def _statements(text: str) -> Iterator[_Statement]:
-    """The statements of a shell file. A newline ends one, except inside a quote or a bracket, or after a
-    backslash, ``&&``, ``||`` or ``|``."""
-    words: list[str] = []
-    word = piece = ""
-    closers: list[str] = []  # what closes each open quote and bracket, the innermost last
-    start = at = 0
-    row = first = 1
-    while at < len(text):
-        piece, pair, closer = text[at], text[at:at + 2], closers[-1] if closers else ""
-        ends = False
-        if piece == "\\" and closer != "'":
-            piece = pair
-            word += piece if piece != "\\\n" else ""
-        elif closer and piece == closer[-1]:
-            closers.pop()
-            word += piece
-        elif closer == "'":
-            word += piece
-        elif pair in ("$(", "${") or pair == "$'" and closer != '"':
-            piece = pair
-            closers.append({"$(": ")", "${": "}", "$'": "$'"}[pair])
-            word += piece
-        elif piece in "\"`" or piece in "'(" and closer != '"':
-            closers.append(")" if piece == "(" else piece)
-            word += piece
-        elif piece == "#" and (not word if not closer else closer in ")`" and word[-1] in " \t\n;&|(`"):
-            piece = text[at:].partition("\n")[0]
-        elif not closer and (piece in " \t\n" or piece in _SEPARATORS or pair == "\r\n"):
-            words += [part for part in (word, piece if piece in _SEPARATORS else "") if part]
-            word, ends = "", piece == "\n" and not _JOINED.search("".join(words[-2:]))
-        else:
-            word += piece
-        at += len(piece)
-        row += piece.count("\n")
-        if ends:
-            yield _Statement(first, text[start:at], words, True)
-            words, start, first = [], at, row
-    if start < at:
-        words += [word] if word else []
-        yield _Statement(first, text[start:], words, not closers and piece not in ("\\", "\\\n")
-                         and not _JOINED.search("".join(words[-2:])))
-
-
-_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*(?:\[[^]]*\])?\+?=", re.ASCII)
-_DECLARES = frozenset({"declare", "export", "local", "readonly", "typeset", "unset"})
-#: The words a shell reads before a command, and how many blocks each opens.
-_KEYWORDS = {"!": 0, "do": 0, "elif": 0, "else": 0, "then": 0, "time": 0,
-             "case": 1, "for": 1, "if": 1, "select": 1, "until": 1, "while": 1, "{": 1,
-             "done": -1, "esac": -1, "fi": -1, "}": -1}
-
-
-def _effect(words: list[str], name: str) -> tuple[bool, int]:
-    """Whether a statement sets or unsets ``name``, by any of its commands, and how many blocks it leaves open.
-
-    A word that only looks like an assignment sets nothing: ``echo NAME=x``, or ``NAME=x`` before a command.
+    A newline ends a statement, except inside a quote or a bracket, or after a backslash, ``&&``, ``||`` or
+    ``|``; the last one may leave one of those open. Words keep their quotes, and a comment is none.
     """
-    sets = re.compile(rf"{name}(?:\[[^]]*\])?\+?=")
-    found, blocks, command = False, 0, []
-    for word in [*words, ";"]:
-        if word not in _SEPARATORS:
-            command.append(word)
+    source = text if text.endswith("\n") else text + "\n"
+    closers = word = ""  # what closes each open quote and bracket, the innermost last
+    words: list[str] = []
+    row, start, at = 1, 0, 0
+    while at < len(source):
+        closer, piece = closers[-1:], source[at]
+        pair = "" if source.startswith("<<<", at) or source[at - 1:at] == "<" else source[at:at + 2]
+        if piece == "\\" and closer != "'":
+            piece = source[at:at + 2]
+        elif closer and piece == ("'" if closer == "$" else closer):
+            closers = closers[:-1]
+        elif closer in ("'", "$"):
+            pass
+        elif closer != '"' and pair in _CLOSERS or pair in ("$(", "${"):
+            piece, closers = pair, closers + _CLOSERS[pair]
+        elif piece in '"`' or piece in "'(" and closer != '"':
+            closers += _CLOSERS[piece]
+        elif piece == "#" and not closer and not word:
+            at = source.index("\n", at)
             continue
-        while command and (command[0] in _KEYWORDS or command[0].endswith("()")):
-            blocks += _KEYWORDS.get(command.pop(0), 0)
-        assigned = list(takewhile(_ASSIGNMENT.match, command))
-        rest = command[len(assigned):]
-        if rest and rest[0] in _DECLARES:
-            assigned = [re.sub(r"[\"'\\]", "", word) for word in rest[1:]]
-            found |= rest[0] == "unset" and name in assigned
-        elif rest:
-            assigned = []
-        found |= any(map(sets.match, assigned))
-        command = []
-    return found, blocks
+        elif not closer and (piece in " \t\n;&|<>)" or source.startswith("\r\n", at)):
+            words += [part for part in (word, piece.strip()) if part]
+            word, at = "", at + 1
+            if piece == "\n" and not re.search(r"&&$|\|&?$", "".join(words[-2:])):
+                yield row, text[start:at], words, ""
+                row, start, words = row + source.count("\n", start, at), at, []
+            continue
+        word += piece.replace("\\\n", "")
+        at += len(piece)
+    if start < len(text):
+        opened = {"": "a backslash or an operator at its end", ")": "an open bracket", "}": "an open bracket",
+                  "<": "a here-document"}
+        yield row, text[start:], [*words, word], opened.get(closers[:1], "an open quote")
 
 
-def _alone(words: list[str], name: str) -> bool:
-    """Whether a statement that begins by setting ``name`` does nothing else. A last ``;`` is nothing."""
-    words = words[1:] if words[0] == "export" else words
-    if words[0] == name:  # NAME = VALUE, which `read` takes
-        size = 3 if words[1:2] == ["="] else 2
-        words = ["".join(words[:size]), *words[size:]]
-    return words[0].startswith(name + "=") and words[1:] in ([], [";"])
+#: After ``NAME=``: one value without a bare space, ``;``, ``|``, backtick or ``$(``, then perhaps ``;`` and a comment.
+#: In ``NAME= OTHER=x`` the space ends an empty value.
+_ONE_VALUE = r"""(?!\s+\w+\+?=)\s*(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?!\$\()[^\s;|`'"\\])*\s*;?\s*(?:#.*)?\n?"""
+#: The words that open and close a block, wherever they stand.
+_OPENS = re.compile(r"case|for|if|select|until|while|(?:\S*\(\))?\{")
+_CLOSES = frozenset({"done", "esac", "fi", "}"})
 
 
 def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
     """``before`` with ``line`` in place of the first line that sets ``name``, without its other lines.
 
     A line sets ``name`` when any reader takes it so: with or without ``export``, indented, or with
-    spaces around ``=``. ``line`` goes last when there is none; an empty one only removes. The file
-    is read as a shell reads it, so a row inside another name's value sets nothing and stays.
+    spaces around ``=``. ``line`` goes last when there is none; an empty one only removes.
 
-    Refused, with the line's number: a statement that sets ``name`` in any other way or with
-    anything besides, since replacing it would lose the rest and leaving it would let it win; a value
-    that runs over several lines; and a new line after a last one that is not finished, which would
-    become part of that one. Nothing else in the file stops a change.
+    A shell reads a file by statements, while ``parse_env_file`` and :func:`read` go row by row.
+    Only a row that is a whole statement of its own, with one value, is replaced or removed. Refused, with
+    the row's number: any other row that begins as a line for ``name`` does, a statement that may set
+    ``name`` in another way, a row that holds ``name`` in a statement of several rows, where shells may
+    disagree about what ends where, and a new line after a last statement that is not finished. Nothing
+    else in the file stops a change.
     """
     def refusal(row: int, what: str, hint: str) -> CommandFailure:
         return CommandFailure("conflict", f"conflict: line {row} of {path} {what}; nothing was changed",
-                              hint=f"{hint}, then run the command again")
+                              hint=f"{hint}, or delete the line, then run the command again")
 
-    def tangled(row: int) -> CommandFailure:
-        return refusal(row, f"changes {name}, but not as a plain {name}=VALUE line of its own",
+    def tangled(row: int, start: int) -> CommandFailure:
+        above = f" (line {start} above it does not end before it)" if start < row else ""
+        return refusal(row, f"has {name} in it, but is not a plain {name}=VALUE line of its own{above}",
                        f"make it one, with quotes around a value that has spaces, or take {name} out of it")
 
-    begins = re.compile(rf"\s*(?:export\s+)?{name}\s*=", re.ASCII)
+    begins = re.compile(rf"\s*(?:export\s+)?{name}\s*=")
+    whole = re.compile(begins.pattern + _ONE_VALUE)
+    sets = re.compile(rf"(?:^|\$\{{){name}(?:\[[^]]*\])?[:+]?=")
+    holds = re.compile(rf"(?<!\w){name}(?!\w)")
     after: list[str] = []
-    placed, blocks, within = not line, 0, 0
-    row, ended = 0, True
-    for row, text, words, ended in _statements(before.decode("latin-1")):  # one character for each byte
-        found, opened = _effect(words, name)
-        blocks = max(0, blocks + opened)
-        if not begins.match(text):
-            if found:
-                raise tangled(row)
-            if within and not blocks:  # the block around that line is whole: an `if`, a function
-                raise tangled(within)
-            after.append(text)
+    placed, blocks, within, left = not line, 0, 0, ""
+    for row, text, words, left in _statements(before.decode("utf-8", "surrogateescape")):
+        blocks = max(0, blocks + sum(1 if _OPENS.fullmatch(word) else -(word in _CLOSES) for word in words))
+        several = left or "\n" in text[:-1]
+        if whole.fullmatch(text) and not several:
+            within = within or (row if blocks else 0)
+            if not placed:
+                after.append(line)
+                placed = True
             continue
-        if not ended or "\n" in text[:-1]:
-            raise refusal(row, f"starts a value for {name} that does not end on that line",
-                          "put the whole value on one line")
-        if not _alone(words, name):
-            raise tangled(row)
-        within = within or (row if blocks else 0)
-        if not placed:
-            after.append(line)
-            placed = True
+        for number, one in enumerate(text.split("\n"), row):
+            if several and holds.search(one) or any(map(begins.match, one.splitlines())):
+                raise tangled(number, row)
+        plain = {re.sub(r"\$?[\"']|\\", "", word) for word in words}
+        if any(map(sets.search, plain)) or name in plain and plain & {"for", "printf", "read", "unset"}:
+            raise tangled(row, row)
+        if within and not blocks:  # the block around that line is whole: an `if`, a function
+            raise tangled(within, within)
+        after.append(text)
     if not placed:
-        if not ended:
-            raise refusal(row, "is not finished (a quote that is never closed, or a backslash at the end), so a line "
-                               "added after it would become part of it", "finish that line")
+        if left:
+            raise refusal(row, f"is not finished: it has {left}, so a line added after it would become part of it",
+                          "finish that line")
         if after and not after[-1].endswith("\n"):
             after.append("\n")
         after.append(line)
-    return "".join(after).encode("latin-1")
+    result = "".join(after)
+    if [one + "\n" for one in result.splitlines() if begins.match(one)] != ([line] if line else []):
+        raise CommandFailure("internal_error", f"{path} would still set {name} on another line; nothing was changed")
+    return result.encode("utf-8", "surrogateescape")
 
 
 # ----------------------------------------------------------------------
