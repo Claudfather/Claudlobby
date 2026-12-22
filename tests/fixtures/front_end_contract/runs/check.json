@@ -147,14 +147,14 @@
       }
     },
     "the-page-stops-the-run": {
-      "about": "Why the website's page stops a run before its question, today. The same seven for every kind, and none of them is tried again by itself. After `offline`, `older` and `unapproved` nothing changed on the computer. The others can also come once the run has begun: read setup/state before offering it again.",
+      "about": "Why the website's page stops a run before its question, today. The same for every kind, but for `older`, and none of them is tried again by itself. After `offline`, `older` and `unapproved` nothing changed on the computer. The others can also come once the run has begun: read setup/state before offering it again.",
       "by_hand": "Written from the website's lib/workspace-runs.ts, lib/connected-workspace.ts and lib/workspace-update.ts at 07966110; no computer answers this.",
       "issues": {
         "approval": "Tailscale wants a new sign-in, or this browser was never approved.",
         "otherTab": "Another tab of the website holds the connection.",
         "session": "The person is signed out of the website.",
         "offline": "THE COMPUTER DOES NOT ANSWER: Tailscale says it is not online.",
-        "older": "The computer's version is older than the page needs: update first.",
+        "older": "The computer's version is older than the page needs: update first. An update or a check never ends so; a check shows `behind` instead.",
         "unapproved": "Tailscale asked for an approval of its own, and it was not given.",
         "failed": "Everything else: a computer that isn't Linux, an answer the page can't use, a step that ran out of time, and THE COMPUTER DOES NOT ANSWER: no connection within 60 seconds though Tailscale says it is online."
       }

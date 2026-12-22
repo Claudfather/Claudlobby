@@ -1,7 +1,7 @@
 {
   "door": "POST /api/owner/connected/setup/context",
   "about": "The older guided setup: what was approved on this computer. New screens start a team with a team run instead.",
-  "command_line": "claudlobby host owner setup-status",
+  "command_line": "None. `claudlobby host owner setup-status` comes nearest: the same approval, in another shape.",
   "guesses": {},
   "cases": {
     "nothing-approved": {

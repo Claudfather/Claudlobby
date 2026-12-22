@@ -44,8 +44,10 @@ website included, needs only what is here.
 up, what Claude's own sign-in says, the proof that a terminal got a message, a slow read, the older guided
 setup's launch and the wait it causes, the card that installs Claude, whether work is open in a project, and
 the installer's records and its start of the work. In the test nobody finishes a team's start by itself, though
-a real computer does. In `every-frame-of-a-yes` the test plays the page and sends the last line.
-`setup/requests` reads its waiting approvals from a second test computer.
+a real computer does. In `no-answer-after-it-started` the test breaks the answer after the message arrived. In the
+runs a stand-in for the page takes the cards and answers them; only `every-frame-of-a-yes` goes through the real
+channel, and there the test sends the last line. An update's `expected_uid` is always shown as 1000. Whether the
+computer's recorder runs is staged too, and `setup/requests` reads its waiting approvals from a second test computer.
 
 ## The cases every screen needs
 
@@ -78,18 +80,18 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 
 | Read | Takes | Limits | The same on the command line |
 | --- | --- | --- | --- |
-| `summary` | nothing | counts nothing: `counts` is null | `plane status --json` |
+| `summary` | nothing | counts nothing: `counts` is null | none; `plane status --json` comes nearest, with counts |
 | `overview` | nothing | one row for each team | none; `fleet list` and `fleet status` come nearest |
 | `fleets` | nothing | none | none; `fleet list` comes nearest, from the saved configuration |
-| `channel` | `fleet`, `limit` | 120 messages; 1 to 500; no next page; the last 10 check-ins; replies followed 32 steps back, 1,000 messages in all | `message list --since TIME`, `message show`; `checkin list` |
+| `channel` | `fleet`, `limit` | 120 messages; 1 to 500; no next page; the last 10 check-ins; replies followed 32 steps back, looking up 1,000 older messages at most | `message list --since TIME`, `message show`; `checkin list` |
 | `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards | `task list --state all`, 100 on a page |
-| `tasks/ID` | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, 8 report messages; past 2 MiB `report_threads` and `reports_window` are missing, and if that isn't enough the read is `unavailable` | `task show ID` |
+| `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, 8 report messages; past 2 MiB the oldest reports go first, then `report_threads` and `reports_window` are missing; a task over 2 MiB without them is `unavailable` | `task show ID` |
 | `identities` | `fleet` | 200, last seen first, no next page | none; `plane registry` comes nearest |
 | `inventory` | `fleet` | none | `plane registry --type bot`, `project` or `library_item` |
 | `equipment` | `alias`, required | one bot | `plane registry --show ALIAS`, `--history ALIAS` |
 | `org` | `fleet`; without it, the first team by name | one team | none; `fleet show` comes nearest, from the saved configuration |
 | `utilization` | `fleet` | 7 days | `fleet utilization` |
-| `search` | `q`, `fleet`, `limit` | 50, newest first; 1 to 200; no next page | none |
+| `search` | `q`, `fleet`, `limit` | 50, newest first; 1 to 200; no next page; every word of `q` has to be in a message | none |
 | `presence` | `fleet` | none | `fleet status`, `bot status BOT` |
 | `trust` | nothing | 5 reasons | none; `plane doctor --json` comes nearest, with health checks |
 | `stream` | `cursor`, `once` | 500 rows at a time, looked for each second; see below | none |
@@ -102,7 +104,7 @@ Commands start with `claudlobby`. Most share the records and not the exact shape
 **`stream` stays open.** It has 15 seconds to open and takes none of the 8 places. It starts after the
 `Last-Event-ID` header when that is digits, else after `cursor`, else from now. First comes `retry: 3000`, then an
 `id` with `data` for new records, or `: ping` when it has none to send. An `event: source` says that the records
-can't be read, once for each kind of failure. The next `data` means they can be; a ping can mean either. With `once`
+can't be read, once for each kind of failure, and again if it comes back after a good look. The next `data` means they can be; a ping can mean either. With `once`
 other than 0 it closes after one round. The website's road closes it after 5 minutes: open it again with the last
 `id`.
 
@@ -123,9 +125,9 @@ Look at the HTTP status, then at `state`. A `state` other than `ok` can come wit
 | 200 | `unreadable` | The records took too long. Asking again may work. `presence` still sends `data` then, with `recorded_unavailable: true`. |
 | 200 or 503 | `unavailable` | The answer can't be given now. |
 | 400 | `invalid_request` | A read or a query key that doesn't exist, or a task id that isn't one. |
-| 422 | no `state`, only `detail` | A `limit`, `cursor` or `once` that is empty or not a number, or `equipment` without `alias`. |
+| 422 | no `state`, only `detail` | A `limit`, or `stream`'s `cursor` or `once`, that is empty or not a number, or `equipment` without `alias`. The `cursor` of `tasks` is any text; a wrong one is the 200 `invalid` above. |
 | 403 | `denied` | No session, or another website. Connect again. |
-| 405 | `denied` | Not a GET or a HEAD. |
+| 405 | `denied` | Not a GET or a HEAD. The OPTIONS a browser sends first is answered, here and for the POSTs below. |
 
 `remediation` is written for an operator, and some of it is out of date. Write your own words.
 
@@ -149,10 +151,14 @@ to setup too, needs the session's token and the headers `Content-Type: applicati
 | `status` | Say | Then |
 | --- | --- | --- |
 | `delivered` | delivered | done |
-| `recorded` | sent | ask for the receipt again later |
+| `recorded` | saved, not confirmed | ask for the receipt again later; if it stays so, the person decides whether to write again |
 | `unknown` | not sure it arrived | ask for the receipt; the person decides whether to write again |
 
-**A refused `send`:** with `"effect":"not_started"` nothing was sent. Without it, a 403 or 503 on `send`
+**`recorded` is not "sent".** The computer saves a message first and sends it then, so a message that never left
+is `recorded` too: see `recorded-and-the-send-failed` in `actions/message`.
+
+**A refused `send`:** with `"effect":"not_started"` this press sent nothing, which says nothing about an earlier one
+with the same `request_id`. Without it, a 403 or 503 on `send`
 means "unknown": ask for the receipt with the same `request_id`. A second `send` under a new id could
 say it twice. The same id with other words sends nothing and answers `unknown`.
 
@@ -182,13 +188,13 @@ digits, `source_revision` 40 or 64, and `bot` is a small letter and then up to 3
 | --- | --- | --- | --- |
 | `state` | `{}` | `requests_waiting` stops at 99 | none; `host status` comes nearest, for the computer alone |
 | `requests` | `{}` | 20, newest first, then `more` | `task permission list`, one team at a time |
-| `projects` | `{}` | 20 a team; 50 repositories; 2 seconds of looking in all, 1 for each look, after which a copy reads `unknown` and `more` is true | none; `project list` comes nearest, without copies or repositories |
-| `team` | `{}` | only before anything is planned or set up | none |
+| `projects` | `{}` | 20 a team; 50 repositories; 2 seconds of looking in all, 1 for each look, after which a copy reads `unknown`; `more` is about the repositories only | none; `project list` comes nearest, without copies or repositories |
+| `team` | `{}` | only before a team is started, and before an older guided setup has a plan | none |
 | `instructions` | `bot` | as `team`; 256 KiB for the whole answer, else `too_long: true` | none |
-| `signin-begin`, `signin-status`, `signin-cancel` | `generation`, `attempt_id` | the first try within 15 minutes of the link run's yes, later ones within 25; 10 tries, one at a time, 10 minutes each | none |
+| `signin-begin`, `signin-status`, `signin-cancel` | `generation`, `attempt_id` | the first try within 15 minutes of the link run's yes, later ones while 50 seconds of its 25 minutes are left; 10 tries, one at a time, 10 minutes each | none |
 | `signin-code` | those and `code` | 2,305 characters; before `expires_at` | none |
-| `context` | `{}` | | `host owner setup-status` |
-| `preview` | `generation`, `goal` | goal 2,000 characters; 90 seconds; good for 10 minutes | `fleet setup --plan-only` |
+| `context` | `{}` | | none; `host owner setup-status` comes nearest |
+| `preview` | `generation`, `goal` | goal 2,000 characters; 90 seconds; good for 10 minutes | none; `fleet setup --plan-only` comes nearest |
 | `launch` | `generation`, `request_id`, `config_fingerprint`, `source_revision` | 45 seconds | none; `host update status` shows the update it became |
 | `receipt` | the same four | | none; `host update status` comes nearest, without checking whose launch it was |
 
@@ -208,7 +214,9 @@ ever approved, and `projects` on a computer that was never started. An approval 
 out is a 403, and a started computer with no team answers `projects` with empty lists.
 
 **After a yes, watch `state`.** `team.start.state` goes from `launching` to `running`: the computer allows messages
-and sends the goal by itself. `goal_unsent`, or `unfinished` when there was no goal, means that the team is up and
+and sends the goal, if there is one, by itself. `running` only says that this is over. `team.start.goal.state` says what
+became of the goal, `team.start.live` whether the bots are up, and the message `context` whether a person can write.
+`goal_unsent`, or `unfinished` when there was no goal, means that the team is up and
 nobody is finishing the start. Offer one more team run then, **with no `goal`**: its card sends the goal the computer
 kept, and a goal in that run is refused as `team_exists`. Only `failed` is an ending, and `planning` and `planned`
 come before the yes. `team.projects_change.state` goes from `changing` to `done`, `failed` or `refused`. An approval in `requests` holds no reason, scope or
@@ -222,7 +230,7 @@ connection. These are the six in the website's `lib/workspace-runs.ts`. It runs 
 | Run | Carries | Does | A tab may press |
 | --- | --- | --- | --- |
 | `link` | nothing | Asks to install Claude if it is missing, then to link it. `setup/signin-*` does the rest. | every 30 seconds, 3 in 10 minutes, shared with `update` and `team` |
-| `team` | `goal` (1 to 2,000 characters), or nothing | Starts the first team. With nothing, it also finishes a start the computer did not finish. The website checks only the goal's length; the computer refuses more than one paragraph as `goal_format`. | the same three |
+| `team` | `goal` (1 to 2,000 characters), or nothing | Starts the first team. With nothing, it also finishes a start the computer did not finish. The website checks the goal's length, and that it is well-formed text with no NUL; the computer refuses more than one paragraph as `goal_format`. | the same three |
 | `update` | nothing | Updates the computer, or goes on with an update that stopped. | the same three |
 | `check` | nothing | Reads how an update stands. Only the page starts it. | every 20 seconds, 10 in 10 minutes |
 | `answer` | `permission_id` (`perm_` and 32 hex digits), `decision` (`approve` or `decline`) | Records a yes or a "not yet" to one approval. | every 10 seconds, 10 in 10 minutes |
@@ -235,7 +243,7 @@ connection. These are the six in the website's `lib/workspace-runs.ts`. It runs 
 - **Time:** a press is good for 30 seconds. The page then gives 60 seconds to connect, 6 minutes to each step and to the first card, 11 minutes to Claude's install and 22 to an update.
 - **Not on Linux,** the page stops with `failed` before any of the six. The computer's own guide says `not_here`.
 - **Tried again by itself:** only a press the page sent straight to the guide, once, when the computer refuses before its card because the page has to look at it first.
-- **An update or a check** has a screen of its own on the website's page. `what-the-page-shows` in `runs/update` lists its states.
+- **An update or a check** has a screen of its own on the website's page. `what-the-page-shows` in `runs/update` lists its states. After an update starts, the page looks again after 2, 4, 8 and 16 seconds, then every 5, and stops looking by itself after 10 minutes.
 - **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). No command matches `link` or `project`.
 
 ## Guesses
@@ -253,10 +261,10 @@ or are one look at something that moves. Every example file lists its own under 
 | `delivery` | Sent and received words compared. `unconfirmed` is missing proof. |
 | a thread's task | Found by following replies back. |
 | busy percentages, `idle_since` | Added up from heartbeats. `idle_since` is null unless the last one was idle. |
-| `review.verdict` | Read off the first line of the reviewer's report. |
+| `review.verdict` | Read off the first line of the reviewer's newest report that names this commit. |
 | `copies` | A look at the bot's own folder, at that moment. |
 | `bots` counts | They include names nobody declared. |
-| `answerable` | True when asked. The answer run checks again. |
+| `answerable` | Whether a card could be shown when asked, true or false. The answer run checks again. |
 | `requests_waiting: 0`, `teams: 0` | Also what comes when they can't be read. |
 
 Three records are easy to misread. `expected_by` is the due time on record, and nothing says whether somebody
@@ -268,7 +276,7 @@ groups anything, and an old task can have none. `last_seen` in `org` is when the
 
 The fields a screen is likely to branch on. How reads refuse and how a run ends are in the sections above. A
 plain value is in the examples. One in *italics* is not: it comes from the code, and a screen needs words for it
-too. Treat a value you don't know as "can't tell", never as an error.
+too. `body_words`, `delivery_state` and every `line` are text to show, not values to branch on. Treat a value you don't know as "can't tell", never as an error.
 
 | Field | Values |
 | --- | --- |
@@ -282,12 +290,17 @@ too. Treat a value you don't know as "can't tell", never as an error.
 | `delivery_state` | null, or ready words for a message's `delivery`: "Delivered", "sent, not yet confirmed", "ARRIVED ALTERED", "ARRIVED SHORT by 44 bytes", *"Waiting — teammate restarting"*. Branch on `delivery`. |
 | a message's `recheck.state` | *`sent`*, *`not_sent`*, *`unknown`*; most messages have no `recheck` |
 | a message's `report.state` | `captured`; *`withheld`*, *`truncated`*, *`legacy`*, *`invalid`*, *`unsupported`*: its words can't be shown, or only in part |
+| `presence`'s `live` | `up`, `down`, *`sampling`* |
+| `checkins_state` in `channel` | `ok`, *`unavailable`*: the check-ins can't all be read |
+| a change's `kind` in `equipment` | `updated`, *`deleted`*, *`recreated`* |
+| a report's `status` | `progress`, `blocked`, `completed`, `failed` |
+| `computer`, `helper.state` in `setup/state` | `not_started`, `started`; `asleep` (Claude is not linked), `later` (it is) |
 | `presence` | `working`, `idle`, `down`, `unknown`, *`stale`*, *`sampling`* (not looked at yet) |
 | `provider.state`, `provider.link` | `linked`, `not_linked`; `available`, `not_here` |
 | `provider.signin.phase` | `approved` (no try yet, and `state` is null), `waiting`, `ended`; there is no `signin` without a link approval |
 | a sign-in's `state` | `starting`, `waiting`, `connected`, `cancelled`, *`needs_attention`*, *`unknown`* |
 | `team.state` in `setup/state` | `none`, `launch_unfinished` (a team is being set up, or that stopped before its end or can't be read), *`approved`* (the older guided setup only). A project change doesn't alter it. |
-| `team.state` in `setup/team` | `not_started`; `team` is null once anything is planned |
+| `team.state` in `setup/team` | `not_started`; `team` is null once a team is being started, or an older guided setup has a plan |
 | `team.start.state` | `none`, `planning`, `planned`, `launching`, `goal_unsent`, `unfinished`, `running`, `failed` |
 | `team.start.live` | `up`, `down`, *`sampling`*, *`unknown`* |
 | `team.start.goal.state` | `sent`, `none`, *`not_sent`*, *`unknown`*; the last two carry a `reason` |
@@ -299,6 +312,7 @@ too. Treat a value you don't know as "can't tell", never as an error.
 | a request's `kind` | `merge`, `deploy`, `delete`, *`spend`* |
 | `preview_state` | `none`, `ready`, *`preparing`*, *`expired`*, *`failed`*; left out after a launch, and when the plan can't be shown |
 | an update's `phase`, and `launch` and `receipt`'s `state` | `quiesce`, `environment`, `done`, *`prepare`*, *`git`*, *`publish`*, *`migrate`*, *`commit`*, *`restore`*; for `launch` and `receipt` also *`unknown`* |
+| `state` and `relation` of an update or a check | `absent`, `recorded`, `updating`, `refused`, *`unavailable`*; `same`, *`ahead`* (the version asked about is an older one the computer already contains), *`other`*, null when nothing is installed |
 | why an update is refused | `not_prepared`, `already_current`, `update_in_progress`, `no_such_request`, *`existing_installation`*, *`installed_changed`*, *`not_forward`*, *`needs_reset`*, *`nothing_to_continue`*, *`not_continuable`* |
 | `exit` | `0` answered, *`2`* not well formed, `4` refused, *`6`* the computer can't say |
 

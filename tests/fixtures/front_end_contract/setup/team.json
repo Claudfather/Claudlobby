@@ -165,7 +165,7 @@
       }
     },
     "once-something-is-planned": {
-      "about": "Null as soon as anything is planned, starting or set up, an older guided plan or launch included. For a team that exists use the reads.",
+      "about": "Null once a team is being started or is set up, and once an older guided setup has a plan. A team run's card alone doesn't hide it. For a team that exists use the reads.",
       "world": "setup",
       "request": {
         "post": "/api/owner/connected/setup/team",

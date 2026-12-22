@@ -32,6 +32,7 @@ from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import OwnerStdio, StdioRefused
 from claudlobby.config import BotConfig, FleetConfig, ProjectConfig, SystemDefaultsConfig
 from claudlobby.context import Context
+from claudlobby.message_transport import TransportOutcome
 from claudlobby.paths import Paths
 from claudlobby.plane import (owner_source, provider_signin, registry_emit, starter_team, team_answer, team_projects,
                               view)
@@ -320,10 +321,11 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         first = read("tasks" + here)
         after = first.json()["data"]["task_page"]["next_cursor"]
         samples.say(after, "the-next-cursor-of-the-page-before")
+        rest = read(f"tasks{here}&cursor={after}").json()["data"]["tasks"]
 
         def short(answer):
-            cards = answer["data"]["tasks"]
-            assert [card["title"] for card in cards] == [f"Task {number}" for number in range(201, 1, -1)]
+            left, cards = answer["data"]["tasks"], answer["data"]["tasks"] + rest  # both pages: every task, once
+            assert len(left) == 200 and [card["title"] for card in cards] == [f"Task {number}" for number in range(201, 0, -1)]
             alike = [numbered({}, {**card, "title": ""}) for card in cards]
             assert not [line for card in alike for line in difference(alike[0], card)], "a card between is not like these"
             found = [ids(card) for card in cards]
@@ -331,7 +333,7 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
             assert len({tuple(one if one in shared else None for one in card) for card in found}) == 1, "one shares other ids"
             own = [one for card in found for one in set(card) - shared]
             assert len(own) == len(set(own)), "two cards share an id that is one card's own"
-            del cards[1:-1]
+            del left[1:-1]
             return "The 198 tasks between these two are left out of data.tasks. They differ in title and ids only."
 
         samples.http("reads/tasks", "the-first-of-two-pages", first, "GET " + READS + "tasks" + here, short)
@@ -417,6 +419,15 @@ def actions(connected_actions, monkeypatch):  # noqa: F811
         row = fresh(row)
         ask("message", "recorded", "send", {**row, "body": words})
         ask("message", "recorded-receipt", "receipt", row)
+    with monkeypatch.context() as wire:
+        kept = message_operations.send_message
+        wire.setattr(message_operations, "send_message", lambda *args, **more: kept(
+            *args, **more, transport=lambda *_, **__: TransportOutcome("failed"), clear=lambda *_, **__: None))
+        wire.setattr(message_operations, "read_recipient_box", lambda *_, **__: None)
+        wire.setattr(application_messages, "_RECEIPT_WAIT_S", 0)
+        row = fresh(row)
+        ask("message", "recorded-and-the-send-failed", "send", {**row, "body": words})
+        ask("message", "recorded-and-the-send-failed-receipt", "receipt", row)
     with monkeypatch.context() as wire:
         def lost(*_, **__):
             raise OSError("the terminal went away")
@@ -713,7 +724,7 @@ def team(owner_clock, profile, tmp_path, monkeypatch):  # noqa: F811
     samples.say(tmp_path.resolve() / "home", "/home/claudlobby")
 
     def run(computer, case, intent, channel=None):
-        channel = channel or team_run.Channel()
+        channel = channel or team_run.Channel(answer=PERSON)
         ran(samples, "team", case, {"start_team": intent}, lambda: channel, lambda: team_run._run(computer, intent, channel))
 
     goal = {"goal": "Build a small website for the shop."}

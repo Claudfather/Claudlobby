@@ -3,7 +3,7 @@
   "about": "A person's message to one bot. Ask `context` who can get one, `send` it once under a new request id, and ask `receipt` with the same id until it settles.",
   "command_line": "`claudlobby message send`; `claudlobby request show REQUEST_ID` for the receipt.",
   "guesses": {
-    "answer.status": "`delivered` and `recorded` are records. `unknown` is not: nobody can say whether it arrived. Never show it as failed, and never send again under a new id by yourself."
+    "answer.status": "`delivered` and `recorded` are records; `recorded` is only that the computer saved the message. `unknown` is not one: nobody can say whether it arrived. Never show it as failed, and never send again under a new id by yourself."
   },
   "cases": {
     "not-allowed": {
@@ -180,7 +180,7 @@
       }
     },
     "recorded": {
-      "about": "Kept on the computer, and nothing has proved yet that the bot got it. Say \"sent\", not \"delivered\".",
+      "about": "Saved on the computer. Nobody can say yet that it left, or that the bot got it. Say \"saved, not confirmed\", never \"sent\".",
       "world": "actions",
       "request": {
         "post": "/api/owner/connected/actions/send",
@@ -342,7 +342,7 @@
       }
     },
     "no-answer-after-it-started": {
-      "about": "Something broke after the send began, and the computer answered 503 with no `effect`. That, or a 403 with none, means \"unknown\": ask for the receipt. No answer at all is `the-computer-does-not-answer`.",
+      "about": "Something broke after the send began, and the computer answered 503 with no `effect`. The test breaks it, after the message arrived. That, or a 403 with none, means \"unknown\": ask for the receipt. No answer at all is `the-computer-does-not-answer`.",
       "world": "actions",
       "request": {
         "post": "/api/owner/connected/actions/send",
@@ -519,7 +519,7 @@
       }
     },
     "no-longer-allowed": {
-      "about": "Messages were allowed and then taken back. `effect: not_started` is the proof that nothing was sent.",
+      "about": "Messages were allowed and then taken back. `effect: not_started` is the proof that this press sent nothing. It says nothing about an earlier one with the same id.",
       "world": "actions",
       "request": {
         "post": "/api/owner/connected/actions/send",
@@ -587,6 +587,87 @@
       "status": 403,
       "answer": {
         "state": "denied"
+      }
+    },
+    "recorded-and-the-send-failed": {
+      "about": "The same answer, and here the message never reached the bot's terminal: the computer saves it first and then sends it. This is why `recorded` is not \"sent\".",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000010",
+          "kind": "message",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": null
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "body": "Please do the contact form first."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "target": {
+          "recipient": "actor_00000000000000000000000000000001",
+          "task_id": null
+        },
+        "submitted_at": "2027-01-15T08:00:00.000Z",
+        "kind": "message",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "request_id": "00000000-0000-4000-8000-000000000010",
+        "status": "recorded"
+      }
+    },
+    "recorded-and-the-send-failed-receipt": {
+      "about": "It stays `recorded`. When it does, the person decides whether to write again.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/receipt",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000010",
+          "kind": "message",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": null
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "target": {
+          "recipient": "actor_00000000000000000000000000000001",
+          "task_id": null
+        },
+        "submitted_at": "2027-01-15T08:00:00.000Z",
+        "kind": "message",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "request_id": "00000000-0000-4000-8000-000000000010",
+        "status": "recorded"
       }
     },
     "the-computer-does-not-answer": {

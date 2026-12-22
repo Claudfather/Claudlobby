@@ -1,6 +1,6 @@
 {
   "door": "The website's `answer` run: the computer guide with `answer`",
-  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer. It answers one waiting approval. \"Not yet\" needs no card. `lead_words` is what the lead wrote: show it as the lead's words, never as a fact.",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer; here a stand-in for the page took the cards and answered. It answers one waiting approval. \"Not yet\" needs no card. `lead_words` is what the lead wrote: show it as the lead's words, never as a fact.",
   "command_line": "In the computer's terminal: `claudlobby task permission show PERMISSION_ID`, then `claudlobby task permission approve` or `decline`.",
   "guesses": {
     "cards[].scope.review.verdict": "Read off the first line of the report by the bot named `reviewer`. A report without APPROVE or CHANGES there is `unclear`.",

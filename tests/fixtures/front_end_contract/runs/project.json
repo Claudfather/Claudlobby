@@ -1,6 +1,6 @@
 {
   "door": "The website's `project` run: the computer guide with `project`",
-  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer. Add, start or take off one project. Every bot on the computer restarts.",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer; here a stand-in for the page took the cards and answered. Add, start or take off one project. Every bot on the computer restarts.",
   "command_line": "None makes a change. `claudlobby project list` reads them.",
   "guesses": {},
   "cases": {
