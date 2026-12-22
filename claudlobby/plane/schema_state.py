@@ -34,7 +34,7 @@ def require_current_schema(conn: sqlite3.Connection) -> int:
     if current < SCHEMA_USER_VERSION:
         raise PendingMigrationError(
             f"plane.db user_version={current} requires migration to"
-            f" {SCHEMA_USER_VERSION} — run explicit migration apply before use"
+            f" {SCHEMA_USER_VERSION} — no command migrates an existing database"
         )
     return current
 
@@ -51,7 +51,7 @@ def preflight_schema(root: Path, *, timeout: float = 5.0) -> int:
         conn = connect_ro(path, timeout=timeout)
     except FileNotFoundError as exc:
         raise PendingMigrationError(
-            f"no plane db at {path} — run explicit migration apply to initialize it"
+            f"no plane db at {path} — only the first managed set-up or a backup restore creates one"
         ) from exc
     try:
         return require_current_schema(conn)

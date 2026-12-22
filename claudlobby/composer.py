@@ -3427,7 +3427,7 @@ def compose_settings_local(
     _append_unique(deny_patterns, _resolve_integration_rules(bot, paths, "deny_grants"))
 
     # Ensure base tools are present whenever allow list is non-empty
-    # (settings.local.json allow REPLACES global — without these, bots lose basic access)
+    # (allow lists union with the shared global; these keep basic access without relying on it)
     if allow_patterns:
         for t in BASE_TOOLS:
             if t not in allow_patterns and t not in bot_deny_plain:
