@@ -27,7 +27,7 @@ Read the last 7 days of transaction snapshots and aggregate:
 ```bash
 for f in $(ls <ASSISTANT_TOOLS_DIR>/finances/transaction-snapshots/ | tail -7); do echo "=== $f ===" && python3 -c "
 import json
-data = json.load(open('finances/transaction-snapshots/$f'))
+data = json.load(open('<ASSISTANT_TOOLS_DIR>/finances/transaction-snapshots/$f'))
 for acct in data.get('accounts', []):
     for tx in acct.get('transactions', []):
         print(f\"  {tx.get('payee','?'):40s} \${abs(tx.get('amount',0)):>10.2f}\")
