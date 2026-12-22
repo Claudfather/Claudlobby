@@ -160,8 +160,8 @@ def test_the_file_pins_leaves_out_exists_and_every_pin_names_its_list_and_steps(
         text = (REPO / path).read_text(encoding="utf-8")
         nodes = list(ast.walk(ast.parse(text)))
         found = [n for n in nodes if isinstance(n, ast.Call) and ast.unparse(n.func) == "pytest.mark.pin"]
-        # Any other form (no brackets, or `pytestmark = ...`) would be passed over by --pins.
-        uses = sum(isinstance(n, ast.Attribute) and ast.unparse(n) == "pytest.mark.pin" for n in nodes)
+        # Any other form (no brackets, `pytestmark = ...`, `from pytest import mark`) would be passed over by --pins.
+        uses = sum(isinstance(n, ast.Attribute) and ast.unparse(n).endswith("mark.pin") for n in nodes)
         assert uses == len(found) == len(tl.PIN.findall(text)), path
         marks += found
     assert marks
@@ -172,12 +172,12 @@ def test_the_file_pins_leaves_out_exists_and_every_pin_names_its_list_and_steps(
 @pytest.mark.parametrize("stop", ["INT", "TERM"])
 def test_a_stopped_pins_run_leaves_no_files_and_no_process(tmp_path, stop):
     """Stops the command while a setup step's own child is still writing files. `uv` is a
-    stand-in, so nothing is installed."""
+    stand-in, so nothing is installed; it writes for longer than this test waits, then ends."""
     stand_in = tmp_path / "bin/uv"
     stand_in.parent.mkdir()
     stand_in.write_text(
         "#!/bin/bash\n"
-        '( i=0; while :; do i=$((i+1)); mkdir -p "$TMPDIR/build"; : > "$TMPDIR/build/$i"; sleep 0.01; done ) &\n'
+        '( i=0; while [ $i -lt 9000 ]; do i=$((i+1)); mkdir -p "$TMPDIR/build"; : > "$TMPDIR/build/$i"; sleep 0.01; done ) &\n'
         "wait\n", encoding="utf-8")
     stand_in.chmod(0o755)
     roots, outside = tmp_path / "roots", tmp_path / "outside"
@@ -186,10 +186,14 @@ def test_a_stopped_pins_run_leaves_no_files_and_no_process(tmp_path, stop):
     env = constructed_env(PATH=f"{stand_in.parent}{os.pathsep}{os.environ['PATH']}", CLAUDLOBBY_TEST_TMPDIR=roots,
                           TMPDIR=outside)
     process = subprocess.Popen([sys.executable, REPO / "bin/test-local.py", "--pins"], env=env, cwd=REPO,
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                               # Started in the background, this run may ignore Ctrl-C and pass that on.
+                               preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
     try:
+        deadline = time.monotonic() + 60
         while not list(roots.glob("tl-*/scratch/tmp/build/*")):
             assert process.poll() is None, process.communicate()[0]
+            assert time.monotonic() < deadline, "no setup step wrote into the run's own directory"
             time.sleep(0.05)
         process.send_signal(getattr(signal, f"SIG{stop}"))
         output, _ = process.communicate(timeout=60)  # ends only when every process holding its output has

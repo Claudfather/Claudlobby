@@ -103,6 +103,7 @@ def _run_whole_group(cmd, check=False, **options):
         except BaseException:
             with contextlib.suppress(ProcessLookupError, PermissionError):  # already gone
                 os.killpg(child.pid, signal.SIGKILL)
+            child.wait()
             raise
     if check and code:
         raise subprocess.CalledProcessError(code, cmd)

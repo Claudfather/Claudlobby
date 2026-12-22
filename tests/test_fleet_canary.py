@@ -69,25 +69,32 @@ def test_installed_tool_digest_detects_change_that_preserves_role_marker(managed
     assert inventory(runtime, expected, install)["mismatches"] == []
 
 
-def _digests_now(runtime, mismatches):
-    """The new digest behind each mismatch that is a digest, as expected.json records it."""
-    folders = {"instruction-digests": "", "tool-digests": "tools", "skill-digests": ".claude/skills",
-               "shared-resource-digests": ".claude/skills"}
-    shared = str(runtime.parent.parent / "shared").encode()
-    rows = {}
+def _entries_to_update(runtime, mismatches):
+    """Every mismatch, with the new SHA-256 where expected.json records one."""
+    skills = ".claude/skills"
+    folders = {"instruction-digests": "", "tool-digests": "tools", "skill-digests": skills, "skill-files": skills,
+               "shared-resource-digests": skills, "shared-resource-files": skills}
+    shared_line = "\nFleet-shared docs at `{}`:\n"  # as installed.py reads it
+    actual = shared_line.format(runtime.parent.parent / "shared").encode()
+    rows = []
     for row in mismatches:
         bot, category, item = row.split("/", 2)
         path = runtime / bot / folders.get(category, "") / item
-        if category in folders and path.is_file():
-            content = path.read_bytes()
-            if category == "instruction-digests":  # installed.py leaves this path out of the digest
-                content = content.replace(b"at `" + shared + b"`:\n", b"at `{shared_dir}`:\n", 1)
-            rows[row] = hashlib.sha256(content).hexdigest()
-    return f"new digests: {json.dumps(rows, indent=1)}"
+        if category not in folders or not path.is_file():
+            rows.append(row)
+            continue
+        content = path.read_bytes()
+        if category == "instruction-digests":
+            if content.count(actual) != 1:
+                rows.append(f"{row}: its shared-docs line changed, so installed.py has to change too")
+                continue
+            content = content.replace(actual, shared_line.format("{shared_dir}").encode())
+        rows.append(f"{row}: {hashlib.sha256(content).hexdigest()}")
+    return "\n".join(["entries to update:", *rows])
 
 
-@pytest.mark.pin("the canary bots' expected files", steps="read the rendered change, then put the "
-                 "new digests the failure lists into harness/fleet-canary/fixture/expected.json")
+@pytest.mark.pin("the canary bots' expected files", steps="read the rendered change, then update "
+                 "the entries the failure lists in harness/fleet-canary/fixture/expected.json")
 def test_fixture_matches_managed_render_and_detects_regressions(tmp_path, managed_canary):
     import os
     from installed import inventory
@@ -99,7 +106,12 @@ def test_fixture_matches_managed_render_and_detects_regressions(tmp_path, manage
         return inventory(runtime, expected, install)["mismatches"]
 
     found = mismatches()
-    assert found == [], _digests_now(runtime, found)
+    assert found == [], _entries_to_update(runtime, found)
+    for bot, profile in expected["bots"].items():  # what a failure would list is what expected.json holds
+        rows = {"instruction-digests/CLAUDE.md": profile["instruction_sha256"],
+                "skill-digests/fleet-ops/SKILL.md": profile["skills"]["fleet-ops"]["files"]["SKILL.md"]}
+        for row, sha in rows.items():
+            assert _entries_to_update(runtime, [f"{bot}/{row}"]).endswith(f": {sha}")
     # Identical bytes behind a link are not a managed copy. Check the leaf,
     # each directory boundary and the public tool with its executable mode.
     for member, missing in [
