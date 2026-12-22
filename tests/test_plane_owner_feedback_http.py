@@ -564,7 +564,7 @@ def test_capabilities_are_independently_granted(feedback_http, messages, nudges,
         result = post(client, 'context', payload)
         assert result.status_code == (200 if allowed else 403)
         if allowed: assert result.json()['actions'] == [kind]
-    assert client.get('/api/tasks').status_code == 200
+    assert client.get('/api/owner/connected/read/tasks').status_code == 200
 
 
 def test_feedback_regrant_keeps_original_message_and_nudge_receipts(feedback_http, monkeypatch):

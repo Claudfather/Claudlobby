@@ -437,7 +437,7 @@ def test_repairing_never_revives_old_credentials_or_stale_revoke(access):
     store, _ = access
     old_challenge = store.begin_pairing(OWNER)
     first = store.confirm_pairing(old_challenge.token, expected_principal=OWNER)
-    old = connect(store, first).token
+    old = connect(store, first)
     store.revoke_owner(expected_revision=first.revision)
     third = pair(store, OTHER)
     assert third.revision == 3
@@ -445,10 +445,13 @@ def test_repairing_never_revives_old_credentials_or_stale_revoke(access):
         store.revoke_owner(expected_revision=first.revision)
     with pytest.raises(AccessDenied):
         store.confirm_pairing(old_challenge.token, expected_principal=OWNER)
+    with pytest.raises(AccessDenied, match="workspace_already_bound"):
+        connect(store, third)  # The first person's link is withdrawn before another is made.
+    store.workspace().revoke(expected_binding=old.binding, expected_owner=third)
     current = connect(store, third).token
     for principal in (OWNER, OTHER):
         with pytest.raises(AccessDenied):
-            admitted(store, old, principal)
+            admitted(store, old.token, principal)
     assert admitted(store, current, OTHER) == third
     with sqlite3.connect(store.path) as conn:
         assert conn.execute("SELECT revision, active FROM grants ORDER BY revision").fetchall() == [
@@ -470,6 +473,7 @@ def test_a_row_in_the_sessions_table_opens_nothing_and_goes_with_the_pairing(acc
             return conn.execute("SELECT count(*) FROM sessions").fetchone()[0]
 
     opened = OwnerAccess.initialize(store.root, clock=lambda: clock[0])
+    opened.prepare_first_fleet()
     opened.validate_storage()
     assert opened.current_grant() == owner
     grant = allow_messages(opened, owner)
@@ -693,16 +697,17 @@ def test_stale_message_approval_and_owner_repairing_do_not_restore_grant(access)
     store, _ = access
     first = pair(store)
     allow_messages(store, first)
-    old = connect(store, first).token
+    old = connect(store, first)
     store.revoke_owner(expected_revision=first.revision)
     with pytest.raises(AccessDenied, match="grant_changed"):
         allow_messages(store, first)
     with pytest.raises(AccessDenied, match="grant_changed"):
         store.revoke_messages(expected_owner=first, fleet_uid=FLEET)
     current = pair(store, OTHER)
+    store.workspace().revoke(expected_binding=old.binding, expected_owner=current)
     token = connect(store, current).token
     with pytest.raises(AccessDenied):
-        action_grant(store, "message", old)
+        action_grant(store, "message", old.token)
     with pytest.raises(AccessDenied, match="messages_not_allowed"):
         action_grant(store, "message", token, OTHER)
     with pytest.raises(AccessDenied, match="grant_changed"):
