@@ -68,17 +68,18 @@ def check_reason(reason: str | None) -> str | None:
     return reason
 
 
-def stop_evidence(bot: Path) -> tuple[str, tuple[int, int] | None]:
-    """Strict forecast evidence. Leave the pulse's lenient presence check unchanged."""
+def _strict_stop(bot: Path) -> tuple[str, dict | None, os.stat_result | None]:
+    """``absent``, ``recorded`` with what the record holds, or ``unknown`` for one that is
+    not exactly what the stop door writes."""
     from .supervision_inventory import read_bounded_regular
 
     path = record_path(bot)
     try:
         if path.resolve() != path:
-            return "unknown", None
+            return "unknown", None, None
         info, raw = read_bounded_regular(path, 16384)
         if info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o022:
-            return "unknown", None
+            return "unknown", None, None
         stop = json.loads(raw, object_pairs_hook=unique_object)
         if (not isinstance(stop, dict)
                 or set(stop) != {"by", "request_id", "stopped_epoch", "stopped_at", "reason"}
@@ -86,13 +87,33 @@ def stop_evidence(bot: Path) -> tuple[str, tuple[int, int] | None]:
                 or not isinstance(stop["request_id"], str) or not stop["request_id"]
                 or type(stop["stopped_epoch"]) is not int or stop["stopped_epoch"] < 0
                 or stop["stopped_at"] != time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stop["stopped_epoch"]))):
-            return "unknown", None
+            return "unknown", None, None
         check_reason(stop["reason"])
     except FileNotFoundError:
-        return "absent", None
+        return "absent", None, None
     except (ValueError, OSError, RuntimeError, OverflowError):
-        return "unknown", None
-    return "recorded", (info.st_ino, info.st_ctime_ns)
+        return "unknown", None, None
+    return "recorded", stop, info
+
+
+def stop_evidence(bot: Path) -> tuple[str, tuple[int, int] | None]:
+    """Strict forecast evidence. Leave the pulse's lenient presence check unchanged."""
+    state, _, info = _strict_stop(bot)
+    return state, None if info is None else (info.st_ino, info.st_ctime_ns)
+
+
+def deliberate_stop(bot_dir: Path, label: str) -> dict | None:
+    """What a read may say of a bot whose session is down: None when nothing says it was
+    stopped on purpose (its unit is installed, or there is no record), else ``state``
+    ``recorded`` with ``since`` and ``by``, or ``unknown`` for a record that cannot be
+    trusted, which is neither a stop nor a crash."""
+    if not label or unit_installed(label):
+        return None
+    state, stop, _ = _strict_stop(Path(bot_dir).resolve())
+    if state == "absent":
+        return None
+    return {"state": state, "since": stop["stopped_at"] if stop else None,
+            "by": stop["by"] if stop else None}
 
 
 def write_stop(bot_dir: Path, *, by: str, reason: str | None, request_id: str,
@@ -143,7 +164,7 @@ def read_line(path: Path) -> dict | None:
         return {}
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, ValueError, RecursionError):  # RecursionError: nested past Python's limit
         return {}
     return value if isinstance(value, dict) else {}
 

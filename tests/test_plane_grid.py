@@ -511,7 +511,7 @@ def test_overview_presence_is_each_rooms_not_the_hosts(tmp_path):
     for fleet in ("engineering", "data"):
         panel = client.get(f"/api/presence?fleet={fleet}").json()["data"]
         assert strip[fleet] == panel["counts"], fleet
-    assert strip["engineering"] == {"working": 1, "idle": 0, "down": 0,
+    assert strip["engineering"] == {"working": 1, "idle": 0, "stopped": 0, "down": 0,
                                     "stale": 0, "unknown": 0, "sampling": 0}
-    assert strip["data"] == {"working": 0, "idle": 1, "down": 1,
+    assert strip["data"] == {"working": 0, "idle": 1, "stopped": 0, "down": 1,
                              "stale": 0, "unknown": 0, "sampling": 0}
