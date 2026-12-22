@@ -928,6 +928,12 @@ class TestRecordedStop:
             "stopped", "bot:test-fleet/bob", "2026-10-09T20:40:00Z", "parked")
         assert "stopped" in format_table([alice], "test-fleet")
 
+    def test_a_damaged_record_is_not_called_a_stop(self, tmp_path, mock_fleet, mock_paths, monkeypatch):
+        self._stage(tmp_path, mock_paths, monkeypatch, record=True, unit=False)
+        (mock_paths.bot_runtime("alice") / "data/.stopped").write_text('{"by": "bot:test-fleet/bob"}')
+        alice, row = self._alice(mock_fleet, mock_paths)
+        assert (alice.state, row["stopped_by"], row["stopped_since"]) == ("unknown", None, None)
+
     def test_a_missing_unit_with_no_record_is_not_stopped(self, tmp_path, mock_fleet, mock_paths, monkeypatch):
         self._stage(tmp_path, mock_paths, monkeypatch, record=False, unit=False)
         alice, row = self._alice(mock_fleet, mock_paths)

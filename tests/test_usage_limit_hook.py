@@ -242,6 +242,17 @@ def test_a_refused_sign_in_is_recorded_until_a_turn_succeeds(bot):
     assert not marker.exists()
 
 
+def test_an_account_limit_after_a_new_sign_in_is_not_a_refused_sign_in(bot):
+    _prompt(bot)
+    _run(bot, REFUSED)
+    _run(bot, LIMIT)  # no input since the refusal: it proves nothing about it
+    assert (bot / "data/.signed-out").exists()
+    os.utime(bot / "data/.signed-out", (1, 1))
+    _prompt(bot)
+    _run(bot, LIMIT)
+    assert not (bot / "data/.signed-out").exists() and (bot / "data/.usage-limit").exists()
+
+
 def test_a_damaged_refusal_record_starts_again_at_the_next_refusal(bot):
     (bot / "data/.signed-out").write_bytes(b"\xffnot a time")
     _run(bot, REFUSED)

@@ -229,7 +229,7 @@ def observe_bots(directory: PublishedDirectory, deadline: float | None = None) -
             if orphan:
                 warnings.append(f"{fleet.name}/{bot} has a ready session without enrollment")
             activity = presence[f"bot:{fleet.name}/{bot}".lower()].presence
-            if session == "ready" and signed_out(context.paths.bot_runtime(bot)) is not None:
+            if session != "absent" and signed_out(context.paths.bot_runtime(bot)) is not None:
                 activity = "signed_out"
             beat = beats.get(bot.lower())
             items.append({

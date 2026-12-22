@@ -25,7 +25,8 @@
 #   Stop                           removes each marker when input reached the
 #                                  session after it was written: a newer turn
 #                                  ended normally, so no limit holds the bot
-#                                  and Claude took its sign-in
+#                                  and Claude took its sign-in. A limit does the
+#                                  same to .signed-out: Claude knew the account
 #
 # A Stop alone does not say that: when a limit stops a forked slash command (a
 # skill with context: fork), Claude Code can run Stop hooks too, so this hook
@@ -75,17 +76,15 @@ try:
     locked = True
 except OSError:
     locked = False
-if event == "Stop":
-    try:
-        dated = os.stat(os.path.join(data, ".turn-input")).st_mtime_ns
-    except OSError:
-        sys.exit(0)
-    for path in (marker, signed_out):
+if error != "authentication_failed":
+    # Equal times keep a marker; so does an input time or a marker that cannot be read.
+    for path in (marker, signed_out) if event == "Stop" else (signed_out,):
         try:
-            if locked and dated > os.stat(path).st_mtime_ns:
+            if locked and os.stat(os.path.join(data, ".turn-input")).st_mtime_ns > os.stat(path).st_mtime_ns:
                 os.unlink(path)
         except OSError:
             pass
+if event == "Stop":
     sys.exit(0)
 
 def write(path, text):
