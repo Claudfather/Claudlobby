@@ -81,6 +81,57 @@ def test_an_unreadable_record_still_answers_that_a_stop_was_recorded(tmp_path):
     assert stop_record.read_stop(bot) == {}
 
 
+def test_a_record_nested_past_what_python_reads_is_unreadable_not_a_crash(tmp_path):
+    bot = _bot(tmp_path)
+    (bot / "data" / ".stopped").write_text('{"a":' * 200_000)
+    assert stop_record.read_stop(bot) == {}
+
+
+def _unit(home, label):
+    folder, suffix = ((".config/systemd/user", ".service") if platform.system() == "Linux"
+                      else ("Library/LaunchAgents", ".plist"))
+    path = home / folder / (label + suffix)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("unit\n")
+    return path
+
+
+def test_a_deliberate_stop_is_the_record_beside_no_installed_unit(tmp_path, monkeypatch):
+    home, label = tmp_path / "home", "com.t.stopped"
+    monkeypatch.setenv("HOME", str(home))
+    bot = _bot(tmp_path)
+    assert stop_record.deliberate_stop(bot, label) is None  # no record: nobody stopped it
+    written = stop_record.write_stop(bot, by="bot:f/m", reason="parked", request_id="r-1")
+    assert stop_record.deliberate_stop(bot, label) == {
+        "state": "recorded", "since": written["stopped_at"], "by": "bot:f/m"}
+    unit = _unit(home, label)  # installed again: the record is left over, so a dead bot crashed
+    assert stop_record.deliberate_stop(bot, label) is None
+    unit.unlink()
+    unreadable = {"state": "unknown", "since": None, "by": None}
+    assert stop_record.deliberate_stop(bot, "") == unreadable
+
+    real = Path.stat
+
+    def refused(path, **kwargs):
+        if path == unit:
+            raise PermissionError("a synthetic refusal")
+        return real(path, **kwargs)
+    monkeypatch.setattr(Path, "stat", refused)
+    monkeypatch.setattr(Path, "is_file", lambda self, **kwargs: False)  # what Python 3.14 answers
+    assert stop_record.deliberate_stop(bot, label) == unreadable
+    stop_record.clear_stop(bot)  # started again
+    assert stop_record.deliberate_stop(bot, label) is None
+
+
+@pytest.mark.parametrize("damage", ["not json\n", "", "{}\n", '{"a":' * 1000])
+def test_a_damaged_record_is_neither_a_stop_nor_a_crash(tmp_path, monkeypatch, damage):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    bot = _bot(tmp_path)
+    (bot / "data" / ".stopped").write_text(damage)
+    assert stop_record.deliberate_stop(bot, "com.t.stopped") == {
+        "state": "unknown", "since": None, "by": None}
+
+
 @pytest.mark.skipif(platform.system() != "Linux", reason="the systemd branch of the predicate")
 @pytest.mark.parametrize("installed", [True, False])
 def test_unit_installed_is_svc_is_registered(tmp_path, installed):

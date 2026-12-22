@@ -74,14 +74,15 @@ update records none, see the doors table below); `plane doctor`
 counts the provisional ones. Session uids are transcript-stable
 (`sess_` + sha256 of the platform session id — the bash copy retired with the SessionStart hook (#2145 P3); another agent CLI derives in Python only, through `ids.session_alias(id, agent_cli)` (#2145 F2)).
 
-## Owner access foundation (not enabled)
+## Owner access foundation
 
 `plane/owner_access.py` is an internal policy/state primitive for **direct,
 whole-deployment reads**, with separately approved per-fleet ordinary messages.
 It does not authenticate a browser. The internal
 `plane/owner_view.py:create_owner_app` factory exercises it with an explicitly
-injected verifier; no CLI command, environment flag or startup job enables
-that factory. The current runtime view is unchanged. This is bounded owner-access work,
+injected verifier; `plane view`
+does not use it; `host owner serve` ([below](#private-socket-owner-server-and-source-binding))
+and the opt-in `plane-owner` job do. This is bounded owner-access work,
 not permission to expose Plane. #1623, where it began, is closed: remote reads now pass
 the owner server's identity gate (see "Private-socket owner server and source binding"
 below), and the raw `--host` bind is tracked in #1670.
@@ -146,7 +147,7 @@ browser protocol. Pairing and reader sessions grant no website membership,
 workspace binding or operational writes. The separate message grant below
 does not replace canonical operation binding or Plane actor attestation (#1622).
 
-### Explicit owner messages (internal, no browser endpoint)
+### Explicit owner messages (internal adapter)
 
 `OwnerAccess.allow_messages` is a local approval primitive: it binds the exact
 current owner grant to one canonical fleet UID and one existing human actor UID
@@ -185,10 +186,9 @@ are evidence for a future adapter, not a ready-made browser response contract.
 Admission is rechecked at dispatch start and before returning inspection data
 or send outcomes, including canonical `CommandFailure` outcome data.
 Revocation prevents subsequent admission; it does not cancel an effect already
-in progress. This slice supports ordinary messages only. It supplies no HTTP
-route, UI capability, retry control, reply, task mutation, local confirmation
-UI, trusted ingress verifier or browser origin/CSRF policy. Those and a real
-isolated bot canary remain required before enabling browser operations. Tests
+in progress. This slice supports ordinary messages only. The adapter itself
+supplies no HTTP route, origin policy or ingress verifier; the owner server
+described below adds those. Tests
 use real private activation/Plane owners with a synthetic native receiver.
 
 ### Protected read factory (internal experiment)
@@ -411,8 +411,9 @@ do not clear it: a delayed response must not erase a newer cookie installed by
 an overlapping renewal. Explicit sign-in recovers malformed or expired cookies
 using the freshly verified principal and current local grant. The pairing
 challenge is not a session: local `confirm_pairing` must still verify its exact
-token and displayed principal. No HTTP confirmation, revocation, message grant
-or bot action exists.
+token and displayed principal. On the direct
+protocol no HTTP confirmation, revocation or grant exists; the only bot actions
+are the granted ones under `/api/owner/actions/`, described below.
 
 `/owner` says only that this service is up. A query-free GET or HEAD under the same
 Host/Origin boundary answers 200 with one fixed line of plain text, without a
@@ -428,8 +429,10 @@ simulating a proxy. They do not prove actual HTTPS browser cookie behavior or
 Tailscale identity. The private-socket adapter has separate native CLI evidence;
 actual Serve forwarding, socket connectivity and HTTPS browser acceptance remain
 deployment gates. Bot actions need their own independent canary.
-This is a same-origin direct-host protocol, not website OAuth, cross-origin
-embedding or workspace membership.
+The direct profile is a same-origin direct-host protocol, not website OAuth,
+cross-origin embedding or workspace membership. With `--workspace-issuer` and
+`--workspace-origin` the same server also serves the
+[connected profile](owner-connected-read.md): reads, granted actions and setup.
 
 ### Private-socket owner server and source binding
 
@@ -511,8 +514,12 @@ phase and recheck socket availability before starting its replacement. Startup
 still repeats socket ownership and liveness checks.
 
 The composed systemd service uses `Restart=always`; launchd uses `KeepAlive`.
-Logs use the normal service journal or `state/plane-owner.log`. Disarm with
-`enroll: false` followed by plan/diff/activation; activation retires the owned unit.
+Logs use the normal service journal or `state/plane-owner.log`. To stop it,
+run `claudlobby host supervision stop --host-job plane-owner`, which stops the
+unit and removes its installed definition. An ordinary `host update apply` does
+not install it again, although the host policy still says `enroll: true`.
+Setting `enroll: false` is not the way to stop it: a Git update currently refuses
+to remove an existing native consumer.
 Messages, task nudges and feedback from the supervised owner require the exact
 selected sealed runtime, saved owner-unit definition, verified native enrollment
 and positive caller ancestry in that unit. Matching environment values alone
@@ -1185,8 +1192,10 @@ Ordinary-message version-1 requests and viewer-hash inputs are unchanged; its
 response marks the same manager as lead. Revoking either action grant does not
 change the other capability.
 A read session alone grants neither action; no HTTP path registers an actor or
-authors a grant. Feedback has its own capability below; replies and permission
-decisions remain unsupported.
+authors a grant. Feedback has its own capability below; replies remain
+unsupported. Permission decisions have their own grant (`host owner
+allow-permissions`) on the direct transport; the connected transport refuses
+them.
 
 Nudge metadata has exactly `version: 2`, `kind: "nudge"`, canonical
 `request_id`, `scope`, `submitted_at`, `semantic_sha256`, and `target` containing

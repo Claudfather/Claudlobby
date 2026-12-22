@@ -110,17 +110,22 @@ import time
 from pathlib import Path
 
 LIB = Path(__file__).resolve().parent
-_spec = importlib.util.spec_from_file_location(
-    "vault_git_decide", LIB / "vault-git-decide.py"
-)
-_vgd = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(
-    _vgd
-)  # git's option table and path resolver, not a second copy
+
+
+def _beside(name: str):
+    """A module in this folder whose file name no ``import`` can spell."""
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), LIB / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_vgd = _beside("vault-git-decide")  # git's option table and path resolver, not a second copy
+_ghc = _beside("gh-command")  # how a gh command names what it writes, shared with the signer
+_git = _ghc.git
 
 CACHE_LIFETIME_S = 600
 STALE_LIFETIME_S = 86400  # a cached answer stands in when GitHub cannot be read
-GIT_TIMEOUT_S = 10
 GH_TIMEOUT_S = 10
 DEFAULT_LIST = "~/.config/claudlobby/public-write-terms"
 
@@ -139,63 +144,13 @@ _GH_READS = {
     "clone",
     "browse",
 }
-_GH_TARGET_FLAGS = {"-R", "--repo", "--hostname"}
-_GH_FILE_FLAGS = {"--body-file", "-F", "--notes-file"}
-# The other value-taking flags of the issue and pr write verbs (gh 2.92.0, from each verb's
-# --help). Their value is a name, a branch or a reference, never the selector, whatever it
-# looks like: --duplicate-of takes an issue URL, and a URL there must not read as the target.
-_GH_OTHER_VALUE_FLAGS = {
-    "--add-assignee", "--add-label", "--add-project", "--add-reviewer", "--assignee",
-    "--author-email", "--base", "--branch-repo", "--duplicate-of", "--head", "--label",
-    "--match-head-commit", "--milestone", "--project", "--reason", "--recover",
-    "--remove-assignee", "--remove-label", "--remove-project", "--remove-reviewer",
-    "--reviewer", "--template",
-}
-_API_SKIP = {
-    "-X",
-    "--method",
-    "-H",
-    "--header",
-    "-q",
-    "--jq",
-    "-t",
-    "--template",
-    "-p",
-    "--preview",
-    "--hostname",
-    "--cache",
-}
-_API_FIELDS = {"-f", "--raw-field", "-F", "--field"}
 # The flags whose value is text the write publishes. A command substitution there
 # is output this guard cannot read; in any other flag (a sha, a branch, a merge
 # method) it is left as written, since none of those is content.
-_GH_CONTENT_FLAGS = {
-    "-b",
-    "--body",
-    "-t",
-    "--title",
-    "-n",
-    "--notes",
-    "--subject",
-    "-c",
-    "--comment",
-    "-d",
-    "--description",
-    "--desc",
-}
-# In these commands a flag above is a switch that takes no value, so the word after
-# it is not its value: from each command's --help, gh 2.92.0. Elsewhere -c and
-# --comment carry a closing comment, and -d a description.
-_GH_SWITCHES = {
-    ("issue", "develop"): {"-c"},
-    ("pr", "close"): {"-d"},
-    ("pr", "create"): {"-d"},
-    ("pr", "merge"): {"-d"},
-    ("pr", "revert"): {"-d"},
-    ("pr", "review"): {"-c", "--comment"},
-    ("release", "create"): {"-d"},
-    ("repo", "create"): {"-c"},
-}
+_GH_CONTENT_FLAGS = (
+    "body", "title", "notes", "subject", "comment", "description", "desc",
+)
+_GH_FILE_FLAGS = ("body-file", "notes-file")
 _API_CONTENT_KEYS = {
     "body",
     "title",
@@ -226,11 +181,6 @@ _COMMIT_VALUES = {
     "--pathspec-from-file",
 }
 
-_GITHUB_URL = re.compile(
-    r"(?:^|[/@.])github\.com[:/](?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+?)(?:\.git)?/?$"
-)
-_API_REPO = re.compile(r"^/?repos/(?P<owner>[^/\s]+)/(?P<repo>[^/\s?]+)")
-_REPO_SLUG = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _ASSIGN = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.S)
 _VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))")
 _CAT_SUBST = re.compile(r"\$\(\s*(?:cat\s+|<\s*)([^\s()|;&<>]+)\s*\)")
@@ -240,11 +190,6 @@ _PUNCT = ";&|()<>\n"
 _SUBST = re.compile(r"\$@@pwg-subst-(\d+)@@")
 _READABLE_SUBST = re.compile(
     r"\s*(?:(?:cat\s+|<\s*)[^\s()|;&<>]+|cat\s*<<-?\s*@@pwg-heredoc-\d+@@)\s*"
-)
-# an issue or pull request URL, as a whole word
-_TARGET_URL = re.compile(
-    r"(?i:https?)://(?P<host>[^/\s]+)/(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)"
-    r"/(?:issues|pull)/\d+(?:[/?#]\S*)?"
 )
 _VISIBILITIES = ("public", "private", "internal")
 # a line that matches any of these with zero width matches at every position of
@@ -692,72 +637,6 @@ def _positional(args: list[str], value_flags: set[str]) -> list[str]:
     return out
 
 
-def _target_url(
-    args: list[str], group: str, verb: str, assigns: dict[str, str]
-) -> tuple[int, re.Match] | None:
-    """(index, match) of the issue or pull request a gh write names by URL: the first
-    positional word after the verb that IS such a URL. A text flag's value is never a
-    positional, so a URL a body, a title or a comment mentions is text, not the target."""
-    if group not in ("issue", "pr"):
-        return None
-    values = _GH_TARGET_FLAGS | _GH_CONTENT_FLAGS | _GH_FILE_FLAGS | _GH_OTHER_VALUE_FLAGS
-    values -= _GH_SWITCHES.get((group, verb), set())
-    seen, k = 0, 0
-    while k < len(args):
-        a = args[k]
-        if a in values:
-            k += 2
-            continue
-        if a == "-" or not a.startswith("-"):
-            seen += 1
-            m = _TARGET_URL.fullmatch(_lenient(a, assigns)) if seen > 2 else None
-            if m:  # past the group and the verb
-                return k, m
-        k += 1
-    return None
-
-
-def _flag_values(args: list[str], names: set[str]) -> list[str]:
-    vals = []
-    for k, a in enumerate(args):
-        for n in names:
-            if a == n and k + 1 < len(args):
-                vals.append(args[k + 1])
-            elif n.startswith("--") and a.startswith(n + "="):
-                vals.append(a.split("=", 1)[1])
-            elif (
-                len(n) == 2
-                and a.startswith(n)
-                and len(a) > 2
-                and not a.startswith("--")
-            ):
-                vals.append(a[2:])
-    return vals
-
-
-def _content_words(
-    args: list[str], skip: set[str], files: set[str]
-) -> tuple[list[str], list[str]]:
-    """(the words that are content, the files named as content)."""
-    words, named, k = [], [], 0
-    while k < len(args):
-        a = args[k]
-        name = a.split("=", 1)[0] if a.startswith("--") else a
-        if a in skip or a in files:
-            if a in files and k + 1 < len(args):
-                named.append(args[k + 1])
-            k += 2
-            continue
-        if name != a and (name in skip or name in files):
-            if name in files:
-                named.append(a.split("=", 1)[1])
-            k += 1
-            continue
-        words.append(a)
-        k += 1
-    return words, named
-
-
 # --- what a write carries ---------------------------------------------------------------
 
 
@@ -921,66 +800,6 @@ def _mcp_write(name: str, tool_input: dict) -> Write | None:
     )
 
 
-def _git(cwd: str, *args: str) -> subprocess.CompletedProcess | None:
-    try:
-        return subprocess.run(
-            ["git", "-C", cwd, *args],
-            capture_output=True,
-            text=True,
-            timeout=GIT_TIMEOUT_S,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
-def _github_repo(url: str) -> tuple[str, str] | None:
-    m = _GITHUB_URL.search(url.strip())
-    return (m.group("owner"), m.group("repo")) if m else None
-
-
-def _parse_repo(s: str | None) -> tuple[str, str] | None:
-    """``OWNER/REPO``, ``HOST/OWNER/REPO`` or a URL, as gh takes them."""
-    if not s:
-        return None
-    s = s.strip()
-    if "github.com" in s:
-        return _github_repo(s)
-    if "://" in s or s.count("/") >= 2:
-        return ("", "")  # another host
-    s = s[:-4] if s.endswith(".git") else s
-    return tuple(s.split("/")) if _REPO_SLUG.fullmatch(s) else None
-
-
-def _remote_names(here: str) -> list[str]:
-    p = _git(here, "remote")
-    return p.stdout.split() if p and p.returncode == 0 else []
-
-
-def _url_repo(here: str, remote: str, push: bool) -> tuple[str, str]:
-    p = _git(here, "remote", "get-url", *(["--push"] if push else []), remote)
-    if p is None or p.returncode != 0:
-        return ("", "")  # no such remote: nothing goes anywhere through it
-    return _github_repo(p.stdout) or ("", "")
-
-
-def _gh_remote_repo(here: str) -> tuple[str, str]:
-    """The repository gh resolves from a directory: the remote ``gh repo
-    set-default`` marked, else upstream, github, origin, then any other."""
-    names = _remote_names(here)
-    base = _git(here, "config", "--get-regexp", r"^remote\..*\.gh-resolved$")
-    marked = [
-        ln.split(" ")[0][len("remote.") : -len(".gh-resolved")]
-        for ln in (base.stdout.splitlines() if base and base.returncode == 0 else [])
-        if ln.endswith(" base")
-    ]
-    order = marked + [n for n in ("upstream", "github", "origin") if n in names] + names
-    for name in dict.fromkeys(order):
-        repo = _url_repo(here, name, push=False)
-        if repo != ("", ""):
-            return repo
-    return ("", "")
-
-
 def _git_push_remote(here: str) -> str:
     """The remote a bare ``git push`` uses: branch.<b>.pushRemote,
     remote.pushDefault, branch.<b>.remote, else origin."""
@@ -1001,28 +820,26 @@ def _git_push_remote(here: str) -> str:
 def _gh_write(
     args: list[str], c: _Cmd, st: _State, pipe_in: _Cmd | None
 ) -> Write | None:
-    pos = _positional(args, _GH_TARGET_FLAGS)
-    if not pos:
+    cmd = _ghc.read(args)
+    if cmd.group == "api":
+        return _gh_api(cmd, c, st, pipe_in)
+    group, verb = cmd.group, cmd.verb
+    if group not in _GH_GROUPS or not verb or verb in _GH_READS:
         return None
-    if pos[0] == "api":
-        return _gh_api(args, c, st, pipe_in)
-    group = pos[0]
-    if group not in _GH_GROUPS or len(pos) < 2 or pos[1] in _GH_READS:
-        return None
-    verb = pos[1]
     here, assigns = st.here, dict(st.assigns)
     body = _Body(here, assigns, st.written)
-    url_at = _target_url(args, group, verb, assigns)
-    # a URL given as the target says where the write goes, not what it publishes
-    kept = args if url_at is None else args[: url_at[0]] + args[url_at[0] + 1 :]
-    words, files = _content_words(kept, _GH_TARGET_FLAGS, _GH_FILE_FLAGS)
-    body.text("the command", words, _flag_values(args, _GH_CONTENT_FLAGS))
+    # what says where the write goes, or names a file, is not text it publishes
+    apart = {k for f in cmd.given("repo", *_GH_FILE_FLAGS) for k in range(f.first, f.last + 1)}
+    url_at = cmd.post_url(lambda w: _lenient(w, assigns))
+    if url_at:
+        apart.add(url_at[0])
+    words = [a for k, a in enumerate(args) if k not in apart]
+    files = cmd.values(*_GH_FILE_FLAGS)
+    body.text("the command", words, cmd.values(*_GH_CONTENT_FLAGS))
     if group == "gist":
         if verb == "create":
-            files += _positional(
-                args[args.index("create") + 1 :], {"-d", "--desc", "-f", "--filename"}
-            )
-        files += _flag_values(args, {"-a", "--add"})
+            files += [w for _, w in cmd.words]
+        files += cmd.values("add")
     for f in files:
         body.file(f)
     body.attached(c)
@@ -1040,24 +857,13 @@ def _gh_write(
     def target():
         if group == "gist":
             return ("(gist)", "(gist)")
-        if url_at:  # gh writes where the URL points, whatever directory it runs in and whatever -R says
-            m = url_at[1]
-            host = re.sub(r"^.*\x40|:\d*$", "", m.group("host").lower())  # the host alone: gh drops userinfo and port
-            if host != "github.com" and not host.endswith(".github.com"):
-                return ("", "")  # another host
-            return (m.group("owner"), m.group("repo"))
-        flag = _flag_values(args, {"-R", "--repo"})
-        if flag:
-            return _parse_repo(_expand(flag[-1], assigns))
-        if group == "repo" and len(pos) > 2:
+        if group == "repo" and cmd.words:
+            named = cmd.words[0][1]
             if verb == "create":
-                return ("(new)", pos[2])
-            if _REPO_SLUG.fullmatch(pos[2]) or "github.com" in pos[2]:
-                return _parse_repo(pos[2])
-        env_repo = assigns.get("GH_REPO", os.environ.get("GH_REPO"))
-        if env_repo:
-            return _parse_repo(env_repo)
-        return None if here is None else _gh_remote_repo(here)
+                return ("(new)", named)
+            if _ghc.REPO_SLUG.fullmatch(named) or "github.com" in named:
+                return _ghc.parse_repo(named)
+        return _gh_repository(cmd, here, assigns)
 
     return Write(
         f"gh {group} {verb}",
@@ -1069,28 +875,31 @@ def _gh_write(
     )
 
 
-def _api_key(field: str) -> str:
-    """A ``gh api`` field's own name: ``body`` for ``body=…`` and for
-    ``comments[][body]=…``."""
-    names = re.findall(r"[A-Za-z_]+", field.split("=", 1)[0])
-    return names[-1].lower() if names else ""
+def _gh_repository(cmd, here: str | None, assigns: dict[str, str]):
+    return _ghc.repository(
+        cmd,
+        here,
+        assigns.get("GH_REPO", os.environ.get("GH_REPO")),
+        expand=lambda w: _expand(w, assigns),
+        read=lambda w: _lenient(w, assigns),
+    )
 
 
-def _gh_api(args: list[str], c: _Cmd, st: _State, pipe_in: _Cmd | None) -> Write | None:
-    method = (_flag_values(args, {"-X", "--method"}) or ["POST"])[-1].upper()
-    fields = _flag_values(args, _API_FIELDS)
-    inputs = _flag_values(args, {"--input"})
+def _gh_api(cmd, c: _Cmd, st: _State, pipe_in: _Cmd | None) -> Write | None:
+    method = (cmd.values("method") or ["POST"])[-1].upper()
+    fields = cmd.fields()
+    inputs = cmd.values("input")
     if method == "GET" or not (fields or inputs):
         return None
-    pos = _positional(args, _API_SKIP | _API_FIELDS | {"--input"})
-    endpoint = pos[1] if len(pos) > 1 else ""
+    endpoint = cmd.endpoint()
     here, assigns = st.here, dict(st.assigns)
     body = _Body(here, assigns, st.written)
-    files = [v.split("=@", 1)[1] for v in fields if "=@" in v] + inputs
+    named = [f for f in fields if not f.raw and f.value.startswith("@")]
+    files = [f.value[1:] for f in named] + inputs
     body.text(
         "the command",
-        [v.split("=@", 1)[0] if "=@" in v else v for v in fields],
-        [v for v in fields if _api_key(v) in _API_CONTENT_KEYS],
+        [f.key if f in named else f"{f.key}={f.value}" for f in fields],
+        [f"{f.key}={f.value}" for f in fields if f.name in _API_CONTENT_KEYS],
     )
     for f in files:
         body.file(f)
@@ -1102,20 +911,9 @@ def _gh_api(args: list[str], c: _Cmd, st: _State, pipe_in: _Cmd | None) -> Write
     ):
         return None  # a GraphQL query reads; only a mutation writes
 
-    def target():
-        m = _API_REPO.match(endpoint)
-        if not m:
-            return None
-        if "{owner}" in endpoint or "{repo}" in endpoint:
-            env_repo = assigns.get("GH_REPO", os.environ.get("GH_REPO"))
-            if env_repo:
-                return _parse_repo(env_repo)
-            return None if here is None else _gh_remote_repo(here)
-        return (m.group("owner"), m.group("repo"))
-
     return Write(
         "gh api",
-        target,
+        lambda: _gh_repository(cmd, here, assigns),
         body.parts,
         body.unreadable,
         hint="this endpoint names no repository",
@@ -1332,7 +1130,7 @@ def _git_write(
         st.pending[repo_top] = (parts + body.parts, cannot or body.unreadable)
         return Write(
             where,
-            lambda: _url_repo(here, _git_push_remote(here), push=True),
+            lambda: _ghc.remote_repo(here, _git_push_remote(here), push=True),
             body.parts,
             body.unreadable,
         )
@@ -1366,10 +1164,10 @@ def _git_write(
         "://" in name or "@" in name or name.endswith(".git")
     ):  # a URL, not a remote's name
         url, name = name, None
-        target = _github_repo(url) or ("", "")
+        target = _ghc.github_repo(url) or ("", "")
     else:
         remote_name = name
-        target = lambda: _url_repo(here, remote_name, push=True)  # noqa: E731
+        target = lambda: _ghc.remote_repo(here, remote_name, push=True)  # noqa: E731
     exclude = ["--not", f"--remotes={name}" if name else "--remotes"]
     body.git(
         "the commit messages to push",

@@ -121,8 +121,8 @@ merged by this command yet.
 ## Host-authorized browser decisions
 
 The computer's direct-owner action endpoint accepts the fixed `permission` kind. The
-website's connected endpoint and the SSH carrier carry messages, nudges and feedback only and
-refuse it. A permission is answered with `task permission` on the computer, or on the website
+website's connected endpoint carries messages, nudges and feedback only, and the SSH carrier only
+messages; both refuse it. A permission is answered with `task permission` on the computer, or on the website
 through a run the person confirms ([the front-end contract](front-end-contract.md)). A local operator must first approve the independent
 `host owner allow-permissions --target-fleet F --actor human:ALIAS` capability
 at a terminal (with separately confirmed `--register-actor` if needed). Read,
