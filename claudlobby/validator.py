@@ -1744,10 +1744,13 @@ def _validate_workstreams(fleet: FleetConfig, report: ValidationReport) -> None:
         )
 
 
-def _validate_fleet(fleet: FleetConfig, report: ValidationReport) -> None:
+def _validate_fleet(fleet: FleetConfig, report: ValidationReport, paths: Paths) -> None:
     """Fleet-level dependency checks."""
-    # Warn about disabling defaults — unusual, worth flagging
-    if not fleet.plugins.include_defaults:
+    from .publication_review import review_required
+
+    reviewed = review_required(paths.root)
+    # An explicit set of reviewed local plugins intentionally omits defaults.
+    if not fleet.plugins.include_defaults and not (reviewed and fleet.plugins.required):
         report.warn(
             "plugin-config",
             "plugins.include_defaults is false — default plugins (claudna) will not be installed"
@@ -1773,6 +1776,16 @@ def _validate_fleet(fleet: FleetConfig, report: ValidationReport) -> None:
                     f"marketplace '{mp_name}': repo '{src_repo}' does not match "
                     "expected <org>/<repo> format"
                 )
+
+    if reviewed:
+        from .plugin_review import installed_for_bot
+
+        for bot in fleet.bots.values():
+            if not installed_for_bot(bot, fleet, paths):
+                report.warn("plugin-uninstalled",
+                            f"{bot.bot_id} needs its required user plugins enabled and installed "
+                            "from the retained local marketplaces in its selected account")
+        return
 
     if not fleet.plugins.required:
         return
@@ -2851,7 +2864,7 @@ def validate(
         migration_reader = claudron_compat.vault_migration_reader()
     _validate_bots(fleet, paths, fleet_env, report, migration_reader=migration_reader)
     _validate_teams(fleet, report)
-    _validate_fleet(fleet, report)
+    _validate_fleet(fleet, report, paths)
     _validate_timers(fleet, report)
     _validate_alert_pair(fleet, report)
     _validate_alert_target(fleet, report)

@@ -5804,6 +5804,33 @@ boot_send_settled() {
     esac
 }
 
+# An enrolled installation never falls back to a moving marketplace, even
+# after losing the decision directory. Include dangling links in both tests.
+plugin_review_required() {
+    local state="${CLAUDLOBBY_ROOT:?}/state"
+    [ -e "$state/canary-promotion" ] || [ -L "$state/canary-promotion" ] ||
+        [ -e "$state/claude-review-required" ] || [ -L "$state/claude-review-required" ]
+}
+
+# plugin_publish_reviewed <python> <binary> <policy> <fleet> <bot-dir-or-empty> <ref>...
+# Use the interpreter and checkout already selected by runtime admission.
+plugin_publish_reviewed() {
+    [ -n "${CLAUDLOBBY_INSTALLATION:-}" ] || return 3
+    local python="$CLAUDLOBBY_INSTALLATION/env/bin/python"
+    [ -x "$python" ] && [ "$python" -ef "${1-}" ] || return 3
+    shift
+    CLAUDE_CONFIG_DIR="${CLAUDE_CONFIG_DIR:-}" "$python" -IB -c '
+from pathlib import Path
+import runpy, sys
+source = Path(sys.argv.pop(1))
+package = source / "claudlobby/__init__.py"
+if not package.is_file() or package.resolve() != package:
+    sys.exit(3)
+sys.path.insert(0, str(source))
+runpy.run_module("claudlobby.plugin_review", run_name="__main__")
+' "$CLAUDLOBBY_INSTALLATION/src" "$@"
+}
+
 # plugin_verify_required <python> <required-list> <bot-dir>
 # Read only the selected account registry and installed plugin artifacts.
 # Refuse unavailable evidence; never call the plugin manager or seed stamps.

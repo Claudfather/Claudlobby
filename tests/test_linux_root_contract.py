@@ -887,7 +887,9 @@ UNRESOLVED = {
     "claudlobby/key_checks.py": 2,
     "claudlobby/mcp_packages.py": 1,
     "claudlobby/plane/owner_ingress.py": 1, "claudlobby/plane/provider_signin.py": 1,
-    "claudlobby/plane/sampler.py": 1, "claudlobby/repo_pull_operations.py": 1,
+    "claudlobby/plane/sampler.py": 1,
+    "claudlobby/plugin_review.py": 2,  # resolve and run the selected user-installed Claude CLI
+    "claudlobby/repo_pull_operations.py": 1,
     "claudlobby/setup_observations.py": 1,
 }
 # Shell commands held in a variable the scan cannot read (one assigned anything but

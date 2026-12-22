@@ -86,6 +86,7 @@ from .mcp_resolve import (
     resolve_placeholders,
 )
 from .paths import Paths, _iter_fleet_dirs
+from .publication_review import review_required
 from .supervision import build_supervision_spec, render_launchd_plist, render_systemd_unit
 from .runtime_admission import (
     RESIDENT_UNIT_PHASES, unit_systemd_command, unit_systemd_environment, wrap_unit_argv,
@@ -645,6 +646,15 @@ def _channel_plugins(channels: list[str]) -> list[str]:
     return plugins
 
 
+def required_plugins(bot: BotConfig, fleet: FleetConfig) -> list[str]:
+    """Ordered installation set shared by composition and reviewed startup."""
+    required = list(fleet.plugins.required)
+    for ref in _channel_plugins(bot.channels):
+        if ref not in required:
+            required.append(ref)
+    return required
+
+
 def account_dir(bot: BotConfig, fleet: FleetConfig) -> str:
     """The Claude config dir *bot* runs with, as the manifest spells it (often
     ``~/.claude``): its account's dir, else the fleet's default account. One
@@ -661,6 +671,10 @@ def account_settings_path(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> P
     return directory / "settings.json"
 
 
+class AccountSettingsError(ValueError):
+    """The selected account cannot provide a usable plugin map."""
+
+
 def _account_enabled_plugins(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> set[str]:
     """Plugin keys inherited from the selected account, never another account."""
     source = account_settings_path(bot, fleet, paths)
@@ -668,17 +682,27 @@ def _account_enabled_plugins(bot: BotConfig, fleet: FleetConfig, paths: Paths) -
         settings = json.loads(source.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return set()
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError(f"cannot read selected account settings at {source}: {exc}") from exc
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise AccountSettingsError(f"cannot read selected account settings at {source}: {exc}") from exc
     if not isinstance(settings, dict):
-        raise ValueError(f"selected account settings at {source} must be an object")
+        raise AccountSettingsError(f"selected account settings at {source} must be an object")
     enabled = settings.get("enabledPlugins", {})
     if not isinstance(enabled, dict) or any(
         not isinstance(key, str) or not isinstance(value, bool)
         for key, value in enabled.items()
     ):
-        raise ValueError(f"selected account enabledPlugins at {source} must map names to booleans")
+        raise AccountSettingsError(f"selected account enabledPlugins at {source} must map names to booleans")
     return set(enabled)
+
+
+def reviewed_plugin_masks(bot: BotConfig, fleet: FleetConfig, paths: Paths) -> set[str]:
+    """Hide other plugins, including channels a sibling can install after composition."""
+    account = account_settings_path(bot, fleet, paths)
+    inherited = _account_enabled_plugins(bot, fleet, paths)
+    for sibling in fleet.bots.values():
+        if account_settings_path(sibling, fleet, paths) == account:
+            inherited.update(required_plugins(sibling, fleet))
+    return inherited.difference(required_plugins(bot, fleet))
 
 
 GITCONFIG_FILENAME = ".gitconfig"
@@ -1391,14 +1415,11 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     # Plugin sync — restore third-party plugins on session start. Union the
     # plugins this bot's channels pin (see _channel_plugins) so a cold box
     # installs them alongside the fleet's declared plugins.
-    plugins_required = list(fleet.plugins.required)
+    plugins_required = required_plugins(bot, fleet)
     if fleet.plugins.startup_policy not in ("manage", "verify-existing"):
         raise ValueError("plugins.startup_policy must be manage or verify-existing")
     if fleet.plugins.startup_policy == "verify-existing":
         lines.append("export FLEET_PLUGIN_STARTUP_POLICY=verify-existing")
-    for _chan_plugin in _channel_plugins(bot.channels):
-        if _chan_plugin not in plugins_required:
-            plugins_required.append(_chan_plugin)
     if plugins_required:
         if fleet.plugins.startup_policy == "manage":
             lines.append('export CLAUDE_CODE_SYNC_PLUGIN_INSTALL="1"')
@@ -2861,7 +2882,7 @@ def _resolve_resume_permission(bot: BotConfig, fleet: FleetConfig, paths: Paths,
     name = first[1:]
     if ":" in name:
         plugin = name.split(":", 1)[0]
-        selected = set(fleet.plugins.required) | set(_channel_plugins(bot.channels))
+        selected = set(required_plugins(bot, fleet))
         if not any(ref.split("@", 1)[0] == plugin for ref in selected):
             return []
     elif name not in resolve_skill_sources(paths, effective_skills, _log.warning):
@@ -3485,12 +3506,17 @@ def compose_settings_local(
     # A local settings file inherits account-level plugin enablement. Bind every
     # inherited key to this bot's selected equipment instead of allowing a
     # channel-less bot to load a host-enabled channel plugin.
-    selected_plugins = set(fleet.plugins.required) | set(_channel_plugins(bot.channels))
-    inherited_plugins = _account_enabled_plugins(bot, fleet, paths)
-    settings["enabledPlugins"] = {
-        plugin: plugin in selected_plugins
-        for plugin in sorted(inherited_plugins | selected_plugins)
-    }
+    if review_required(paths.root):
+        # Repeating a user enablement here creates a second local installation
+        # at startup. A later user-scope update leaves that copy behind.
+        settings["enabledPlugins"] = dict.fromkeys(sorted(reviewed_plugin_masks(bot, fleet, paths)), False)
+    else:
+        selected_plugins = set(required_plugins(bot, fleet))
+        inherited_plugins = _account_enabled_plugins(bot, fleet, paths)
+        settings["enabledPlugins"] = {
+            plugin: plugin in selected_plugins
+            for plugin in sorted(inherited_plugins | selected_plugins)
+        }
     if fleet.plugins.marketplaces and fleet.plugins.startup_policy == "manage":
         settings["extraKnownMarketplaces"] = dict(fleet.plugins.marketplaces)
 

@@ -171,7 +171,7 @@ def _bot(builder, context, bot, delay, cascade, log, *, manifest_sha256, committ
 
 def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: Path | None = None,
                              package=None, log=lambda message: None,
-                             validation_warning=None, declaration_edit=None) -> RenderedConfiguration:
+                             validation_warning=None, declaration_edit=None, plugin_review_at=None) -> RenderedConfiguration:
     """Render candidate resources once with final installation paths, without a release seal.
 
     `root` and `package` name the computer itself. The list of teams may be
@@ -189,10 +189,12 @@ def render_git_configuration(fleet_paths: list[Paths], *, revision: str, root: P
         raise PlanError("Git rendering requires the exact candidate installation/revision binding")
     builder = ConfigPlanBuilder(installation.data_root, effects={})
     return _render_configuration(fleet_paths, builder, root=root, package=package, log=log,
-                                 validation_warning=validation_warning, declaration_edit=declaration_edit).freeze(revision)
+                                 validation_warning=validation_warning, declaration_edit=declaration_edit,
+                                 plugin_review_at=plugin_review_at).freeze(revision)
 
 
-def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit):
+def _render_configuration(fleet_paths, builder, *, root, package, log, validation_warning, declaration_edit,
+                          plugin_review_at=None):
     """Render the managed Git candidate using final runtime paths."""
     if any(paths.root != root or paths.package != package or paths.seed for paths in fleet_paths):
         raise PlanError("configuration fleets must share one data root and candidate package")
@@ -246,6 +248,9 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
                     builder.input(tier.path)
             bot = context.fleet.bots[bot_id]
             builder.input(compose.account_settings_path(bot, context.fleet, paths))
+        if plugin_review_at is not None:
+            from .plugin_review import bind_inputs
+            bind_inputs(builder, context)
         report = validate(context.fleet, paths, migration_reader=migration_reader)
         if report.has_errors:
             raise PlanError("invalid fleet configuration: " + "; ".join(map(str, report.errors)))
@@ -311,6 +316,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
                 for name in ("planning/active", "planning/completed", "decisions", "knowledge", "runbooks"):
                     builder.directory(paths.assert_writable(paths.shared_docs / name))
             provenance = compose.manifest_provenance(fleet, paths, declaration_digests=source_digests[fleet.name])
+            if plugin_review_at is not None:
+                provenance["composed_at"] = plugin_review_at
             builder.file(paths.runtime / "composed.json",
                          (json.dumps(provenance, sort_keys=True, indent=2) + "\n").encode())
         host = scratch / "host"

@@ -495,8 +495,10 @@ def _notify_lead(context, package, notice, request_id):
 
 def quiesce_operation(store, adapter):
     """Schedules first; keep the recorder available until all bots save/stop."""
+    from .plugin_review import check_update
     record = _operation(store, "quiesce")
     store.verify_dependencies()
+    check_update(store, record, getattr(adapter, "package", None))
     if record.get("initialize", False):
         _fresh_root(store)
     elif record.get('conversion_scope') is not None:
@@ -535,7 +537,9 @@ def quiesce_operation(store, adapter):
 def assert_operation_quiet(store, adapter):
     """Caller holds EX; capture proof and native quiet are freshly rechecked."""
     from .bot_operations import verify_checkpoint_after_stop
+    from .plugin_review import check_update
     record = _operation(store, "quiesce")
+    check_update(store, record, getattr(adapter, "package", None))
     if record.get('conversion_scope') is not None:
         assert_conversion_retired(store)
     for key, progress in record["consumers"].items():
@@ -714,6 +718,7 @@ def _drop_mode_bits(top, mask):
 
 def publish_operation(store):
     """Commit the effective snapshot before native restoration is admitted."""
+    from .plugin_review import check_update
     record = _operation(store, "environment", "publish", "commit", "restore")
     if record["phase"] == "restore":
         current = read_current_config(store.root, installation=store.installation, revision=record["target"])
@@ -731,6 +736,7 @@ def publish_operation(store):
         actual_schema = _schema(store, record["target"])
     if actual_schema != record["sql_schema"]:
         raise UpdateError("Plane schema changed before publication")
+    check_update(store, record, None)
     if record.get('conversion_scope') is not None:
         assert_conversion_retired(store)
     rendered = read_rendered(store.root, record['config_fingerprint'])
