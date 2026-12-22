@@ -129,6 +129,7 @@ bot_tmux() {
 
 @pytest.mark.parametrize("stdout, attempted", [("", False), ("effect-attempted\n", True)])
 def test_disenroll_native_phase_is_reported_honestly(stdout, attempted, tmp_path, monkeypatch):
+    from claudlobby import bot_stop
     from claudlobby.command_result import CommandFailure
     from claudlobby.commands import bot_runtime
 
@@ -144,10 +145,10 @@ def test_disenroll_native_phase_is_reported_honestly(stdout, attempted, tmp_path
     assert ("after beginning" if attempted else "before a native effect") in str(error.value)
 
     monkeypatch.setattr(context, "resolve_paths", lambda **kwargs: SimpleNamespace(root=tmp_path))
-    monkeypatch.setattr(bot_operations, "set_bot_running", lambda **kwargs: (_ for _ in ()).throw(
+    monkeypatch.setattr(bot_stop, "stop_bot", lambda **kwargs: (_ for _ in ()).throw(
         bot_operations.BotLifecycleError(str(error.value), effect_attempted=attempted,
                                          unavailable=True, release_id="selected", target="gui/501/worker")))
-    args = SimpleNamespace(seed=False, bot_id="worker", public_command="bot.stop",
+    args = SimpleNamespace(seed=False, bot_id="worker", public_command="bot.stop", now=True, carry_out=False,
                            ceiling=None, fleet="example", root=tmp_path)
     with pytest.raises(CommandFailure) as public:
         bot_runtime.dispatch(args)

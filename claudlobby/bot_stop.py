@@ -21,10 +21,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from uuid import uuid4
 
-from . import planned_restart, stop_request
+from . import bot_operations, planned_restart, stop_request
 from .activation_state import ActivationError
-from .bot_operations import (BotLifecycleError, BotLifecycleResult, SessionStillExiting, check_operator,
-                             set_bot_running, stop_label)
+from .bot_operations import BotLifecycleError, BotLifecycleResult, SessionStillExiting, check_operator, stop_label
 from .operation_context import resolve_operation_scope
 from .stop_record import StopRecordError, check_reason
 from .stop_request import AFTER_STEP, NOW, StopRequest, StopRequestDenied, StopRequestError
@@ -131,8 +130,8 @@ def _try(scope: _Scope, request: StopRequest) -> BotLifecycleResult:
         # The update stops this bot and brings it back itself: a stop of ours would break it.
         raise updating()
     try:
-        result = set_bot_running(root=scope.root, fleet=scope.fleet, bot=scope.bot, running=False,
-                                 _request_id=request.request_id)
+        result = bot_operations.set_bot_running(root=scope.root, fleet=scope.fleet, bot=scope.bot, running=False,
+                                                _request_id=request.request_id)
     except SessionStillExiting:
         raise
     except BotLifecycleError as exc:
