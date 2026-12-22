@@ -206,8 +206,8 @@ def test_a_check_killed_between_the_link_and_the_unlink_still_needs_a_person(tmp
     assert exc.value.code == "uncertain_staging" and kept(module) == before
 
 
-@pytest.mark.parametrize("strange", ["symlink", "hardlink", "owner", "mode", "setuid", "name", "longer", "size",
-                                     "directory", "fifo"])
+@pytest.mark.parametrize("strange", ["symlink", "hardlink", "owner", "mode", "sticky", "name", "longer", "newline",
+                                     "size", "directory", "fifo"])
 def test_a_leftover_this_script_would_not_have_left_refuses_and_nothing_is_removed(tmp_path, monkeypatch, strange):
     module = payload(); private_store(module, tmp_path, monkeypatch); body = LEAF.read_bytes()
     module.stage("inspect", body)
@@ -223,8 +223,9 @@ def test_a_leftover_this_script_would_not_have_left_refuses_and_nothing_is_remov
     elif strange == "fifo":
         os.mkfifo(path, 0o600)
     else:
-        path = leftover(module, {"name": ".entry-Zzzzzzz1", "longer": path.name + "z"}.get(strange, path.name),
-                        {"mode": 0o644, "setuid": 0o4500}.get(strange, 0o600),
+        path = leftover(module, {"name": ".entry-Zzzzzzz1", "longer": path.name + "z",
+                                 "newline": path.name + "\n"}.get(strange, path.name),
+                        {"mode": 0o644, "sticky": 0o1500}.get(strange, 0o600),
                         b"x" * (module.PAYLOAD_LIMIT + 1) if strange == "size" else b"unfinished")
     if strange == "owner":
         lstat = module.Path.lstat
@@ -235,6 +236,10 @@ def test_a_leftover_this_script_would_not_have_left_refuses_and_nothing_is_remov
                 return info
             return types.SimpleNamespace(st_mode=info.st_mode, st_uid=module.OWNER + 1, st_nlink=1, st_size=info.st_size)
         monkeypatch.setattr(module.Path, "lstat", foreign)
+    # List the clearable one first, so removing as it checks would lose it.
+    iterdir = module.Path.iterdir
+    monkeypatch.setattr(module.Path, "iterdir",
+                        lambda self: iter(sorted(iterdir(self), key=lambda p: (p.name != ".entry-aaaaaaaa", p.name))))
     before = kept(module)
     with pytest.raises(module.Refusal) as exc:
         module.stage("inspect", body)

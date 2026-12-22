@@ -201,7 +201,7 @@ def verify_artifact(path):
 def clear_leftovers():
     # A killed inspect leaves its unfinished copy under the temporary name. The caller
     # holds the store lock, so its maker is gone. All are checked before any is removed:
-    # one this script would not have left keeps every one, and the caller refuses.
+    # one that does not match what this script leaves keeps every one, and the caller refuses.
     left = [path for path in STORE.iterdir() if path.name.startswith(".entry-")]
     for path in left:
         info = path.lstat()
