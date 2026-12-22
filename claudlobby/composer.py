@@ -117,6 +117,7 @@ def _bot_template_context(
         "BOT_ID_UPPER": bot.bot_id.upper(),
         "BOT_NAME": bot.name,
         "BOT_NAME_UPPER": bot.name.upper(),
+        "BOT_ROLE": bot.role or "",
         "FLEET_NAME": fleet.name,
         "SERVICE_PREFIX": fleet.service_prefix,
         **native_environment(paths),

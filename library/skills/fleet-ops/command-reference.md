@@ -267,7 +267,8 @@ claudlobby --json request show REPLY_UUID
 
 ## Orientation reads
 
-`bot show BOT` answers what a bot has at hand: its role and manager and what is
+`bot show BOT` answers what a bot has at hand: its role and manager, the `role` its
+team file gives it (`data.bot.declared.role`), and what is
 composed into it (`data.bot.effective_configuration.equipment`: skills, MCP
 servers, protocols, guardrails, principles and the rest). Its
 `effective_configuration.precompact` says which `PreCompact` hooks the compose gives
