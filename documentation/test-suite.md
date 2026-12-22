@@ -114,8 +114,7 @@ merge base to its head against the same paths as the rollout check
 (`documentation/**`, `README.md`, `CHANGELOG.md` and
 `changelog.d/**`). Both paths of a rename count. Any change outside those paths, an empty diff,
 or an unverifiable diff keeps macOS enabled for a ready PR. Linux runs on every PR and push to
-main. A push to main runs macOS only when the merged PR has no passing `supported (macos-latest,
-py3.11)` result on its head (unknown means it runs). Every night a scheduled run tests main on
+main, and every push to main runs macOS too. Every night a scheduled run tests main on
 macOS and opens or comments on a `nightly-macos` issue when it fails. Cold-host validation still applies to changes to onboarding commands.
 
 Open a PR as a draft while you iterate and mark it ready when its Linux lanes are green. Marking
@@ -133,6 +132,12 @@ what is left of its run (`stop-tests-on-close.yml`), which frees its macOS slots
 workflow for a PR with a merge conflict, so cancel that run by hand when you close one. A full run needs three of the account's
 five slots (two shards and `harness-macos`). When macOS ran on every PR push, the median runner wait was 19 minutes across 14 runs
 (2026-11-21).
+
+**Main's runs take turns.** The pushes to main share one concurrency group: the run going now
+finishes, and GitHub keeps only the newest push waiting and cancels the ones it replaces. So a
+cancelled run on main was replaced, not broken, and the next run tests every merge since the last
+one that finished. A failed run does not hold up the next. To find it: `gh run list --workflow tests --branch main
+--status failure`. Its cause is in one of the merges since the previous finished run.
 
 **CI's shards.** Linux's suite runs in `TEST_SPLITS` (four) shard jobs (`test.yml`),
 `supported (ubuntu-latest, py3.10) shard 1` to `shard 4`, and macOS's in `MACOS_TEST_SPLITS` (two),

@@ -12,8 +12,7 @@ platform.
 A pull request runs the rest of the suite on Linux with Python 3.10, in shards
 that pytest-split divides it into. The macOS Python 3.11 lane runs on ready PRs
 with changes outside the docs-only paths, on PRs with the ``macos-on-draft``
-label, nightly on main, and on a push to main whose PR has no passing macOS
-gate on its head.
+label, and on main on every push and every night.
 ``pytest``, Linux with Python 3.11, runs on push
 to main only (#1945). Each platform's gate job carries the platform's check
 name and passes only when its shards ran the suite they collected, each test
@@ -35,8 +34,7 @@ expression rather than by reading the expressions:
 - the macOS lane skips an unlabeled draft or a PR with a verified docs-only
   diff, marking a draft ready starts a run, and the gate a skipped lane
   leaves behind does not carry the gate's check name;
-- a push to main skips macOS only when its PR's head passed the macOS gate,
-  and only a failed nightly run files an issue.
+- main's pushes take turns, and only a failed nightly run files an issue.
 """
 
 from __future__ import annotations
@@ -379,8 +377,7 @@ MACOS_SCOPE = "macos-scope"
 MACOS_LABEL = "contains(github.event.pull_request.labels.*.name, 'macos-on-draft')"
 MACOS_RUNS = (
     f"{MACOS_LABEL} || (github.event.pull_request.draft != true && "
-    f"needs.{MACOS_SCOPE}.outputs.docs-only != 'true' && "
-    f"needs.{MACOS_SCOPE}.outputs.merged-pr-macos-passed != 'true')"
+    f"needs.{MACOS_SCOPE}.outputs.docs-only != 'true')"
 )
 # The `if` of each job of the macOS lane: its shards, its harness and its gate.
 MACOS_LANE = {
@@ -410,9 +407,9 @@ def test_only_the_macos_lane_depends_on_pr_scope():
     jobs = _workflow("test.yml")["jobs"]
     assert {job: jobs[job].get("if") for job in MACOS_LANE} == MACOS_LANE
     assert jobs[MACOS_SCOPE]["if"] == (
-        "github.event_name == 'push' || (github.event_name == 'pull_request' && "
-        f"github.event.pull_request.draft != true && !{MACOS_LABEL})"
-    )
+        "github.event_name == 'pull_request' && "
+        f"github.event.pull_request.draft != true && !{MACOS_LABEL}"
+    )  # skipped on main, where its unset output leaves macOS on: every push tests it
     on_macos = {
         job for job, spec in jobs.items()
         if str(spec.get("runs-on", "")).startswith("macos")
@@ -577,94 +574,6 @@ def test_a_failed_nightly_run_files_one_issue_and_nothing_else_does():
     assert "gh issue list --label nightly-macos --state open" in run
 
 
-# Stands in for gh in macos-scope's `merged` step: answers each `gh api` with
-# canned JSON put through the step's own --jq filter, and records its calls.
-GH_STAND_IN = '''#!{python}
-import json, os, subprocess, sys
-
-args = sys.argv[1:]
-with open(os.environ["STAND_IN_LOG"], "a") as log:
-    log.write(json.dumps(args) + "\\n")
-if os.environ["STAND_IN_FAILS"]:
-    print('{{"message": "Server Error", "status": "500"}}')  # gh prints the error body
-    sys.exit(1)
-endpoint = args[args.index("api") + 1:][0]
-if endpoint == "-X":
-    endpoint = args[args.index("GET") + 1]
-canned = json.loads(os.environ["STAND_IN_RESPONSES"])
-key = "pulls" if endpoint.endswith("/pulls") else "check-runs"
-response = json.dumps(canned[key])
-jq = args[args.index("--jq") + 1]
-sys.exit(subprocess.run(["jq", "-r", jq], input=response, text=True).returncode)
-'''
-MERGE_SHA = "a" * 40
-HEAD_SHA = "b" * 40
-
-
-def _merged_pr(merge_sha=MERGE_SHA):
-    return [{"merge_commit_sha": merge_sha, "head": {"sha": HEAD_SHA}}]
-
-
-def _check_runs(*conclusions):
-    return {"total_count": len(conclusions),
-            "check_runs": [{"conclusion": c} for c in conclusions]}
-
-
-@pytest.mark.parametrize(
-    "responses,fails,skips",
-    [
-        pytest.param({"pulls": _merged_pr(), "check-runs": _check_runs("success")},
-                     False, True, id="head-passed"),
-        pytest.param({"pulls": _merged_pr(), "check-runs": _check_runs("failure")},
-                     False, False, id="head-failed"),
-        pytest.param({"pulls": _merged_pr(), "check-runs": _check_runs()},
-                     False, False, id="head-not-judged"),
-        pytest.param({"pulls": _merged_pr(), "check-runs": _check_runs("success", "failure")},
-                     False, False, id="one-of-two-failed"),
-        pytest.param({"pulls": _merged_pr("c" * 40), "check-runs": _check_runs("success")},
-                     False, False, id="other-pr-merged"),
-        pytest.param({}, True, False, id="api-fails"),
-    ],
-)
-def test_a_push_skips_macos_only_when_its_prs_head_passed_it(tmp_path, responses, fails, skips):
-    """The step as Actions runs it (bash -e), with a stand-in gh: only a PR
-    merged as this commit whose head passed the macOS gate skips macOS, and
-    every unknown runs it without failing the step."""
-    step = next(
-        s for s in _workflow("test.yml")["jobs"][MACOS_SCOPE]["steps"] if s.get("id") == "merged"
-    )
-    assert step["if"] == "github.event_name == 'push'"
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    gh = bin_dir / "gh"
-    gh.write_text(GH_STAND_IN.format(python=sys.executable))
-    gh.chmod(0o755)
-    output = tmp_path / "output"
-    output.touch()
-    log = tmp_path / "gh.jsonl"
-    env = {
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-        "GITHUB_SHA": MERGE_SHA, "GITHUB_REPOSITORY": "owner/repo",
-        "GITHUB_OUTPUT": str(output), "CHECK_NAME": step["env"]["CHECK_NAME"],
-        "STAND_IN_LOG": str(log), "STAND_IN_FAILS": "1" if fails else "",
-        "STAND_IN_RESPONSES": json.dumps(responses),
-    }
-    proc = subprocess.run(
-        ["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert output.read_text() == ("merged-pr-macos-passed=true\n" if skips else "")
-    assert "::notice::" in proc.stdout and ("macOS skips" if skips else "macOS runs") in proc.stdout
-    if fails:  # an error body is not a PR head: nothing more is asked
-        assert "(not found)" in proc.stdout, proc.stdout
-        assert len(log.read_text().splitlines()) == 1
-    assert step["env"]["CHECK_NAME"] == GATES[MACOS_SHARDS][1]
-    if skips:
-        checks = json.loads(log.read_text().splitlines()[-1])
-        assert f"repos/owner/repo/commits/{HEAD_SHA}/check-runs" in checks
-        assert f"check_name={GATES[MACOS_SHARDS][1]}" in checks
-
-
 def test_the_git_installation_rehearsal_runs_on_every_pull_request():
     """The real prepare-only proof runs once in the required Python 3.10 shards."""
     steps = [s for s in _steps(UBUNTU_SHARDS) if "git_installation_smoke.py" in s.get("run", "")]
@@ -686,13 +595,14 @@ def test_a_run_needs_no_more_macos_jobs_than_the_account_runs_at_once():
     assert macos <= 5, macos
 
 
-def _concurrency_group(name, number, run_id):
+def _concurrency_group(name, event, number, run_id):
     """The group GitHub gives a run of workflow ``name``: ``number`` is its pull
     request's, or None for a push or a scheduled run."""
     doc = _workflow(name)
     context = {
         "github.workflow": doc["name"],
         "github.event.pull_request.number": number,
+        "(github.event_name == 'push' && 'main')": "main" if event == "push" else False,
         "github.run_id": run_id,
     }
 
@@ -704,15 +614,24 @@ def _concurrency_group(name, number, run_id):
     return re.sub(r"\$\{\{(.*?)\}\}", value, doc["concurrency"]["group"])
 
 
+def test_mains_pushes_wait_for_one_another_and_cancel_nothing_in_progress():
+    """One group for every push to main, and no cancelling, so the run going now
+    finishes and GitHub keeps only the newest push waiting. The nightly is no
+    push, so it neither waits for them nor takes a waiting push's place."""
+    assert _concurrency_group("test.yml", "push", None, 1) == _concurrency_group("test.yml", "push", None, 2)
+    others = [_concurrency_group("test.yml", *run) for run in (
+        ("push", None, 1), ("schedule", None, 2), ("schedule", None, 3), ("pull_request", 7, 4), ("pull_request", 8, 5))]
+    assert len(set(others)) == len(others), others
+    assert _workflow("test.yml")["concurrency"]["cancel-in-progress"] == "${{ github.event_name != 'push' }}"
+
+
 def test_closing_a_pull_request_stops_its_tests_run_and_no_other():
     """The stop works only while both workflows name one group: were either
     renamed alone, nothing would be cancelled and nothing would say so."""
     stop = "stop-tests-on-close.yml"
-    for number in (7, 8):
-        assert _concurrency_group(stop, number, 100) == _concurrency_group("test.yml", number, 200)
-    # Each pull request, and each run of main or the nightly, has a group of its own.
-    others = [_concurrency_group("test.yml", *run) for run in ((7, 200), (8, 300), (None, 400), (None, 401))]
-    assert len(set(others)) == len(others), others
+    for number in (7, 8):  # and no other run has a pull request's group (the test above)
+        assert (_concurrency_group(stop, "pull_request", number, 100)
+                == _concurrency_group("test.yml", "pull_request", number, 200))
     doc = _workflow(stop)
     assert doc["concurrency"]["cancel-in-progress"] is True
     assert doc[True] == {"pull_request": {"types": ["closed"]}}  # YAML reads `on` as true
