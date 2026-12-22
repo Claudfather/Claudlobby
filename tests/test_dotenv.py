@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from claudlobby.dotenv import format_file, read
+from claudlobby.dotenv import format_file, read, written
 
 
 class TestFormatFileShellSafety:
@@ -181,3 +181,21 @@ class TestReadRoundTrip:
         env_file = tmp_path / ".env"
         env_file.write_text("REF=$OTHER\n")
         assert read(env_file) == {"REF": "$OTHER"}
+
+
+class TestWritten:
+    """written() keeps each value as the file writes it, from read()'s lines."""
+
+    def test_the_same_names_as_read_with_the_quotes_kept(self, tmp_path):
+        env = tmp_path / ".env"
+        env.write_text("# a comment\nexport A='a$b'\nB=\"$HOME/k\"\nC=$(cat k)\nno equals here\n D = d \n")
+        assert written(env) == {"A": "'a$b'", "B": '"$HOME/k"', "C": "$(cat k)", "D": "d"}
+        assert set(written(env)) == set(read(env))
+
+    def test_a_later_assignment_wins_as_in_read(self, tmp_path):
+        env = tmp_path / ".env"
+        env.write_text("A=1\nA='2'\n")
+        assert (written(env), read(env)) == ({"A": "'2'"}, {"A": "2"})
+
+    def test_a_missing_file_is_empty(self, tmp_path):
+        assert written(tmp_path / "absent") == {}
