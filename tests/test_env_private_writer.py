@@ -115,7 +115,7 @@ def test_folder_sync_failure_after_rename_warns_and_keeps_new_file(tmp_path, mon
     assert stat.S_IMODE(env.stat().st_mode) == 0o600
     assert [p.name for p in tmp_path.iterdir()] == [".env"]
     warnings = [r for r in caplog.records if r.name == "claudlobby.dotenv" and r.levelno == logging.WARNING]
-    assert len(warnings) == 1 and str(env) in warnings[0].getMessage()
+    assert [r.getMessage() for r in warnings] == [".env: written, but its folder could not be synced: folder sync failed"]
 
 
 def test_folder_sync_failure_after_create_only_link_warns_and_keeps_config(tmp_path, monkeypatch, caplog):
@@ -144,7 +144,7 @@ def test_folder_sync_failure_after_create_only_link_warns_and_keeps_config(tmp_p
     assert stat.S_IMODE(destination.stat().st_mode) == 0o600
     assert list(tmp_path.iterdir()) == [destination]
     warnings = [r for r in caplog.records if r.name == "claudlobby.dotenv" and r.levelno == logging.WARNING]
-    assert len(warnings) == 1 and str(destination) in warnings[0].getMessage()
+    assert [r.getMessage() for r in warnings] == ["fleet.yaml: written, but its folder could not be synced: folder sync failed"]
 
 
 def _stub():
