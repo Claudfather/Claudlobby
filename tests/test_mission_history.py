@@ -39,7 +39,8 @@ def team(tmp_path, monkeypatch, scratch_plane_env, capsys):
 
     def cli(action, *flags, success=True):
         capsys.readouterr()
-        rc = main(["--fleet", "sample", "config", "mission", action, "--team", *flags, "--json"])
+        team = [] if action == "status" else ["--team"]
+        rc = main(["--fleet", "sample", "config", "mission", action, *team, *flags, "--json"])
         result = json.loads(capsys.readouterr().out)
         assert (rc == 0) == result["ok"] == success, result
         assert result["command"] == "config.mission." + action
