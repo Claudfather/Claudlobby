@@ -1229,7 +1229,7 @@ defaults:            # or bots.<bot>:, which wins over defaults
 | `history` | `history.jsonl` in each config dir on the host | Read + Edit |
 | `credentials` | `.credentials.json` in each config dir | Read + Edit |
 | `account_config` | `.config.json*` and `.claude.json*` in each config dir, and `~/.claude.json*` | Read + Edit |
-| `env` | `~/.env*`, the root `.env` and `.env.bak*`, every fleet's `.env*`, and every bot's `.env*` — **its own included** | Read + Edit |
+| `env` | `~/.env*`, the root `.env`, `.env.bak*`, `.env.tmp-*` and `.env.lock`, every fleet's `.env*`, every bot's `.env*` — **its own included** — and [the keys that are files](env-file-grammar.md#keys-that-are-files), `state/keys/` | Read + Edit |
 | `install_root` | the install's `claudlobby/_runtime_scripts/`, `claudlobby/`, `library/`, `templates/`, `bin/` | Edit only |
 | `telegram` | every other bot's Telegram state dir, token included | Read + Edit |
 | `config_surfaces` | `settings.json`, `settings.local.json`, `CLAUDE.md`, `hooks/`, `skills/`, `plugins/`, `agents/`, `commands/` in each config dir | Edit only |

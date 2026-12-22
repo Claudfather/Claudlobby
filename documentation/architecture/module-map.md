@@ -72,7 +72,7 @@ claudlobby/
   newskill.py         — Skill directory scaffolding
   newguardrail.py     — Guardrail file scaffolding
   prompts.py          — Shared interactive prompt helpers for the scaffolding wizards
-  dotenv.py           — .env file handling
+  dotenv.py           — .env file reading, and the one writer of .env files and key files (documentation/env-file-grammar.md)
   paths.py            — Path resolution helpers
   caller_markers.py   — The environment names that tell a bot, a timer and an operator's shell apart, one list per meaning
   doctor.py           — Pre-flight fleet health diagnostic. Contacts no provider to test a key unless asked: the `credentials` rung reads the key check's record (`key_problems.last_run`), and `--live` runs `key_checks.plan_fleet` after naming its addresses. `env-vars` resolves each declared key through the four `.env` levels (`credentials.declared_and_resolved`, read once per run for both rungs)
