@@ -566,6 +566,7 @@ def test_every_heading_in_changelog_md_names_a_category(cl):
     assert [h for h in headings if not category.match(h)] == []
 
 
+@pytest.mark.pin("the changelog notes' format", steps="changelog.d/README.md")
 def test_every_fragment_waiting_in_changelog_d_is_in_the_format(cl):
     for path in sorted((REPO / "changelog.d").iterdir()):
         if path.name != "README.md":

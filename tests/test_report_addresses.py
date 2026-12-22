@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from claudlobby.composer import compose_claude_md
 from tests.conftest import install_real_template, load_test_fleet, make_paths
 from tests.test_isolation import _denied, _deny
@@ -79,6 +81,7 @@ def _hits() -> dict[str, list[tuple[int, str]]]:
     return found
 
 
+@pytest.mark.pin("the library lines that name a data/ directory", steps="KEEP and the note at the top of tests/test_report_addresses.py")
 def test_every_data_line_in_the_library_is_kept_with_a_reason():
     # Keyed on both sides, so a new file, a changed count and a dead KEEP entry all fail.
     found = _hits()
