@@ -1,13 +1,14 @@
 """Black-box checks on the current runtime. A real user supervisor is required."""
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 import json
 import os
 from pathlib import Path
 import re
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -126,7 +127,13 @@ def fleet(test_cli, request):
             with pulse_clock(command_env, clock_epoch) as child_env:
                 return result(fixture["cli"], child_env, "--root", root, "--fleet", scope, "fleet", "pulse")
 
+        def worker_unit(action, *options):
+            run = subprocess.run(["systemctl", "--user", action, *options, fixture["prefix"] + ".worker.service"],
+                                 env=env, text=True, capture_output=True, timeout=30)
+            return run.returncode, run.stdout + run.stderr
+
         call.registered_units = registered_units
+        call.worker_unit = worker_unit
         call.pulse = pulse
         call.home = Path(fixture["home"])
         call.prime_manager = prime_manager
@@ -1302,6 +1309,72 @@ def test_explicit_stop_survives_watchdog_tick(fleet):
 
     # Reuse this proven stop and its first sweep instead of booting a second fleet.
     check_running_only_reload(fleet)
+
+
+@contextmanager
+def time_limit(seconds):
+    def expired(*_):
+        raise TimeoutError(f"not done after {seconds} s")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def worker_unit_state(fleet, *names):
+    status, text = fleet.worker_unit("show", "--property=" + ",".join(names))
+    assert status == 0, text
+    return dict(line.split("=", 1) for line in text.splitlines())
+
+
+@contextmanager
+def held_in_start_delay(fleet):
+    """Let systemd start the worker's unit, and pause the delay's own process, so
+    that the delay cannot end before the caller's command. Only a time limit
+    around it ends its waits."""
+    status, text = fleet.worker_unit("restart", "--no-block")
+    assert status == 0, text
+    delay = None
+    try:
+        while True:
+            unit = worker_unit_state(fleet, "SubState", "ControlPID", "ControlGroup")
+            if unit["SubState"] == "start-pre" and int(unit["ControlPID"]) > 1:
+                break
+            time.sleep(0.1)
+        delay = int(unit["ControlPID"])
+        os.kill(delay, signal.SIGSTOP)
+        # The session that the restart stopped can still be exiting in this
+        # cgroup, and a stop that leaves processes is refused.
+        processes = Path("/sys/fs/cgroup" + unit["ControlGroup"], "cgroup.procs")
+        while processes.read_text().split() != [str(delay)]:
+            time.sleep(0.1)
+        # That wait takes time: the caller's command must still meet the delay.
+        assert worker_unit_state(fleet, "SubState", "ControlPID") == {"SubState": "start-pre", "ControlPID": str(delay)}
+        yield
+    finally:
+        if delay:
+            with suppress(ProcessLookupError):
+                os.kill(delay, signal.SIGCONT)
+        # A unit left failed without its file would block the fleet's removal.
+        fleet.worker_unit("reset-failed")
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not os.environ.get("GITHUB_ACTIONS"),
+                    reason="acts on a real systemd unit: only on a Linux CI runner (GITHUB_ACTIONS set)")
+def test_stop_and_fresh_start_in_the_start_delay_leave_no_failed_unit(fleet):
+    with time_limit(240):
+        with held_in_start_delay(fleet):
+            assert fleet("bot", "stop", "worker")["state"] == "stopped"
+            assert worker_unit_state(fleet, "LoadState", "ActiveState") == {
+                "LoadState": "not-found", "ActiveState": "inactive"}
+            assert fleet("bot", "start", "worker")["state"] == "running"
+        with held_in_start_delay(fleet):
+            assert fleet("bot", "start", "worker", "--fresh")["state"] == "running"
+        assert roster(fleet)["worker"]["session"] == "ready"
 
 
 def check_running_only_reload(fleet):

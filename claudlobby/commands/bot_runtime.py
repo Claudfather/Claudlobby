@@ -227,6 +227,10 @@ def dispatch(args) -> CommandOutput:
                 else:
                     hint = (f"the handoff can still land: read claudlobby --json bot handoff {args.bot_id} "
                             "--check until it reads saved; do not automatically resend the handoff")
+            elif exc.stop_refused:
+                message = str(exc)
+                hint = f"inspect what is left, then run bot stop {args.bot_id} again" + (
+                    f", then bot start {args.bot_id} --fresh" if action == "start" else "")
             else:
                 message = "bot lifecycle effect is unverified; inspect native state"
                 hint = "inspect the exact bot's native unit and private session before retrying"

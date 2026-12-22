@@ -503,6 +503,30 @@ _svc_bot_definition_matches() {
     [ -f "$installed" ] && [ ! -L "$installed" ] && cmp -s "$source" "$installed" || return 3
 }
 
+# A stop in the start delay ends the unit `failed`, and systemd keeps a failed
+# unit even without its file, so that no later start or stop accepts it: reset it
+# while the file is still there. With a process left, or a state that cannot be
+# read, refuse on stdout and keep the file, so that the stop can be run again.
+_svc_bot_reset_failed() {
+    local file="$1" target="$2" known="$3" pids why=""
+    if ! _svc_activation_read "$file" "$target"; then
+        why='its state cannot be read'
+    elif [ "$SVC_ACT_ACTIVE" != failed ]; then
+        return 0
+    elif ! pids=$(_svc_stopped_members "$known"); then
+        why='its processes cannot be read'
+    else
+        pids=$(printf '%s\n' "$SVC_ACT_MAIN_PID" "$SVC_ACT_CONTROL_PID" "$pids" \
+            | awk '$1 > 0 && !seen[$1]++ { printf "%s%s", sep, $1; sep = " " }')
+        [ -z "$pids" ] || why="it still has processes: $pids"
+    fi
+    [ -z "$why" ] || {
+        printf 'refused: %s was stopped, but %s. Its unit file is kept, so bot stop can be run again.\n' "$target" "$why"
+        return 3
+    }
+    systemctl --user reset-failed "$target"
+}
+
 svc_bot_disenroll_exact() {
     local source="$1" installed="$2" target="$3" bot_dir="$4" socket="$5" tmpdir="$6" state link
     case "$source" in /*) ;; *) return 3 ;; esac
@@ -536,9 +560,7 @@ svc_bot_disenroll_exact() {
             fi
             printf 'effect-attempted\n'
             systemctl --user disable --now "$target" || return $?
-            if [ "${state##* }" = failed ]; then
-                systemctl --user reset-failed "$target" || return $?
-            fi
+            _svc_bot_reset_failed "$installed" "$target" "$SVC_ACT_GROUP" || return $?
             rm -f "$installed" "$link" || return $?
             systemctl --user daemon-reload || return $?
             ;;
@@ -1186,14 +1208,9 @@ svc_activation_pause() {
                         && [ "$SVC_ACT_LOAD:$SVC_ACT_ACTIVE:$SVC_ACT_MAIN_PID:$SVC_ACT_CONTROL_PID" = masked:failed:0:0 ]; then
                     printf 'activation parking: %s raw state masked failed MainPID=0 ControlPID=0\n' "$target" >&2
                     if [ "$owner" = bot-owned ]; then
-                        # Retain the pre-stop group even after systemd collects
-                        # it. Unknown or remaining children cannot be reset.
-                        [ -z "$SVC_ACT_GROUP" ] || [ -z "$bot_group" ] || [ "$bot_group" = "$SVC_ACT_GROUP" ] || return 3
-                        [ -n "$bot_group" ] || bot_group="$SVC_ACT_GROUP"
-                        if [ -n "$bot_group" ]; then
-                            members=$(_svc_cgroup_members "$bot_group") || return 3
-                            [ -z "$members" ] || { _svc_activation_unknown "$target failed unit has remaining cgroup members"; return 3; }
-                        fi
+                        # Unknown or remaining children cannot be reset.
+                        members=$(_svc_stopped_members "$bot_group") || return 3
+                        [ -z "$members" ] || { _svc_activation_unknown "$target failed unit has remaining cgroup members"; return 3; }
                     fi
                     systemctl --user reset-failed "$target" || return $?
                     reset=1
@@ -1320,6 +1337,16 @@ EOF
         return 0
     fi
     [ ! -e "$tree" ] || return 3
+}
+
+# Print the processes left of a stopped unit that _svc_activation_read has just
+# read. GROUP is its cgroup from before the stop, because systemd no longer
+# reports one it has collected; when it is empty, the one reported now counts.
+# rc 3 when the unit now reports another cgroup.
+_svc_stopped_members() {
+    local group="${1:-$SVC_ACT_GROUP}"
+    [ "${SVC_ACT_GROUP:-$group}" = "$group" ] || return 3
+    [ -z "$group" ] || _svc_cgroup_members "$group"
 }
 
 # One reading of the proof below. rc 0 prints the verdict, rc 3 refuses, and

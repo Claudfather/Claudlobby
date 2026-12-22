@@ -156,6 +156,37 @@ def test_disenroll_native_phase_is_reported_honestly(stdout, attempted, tmp_path
         assert "before a native effect" in public.value.error.message
 
 
+LEFT_BEHIND = ("com.example.worker.service was stopped, but it still has processes: 42 43. "
+               "Its unit file is kept, so bot stop can be run again.")
+
+
+def stop_leaves_processes(worker, monkeypatch):
+    """The next stop ends the unit failed with processes left, so the native step refuses and keeps its file."""
+    call = worker.native.call
+
+    def refuses(function, *args, timeout=30):
+        if function != "svc_bot_disenroll_exact":
+            return call(function, *args, timeout=timeout)
+        monkeypatch.setattr(worker.native, "call", call)
+        worker.host.states[worker.native.target] = "disabled loaded failed"
+        return subprocess.CompletedProcess([function], 3, f"effect-attempted\nrefused: {LEFT_BEHIND}\n", "")
+    monkeypatch.setattr(worker.native, "call", refuses)
+
+
+def test_a_stop_that_leaves_processes_names_them_and_can_run_again(cold, monkeypatch, capsys):  # noqa: F811
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    _plane_rows(monkeypatch)
+    stop_leaves_processes(worker, monkeypatch)
+    refused = worker.call("bot", "stop", "worker", expected=6)
+    assert refused["error"]["message"] == f"bot stop refused or proof is incomplete: {LEFT_BEHIND}"
+    assert refused["error"]["hint"] == "inspect what is left, then run bot stop worker again"
+    assert refused["data"]["native_outcome"] == "unknown"
+    assert worker.native.actions == []
+    stopped = worker.call("bot", "stop", "worker")["data"]
+    assert (stopped["state"], stopped["changed"]) == ("stopped", True)
+    assert worker.native.actions == ["stop"]
+
+
 def test_lifecycle_lock_contention_is_a_retryable_conflict(tmp_path, monkeypatch):
     from claudlobby.command_result import CommandFailure
     from claudlobby.commands import bot_runtime

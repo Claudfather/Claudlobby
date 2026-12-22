@@ -1,0 +1,3 @@
+### Fixed — a bot stopped in its start delay can be started again (#3648)
+
+`bot stop` in a bot's start delay, the pause before each bot starts when the computer boots, left the bot's unit `failed` without its file, and then `bot start` and `bot stop` both refused. The stop now resets such a unit, by its exact name, before it removes the file. When a process of the bot is left, or the unit's state cannot be read, the stop refuses, says what is left and keeps the file, so that `bot stop` can be run again. `bot start --fresh` uses the same stop. A unit that is already stuck this way is still refused, and the refusal now names the command that clears it, `systemctl --user reset-failed` with the unit's name.

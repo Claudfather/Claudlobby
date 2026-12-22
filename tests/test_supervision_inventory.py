@@ -735,13 +735,23 @@ def test_declared_bot_deenrolled_by_stop_reads_absent_without_execstart(tmp_path
     assert only.units[0].installed == ()
 
     # Missing execution identity is never normalized for a present or bound unit.
+    unread = (f"incomplete enrollment inventory: {name}: cannot observe effective definition: "
+              "missing/unknown native unit properties")
+    missing = f"{name}: missing effective native properties"
     for changed in ({"LoadState": "loaded"}, {"ActiveState": "active"},
                     {"FragmentPath": str(obs.installed / name)},
                     {"Environment": f"CLAUDLOBBY_ROOT={obs.root}"},
                     {"WorkingDirectory": str(obs.root)}):
         obs.extra[name] = {**absent, **changed}
-        with pytest.raises(InventoryError, match="missing/unknown native unit properties"):
+        with pytest.raises(InventoryError) as refused:
             obs.collect().require_complete()
+        assert str(refused.value) == f"{unread}; {missing}"
+    # A failed one stays in systemd's memory until it is reset: the refusal names the command.
+    obs.extra[name] = {**absent, "ActiveState": "failed"}
+    with pytest.raises(InventoryError) as failed:
+        obs.collect().require_complete()
+    assert str(failed.value) == (f"{unread}; it failed and its unit file is gone: "
+                                 f"run systemctl --user reset-failed {name}; {missing}")
     # Listed by the catalogue, the absent form still refuses while processes are
     # left in its cgroup (the quiet proof refuses); one that is quiet is #2700's case.
     obs.extra[name] = dict(absent)
@@ -1348,6 +1358,17 @@ def test_foreign_pi_missing_execstart_is_only_parser_shape(load, active, file_st
     assert inventory._properties(text, foreign=True) == {**observed, "ExecStart": ""}
     with pytest.raises(InventoryError, match="missing/unknown native unit properties"):
         inventory._properties(text)
+
+
+def test_a_failed_unit_that_an_update_parked_gets_no_reset_command():
+    shown = {"Id": "com.example.worker.service", "LoadState": "not-found", "ActiveState": "failed",
+             "UnitFileState": "", "FragmentPath": "", "DropInPaths": "/example/worker.conf",
+             "NeedDaemonReload": "no", "WorkingDirectory": "", "Environment": "", "Triggers": "", "TriggeredBy": ""}
+    text = "\n".join(key + "=" + value for key, value in shown.items())
+    with pytest.raises(InventoryError, match="run systemctl --user reset-failed com.example.worker.service$"):
+        inventory._properties(text)
+    with pytest.raises(InventoryError, match="missing/unknown native unit properties$"):
+        inventory._properties(text, parked=True)
 
 
 @pytest.mark.parametrize("directory", ["foreign", "owned", "relative"])

@@ -56,6 +56,7 @@ class BotLifecycleError(RuntimeError):
                  unavailable: bool = False, release_id: str | None = None,
                  target: str | None = None, handoff_reason: str | None = None,
                  busy: bool = False, skip_reason: str | None = None,
+                 stop_refused: bool = False,
                  source_revision: str | None = None, config_fingerprint: str | None = None):
         self.effect_attempted = effect_attempted
         self.unavailable = unavailable
@@ -68,6 +69,8 @@ class BotLifecycleError(RuntimeError):
         self.busy = busy
         # A deliberate operator state (for example de-enrolled) refused this verb.
         self.skip_reason = skip_reason
+        # A stop ran, left something and said what: `bot stop` can be run again.
+        self.stop_refused = stop_refused
         super().__init__(reason)
 
 
@@ -1080,12 +1083,14 @@ def _native(adapter, function, *args, timeout=30):
         raise BotLifecycleError(f"{function} native observation is unavailable",
                                 effect_attempted=effect, unavailable=True) from exc
     if result.returncode:
+        refused = None
         if function == "svc_bot_disenroll_exact":
             effect = result.stdout.startswith("effect-attempted\n")
+            refused = re.search(r"^refused: (.+)$", result.stdout, re.MULTILINE)
         detail = (f"{function} failed after beginning a native effect"
                   if effect else f"{function} refused before a native effect")
-        raise BotLifecycleError(f"{detail} (rc {result.returncode})",
-                                effect_attempted=effect, unavailable=True)
+        raise BotLifecycleError(refused[1] if refused else f"{detail} (rc {result.returncode})",
+                                effect_attempted=effect, unavailable=True, stop_refused=bool(refused))
     return result.stdout.strip()
 
 
@@ -1482,6 +1487,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                         stage = str(exc) if isinstance(exc, BotLifecycleError) else type(exc).__name__
                         raise BotLifecycleError(f"bot stop refused or proof is incomplete: {stage}",
                                                 effect_attempted=attempted,
+                                                stop_refused=getattr(exc, "stop_refused", False),
                                                 unavailable=True,
                                                 release_id=_release_id(release), **_provenance(release),
                                                 target=entry["target"]) from exc
@@ -1650,6 +1656,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                         f"bot start --fresh could not first stop the job that has no ready session: {stage}",
                         effect_attempted=stopping or (isinstance(exc, BotLifecycleError)
                                                       and exc.effect_attempted),
+                        stop_refused=getattr(exc, "stop_refused", False),
                         unavailable=True, release_id=_release_id(release), **_provenance(release),
                         target=entry["target"]) from exc
             if fresh:

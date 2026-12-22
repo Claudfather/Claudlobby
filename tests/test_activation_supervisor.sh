@@ -13,6 +13,8 @@ CALLER_RC=0; QUERY_FAIL=0; FAIL_ACTION=""; SHADOW=0; TEST_MANAGER=Aqua; JOB_PID=
 enabled=enabled; load=loaded; active=active; group=/user.slice/worker.service
 STOP_SETTLE=0; SETTLE_FILE="$T/settle-count"
 old_enabled=enabled; launched=1
+# The stand-ins read the unit's state from the variables above by name, so a local
+# of the same name in the code under test would hide it.
 systemctl() {
     [ "$1" = --user ]; shift
     if [ "$1" = show ]; then
@@ -42,7 +44,10 @@ systemctl() {
         stop) if [ "$STOP_SETTLE" -gt 0 ]; then active=deactivating; else active="${STOP_RESULT:-inactive}"; fi ;;
         unmask) load=loaded; enabled="$old_enabled"; rm -f "${XDG_RUNTIME_DIR:-$T/no-runtime}/systemd/user/$target" ;;
         start) active=active ;;
-        disable) active=inactive ;;
+        disable)  # what a stop can leave: a failed unit, processes, an unreadable state
+            active="${STOP_RESULT:-inactive}"; group="${STOP_GROUP-$group}"
+            main_pid="${STOP_MAIN_PID-${main_pid:-0}}"; control_pid="${STOP_CONTROL_PID-${control_pid:-0}}"
+            QUERY_FAIL="${STOP_QUERY_FAIL:-$QUERY_FAIL}" ;;
         enable) active=active ;;
         reset-failed) [ "$active" != failed ] || active=inactive ;;
         daemon-reload) ;;
@@ -243,6 +248,74 @@ loop_result=$(svc_bot_disenroll_exact "$loop_source" "$loop_installed" "$target"
 expect 0 svc_bot_enroll_exact "$loop_source" "$loop_installed" "$target"
 [ -f "$loop_installed" ]
 [ "$(cat "$TRACE")" = "$(printf 'daemon-reload\nreset-failed worker.service\nenable --now worker.service')" ]
+
+# A stop that leaves the unit failed resets it before it removes the file. The
+# unit's processes are looked for in the cgroup it had before the stop, which
+# systemd reports only while a process is in it.
+(
+    file="$loop_installed"; target=worker.service; CALLER_RC=0
+    STOP_TRACE=$(printf 'disable --now worker.service\ndaemon-reload')
+    RESET_TRACE=$(printf 'disable --now worker.service\nreset-failed worker.service\ndaemon-reload')
+    _svc_cgroup_members() {
+        [ -z "$LEFT_UNKNOWN" ] || return 3
+        case "$1" in
+            /user.slice/worker.service) printf '%s' "$LEFT" ;;
+            /user.slice/other.service) ;;  # empty
+            *) return 3 ;;
+        esac
+    }
+    disenroll() {
+        : > "$TRACE"
+        svc_bot_disenroll_exact "$loop_source" "$loop_installed" "$target" "$T/loop-bot" worker "$T" > "$T/stop.out"
+    }
+    nothing_left() {  # the next stop leaves no process, and its state can be read
+        STOP_GROUP=""; STOP_MAIN_PID=""; STOP_CONTROL_PID=""; LEFT=""; LEFT_UNKNOWN=""; STOP_QUERY_FAIL=""; QUERY_FAIL=0
+    }
+    begin() {  # ACTIVE SUB MAIN_PID CONTROL_PID: the unit as the stop finds it
+        cp "$loop_source" "$loop_installed"; load=loaded; enabled=enabled; STOP_RESULT=failed; nothing_left
+        active="$1"; sub="$2"; main_pid="$3"; control_pid="$4"; group=/user.slice/worker.service
+        [ "$1" != failed ] || group=""
+    }
+    finished() {  # TRACE: the stop made exactly these calls, and the unit file is gone
+        [ "$(cat "$TRACE")" = "$1" ] || { echo "FAIL: the stop made these calls: $(tr '\n' ',' < "$TRACE")"; exit 1; }
+        [ ! -e "$loop_installed" ] || { echo 'FAIL: the stop left the unit file'; exit 1; }
+    }
+    begin activating start-pre 0 42; expect 0 disenroll
+    finished "$RESET_TRACE"
+    begin failed failed 0 0; expect 0 disenroll
+    finished "$RESET_TRACE"
+    begin active running 42 0; STOP_RESULT=inactive; expect 0 disenroll
+    finished "$STOP_TRACE"
+    # A session that is still exiting after a clean stop is no refusal here.
+    begin active running 42 0; STOP_RESULT=inactive; LEFT=$'42\n43'; STOP_GROUP=/user.slice/worker.service
+    expect 0 disenroll
+    finished "$STOP_TRACE"
+    # With a process left, or a state that cannot be read, nothing is reset and
+    # the file stays. The step says why, and the next stop finishes.
+    for left in cgroup main control unread-cgroup other-cgroup unread-state; do
+        begin activating start-pre 0 42; STOP_GROUP=/user.slice/worker.service
+        case "$left" in
+            cgroup) LEFT=$'42\n43'; why='it still has processes: 42 43' ;;
+            main) STOP_MAIN_PID=44; LEFT=44; why='it still has processes: 44' ;;
+            control) STOP_CONTROL_PID=42; LEFT=$'42\n43'; why='it still has processes: 42 43' ;;
+            unread-cgroup) LEFT_UNKNOWN=1; why='its processes cannot be read' ;;
+            other-cgroup) STOP_GROUP=/user.slice/other.service; why='its processes cannot be read' ;;
+            unread-state) STOP_QUERY_FAIL=1; why='its state cannot be read' ;;
+        esac
+        expect 3 disenroll "$left" 2>/dev/null
+        [ "$(cat "$TRACE")" = 'disable --now worker.service' ] || { echo "FAIL: $left: $(cat "$TRACE")"; exit 1; }
+        cmp "$loop_source" "$loop_installed"
+        [ "$(cat "$T/stop.out")" = "effect-attempted
+refused: worker.service was stopped, but $why. Its unit file is kept, so bot stop can be run again." ] \
+            || { echo "FAIL: $left: $(cat "$T/stop.out")"; exit 1; }
+        case "$left" in
+            other-cgroup|unread-state) ;;
+            *) expect 3 disenroll "$left, still there" 2>/dev/null; cmp "$loop_source" "$loop_installed" ;;
+        esac
+        nothing_left; expect 0 disenroll "$left, then gone"
+        finished "$RESET_TRACE"
+    done
+)
 
 # systemd reports a runtime mask by its own link. Only this user's exact
 # runtime link to /dev/null for the named target counts as masked.

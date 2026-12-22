@@ -21,7 +21,7 @@ from claudlobby import bot_operations, native_session
 from claudlobby.__main__ import main
 from claudlobby.supervision_runtime import RuntimeEvidenceError
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
-from tests.test_bot_operations import _worker_cli
+from tests.test_bot_operations import LEFT_BEHIND, _worker_cli, stop_leaves_processes
 
 
 def _older_bot(bot_dir):
@@ -194,6 +194,24 @@ def test_a_fresh_start_whose_stop_is_refused_says_why_and_names_the_way_out(
     assert body["data"]["native_outcome"] == "unattempted"
     assert native.actions == []
     assert native_session._path(bot_dir).read_bytes() == receipt
+
+
+def test_a_fresh_start_whose_stop_leaves_processes_names_them(cold, monkeypatch, capsys):  # noqa: F811
+    """The stop-first leg ran and left processes: nothing is started, the answer names them,
+    and the way out it gives works."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    native = worker.native
+    worker.host.states[native.target] = "enabled loaded activating"
+    stop_leaves_processes(worker, monkeypatch)
+    body = worker.call("bot", "start", "worker", "--fresh", expected=6)
+    assert body["error"]["message"] == ("bot start --fresh could not first stop the job that has no "
+                                        f"ready session: {LEFT_BEHIND}")
+    assert body["error"]["hint"] == ("inspect what is left, then run bot stop worker again, "
+                                     "then bot start worker --fresh")
+    assert native.actions == []
+    worker.call("bot", "stop", "worker")
+    worker.call("bot", "start", "worker", "--fresh")
+    assert native.actions == ["stop", "start"]
 
 
 def test_bot_stop_boots_out_a_launchd_job_waiting_to_relaunch(cold, monkeypatch, capsys):  # noqa: F811
