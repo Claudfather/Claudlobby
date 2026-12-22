@@ -220,6 +220,21 @@ def test_beside_another_warm_the_copies_install_and_the_shared_caches_wait(
         assert cmd_warm_cache(warm_cache_args(fleet)) == 0, "the lock ends with its warm"
 
 
+def test_an_env_variable_that_only_ends_like_an_npm_setting_is_not_one(tmp_path: Path):
+    """A plain USERCONFIG names no `.npmrc`; npm's own spelling does, in any letter case."""
+    npmrc = tmp_path / "npmrc"
+    npmrc.write_text("//registry.example.invalid/:_authToken=${CORP_TOKEN}\n")
+    upper = "NPM_CONFIG_USERCONFIG"
+    with mock.patch.dict(os.environ, {"HOME": str(tmp_path), "CORP_TOKEN": "corp"}):
+        for name in (upper.lower(), upper):
+            os.environ.pop(name, None)
+        with mock.patch.dict(os.environ, {"USERCONFIG": str(npmrc)}):
+            assert "CORP_TOKEN" not in mcp_direct.installer_env("npm")
+        for name in (upper.lower(), upper, "Npm_Config_UserConfig"):
+            with mock.patch.dict(os.environ, {name: str(npmrc)}):
+                assert mcp_direct.installer_env("npm")["CORP_TOKEN"] == "corp", name
+
+
 @pytest.mark.parametrize(("printed", "said"), [
     (("npm error code E404", "npm error 404 Not Found - GET https://registry.npmjs.org/ghost-mcp",
       "npm error 404 Note that you can also install from a tarball",

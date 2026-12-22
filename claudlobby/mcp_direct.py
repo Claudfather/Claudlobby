@@ -144,8 +144,8 @@ class InstallerMissing(RuntimeError):
 def _npmrc_vars() -> set[str]:
     """The variables the user's own ``.npmrc`` names as ``${NAME}``, such as a
     private registry's token: npm reads them itself, so they are its settings."""
-    npm = {k.lower().removeprefix("npm_config_"): v for k, v in os.environ.items()}
-    path = npm.get("userconfig") or Path.home() / ".npmrc"
+    npm = {k.upper(): v for k, v in os.environ.items()}
+    path = npm.get("NPM_CONFIG_USERCONFIG") or Path.home() / ".npmrc"
     try:
         return set(re.findall(r"\$\{(\w+)\??\}", Path(path).read_text()))
     except (OSError, UnicodeDecodeError):
