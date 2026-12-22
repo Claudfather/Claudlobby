@@ -235,14 +235,15 @@ def test_only_declared_tokenless_bot_is_exempt(tokenless_fleet):
     assert down["bot"] == "worker" and down["data"]["state"] == "no_token"
 
 
-def check_static_panes(fleet):
+def check_static_panes(fleet, *, shorten=None):
     before = fleet.exercise("servers")["servers"]
     assert all(before.values())
     assert fleet("fleet", "pulse")["tick"] == "completed"
     assert not fleet("event", "list", "--type", "unit_missing")["items"]
     assert not fleet("event", "list", "--type", "pane_stuck")["items"]
-    time.sleep(1.1)  # fixture's configured unchanged interval
-    pulse = fleet("fleet", "pulse")
+    if shorten is None:  # a shortened pulse already waits longer than this
+        time.sleep(1.1)  # fixture's configured unchanged interval
+    pulse = fleet.pulse(shorten=shorten)
     assert pulse["tick"] == "completed"
     assert any(line.split()[:2] == ["worker", "up"] for line in pulse["summary"].splitlines())
     assert fleet.exercise("servers")["servers"] == before
@@ -522,14 +523,29 @@ def test_account_limit_outlives_its_pane_until_a_new_tick(fleet):
 
 
 def test_pane_stuck_fires_on_static_worker(fleet):
-    manager, worker = check_static_panes(fleet)
+    check_idle_manager_and_static_worker(fleet)
+
+
+@pytest.mark.parametrize("fleet", [("--manager-dialog",)], indirect=True)
+def test_idle_manager_after_a_read_is_spared_while_the_worker_stays_stuck(fleet):
+    wait_for_input_receipt(fleet, "manager", "authored startup")
+    call, = bot_events(fleet, "manager", "tool_call")
+    assert call["data"]["tool"] == "Read"
+    # Pulse reads its own activity window, independently of the manager's tick.
+    check_idle_manager_and_static_worker(fleet, shorten="KEEPALIVE_ACTIVE_WINDOW_S")
+    sample, = heartbeats(fleet, "manager")
+    assert sample["state"] == "IDLE" and sample["marker_age_s"] > 1
+
+
+def check_idle_manager_and_static_worker(fleet, *, shorten=None):
+    manager, worker = check_static_panes(fleet, shorten=shorten)
     assert len(worker) == 1
 
     # Only the manager waits at a prompt. After keepalive observes idle,
     # the same pulse must still report the static worker (#415).
     fleet.exercise("tick")
     assert fleet("bot", "status", "manager")["bot"]["pane_state"] == "IDLE"
-    pulse = fleet("fleet", "pulse")
+    pulse = fleet.pulse(shorten=shorten)
     assert pulse["tick"] == "completed"
     assert any(line.split()[:2] == ["manager", "up"] for line in pulse["summary"].splitlines())
     assert bot_events(fleet, "manager", "pane_stuck") == manager

@@ -1,0 +1,131 @@
+{
+  "door": "GET /api/owner/connected/read/presence?fleet=NAME",
+  "about": "What each bot is doing now.",
+  "command_line": "`claudlobby fleet status`, `claudlobby bot status BOT`.",
+  "guesses": {
+    "answer.data.bots[].presence": "Worked out when asked, from the bot's last heartbeat and a look at its terminal. `down` is the same word for a bot somebody stopped and one that crashed; a heartbeat older than 180 seconds, unless the computer is set otherwise, reads `stale`.",
+    "answer.data.counts": "Worked out when asked, from the bot's last heartbeat and a look at its terminal. `down` is the same word for a bot somebody stopped and one that crashed; a heartbeat older than 180 seconds, unless the computer is set otherwise, reads `stale`.",
+    "answer.data.bots[].live": "One look at the bot's terminal, a few seconds old."
+  },
+  "cases": {
+    "no-team-yet": {
+      "about": "A new computer: nothing has been set up or recorded yet.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/presence",
+      "status": 200,
+      "answer": {
+        "data": {
+          "bots": [],
+          "counts": {
+            "working": 0,
+            "idle": 0,
+            "down": 0,
+            "stale": 0,
+            "unknown": 0,
+            "sampling": 0
+          },
+          "sampler_available": true
+        },
+        "state": "ok",
+        "provenance": {
+          "source": "heartbeat samples + live sampler",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        }
+      }
+    },
+    "a-team-with-no-work-yet": {
+      "about": "A team that is set up and has done nothing yet. `unknown` until the first heartbeat.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/presence?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "data": {
+          "bots": [
+            {
+              "alias": "bot:web-app/engineer",
+              "presence": "unknown",
+              "marker_age_s": null,
+              "heartbeat_age_s": null,
+              "live": "up"
+            },
+            {
+              "alias": "bot:web-app/lead",
+              "presence": "unknown",
+              "marker_age_s": null,
+              "heartbeat_age_s": null,
+              "live": "up"
+            },
+            {
+              "alias": "bot:web-app/reviewer",
+              "presence": "down",
+              "marker_age_s": null,
+              "heartbeat_age_s": null,
+              "live": "down"
+            }
+          ],
+          "counts": {
+            "working": 0,
+            "idle": 0,
+            "down": 1,
+            "stale": 0,
+            "unknown": 2,
+            "sampling": 0
+          },
+          "sampler_available": true
+        },
+        "state": "ok",
+        "provenance": {
+          "source": "heartbeat samples + live sampler",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        }
+      }
+    },
+    "a-team-at-work": {
+      "about": "The web-app team on an ordinary morning. The same records are behind every read's case of this name. One works, one is idle, and the reviewer is a stopped bot: `down`. Nothing here says who stopped it, or whether it crashed.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/presence?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "data": {
+          "bots": [
+            {
+              "alias": "bot:web-app/engineer",
+              "presence": "working",
+              "marker_age_s": 12,
+              "heartbeat_age_s": 60.0,
+              "live": "up"
+            },
+            {
+              "alias": "bot:web-app/lead",
+              "presence": "idle",
+              "marker_age_s": null,
+              "heartbeat_age_s": 60.0,
+              "live": "up"
+            },
+            {
+              "alias": "bot:web-app/reviewer",
+              "presence": "down",
+              "marker_age_s": null,
+              "heartbeat_age_s": 2460.0,
+              "live": "down"
+            }
+          ],
+          "counts": {
+            "working": 1,
+            "idle": 1,
+            "down": 1,
+            "stale": 0,
+            "unknown": 0,
+            "sampling": 0
+          },
+          "sampler_available": true
+        },
+        "state": "ok",
+        "provenance": {
+          "source": "heartbeat samples + live sampler",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        }
+      }
+    }
+  }
+}

@@ -54,6 +54,7 @@ lib/fleet-state.json.lock
 lib/creds-check-state.json
 lib/creds-check-state.json.lock
 lib/host-health-check.state
+claudlobby/_runtime_scripts/personal/data/
 
 *.log
 

@@ -552,16 +552,18 @@ def _owner_stop_family(tmp_path, monkeypatch, *, manager="Linux", state="ready",
         leases.enter_context(private_listener(sock))
         if state == "exited":
             leases.close()
-    if state == "stale":
-        # Emulate a dead socket with its released canonical lease record.
+    if state in ("stale", "stale-renumbered"):
+        # Emulate a dead socket with its released canonical lease record. After a reboot macOS may give the
+        # volume a new st_dev while every inode is unchanged (#3488).
         leases.close()
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as dead:
             dead.bind(str(sock)); sock.chmod(0o600)
             identity = sock.stat()
         parent = sock.parent.stat()
+        shift = 1 if state == "stale-renumbered" else 0
         sock.with_name(sock.name + ".lock").write_text(json.dumps({
-            "version": 1, "parent": [parent.st_dev, parent.st_ino],
-            "socket": [identity.st_dev, identity.st_ino]}))
+            "version": 1, "parent": [parent.st_dev + shift, parent.st_ino],
+            "socket": [identity.st_dev + shift, identity.st_ino]}))
     table = ({900: (1, 900, os.getuid(), "owner"), 901: (900, 900, os.getuid(), "child")}
              if state == "ready" else {})
     monkeypatch.setattr(jobs, "_process_table", lambda: table.copy())
@@ -586,7 +588,7 @@ def _owner_stop_family(tmp_path, monkeypatch, *, manager="Linux", state="ready",
 
 
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
-@pytest.mark.parametrize("state", ["ready", "exited", "never-bound", "stale"])
+@pytest.mark.parametrize("state", ["ready", "exited", "never-bound", "stale", "stale-renumbered"])
 def test_public_owner_stop_binds_native_unit_and_releases_listener(
         tmp_path, monkeypatch, capsys, manager, state):
     from contextlib import contextmanager
@@ -607,7 +609,7 @@ def test_public_owner_stop_binds_native_unit_and_releases_listener(
         member, = result["data"]["members"]
         assert member["outcome"] == "absent" and member["owner_endpoint_quiet"] is True
         assert member["owner_lifetime_lock_released"] is True
-        assert member["owner_endpoint_state"] == ("refused" if state == "stale" else "absent")
+        assert member["owner_endpoint_state"] == ("refused" if state.startswith("stale") else "absent")
         assert not (directory / ("private-plane-owner.plist" if manager == "Darwin" else "private-plane-owner.service")).exists()
         assert all(path.read_bytes() == content for path, content in foreign.items())
         assert len([c for c in calls if c[0] == "svc_job_stop_exact"]) == 1

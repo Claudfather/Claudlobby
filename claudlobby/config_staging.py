@@ -8,6 +8,7 @@ enrollment and registry receipts remain with their canonical owners.
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 import tempfile
@@ -15,7 +16,7 @@ import tempfile
 from . import claudron_compat
 from . import composer as compose
 from .active_config import read_current_config
-from .config import host_override_path, host_unit_name, load_fleet_snapshot
+from .config import decode_fleet_snapshot, host_override_path, host_unit_name
 from .config_plan import ConfigInputChanged, ConfigPlanBuilder, PlanError, RenderedConfiguration
 from .config_units import job_units, unit_family
 from .context import Context
@@ -121,35 +122,37 @@ def _bot(builder, context, bot, delay, cascade, log, *, manifest_sha256, committ
     skill_tree = directory / ".claude/skills"
     previous_skills = committed_trees.get(str(skill_tree), {})
 
-    def stage_skill(name, source, item):
-        if (previous_skills and source.is_relative_to(paths.package.library)
-                and source.resolve().is_relative_to(paths.package.library.resolve())):
+    library = paths.package.library
+    package_root = library.resolve() if previous_skills else None
+
+    def stage_skill(name, source, asset):
+        item = (asset.content, asset.mode)
+        if (package_root is not None and source.is_relative_to(library)
+                and asset.resolved.is_relative_to(package_root)):
             item = _with_committed_mode(name, item, previous_skills)
         frozen[name] = item
 
     for leaf, source in sources.items():
-        builder.input(source)
-        snapshot = _snapshot(source)
+        snapshot = builder.input_assets(source)
         if "SKILL.md" in snapshot:
             # The library's neutral model_tier/context, translated for this
             # bot's agent CLI (#3312); a skill without them keeps its bytes.
-            content, mode = snapshot["SKILL.md"]
+            asset = snapshot["SKILL.md"]
             try:
-                text = content.decode("utf-8")
+                text = asset.content.decode("utf-8")
                 handed = compose.skill_text_for_bot(text, bot, skill=leaf, log=log)
             except UnicodeDecodeError:
                 handed = text = None
             except ValueError as exc:
                 raise PlanError(f"bot {bot.bot_id!r}: {exc}") from exc
             if handed != text:
-                snapshot["SKILL.md"] = (handed.encode("utf-8"), mode)
+                snapshot["SKILL.md"] = replace(asset, content=handed.encode("utf-8"))
         for name, item in snapshot.items():
             stage_skill(f"{leaf}/{name}", source / name, item)
     # Each shared partial sits beside the copied skills, as in library/skills/,
     # so a skill's ../_<name>.md link resolves in the bot's copy too.
     for name, partial in paths.skill_partials().items():
-        content, _digest = builder.input_snapshot(partial)
-        stage_skill(name, partial, (content, partial.stat().st_mode & 0o777))
+        stage_skill(name, partial, builder.input_asset(partial))
     builder.tree(skill_tree, frozen)
 
     mounts = directory / "mounts"
@@ -212,6 +215,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     builder.input(host_override_path())
     builder.input(Path.home() / ".gitconfig")
     contexts = []
+    guard_manifests = []
     source_digests = {}
     migration_reader = claudron_compat.vault_migration_reader()
     for paths in sorted(fleet_paths, key=lambda item: str(item.fleet_yaml)):
@@ -228,7 +232,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             if edited_path is not None:
                 raise ConfigInputChanged("a published team declaration disappeared during rendering")
             raise PlanError(f"fleet.yaml not found at {paths.fleet_yaml}")
-        fleet, defaults = load_fleet_snapshot(paths.fleet_yaml, fleet_content, projects_content)
+        (fleet, defaults), document = decode_fleet_snapshot(paths.fleet_yaml, fleet_content, projects_content)
+        guard_manifests.append(compose.HostGuardInputs.capture(document))
         if paths.fleet_name is not None and fleet.name != paths.fleet_name:
             raise PlanError(f"requested fleet {paths.fleet_name!r}, but frozen {paths.fleet_yaml} "
                             f"declares {fleet.name!r}")
@@ -250,7 +255,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             else:
                 validation_warning(kind)
         contexts.append(context)
-        source_digests[fleet.name] = {"fleet": fleet_digest, "projects": projects_digest}
+        source_digests[fleet.name] = {"fleet.yaml": fleet_digest, "projects.yaml": projects_digest}
     names = [context.fleet.name for context in contexts]
     prefixes = [context.fleet.service_prefix for context in contexts]
     if len(set(names)) != len(names) or len(set(prefixes)) != len(prefixes):
@@ -259,8 +264,8 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
     builder.effects = {
         "fleet_manifests": {c.fleet.name: str(c.paths.fleet_yaml) for c in contexts},
         "fleet_sources": {c.fleet.name: {
-            "fleet": {"path": str(c.paths.fleet_yaml), "sha256": source_digests[c.fleet.name]["fleet"]},
-            "projects": {"path": str(c.paths.projects_yaml), "sha256": source_digests[c.fleet.name]["projects"]},
+            "fleet": {"path": str(c.paths.fleet_yaml), "sha256": source_digests[c.fleet.name]["fleet.yaml"]},
+            "projects": {"path": str(c.paths.projects_yaml), "sha256": source_digests[c.fleet.name]["projects.yaml"]},
         } for c in contexts},
         "restart_bots": [f"{c.fleet.name}/{bot}" for c in contexts for bot in c.fleet.bots],
         # Activation never reads restart_bots: it pauses every installed unit
@@ -285,7 +290,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
         for index, context in enumerate(contexts):
             fleet, paths = context.fleet, context.paths
             cascade = compose._bot_conf_cascade(paths, fleet, None)
-            manifest_sha256 = source_digests[fleet.name]["fleet"]
+            manifest_sha256 = source_digests[fleet.name]["fleet.yaml"]
             bases = (managers_before, managers_total + workers_before)
             for bot in fleet.bots.values():
                 delay = compose.bot_boot_delay_s(bot, fleet, paths, bases=bases)
@@ -305,8 +310,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
             if paths.shared_docs:
                 for name in ("planning/active", "planning/completed", "decisions", "knowledge", "runbooks"):
                     builder.directory(paths.assert_writable(paths.shared_docs / name))
-            provenance = compose.manifest_provenance(fleet, paths)
-            provenance["files"]["fleet.yaml"]["sha256"] = manifest_sha256
+            provenance = compose.manifest_provenance(fleet, paths, declaration_digests=source_digests[fleet.name])
             builder.file(paths.runtime / "composed.json",
                          (json.dumps(provenance, sort_keys=True, indent=2) + "\n").encode())
         host = scratch / "host"
@@ -318,7 +322,7 @@ def _render_configuration(fleet_paths, builder, *, root, package, log, validatio
                       scope="host", resident_phases={host_unit_name(name): phase
                                                      for name, phase in RESIDENT_UNIT_PHASES.items()})
         for render in (compose.compose_host_bot_handles, compose.compose_host_mention_allowlist):
-            result = render(paths, output_dir=host, manifests=sorted(manifests))
+            result = render(paths, output_dir=host, manifests=guard_manifests)
             paths.assert_writable(root / "runtime/_host" / result.name)
             builder.file(root / "runtime/_host" / result.name, result.read_bytes())
     return builder

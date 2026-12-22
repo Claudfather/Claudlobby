@@ -28,7 +28,6 @@ from .owner_task_action_protocol import runtime_fields, same_runtime
 from .ids import ID_PATTERNS, read_host_uid
 from .owner_action_authorization import action_authorization
 from .owner_access import AccessDenied, OwnerNudgeGrant, VerifiedReader
-from .owner_messages import _GENERATED_ENV
 from .owner_source import admit_source, inspect_source
 
 

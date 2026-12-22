@@ -275,7 +275,7 @@ def test_action_registration_and_independent_grant_through_actual_terminal(activ
 
 
 @pytest.mark.skipif(os.name != "posix", reason="owner local console requires POSIX")
-def test_guided_setup_initial_consent_cancellation_over_real_terminal(tmp_path):
+def test_guided_setup_refuses_a_first_pairing_over_real_terminal(tmp_path):
     root = tmp_path / "data"; root.mkdir()
     directory = tmp_path / "units"; directory.mkdir()
     bootstrap = """import sys
@@ -296,6 +296,8 @@ raise SystemExit(main(sys.argv[1:]))
         "--workspace-issuer", "https://accounts.example.test", "--workspace-origin", "https://plane.example.test",
         "--target-fleet", "shop", "--repository", "example-org/shop", "--install-directory", str(directory),
         "--socket", str(root/"state/owner/owner.sock"))
-    rc, output = _command(root, "setup", [("Native Tailscale control socket", ""), ("Type INITIALIZE", "NO")], args=args, bootstrap=bootstrap)
-    assert rc == 4 and "owner change cancelled" in output
-    assert not (root / "state").exists()
+    rc, output = _command(root, "setup", [], args=args, bootstrap=bootstrap)
+    assert rc == 4 and "pairing now starts from the website's setup" in output
+    # Refused before the first question, and before anything was written or served.
+    assert "Native Tailscale control socket" not in output and "INITIALIZE" not in output
+    assert not (root / "state").exists() and not list(directory.iterdir())

@@ -903,7 +903,12 @@ def test_existing_update_includes_added_native_consumer_in_original_scope(initia
     monkeypatch.setattr(operation, "snapshot_from_plan", lambda *_a, **_k: candidate)
     monkeypatch.setattr(operation, "validate_candidate_consumers", lambda *_, baseline: None if baseline is None else pytest.fail("unexpected conversion baseline"))
     monkeypatch.setattr(operation, "_schema", lambda *_: operation.SQL_SCHEMA_VERSION)
-    added = {"kind": "added", "target": "new.service", "phase": "producers"}
+    # Unavailable stop evidence cannot block preparation or exempt a bot.
+    bot = store.root / "worker"
+    (bot / "data").mkdir(parents=True)
+    (bot / "data/.stopped").symlink_to(".stopped")
+    added = {"kind": "added", "target": "new.service", "phase": "producers",
+             "bot_binding": [str(bot), "worker", str(store.root / "private")]}
     resident = {"target": "existing.service", "manager": "Linux", "installed": [{"path": "/units/existing.service"}]}
     if completed_legacy:
         store.record = {"phase": "done", "request_id": "previous-request",
@@ -925,6 +930,7 @@ def test_existing_update_includes_added_native_consumer_in_original_scope(initia
                                          Path("/python"), "same-request")
     assert result["previous_config"] == "previous"
     assert result["consumers"]["new.service"]["intent"] == added
+    assert result["phase"] == "quiesce" and "stops" not in result["coverage"]
     bound = {**resident, "parking_request": "same-request"}
     assert result["consumers"]["existing.service"]["intent"] == bound
     assert result["scope"] == operation.consumer_scope([bound, added])

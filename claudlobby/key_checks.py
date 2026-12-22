@@ -12,7 +12,8 @@ answers and decides who hears about it; ``credential_check`` runs both.
 - ``rejected``: the provider said the key is not valid.
 - ``lacks_permission``: the key is valid but cannot do what is needed.
 - ``missing``: no level supplies a value, or the value is empty.
-- ``no_answer``: a timeout, a 429, a 5xx, or an open incident at the provider.
+- ``no_answer``: a timeout, a 429, a 5xx, a 403 that is not the provider's own
+  answer, or an open incident at the provider.
 - ``unknown``: any other answer, or a key with no check.
 
 A result can also name *another* value at fault, such as a project number the
@@ -70,6 +71,9 @@ TABLE = Path(__file__).with_name("key_checks.yaml")
 #: One request's ordinary network timeout. A request that outlasts it is
 #: ``no_answer``; there is no limit on the run as a whole.
 TIMEOUT_S = 10
+#: The client name every request carries. Railway's edge refuses Python's
+#: default one before its API reads the key.
+CLIENT_NAME = "key-check"
 #: Requests in flight at once.
 _WORKERS = 4
 _BODY_LIMIT = 1_000_000
@@ -265,7 +269,8 @@ class _Session:
 
         with self._lock:
             self.requests += 1
-        request = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+        request = urllib.request.Request(url, data=body, method=method,
+                                         headers={"User-Agent": CLIENT_NAME, **(headers or {})})
         try:
             with _opener().open(request, timeout=TIMEOUT_S) as reply:
                 return _Reply(reply.status, {k.lower(): v for k, v in reply.headers.items()},
@@ -321,6 +326,11 @@ class _Session:
         if status in lacks_permission:
             if reply.headers.get("x-ratelimit-remaining") == "0" or "retry-after" in reply.headers:
                 return Answer("no_answer", f"HTTP {status}, rate limited")
+            if reply.json() is None and reply.body.strip() != b"null":
+                # Not JSON (``json`` gives None for a JSON null too). The providers
+                # refuse in JSON: plain text or a web page comes from the network in
+                # front of one, which never read the key.
+                return Answer("no_answer", f"HTTP {status}, not the provider's own answer")
             return self.refusal("lacks_permission",
                                 f"HTTP {status}: the key is valid but may not do this", page)
         for code, name in (wrong_value or {}).items():
@@ -748,6 +758,13 @@ def _alert_route(session: _Session, fleet, telegram: dict[str, tuple[str, Answer
                 chosen = {"TELEGRAM_GROUP_CHAT_ID": chat, "TELEGRAM_STATE_DIR": state_dir,
                           TELEGRAM_PLUGIN_TOKEN_VAR: token}
                 return AlertRoute(chat, bot_id, chosen, _telegram_chat(session, token, chat))
+        for bot_id, _state_dir in fit:
+            answer = telegram.get(bot_id, ("", None))[1]
+            if answer is not None and answer.result not in DEFINITE:
+                # Nothing was learned about this bot's token: it may work, and the chat be right.
+                return AlertRoute(chat, None, tiers, Answer(
+                    answer.result, "no bot in the alert chat has a Telegram token that could be "
+                                   f"confirmed; {bot_id}: {answer.detail}"))
         return AlertRoute(chat, None, tiers, Answer(
             "rejected", "no bot in the alert chat has a working Telegram token"
             if fit else "no channel bot of this fleet is in the alert chat"))

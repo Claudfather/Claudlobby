@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 
 from ..activation_state import ActivationError, ActivationRefusal
+from ..caller_markers import ANY_FLEET_SETTING, carries
 
 
 def service_command(root, cli, config):
@@ -70,8 +71,6 @@ def preflight(starts, *, managed=()):
 # instance/session. Context-local state keeps concurrent requests independent.
 _ACTION_PROCESS = ContextVar('owner_action_process', default=None)
 _OWNER_API_OPERATION = ContextVar('owner_api_operation', default=None)
-_ACTION_SELECTORS = ('BOT_ID', 'BOT_NAME', 'BOT_DIR', 'BOT_SERVICE', 'FLEET_ROOT',
-                     'FLEET_NAME', 'CLAUDLOBBY_FLEET', 'CLAUDLOBBY_TIMER_CONTEXT')
 _GIT_ACTION_IDENTITY = ('CLAUDLOBBY_ROOT', 'CLAUDLOBBY_INSTALLATION', 'CLAUDLOBBY_CLI',
                         'CLAUDLOBBY_NATIVE_DIR', 'CLAUDLOBBY_LIBRARY_DIR')
 _ACTION_MARKERS = ('CLAUDLOBBY_ROOT', 'CLAUDLOBBY_RELEASE_ID', 'CLAUDLOBBY_INSTALLATION')
@@ -84,7 +83,7 @@ ACTION_GATE_SETTLE_S = 5
 def _action_context(root, package):
     from .owner_access import AccessDenied
 
-    if any(key in os.environ for key in _ACTION_SELECTORS):
+    if carries(ANY_FLEET_SETTING):
         raise AccessDenied('generated_context_refused')
     if package.installation is None:
         raise AccessDenied('managed_installation_required')
