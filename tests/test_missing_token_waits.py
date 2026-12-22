@@ -118,6 +118,12 @@ def channel_folder_token(tmp_path, bot):
     (tmp_path / "channel" / ".env").write_text("TELEGRAM_BOT_TOKEN=x\n")
 
 
+def token_in_a_channel_folder_an_env_names(tmp_path, bot):
+    channel_folder_token(tmp_path, bot)
+    (tmp_path / "channel").rename(tmp_path / "other")
+    (bot / ".env").write_text(f"TELEGRAM_STATE_DIR={tmp_path}/other\n")
+
+
 def unreadable_channel_file(tmp_path, bot):
     channel_folder_token(tmp_path, bot)
     (tmp_path / "channel" / ".env").chmod(0)
@@ -163,7 +169,8 @@ def named_token(tmp_path, bot):
     (bot / ".env").write_text(f"{GOOD_NAME}=x\n")
 
 
-@pytest.mark.parametrize("case", [named_token, channel_folder_token, plugins_own_name])
+@pytest.mark.parametrize("case", [named_token, channel_folder_token, plugins_own_name,
+                                  token_in_a_channel_folder_an_env_names])
 def test_a_token_that_is_there_is_not_missing(tmp_path, bot, case):
     case(tmp_path, bot)
     assert missing(tmp_path, bot) == "no"
@@ -249,8 +256,8 @@ def test_the_person_is_told_the_token_is_missing_and_what_to_do(cold, monkeypatc
     assert failed["error"]["hint"] == (
         f"in {worker.root / 'runtime/bots/worker/.env'}, give the token to the variable that "
         "telegram.token_env names for worker in fleet.yaml, in place of its empty line if there is one "
-        "(with no token_env there, add one and use host update apply first); then run bot stop worker --now "
-        "and bot start worker")
+        "(with no token_env there, choose a name for it, and once the token is in place add it to fleet.yaml "
+        "and use host update apply); then run bot stop worker --now and bot start worker")
     assert failed["data"]["native_outcome"] == "unknown" and failed["data"]["target"] == worker.native.target
 
 
