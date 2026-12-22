@@ -111,16 +111,14 @@ NAMES=(); while IFS= read -r n; do NAMES+=("$n"); done < <(
     grep -oE '^(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$BOT_DIR/bot.conf" \
     | sed -E 's/^export[[:space:]]+//; s/=$//' | sort -u | grep -vx PATH)
 UNSET_ARGS=(); for n in "${NAMES[@]}"; do UNSET_ARGS+=(-u "$n"); done
+# the check: it prints nothing when every name is gone
+env "${UNSET_ARGS[@]}" bash -c 'for n; do [ -z "${!n+x}" ] || echo "survived: $n"; done' _ "${NAMES[@]}"
 env "${UNSET_ARGS[@]}" bash
 # run the entire exercise inside this shell, including `prepare` itself
 ```
 
-**Check it before trusting it.** Arrays are not exported, so pass the names into the new shell.
-No output means none of them survived:
-
-```bash
-env "${UNSET_ARGS[@]}" bash -c 'for n; do [ -z "${!n+x}" ] || echo "survived: $n"; done' _ "${NAMES[@]}"
-```
+Run the check line from the shell that built the arrays, as above: they are not exported, so
+inside the new shell there is nothing left to check against.
 
 The recipe leaves `PATH` set, so the new shell can still find its commands: `bot.conf` only
 prepends the bot's `tools/` directory to it. Take that entry out of `PATH` by hand.

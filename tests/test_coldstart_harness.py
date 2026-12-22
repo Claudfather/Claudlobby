@@ -356,6 +356,18 @@ class TestPrepareOnlyEmptiesItsOwnTree:
         assert r.returncode != 0 and "did not make it" in r.stderr, r.stderr
         assert (tree / "keep").is_file()
 
+    def test_reap_leaves_what_was_put_where_the_tree_was(self, host, tmp_path):
+        tree = tmp_path / "tree"
+        assert self._prepare(host, tree).returncode == 0
+        r = _call(host, "cmd_reap")
+        assert r.returncode == 0 and not tree.exists(), r.stderr
+        self._filled(tree)
+        r = _call(host, "cmd_reap")
+        assert r.returncode == 0 and "leaving" in r.stdout, r.stdout + r.stderr
+        assert (tree / "keep").is_file()
+        r = self._prepare(host, tree)
+        assert r.returncode != 0 and "did not make it" in r.stderr, r.stderr
+
     @pytest.mark.parametrize(
         "which,reason",
         [
@@ -376,7 +388,7 @@ class TestPrepareOnlyEmptiesItsOwnTree:
             "root": "/",
             "home": f"{host['home']}/",
             "file": str(tmp_path / "file"),
-            "link": str(tmp_path / "link"),
+            "link": f"{tmp_path / 'link'}//",
             "dotdot": f"{tmp_path}/missing/../target",
         }[which]
         r = _call(host, 'check_tree_dir "$1"', path)

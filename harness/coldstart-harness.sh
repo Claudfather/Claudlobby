@@ -284,21 +284,42 @@ preflight() {
 
 # --------------------------------------------------------------------- prepare
 
-# prepare empties its tree directory before exporting into it, so it takes only
-# a path that does not exist yet, an empty directory, or a tree an earlier
-# prepare made. Those are listed in $STATE_DIR/trees by inode and resolved path,
-# so something else later put at the same path is not taken for the tree. A run
-# recorded before that list existed is known by run.env's tree_real.
+# prepare empties its tree directory before exporting into it, and reap deletes
+# the tree. Both take only a tree an earlier prepare made (prepare also a new
+# path or an empty directory). Those are listed in $STATE_DIR/trees by inode and
+# resolved path, so something else later put at the same path is not taken for
+# the tree. The inode is no proof once a tree has been removed by hand: Linux can
+# give it to the next directory. A run recorded before the list existed is known
+# by run.env's tree_real.
 real_dir() { (CDPATH='' cd -P -- "$1" >/dev/null && pwd -P); }
 
 tree_id() { printf '%s %s\n' "$(ls -di "$1" | awk '{print $1}')" "$1"; }
 
+# Takes a resolved path.
+is_own_tree() {
+    if [ -f "$STATE_DIR/trees" ]; then
+        grep -qxF -- "$(tree_id "$1")" "$STATE_DIR/trees"
+    else
+        grep -qxF -- "tree_real=$1" "$STATE_DIR/run.env" 2>/dev/null
+    fi
+}
+
+# Called before the tree is deleted, while it still has its inode. The list is
+# left in place when empty, so that run.env no longer counts.
+forget_tree() {
+    local id
+    id="$(tree_id "$1")"
+    { grep -vxF -- "$id" "$STATE_DIR/trees" 2>/dev/null || true; } > "$STATE_DIR/trees.new"
+    mv "$STATE_DIR/trees.new" "$STATE_DIR/trees"
+}
+
 check_tree_dir() {
-    local dir="$1" real home_real
+    local dir="$1" leaf="$1" real home_real
     [ -n "$dir" ] || die "refusing an empty tree directory"
     # `missing/../x` does not exist until mkdir -p runs, and then names x.
     case "/$dir/" in */../*) die "refusing $dir: give the path without '..'" ;; esac
-    [ ! -L "${dir%/}" ] || die "refusing $dir: it is a symbolic link"
+    while [ "${leaf%/}" != "$leaf" ]; do leaf="${leaf%/}"; done
+    [ ! -L "$leaf" ] || die "refusing $dir: it is a symbolic link"
     [ -e "$dir" ] || return 0
     [ -d "$dir" ] || die "refusing $dir: it is not a directory"
     real="$(real_dir "$dir")" || die "cannot read $dir"
@@ -306,11 +327,7 @@ check_tree_dir() {
     [ "$real" != "/" ] || die "refusing $dir: it is the filesystem root"
     [ "$real" != "$home_real" ] || die "refusing $dir: it is the home directory"
     [ -n "$(ls -A "$dir")" ] || return 0
-    if [ -f "$STATE_DIR/trees" ]; then
-        grep -qxF -- "$(tree_id "$real")" "$STATE_DIR/trees" && return 0
-    elif grep -qxF -- "tree_real=$real" "$STATE_DIR/run.env" 2>/dev/null; then
-        return 0
-    fi
+    is_own_tree "$real" && return 0
     die "refusing $dir: it is not empty and this harness did not make it. Name a new or empty directory, or remove it yourself."
 }
 
@@ -447,8 +464,17 @@ cmd_reap() {
             [ "$dry" -eq 1 ] || printf '%s\n' "$pids" | xargs kill 2>/dev/null || true
         fi
         if [ "$keep_tree" -eq 0 ] && [ -d "$tree" ]; then
-            say "${pfx}remove tree: $tree"
-            [ "$dry" -eq 1 ] || rm -rf "$tree"
+            local real
+            real="$(real_dir "$tree")" || die "cannot read $tree"
+            if [ -L "$tree" ] || ! is_own_tree "$real"; then
+                say "leaving $tree: it is not the tree prepare made"
+            else
+                say "${pfx}remove tree: $tree"
+                if [ "$dry" -eq 0 ]; then
+                    forget_tree "$real"
+                    rm -rf "$tree"
+                fi
+            fi
         fi
     fi
 
