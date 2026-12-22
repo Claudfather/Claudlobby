@@ -216,7 +216,12 @@ def test_only_declared_tokenless_bot_is_exempt(tokenless_fleet):
     manager = fleet.exercise("servers")["servers"]["manager"]
     assert manager["pane"]
     assert fleet("event", "list", "--type", "bridge_down")["items"] == []
+    _t0 = time.time()
     failure = fleet("bot", "start", "worker", expected_error=(6, "unavailable"))
+    print(f"MEASURE bot_start_s={time.time() - _t0:.1f} data={failure}")
+    for _bot in ("worker", "manager"):
+        for _line in bot_log(fleet, _bot, "startup.log").splitlines():
+            print("MEASURE", _bot, _line[:170])
     assert failure["native_outcome"] == "unknown"
     for bot, verdict in (("manager", "BRIDGE_SKIP — no token by design"),
                          ("worker", "BRIDGE_MISSING no_token")):
