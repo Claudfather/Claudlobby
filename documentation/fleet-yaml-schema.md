@@ -72,6 +72,7 @@ fleet:
     <bot-name>:
       name: <display-name>              # OPTIONAL — defaults to dict key
       expertise: [<list>]               # REQUIRED — area(s) of expertise from library/expertise/
+      role: <string>                    # OPTIONAL — what it does, in its GitHub signature
       voice: voices/<file>.md           # OPTIONAL — personality overlay from library/voices/
       mission: <string>                 # OPTIONAL — one-paragraph charter
       reports_to: <bot-name>            # OPTIONAL — organizational reporting metadata
@@ -396,6 +397,52 @@ Available out of the box:
 
 Add new ones by dropping markdown files in `library/expertise/`. Combine: `expertise: [software-engineering, data-engineering]` produces a bot fluent in both.
 
+### `bots.<name>.role`
+
+What the bot does, in a word or a few: `role: reviewer`. One line of text, set per bot. It
+signs the bot's GitHub posts, and is public wherever the bot posts. Without it the bot signs
+as "manager" (the bot `fleet.manager` names) or "worker". It changes no routing or permission.
+
+**The gh wrapper.** Every bot gets a composed `tools/gh` wrapper, ahead of the system `gh`
+on its PATH, and keeps the login it would have without it (an App bot mints its App's token
+per call). What the bot sends with `gh` gets the mention rule: a title, a body, a comment
+given to `close` or `reopen`, a merge or revert message, release notes, `gh api` fields, an
+`--input` document and the strings of a GraphQL mutation (but a file's `path` and `contents`,
+and outside the text fields a string with a `/` and no space, such as a branch),
+read from the command, a file, standard input, `<(…)` or a FIFO. A source read once is not
+read again: `gh` gets the text the wrapper read, changed or not, from a private copy; the
+author's file is never changed. When the copy cannot be written (a full disk), `gh` reads a
+file again, or gets a text from standard input or a pipe on its standard input from memory.
+Two such texts, or a failure of the wrapper with no whole copy of one, send nothing: the
+command fails and says why, since an empty text in its place would erase what a post holds. A
+declared tool named `gh` or `github-signature.json` gives way to the composer's file, and
+`config validate` warns about it (`tool-shadowed`). Since `tools/` comes first on the PATH, a
+declared tool with the name of a program on the computer hides that program from the bot:
+`config validate` warns with the same slug and names the program.
+
+**The signature.** A pull request, issue, comment or review the bot writes with `gh`, with
+`--body`, `--body-file` or the matching `gh api` endpoints, ends in:
+
+```text
+— Laura, reviewer
+<!-- claudlobby:gp_3f9c... -->
+```
+
+The second line is hidden on GitHub. Its ID is random, and the Plane holds a record under it:
+the bot, its open tasks, the repository, the kind of post, the time and the link `gh`
+printed (`gh pr review` prints none; the hidden ID finds that review), never the text. With the same digits, `claudlobby --fleet <fleet> event show ev_3f9c...` reads it. An
+edit keeps the first author's signature, and the record says who made the edit. It is a label,
+not cryptographic proof: anyone can type one. The wrapper never stops a post. What it cannot
+read goes out as `gh` was given it (an editor, a saved draft, an `--input` that is not JSON)
+and what it cannot sign goes out unsigned (`gh pr create --fill` without `--body`,
+`--edit-last`, a body too long to sign); either is one line for the bot, and
+`github_post_sent` carries the reason (`script_error` for a bug). The one exception is the
+text that can no longer reach `gh` whole, above. For a bot with
+`public_write_guard`, a signature line that holds a word of the host's list, or a list that is
+there and cannot be read, leaves the post unsigned; no list, or an empty one, does not. Not
+signed: posts made with the GitHub server's tools, comments given to `close` or `reopen`,
+merge and revert messages, GraphQL mutations and releases.
+
 ### `bots.<name>.voice`
 
 Optional path to a voice overlay (relative to repo root). Voice content gets injected after the persona's H1 but before the rest of the body. Goal: expertise = capability, voice = personality.
@@ -506,23 +553,27 @@ overridable per bot; the merge is per-field, and a bot may opt out of a fleet de
 fleet:
   defaults:
     github_app:
-      slug: my-fleet-app          # App URL slug — with bot_user_id, commits become <slug>[bot]
+      slug: my-fleet-app          # App URL slug — with bot_user_id, commits carry the App's email
       bot_user_id: 1234567        # the App BOT USER id (not the App id); from host github-app setup
       # orgs: [MyOrg]             # optional: route only these orgs via the App
 ```
 
 **What it composes.** An App section in the per-bot `.gitconfig` (`GIT_CONFIG_GLOBAL`): the
 `claudlobby/_runtime_scripts/git-credential-github-app` helper by absolute path, with nothing that stores its tokens (each git connection mints its own), the
-ssh→https `insteadOf` rewrite (App tokens are HTTPS-only), the `<slug>[bot]` commit identity when
-both identity fields are set, and a composed `tools/gh` shim (on PATH ahead of system `gh`) so
-per-call App minting is mechanical.
+ssh→https `insteadOf` rewrite (App tokens are HTTPS-only), the App commit identity when
+both identity fields are set, and per-call minting in the bot's `tools/gh` wrapper (on PATH
+ahead of system `gh`), so a `gh` call uses the App without anyone remembering to.
+
+**The App commit identity** is the bot's name with the App's noreply email
+(`<bot_user_id>+<slug>[bot]@users.noreply.github.com`). GitHub attributes the commit to the App
+by its email, and `git log` says which bot made it.
 
 **Commit identity is PER-ORG when `orgs:` is scoped** (#1300). With `orgs:` declared, the
-`<slug>[bot]` identity applies only in repos whose **remote** is one of those orgs (via a
+App identity applies only in repos whose **remote** is one of those orgs (via a
 `includeIf "hasconfig:remote.*.url:…"` pulling in a sibling `.gitconfig-github-app-id` fragment,
 git ≥ 2.36); every other repo keeps the operator identity from the include. So a bot that
-commits to *both* the App's org and other orgs authors as `<slug>[bot]` on the App's repos and
-as the operator elsewhere — and the App never needs access to those other orgs (their pushes use
+commits to *both* the App's org and other orgs carries the App's email on the App's repos and
+authors as the operator elsewhere — and the App never needs access to those other orgs (their pushes use
 the host default helper). A host-generic App (no `orgs:`) sets the identity globally instead.
 The match is on the raw remote URL across all three spellings (https, `git@github.com:`,
 `ssh://`) and is **case-sensitive** on the org segment — a remote cloned with non-canonical

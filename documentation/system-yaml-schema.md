@@ -383,7 +383,7 @@ preserved. Currently ships:
 | Event | Command | Notes |
 |---|---|---|
 | `PreToolUse` | `claudlobby/_runtime_scripts/bot-vitals.sh` | always active |
-| `PreToolUse` | `claudlobby/_runtime_scripts/gh-mention-guard.sh` | always active — rewrites `@handle` out of GitHub-bound tool calls (#1019) |
+| `PreToolUse` | `claudlobby/_runtime_scripts/gh-mention-guard.sh` | always active, for the GitHub server's tools (`mcp__.*github.*__.*`) — rewrites `@handle` out of their text (#1019); a bot's `tools/gh` wrapper does the same for `gh` |
 | `PostToolUse` | `claudlobby/_runtime_scripts/bot-vitals.sh` | always active |
 
 A fleet disables the whole category with `system_defaults: { hooks: false }`

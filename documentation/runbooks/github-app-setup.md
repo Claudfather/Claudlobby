@@ -126,7 +126,7 @@ revoked key vs clock skew) with a key-fingerprint recipe.
    (`mcp: [github-app]`). See [`../../library/integrations/github-app.md`](../../library/integrations/github-app.md).
 
 4. Apply the reviewed commit with `host update apply FULL_COMMIT` from an operator shell, using the stable installation CLI, and inspect it with `host update status` ([Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)). The composed `.gitconfig`,
-   `bot.conf`, and the `tools/gh` shim reach a running bot only at its next restart.
+   `bot.conf`, and the `tools/gh` wrapper reach a running bot only at its next restart.
 
 ## Choosing the identity: App, operator, or both
 
@@ -138,11 +138,12 @@ Three shapes, from the schema reference
   operator (the existing `git_credentials` / PAT path). App-auth is dormant: declaring nothing
   composes nothing.
 - **App everywhere.** `github_app:` with `slug` + `bot_user_id` and **no** `orgs:`. Every
-  github.com repo the bot touches commits as `<slug>[bot]` and authenticates via the App. Use
+  github.com repo the bot touches commits under the bot's name with the App's email, which
+  GitHub shows as `<slug>[bot]`, and authenticates via the App. Use
   this only when the fleet works solely in orgs the App is installed on — a helper failure has
   nowhere to silently fall back to, which is the point.
 - **App on some orgs, operator on the rest — the mixed case.** `github_app:` with
-  `orgs: [AppOrg]`. Repos whose **remote** is `github.com/AppOrg/*` commit as `<slug>[bot]` via
+  `orgs: [AppOrg]`. Repos whose **remote** is `github.com/AppOrg/*` commit with the App's email via
   the App; **every other repo keeps the operator identity and never touches the App.** This is
   the important one: a fleet can commit to the App's org as the bot and to *your company's* org
   as you, and **the App needs zero permissions on the company org** — those pushes route through
@@ -160,8 +161,8 @@ fleet:
       orgs: [AcmeBot]          # bot identity ONLY on AcmeBot repos
 ```
 
-A commit in an `AcmeBot/*` checkout is authored `acme-bot[bot]`; a commit in an `AcmeCorp/*`
-checkout is authored by the operator (your `.env` PAT / host `gh`). Register the App on
+A commit in an `AcmeBot/*` checkout carries the bot's name and the email of `acme-bot[bot]`; a
+commit in an `AcmeCorp/*` checkout is authored by the operator (your `.env` PAT / host `gh`). Register the App on
 `AcmeBot` only — `AcmeCorp` grants it nothing. Matching is on the repo's remote URL (all three
 spellings: `https`, `git@github.com:`, `ssh://`) and is **case-sensitive** on the org segment,
 so a non-canonically-cased clone (`acmebot` for `AcmeBot`) falls back to the operator.
@@ -188,7 +189,7 @@ root and fleet tiers, not a bot's own values. There is **no single host-level `g
 
 Run these on the host, as the bot would. `git` and `gh` on an App bot resolve the App
 identity automatically (the composed gitconfig routes credentials through the App helper; the
-`tools/gh` shim mints per call).
+`tools/gh` wrapper mints per call).
 
 ```bash
 # 1. The bot can push a branch to a repo the App is installed on.
@@ -210,7 +211,7 @@ token=$(claudlobby host github-app token) && GH_TOKEN=$token gh pr merge --squas
 ```
 
 Then confirm on github.com that the smoke commit shows the **`my-fleet-bot[bot]`** avatar and
-identity, not your personal account. `claudlobby --fleet <fleet> host credentials reconcile`
+account, not your personal one; `git log -1` shows the bot's own name beside the App's email. `claudlobby --fleet <fleet> host credentials reconcile`
 reports declared and resolved App credentials; the hourly key check (or an operator's
 `host credentials check`) tests the App's key: it signs with it, asks GitHub for an
 installation token and reads the installation's repositories (`works`).
@@ -220,7 +221,7 @@ installation token and reads the installation's repositories (`works`).
 The fork this ported from **banned `gh` on the box** because gh's own credential helper (via
 the OS keychain) would shadow the App helper. Claudlobby does **not** need that ban: the
 composed per-bot `.gitconfig` resets the credential-helper list inside bot contexts, and the
-composed `tools/gh` shim (on the bot's PATH ahead of system `gh`) mints an App token per call.
+composed `tools/gh` wrapper (on the bot's PATH ahead of system `gh`) mints an App token per call.
 So `gh` works normally on an App bot and runs as the App identity.
 
 In your own shell, mint per call and never export at boot — the token dies in about an hour.

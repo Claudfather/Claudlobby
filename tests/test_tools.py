@@ -295,10 +295,10 @@ class TestComposeTools:
         assert target.read_text() == original
         assert target.stat().st_mode & 0o777 == 0o755
 
-    def test_no_tools_no_dir(self, tmp_path):
+    def test_no_tools_leaves_only_the_gh_wrapper(self, tmp_path):
         bot, fleet, paths, bot_dir = self._setup(tmp_path, "")
         compose_tools(bot, fleet, paths, bot_dir)
-        assert not (bot_dir / "tools").exists()
+        assert sorted(p.name for p in (bot_dir / "tools").iterdir()) == ["gh", "github-signature.json"]
 
     def test_duplicate_target_raises(self, tmp_path):
         bot, fleet, paths, bot_dir = self._setup(
