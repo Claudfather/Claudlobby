@@ -208,7 +208,7 @@ jobs:
   supported-ubuntu-shard:
     name: supported (ubuntu-latest, py3.10) shard ${{ matrix.group }}
     runs-on: ubuntu-latest
-    # A shard runs about a quarter of the suite, four tests at a time: 9 to 14
+    # A shard runs about a quarter of the suite, four tests at a time: 9 to 16
     # minutes when that was first measured (2026-12-22), by the runner's speed. A
     # hung one still fails here, long before GitHub's six-hour default.
     timeout-minutes: 40
@@ -530,8 +530,8 @@ jobs:
 
   harness:
     runs-on: ubuntu-latest
-    # On #3543 pytest finished in 49m37s, then the 50-minute job expired. That
-    # was one test at a time; two at a time, it has room to spare.
+    # On #3543 pytest finished in 49m37s, then the 50-minute job expired.
+    # Allow time for setup and artifact upload around the full serial run.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -557,8 +557,7 @@ jobs:
             XDG_CONFIG_HOME="$test_scratch/config" XDG_CACHE_HOME="$test_scratch/cache" \
             XDG_STATE_HOME="$test_scratch/state" XDG_DATA_HOME="$test_scratch/data" \
             PLANE_EMIT_DISABLED=1 \
-            .venv/bin/python -m pytest -v -n 2 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
-            -m "harness and not quarantine" \
+            .venv/bin/python -m pytest -v -m "harness and not quarantine" \
             --junitxml=pytest-results.xml 2>&1 | tee pytest.log
           result=${PIPESTATUS[0]}
           printf '%s\n' "$result" > pytest.rc
