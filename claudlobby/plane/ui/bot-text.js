@@ -111,7 +111,11 @@ export function isWebAddress(value) {
 
 // Also refuses hidden characters, and a site whose name the browser would change, such as one in look-alike letters.
 export function opensAsShown(value) {
-  return isWebAddress(value) && !hasHidden(value) && value.toLowerCase().startsWith(new URL(value).origin);
+  if (!isWebAddress(value) || hasHidden(value)) return false;
+  const { origin, protocol } = new URL(value);
+  // The whole site name has to match. Only A to Z are lowered: toLowerCase() would also turn a Kelvin sign into a k.
+  const shown = /^https?:\/\/[^/?#]*/i.exec(value)[0].replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  return shown === origin || shown === origin + (protocol === "https:" ? ":443" : ":80");
 }
 
 export function webLink(document, value) {

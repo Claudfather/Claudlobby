@@ -1747,9 +1747,10 @@ test('broken formatting is shown as typed and never nests or runs past its line'
 
 test('very long lines are kept whole and drawn without stalling', () => {
   const started = performance.now();
-  for (const text of ['x'.repeat(200000), '**a'.repeat(50000), '`'.repeat(200001), '- ' + 'y'.repeat(200000)])
+  const long = 'one two '.repeat(25000);
+  for (const [text, shown] of [[long, long], ['- ' + long, long], ['**a'.repeat(50000), 'a'.repeat(50000)], ['`'.repeat(200001), '`'.repeat(200001)]])
     for (const options of [undefined, {asSent: true}])
-      assert.equal(message(text, options).textContent.replaceAll('*', '').length, text.replaceAll('*', '').length - (text[0] === '-' ? 2 : 0));
+      assert.ok(message(text, options).textContent === shown, `${text.slice(0, 12)}… is drawn exactly`);
   // A bullet, a long run of spaces, then a character that ends the pattern's match.
   const spaces = '- ' + ' '.repeat(200000) + 'a\u2028b';
   assert.equal(message(spaces, {asSent: true}).textContent, spaces);
@@ -1798,7 +1799,7 @@ test('plain text is one isolated element holding the words, whatever they are', 
 
 test('an address is a link only when it opens the site it shows', () => {
   const link = value => webLink(mdDocument(), value);
-  for (const value of ['https://example.com', 'https://example.com/a?b=1&c=%3Cx%3E#d', 'HTTP://Example.com/A', 'https://example.com:8443/', 'https://example.com:443/']) {
+  for (const value of ['https://example.com', 'https://example.com/a?b=1&c=%3Cx%3E#d', 'HTTP://Example.com/A', 'https://example.com:8443/', 'https://example.com:443/', 'http://example.com:80', 'https://example.com?q=https://example.invalid']) {
     const el = link(value);
     assert.deepEqual([el.tag, el.href, el.target, el.rel, el.textContent], ['a', value, '_blank', 'noopener noreferrer', value]);
   }
@@ -1812,7 +1813,9 @@ test('an address is a link only when it opens the site it shows', () => {
   // These pass the page's older check, but show one site and open another, or hide part of the address.
   for (const [value, shown] of [['https://ex\u0430mple.com/', 'https://ex\u0430mple.com/'], ['https://\uFF45xample.com/', 'https://\uFF45xample.com/'],
     ['https://exam\u00ADple.com/', 'https://exam[U+00AD]ple.com/'], ['https://example.com/\u202Etxt.exe', 'https://example.com/[U+202E]txt.exe'],
-    ['https://example.com/e\u0301\u0302\u0303', 'https://example.com/e\u0301\u0302[U+0303]'], ['https://example.com%2einvalid/', 'https://example.com%2einvalid/'], ['https://2130706433/', 'https://2130706433/']]) {
+    ['https://example.com/e\u0301\u0302\u0303', 'https://example.com/e\u0301\u0302[U+0303]'], ['https://example.com%2einvalid/', 'https://example.com%2einvalid/'],
+    ['https://\u212A.example.com/', 'https://\u212A.example.com/'], ['https://example.com%C2%AD/', 'https://example.com%C2%AD/'],
+    ['https:///example.com/', 'https:///example.com/'], ['https://example.com:/', 'https://example.com:/'], ['https://2130706433/', 'https://2130706433/']]) {
     assert.deepEqual([isWebAddress(value), opensAsShown(value)], [true, false], value);
     assert.deepEqual([link(value).tag, link(value).textContent], ['bdi', shown]);
   }
