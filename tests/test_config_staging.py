@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
+import hashlib
+import io
 import json
 import os
 import re
@@ -14,10 +17,10 @@ import shutil
 import pytest
 
 from claudlobby import composer, config, config_staging, context, env_tiers, releases
-from claudlobby.config_plan import PlanError, read_rendered
-from claudlobby.active_config import snapshot_from_plan
+from claudlobby.config_plan import ConfigInputChanged, ConfigPlanBuilder, PlanError, read_rendered
+from claudlobby.active_config import _fingerprint, snapshot_from_plan
 from claudlobby.installation import Installation
-from claudlobby.config_units import current_git_declarations, staged_git_declarations
+from claudlobby.config_units import _compare_staged_git_units, current_git_declarations, staged_git_declarations
 from claudlobby.paths import Paths
 from tests.package_fixtures import source_package
 
@@ -236,6 +239,99 @@ def test_stage_validates_and_renders_retained_bytes_when_authoring_changes_durin
     assert b"export MANAGER_TMUX=primary-manager\n" in worker_conf
 
 
+@pytest.mark.parametrize("projects", [None, b"projects: {}\n"])
+def test_staged_guards_and_provenance_use_captured_declarations(staging_case, monkeypatch, projects):
+    """A concurrent save can be undone before the final freshness check."""
+    case = staging_case
+    manifest, registry = case.paths.fleet_yaml, case.paths.projects_yaml
+    original = manifest.read_bytes()
+    if projects is not None:
+        registry.write_bytes(projects)
+    validate = config_staging.validate
+    reopened = []
+    real_open = io.open
+
+    def observe_open(file, mode="r", *args, **kwargs):
+        if isinstance(file, (str, Path)) and Path(file) in (manifest, registry) and "r" in mode:
+            reopened.append(file)
+        return real_open(file, mode, *args, **kwargs)
+
+    def edit_after_validation(*args, **kwargs):
+        result = validate(*args, **kwargs)
+        manifest.write_bytes(original.replace(b"primary-worker", b"other-worker")
+                             .replace(b"primary-human", b"other-human"))
+        if projects is None:
+            registry.write_bytes(b"projects: {}\n")
+        else:
+            registry.unlink()
+        # Both Path.open and the provenance hasher's built-in open.
+        patch.setattr(io, "open", observe_open)
+        patch.setattr("builtins.open", observe_open)
+        return result
+
+    builder = ConfigPlanBuilder(case.root, effects={})
+    with monkeypatch.context() as patch:
+        patch.setattr(config_staging, "validate", edit_after_validation)
+        config_staging._render_configuration(
+            [case.paths], builder, root=case.root, package=case.package,
+            log=lambda message: None, validation_warning=None, declaration_edit=None)
+    with pytest.raises(ConfigInputChanged, match="input changed"):
+        builder.freeze(case.package.source_revision)
+    assert not (case.root / "state/update-work/render").exists()
+    manifest.write_bytes(original)
+    if projects is None:
+        registry.unlink()
+    else:
+        registry.write_bytes(projects)
+    plan = builder.freeze(case.package.source_revision)
+    changes = _changes(plan)
+    host = case.root / "runtime/_host"
+    assert plan.content(changes[host / "bot-handles"]) == b"primary-manager\nprimary-worker\n"
+    assert plan.content(changes[host / "mention-allowlist"]) == b"primary-human\n"
+    files = json.loads(plan.content(changes[case.paths.runtime / "composed.json"]))["files"]
+    for path, content in ((manifest, original), (registry, projects)):
+        assert files[path.name] == {"path": str(path), "present": content is not None,
+                                    "sha256": hashlib.sha256(content).hexdigest() if content is not None else None}
+    assert reopened == []
+    plan.check_fresh()
+
+
+def test_template_cannot_change_an_aliased_host_allowlist(staging_case):
+    case = staging_case
+    manifest = case.paths.fleet_yaml
+    captured = (manifest.read_text().replace("mention_allowlist: [primary-human]",
+                                             "mention_allowlist: &shared [stage-skill]")
+                .replace("channels: []", "channels: []\n    skills: *shared"))
+    manifest.write_text(captured)
+    _write(case.paths.overlay_templates / "claude.md.j2",
+           "{% set _ = fleet.defaults.skills.append('temporary') %}{{ fleet.defaults.skills | join(',') }}")
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    changes = _changes(plan)
+    assert b"temporary" in plan.content(changes[case.paths.bot_runtime("primary-worker") / "CLAUDE.md"])
+    assert plan.content(changes[case.root / "runtime/_host/mention-allowlist"]) == b"stage-skill\n"
+    assert manifest.read_text() == captured
+    plan.check_fresh()
+
+
+def test_host_guards_include_the_reviewed_replacement(staging_case):
+    case = staging_case
+    _publish_mission_snapshot(case)
+    shutil.rmtree(case.root / "state/update-work/render")
+    manifest = case.paths.fleet_yaml
+    original = manifest.read_bytes()
+    replacement = original.replace(b"primary-worker", b"reviewed-worker").replace(
+        b"primary-human", b"reviewed-human")
+    plan = config_staging.render_git_configuration(
+        [case.paths], revision=case.package.source_revision,
+        declaration_edit=(manifest, original, replacement))
+    changes = _changes(plan)
+    host = case.root / "runtime/_host"
+    assert plan.content(changes[host / "bot-handles"]) == b"primary-manager\nreviewed-worker\n"
+    assert plan.content(changes[host / "mention-allowlist"]) == b"reviewed-human\n"
+    assert manifest.read_bytes() == original
+    plan.check_fresh()
+
+
 @pytest.mark.parametrize("line", ["agent_cli: codex", "runtime: codex"])
 def test_stage_refuses_a_bot_declared_to_run_a_cli_with_no_adapter(staging_case, line):
     """#2145: `config plan` stages only what `validate` passes. `agent_cli: codex`
@@ -277,6 +373,410 @@ def test_staged_fleet_job_declared_dormant_is_not_enrollment_authority(staging_c
         jobs = [item for _declaration, item in _units(staging_case, plan, platform)
                 if "weekly-worker-restart" in item["source"]]
         assert jobs and all(item["enroll"] is False for item in jobs)
+
+
+@pytest.fixture
+def unit_publication(staging_case):
+    """Retain the published snapshot and remove the fixture's old render. No live files exist."""
+    case = staging_case
+    first = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    current = snapshot_from_plan(first, case.package.installation, first.revision)
+    timers = _files(first, _changes(first)[case.paths.runtime_fleet / "timers"])
+    shutil.rmtree(first.directory)
+    paths = replace(case.paths, package=replace(case.package, source_revision="b" * 40))
+    return paths, current, timers
+
+
+@pytest.mark.parametrize("edit", ["enroll", "remove"])
+def test_staged_unit_comparison_includes_dormant_jobs_and_membership(unit_publication, monkeypatch, edit):
+    paths, current, _ = unit_publication
+    defaults = deepcopy(config._load_system_defaults())
+    jobs = defaults["defaults"]["jobs"]
+    if edit == "enroll":
+        jobs["weekly-worker-restart"]["enroll"] = True
+    else:
+        del jobs["weekly-worker-restart"]
+    monkeypatch.setattr(config, "_load_system_defaults", lambda: defaults)
+    plan = config_staging.render_git_configuration([paths], revision=paths.package.source_revision)
+    candidate = snapshot_from_plan(plan, paths.package.installation, plan.revision)
+    assert current["fleets"] == candidate["fleets"]
+    for platform in ("Linux", "Darwin"):
+        before = [item for item in current["units"] if item["platform"] == platform]
+        after = [item for item in candidate["units"] if item["platform"] == platform]
+        dormant = [item for item in before if "weekly-worker-restart" in item["source"]]
+        assert dormant and all(item["enroll"] is False for item in dormant)
+        # In the enrollment case even the native file digests are unchanged.
+        assert after == [dict(item, enroll=True) if item in dormant else item
+                         for item in before if edit == "enroll" or item not in dormant]
+        assert _compare_staged_git_units(current, plan, platform, installation=paths.package.installation,
+                                         current_fingerprint=current["fingerprint"],
+                                         render_fingerprint=plan.fingerprint) == "changed"
+
+
+@pytest.mark.parametrize("platform", ["Linux", "Darwin"])
+def test_staged_unit_comparison_requires_both_members_of_a_job_family(staging_case, platform):
+    case = staging_case
+    installation = case.package.installation
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    current = snapshot_from_plan(plan, installation, plan.revision)
+
+    def compare(snapshot, staged):
+        return _compare_staged_git_units(snapshot, staged, platform, installation=installation,
+                                         current_fingerprint=snapshot["fingerprint"],
+                                         render_fingerprint=staged.fingerprint)
+
+    assert any(row["scope"] == "host" and row["admission"] and row["admission"]["mode"] == "exec"
+               for row in current["units"])
+    assert compare(current, plan) == "same"
+    partial = deepcopy(plan)
+    members = {Path(row["source"]).suffix: row for row in partial.effects["units"] if row["platform"] == platform
+               and Path(row["source"]).stem == "com.primary.weekly-worker-restart"}
+    for row in members.values():
+        assert row["enroll"] is False
+        row["enroll"] = True
+    assert compare(current, partial) == "unknown"
+    for row in members.values():
+        row["enroll"] = False
+
+    # On Linux drop only the timer first, then also its service.
+    files = _changes(partial)[case.paths.runtime_fleet / "timers"].after["files"]
+    for suffix in ((".timer", ".service") if platform == "Linux" else (".plist",)):
+        row = members[suffix]
+        partial.effects["units"].remove(row)
+        del files[Path(row["source"]).name]
+        incomplete = snapshot_from_plan(partial, installation, partial.revision)
+        assert compare(current, partial) == "unknown"
+        assert compare(incomplete, plan) == "unknown"
+        assert compare(incomplete, partial) == "unknown"
+
+
+def test_staged_unit_comparison_uses_the_placed_schedule_for_one_platform(unit_publication, monkeypatch):
+    paths, current, before = unit_publication
+    original = composer._calendar_seconds
+
+    def moved(schedules, slot):
+        seconds = original(schedules, slot)
+        if "keepalive" in seconds:
+            seconds["keepalive"] = (seconds["keepalive"] + 1) % 60
+        return seconds
+
+    monkeypatch.setattr(composer, "_calendar_seconds", moved)
+    plan = config_staging.render_git_configuration([paths], revision=paths.package.source_revision)
+    after = _files(plan, _changes(plan)[paths.runtime_fleet / "timers"])
+    timer = "com.primary.keepalive.timer"
+    assert before["com.primary.keepalive.plist"] == after["com.primary.keepalive.plist"]
+    assert [line for line in before[timer].splitlines() if line.startswith(b"OnCalendar=")] != [
+        line for line in after[timer].splitlines() if line.startswith(b"OnCalendar=")]
+    for platform, expected in (("Linux", "changed"), ("Darwin", "same")):
+        assert _compare_staged_git_units(current, plan, platform, installation=paths.package.installation,
+                                         current_fingerprint=current["fingerprint"],
+                                         render_fingerprint=plan.fingerprint) == expected
+
+
+def test_staged_unit_comparison_requires_complete_pinned_evidence(staging_case):
+    case = staging_case
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    current = snapshot_from_plan(plan, case.package.installation, plan.revision)
+
+    def compare(snapshot, platform="Darwin", *, render_pin=plan.fingerprint):
+        return _compare_staged_git_units(snapshot, plan, platform, installation=case.package.installation,
+                                         current_fingerprint=snapshot["fingerprint"], render_fingerprint=render_pin)
+
+    current["units"].reverse()
+    assert compare(current) == "unknown"  # stale publication fingerprint
+    current["fingerprint"] = _fingerprint(current)
+    assert compare(current) == "same"
+    assert compare(current, "unsupported") == compare(current, render_pin="0" * 64) == "unknown"
+    rows = current["units"]
+    unit = next(item for item in rows if item["platform"] == "Darwin")
+    for patch in ({"units": []}, {"units": rows + [unit]}, {"units": [item for item in rows if item != unit]},
+                  {"installation": "/other"}, {"units": [dict(unit, enroll="private-sentinel")]}):
+        bad = {**current, **patch}
+        bad["fingerprint"] = _fingerprint(bad)
+        assert compare(bad) == "unknown"
+    (plan.directory / "files" / unit["sha256"]).write_bytes(b"private-sentinel")
+    assert compare(current) == "unknown"
+
+
+@pytest.mark.parametrize("platform", ["Linux", "Darwin"])
+def test_staged_unit_comparison_requires_owned_empty_host_tree(staging_case, platform):
+    case = staging_case
+    case.paths.fleet_yaml.unlink()
+    installation = case.package.installation
+    timers = case.root / "runtime/_host/timers"
+    jobs = {name: {"enroll": False} for name in config.load_host_jobs()}
+
+    def render(revision):
+        _write(config.host_override_path(), json.dumps({"host": {"jobs": jobs}}))
+        package = replace(case.package, source_revision=revision)
+        return config_staging.render_git_configuration([], revision=revision, root=case.root, package=package)
+
+    def compare(snapshot, plan):
+        return _compare_staged_git_units(snapshot, plan, platform, installation=installation,
+                                         current_fingerprint=snapshot["fingerprint"],
+                                         render_fingerprint=plan.fingerprint)
+
+    first = render("a" * 40)
+    current = snapshot_from_plan(first, installation, first.revision)
+    assert current["fleets"] == {} and current["units"] == []
+    assert _files(first, _changes(first)[timers]) == {}
+    shutil.rmtree(first.directory)
+    empty = render("b" * 40)
+    assert compare(current, empty) == "same"
+    missing = replace(empty, changes=tuple(c for c in empty.changes if c.target != str(timers)))
+    assert compare(current, missing) == "unknown"
+    assert compare(snapshot_from_plan(missing, installation, missing.revision), empty) == "unknown"
+
+    shutil.rmtree(empty.directory)
+    jobs["plane-host-probe"]["enroll"] = True
+    added = render("c" * 40)
+    assert compare(current, added) == "changed"
+    enrolled = snapshot_from_plan(added, installation, added.revision)
+    assert compare(enrolled, added) == "same"
+
+    def assert_conflict(plan):
+        conflict = snapshot_from_plan(plan, installation, plan.revision)
+        assert compare(conflict, added) == "unknown"
+        assert compare(enrolled, plan) == "unknown"
+        assert compare(conflict, plan) == "unknown"
+
+    # A host never writes fleet manifests, even for a disabled job.
+    stem = Path(enrolled["units"][0]["source"]).stem
+    for name in ("DORMANT", "BRIEFING_EXPECTED"):
+        stale = deepcopy(added)
+        content = composer._timers_manifest_text(name, {stem}).encode()
+        digest = hashlib.sha256(content).hexdigest()
+        (stale.directory / "files" / digest).write_bytes(content)
+        _changes(stale)[timers].after["files"][name] = {"mode": 0o644, "sha256": digest}
+        assert_conflict(stale)
+    dormant = deepcopy(added)
+    for unit in dormant.effects["units"]:
+        unit["enroll"] = False
+    assert_conflict(dormant)
+
+    # Dropping one platform's declarations and files cannot prove an empty host.
+    partial = snapshot_from_plan(added, installation, added.revision)
+    files = next(o["state"]["files"] for o in partial["owned_outputs"] if o["target"] == str(timers))
+    for unit in partial["units"]:
+        if unit["platform"] == platform:
+            del files[Path(unit["source"]).name]
+    partial["units"] = [unit for unit in partial["units"] if unit["platform"] != platform]
+    partial["fingerprint"] = _fingerprint(partial)
+    assert compare(partial, added) == "unknown"
+
+
+@pytest.mark.parametrize("platform", ["Linux", "Darwin"])
+def test_staged_unit_comparison_requires_every_timer_tree_with_other_units_present(staging_case, tmp_path, platform):
+    case = staging_case
+    installation = case.package.installation
+    # The primary fleet writes both manifests with headers only.
+    enrolled = {name: {"enroll": True} for name in config._load_system_defaults()["defaults"]["jobs"]}
+    case.paths.fleet_yaml.write_text(case.paths.fleet_yaml.read_text().replace(
+        "channels: []", f"channels: []\n    jobs: {json.dumps(enrolled)}"))
+    external = _fleet(case.root, tmp_path / "vault/fleets/other", "other", case.package)
+    original = external.fleet_yaml.read_text()
+    authored = original.replace("channels: []", """channels: []
+    jobs:
+      keepalive: {enroll: false}
+      extra: {enroll: false, script: "$CLAUDLOBBY_NATIVE_DIR/keepalive-all.sh"}""")
+    external.fleet_yaml.write_text(
+        authored + '      briefing: {slots: {morning: "*-*-* 08:30:00", evening: "*-*-* 17:30:00"}}\n'
+        '  sweep: {enabled: true, owner_bot: other-worker, repos: [example/project]}\n')
+    jobs = {name: {"enroll": False} for name in config.load_host_jobs()}
+    _write(config.host_override_path(), json.dumps({"host": {"jobs": jobs}}))
+    plan = config_staging.render_git_configuration([case.paths, external], revision=case.package.source_revision)
+    current = snapshot_from_plan(plan, installation, plan.revision)
+    host = case.root / "runtime/_host/timers"
+    assert _files(plan, _changes(plan)[host]) == {}
+
+    def compare(snapshot, staged):
+        return _compare_staged_git_units(snapshot, staged, platform, installation=installation,
+                                         current_fingerprint=snapshot["fingerprint"],
+                                         render_fingerprint=staged.fingerprint)
+
+    def assert_incomplete(missing):
+        incomplete = snapshot_from_plan(missing, installation, missing.revision)
+        assert compare(current, missing) == "unknown"
+        assert compare(incomplete, plan) == "unknown"
+        assert compare(incomplete, missing) == "unknown"
+
+    assert compare(current, plan) == "same"
+    bot_file = next(Path(row["source"]) for row in current["units"]
+                    if row["platform"] == platform and row["bot"] == "other-worker")
+    template = external.runtime_fleet / "timers" / composer.job_failed_template("com.other")
+    for target in (bot_file, template):
+        dormant = deepcopy(plan)
+        for row in dormant.effects["units"]:
+            if Path(row["source"]).with_suffix("") == target.with_suffix(""):
+                row["enroll"] = False
+        assert_incomplete(dormant)
+
+    for target in (host, case.paths.runtime_fleet / "timers", template.parent, bot_file, template):
+        # Remove one tree or file and its matching declarations.
+        units = [row for row in plan.effects["units"] if not Path(row["source"]).is_relative_to(target)]
+        missing = replace(plan, effects={**plan.effects, "units": units},
+                          changes=tuple(c for c in plan.changes if c.target != str(target)))
+        if target == template:
+            missing = deepcopy(missing)
+            del _changes(missing)[template.parent].after["files"][template.name]
+        assert_incomplete(missing)
+
+    # Leave the declarations intact and omit one complete family at a time.
+    morning = "com.other.briefing-other-worker-morning"
+    for stem in (morning, "com.other.code-audit-sweep", "com.other.keepalive", "com.other.extra",
+                 "com.other.weekly-worker-restart"):
+        missing = deepcopy(plan)
+        files = _changes(missing)[template.parent].after["files"]
+        assert morning.encode() in missing.blob(files["BRIEFING_EXPECTED"]["sha256"])
+        assert all(key in missing.blob(files["DORMANT"]["sha256"])
+                   for key in (b"com.other.keepalive", b"com.other.weekly-worker-restart"))
+        for suffix in (".service", ".timer", ".plist"):
+            del files[stem + suffix]
+        missing.effects["units"] = [row for row in plan.effects["units"] if Path(row["source"]).stem != stem]
+        assert_incomplete(missing)
+
+    primary = case.paths.runtime_fleet / "timers"
+    assert all(row["enroll"] for row in current["units"] if row["fleet"] == "primary")
+    # Both enrollment directions can contradict the frozen override even
+    # when every row agrees with its siblings and the updated manifest.
+    for directory, stem in ((primary, "com.primary.keepalive"), (template.parent, "com.other.keepalive")):
+        wrong = deepcopy(plan)
+        for row in wrong.effects["units"]:
+            if Path(row["source"]).stem == stem:
+                row["enroll"] = not row["enroll"]
+        dormant = {Path(row["source"]).stem for row in wrong.effects["units"]
+                   if Path(row["source"]).parent == directory and not row["enroll"]}
+        content = composer._timers_manifest_text("DORMANT", dormant).encode()
+        digest = hashlib.sha256(content).hexdigest()
+        (wrong.directory / "files" / digest).write_bytes(content)
+        _changes(wrong)[directory].after["files"]["DORMANT"]["sha256"] = digest
+        assert_incomplete(wrong)
+
+    for name in ("DORMANT", "BRIEFING_EXPECTED"):
+        for directory in (primary, template.parent):
+            missing = deepcopy(plan)
+            del _changes(missing)[directory].after["files"][name]
+            assert_incomplete(missing)
+        # A real, intact blob with the wrong membership is still incomplete.
+        wrong = deepcopy(plan)
+        _changes(wrong)[template.parent].after["files"][name] = _changes(plan)[primary].after["files"][name]
+        assert_incomplete(wrong)
+        blob = plan.directory / "files" / _changes(plan)[template.parent].after["files"][name]["sha256"]
+        original_bytes = blob.read_bytes()
+        blob.write_bytes(b"truncated")
+        assert compare(current, plan) == "unknown"
+        blob.write_bytes(original_bytes)
+
+    # Real job removal and roster changes have complete evidence on both sides.
+    shutil.rmtree(plan.directory)
+    external.fleet_yaml.write_text(original)
+    removed = config_staging.render_git_configuration([case.paths, external], revision=case.package.source_revision)
+    assert "com.other.extra.timer" not in _changes(removed)[template.parent].after["files"]
+    assert compare(current, removed) == "changed"
+    after_removal = snapshot_from_plan(removed, installation, removed.revision)
+    shutil.rmtree(removed.directory)
+    external.fleet_yaml.write_text(original + "    extra-worker: {expertise: [stage-role]}\n")
+    added = config_staging.render_git_configuration([case.paths, external], revision=case.package.source_revision)
+    assert compare(after_removal, added) == "changed"
+
+
+@pytest.mark.parametrize("timers, inherited", [(False, False), (True, False), (True, True)])
+def test_staged_unit_comparison_sweep_can_share_a_default_basename(staging_case, monkeypatch, timers, inherited):
+    case = staging_case
+    defaults = deepcopy(config._load_system_defaults())
+    jobs = {"code-audit-sweep": {"script": "$CLAUDLOBBY_NATIVE_DIR/code-audit-sweep.sh"}}
+    if inherited:
+        jobs["code-audit-sweep"]["enroll"] = True
+    defaults["defaults"]["jobs"] = jobs if inherited else {}
+    monkeypatch.setattr(config, "_load_system_defaults", lambda: defaults)
+    manifest = case.paths.fleet_yaml
+    source = manifest.read_text().replace("system_defaults:\n", f"system_defaults:\n    timers: {timers}\n")
+    if not inherited:
+        source = source.replace("channels: []", f"channels: []\n    jobs: {json.dumps(jobs)}")
+    manifest.write_text(source + "  sweep: {enabled: true, owner_bot: primary-worker, repos: [example/project]}\n")
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    directory = case.paths.runtime_fleet / "timers"
+    files = _changes(plan)[directory].after["files"]
+    assert {name for name in files if name.endswith(".timer")} == {"com.primary.code-audit-sweep.timer"}
+    assert ("DORMANT" in files) == timers
+    wrong = deepcopy(plan)
+    if timers:
+        del _changes(wrong)[directory].after["files"]["DORMANT"]
+    else:
+        for row in wrong.effects["units"]:
+            if Path(row["source"]).stem == "com.primary.code-audit-sweep":
+                row["enroll"] = False
+    _assert_unit_conflict(case, plan, wrong)
+
+
+def _assert_unit_conflict(case, plan, wrong):
+    current = snapshot_from_plan(plan, case.package.installation, plan.revision)
+    conflict = snapshot_from_plan(wrong, case.package.installation, wrong.revision)
+
+    def compare(snapshot, staged, platform):
+        return _compare_staged_git_units(snapshot, staged, platform, installation=case.package.installation,
+                                         current_fingerprint=snapshot["fingerprint"],
+                                         render_fingerprint=staged.fingerprint)
+
+    for platform in ("Linux", "Darwin"):
+        assert compare(current, plan, platform) == "same"
+        assert compare(current, wrong, platform) == "unknown"
+        assert compare(conflict, plan, platform) == "unknown"
+        assert compare(conflict, wrong, platform) == "unknown"
+
+
+@pytest.mark.parametrize("disabled", [None, "enabled", "timers"])
+def test_staged_unit_comparison_respects_explicit_job_eligibility(staging_case, disabled):
+    case = staging_case
+    manifest = case.paths.fleet_yaml
+    # A singleton never gets manager-checkin, even if explicitly armed.
+    source = manifest.read_text().split("    primary-worker:\n")[0]
+    if disabled:
+        source = source.replace("system_defaults:\n", f"system_defaults:\n    {disabled}: false\n")
+    manifest.write_text(source.replace(
+        "channels: []", "channels: []\n    jobs: {manager-checkin: {enroll: true}, keepalive: {enroll: false}}"))
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    directory = case.paths.runtime_fleet / "timers"
+    files = _changes(plan)[directory].after["files"]
+    assert "com.primary.manager-checkin.timer" not in files
+    assert ("com.primary.keepalive.timer" in files) == (disabled is None)
+
+    # Move a real resident pair under fleet ownership, preserving its bytes and bindings.
+    wrong = deepcopy(plan)
+    changes = _changes(wrong)
+    fleet_files = changes[directory].after["files"]
+    resident = config.host_unit_name("plane-view")
+    for row in wrong.effects["units"]:
+        source = Path(row["source"])
+        if source.stem == resident:
+            fleet_files[source.name] = changes[source.parent].after["files"].pop(source.name)
+            row.update(source=str(directory / source.name), scope="fleet", fleet="primary")
+    assert {resident + ".service", resident + ".plist"} <= fleet_files.keys()
+    _assert_unit_conflict(case, plan, wrong)
+
+
+def test_staged_unit_comparison_rejects_dormant_manager_checkin_for_singleton(staging_case, monkeypatch):
+    case = staging_case
+    installation = case.package.installation
+    manifest = case.paths.fleet_yaml
+    manifest.write_text(manifest.read_text().split("    primary-worker:\n")[0])
+    # Simulate a producer that kept the complete dormant family after losing its worker.
+    with monkeypatch.context() as patch:
+        patch.setattr(composer, "LEAF_MANAGER_GATED_JOBS", frozenset())
+        stale = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    files = _files(stale, _changes(stale)[case.paths.runtime_fleet / "timers"])
+    assert b"com.primary.manager-checkin" in files["DORMANT"]
+    retained = snapshot_from_plan(stale, installation, stale.revision)
+
+    def assert_conflict(plan):
+        for platform in ("Linux", "Darwin"):
+            assert _compare_staged_git_units(retained, plan, platform, installation=installation,
+                                             current_fingerprint=retained["fingerprint"],
+                                             render_fingerprint=plan.fingerprint) == "unknown"
+
+    assert_conflict(stale)
+    shutil.rmtree(stale.directory)
+    assert_conflict(config_staging.render_git_configuration([case.paths], revision=case.package.source_revision))
 
 
 def test_stage_renders_bots_timers_and_host_guards_without_live_writes(staging_case):
@@ -400,6 +900,11 @@ def test_stage_refuses_incomplete_timer_compose_before_replacing_live_tree(
     plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
     staged = _files(plan, _changes(plan)[live])
     assert "com.primary.keepalive.timer" not in staged
+    assert composer.job_failed_template("com.primary") not in staged
+    current = snapshot_from_plan(plan, case.package.installation, plan.revision)
+    assert _compare_staged_git_units(current, plan, "Linux", installation=case.package.installation,
+                                     current_fingerprint=current["fingerprint"],
+                                     render_fingerprint=plan.fingerprint) == "same"
     assert _tree(live) == before
 
 
@@ -458,6 +963,221 @@ def test_each_skill_link_beside_its_directory_resolves_in_a_bot_copy(staging_cas
     assert checked, "no skill links a file beside its own directory, so this checked nothing"
     assert outside == [("bootstrap/SKILL.md", "../../../documentation/getting-started.md")] * 2, (
         f"a link out of library/skills/ names nothing in a bot's copy (#2633): {outside}")
+
+
+@pytest.mark.parametrize("edit", ["bytes", "mode", "membership", "partial"])
+def test_skill_copy_uses_the_files_and_modes_it_fingerprinted(staging_case, monkeypatch, edit):
+    """A save and restore between capture and freeze must never reach a bot."""
+    case = staging_case
+    skills = case.root / "library/skills"
+    source = skills / "stage-skill"
+    item = source / "scripts/run.sh"
+    extra = source / "scripts/transient"
+    if edit == "partial":
+        source = item = _write(skills / "_shared.md", "Shared steps.\n")
+        item.chmod(0o600)
+    captured, mode = item.read_bytes(), item.stat().st_mode & 0o777
+    record, stage = ConfigPlanBuilder.input, ConfigPlanBuilder.tree
+    pending = False
+    copies = 0
+
+    def save_after_capture(builder, path, **kwargs):
+        nonlocal pending
+        result = record(builder, path, **kwargs)
+        if path == source:
+            pending = True
+            if edit == "bytes":
+                item.write_bytes(b"#!/bin/sh\necho changed\n")
+            elif edit == "membership":
+                extra.write_bytes(b"transient")
+            else:
+                item.chmod(0o700)
+        return result
+
+    def restore_before_freeze(builder, target, files):
+        nonlocal pending, copies
+        if pending:
+            item.write_bytes(captured)
+            item.chmod(mode)
+            extra.unlink(missing_ok=True)
+            pending = False
+            copies += 1
+        stage(builder, target, files)
+
+    monkeypatch.setattr(ConfigPlanBuilder, "input", save_after_capture)
+    monkeypatch.setattr(ConfigPlanBuilder, "tree", restore_before_freeze)
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    assert copies == (2 if edit == "partial" else 1)
+    plan.check_fresh()
+    change = _skills_copy(case, plan)
+    name = item.relative_to(skills).as_posix()
+    assert _files(plan, change)[name] == captured
+    assert change.after["files"][name]["mode"] == mode
+    assert "stage-skill/scripts/transient" not in change.after["files"]
+
+
+def test_skill_copy_keeps_link_names_and_reads_the_recorded_target(staging_case):
+    case = staging_case
+    source = case.root / "library/skills/stage-skill"
+    (source / "alias").symlink_to("scripts")
+    (source / "linked.sh").symlink_to("alias/run.sh")
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    change = _skills_copy(case, plan)
+    files = _files(plan, change)
+    for name in ("stage-skill/alias/run.sh", "stage-skill/linked.sh"):
+        assert files[name] == files["stage-skill/scripts/run.sh"]
+        assert change.after["files"][name]["mode"] == 0o755
+
+
+@pytest.mark.parametrize("direct_first", [False, True])
+def test_selected_skill_binds_the_destination_of_a_nested_link(tmp_path, direct_first):
+    # The relay sits outside the skill tree. Only the resolved location
+    # changes, which determines whether staging preserves a committed mode.
+    skill = tmp_path / "library/skill"
+    inside = _write(skill / "run.sh", "same")
+    outside = _write(tmp_path / "other.sh", "same")
+    relay = tmp_path / "relay"
+    relay.symlink_to(outside)
+    (skill / "alias").symlink_to(relay)
+    builder = ConfigPlanBuilder(tmp_path, effects={})
+    if direct_first:
+        builder.input_asset(skill / "alias")
+    linked = builder.input_assets(skill)["alias"]
+    assert linked.resolved == outside
+    # The same link can also be selected separately as a shared partial.
+    assert builder.input_asset(skill / "alias") == linked
+    plan = builder.freeze("a" * 40)
+    # The predecessor compares these recursive nodes exactly before cutover.
+    nested = plan.inputs[str(skill)]["state"]["node"]["entries"]["alias"]
+    assert set(nested) == {"kind", "target", "content"}
+    assert plan.inputs[str(skill / "alias")]["state"]["resolved"] == str(outside)
+    plan.check_fresh()
+    relay.unlink()
+    relay.symlink_to(inside)
+    with pytest.raises(ConfigInputChanged):
+        plan.check_fresh()
+    relay.unlink()
+    relay.symlink_to(outside)
+    plan.check_fresh()
+
+
+def test_selected_root_link_cannot_record_one_origin_and_read_another(tmp_path, monkeypatch):
+    first = _write(tmp_path / "first.md", "same")
+    second = _write(tmp_path / "second.md", "same")
+    relay = tmp_path / "relay"
+    relay.symlink_to(first)
+    source = tmp_path / "partial.md"
+    source.symlink_to(relay)
+    resolve = Path.resolve
+
+    def retarget(node, *args, **kwargs):
+        target = resolve(node, *args, **kwargs)
+        if node == source and target == first:
+            relay.unlink()
+            relay.symlink_to(second)
+        return target
+
+    monkeypatch.setattr(Path, "resolve", retarget)
+    with pytest.raises(ConfigInputChanged, match="link changed during capture"):
+        ConfigPlanBuilder(tmp_path, effects={}).input_asset(source)
+
+
+def test_selected_partial_records_the_parent_opened_before_a_redirect(tmp_path, monkeypatch):
+    first = _write(tmp_path / "first/_shared.md", "same")
+    second = _write(tmp_path / "second/_shared.md", "same")
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    (overlay / "skills").symlink_to(first.parent)
+    builder = ConfigPlanBuilder(tmp_path, effects={})
+    builder.input(overlay)
+    fdopen = os.fdopen
+
+    def redirect(fd, *args, **kwargs):
+        first.parent.rename(tmp_path / "saved")
+        first.parent.symlink_to(second.parent)
+        return fdopen(fd, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fdopen", redirect)
+        asset = builder.input_asset(overlay / "skills/_shared.md")
+    assert asset.resolved == first and asset.content == second.read_bytes()
+    with pytest.raises(ConfigInputChanged):
+        builder.freeze("a" * 40)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can list a search-only directory")
+def test_selected_skill_can_read_a_known_file_through_a_search_only_directory(tmp_path):
+    target = _write(tmp_path / "external/run.sh", "selected")
+    skill = tmp_path / "skill"
+    skill.mkdir()
+    (skill / "helper").symlink_to(target)
+    target.parent.chmod(0o100)
+    try:
+        with pytest.raises(PermissionError):
+            os.listdir(target.parent)
+        builder = ConfigPlanBuilder(tmp_path, effects={})
+        asset = builder.input_assets(skill)["helper"]
+        assert asset.content == b"selected"
+        assert asset.resolved == target
+        builder.freeze("a" * 40).check_fresh()
+    finally:
+        target.parent.chmod(0o700)
+
+
+def test_capture_refuses_redirected_parent_of_resolved_target(tmp_path, monkeypatch):
+    source = tmp_path / "skill"
+    source.mkdir()
+    selected = _write(tmp_path / "library/scripts/run.sh", "same")
+    other = _write(tmp_path / "external/scripts/run.sh", "same")
+    (source / "alias").symlink_to(selected)
+    library = tmp_path / "library"
+    saved = tmp_path / "saved"
+    lstat = Path.lstat
+
+    def redirect_before_stat(node):
+        if node == selected and not saved.exists():
+            library.rename(saved)
+            library.symlink_to(other.parents[1])
+        return lstat(node)
+
+    monkeypatch.setattr(Path, "lstat", redirect_before_stat)
+    with pytest.raises(PlanError):
+        ConfigPlanBuilder(tmp_path, effects={}).input_assets(source)
+    assert saved.exists()
+
+
+def test_asset_capture_refuses_a_replacement_even_with_matching_bytes(tmp_path, monkeypatch):
+    asset = _write(tmp_path / "skill.md", "Shared instructions.\n")
+    replacement = _write(tmp_path / "new.md", asset.read_text())
+    lstat = Path.lstat
+
+    def replace_after_stat(node):
+        info = lstat(node)
+        if node == asset:
+            replacement.replace(asset)
+        return info
+
+    monkeypatch.setattr(Path, "lstat", replace_after_stat)
+    with pytest.raises(ConfigInputChanged, match="changed during capture"):
+        ConfigPlanBuilder(tmp_path, effects={}).input_asset(asset)
+
+
+def test_replaced_partial_is_rejected_before_reading_a_directory(staging_case, monkeypatch):
+    case = staging_case
+    directory = case.root.parent / "replaced"
+    unexpected = _write(directory / "unexpected", "Not a partial.\n")
+    link = case.root.parent / "_partial.md"
+    link.symlink_to(directory)
+    monkeypatch.setattr(Paths, "skill_partials", lambda paths: {link.name: link})
+    read = Path.read_bytes
+
+    def guarded(path):
+        assert path.resolve() != unexpected.resolve()
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", guarded)
+    with pytest.raises(ConfigInputChanged, match="changed type"):
+        config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
 
 
 def test_every_bot_copy_holds_every_shared_partial(staging_case):
@@ -693,6 +1413,7 @@ def test_team_mission_requires_every_template_to_render_the_edit(staging_case, l
 
 @pytest.mark.parametrize(("initial_mask", "edit_mask", "other_edit"), [
     (0o077, 0o022, None), (0o022, 0o077, None),
+    (0o077, 0o022, "partial_link"), (0o077, 0o022, "skill_link"), (0o077, 0o022, "link_target"),
     (0o077, 0o022, "overlay"), (0o077, 0o022, "overlay_mode"), (0o077, 0o022, "unit"),
 ])
 def test_mission_candidate_renders_proposed_bytes_without_writing_sources(
@@ -753,6 +1474,54 @@ def test_mission_candidate_renders_proposed_bytes_without_writing_sources(
         assert preview_mission(case.package, "primary", mission)["new"] == mission
         with pytest.raises(MissionError, match="unpublished instruction changes"):
             preview_mission(case.package, "primary", mission, target="team")
+    elif other_edit == "partial_link":
+        partial = package_files[1]
+        outside = _write(case.root.parent / "outside.md", partial.read_text())
+        parked = case.root.parent / "saved.md"
+        record, stage = ConfigPlanBuilder.input, ConfigPlanBuilder.tree
+
+        def swap_after_capture(builder, source, **kwargs):
+            result = record(builder, source, **kwargs)
+            if source == partial:
+                partial.rename(parked)
+                partial.symlink_to(outside)
+            return result
+
+        def restore_after_copy(builder, target, files):
+            if parked.exists():
+                partial.unlink()
+                parked.rename(partial)
+            stage(builder, target, files)
+
+        monkeypatch.setattr(ConfigPlanBuilder, "input", swap_after_capture)
+        monkeypatch.setattr(ConfigPlanBuilder, "tree", restore_after_copy)
+    elif other_edit in {"skill_link", "link_target"}:
+        skill = package_files[0]
+        if other_edit == "link_target":
+            skill = skill.rename(library / "linked.md")
+            package_files[0].symlink_to(skill)
+        outside = _write(case.root.parent / "outside.md", skill.read_text())
+        parked = case.root.parent / "saved.md"
+        resolve = Path.resolve
+
+        def swap_during_resolve(node, *args, **kwargs):
+            if node != skill:
+                return resolve(node, *args, **kwargs)
+            # Only origin lookup sees the link. The regular file is back before the read.
+            skill.rename(parked)
+            skill.symlink_to(outside)
+            try:
+                return resolve(node, *args, **kwargs)
+            finally:
+                skill.unlink()
+                parked.rename(skill)
+
+        monkeypatch.setattr(Path, "resolve", swap_during_resolve)
+        if other_edit == "link_target":
+            with pytest.raises(ConfigInputChanged, match="link changed during capture"):
+                render(edit_mask, declaration_edit=(path, original, proposed))
+            assert _tree(case.root) == before
+            return
     elif other_edit == "overlay_mode":
         (case.root / "library/skills/stage-skill/scripts/run.sh").chmod(0o700)
     elif other_edit == "unit":

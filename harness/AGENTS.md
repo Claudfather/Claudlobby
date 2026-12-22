@@ -7,6 +7,10 @@ the index and the rules.
 
 The [fleet equipment canary](fleet-canary/README.md) measures installed equipment, staged inputs and a challenged assignment on the isolated Claude control.
 
+Run `tests/scenarios/` for public CLI coverage. For manual checks, follow
+[the canary procedure](../documentation/validating-bot-changes.md) starting with `claudlobby --json canary up`.
+The [vault sync rehearsal](../documentation/runbooks/vault-sync.md#rehearsing-it) is in `tests/test_vault_sync.py`.
+
 ## Index
 
 - `validate-bot-change.sh` — end-to-end harness for bot behavior changes (throwaway bot + tmux); writes and starts user units under `$HOME` and leaves empty ones: give it a scratch HOME, as CI does
@@ -33,7 +37,6 @@ The [fleet equipment canary](fleet-canary/README.md) measures installed equipmen
 - `scratch-dir.sh` — sourced: makes an instrument's throwaway directory or stops it, and refuses to remove a home, start, current or checkout directory
 - `rehearse-briefing-timer.sh` — rehearses the briefing-timer chain on a throwaway fleet
 - `rehearse-permissions-ladder.sh` — single-factor permissions ladder on a disposable bot
-- `rehearse-vault-sync.sh` — proves `vault-sync.sh`'s outcomes against a real plane
 - `vault-git-base-rate.py` — how often state-changing git reaches the vault guard directly
 - `runtime-neutral-canary.py` — P0 canaries for #2145 (Claude C6a/C10/C11, Codex C1–C3): raw OTLP receiver, hook logger, tmux env probe (shapes and ids, never content)
 - `tailscale-canary.py` — weekly canary (`tailscale-canary.yml`): the newest stable Tailscale against the sealed root card's LocalAPI door and the installed preflight, signed out

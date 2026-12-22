@@ -23,6 +23,12 @@
 # does nothing (#874): a bot's working directory is its project checkout, so
 # neither the marker nor a plane row may fall back to it.
 #
+# On PreToolUse it also creates data/.turn-open, the flag turn-marker.sh opens
+# on a prompt and removes when a turn ends (see that hook's header): a Stop that
+# another Stop hook blocks lets the turn go on, and its next tool call opens the
+# flag again. A shell builtin writes it, so it starts no process; nothing is
+# written when data/ is missing.
+#
 # Each event: <type>\t<data-json>, handed to emit_fleet_event (source "vitals").
 
 # Non-blocking hook: trap ALL errors and always exit 0.
@@ -45,6 +51,15 @@ PLANE_EMIT_CLASS=hook   # a live Claude Code turn waits on its plane record: its
 
 # --- Read hook payload from stdin (Claude Code sends JSON) ---
 payload="$(cat)"
+
+# --- Turn-open flag (see header), before the plane record ---
+# The event from the payload's key, as turn-marker.sh reads it: JSON escapes
+# every quote inside a string, so quoted text cannot match. A tool input that
+# nests the key can, and only on a call made inside a turn.
+_turn_re='"hook_event_name"[[:space:]]*:[[:space:]]*"PreToolUse"'
+if [[ $payload =~ $_turn_re ]]; then
+    { : >"$BOT_DIR/data/.turn-open"; } 2>/dev/null || true
+fi
 
 bot="${BOT_ID:-unknown}"
 

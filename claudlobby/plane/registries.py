@@ -152,6 +152,11 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # out, and no inbound message reaches the session. Raised through
     # emit_failure_alert by bring-up and keepalive.
     "channel_refused": "critical",
+    # #2713: a bot start whose native launch refused to continue the retained
+    # conversation, so the bot stays down while its service manager retries.
+    # Raised through emit_failure_alert by start-bot.sh once per reason
+    # (data/.launch-refused), naming the way out: `bot start BOT --fresh`.
+    "native_launch_refused": "critical",
     # #1769: a unit failing its start over and over, which the per-phase boot
     # gate had been reading as "boot in flight" forever. Critical so the
     # escalation read (severity = 'critical') can page it.
@@ -191,6 +196,13 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # (data.menu, data.outcome).
     "usage_limit_hit": "notice",
     "keepalive_limit_resume": "notice",
+    # A turn a restart cut off (start-bot.sh found data/.turn-open at a resumed
+    # start): keepalive's one recovery prompt once the bot is idle, submitted
+    # (work_resume_prompt, the record the fleet digest times the next report
+    # from), or not sent (work_resume_failed, raised through emit_failure_alert,
+    # anchored on the fleet like every FLEET ALERT, and never retried).
+    "work_resume_prompt": "notice",
+    "work_resume_failed": "critical",
     # #2243: the stop door's audit rows, who stopped or started a bot and why
     # (data.by, data.reason). fleet-pulse reads the stop door's local record, never these.
     "bot_stopped": "notice",

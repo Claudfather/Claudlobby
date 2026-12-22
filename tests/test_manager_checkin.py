@@ -20,11 +20,13 @@ receipt brings the beat early, once (#2842): the stub steers that read
 over a real Plane. The scan
 reads a stage the socket client did not finish (a dot name, which bash's `*`
 passes over) and never the spool's own temps (#2448). It fails CLOSED: an
-unreachable plane (rc 3) skips without firing and without a row.
+unreachable plane (rc 3) skips without firing and without a row. A manager held
+by a usage limit gets no beat before the reset (`usage_limit`, #1598), except
+one each time its last beat passes the quiet gate's ceiling.
 
 Like test_briefing_trigger.py, this copies the real script next to stub
 helpers so it exercises the real control flow without a live tmux server or a
-real plane db. `lib-common.sh` is stubbed down to the 13 helpers the script
+real plane db. `lib-common.sh` is stubbed down to the 14 helpers the script
 calls; `bot_is_manager` / `bot_conf_get` read the REAL bot.conf files
 `_run` writes (so the BOT_ID-vs-directory-name distinction is genuine, not
 env-steered), and `dispatch.sh` / `plane-lookup.py` are stand-ins that capture
@@ -115,6 +117,12 @@ bot_is_busy() {
     return "${STUB_BUSY_RC:-1}"
 }
 
+# The shipped usage-limit rule, never a copy of it: the real lib-common.sh, read
+# in a shell of its own, so nothing else of that file reaches these tests.
+bot_is_usage_limited() {
+    USAGE_LIMIT_UNTIL="$(bash -c '. "$1" && bot_is_usage_limited "$2" && printf "%s" "$USAGE_LIMIT_UNTIL"' _ "$REAL_LIB_COMMON" "$1")"
+}
+
 emit_fleet_event() {
     printf '%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' "$1" "$2" "${3:-}" "${4:-}" "${5:-}" "${FLEET_NAME:-}" >> "$EVENTS_CAPTURE"
 }
@@ -151,6 +159,8 @@ STUB_PLANE_LOOKUP = """\
 #!/usr/bin/env python3
 import os
 import sys
+import time
+from datetime import datetime
 
 if "--checkin-early" in sys.argv[1:]:
     capture = os.environ.get("STUB_PLANE_EARLY_ARGV_CAPTURE")
@@ -180,6 +190,12 @@ if argv_capture:
         f.write("\\t".join(sys.argv[1:]))
 
 hits = os.environ.get("STUB_PLANE_HITS", "")
+# The newest beat, by its age: a read finds it when its window reaches back to it.
+beat_ago = os.environ.get("STUB_PLANE_LAST_BEAT_AGO_S")
+if beat_ago:
+    since = datetime.fromisoformat(sys.argv[sys.argv.index("--since") + 1].replace("Z", "+00:00"))
+    if since.timestamp() <= time.time() - int(beat_ago):
+        hits = '{"type":"checkin_triggered"}\\n'
 if hits:
     sys.stdout.write(hits)
 
@@ -233,7 +249,7 @@ scratch_plane_env) -> tuple[int, str, str]:
         bdir = bots_dir / dir_name
         bdir.mkdir(parents=True, exist_ok=True)
         mgr_value = bot_id if manager else "someone-else-entirely"
-        (bdir / "bot.conf").write_text(f"BOT_ID={bot_id}\nMANAGER_TMUX={mgr_value}\n")
+        (bdir / "bot.conf").write_text(f"BOT_ID={bot_id}\nMANAGER_TMUX={mgr_value}\n{spec.get('conf', '')}")
 
         if equip in ("equipped", "dangling"):
             skills = bdir / ".claude" / "skills"
@@ -274,6 +290,7 @@ scratch_plane_env) -> tuple[int, str, str]:
         "STUB_PLANE_EARLY_ARGV_CAPTURE": str(tmp_path / "plane_early_argv_capture"),
         "STUB_PLANE_QUIET_ARGV_CAPTURE": str(tmp_path / "plane_quiet_argv_capture"),
         "STUB_BUSY_CALLS": str(tmp_path / "busy_calls"),
+        "REAL_LIB_COMMON": str(TRIGGER.with_name("lib-common.sh")),
     }
     env.pop("CLAUDLOBBY_FLEET", None)
     env.pop("CHECKIN_MIN_GAP_S", None)
@@ -1346,3 +1363,106 @@ def test_end_to_end_a_beat_with_no_decision_or_past_the_ceiling_fires(tmp_path, 
     sent, _rows, log = _quiet_tick(tmp_path, scratch_plane_env, "--max-quiet-s", "1")
     assert sent == "mgr\t/checkin"
     assert "at or past the 1s ceiling" in log[-2]
+
+
+# ---------------------------------------------------------------------------
+# The usage limit (#1598): a held manager gets no /checkin before the reset,
+# except one each time its last beat passes the quiet gate's ceiling
+# ---------------------------------------------------------------------------
+
+# What keepalive adds to the printed reset before it calls a limit over: 60 s
+# (the print drops the seconds) and the default KEEPALIVE_LIMIT_RESUME_GRACE_S.
+MARGIN_S = 60 + 120
+
+
+def _limit(tmp_path: Path, reset: int | str, *, stamped_ago_s: int = 0) -> None:
+    """data/.limit as a LIMIT tick of keepalive writes it: first seen, reset
+    epoch, screen, Claude Code's own continue and the hit; then the limit's name
+    and its reset text. `stamped_ago_s` is the age of that tick."""
+    marker = tmp_path / "bots" / "mgr" / "data" / ".limit"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    now = int(time.time())
+    marker.write_text(f"{now - 900} {reset} prompt off {now - 900}\nweekly limit\n9am\n")
+    os.utime(marker, (now - stamped_ago_s, now - stamped_ago_s))
+
+
+def _limit_beat(tmp_path: Path, scratch_plane_env, *, conf: str = "", **env) -> str:
+    """One tick, with the last beat an hour old: past the gap, within the ceiling."""
+    rc, _out, err = _run(tmp_path, bots=[{"dir": "mgr", "fleet": "f", "conf": conf}],
+                         env_extra={"STUB_PLANE_LAST_BEAT_AGO_S": "3600", **env},
+                         scratch_plane_env=scratch_plane_env)
+    assert rc == 0, err
+    return _dispatched(tmp_path)
+
+
+@pytest.mark.parametrize("env", [{}, {"STUB_PLANE_HITS": HIT, "STUB_PLANE_EARLY": LOST + "\n"}],
+                         ids=["outside-the-gap", "unseen-report-inside-the-gap"])
+def test_a_manager_held_by_a_usage_limit_gets_no_checkin(tmp_path, env, *, scratch_plane_env):
+    reset = int(time.time()) + 3600
+    _limit(tmp_path, reset)
+    assert _limit_beat(tmp_path, scratch_plane_env, **env) == ""
+    assert _held(tmp_path) == [("checkin_skipped", "usage_limit", "mgr")]
+    until = datetime.fromtimestamp(reset + MARGIN_S, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert f"SKIP f/mgr -- held by a usage limit until {until}" in _beat_log_tail(tmp_path)
+
+
+def test_a_second_held_beat_in_the_same_window_logs_but_adds_no_row(tmp_path, *, scratch_plane_env):
+    _limit(tmp_path, int(time.time()) + 3600)
+    row = '{"bot":"mgr","type":"checkin_skipped","data":{"bot":"mgr","reason":"usage_limit"}}\n'
+    assert _limit_beat(tmp_path, scratch_plane_env, STUB_PLANE_SKIPPED=row) == ""
+    assert _events(tmp_path) == []
+    assert "SKIP f/mgr -- held by a usage limit until" in _beat_log_tail(tmp_path)
+
+
+@pytest.mark.parametrize("env", [
+    {"STUB_PLANE_SKIPPED": '{"bot":"mgr","type":"checkin_skipped","data":{"bot":"mgr","reason":"unchanged"}}\n'},
+    {"STUB_PLANE_SKIPPED_RC": "3"},
+], ids=["another-reason", "unreadable-window"])
+def test_only_a_usage_limit_row_in_the_window_stands_for_a_held_beat(tmp_path, env, *, scratch_plane_env):
+    _limit(tmp_path, int(time.time()) + 3600)
+    assert _limit_beat(tmp_path, scratch_plane_env, **env) == ""
+    assert _held(tmp_path) == [("checkin_skipped", "usage_limit", "mgr")]
+
+
+@pytest.mark.parametrize("reset_in_s,stamped_ago_s,conf", [
+    (60 - MARGIN_S, 0, ""),
+    (3600, 200, ""),
+    (-400, 0, "KEEPALIVE_LIMIT_RESUME_GRACE_S=600\n"),
+    (60 - MARGIN_S, 0, "KEEPALIVE_LIMIT_RESUME_GRACE_S=soon\n"),
+], ids=["inside-the-margin", "stamped-within-300s", "a-longer-grace", "a-grace-that-is-no-number"])
+def test_the_hold_lasts_as_long_as_keepalive_counts_it(
+        tmp_path, reset_in_s, stamped_ago_s, conf, *, scratch_plane_env):
+    _limit(tmp_path, int(time.time()) + reset_in_s, stamped_ago_s=stamped_ago_s)
+    assert _limit_beat(tmp_path, scratch_plane_env, conf=conf) == ""
+    assert _held(tmp_path) == [("checkin_skipped", "usage_limit", "mgr")]
+
+
+@pytest.mark.parametrize("reset_in_s,stamped_ago_s,conf", [
+    (-MARGIN_S, 0, ""),
+    (-61, 0, "KEEPALIVE_LIMIT_RESUME_GRACE_S=0\n"),
+    (None, 0, ""),
+    (3600, 600, ""),
+], ids=["reset-passed", "reset-passed-with-no-grace", "no-readable-reset", "stale-file"])
+def test_a_limit_that_holds_no_longer_lets_the_beat_send(
+        tmp_path, reset_in_s, stamped_ago_s, conf, *, scratch_plane_env):
+    reset = "-" if reset_in_s is None else int(time.time()) + reset_in_s
+    _limit(tmp_path, reset, stamped_ago_s=stamped_ago_s)
+    assert _limit_beat(tmp_path, scratch_plane_env, conf=conf) == "mgr\t/checkin"
+    assert [e["type"] for e in _events(tmp_path)] == ["checkin_triggered"]
+
+
+def test_end_to_end_a_held_manager_gets_one_beat_once_the_last_is_past_the_ceiling(
+        tmp_path, *, scratch_plane_env):
+    from tests.plane_fixtures import _checkin_decision, _checkin_triggered, _receipt_history
+    _real_plane(tmp_path)
+    _receipt_history(tmp_path)
+    _limit(tmp_path, int(time.time()) + 3600)
+    _checkin_triggered(tmp_path, (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat())
+    _checkin_decision(tmp_path, 1)
+    held = ("", ["checkin_skipped:usage_limit"])
+    assert _quiet_tick(tmp_path, scratch_plane_env)[:2] == held
+    sent, rows, log = _quiet_tick(tmp_path, scratch_plane_env, "--max-quiet-s", "1800")
+    assert (sent, rows) == ("mgr\t/checkin", ["checkin_triggered:"])
+    assert "at or past the 1800s ceiling" in log[-2]
+    # 0 turns the quiet gate off, so there is no ceiling: the hold runs to the reset.
+    assert _quiet_tick(tmp_path, scratch_plane_env, "--max-quiet-s", "0")[:2] == held

@@ -59,11 +59,12 @@ def test_the_card_keys_and_the_refusals(tmp_path, monkeypatch):
     assert bare["card"]["goal"] is None
     computer.take()
     assert computer.plan()["project"] == project["next"]
-    # Every refusal the view names is in the fixture, and the view's own list is the fixture's.
-    view = (ROOT / "claudlobby/plane/ui/team-start.js").read_text()
-    block = view[view.index("export const TEAM_REASON_TEXT"):view.index("export const PROJECT_EXISTS_HELP")]
-    named = set(re.findall(r"^\s+([a-z_]+):'", block, re.M))
-    assert sorted(set(FIXTURE["refusals"]) - {"team_start_failed", "no_team"}) == sorted(named)
+    # Every refusal in the fixture is one core can send, but `other`, the website's own. The website words each one.
+    sources = "".join((ROOT / path).read_text() for path in (
+        "claudlobby/plane/team_start.py", "claudlobby/commands/host_owner_setup.py", "claudlobby/commands/owner_stdio.py",
+        "claudlobby/preinstall/owner-guide-v1.sh"))
+    for code in set(FIXTURE["refusals"]) - {"other"}:
+        assert f'"{code}"' in sources, code
 
 
 def test_the_worst_case_card_fits_a_frame_with_room_to_spare(tmp_path, monkeypatch, capsys):

@@ -63,10 +63,6 @@ mkdir -p "$state_dir"
 # enough that one delivery has stopped being a live signal. The 2026-07-27
 # outage ran ~360 ticks on a single delivery. Set 0 to disable.
 _RENOTIFY_AFTER_S="${FLEET_PULSE_RENOTIFY_AFTER_S:-21600}"  # 6h
-# keepalive re-stamps data/.held on every tick that sees its box hold text (one
-# a minute), so a marker older than five ticks means keepalive stopped seeing a
-# held box (#2070, #2854).
-_HELD_FRESH_S=300
 # A bot stopped on purpose gets a reminder, never a page (#2243 F5): one push to
 # its manager once it has been stopped this many days, then one every as many
 # days again. 0 turns the reminder off.
@@ -210,7 +206,7 @@ notify_manager() {
         echo "fleet-pulse: $mgr did not take a push less than ${floor}s ago; $(basename "$bot_dir")'s alert waits for the floor to lapse" >&2
         return 3
     fi
-    pane=$(bot_tmux "$mgr_socket" capture-pane -p -t "$mgr" 2>/dev/null) || pane=""
+    pane=$(pane_capture "$mgr_socket" "$mgr" 2>/dev/null) || pane=""
     if pane_is_held "$pane"; then
         echo "fleet-pulse: $mgr's box holds text; $(basename "$bot_dir")'s alert is not typed into it" >&2
         return 3
@@ -328,7 +324,7 @@ _overdue_reader_err=$(safe_mktemp)
 python3 "$LIB_DIR/dispatch-overdue.py" --all --fleet "$fleet" \
     --bots-dir "$BOTS_DIR" 2>"$_overdue_reader_err" > "$_overdue_cache" || _overdue_reader_rc=$?
 python3 "$LIB_DIR/dispatch-overdue.py" --orphans --fleet "$fleet" \
-    --bots-dir "$BOTS_DIR" 2>/dev/null > "$_orphan_cache" || true
+    --bots-dir "$BOTS_DIR" 2>/dev/null > "$_orphan_cache" || unset CLAUDLOBBY_JOB_FD
 
 # --- Pre-sweep: compactions (#2206), once, not per bot ---
 # Each bot's Claude Code compactions go onto the plane as `compaction` events,
@@ -515,6 +511,7 @@ _ensure_unassigned_scan() {
     python3 "$LIB_DIR/dispatch-overdue.py" --unassigned --fleet "$fleet" \
         2>"$_unassigned_cache.err" > "$_unassigned_cache" || _unassigned_rc=$?
     if [ "$_unassigned_rc" -ne 0 ]; then
+        unset CLAUDLOBBY_JOB_FD
         echo "fleet-pulse: the idle-worker reader exited ${_unassigned_rc} — worker_unassigned cannot be judged this pass: $(tail -1 "$_unassigned_cache.err" 2>/dev/null | cut -c1-160)" >&2
         : > "$_unassigned_cache"
     fi
@@ -649,6 +646,7 @@ fi
 # holds; cleared the moment the pair resolves.
 _target_refused_page() { emit_failure_alert "$BOTS_DIR" "alert_target_refused" "$1"; }
 if [ -n "${_alert_refusal:-}" ]; then
+    unset CLAUDLOBBY_JOB_FD
     debounce_notify "$state_dir" "$fleet" alert_target_refused _target_refused_page \
         "fleet-pulse escalation for ${fleet}: ${_alert_refusal}" "" 86400 || true
 else
@@ -716,7 +714,8 @@ for bot_dir in "$BOTS_DIR"/*/; do
     # (TMUX_SOCKET, else BOT_SERVICE) so session liveness is checked on the right
     # server. In production this equals BOT_SERVICE; the indirection also lets the
     # validate-bot-change harness (empty BOT_SERVICE) resolve its fallback socket.
-    _bot_socket=$(tmux_socket_for_bot "$bot_dir" 2>/dev/null || true)
+    _member_observed=1
+    _bot_socket=$(tmux_socket_for_bot "$bot_dir" 2>/dev/null) || _member_observed=0
 
     session_name=$(tmux_session_name "$bot_dir")
 
@@ -725,7 +724,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
     _session_alive=0
     if check_tmux_session "$session_name" "$_bot_socket"; then
         _session_alive=1
-        _pane_buf=$(bot_tmux "$_bot_socket" capture-pane -t "$session_name" -p 2>/dev/null || true)
+        _pane_buf=$(bot_tmux "$_bot_socket" capture-pane -t "=${session_name}:" -p 2>/dev/null) || _member_observed=0
     fi
 
     # --- No installed unit: stopped on purpose, or a unit gone missing (#2243) ---
@@ -895,6 +894,12 @@ for bot_dir in "$BOTS_DIR"/*/; do
             else
                 state=$(systemctl --user show -p ActiveState --value "$BOT_SERVICE" 2>/dev/null | tr -d '[:cntrl:]' || echo "unknown")
             fi
+            # The live predicate also fails on a refused lookup. Keep the
+            # incident, but only a positive state can verify a down unit.
+            case "$state" in
+                inactive|failed|deactivating|maintenance) ;;
+                *) _member_observed=0 ;;
+            esac
             if [ "$_session_alive" -eq 1 ]; then
                 _sd_session=up; _sd_text="tmux session '$session_name' is up"
             else
@@ -1303,6 +1308,13 @@ for bot_dir in "$BOTS_DIR"/*/; do
             fi
         fi
     fi
+    if [ "$_stopped" -eq 1 ]; then
+        job_observation "$bot_id:$BOT_SERVICE:stopped"
+    elif [ "$_session_alive" -eq 1 ] && [ "$_svc_checked" -eq 1 ] && [ "$_member_observed" -eq 1 ] \
+            && [ "$_bot_socket" = "$BOT_SERVICE" ]; then
+        # The same session name can exist on another private socket.
+        job_observation "$bot_id:$BOT_SERVICE:${TMUX_TMPDIR:-/tmp}"
+    fi
 done
 
 # --- keepalive_silent (#2862): the fleet's one alert an episode -------------
@@ -1345,10 +1357,10 @@ fi
 # never a quiet fleet: the per-bot ALERTS column says unknown and
 # _events_reader_guard pages it. (The dated event files this once read went
 # with R1; the flag + declaration that gated the plane behind them with R2b-2.)
-_EVENTS_SOURCE=plane       # plane | unreachable — flipped to unreachable by a failed read, for the rest of the sweep
+_EVENTS_SOURCE=unread      # unread | plane | unreachable. A failed read ends retries this sweep.
 _events_why=""
 _events_readable() {
-    [ "$_EVENTS_SOURCE" = plane ]
+    [ "$_EVENTS_SOURCE" != unreachable ]
 }
 # The plane's CRITICAL set inside a window, read ONCE per window per sweep into
 # a cache file (`<bot> <type> <latest>` per row); the two windows are two reads
@@ -1367,6 +1379,7 @@ _plane_critical() {   # $1 = window start (a naive local instant, or ISO), $2 = 
         echo "fleet-pulse: critical-events reader UNREACHABLE (rc=$_rc): ${_events_why} - critical events cannot be judged this pass" >&2
         rm -f "$_err" "$2"; return 1
     fi
+    _EVENTS_SOURCE=plane
     rm -f "$_err"
     return 0
 }
@@ -1476,6 +1489,7 @@ _task_escalations() {
         --fleet "$fleet" >"$_rows" 2>"$_rows_err" || _rc=$?
     if [ "$_rc" -ne 0 ]; then
         _why=$(tail -1 "$_rows_err" 2>/dev/null | cut -c1-200)
+        unset CLAUDLOBBY_JOB_FD
         echo "fleet-pulse: escalated reader UNREACHABLE (rc=$_rc): ${_why} - a manager waiting on the human cannot be seen this pass" >&2
         _ESC_TASK_PAGE_FAILED=0
         debounce_notify "$state_dir" "$fleet" escalated_reader_unreachable _esc_task_page \
@@ -1538,7 +1552,7 @@ IFS="$(printf '\t')" read -r _HOST_FIRST_FLEET _ < <(discover_fleet_manifests 2>
 
 # --- Browsers outside a render scope (#2332) ----------------------------------
 # A browser that a bot session opened on the host's desktop (a login CLI, an
-# Artifact preview, `claudlobby plane open`) ran on long after the command:
+# Artifact preview) ran on long after the command:
 # the worst for 4.7 h holding 867 MiB, each case found by hand. This leg
 # REPORTS such a browser and never stops one. browser-scan.py reads /proc
 # (Linux; elsewhere it finds nothing) and lists each browser older than
@@ -1574,6 +1588,7 @@ _browsers_outside_render() {
     _rows=$(safe_mktemp)
     if ! python3 "$LIB_DIR/browser-scan.py" --pattern "$BROWSER_EXE_PATTERN" --min-age "$_BROWSER_AGE_S" \
             ${_units[@]+"${_units[@]}"} > "$_rows"; then
+        unset CLAUDLOBBY_JOB_FD
         echo "fleet-pulse: browser-scan.py failed; browsers not judged this sweep and no key touched" >&2
         return 0
     fi
@@ -1692,6 +1707,9 @@ if [ -n "$_ESCALATION_CHAT_ID" ]; then
                 fi
             done
         fi
+    else
+        # A later summary read cannot stand in for the escalation window.
+        unset CLAUDLOBBY_JOB_FD
     fi
 fi
 
@@ -1755,6 +1773,7 @@ _failed_units() {
       exit "$_cli" ) || _rc=$?
     if [ "$_rc" -ne 0 ]; then
         _why=$(tail -n 1 "$_err" 2>/dev/null | cut -c1-200 || true)
+        unset CLAUDLOBBY_JOB_FD
         echo "fleet-pulse: failed-units read refused (rc=$_rc): ${_why} - no unit judged this sweep and no key touched" >&2
         if _claudlobby_runtime_bound && [ -n "$_ESCALATION_CHAT_ID" ]; then
             debounce_notify "$state_dir" "$fleet" failed_units_reader_refused _units_page \
@@ -1910,3 +1929,7 @@ _summary_tmp=$(safe_mktemp)
 _events_reader_guard || true
 
 cat "$_summary_file"
+
+if [ "$_overdue_reader_rc" -eq 0 ] && [ "$_EVENTS_SOURCE" = plane ]; then
+    job_observation done
+fi

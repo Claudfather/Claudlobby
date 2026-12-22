@@ -236,7 +236,7 @@ The CLI identifies a trusted local caller by its OS account. Optional `--by`
 records provenance for an existing allowed actor; it does not grant that actor's
 authority. Local callers may assign work, but delivery requires the generated
 fleet manager, and linked worker reports require the assigned bot's context.
-The shipped Plane web UI is read-only. This CLI contract does not establish that
+The local reads (`claudlobby plane view`) are read-only. This CLI contract does not establish that
 an independently deployed integration has adopted it.
 
 ---

@@ -560,6 +560,19 @@ def _qualified_repo(repo: str, org: str | None) -> str:
     return f"{org}/{repo}"
 
 
+def scope_repos(bot) -> set[str]:
+    """The repositories a bot's `scope` names, written the way a bot is joined
+    to a project: `org/repo` (`_qualified_repo`), lower-cased, since GitHub
+    names compare without case. `brief` and the credential walk join on it."""
+    scope = getattr(bot, "scope", None)
+    return {_qualified_repo(repo, scope.org).lower() for repo in scope.repos} if scope else set()
+
+
+def shares_repo(bot, project) -> bool:
+    """Whether a bot's `scope.repos` name one of a project's repositories."""
+    return bool(scope_repos(bot) & {repo.lower() for repo in project.repos})
+
+
 def _declared_git_projects(bots: dict[str, "BotConfig"]) -> dict[str, GitProject]:
     """The git projects the bots' fleet.yaml `projects` lists declare, by name."""
     git: dict[str, GitProject] = {}
@@ -2940,9 +2953,20 @@ def load_fleet_snapshot(fleet_yaml: Path, fleet_content: bytes,
     No mutable source is read. System defaults remain owned by the executing
     sealed package; callers must bind that package to the active plan.
     """
-    return _fleet_document(fleet_yaml, yaml.safe_load(fleet_content), lambda: _project_document(
+    return decode_fleet_snapshot(fleet_yaml, fleet_content, projects_content)[0]
+
+
+def decode_fleet_snapshot(fleet_yaml: Path, fleet_content: bytes, projects_content: bytes | None):
+    """Return the loaded model and its original document from a single parse.
+
+    Host guards need declaration fields such as github.mention_allowlist that
+    are intentionally absent from FleetConfig.
+    """
+    document = yaml.safe_load(fleet_content)
+    model = _fleet_document(fleet_yaml, document, lambda: _project_document(
         fleet_yaml.parent / "projects.yaml",
         yaml.safe_load(projects_content) if projects_content is not None else None))
+    return model, document
 
 
 def _fleet_document(fleet_yaml: Path, doc, projects_reader) -> tuple[FleetConfig, dict]:

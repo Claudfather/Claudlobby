@@ -1,0 +1,3 @@
+### Fixed — Rooms no longer says the lead was asked for an update when the recheck could not be sent (#3596)
+
+A recheck records one ask for each overdue task but sends only the first, which carries the whole digest. Rooms showed every ask as "Lead was asked for an update", even when that send failed. The room's read now gives each recheck ask a `recheck.state` of `sent`, `not_sent` or `unknown`, taken from the digest that carried it, also when the digest is older than the room's window. Rooms says "Lead could not be asked for an update" for `not_sent` only; a send with no proof either way is not called failed.

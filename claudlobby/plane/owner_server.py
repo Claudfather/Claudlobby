@@ -71,6 +71,17 @@ def _private_directory(path: Path):
     return info.st_dev, info.st_ino
 
 
+def _record_names(recorded, identity):
+    """Whether a lock record's ``[st_dev, st_ino]`` pair, written by an earlier run, still names ``identity``.
+
+    The record outlives the boot that wrote it. Inodes persist with the file; ``st_dev`` does not, because macOS
+    assigns a volume's device number when it mounts it, so after a reboot a recorded socket keeps its inodes but not
+    its device (#3488). Only the inode decides. The owner-only directory, the owner and mode checks, and the
+    refused-connection probe still keep a foreign or live socket out.
+    """
+    return identity is not None and recorded[1] == identity[1]
+
+
 _RECORD_BYTES = 512  # every private record beside the socket is at most this long
 
 
@@ -128,7 +139,8 @@ def _reclaim_listener(path: Path, previous, parent_identity, *, remove=True):
     identity = info.st_dev, info.st_ino
     if (not stat.S_ISSOCK(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
             or info.st_uid != os.geteuid() or previous is None
-            or previous["socket"] != list(identity) or previous["parent"] != list(parent_identity)):
+            or not _record_names(previous["socket"], identity)
+            or not _record_names(previous["parent"], parent_identity)):
         raise OwnerServerConfigurationError("owner socket path exists; inspect the previous server")
     # A legacy or noncooperating live server must also be preserved. Only a
     # definite refused connection permits reclaiming our recorded socket.
@@ -359,7 +371,7 @@ def serve(root: Path, *, origin: str, tailscale_binary: Path, socket_path: Path 
         verifier = ServePrincipalVerifier(tailscale_binary=Path(tailscale_binary),
                                           tailscale_socket=tailscale_socket)
         app = create_owner_browser_app(root, expected_origin=origin, verify_principal=verifier,
-            verify_connected_peer=verifier.connected_peer, package=package,
+            package=package,
             workspace_bootstrap=workspace_bootstrap, pairing_origin=pairing_origin)
     except AccessUnavailable:
         if workspace_bootstrap is not None:

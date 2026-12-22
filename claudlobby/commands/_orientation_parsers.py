@@ -247,12 +247,23 @@ def register_orientation_subparsers(sub, *, list_only=None):
                                else _dispatch, public_command=f"{domain}.{verb}")
             if domain == "bot":
                 route.add_argument("bot_id", metavar="BOT", help="Exact local bot ID")
-                if verb == "restart":
+                if verb == "show":
+                    route.add_argument("--parts", action="store_true",
+                                       help="List every part of the composed CLAUDE.md by size")
+                elif verb == "restart":
                     route.add_argument("--ceiling", type=int, metavar="SECONDS",
                                        help="Override the per-bot bridge readiness ceiling")
                     route.add_argument("--fresh", action="store_true",
                                        help="Start a new session that resumes from the saved "
                                             "handoff, instead of continuing the current one")
+                elif verb == "start":
+                    # #2713: the way out when a start refuses to continue the retained session.
+                    route.add_argument("--fresh", action="store_true",
+                                       help="Start a new session that resumes from the saved "
+                                            "handoff, instead of continuing the retained one. A "
+                                            "session that is not ready is stopped and replaced "
+                                            "without saving a new handoff; a ready session is "
+                                            "refused: bot restart --fresh saves one first")
                 elif verb == "stop":
                     route.add_argument("--reason", metavar="TEXT",
                                        help="Why it is stopped, recorded with the stop (#2243)")

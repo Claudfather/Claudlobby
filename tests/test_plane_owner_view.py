@@ -69,12 +69,12 @@ def protected(tmp_path):
     return app, TestClient(app), store, grant, identity, clock
 
 
-def test_every_registered_route_static_error_and_future_route_is_guarded(protected):
+def test_every_registered_unknown_and_future_route_is_guarded(protected):
     app, client, _, _, identity, _ = protected
     _add_route(app, "/future-private", lambda: {"secret": "must not escape"})
     identity[0] = None
     paths = {route.path for route in app.app.routes}
-    paths.update({"/style.css", "/panel-state.js", "/favicon.ico", "/missing", "/api/receipt/test"})
+    paths.update({"/", "/index.html", "/favicon.ico", "/missing", "/api/receipt/test"})
     for path in sorted(paths):
         for method in ("GET", "HEAD"):
             result = client.request(method, path)
@@ -85,7 +85,7 @@ def test_every_registered_route_static_error_and_future_route_is_guarded(protect
                 assert "secret" not in result.text
 
 
-@pytest.mark.parametrize("path", ["/", "/index.html", "/app.js", "/style.css",
+@pytest.mark.parametrize("path", [
     "/api/summary", "/api/channel", "/api/tasks", "/api/identities", "/api/fleets",
     "/api/grid", "/api/presence", "/api/overview", "/api/inventory",
     "/api/equipment?alias=bot:engineering/one", "/api/org", "/api/utilization",
@@ -285,13 +285,13 @@ def test_revocation_after_stream_headers_blocks_first_private_frame(protected):
     assert not any(b"data:" in item.get("body", b"") for item in messages)
 
 
-def test_static_bytes_pass_through_guard_even_with_sendfile_extension(protected):
+def test_a_read_passes_through_the_guard_as_plain_bytes_even_with_sendfile_extension(protected):
     app, *_ = protected
 
     async def ignore(_body):
         pass
 
-    messages = asyncio.run(_drive(app, "/style.css", ignore))
+    messages = asyncio.run(_drive(app, "/healthz", ignore))
     assert all(item["type"] in {"http.response.start", "http.response.body"} for item in messages)
     assert any(item.get("body") for item in messages)
 

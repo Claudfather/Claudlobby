@@ -1244,9 +1244,8 @@ reader can tell whether the inputs moved under a running fleet.
   Nothing volatile is written there: `diff` compares `bot.conf` as exact text,
   so a timestamp or commit id would read as permanent drift on every bot.
 
-`doctor`'s `manifest-provenance` rung and `diff`'s first line read that record.
-Both are **warn**-level: the rung reports the state of a checkout claudlobby
-does not own.
+`doctor`'s `manifest-provenance` rung reads that record. It is **warn**-level: the
+rung reports the state of a checkout claudlobby does not own.
 
 ## Validation rules
 

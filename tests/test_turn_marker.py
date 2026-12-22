@@ -1,9 +1,12 @@
 """turn-marker.sh (#1053): the bot's own record of when input last reached its
-session (data/.turn-input) and when its last turn ended (data/.turn-ended).
+session (data/.turn-input), when its last turn ended (data/.turn-ended), and
+whether a turn is open (data/.turn-open: created on a prompt, removed at the
+turn's end).
 
 Payloads take the shape Claude Code 2.1.319 sent this hook in a headless run:
-compact JSON, its keys in that order, identifiers and paths faked. Nothing
-reads the markers yet; these tests pin what writes them.
+compact JSON, its keys in that order, identifiers and paths faked. These tests
+pin what writes the markers; keepalive's and start-bot.sh's tests pin what
+reads them.
 """
 
 from __future__ import annotations
@@ -21,6 +24,9 @@ REPO = Path(__file__).resolve().parent.parent
 HOOK = REPO / "claudlobby/_runtime_scripts/turn-marker.sh"
 COMMAND = "$CLAUDLOBBY_NATIVE_DIR/turn-marker.sh"
 MARKERS = {"UserPromptSubmit": ".turn-input", "Stop": ".turn-ended", "StopFailure": ".turn-ended"}
+# What each event leaves in an empty data/: a prompt also opens the turn flag.
+LEAVES = {"UserPromptSubmit": [".turn-input", ".turn-open"], "Stop": [".turn-ended"],
+          "StopFailure": [".turn-ended"]}
 # The event key as a prompt might quote it; JSON escapes its quotes in transit.
 QUOTED = '"hook_event_name":"Stop"'
 # Exit 0 with empty stdout and stderr, on every path: a UserPromptSubmit hook's
@@ -85,8 +91,34 @@ def bot(tmp_path):
 @pytest.mark.parametrize("event", sorted(MARKERS))
 def test_each_event_stamps_its_own_marker(bot, event):
     assert _run(str(bot), _payload(event, **_extra(event))) == CLEAN
-    assert _names(bot / "data") == [MARKERS[event]]
+    assert _names(bot / "data") == LEAVES[event]
     assert (bot / "data" / MARKERS[event]).read_text() == event + "\n"
+
+
+@pytest.mark.parametrize("event", ["Stop", "StopFailure"])
+def test_a_turn_end_removes_the_turn_flag_after_stamping_its_end(bot, event):
+    data = bot / "data"
+    (data / ".turn-open").touch()
+    assert _run(str(bot), _payload(event, **_extra(event))) == CLEAN
+    assert _names(data) == [".turn-ended"]
+    assert (data / ".turn-ended").read_text() == event + "\n"
+
+
+def test_the_flag_follows_each_turn(bot):
+    """Open at a prompt, gone at its end, open again at the next prompt."""
+    flag = bot / "data" / ".turn-open"
+    for event, is_open in (("UserPromptSubmit", True), ("Stop", False),
+                           ("UserPromptSubmit", True), ("StopFailure", False)):
+        assert _run(str(bot), _payload(event, **_extra(event))) == CLEAN
+        assert flag.exists() is is_open, event
+
+
+@pytest.mark.parametrize("event", ["SessionStart", "PreToolUse", "PostToolUse", "SubagentStop",
+                                   "PreCompact", "Notification"])
+def test_any_other_event_leaves_the_turn_flag(bot, event):
+    (bot / "data" / ".turn-open").touch()
+    assert _run(str(bot), _payload(event, message="see " + QUOTED)) == CLEAN
+    assert _names(bot / "data") == [".turn-open"]
 
 
 def test_an_event_moves_only_its_own_marker(bot):
@@ -103,7 +135,7 @@ def test_an_event_moves_only_its_own_marker(bot):
 
 def test_a_payload_with_spaces_after_its_colons_stamps_too(bot):
     assert _run(str(bot), _payload("UserPromptSubmit", compact=False, prompt="hi")) == CLEAN
-    assert _names(bot / "data") == [".turn-input"]
+    assert _names(bot / "data") == [".turn-input", ".turn-open"]
 
 
 def test_the_payload_is_read_whole(bot):
@@ -118,7 +150,7 @@ def test_a_prompt_quoting_another_event_is_read_by_its_own_key(bot):
     p = json.dumps({"prompt": "see " + QUOTED, "hook_event_name": "UserPromptSubmit"},
                    separators=(",", ":"))
     assert _run(str(bot), p) == CLEAN
-    assert _names(bot / "data") == [".turn-input"]
+    assert _names(bot / "data") == [".turn-input", ".turn-open"]
 
 
 @pytest.mark.parametrize(
@@ -162,13 +194,16 @@ def test_without_data_it_writes_nothing(tmp_path):
 
 @pytest.mark.parametrize("bot_dir", [None, "", "relative/bot"])
 def test_without_an_absolute_bot_dir_it_writes_nowhere(tmp_path, bot_dir):
-    # Writable data/ dirs where a cwd-relative write would land.
+    # Writable data/ dirs where a cwd-relative write would land, each holding a
+    # turn flag a cwd-relative turn end would remove.
     (tmp_path / "data").mkdir()
     (tmp_path / "relative/bot/data").mkdir(parents=True)
+    for data in (tmp_path / "data", tmp_path / "relative/bot/data"):
+        (data / ".turn-open").touch()
     for event in sorted(MARKERS):
         assert _run(bot_dir, _payload(event, **_extra(event)), cwd=tmp_path) == CLEAN
-    assert _names(tmp_path / "data") == []
-    assert _names(tmp_path / "relative/bot/data") == []
+    assert _names(tmp_path / "data") == [".turn-open"]
+    assert _names(tmp_path / "relative/bot/data") == [".turn-open"]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only directory")
@@ -180,6 +215,18 @@ def test_a_read_only_data_dir_exits_0(bot):
     finally:
         data.chmod(0o700)
     assert _names(data) == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root removes from a read-only directory")
+def test_a_turn_end_in_a_read_only_data_dir_exits_0(bot):
+    data = bot / "data"
+    (data / ".turn-open").touch()
+    data.chmod(0o500)
+    try:
+        assert _run(str(bot), _payload("Stop", **_extra("Stop"))) == CLEAN
+    finally:
+        data.chmod(0o700)
+    assert _names(data) == [".turn-open"]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root writes into a read-only file")

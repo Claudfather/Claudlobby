@@ -20,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -1030,6 +1031,34 @@ def _bot_boot_policy(bot: BotConfig, fleet: FleetConfig) -> BootPolicy:
     )
 
 
+def _claude_flags(bot: BotConfig) -> list[str]:
+    # Assemble the full claude CLI flag set. claudlobby/_runtime_scripts/start-bot.sh reads
+    # CLAUDE_FLAGS verbatim and appends only --name <session>.
+    flags: list[str] = []
+    for ch in bot.channels:
+        flags.append(f"--channels {ch}")
+    if bot.remote_control:
+        flags.append("--remote-control")
+    # Permission model, in precedence order:
+    #   1. explicit permission_mode always wins;
+    #   2. else an explicit dangerously_skip_permissions opt-in bypasses prompts;
+    #   3. else the conservative default — acceptEdits auto-accepts edits while
+    #      still honoring the composed allow/deny lists (headless-safe, and unlike
+    #      dangerously-skip it does not bypass the cross-bot read isolation).
+    if bot.permission_mode:
+        flags.append(f"--permission-mode {bot.permission_mode}")
+    elif bot.dangerously_skip_permissions:
+        flags.append("--dangerously-skip-permissions")
+    else:
+        flags.append("--permission-mode acceptEdits")
+    if bot.model:
+        flags.append(f"--model {bot.model}")
+    if bot.effort:
+        flags.append(f"--effort {bot.effort}")
+    flags.extend(bot.extra_flags)
+    return flags
+
+
 def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
                      *, cascade: dict | None = None, manifest_sha256: str | None = None) -> str:
     """Render one bot's bot.conf (env exports sourced at startup); returns the file text.
@@ -1106,31 +1135,7 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
         lines.append(f"# CLAUDE_CONFIG_DIR={_shq(config_dir)}  # default account")
     lines.append("")
 
-    # Assemble the full claude CLI flag set. claudlobby/_runtime_scripts/start-bot.sh reads
-    # CLAUDE_FLAGS verbatim and appends only --name <session>.
-    flags: list[str] = []
-    for ch in bot.channels:
-        flags.append(f"--channels {ch}")
-    if bot.remote_control:
-        flags.append("--remote-control")
-    # Permission model, in precedence order:
-    #   1. explicit permission_mode always wins;
-    #   2. else an explicit dangerously_skip_permissions opt-in bypasses prompts;
-    #   3. else the conservative default — acceptEdits auto-accepts edits while
-    #      still honoring the composed allow/deny lists (headless-safe, and unlike
-    #      dangerously-skip it does not bypass the cross-bot read isolation).
-    if bot.permission_mode:
-        flags.append(f"--permission-mode {bot.permission_mode}")
-    elif bot.dangerously_skip_permissions:
-        flags.append("--dangerously-skip-permissions")
-    else:
-        flags.append("--permission-mode acceptEdits")
-    if bot.model:
-        flags.append(f"--model {bot.model}")
-    if bot.effort:
-        flags.append(f"--effort {bot.effort}")
-    flags.extend(bot.extra_flags)
-    lines.append(f"CLAUDE_FLAGS={_shq(' '.join(flags))}")
+    lines.append(f"CLAUDE_FLAGS={_shq(' '.join(_claude_flags(bot)))}")
     lines.append("")
 
     # Prompt suggestions — off by default for headless bots.
@@ -5409,11 +5414,25 @@ def _prune_leaf_manager_gated_units(timers_dir: Path, prefix: str) -> list[str]:
     return pruned
 
 
+def _timers_manifest_text(name: str, units: set[str] | list[str]) -> str:
+    """Format the membership record identically for composition and verification."""
+    if name == "DORMANT":
+        header = [
+            "# Composed-but-dormant units — the setup backbone does not enroll",
+            "# these. Opt in via fleet.yaml defaults.jobs.<name>.enroll: true.",
+        ]
+    elif name == "BRIEFING_EXPECTED":
+        header = ["# Config-declared briefing (bot,slot) units for composition diagnostics."]
+    else:
+        raise ValueError("unknown timer manifest")
+    return "\n".join([*header, *sorted(units)]) + "\n"
+
+
 def _write_timers_manifest(
-    timers_dir: Path, name: str, header: list[str], units: set[str] | list[str]
+    timers_dir: Path, name: str, units: set[str] | list[str]
 ) -> None:
     """Atomically write a timers-dir sidecar manifest (``DORMANT``,
-    ``BRIEFING_EXPECTED``): comment ``header`` lines followed by one unit
+    ``BRIEFING_EXPECTED``): comment lines followed by one unit
     basename per line, sorted.
 
     The private composer and drift audit read these sidecars, so the write is
@@ -5423,7 +5442,7 @@ def _write_timers_manifest(
     """
     if not timers_dir.is_dir():
         return
-    body = "\n".join([*header, *sorted(units)]) + "\n"
+    body = _timers_manifest_text(name, units)
     tmp = timers_dir / f"{name}.tmp"
     tmp.write_text(body)
     tmp.replace(timers_dir / name)
@@ -5436,14 +5455,7 @@ def _write_briefing_manifest(timers_dir: Path, expected: set[str]) -> None:
     Thin
     briefing-header wrapper over the shared atomic manifest writer.
     """
-    _write_timers_manifest(
-        timers_dir,
-        "BRIEFING_EXPECTED",
-        [
-            "# Config-declared briefing (bot,slot) units for composition diagnostics.",
-        ],
-        expected,
-    )
+    _write_timers_manifest(timers_dir, "BRIEFING_EXPECTED", expected)
 
 
 # Jobs whose SCRIPT reads a switch flag (the closed-scheduler-env class
@@ -5721,15 +5733,7 @@ def compose_fleet_timers(
         dormant = [
             f"{prefix}.{n}" for n, c in timers.items() if not c.get("enroll", True)
         ]
-        _write_timers_manifest(
-            timers_dir,
-            "DORMANT",
-            [
-                "# Composed-but-dormant units — the setup backbone does not enroll",
-                "# these. Opt in via fleet.yaml defaults.jobs.<name>.enroll: true.",
-            ],
-            dormant,
-        )
+        _write_timers_manifest(timers_dir, "DORMANT", dormant)
 
     if sweep_on:
         # Opt-in sweep timer: synthesized from fleet.sweep, not system_defaults.
@@ -5819,17 +5823,45 @@ def compose_fleet_timers(
 _HANDLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 
-def _host_guard_manifests(paths: Paths, manifests: Iterable[Path] | None):
+@dataclass(frozen=True)
+class HostGuardInputs:
+    """Detach guard values from any YAML aliases a template can mutate."""
+    bots: tuple[str, ...]
+    allowlist: tuple[str, ...]
+
+    @classmethod
+    def capture(cls, document: dict):
+        return cls(tuple(_guard_bots(document)), tuple(_guard_allowlist(document)))
+
+
+def _guard_bots(document):
+    if isinstance(document, HostGuardInputs):
+        return document.bots
+    return (document.get("fleet") or {}).get("bots") or {}
+
+
+def _guard_allowlist(document):
+    if isinstance(document, HostGuardInputs):
+        return document.allowlist
+    github = (document.get("fleet") or {}).get("github")
+    return (github.get("mention_allowlist") or []) if isinstance(github, dict) else []
+
+
+def _host_guard_manifests(paths: Paths, manifests: Iterable[Path | HostGuardInputs] | None):
+    """Use staged documents as supplied, including an explicitly empty host."""
     explicit = manifests is not None
     if manifests is None:
         manifests = (directory / "fleet.yaml"
                      for directory in _iter_fleet_dirs(paths.root / "local"))
     for manifest in manifests:
+        if isinstance(manifest, HostGuardInputs):
+            yield manifest
+            continue
         try:
             data = yaml.safe_load(manifest.read_text(encoding="utf-8")) or {}
         except (OSError, yaml.YAMLError):
             if explicit:
-                raise  # a staged host plan must cover every selected fleet
+                raise  # an explicit selection must cover every selected fleet
             continue
         if isinstance(data, dict):
             yield data
@@ -5837,7 +5869,7 @@ def _host_guard_manifests(paths: Paths, manifests: Iterable[Path] | None):
 
 def compose_host_mention_allowlist(
     paths: Paths, *, output_dir: Path | None = None,
-    manifests: Iterable[Path] | None = None,
+    manifests: Iterable[Path | HostGuardInputs] | None = None,
 ) -> Path:
     """Handles a bot MAY @-mention on GitHub. Everything else is rewritten.
 
@@ -5863,10 +5895,8 @@ def compose_host_mention_allowlist(
     name meaning our bot and silently re-arms the original bug.
     """
     names: set[str] = set()
-    for data in _host_guard_manifests(paths, manifests):
-        gh = (data.get("fleet") or {}).get("github") or {}
-        if isinstance(gh, dict):
-            names.update(gh.get("mention_allowlist") or [])
+    for guard in _host_guard_manifests(paths, manifests):
+        names.update(_guard_allowlist(guard))
 
     base = paths.assert_writable(
         output_dir if output_dir is not None else paths.root / "runtime" / "_host",
@@ -5880,7 +5910,7 @@ def compose_host_mention_allowlist(
 
 def compose_host_bot_handles(
     paths: Paths, *, output_dir: Path | None = None,
-    manifests: Iterable[Path] | None = None,
+    manifests: Iterable[Path | HostGuardInputs] | None = None,
 ) -> Path:
     """Write every bot name on the HOST, one per line, for the mention guard.
 
@@ -5905,8 +5935,8 @@ def compose_host_bot_handles(
     fleet's generate. The cost is a narrower guard, which the hook reports.
     """
     names: set[str] = set()
-    for data in _host_guard_manifests(paths, manifests):
-        names.update((data.get("fleet") or {}).get("bots") or {})
+    for guard in _host_guard_manifests(paths, manifests):
+        names.update(_guard_bots(guard))
     base = paths.assert_writable(
         output_dir if output_dir is not None else paths.root / "runtime" / "_host",
         output_root=output_dir)
@@ -6217,13 +6247,18 @@ def _git_state(config_dir: Path, inputs: list[Path]) -> dict:
     return state
 
 
-def manifest_provenance(fleet: FleetConfig, paths: Paths) -> dict:
+def manifest_provenance(fleet: FleetConfig, paths: Paths, *,
+                        declaration_digests: dict[str, str | None] | None = None) -> dict:
     """Where this fleet's manifest came from, at the moment it was composed.
 
     Computed ONCE per generate (``compose_fleet`` threads nothing from it into
     bot.conf but the one stable hash): the git reads are subprocesses, and a
     per-bot call would pay them once per bot for an answer that cannot change
     mid-run.
+
+    Managed rendering supplies the captured fleet and projects digests.
+    A None digest means the declaration was absent at capture. Git state
+    still describes the checkout, independently of the staged declarations.
 
     **BOUND — this is a compose-time SNAPSHOT, not an audit trail, and the
     difference decides what it can attribute.** The git half says what the
@@ -6248,11 +6283,15 @@ def manifest_provenance(fleet: FleetConfig, paths: Paths) -> dict:
     of the fleet's composed SHAPE, which is the natural carrier for it) — #1732.
     """
     inputs = manifest_inputs(fleet, paths)
-    files = {
-        name: {"path": str(path), "sha256": _sha256_file(path),
-               "present": path.is_file()}
-        for name, path in inputs.items()
-    }
+    files = {}
+    for name, path in inputs.items():
+        if declaration_digests is not None and name in ("fleet.yaml", "projects.yaml"):
+            digest = declaration_digests[name]
+            present = digest is not None
+        else:
+            digest = _sha256_file(path)
+            present = path.is_file()
+        files[name] = {"path": str(path), "sha256": digest, "present": present}
     config_dir = paths.fleet_config_dir
     in_tree = [p for n, p in inputs.items() if n != "system.yaml"]
     return {

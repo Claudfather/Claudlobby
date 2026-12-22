@@ -655,6 +655,33 @@ def test_guide_reuses_matching_git_approval_and_stable_cli_without_renewal(setup
     assert access.path.read_bytes()==before and store.local()==grant
 
 
+@pytest.mark.parametrize("when", ["before", "while-asking"])
+def test_terminal_guide_refuses_to_pair_before_any_write_or_listener(setup_authority, monkeypatch, when):
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.context import resolve_paths
+    from tests.test_host_owner import terminal
+    store, access, grant, *_ = setup_authority
+    monkeypatch.setattr(guide, "_serving", lambda *_a, **_k: pytest.fail("started a server"))
+
+    def revoke():
+        access.revoke_owner(expected_revision=access.current_grant().revision)
+        return access.path.read_bytes()
+    before = revoke() if when == "before" else None
+
+    def ask(*_):
+        nonlocal before
+        assert when == "while-asking", "asked before refusing"
+        before = revoke()
+        return {}, SimpleNamespace(managed_owner=None)
+    monkeypatch.setattr(guide, "_configuration", ask)
+    console = terminal(monkeypatch, iter(()))
+    with pytest.raises(CommandFailure, match="pairing now starts from the website's setup") as refused:
+        guide.run(SimpleNamespace(), resolve_paths(root=access.root), access, console)
+    assert refused.value.error.code == "conflict"
+    assert access.path.read_bytes() == before and not (access.root / "state/owner/owner.sock").exists()
+    assert console.getvalue() == ""
+
+
 @pytest.mark.parametrize("platform,xdg,observed,preferred,override", [
     ("darwin", None, ("mac-system", "mac-user"), "mac-user", None),
     ("linux", None, ("control", "transient", "linux-system", "linux-user"), "linux-user", None),
