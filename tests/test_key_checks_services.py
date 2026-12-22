@@ -807,6 +807,7 @@ def test_another_value_the_shell_would_read_otherwise_is_never_sent(sourced, fak
     ("'xoxb-'\"'\"'quoted'", "xoxb-'quoted"),
     ('"xoxb-plain"', "xoxb-plain"),
     ("xoxb-unquoted", "xoxb-unquoted"),
+    ("'xoxb-noted'  # the token", "xoxb-noted"),
 ])
 def test_a_secret_quoted_as_the_shell_reads_it_is_tested(sourced, fake, written, sent):  # noqa: F811
     """A ``$`` inside single quotes is the secret's own."""
@@ -821,6 +822,17 @@ def test_a_value_the_two_readers_read_apart_is_never_sent(sourced, fake):  # noq
     level's reader keeps it."""
     case = BY_KEY["SLACK_TOKEN"]
     found = one(sourced(case, SLACK_TOKEN='"xoxb-\\$x"'), case.key)
+    assert (found.result, found.failing) == ("unknown", False)
+    assert "the shell reads another value from it than this check" in found.detail
+    assert fake.seen == []
+
+
+@pytest.mark.parametrize("written", ["xoxb-noted # the token", "'xoxb-noted' # the bot's token"])
+def test_a_comment_the_levels_reader_keeps_is_never_sent(sourced, fake, written):  # noqa: F811
+    """The shell ends the value at the comment. The level's reader keeps an
+    unquoted comment, and the whole line where the comment opens a quote."""
+    case = BY_KEY["SLACK_TOKEN"]
+    found = one(sourced(case, SLACK_TOKEN=written), case.key)
     assert (found.result, found.failing) == ("unknown", False)
     assert "the shell reads another value from it than this check" in found.detail
     assert fake.seen == []

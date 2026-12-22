@@ -1008,9 +1008,10 @@ def _shell_reads(raw: str, home: str | None, *, path: bool) -> tuple[str | None,
     """The value a shell gives ``NAME=raw`` when the bot's session sources a
     level, or None and why it cannot be known here. Quotes and backslashes are
     read as the shell reads them. A key file's path (``path``) may also begin
-    with ``~`` and use ``$HOME``, which become ``home``. Any other ``$`` form,
-    a command, a space or operator outside quotes, or a value carried on to the
-    next line is not followed: what the bot has is then not known."""
+    with ``~`` and use ``$HOME``, which become ``home``. A ``#`` after a space
+    outside quotes begins a comment. Any other ``$`` form, a command, a space
+    or operator outside quotes, or a value carried on to the next line is not
+    followed: what the bot has is then not known."""
     out: list[str] = []
     quote, i = "", 0
     while i < len(raw):
@@ -1043,6 +1044,8 @@ def _shell_reads(raw: str, home: str | None, *, path: bool) -> tuple[str | None,
                 return None, f"names ${name[1] or name[2]}, which this check does not follow"
             out.append(home)
             i += len(name[0]) - 1
+        elif not quote and c in " \t" and raw[i:].lstrip().startswith("#"):
+            break  # the rest of the line is a comment
         elif not quote and c in _SHELL_SYNTAX:
             return None, "holds a space or a shell operator outside quotes"
         elif not quote and c == "~" and i == 0:
