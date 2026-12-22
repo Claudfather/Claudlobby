@@ -64,6 +64,7 @@ jobs:
           # Full history: tests/test_env_cascade.py reads an older start-bot.sh
           # from it, and skips on a shallow clone.
           fetch-depth: 0
+          ref: dad48d45f5b3588d79de0074c6e6c517dcee4b1d  # temporary: the real change, so every other test should pass
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -85,6 +86,16 @@ jobs:
         # separate temporary tree, then stage only wheel resource/native assets.
         # The Python package keeps its exact checkout origin for the P0 guard.
         run: .venv/bin/python tests/prepare_resources.py --disposable-checkout "$GITHUB_WORKSPACE"
+      - name: Plant a test that leaves a directory nobody can delete
+        run: |
+          printf '%s\n' \
+            'import os' 'import pathlib' '' '' \
+            'def test_leaves_a_locked_directory():' \
+            '    locked = pathlib.Path(os.environ["TMPDIR"], "locked")' \
+            '    locked.mkdir()' \
+            '    (locked / "file").touch()' \
+            '    locked.chmod(0o500)' > tests/test_planted_locked_directory.py
+          cat tests/test_planted_locked_directory.py
       - name: Run tests
         # Quarantined cases retain their visible non-required lane. The
         # existing Linux3.11 harness runs separately below.
