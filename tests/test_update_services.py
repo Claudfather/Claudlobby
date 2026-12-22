@@ -1509,7 +1509,7 @@ def test_a_bot_left_paused_keeps_the_update_pending_until_it_runs_or_its_stop_is
     assert set(first["health_errors"]) == {bot["target"]}
     assert error.startswith(f"this update left bot example/worker paused: {bot['target']} keeps its runtime mask")
     assert f"systemctl --user unmask --runtime {bot['target']}" in error
-    assert "claudlobby --fleet example bot start worker" in error and "claudlobby --fleet example bot stop worker" in error
+    assert "claudlobby --fleet example bot start worker" in error and "claudlobby --fleet example bot stop worker --now" in error
     # The decision does not hold the schedules back: the timer restores after the bot as before.
     assert first["consumers"][timer["target"]]["restore"] == "done" and adapter.states[timer["target"]] == "disabled loaded inactive"
 

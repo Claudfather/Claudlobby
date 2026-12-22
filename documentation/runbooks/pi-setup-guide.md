@@ -264,7 +264,7 @@ rm -rf "$CLAUDLOBBY_ROOT/state/mcp/"  # instant fleet-wide cold start regression
 
 ```bash
 # A stopped fleet stays stopped until you start it, so keepalive leaves it alone mid-warm
-"$CLI" --root "$DATA" --fleet <name> fleet stop
+"$CLI" --root "$DATA" --fleet <name> fleet stop --now
 
 # Re-warm the cache serially (not in parallel)
 "$CLI" --root "$DATA" --fleet <name> host cache warm

@@ -522,7 +522,7 @@ def _paused_bot_decided(store, key, adapter):
             state = f"unreadable, {exc}"
         if not running:
             choice = (f"either resume it (claudlobby --fleet {fleet} bot start {bot}) or record that it "
-                      f"stays stopped (claudlobby --fleet {fleet} bot stop {bot}), and run "
+                      f"stays stopped (claudlobby --fleet {fleet} bot stop {bot} --now), and run "
                       "claudlobby host update continue")
             if state.split()[:2] == ["masked-runtime", "masked"]:
                 raise UpdateError(f"this update left bot {fleet}/{bot} paused: {key} keeps its runtime mask "
