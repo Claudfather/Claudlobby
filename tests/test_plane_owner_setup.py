@@ -5131,8 +5131,8 @@ def test_a_hanging_unattended_finish_is_cut_off_and_the_page_sends_once(setup_au
     paste; the request was committed with its transport unrecorded, so the page finds it by the same id,
     records ``unknown`` (``send_uncertain``) and sends nothing.
 
-    A cut that follows the send counts its half second from the moment the send hangs: counted from the start
-    of the finish, a slow computer could spend it before the send."""
+    The half second runs from the moment the send hangs: counted from the start of the finish, a slow computer
+    could spend it before the send, or before the permission that comes first was recorded."""
     import os, signal, subprocess, sys, threading, time
     from claudlobby.commands import host_owner_setup as guide
     from claudlobby.commands.host_owner_setup import _keep, card_status, goal_request_id
@@ -5141,8 +5141,6 @@ def test_a_hanging_unattended_finish_is_cut_off_and_the_page_sends_once(setup_au
     _keep(access, grant, {"starter": "computer"}, key="finish")
     sent, landed = tmp_path / "sent", tmp_path / "landed"
     hanging = threading.Event()
-    if cut == "before_the_request":
-        hanging.set()  # Nothing has to come first.
 
     class FromTheHang(threading.Timer):
         def run(self):
