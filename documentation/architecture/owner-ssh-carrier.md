@@ -302,8 +302,8 @@ in this order and each only if an earlier run has not: `prepare_directories`,
 `initialize_owner`, `pair_owner`, `initialize_link_storage` (one card for both
 storages a workspace link needs) and `bind_workspace`. Then it drains its own
 listener and asks `start_workspace`, which dispatches the start with no team.
-With no intent it never asks a Claude card or a team card, and the link, team,
-answer and project intents are refused `not_here` over SSH. Its state frames are the existing
+With no intent it never asks a Claude, team, answer or project card, and the
+link, team, answer and project intents are refused `not_here` over SSH. Its state frames are the existing
 `pairing_ready` and `workspace_ready`, then one `type: "result"` frame:
 
 | Result | Fields beyond the common four | Meaning |
