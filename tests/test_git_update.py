@@ -2251,20 +2251,84 @@ def test_an_error_that_cannot_be_read_never_costs_the_run_its_outcome(update, mo
     assert record["stage_error"] == {"stage": "restore", "detail": "Unreadable"}
 
 
-def test_a_finished_update_never_gets_a_reason_nothing_would_clear(update, monkeypatch):
-    """#3529: only the clean-up after a finished update failed, so its record still reads finished."""
+def _done_with_candidate(update, monkeypatch):
+    """A job whose restore stage finishes the update, with the update's temporary checkout still there."""
+    installation, _ = _notice_job(update, monkeypatch, _lines(
+        'for row in record["consumers"].values(): row["restore"]="done"',
+        'record.update(phase="done", health_errors={},',
+        '              candidate_source=str(store.work / ("candidate-" + record["request_id"])))'))
+    with UpdateStore(installation) as store:
+        record = store.load()
+        source = store.work / ("candidate-" + record["request_id"])
+    _run(["git", "-C", installation.source, "worktree", "add", "--detach", source, record["target"]],
+         installation.data_root)
+    return installation, source
+
+
+@pytest.mark.parametrize("cause", ["changed", "SIGTERM"])
+def test_a_clean_up_that_cannot_be_done_leaves_the_update_finished(update, monkeypatch, capsys, cause):
+    """#3529: the team runs by then, so no reader may call the update unfinished or the team stopped."""
+    import signal
+    from claudlobby import git_update as updater
+    installation, source = _done_with_candidate(update, monkeypatch)
+    said = "candidate checkout has changed; leave its files intact"
+    if cause == "changed":
+        (source / "foreign.txt").write_text("retain")
+    else:
+        said = "the run was ended from outside (SIGTERM)"
+        def ended(*_args):
+            if signal.getsignal(signal.SIGTERM) in (signal.SIG_DFL, signal.SIG_IGN, None):
+                raise UpdateError("no handler")  # the signal would end the test run itself
+            os.kill(os.getpid(), signal.SIGTERM)
+        monkeypatch.setattr(updater, "_candidate_revision", ended)
+    assert updater.healthy_done(updater._run_native_update(installation))
+    record = read_update(installation)
+    assert record["job_outcome"]["result"] == "finished" and "stage_error" not in record
+    assert _events(installation) == _posted(installation) == [] and source.is_dir()
+    shown = updater.status_view(record)
+    assert "stopped" not in shown and set(shown["update"]) <= updater._LEGACY_FIELDS
+    message = shown["finished"]["message"]
+    assert message.startswith("The update is done and has started the team again. Its temporary folder, <data root>/")
+    assert f"/{source.name}, is still there: {said}" in message and message.endswith(". The next update removes it first.")
+    assert message in capsys.readouterr().err
+    monkeypatch.undo()
+    (source / "foreign.txt").unlink(missing_ok=True)
+    with UpdateStore(installation) as store:  # as the next update does before it prepares
+        assert updater.cleanup_candidate(store)["candidate_cleaned"]
+    assert not source.exists() and "finished" not in updater.status_view(read_update(installation))
+
+
+def test_a_run_cut_off_after_its_update_finished_leaves_it_finished(update, monkeypatch):
+    """#3529: nothing is left to go on with, so nothing would clear a reason, and no one needs an alert."""
     from claudlobby import git_update as updater
     installation, _ = _notice_job(update, monkeypatch, 'record.update(phase="done", health_errors={})')
-    def stop(_store):
-        raise UpdateError("candidate checkout has changed; leave its files intact")
-    monkeypatch.setattr(updater, "cleanup_candidate", stop)
-    with pytest.raises(UpdateError, match="candidate checkout has changed"):
+    def cut(_store):
+        raise KeyboardInterrupt()
+    monkeypatch.setattr(updater, "_finish", cut)
+    with pytest.raises(KeyboardInterrupt):
         updater._run_native_update(installation)
     record = read_update(installation)
-    assert updater.healthy_done(record) and record["job_outcome"]["result"] == "unfinished"
-    assert "stage_error" not in record and "stopped" not in updater.status_view(record)
-    event, = _events(installation)
-    assert event["reason"].startswith("The run did not end cleanly, in done: candidate checkout has changed; ")
+    assert updater.healthy_done(record) and record["job_outcome"]["result"] == "finished"
+    assert _events(installation) == _posted(installation) == []
+
+
+def test_a_finished_update_whose_run_failed_later_never_reads_as_stopped():
+    """#3529: a record an older updater left: `done`, every unit restored, and yet an `unfinished` outcome."""
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    for row in record["consumers"].values():
+        row.update(stop="done", restore="done")
+    record["runner_progress"].pop("wait")
+    record.update(phase="done", health_errors={}, maintenance=False, config_committed=True, git_complete=True,
+                  data_root="/data", candidate_source="/data/work/candidate-1", job_outcome={
+                      "attempt": 2, "at": 135, "result": "unfinished"})
+    record["job_dispatch"]["state"] = "finished"
+    assert updater.stopped_view(record) is None and updater._bots_down(record) == ""
+    assert updater._unfinished_text("/data", record, UpdateError("Git observation or cutover did not complete")) is None
+    shown = updater.status_view(record)
+    assert "stopped" not in shown and shown["finished"] == {"message": (
+        "The update is done and has started the team again. Its temporary folder, <data root>/work/candidate-1, "
+        "is still there. The next update removes it first.")}
 
 
 def test_a_run_that_left_a_unit_down_is_one_plane_event(update, monkeypatch):
@@ -2625,6 +2689,17 @@ def test_status_says_when_an_ended_run_still_waits_for_the_disk(monkeypatch, sta
     assert "in quiesce: git status, since " in message
     assert message.endswith(". That command is waiting for the disk. If you have ended this run, it stops as soon "
                             "as the disk answers.") is waits
+
+
+def test_status_names_the_clean_up_of_a_finished_update(monkeypatch):
+    """#3529: that clean-up reads the temporary checkout, so it can be long. Cut off, it leaves nothing to go on with."""
+    updater, record, _ = _entered_record(monkeypatch, {4242: (1, 101, "python3", False), 4243: (4242, 90, "git", False)})
+    record.update(phase="done", health_errors={})
+    monkeypatch.setattr(updater, "_child_name", lambda _pid, program: f"{program} status")
+    message = updater.job_now(None, record)["running"]["message"]
+    assert message.startswith("The update is done and the updater's job is cleaning up: git status, since ")
+    monkeypatch.setattr(updater, "_process_rows", lambda: {})
+    assert updater.job_now(None, record) == {}
 
 
 def test_a_run_that_ended_while_status_looked_is_never_called_killed(monkeypatch):

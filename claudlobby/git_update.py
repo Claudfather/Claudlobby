@@ -1290,7 +1290,7 @@ def job_now(installation, record):
     """
     dispatch, facts = record.get("job_dispatch") or {}, record.get("runner_progress") or {}
     pid, entered = facts.get("pid"), facts.get("entered")
-    if (not _pending(record) or dispatch.get("state") != "entered" or record.get("job_outcome")
+    if (dispatch.get("state") != "entered" or record.get("job_outcome")
             or record.get("stage_error") or type(pid) is not int or not isinstance(entered, dict)):
         return {}
     rows, now = _process_rows(), _point()
@@ -1300,12 +1300,13 @@ def job_now(installation, record):
     ran = now["monotonic"] - entered["monotonic"]
     if ran < 0 or pid not in rows or rows[pid][1] + 2 < ran:
         # A run saves its outcome before it ends, so a record still without one never gets it.
-        return {"stopped": _ended_silently(record)} if read_update(installation) == record else {}
+        return {"stopped": _ended_silently(record)} if _pending(record) and read_update(installation) == record else {}
     if _runner_birth(pid, 10) != facts.get("birth"):
         return {}
     children = [(seconds, child, program, waits) for child, (parent, seconds, program, waits) in rows.items()
                 if parent == pid]
-    message = f"The updater's job is running, in {record['phase']}"
+    message = (f"The updater's job is running, in {record['phase']}" if _pending(record)
+               else "The update is done and the updater's job is cleaning up")
     if children:
         seconds, child, program, waits = max(children)
         message += f": {_child_name(child, program)}, since {_utc(now['at'] - seconds)}"
@@ -1788,11 +1789,11 @@ def _run_prepared_update(store):
         raise UpdateError("finalized application preparation is required")
     if record["phase"] == "done":
         if not record.get("health_errors"):
-            return cleanup_candidate(store)
+            return _finish(store)
         if _head(store.installation) != record["target"]:
             raise UpdateError("health reconciliation requires exact target checkout")
         _application_stage(store, "restore")
-        return cleanup_candidate(store)
+        return _finish(store)
     _fresh_index(store.installation, store.installation.source)
     actual = _head(store.installation)
     if record["phase"] in _READER_PHASES["drain"]:
@@ -1838,7 +1839,7 @@ def _run_prepared_update(store):
         if _head(store.installation) != record["target"]:
             raise UpdateError("restoration requires exact target checkout")
         _application_stage(store, "restore")
-    return cleanup_candidate(store)
+    return _finish(store)
 
 
 #: Seconds between tries for the runtime lock. flock keeps no queue, so a writer
@@ -2120,8 +2121,32 @@ def cleanup_candidate(store):
         return record
     _remove_candidate_checkout(store, record)
     record["candidate_cleaned"] = True
+    record.pop("candidate_kept", None)
     store.save(record)
     return record
+
+
+def _finish(store):
+    """The clean-up at the end of a run. A temporary checkout that stays never makes a finished update unfinished:
+    status says that it is still there and why, and the next update removes it first (#3529)."""
+    try:
+        return cleanup_candidate(store)
+    except (Exception, _Ended) as exc:
+        record = store.load()
+        record["candidate_kept"] = _reason(record, exc)
+        store.save(record)
+        print(f"claudlobby update: {_candidate_kept(record) or record['candidate_kept']}", file=sys.stderr)
+        return record
+
+
+def _candidate_kept(record):
+    """What status says of a finished update whose temporary checkout is still there, or None."""
+    if not healthy_done(record) or record.get("candidate_source") is None or record.get("candidate_cleaned"):
+        return None
+    reason = record.get("candidate_kept")
+    return ("The update is done and has started the team again. Its temporary folder, "
+            f"{_short_paths(record, record['candidate_source'])}, is still there"
+            + (f": {reason}" if reason else "") + ". The next update removes it first.")
 
 
 def _remove_candidate_checkout(store, record):
@@ -2297,7 +2322,7 @@ def _dispatch_update_job(store):
         raise UpdateError("independent updater job is not enrolled and inactive")
     # A run that was killed could tell no one. The dispatch after it records its event (#3529).
     killed = (deepcopy(record) if (prior or {}).get("state") == "entered" and not record.get("job_outcome")
-              and "entered" in record.get("runner_progress", {}) else None)
+              and _pending(record) and "entered" in record.get("runner_progress", {}) else None)
     record["job_dispatch"] = {"state": "pending", "attempt": 1 if prior is None else prior["attempt"] + 1}
     # A new dispatch starts its own clock, and no earlier run's outcome speaks for it.
     record["job_clock"] = {"pending_at": _epoch()}
@@ -3077,7 +3102,8 @@ def _record_event(event, store, record, reason):
 
 
 def _record_stopped_run(store, failure):
-    """The Plane event of a run that ended unfinished or refused, or finished and left a unit unhealthy."""
+    """The Plane event of a run that ended unfinished or refused, or finished and left a unit unhealthy.
+    A finished, healthy update has none, whatever ended its run."""
     try:
         record = store.load()
         if record is None:
@@ -3085,7 +3111,7 @@ def _record_stopped_run(store, failure):
         view, errors = stopped_view(record), sorted(record.get("health_errors") or {})
         if view:
             reason = view["message"]
-        elif failure is not None:
+        elif failure is not None and _pending(record):
             reason = f"The run did not end cleanly, in {record['phase']}: {_reason(record, failure)}"
         elif errors:
             reason = (f"The update left {len(errors)} unit{'s' if len(errors) > 1 else ''} unhealthy: "
@@ -3220,10 +3246,11 @@ def _record_outcome(store, *, returned, entered, proven, failure):
     """Save how this job run ended, with its dispatch finished when it entered, and why: one write.
 
     The outcome is decided here, by the job itself, and read from the record
-    alone: `finished` when the run returned, `unfinished` when it entered the
-    update and did not return (an interruption included), `refused` when it was
-    refused before entering it. A record with no dispatch gets none: the run
-    spoke for no dispatch. Nor does one from a run not `proven` to be the job.
+    alone: `finished` when the run returned or left nothing to go on with,
+    `unfinished` when it entered the update and did not return (an interruption
+    included), `refused` when it was refused before entering it. A record with
+    no dispatch gets none: the run spoke for no dispatch. Nor does one from a run
+    not `proven` to be the job.
 
     Why it ended early goes where a failed stage's reason does, as `stage_error`,
     with the phase it was in: every reader, an older updater's included, shows
@@ -3244,7 +3271,8 @@ def _record_outcome(store, *, returned, entered, proven, failure):
         if entered:
             record["job_dispatch"] = dispatch = {**dispatch, "state": "finished"}
         record["job_outcome"] = {"attempt": dispatch["attempt"], "at": _epoch(),
-                                 "result": "finished" if returned else "unfinished" if entered else "refused"}
+                                 "result": "refused" if not entered else
+                                 "finished" if returned or not _pending(record) else "unfinished"}
     store.save(record)
 
 
@@ -3409,6 +3437,7 @@ def status_view(record, *, action="status", written_at=None):
     """
     if record is None:
         return {"read_only": True, "update": None}
+    kept = _candidate_kept(record) if record.get("job_outcome") else None
     record = _legacy_record(record)
     update = {"phase": record["phase"], "target": record["target"]}
     update.update((key, record[key]) for key in sorted(record) if key not in update and key not in _BULKY)
@@ -3432,6 +3461,8 @@ def status_view(record, *, action="status", written_at=None):
         view["full_record"] = f"claudlobby host update {action} --full"
     if stopped := stopped_view(record):
         view["stopped"] = stopped
+    if kept:
+        view["finished"] = {"message": kept}
     view["read_only"] = True
     return view
 
