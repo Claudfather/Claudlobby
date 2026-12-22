@@ -427,12 +427,14 @@ def test_updater_precondition_accepts_only_safe_version_bounder(tmp_path):
 # --- a browser installation's pinned binary is website setup's to change --------------
 
 
-def test_a_browser_installations_pinned_binary_is_skipped_quietly(tmp_path):
+@pytest.mark.parametrize("enrolled", [False, True])
+def test_a_browser_installations_pinned_binary_is_skipped_quietly(tmp_path, enrolled):
     """Website setup pins one hash-checked Claude at provider-bin/claude, and that
     account has no node or npm. `npm install -g` could not update the pin even
     with npm, and without it the in-place path fails and alerts every day. When
     the fleet launches the pin, the job says so in its log and stops: no npm,
-    no sudo, no alert, rc 0. The recording plane stays off (the constructed
+    no sudo, no alert. An explicit review must fail instead of claiming the
+    pinned executable was updated. The recording plane stays off (the constructed
     env's default): the skip records nothing, and the old path's alert still
     reaches the captured Telegram stub."""
     home = tmp_path / "home"
@@ -467,6 +469,9 @@ def test_a_browser_installations_pinned_binary_is_skipped_quietly(tmp_path):
         CLAUDLOBBY_NATIVE_ADMITTED="1",
         CLAUDE_UPDATE_FLEET_PATH=tmp_path / "empty",
     )
+    if enrolled:
+        env.update(CLAUDLOBBY_RUNTIME_REVIEW="a" * 64,
+                   CLAUDLOBBY_STAGED_CLAUDE_UPDATE_ENABLED="1", CLAUDE_UPDATE_VERSION="2.1.325")
     r = subprocess.run(
         ["bash", str(native / "update-claude-code.sh"), "--admitted-runtime"],
         env=env,
@@ -476,9 +481,12 @@ def test_a_browser_installations_pinned_binary_is_skipped_quietly(tmp_path):
     )
     log_file = root / "state" / "claude-update.log"
     log = log_file.read_text() if log_file.exists() else ""
-    assert r.returncode == 0, (r.stderr, log)
+    assert r.returncode == (1 if enrolled else 0), (r.stderr, log)
     assert not calls.exists(), calls.read_text()
     assert not sudo_calls.exists(), sudo_calls.read_text()
-    assert "UPDATE skipped" in log and str(pinned) in log, log
+    if enrolled:
+        assert "UPDATE refused" in log and "pinned" in log, log
+    else:
+        assert "UPDATE skipped" in log and str(pinned) in log, log
     assert "UPDATE FAILED" not in log and "ALERT" not in log, log
     assert _captured(tmp_path) == ""

@@ -180,6 +180,7 @@ def create_backup(root: Path, destination: Path, *, package=None) -> dict:
     if package.installation is not None:
         from .active_config import read_current_config
         from .git_update import read_update
+        from .host_update_operations import binary_review_required
         from .installation import _runtime_lock
         from .runtime_versions import SQL_SCHEMA_VERSION
 
@@ -188,6 +189,7 @@ def create_backup(root: Path, destination: Path, *, package=None) -> dict:
         try:
             snapshot = read_current_config(root, installation=installation, revision=package.source_revision)
             update = read_update(installation)
+            review_required = binary_review_required(root)
             recovery = {}
             for name, record in (("config.json", snapshot), ("update.json", update)):
                 if record is not None:
@@ -200,11 +202,13 @@ def create_backup(root: Path, destination: Path, *, package=None) -> dict:
             sources, inputs = _git_source_files(root, snapshot)
             def recheck():
                 if (read_current_config(root, installation=installation, revision=package.source_revision) != snapshot
+                        or binary_review_required(root) != review_required
                         or read_update(installation) != update
                         or any(path_state(path, source=True) != before for path, before in inputs.items())
                         or any((root / "state" / name).read_bytes() != content for name, content in recovery.items())):
                     raise ActivationRefusal("backup configuration or recovery evidence changed while being copied")
             return _write_bundle(root, destination, {
+                **({"claude_review_required": True} if review_required else {}),
                 "schema": 2, "runtime_kind": "git", "release_id": None, "plan_id": None,
                 "source_revision": snapshot["revision"], "config_fingerprint": snapshot["fingerprint"],
                 "configuration_provenance": "authored_at_backup"}, sources,
@@ -256,6 +260,8 @@ def inspect_backup(bundle: Path) -> dict:
     fields = {"schema", "source_root", "host_uid", "release_id", "plan_id", "database_schema", "exclusions", "files"}
     git = isinstance(manifest, dict) and manifest.get("schema") == 2
     if git:
+        if manifest.get("claude_review_required") is True:
+            fields.add("claude_review_required")
         fields |= {"runtime_kind", "source_revision", "config_fingerprint", "configuration_provenance"}
     if (not isinstance(manifest, dict) or set(manifest) != fields
             or not (git and _git_provenance(manifest) or manifest.get("schema") == 1
@@ -353,6 +359,9 @@ def restore_backup(bundle: Path, root: Path, *, replacing_retired_host: bool) ->
                 os.fsync(output.fileno())
             if _file_digest(target) != recorded["sha256"]:
                 raise ActivationRefusal("backup changed during restore")
+        if manifest.get("claude_review_required"):
+            from .host_update_operations import BINARY_REVIEW_MARKER
+            _write(staging / "state" / BINARY_REVIEW_MARKER, b"")
         _write(staging / "state/host-uid", (manifest["host_uid"] + "\n").encode())
         host_uid = read_host_uid(staging / "state")
         conn = sqlite3.connect(db_file(staging))

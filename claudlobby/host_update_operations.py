@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import json
 import os
 from pathlib import Path
+import platform
+import re
+import stat
 import subprocess
 
+from .active_config import snapshot_context
+from .claude_version import VERSION_PATTERN
 from .context import resolve_paths, native_environment
-from .env_tiers import resolve as resolve_env_tiers
+from .env_tiers import ResolverUnavailable, read_tiers, resolve as resolve_env_tiers
 from .runtime_admission import (mutation_admission, bound_runtime_release,
                                 runtime_release_id, runtime_provenance)
 from .host_job_operations import _bind_git_job, HostJobError
-from .supervision_inventory import InventoryError
+from .stdio_json import unique_object
+from .supervision_inventory import InventoryError, read_bounded_regular
 
 
 class HostUpdateError(RuntimeError):
@@ -29,6 +37,98 @@ class HostUpdateResult:
     outcome: str = "tick_completed"
     source_revision: str | None = None
     config_fingerprint: str | None = None
+
+
+BINARY_REVIEW_MARKER = "claude-review-required"
+
+
+def binary_review_required(root: Path) -> bool:
+    """Retain the restriction even if the operator directory is lost."""
+    for name in ("canary-promotion", BINARY_REVIEW_MARKER):
+        try:
+            (root / "state" / name).lstat()
+        except FileNotFoundError:
+            continue
+        return True
+    return False
+
+
+def _check_pins(env, approved):
+    if env.get("CLAUDE_BIN"):
+        raise HostUpdateError("CLAUDE_BIN overrides the reviewed executable")
+    version = env.get("CLAUDE_UPDATE_VERSION")
+    if version and version != approved:
+        raise HostUpdateError("requested version differs from binary review")
+
+
+def _check_tier_pins(path, approved):
+    # Check each declaration, including export followed by a tab. Shell launch
+    # treats values literally. A later ambiguous line must not mask a pin.
+    for line in path.read_bytes().decode("utf-8").split("\n"):
+        found = re.fullmatch(r"\s*(?:export\s+)?(CLAUDE_BIN|CLAUDE_UPDATE_VERSION)=(.*)", line)
+        if found:
+            name, value = found.groups()
+            if len(value) >= 2 and value[0] in ("'", '"') and value[-1] == value[0]:
+                value = value[1:-1]
+            _check_pins({name: value}, approved)
+
+
+def _runtime_review(release, package, env):
+    """Admit one standalone executable on an enrolled Git installation."""
+    key = "CLAUDLOBBY_RUNTIME_REVIEW"
+    env.pop(key, None)
+    root = release.installation.data_root
+    directory = root / "state/canary-promotion"
+    try:
+        if not binary_review_required(root):
+            return
+        # Remember enrollment before reading even an incomplete decision.
+        try:
+            (root / "state" / BINARY_REVIEW_MARKER).open("xb").close()
+        except FileExistsError:
+            pass
+        info = directory.lstat()
+        if (not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700
+                or info.st_uid != os.getuid()):
+            raise HostUpdateError("binary review requires a private operator directory")
+        info, raw = read_bounded_regular(directory / "claude.json", 4096)
+        if stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.getuid() or info.st_nlink != 1:
+            raise HostUpdateError("binary review requires a single private decision file")
+    except (OSError, InventoryError) as exc:
+        raise HostUpdateError("cannot read binary review or record enrollment") from exc
+
+    try:
+        decision = json.loads(raw, object_pairs_hook=unique_object)
+        expected = dict(purpose="approve-claude-binary-v1", system=platform.system(),
+                        machine=platform.machine(), **runtime_provenance(release))
+        digests = {"executable_sha256", "canary_inputs_sha256", "canary_evidence_sha256"}
+        if (not isinstance(decision, dict)
+                or set(decision) != set(expected) | digests | {"version"}
+                or any(not re.fullmatch("[a-f0-9]{64}", decision[name]) for name in digests)
+                or not re.fullmatch(VERSION_PATTERN, decision["version"])):
+            raise ValueError
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise HostUpdateError("invalid binary review fields or evidence digests") from exc
+    for name, value in expected.items():
+        if decision[name] != value:
+            raise HostUpdateError(f"binary review differs at {name}")
+    if env.get("CLAUDLOBBY_STAGED_CLAUDE_UPDATE_ENABLED") != "1":
+        raise HostUpdateError("reviewed binaries require staged Claude updates")
+    version = decision["version"]
+    _check_pins(env, version)
+    try:
+        for name, item in release.snapshot["fleets"].items():
+            ctx = snapshot_context(root, name, item, bot=None, package=package)
+            for bot_id, bot in ctx.fleet.bots.items():
+                _check_pins(bot.env, version)
+                _check_pins(bot.secret_files, version)
+                for tier in read_tiers(ctx.paths, bot_name=bot_id):
+                    if tier.exists and tier.path is not None:
+                        _check_tier_pins(tier.path, version)
+    except (ValueError, OSError, ResolverUnavailable) as exc:
+        raise HostUpdateError("could not verify fleet pins for binary review") from exc
+    env["CLAUDE_UPDATE_VERSION"] = version
+    env[key] = hashlib.sha256(raw).hexdigest()
 
 
 def run_host_update(root: Path, action: str, *, dry_run: bool = False,
@@ -72,6 +172,8 @@ def run_host_update(root: Path, action: str, *, dry_run: bool = False,
             # Claude program to keep current, so it is not called at all.
             return HostUpdateResult(action, runtime_release_id(release), dry_run, "no_fleet",
                                     **runtime_provenance(release))
+        if action == "runtime":
+            _runtime_review(release, paths.package, env)
         command = [str(script), "--admitted-runtime"]
         if dry_run:
             command.append("--dry-run")
