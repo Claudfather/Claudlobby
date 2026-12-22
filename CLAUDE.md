@@ -88,6 +88,7 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `dispatch-overdue.py` — the plane matcher behind fleet-pulse: overdue, orphaned, open, unassigned rows
 - `issue-intake.py` — lists the issues a skill may take (author, or whoever applied the trust label, can triage the repo); `quote` wraps issue text as data
 - `briefing-trigger.sh` — fire a bot's scheduled briefing as a slash command
+- `personal/finance-presync.sh` — host-specific helper: an example pre-briefing data fetch, to edit and schedule yourself (opt-in)
 - `manager-checkin.sh` — the check-in beat: prompts an idle manager to pick its next move (opt-in)
 
 **Observable plane (the fleet's record)**
@@ -130,6 +131,7 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `update-siblings.sh` — weekly fast-forward of sibling checkouts to their newest release (opt-in)
 - `bot-sweep-cron.sh` — periodic bot sweep via cron
 - `code-audit-sweep.sh` — picks the stalest repo for a code audit, hands it to its owner (opt-in)
+- `personal/evening-audit.sh` — host-specific helper: from your own cron, prompts the manager session to run a code audit (opt-in)
 - `vault-sync.sh` — scheduled vault sync that reports what happened (opt-in)
 
 **GitHub identity and tool-call guards**
