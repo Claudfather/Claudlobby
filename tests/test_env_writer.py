@@ -373,8 +373,9 @@ def test_a_name_outside_the_grammar_is_refused_without_being_repeated(tmp_path, 
     assert _names(tmp_path) == [".env"]
 
 
-TAKEN_BY_A_SHELL = {"bash": "DIRSTACK RANDOM", "zsh": "COLUMNS ERRNO FUNCNEST HISTSIZE KEYTIMEOUT LINES LISTMAX MAILCHECK RANDOM "
-                                                   "SAVEHIST SHLVL TRY_BLOCK_ERROR USERNAME WATCH"}
+TAKEN_BY_A_SHELL = {"bash": "DIRSTACK RANDOM", "zsh": "COLUMNS ERRNO FUNCNEST HISTCHARS HISTSIZE KEYBOARD_HACK KEYTIMEOUT "
+                                                  "LINES LISTMAX MAILCHECK RANDOM SAVEHIST SHLVL TRY_BLOCK_ERROR "
+                                                  "TRY_BLOCK_INTERRUPT USERNAME WATCH ZSH_EVAL_CONTEXT ZSH_SUBSHELL"}
 
 
 @pytest.mark.parametrize("shell", [shell for shell in TAKEN_BY_A_SHELL if shutil.which(shell)])
