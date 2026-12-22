@@ -910,10 +910,10 @@ class TestRecordedStop:
                 "stopped_at": "2026-10-09T20:40:00Z", "stopped_epoch": 1791578400},
                 sort_keys=True) + "\n")
 
-    def _alice(self, mock_fleet, mock_paths):
+    def _alice(self, mock_fleet, mock_paths, sessions=()):
         with (
             patch("claudlobby.status.platform.system", return_value="Linux"),
-            patch("claudlobby.status._check_tmux_sessions", return_value=set()),
+            patch("claudlobby.status._check_tmux_sessions", return_value=set(sessions)),
             patch("claudlobby.status._check_systemd_service", return_value=(False, "dead")),
         ):
             results = collect_fleet_status(mock_fleet, mock_paths)
@@ -967,6 +967,16 @@ class TestRecordedStop:
         self._stage(tmp_path, mock_paths, monkeypatch, record=True, unit=True)
         alice, row = self._alice(mock_fleet, mock_paths)
         assert alice.state != "stopped" and row["stopped_by"] is None
+
+    def test_a_refused_claude_sign_in_is_named_while_the_session_is_up(self, tmp_path, mock_fleet, mock_paths, monkeypatch):
+        self._stage(tmp_path, mock_paths, monkeypatch, record=False, unit=True)
+        (mock_paths.bot_runtime("alice") / "data/.signed-out").write_text("1791578400\n")
+        alice, row = self._alice(mock_fleet, mock_paths, sessions={"alice"})
+        assert (row["state"], row["signed_out_since"]) == ("signed_out", "2026-10-09T20:40:00Z")
+        assert "1 signed out of Claude" in format_table([alice], "test-fleet")
+        assert "it needs a new sign-in" in format_bot_detail(alice)
+        alice, row = self._alice(mock_fleet, mock_paths)  # its session is gone: that comes first
+        assert row["signed_out_since"] is None and row["state"] != "signed_out"
 
 
 # -- each bot's live context (#2206) -------------------------------------------

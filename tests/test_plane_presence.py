@@ -85,6 +85,17 @@ def test_a_dead_session_reads_by_its_stop_record(live, stop, presence):
         (stop["since"], stop["by"]) if presence == "stopped" else (None, None))
 
 
+@pytest.mark.parametrize("heartbeat, live, presence", [
+    ([_hb(BOT, "IDLE")], "up", "signed_out"), ([_hb(BOT, "UNKNOWN")], "up", "signed_out"),
+    ([_hb(BOT, "BUSY")], "up", "signed_out"), ([_hb(BOT, "IDLE", age_s=900)], "up", "signed_out"),
+    ([], "up", "signed_out"), ([], "sampling", "signed_out"), ([_hb(BOT, "IDLE")], "down", "down")])
+def test_a_refused_sign_in_is_said_of_every_bot_that_is_not_down(heartbeat, live, presence):
+    (r,) = derive_presence(heartbeat, [_pane("f", "erlich", live)], now=NOW,
+                           signed_out={BOT: {"since": "2026-09-02T11:00:00Z"}})
+    assert (r.presence, r.signed_out_since) == (
+        presence, "2026-09-02T11:00:00Z" if presence == "signed_out" else None)
+
+
 def test_a_quiet_recording_is_stale_not_its_last_guess():
     """Up per the live poll, but the recorded half went dark past the
     horizon — render stale, never the stale BUSY/IDLE verdict."""
@@ -210,7 +221,7 @@ def test_the_reads_tell_a_stopped_bot_from_a_crashed_one(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     root = tmp_path / "root"
     initialize_plane(root)
-    names = ("crashed", "damaged", "half", "restarted", "stopped")  # half: recorded, and its unit still installed
+    names = ("crashed", "damaged", "half", "refused", "restarted", "stopped")  # half: recorded, and its unit still installed
     for name in names:
         bot = root / "local/f/runtime/bots" / name
         (bot / "data").mkdir(parents=True)
@@ -223,6 +234,7 @@ def test_the_reads_tell_a_stopped_bot_from_a_crashed_one(tmp_path, monkeypatch):
     for unit in (".config/systemd/user/com.f.half.service", "Library/LaunchAgents/com.f.half.plist"):
         (tmp_path / "home" / unit).parent.mkdir(parents=True)
         (tmp_path / "home" / unit).write_text("unit\n")
+    (bots / "refused/data/.signed-out").write_text("1791578400\n")
     (bots / "damaged/data/.stopped").write_text("{" * 5000)
     emit_batch(root, [{"event_type": "metric_sample", "emitter": "keepalive", "fleet": "f", "payload": {
         "subject_kind": "bot_instance", "subject": f"bot:f/{name}", "metric": "bot.heartbeat",
@@ -232,7 +244,7 @@ def test_the_reads_tell_a_stopped_bot_from_a_crashed_one(tmp_path, monkeypatch):
         available = True
 
         def snapshot(self):
-            return {"panes": [_pane("f", name, "down") for name in names], "sampler_running": True}
+            return {"panes": [_pane("f", name, "up" if name == "refused" else "down") for name in names], "sampler_running": True}
 
         def start(self):
             pass
@@ -242,12 +254,16 @@ def test_the_reads_tell_a_stopped_bot_from_a_crashed_one(tmp_path, monkeypatch):
 
     client = TestClient(create_app(root, sampler=_Sampler(), package=source_package()))
     data = client.get("/api/presence?fleet=f").json()["data"]
-    assert {b["alias"].split("/")[1]: (b["presence"], b["stopped_since"], b["stopped_by"]) for b in data["bots"]} == {
+    assert [(b["alias"], b["presence"], b["signed_out_since"]) for b in data["bots"] if b["signed_out_since"]] == [
+        ("bot:f/refused", "signed_out", "2026-10-09T20:40:00Z")]
+    assert {b["alias"].split("/")[1]: (b["presence"], b["stopped_since"], b["stopped_by"]) for b in data["bots"]
+            if b["live"] == "down"} == {
         "crashed": ("down", None, None), "damaged": ("unknown", None, None),
         "half": ("down", None, None), "restarted": ("down", None, None),
         "stopped": ("stopped", record["stopped_at"], "bot:f/lead")}
     (row,) = client.get("/api/overview").json()["data"]["fleets"]
     assert row["presence"]["counts"] == data["counts"]
+    assert data["counts"]["signed_out"] == 1
     assert (data["counts"]["stopped"], data["counts"]["down"], data["counts"]["unknown"]) == (1, 3, 1)
     assert sum(data["counts"].values()) == len(names) and "private words" not in str(data)
 

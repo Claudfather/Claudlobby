@@ -380,11 +380,14 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
             refuse("the-records-are-slow", "tasks" + here)
             refuse("the-records-are-slow-overview", "overview")
             refuse("the-records-are-slow-presence", "presence" + here)
-        panes[:] = [{**pane, "status": "down", "lines": ""} for pane in PANES]  # last: every terminal is gone
         for bot in BOTS:
             folder = busy / "local" / FLEET / "runtime/bots" / bot
             (folder / "data").mkdir(parents=True)
             (folder / "bot.conf").write_text(f"BOT_SERVICE=com.example.sample.{bot}\n")
+        refused = busy / "local" / FLEET / "runtime/bots/engineer/data/.signed-out"
+        refused.write_text(f"{NOW - 1200}\n")
+        ask(read, "a-bot-signed-out-of-claude", "presence" + here)
+        panes[:] = [{**pane, "status": "down", "lines": ""} for pane in PANES]  # last: every terminal is gone
         (folder / "data/.stopped").write_text("half a rec")
         ask(read, "a-team-that-crashed", "presence" + here)
         for number, bot in enumerate(BOTS):

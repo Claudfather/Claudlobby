@@ -159,7 +159,8 @@
               "heartbeat_age_s": null,
               "live": "up",
               "stopped_since": null,
-              "stopped_by": null
+              "stopped_by": null,
+              "signed_out_since": null
             },
             {
               "alias": "bot:web-app/lead",
@@ -168,7 +169,8 @@
               "heartbeat_age_s": null,
               "live": "up",
               "stopped_since": null,
-              "stopped_by": null
+              "stopped_by": null,
+              "signed_out_since": null
             },
             {
               "alias": "bot:web-app/reviewer",
@@ -177,12 +179,14 @@
               "heartbeat_age_s": null,
               "live": "down",
               "stopped_since": null,
-              "stopped_by": null
+              "stopped_by": null,
+              "signed_out_since": null
             }
           ],
           "counts": {
             "working": 0,
             "idle": 0,
+            "signed_out": 0,
             "stopped": 0,
             "down": 1,
             "stale": 0,
