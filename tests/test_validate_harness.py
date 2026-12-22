@@ -22,8 +22,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 HARNESS = REPO_ROOT / "harness" / "validate-bot-change.sh"
 
 
-# Its own CI jobs (test.yml `harness` and `harness-macos`), beside the rest of the
-# suite: it is the suite's longest test, and a rerun of it alone costs minutes,
+# In CI's harness jobs (test.yml `harness-shard` and `harness-macos`), beside the
+# rest of the suite: it is the suite's longest test, and a rerun of it alone costs minutes,
 # not the suite.
 @pytest.mark.harness
 @pytest.mark.skipif(

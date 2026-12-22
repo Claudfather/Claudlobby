@@ -1695,18 +1695,19 @@ def test_a_changed_unit_is_refused_before_any_effect(cold, monkeypatch, capsys):
     assert "svc_bot_enroll_exact" not in worker.native.calls and worker.native.actions == []
 
 
-def test_a_stop_waits_for_the_session_it_stopped_to_exit(cold, monkeypatch, capsys):  # noqa: F811
+@pytest.mark.parametrize("flags", [(), ("--now",)], ids=["plain", "now"])
+def test_a_stop_waits_for_the_session_it_stopped_to_exit(flags, cold, monkeypatch, capsys):  # noqa: F811
     """#2227: KillMode=process marks a bot unit stopped while its session is still
     exiting, so the stop's quiet check gets a bounded wait instead of one read.
-    A repeated stop of the de-enrolled bot waits the same way."""
+    A repeated stop of the de-enrolled bot waits the same way, and so does ``--now``."""
     worker = _worker_cli(cold, monkeypatch, capsys)
     waits = []
     monkeypatch.setattr(bot_operations, "assert_quiescent",
                         lambda *args, **kwargs: waits.append(kwargs.get("settle_s", 0)))
-    stopped = worker.call("bot", "stop", "worker")["data"]
+    stopped = worker.call("bot", "stop", "worker", *flags)["data"]
     assert stopped["state"] == "stopped" and stopped["changed"] is True
     assert stopped["native_outcome"] == "observed"
-    again = worker.call("bot", "stop", "worker")["data"]
+    again = worker.call("bot", "stop", "worker", *flags)["data"]
     assert again["state"] == "stopped" and again["changed"] is False
     assert waits == [bot_operations._STOP_SETTLE_S] * 2 and 0 < waits[0] <= 60
 
