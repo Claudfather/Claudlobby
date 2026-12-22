@@ -44,13 +44,16 @@ def lib(tmp_path, bot, script):
 
 
 def wait(tmp_path, bot, call):
-    """(exit status, printed state, outcome, how many times it waited) of one wait."""
+    """(exit status, printed state, outcome, how many times it waited) of one wait.
+
+    Only a wait moves its clock, one second each, so a slow machine changes nothing."""
     log = bot / "logs" / "startup.log"
     log.parent.mkdir()
     log.write_text(f"t {FENCE}\nt {MISSING_LINE}\n")
     naps = tmp_path / "naps"
     naps.touch()
-    r = lib(tmp_path, bot, 'sleep() { echo >> "$HOME/../naps"; command sleep "$1"; }; '
+    r = lib(tmp_path, bot, 'naps="$HOME/../naps"; sleep() { echo >> "$naps"; }; '
+            'date() { if [ "$*" = +%s ]; then echo $(($(wc -l < "$naps"))); else command date "$@"; fi; }; '
             f'{call} > "$HOME/../state" && rc=0 || rc=$?; echo "$rc ${{WAIT_BRIDGE_READY_OUTCOME:-none}}"')
     rc, outcome = r.stdout.split()
     return int(rc), (tmp_path / "state").read_text(), outcome, len(naps.read_text())
@@ -136,30 +139,25 @@ def test_bot_start_does_not_wait_for_a_missing_token(tmp_path, bot):
 @as_user
 def test_start_up_keeps_its_wait_for_a_token_that_cannot_be_read(tmp_path, bot):
     unreadable_file(tmp_path, bot)
-    rc, state, _, naps = wait(tmp_path, bot, STATE_WAIT)
-    assert (rc, state) == (1, "no_token") and naps
+    assert wait(tmp_path, bot, STATE_WAIT) == (1, "no_token", "none", 1)
 
 
 @as_user
 def test_bot_start_keeps_its_wait_for_a_token_that_cannot_be_read(tmp_path, bot):
     unreadable_file(tmp_path, bot)
-    rc, _, outcome, naps = wait(tmp_path, bot, LOG_WAIT)
-    assert (rc, outcome) == (1, "none") and naps
+    assert wait(tmp_path, bot, LOG_WAIT) == (1, "", "none", 1)
 
 
 def test_start_up_keeps_its_wait_for_a_slow_bridge(tmp_path, bot):
     (bot / ".env").write_text(f"{GOOD_NAME}=x\n")
-    rc, state, _, naps = wait(tmp_path, bot, STATE_WAIT)
-    assert (rc, state) == (1, "no_bridge") and naps
+    assert wait(tmp_path, bot, STATE_WAIT) == (1, "no_bridge", "none", 1)
 
 
 def test_bot_start_does_not_take_a_dark_bridge_for_a_missing_token(tmp_path, bot):
     call = 'sed -i.old s/no_token/no_bridge/ "$2/logs/startup.log"; ' + LOG_WAIT
-    rc, _, outcome, naps = wait(tmp_path, bot, call)
-    assert (rc, outcome) == (1, "none") and naps
+    assert wait(tmp_path, bot, call) == (1, "", "none", 1)
 
 
 def test_bot_start_ignores_a_missing_token_logged_by_an_earlier_start(tmp_path, bot):
     call = f'printf "t {FENCE}\\n" >> "$2/logs/startup.log"; ' + LOG_WAIT
-    rc, _, outcome, naps = wait(tmp_path, bot, call)
-    assert (rc, outcome) == (1, "none") and naps
+    assert wait(tmp_path, bot, call) == (1, "", "none", 1)

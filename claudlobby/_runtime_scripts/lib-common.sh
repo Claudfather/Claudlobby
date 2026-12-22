@@ -1372,10 +1372,10 @@ resolve_bot_telegram_token() {
 
 # bot_token_missing <bot_dir>
 # True only when this bot is KNOWN to have no Telegram token: bot.conf and every
-# .env tier was read, or is proved absent, and none gives one. An empty
-# resolve_bot_telegram_token alone does not say that, because it reads a file it
-# cannot open as one that is not there. False means a token exists or nobody can
-# tell, so a caller keeps waiting.
+# .env tier was read, or is proved absent, and resolve_bot_telegram_token finds
+# none in them. Its empty answer alone does not say that, because it reads a file
+# it cannot open as one that is not there. False means a token exists or nobody
+# can tell, so a caller keeps waiting.
 bot_token_missing() {
     local bot_dir="${1:?Usage: bot_token_missing /path/to/bot/dir}"
     (
@@ -1392,6 +1392,7 @@ bot_token_missing() {
                 cat "$path" >/dev/null 2>&1 || exit 1
                 continue
             fi
+            [ ! -e "$path" ] || exit 1 # there, and not a file: nobody can tell
             # Not there, unless a folder on the way cannot be searched or a link
             # leads nowhere: climb to the nearest thing that does exist.
             while [ -n "$path" ] && [ ! -e "$path" ]; do
