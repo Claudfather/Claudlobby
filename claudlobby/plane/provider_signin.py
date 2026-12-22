@@ -23,10 +23,12 @@ from pathlib import Path
 import pty
 import re
 import select
+import shutil
 import signal
 import stat
 import struct
 import subprocess
+import tempfile
 import termios
 import threading
 import time
@@ -464,6 +466,25 @@ def _replace_environment(parent, text, line, unchanged):
         if _node(os.fstat(fd)) != _node(os.stat(".env", dir_fd=parent, follow_symlinks=False)):
             raise SigninRefused("storage_uncertain")
     finally: os.close(fd)
+
+
+# One short question asked with a replacing sign-in before it is saved, in a folder of its own: no
+# tools, settings, connectors or history of this account take part.
+_TRIAL = ("-p", "Reply with OK.", "--output-format", "json", "--model", "haiku", "--tools", "",
+          "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence")
+_TRIAL_FOLDER = "claude-trial-"
+
+
+def trial_refusal(code, output):
+    """Why the trial's sign-in may not be saved, or None when Claude answered with it.
+
+    ``new_signin_refused``: Claude turned it down. ``new_signin_untested``: no answer either way
+    (offline, overloaded, an account at its limit, or output this cannot read)."""
+    try: result=json.loads(output)
+    except (ValueError,RecursionError): return "new_signin_untested"
+    if not isinstance(result,dict) or result.get("type")!="result": return "new_signin_untested"
+    if code==0 and result.get("is_error") is False: return None
+    return "new_signin_refused" if result.get("api_error_status") in (401,403) else "new_signin_untested"
 
 
 def store_token(root, token, admit, *, replaces=False):
@@ -1170,7 +1191,7 @@ class ProviderSignin:
     def _run(self, reader, grant, attempt, lease=None):
         process = None
         master = slave = binary_fd = staged_fd = None
-        staged = staged_info = None
+        staged = staged_info = trial = answer = None
         screen = TokenScreen()
         state,reason = "needs_attention","provider_failed"
         detail = None  # a refusal_detail(), only beside the output refusal that carried it
@@ -1255,6 +1276,27 @@ class ProviderSignin:
             if reason!='effect_uncertain':
                 token=screen.token()
                 if process.poll()==0 and token:
+                    if self._replaces(grant):
+                        # The saved sign-in stays until Claude has answered once with this one.
+                        for left in parent.glob(_TRIAL_FOLDER+"*"): shutil.rmtree(left,ignore_errors=True)  # a crash's
+                        trial=tempfile.mkdtemp(prefix=_TRIAL_FOLDER,dir=parent)
+                        answer=tempfile.TemporaryFile(dir=trial)
+                        with self._lock:
+                            if self._cancel.is_set(): raise SigninRefused("effect_uncertain")
+                            if _node(staged_info)!=_node(os.fstat(staged_fd)) or _node(staged_info)!=_node(staged.lstat()):
+                                raise SigninRefused("unsupported_provider")
+                            with self._runtime(reader,grant):
+                                process=subprocess.Popen([str(staged),*_TRIAL],cwd=trial,
+                                    env={**env,"HOME":trial,"CLAUDE_CONFIG_DIR":trial,"CLAUDE_CODE_OAUTH_TOKEN":token},
+                                    stdin=subprocess.DEVNULL,stdout=answer,stderr=subprocess.DEVNULL,
+                                    start_new_session=True,close_fds=True)
+                        while process.poll() is None:
+                            if self._cancel.wait(0.1): raise SigninRefused("effect_uncertain")
+                            self._admit(reader,grant)
+                            if time.monotonic()>=deadline: raise SigninRefused("timeout")
+                        answer.seek(0)
+                        refusal=trial_refusal(process.returncode,answer.read(65536))
+                        if refusal is not None: raise SigninRefused(refusal)
                     with self._lock:
                         if self._cancel.is_set(): raise SigninRefused("effect_uncertain")
                         if _node(staged_info)!=_node(os.fstat(staged_fd)) or _node(staged_info)!=_node(staged.lstat()):
@@ -1297,6 +1339,8 @@ class ProviderSignin:
                 state,reason,detail="unknown","child_quiet_unproven",None
             for fd in (slave,master,binary_fd,staged_fd):
                 if fd is not None: os.close(fd)
+            if answer is not None: answer.close()
+            if trial is not None: shutil.rmtree(trial,ignore_errors=True)
             # Its own copy, child reaped above; before the terminal row, which stays the final write.
             if staged is not None and state!="unknown": discard_binary(staging(self.store.access.root),attempt)
             try:
