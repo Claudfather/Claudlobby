@@ -1485,7 +1485,7 @@ def _install_connectors(store, *, source, python):
         try:
             _application_stage(store, "connectors", source=source, python=python)
         except UpdateError as exc:
-            why = (_interruption(exc.__cause__, "connectors") if exc.__cause__ else str(exc))[-500:]
+            why = _redacted(_interruption(exc.__cause__, "connectors") if exc.__cause__ else str(exc))[-500:]
         record = store.load()
         rows = record["connectors"]
         if rows is None:
@@ -2614,7 +2614,7 @@ fi
 #: Shapes of a credential, which the notice never quotes (#2715): a chat is a wider
 #: audience than `host update status`, which keeps the whole line.
 _SECRET_SET = re.compile(r"(?i)([a-z0-9_.-]{0,40}(?:token|secret|passw(?:or)?d|api[_-]?key|private[_-]?key"
-                         r"|credential)[a-z0-9_.-]{0,40}[\"']?\s*[=:]\s*[\"']?)[^\s\"',;]+")
+                         r"|credential|_auth\b)[a-z0-9_.-]{0,40}[\"']?\s*[=:]\s*[\"']?)[^\s\"',;]+")
 _CREDENTIALS = re.compile(
     r"(?i:\b(?:bearer|basic)\s+[a-z0-9._~+/=-]{8,})"  # an HTTP authorization value
     r"|(?<=://)[^\s/@]+(?=@)"  # a URL's user and password

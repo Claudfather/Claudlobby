@@ -2207,6 +2207,8 @@ def test_the_notice_never_quotes_text_shaped_like_a_credential(update, monkeypat
     ('{"password": "hunter2"}', '{"password": "[redacted]"}'),
     ("url:password=hunter2", "url:password=[redacted]"),
     ("api-key: abc123", "api-key: [redacted]"),
+    ("//registry.example/:_auth=abc123", "//registry.example/:_auth=[redacted]"),
+    ("gh_auth_status: ok", None),
     ("Authorization: Bearer abcdefgh12345678", "Authorization: [redacted]"),
     ("fetch https://user:hunter2@example.invalid/repo.git", "fetch https://[redacted]@example.invalid/repo.git"),
     ("push refused for ghp_xxxxxxxxxxxxxxxxxxxx", "push refused for [redacted]"),

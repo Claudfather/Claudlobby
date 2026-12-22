@@ -289,6 +289,31 @@ def test_a_copy_that_fails_fails_the_daily_job_after_the_rest_installed(
     assert not daily_download(fleet, load_test_fleet(fleet).name).exists()
 
 
+def test_the_daily_job_prints_a_reason_through_the_redaction(fleet: Path, installers: StandIns, monkeypatch, caplog):
+    for name in ("npm", "npx"):
+        (installers.bin / name).write_text(
+            "#!/bin/sh\necho 'npm error 401 GET https://team:made-up-0@registry.example.invalid/x' >&2\n"
+            "echo 'npm error //registry.example/:_auth=made-up-1 //registry.example/:_password=made-up-2' >&2\nexit 1\n")
+    assert _tick(fleet, installers, monkeypatch) != 0
+    said = ("exited 1: npm error 401 GET https://[redacted]@registry.example.invalid/x; npm error "
+            "//registry.example/:_auth=[redacted] //registry.example/:_password=[redacted]")
+    assert f"copied-mcp@1.0.0: npm install {said}" in caplog.text
+    assert f"@org/ranged-mcp@^1.0.0: npx {said}" in caplog.text
+    assert "made-up" not in caplog.text
+
+
+def test_an_install_removes_the_folders_of_killed_ones_beside_it_and_no_other(fleet: Path, installers: StandIns):
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    beside = fleet / f"state/mcp/uv/{AS_OF}"
+    kept = [f".running@1.0.pid{os.getpid()}.abcd1234", ".other@1.0.0.abcd1234", "installed@1.0"]
+    for name in (*kept, f".killed@1.0.pid{ended.pid}.abcd1234"):
+        (beside / name / "part").mkdir(parents=True)
+    with mock.patch.dict(os.environ, {"PATH": installers.path, "UV_CACHE_DIR": str(installers.base / "uvcache")}):
+        assert cmd_warm_cache(warm_cache_args(fleet)) == 0
+    assert sorted(path.name for path in beside.iterdir()) == sorted([*kept, "uvcopied@1.0"])
+
+
 @pytest.mark.parametrize(("printed", "said"), [
     (("npm error code E404", "npm error 404 Not Found - GET https://registry.npmjs.org/ghost-mcp",
       "npm error 404 Note that you can also install from a tarball",

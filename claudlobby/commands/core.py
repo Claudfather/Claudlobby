@@ -201,16 +201,20 @@ def connector_packages(paths, fleet, g, launch):
 def _fetch(g, absent, runtime, step, *step_args) -> tuple[str, str]:
     """``step``'s ``(outcome, detail)``. An installer this computer lacks is
     tried once and explained once, and fails only the packages that need it: a
-    fleet mixing npx and uvx still gets the half it can."""
+    fleet mixing npx and uvx still gets the half it can. Every reason, of a warm,
+    the daily job and an update alike, goes through the updater's redaction here."""
+    from ..git_update import _redacted
+
     if runtime in absent:
         return "failed", f"{absent[runtime]} not found"
     try:
-        return step(*step_args)
+        outcome, detail = step(*step_args)
     except mcp_direct.InstallerMissing as e:
         absent[runtime] = str(e)
         return "failed", f"{e} not found — {g.WARM_RUNTIMES[runtime]}"
     except OSError as e:  # such as a full disk
-        return "failed", str(e)
+        outcome, detail = "failed", str(e)
+    return outcome, _redacted(detail)
 
 
 def install_copies(paths, g, launch, copies, told, absent) -> dict:

@@ -193,6 +193,7 @@ def _run(argv: list[str], what: str, cwd: Path | None = None) -> str:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            errors="replace",  # what it prints is only ever quoted
             cwd=cwd,
             env=installer_env(argv[0]),
         )
@@ -233,6 +234,21 @@ def install_copy(
     return install_uv(launch, root, spec, bare, version, as_of)
 
 
+def _remove_abandoned(parent: Path) -> None:
+    """Remove the temporary folders in ``parent`` whose install was killed: the
+    process in the name is gone, and only it could have renamed the folder into
+    place. One whose process still answers, or cannot be asked, stays."""
+    for folder in parent.iterdir():
+        made = re.fullmatch(r"\..+\.pid([0-9]+)\.\w+", folder.name)
+        if made:
+            try:
+                os.kill(int(made[1]), 0)
+            except ProcessLookupError:
+                shutil.rmtree(folder, ignore_errors=True)
+            except OSError:
+                pass
+
+
 def _install_beside(
     launch, final: Path, state, build, inner: str = ""
 ) -> tuple[str, str]:
@@ -242,8 +258,8 @@ def _install_beside(
     there can run, else why not. ``build(tmp)`` installs into the empty
     directory ``tmp`` and returns "" or why it failed; ``inner`` is what it
     built inside ``tmp`` ("" for ``tmp`` itself), the part renamed. Only a
-    finished build is renamed, so a start never finds a torn copy and a failure
-    leaves nothing behind.
+    finished build is renamed, so a start never finds a torn copy, and a failure
+    leaves nothing behind; what a killed install left, the next one here removes.
 
     Returns ``(outcome, detail)``: ``present`` (a runnable copy is there),
     ``installed``, ``unusable`` (the package installs but cannot run from a
@@ -262,7 +278,8 @@ def _install_beside(
     if final.exists():
         shutil.rmtree(final, ignore_errors=True)
     final.parent.mkdir(parents=True, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(prefix=f".{final.name}.", dir=final.parent))
+    _remove_abandoned(final.parent)
+    tmp = Path(tempfile.mkdtemp(prefix=f".{final.name}.pid{os.getpid()}.", dir=final.parent))
     try:
         failed = build(tmp)
         if failed:
