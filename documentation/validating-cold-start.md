@@ -94,8 +94,8 @@ rest," which reads like a wildcard and isn't one. Verified against a live bot's 
 exact command, including `BOT_DIR` and `FLEET_STATE_PATH` — path variables of the same class as
 `CLAUDLOBBY_ROOT`, the one that caused the original contamination. Worse, the one Telegram name
 on the list, `TELEGRAM_BOT_TOKEN`, **is not a variable `bot.conf` sets at all** — it composes
-`TELEGRAM_BOT_HANDLE`, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_GROUP_CHAT_ID`, `TELEGRAM_REQUIRE_MENTION`,
-`TELEGRAM_STATE_DIR`, and `TELEGRAM_TOKEN_ENV_NAME` instead — six real names, none of them the one
+`TELEGRAM_BOT_HANDLE`, `TELEGRAM_GROUP_CHAT_ID`, `TELEGRAM_REQUIRE_MENTION`,
+`TELEGRAM_STATE_DIR`, and `TELEGRAM_TOKEN_ENV_NAME` instead — five real names, none of them the one
 guessed. A hand-written list also rots the same way the README's inventory counts did (a
 different fix, same doc set): silently, in the reassuring direction, the day a new composed
 variable is added and nobody updates this page.

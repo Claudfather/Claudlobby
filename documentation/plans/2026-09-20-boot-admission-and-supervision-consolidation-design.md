@@ -21,6 +21,8 @@ supersedes: none
 
 # Boot admission and supervision consolidation
 
+> **Status, audited 2026-12-22: IN PROGRESS.** PR A shipped ([#1684](https://github.com/Claudfather/Claudlobby/pull/1684), [#1697](https://github.com/Claudfather/Claudlobby/pull/1697)). The admission gate and the boot-progress signal on both operating systems are not built, and [#1573](https://github.com/Claudfather/Claudlobby/issues/1573) was closed as not planned. What remains is tracked in [#1964](https://github.com/Claudfather/Claudlobby/issues/1964) and [#3069](https://github.com/Claudfather/Claudlobby/issues/3069).
+
 > **Paths moved under #1989 (2026-09-30):** the runtime scripts this document cites as `lib/<script>` now live at `claudlobby/_runtime_scripts/<script>`, and `lib/validate-bot-change.sh` at `harness/validate-bot-change.sh`. Citations pinned to a named commit remain correct at that commit.
 
 

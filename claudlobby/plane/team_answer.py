@@ -6,7 +6,8 @@ project and its git repository, and the reviewer's own report naming that exact 
 the card comes from the website; only the permission id and the decision do.
 
 - ``waiting`` lists what waits for an answer (the ``setup-requests`` read) and ``waiting_count`` is
-  ``setup-state``'s ``team.requests_waiting``.
+  ``setup-state``'s ``team.requests_waiting``. Both come from one reading of every team
+  (``_waiting_rows``), so the count is a number exactly when the list has no ``unread`` team.
 - ``plan_answer`` makes the card for a yes, or the plan of a "Not yet", which has no card. It refuses in
   the run's order before any card.
 - ``AnswerCard.stands`` runs when the yes arrives and again inside the recording's read: it rebuilds
@@ -88,12 +89,16 @@ def _snapshot(root, host_uid):
 
 def _aliases(access, installation):
     """The committed teams that were started from the workspace and finished, with the name each was
-    started under (the start's recorded ``messages`` alias, state ``allowed``). Newest start wins."""
+    started under (the start's recorded ``messages`` alias, state ``allowed``), and every committed team:
+    none where no configuration was committed yet, None where it cannot be read. Newest start wins."""
+    from ..active_config import config_absent
     from .provider_signin import _names
     from .team_start import _committed, _starts
+    fleets = _committed(access.root, installation, unread=None)
+    if fleets is None:
+        return {}, set() if config_absent(access.root) else None
     if not os.path.lexists(access.path):
-        return {}, set()
-    fleets = _committed(access.root, installation)
+        return {}, fleets
     with access._connection() as conn:
         starts = _starts(conn) if "team_starts" in _names(conn) else []
     aliases = {}
@@ -103,7 +108,7 @@ def _aliases(access, installation):
         if (fleet in fleets and fleet not in aliases and isinstance(messages, dict)
                 and messages.get("state") == "allowed" and isinstance(messages.get("alias"), str)):
             aliases[fleet] = messages["alias"]
-    return aliases, set(fleets)
+    return aliases, fleets
 
 
 def _bindings(root, package, fleet):
@@ -417,16 +422,30 @@ def answer(access, package, plan):
     return {"decision": decision, "notified": notice == "received"}
 
 
-def _waiting_rows(access, package, limit):
-    """Every fleet's waiting requests as (asked_at, row, scanned_more), newest first."""
+def _waiting_rows(access, package):
+    """Every team's waiting requests as (asked_at, row), newest first, up to one more than the count
+    shows; whether a team has others; and the names of the teams not read in full, None when the
+    computer cannot say even which teams it has. Reads only, and never raises: what it cannot read, it
+    names.
+
+    A committed team always has its identities and its database: the updater makes both before it lists
+    the team. So neither missing is "nothing yet"; that is a computer with no team, or a team whose
+    records hold no request.
+    """
     from ..task_operations import TaskConflictError
     from ..task_permissions import _current, list_waiting_permissions
     from ..task_queries import TaskQueryError, show_task
     from ..task_state import TaskStateError
     root = access.root
-    aliases, fleets = _aliases(access, package.installation)
-    rows, more = [], False
+    try:
+        aliases, fleets = _aliases(access, package.installation)
+    except Exception:
+        fleets = None
+    if fleets is None:
+        return [], False, None
+    rows, more, unread = [], False, []
     for fleet in sorted(fleets):
+        missed = False
         try:
             host_uid, fleet_uid = _bindings(root, package, fleet)
             try:
@@ -434,13 +453,14 @@ def _waiting_rows(access, package, limit):
             except AccessDenied:
                 ctx = None
             with _snapshot(root, host_uid) as conn:
-                items, cut = list_waiting_permissions(conn, root=root, host_uid=host_uid,
-                                                      fleet_uid=fleet_uid, limit=limit)
+                items, cut, missed = list_waiting_permissions(conn, root=root, host_uid=host_uid,
+                                                              fleet_uid=fleet_uid, limit=COUNT_CAP + 1)
                 more = more or cut
                 for permission, asked_at in items:
                     try:
                         task = show_task(conn, permission.task_id, fleet_uid=fleet_uid).require_resolved()
                     except (TaskQueryError, TaskStateError):
+                        missed = True
                         continue
                     answerable = ctx is not None
                     if answerable:
@@ -458,25 +478,29 @@ def _waiting_rows(access, package, limit):
                         "task_title": task.title, "asked_at": asked_at, "answerable": answerable,
                         "project": project}))
         except Exception:
-            continue  # a team that cannot be read lists nothing
+            missed = True
+        if missed:
+            unread.append(fleet)
     rows.sort(key=lambda item: item[0], reverse=True)
-    return rows, more
+    return rows, more, unread
 
 
 def cli_rows(conn, root, fleet, bindings):
     """``task permission list``: the selected fleet's waiting requests, from the same query the workspace's
-    request list uses, as (rows, more). A row carries the request, its task, the target and when it was asked,
-    and a merge also its project and branch. Reads only."""
+    request list uses, as (rows, more, unread): ``unread`` says that one which waits may be missing because it
+    could not be read. A row carries the request, its task, the target and when it was asked, and a merge also
+    its project and branch. Reads only."""
     from ..task_permissions import list_waiting_permissions
     from ..task_queries import TaskQueryError, show_task
     from ..task_state import TaskStateError
-    items, more = list_waiting_permissions(conn, root=root, host_uid=bindings["host_uid"],
-                                           fleet_uid=bindings["fleet_uid"], limit=50)
+    items, more, unread = list_waiting_permissions(conn, root=root, host_uid=bindings["host_uid"],
+                                                   fleet_uid=bindings["fleet_uid"], limit=50)
     rows = []
     for permission, asked_at in sorted(items, key=lambda item: item[1], reverse=True):
         try:
             task = show_task(conn, permission.task_id, fleet_uid=bindings["fleet_uid"]).require_resolved()
         except (TaskQueryError, TaskStateError):
+            unread = True
             continue
         row = {"permission_id": permission.permission_id, "kind": permission.scope.action,
                "asked_by": _short(permission.requester), "task_id": task.task_id, "task_title": task.title,
@@ -485,21 +509,21 @@ def cli_rows(conn, root, fleet, bindings):
             parts = _merge_parts(SimpleNamespace(context=SimpleNamespace(fleet=fleet)), permission)
             row.update(project=None if parts is None else parts[0].name, branch=None if parts is None else parts[1])
         rows.append(row)
-    return rows, more
+    return rows, more, unread
 
 
 def waiting(access, package):
     """The ``setup-requests`` answer: at most 20 waiting requests, newest first, with no scope, reason or
-    review text (the card is the only place those appear)."""
-    rows, more = _waiting_rows(access, package, LIST_LIMIT + 1)
+    review text (the card is the only place those appear). ``unread`` names the teams that could not be
+    read in full, so more may wait than is listed; None when the computer cannot say even which teams it
+    has."""
+    rows, more, unread = _waiting_rows(access, package)
     return {"version": 1, "requests": [row for _, row in rows[:LIST_LIMIT]],
-            "more": more or len(rows) > LIST_LIMIT}
+            "more": more or len(rows) > LIST_LIMIT, "unread": unread}
 
 
 def waiting_count(access, package):
-    """``team.requests_waiting``: how many requests wait, up to 99; 0 when they cannot be read."""
-    try:
-        rows, _ = _waiting_rows(access, package, COUNT_CAP + 1)
-    except Exception:
-        return 0
-    return min(len(rows), COUNT_CAP)
+    """``team.requests_waiting``: how many requests wait, up to 99; None, "can't tell", unless every team
+    was read in full."""
+    rows, _, unread = _waiting_rows(access, package)
+    return min(len(rows), COUNT_CAP) if unread == [] else None

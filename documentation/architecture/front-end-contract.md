@@ -49,6 +49,7 @@ a real computer does. In `no-answer-after-it-started` the test breaks the answer
 runs a stand-in for the page takes the cards and answers them; only `every-frame-of-a-yes` goes through the real
 channel, and there the test sends the last line. An update's `expected_uid` is always shown as 1000. Whether the
 computer's recorder runs is staged too, and `setup/requests` reads its waiting approvals from a second test computer.
+In the setup cases that can't be read, the test damages the computer's real file.
 
 ## The cases every screen needs
 
@@ -56,7 +57,7 @@ computer's recorder runs is staged too, and `setup/requests` reads its waiting a
 | --- | --- |
 | Nothing yet | `no-team-yet` and `a-team-with-no-work-yet` in `reads/*`; `a-new-computer` in `setup/state` |
 | The computer doesn't answer | `the-computer-does-not-answer` in `reads/refusals`, `actions/message` and `setup/state`; `offline` and `failed` in `runs/check` |
-| The computer answers but can't read its records | `the-records-are-slow` and `the-records-cannot-be-read` in `reads/refusals` |
+| The computer answers but can't read its records | `the-records-are-slow` and `the-records-cannot-be-read` in `reads/refusals`; `the-team-list-cannot-be-read` and `the-last-start-cannot-be-read` in `setup/state`; `a-team-it-cannot-read-in-full` in `setup/requests` |
 | A message nobody can account for | `unknown` and `no-answer-after-it-started` in `actions/message` |
 | A failed task | `failed` in `reads/task`; the "Publish the site" card in `reads/tasks` |
 | A stopped bot, a stopped team | the reviewer in `reads/presence`; `a-team-that-stopped` in `setup/state` |
@@ -187,9 +188,9 @@ digits, `source_revision` 40 or 64, and `bot` is a small letter and then up to 3
 
 | Operation | Takes | Limits | The same on the command line |
 | --- | --- | --- | --- |
-| `state` | `{}` | `requests_waiting` stops at 99 | none; `host status` comes nearest, for the computer alone |
-| `requests` | `{}` | 20, newest first, then `more` | `task permission list`, one team at a time |
-| `projects` | `{}` | 20 a team; 50 repositories; 2 seconds of looking in all, 1 for each look, after which a copy reads `unknown`; `more` is about the repositories only | none; `project list` comes nearest, without copies or repositories |
+| `state` | `{}` | `requests_waiting` stops at 99, and is null when it can't be counted | none; `host status` comes nearest, for the computer alone |
+| `requests` | `{}` | 20, newest first, then `more`; `unread` names the teams not read in full, and is null when the computer can't tell for any team | `task permission list`, one team at a time |
+| `projects` | `{}` | 20 a team, then the team's own `more`; 50 repositories; 2 seconds of looking in all, 1 for each look, after which a copy reads `unknown`; the last `more` is about the repositories only; `unread` names the teams that couldn't be read | none; `project list` comes nearest, without copies or repositories |
 | `team` | `{}` | only before a team is started, and before an older guided setup has a plan | none |
 | `instructions` | `bot` | as `team`; 256 KiB for the whole answer, else `too_long: true` | none |
 | `signin-begin`, `signin-status`, `signin-cancel` | `generation`, `attempt_id` | the first try within 15 minutes of the link run's yes, later ones while 50 seconds of its 25 minutes are left; 10 tries, one at a time, 10 minutes each | none |
@@ -213,6 +214,10 @@ operation that doesn't exist, 405 for anything but a POST, 503 `unavailable` whe
 reason is given, so check lengths and names before sending. Two 503s are ordinary: `context` where nothing was
 ever approved, and `projects` on a computer that was never started. An approval that was taken back or ran
 out is a 403, and a started computer with no team answers `projects` with empty lists.
+
+**`state` says when it can't tell.** `teams` or `requests_waiting` is null then, and `team.start.state` or
+`team.projects_change.state` is `unknown`. A 0, a `none` and a null `projects_change` mean that it looked and there
+is nothing.
 
 **After a yes, watch `state`.** `team.start.state` goes from `launching` to `running`: the computer allows messages
 and sends the goal, if there is one, by itself. `running` only says that this is over. `team.start.goal.state` says
@@ -268,7 +273,7 @@ or are one look at something that moves. Every example file lists its own under 
 | `copies` | A look at the bot's own folder, at that moment. |
 | `bots` counts | They include names nobody declared. |
 | `answerable` | Whether a card could be shown when asked, true or false. The answer run checks again. |
-| `requests_waiting: 0`, `teams: 0` | Also what comes when they can't be read. |
+| `computer: not_started` | "Can't tell" when `teams` is null or `team.start.state` is `unknown`: never send the person to setup on it then. |
 
 Three records are easy to misread. `expected_by` is the due time on record, and nothing says whether somebody
 set it or the lead's setting filled it in at hand-out (24 hours unless changed); null is no due time.
@@ -299,6 +304,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `checkins_state` in `channel` | `ok`, *`unavailable`*: the check-ins can't all be read |
 | a change's `kind` in `equipment` | `updated`, *`deleted`*, *`recreated`* |
 | a report's `status` | `progress`, `blocked`, `completed`, `failed` |
+| `teams`, `team.requests_waiting` in `setup/state` | a number, or null: can't tell |
 | `computer`, `helper.state` in `setup/state` | `not_started`, `started`; `asleep` (Claude is not linked), `later` (it is) |
 | `presence` | `working`, `idle`, `down`, `unknown`, *`stale`*, *`sampling`* (not looked at yet) |
 | `provider.state`, `provider.link` | `linked`, `not_linked`; `available`, `not_here` |
@@ -307,10 +313,10 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | a sign-in's `reason` | null, `effect_uncertain`, *`timeout`*, *`interrupted`*, *`service_stopped`*, *`provider_failed`*, *`child_quiet_unproven`*, *`credential_already_present`*, *`storage_uncertain`*, and more for a computer that isn't as it should be: word those by `state` |
 | `team.state` in `setup/state` | `none`, `launch_unfinished` (a team is being set up, or that stopped before its end or can't be read), *`approved`* (the older guided setup only). A project change doesn't alter it. |
 | `team.state` in `setup/team` | `not_started`; `team` is null once a team is being started, or an older guided setup has a plan |
-| `team.start.state` | `none`, `planning`, `planned`, `launching`, `goal_unsent`, `unfinished`, `running`, `failed` |
+| `team.start.state` | `none`, `planning`, `planned`, `launching`, `goal_unsent`, `unfinished`, `running`, `failed`, `unknown` (it can't be read) |
 | `team.start.live` | `up`, `down`, *`sampling`*, *`unknown`* |
 | `team.start.goal.state` | `sent`, `none`, *`not_sent`*, *`unknown`*; the last two carry a `reason` |
-| a project change's `state` | `none` (null in `setup/state`), `changing`, `done`, *`failed`*, *`refused`* |
+| a project change's `state` | `none` (null in `setup/state`), `changing`, `done`, *`failed`*, *`refused`*, *`unknown`* (it can't be read) |
 | a project's `copies` | `made`, `missing`, `other`, `waiting` (a change is still making it), *`unknown`* |
 | a team's `editable` | null, *`bot_projects`*, *`not_a_project_team`*, *`team_file_edited`*: why its projects can't be changed here |
 | a project's `why` | null, `github_project`, *`project_has_bar`*: why it can't be taken off here |
@@ -330,20 +336,18 @@ Nothing here was changed. Each is worth a decision before a screen depends on it
 
 1. **Nudges and feedback don't reach the website.** The computer answers them. The website's carrier and the SSH road (`owner_api_stdio.py`) carry only `context`, `send` and `receipt`, and only for messages. The read-only connection the website opens beside a run carries no messages at all.
 2. **`team.start.state` stays `running` after a team stops** (see Guesses).
-3. **`setup/state` can't say "couldn't read"** (see Guesses), and `requests` leaves an unreadable team out without a word.
-4. **A slow read is HTTP 200** (see How a read says no).
-5. **Four wrong questions answer 422, not the documented 400:** `limit=ten`, a `stream` `cursor` or `once` that isn't a number, and `equipment` without `alias`.
-6. **A misspelled field is 403 `denied`** on actions and setup, so a screen can't tell its own bug from a lost connection.
-7. **A refused `launch` says `effect: not_started` only when** 8 jobs already run, the computer is stopping, or the time ran out before it began. A wrong field has no `effect`, though nothing started, so a screen can't tell it from "unknown".
-8. **`channel` leaves out `lineage` when there are no messages.** By the code, `tasks` also leaves out `task_page` and `issues_truncated` for a team with no recorded identity; no example shows it.
-9. **A thread's `delivered` is true for a message that arrived cut short or changed.** It only means a send was recorded.
-10. **Approvals are uneven on task cards.** On a card in `tasks`, `permission_pending` is missing, not 0, when there was never a request (`tasks/ID` always has it), and `attention_since` is null when only an approval waits.
-11. **Raw JSON in text fields.** A report's `body`, an event's `detail` and a search `snip` of a report. `body_words` is the readable one.
-12. **A team that is starting looks broken, then refused.** `context` answers 503 and then 403 `denied` until the start allows messages. The 409 `messages_pending`, made for this moment, is only given after the older guided setup.
-13. **A team's 21st project is left out of `projects` without a sign.** `more` counts only the computer's repositories.
-14. **`message` differs from the other two.** Its `context` refuses a `kind`, and its times may lack a time zone.
-15. **A `stream` opened with no cursor while the records can't be read** starts from the first record ever written, not from now.
-16. **A failed start gives advice the website can't follow.** Its `line` says "finish it with Update this computer". The website's update run goes on with updates only, and answers `finishing`. `host update continue` on the computer works.
+3. **A slow read is HTTP 200** (see How a read says no).
+4. **Four wrong questions answer 422, not the documented 400:** `limit=ten`, a `stream` `cursor` or `once` that isn't a number, and `equipment` without `alias`.
+5. **A misspelled field is 403 `denied`** on actions and setup, so a screen can't tell its own bug from a lost connection.
+6. **A refused `launch` says `effect: not_started` only when** 8 jobs already run, the computer is stopping, or the time ran out before it began. A wrong field has no `effect`, though nothing started, so a screen can't tell it from "unknown".
+7. **`channel` leaves out `lineage` when there are no messages.** By the code, `tasks` also leaves out `task_page` and `issues_truncated` for a team with no recorded identity; no example shows it.
+8. **A thread's `delivered` is true for a message that arrived cut short or changed.** It only means a send was recorded.
+9. **Approvals are uneven on task cards.** On a card in `tasks`, `permission_pending` is missing, not 0, when there was never a request (`tasks/ID` always has it), and `attention_since` is null when only an approval waits.
+10. **Raw JSON in text fields.** A report's `body`, an event's `detail` and a search `snip` of a report. `body_words` is the readable one.
+11. **A team that is starting looks broken, then refused.** `context` answers 503 and then 403 `denied` until the start allows messages. The 409 `messages_pending`, made for this moment, is only given after the older guided setup.
+12. **`message` differs from the other two.** Its `context` refuses a `kind`, and its times may lack a time zone.
+13. **A `stream` opened with no cursor while the records can't be read** starts from the first record ever written, not from now.
+14. **A failed start gives advice the website can't follow.** Its `line` says "finish it with Update this computer". The website's update run goes on with updates only, and answers `finishing`. `host update continue` on the computer works.
 
 ### Out of date in Connected read sessions
 
