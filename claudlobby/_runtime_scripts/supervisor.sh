@@ -617,25 +617,36 @@ svc_bot_session_observe() (
     case "$state" in up|no_handle|no_token) printf 'ready\n' ;; *) printf 'unknown\n' ;; esac
 )
 
+# svc_refused <bot_dir>
+# Has Claude refused this bot's sign-in, with no tool call since? A tool call
+# means Claude answered (claudlobby/claude_signin.py reads the record the same way).
+svc_refused() {
+    [ -f "$1/data/.signed-out" ] && [ ! "$1/data/.last-tool-call" -nt "$1/data/.signed-out" ]
+}
+
 # svc_refused_box_empty <bot_dir> <pane_text>
 # Is a bot Claude refused at an empty box, with nothing running? Its box holds a
 # hint ("Once fixed, send a message"), not the bare prompt pane_is_idle looks
 # for, so this asks for more: the refusal on record, the turn hooks' word that
 # the last turn ended and none is open, and a screen with no running turn, menu,
 # typed or queued text, and no background work, which Claude Code counts under
-# the box ("1 shell"). Reads lib-common.sh's pane helpers, so load that first.
+# the box ("1 shell"). The prompt itself is looked for last and the same way as
+# the rest, so a look that cannot be made reads as not idle. Reads lib-common.sh's
+# pane helpers, so load that first.
 svc_refused_box_empty() {
     local data="$1/data" text="$2" region
-    [ -f "$data/.signed-out" ] && [ -f "$data/.turn-ended" ] && [ ! -e "$data/.turn-open" ] || return 1
+    local running='(^|[^0-9])[0-9]+ ((background )?(shell|agent|task|monitor|command)s?|[a-z]+ still running)([^a-z]|$)'
+    svc_refused "$1" && [ -f "$data/.turn-ended" ] && [ ! -e "$data/.turn-open" ] || return 1
     _pane_utf8_locale || return 1
     local -x LC_ALL="$_PANE_UTF8_LOCALE"
     region=$(pane_input_region "$text")
     [ -n "$region" ] || return 1
-    if pane_is_busy "$text" || pane_is_menu "$text" || pane_is_held "$text" || pane_box_end_held "$text" \
-        || [[ "$text" == *'Press up to edit queued messages'* ]] \
-        || grep -qE '· [0-9]+ [a-z]' <<<"$region"; then
+    if pane_is_busy "$text" || pane_is_menu "$text" || pane_is_held "$text" || pane_box_end_held "$text"; then return 1; fi
+    if [[ "$text" == *'Press up to edit queued messages'* ]] || [[ "$region" =~ $running ]] \
+        || [[ "$region" =~ '· '[0-9]+' '[a-z] ]]; then
         return 1
     fi
+    grep -qE '^[[:space:]]*(❯|>)' <<<"$region"
 }
 
 # Exact native-session generation; hooks additionally prove their nearest

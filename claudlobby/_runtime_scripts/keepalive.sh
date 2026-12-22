@@ -831,59 +831,81 @@ work_resume_tick() {
 # screen reads UNKNOWN, because a hint stands in its box where IDLE wants a bare
 # prompt, so both verdicts get here.
 #
-# The turn Claude refused did nothing, so it counts as cut off: data/.turn-open
-# is put back, start-bot.sh turns it into data/.interrupted once the old session
-# is gone, and work_resume_tick sends the recovery prompt. That turn is also the
-# proof: when it succeeds the hook removes data/.signed-out, and when Claude
-# refuses it the bot reads signed out again.
+# The turn Claude refused did nothing, so the restarted bot is owed the recovery
+# prompt. data/.signin-owed says so from before the restart; once a session has
+# started since, signin_tick turns it into data/.interrupted, and
+# work_resume_tick sends the prompt when that session is idle. No hook touches
+# data/.signin-owed, so nothing the old session still does can lose it. The
+# prompt's turn is also the proof: when it succeeds the hook removes
+# data/.signed-out, and when Claude refuses it the bot reads signed out again.
 
-# The .env files saved since this session started, each with its time.
+# The .env files saved since this session started, each with its time. A link
+# counts by the file it leads to.
 _signin_saved() {
-    local path
+    local path at started
+    started=$(stat_mtime "$BOT_DIR/data/.spawn" 2>/dev/null) || started=0
     while IFS=$'\t' read -r _ path _; do
-        [ -n "$path" ] || continue
-        if marker_is_newer "$path" "$BOT_DIR/data/.spawn"; then
-            printf '%s\t%s\n' "$path" "$(stat_mtime "$path" 2>/dev/null || true)"
-        fi
+        [ -n "$path" ] && [ -f "$path" ] || continue
+        case "$_OS" in Darwin) at=$(stat -Lf %m "$path" 2>/dev/null) || continue ;; *) at=$(stat -Lc %Y "$path" 2>/dev/null) || continue ;; esac
+        if [ "$at" -ge "$started" ]; then printf '%s\t%s\n' "$path" "$at"; fi
     done < <(env_tier_rows "$BOT_DIR" "${FLEET_NAME:-}")
 }
 
-# _signin_due: prints what _signin_saved found when it has had no restart yet.
+# _signin_due: prints what _signin_saved found when a file in it has had no
+# restart yet. Its caller's ERR trap is not for the answer "no".
 _signin_due() {
-    local saved
-    [ -f "$BOT_DIR/data/.signed-out" ] || return 1
+    trap - ERR
+    local saved line tried
+    svc_refused "$BOT_DIR" || return 1
     saved=$(_signin_saved)
-    [ -n "$saved" ] && [ "$saved" != "$(cat "$BOT_DIR/data/.signin-restart" 2>/dev/null || true)" ] || return 1
-    printf '%s' "$saved"
+    [ -n "$saved" ] || return 1
+    tried=$'\n'"$(cat "$BOT_DIR/data/.signin-restart" 2>/dev/null || true)"$'\n'
+    while IFS= read -r line; do
+        case "$tried" in *$'\n'"$line"$'\n'*) ;; *) printf '%s' "$saved"; return 0 ;; esac
+    done <<<"$saved"
+    return 1
 }
 
-# Run under the pane's send lock. Returns 5 when it tried nothing.
+# Run under the pane's send lock. Returns 5 when it tried nothing, 6 when the
+# restart failed.
 _signin_restart_locked() {
     local saved frame rc=0
     saved=$(_signin_due) || return 5  # an overlapping tick got here first
     frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || return 5
     svc_refused_box_empty "$BOT_DIR" "$frame" || return 5
     { printf '%s\n' "$saved" >"$BOT_DIR/data/.signin-restart"; } 2>/dev/null || return 5
-    { : >"$BOT_DIR/data/.turn-open"; } 2>/dev/null || return 5
+    { : >"$BOT_DIR/data/.signin-owed"; } 2>/dev/null || return 5
     # 9 is the send lock's: nothing the restart starts may keep it.
     restart_bot_service "new Claude sign-in" 9>&- || rc=$?
     if [ "$rc" -ne 0 ]; then
-        rm -f "$BOT_DIR/data/.turn-open"
+        rm -f "$BOT_DIR/data/.signin-owed"
         echo "$(ts_iso) SIGN-IN — the restart for a new Claude sign-in failed (rc $rc); nothing retries" >> "$LOG"
-        emit_failure_alert "$(dirname "$BOT_DIR")" signin_restart_failed \
-            "$BOT_NAME: a new Claude sign-in is saved, and the restart that would use it failed (rc $rc). Nothing retries: restart the bot." || true
-    elif ! svc_is_registered "$BOT_DIR" "${BOT_SERVICE:-}"; then
-        rm -f "$BOT_DIR/data/.turn-open"  # stopped meanwhile: not restarted, and its next start owes nothing
+        return 6
     fi
+    # Stopped meanwhile: it was not restarted, and its next start owes nothing.
+    svc_is_registered "$BOT_DIR" "${BOT_SERVICE:-}" || rm -f "$BOT_DIR/data/.signin-owed"
 }
 
 # signin_tick: returns 0 when it tried the restart, and the tick is over.
 signin_tick() {
-    local rc=0
+    local rc=0 owed="$BOT_DIR/data/.signin-owed"
+    if [ -e "$owed" ] && marker_is_newer "$BOT_DIR/data/.spawn" "$owed"; then
+        if svc_refused "$BOT_DIR"; then
+            mv "$owed" "$BOT_DIR/data/.interrupted" 2>/dev/null || true
+        else
+            rm -f "$owed"  # a turn has succeeded since
+        fi
+    fi
     case "$state" in IDLE | UNKNOWN) ;; *) return 1 ;; esac
-    _signin_due >/dev/null || return 1
+    if ! (_signin_due >/dev/null); then return 1; fi
     _pane_with_send_lock signin "${SIGNIN_LOCK_WAIT_S:-5}" "$TMUX_SOCKET" "$TMUX_SESSION" _signin_restart_locked || rc=$?
-    [ "$rc" -ne 0 ] || return 0
+    case "$rc" in
+        0) return 0 ;;
+        6)  # after the lock: the alert may be typed into this very pane
+            emit_failure_alert "$(dirname "$BOT_DIR")" signin_restart_failed \
+                "$BOT_NAME: a new Claude sign-in is saved, and the restart that would use it failed. Nothing retries: restart the bot." || true
+            return 0 ;;
+    esac
     echo "$(ts_iso) SIGN-IN — a new Claude sign-in is saved; the restart waits, because the bot is not known to be idle" >> "$LOG"
     return 1
 }
