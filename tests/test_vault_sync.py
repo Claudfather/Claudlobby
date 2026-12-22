@@ -482,7 +482,7 @@ def test_vault_alerts_follow_state_changes_and_the_declared_manager(tmp_path, sc
                                          sync_rc=int(failed), check_json=check_json,
                                          TMUX_TMPDIR=sockets,
                                          CLAUDLOBBY_ALERT_MANAGER=manager)
-        # Even a suppressed repeat must record a new sync. The verdict precedes it.
+        # Even a suppressed repeat must record a new sync. --check reads the verdict first.
         assert samples["vault.sync_ok"] == int(not failed)
         assert samples["vault.sync_result"] == ("failed" if failed else "ok")
         state = "unknown" if check_json is None else "clean"
