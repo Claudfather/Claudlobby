@@ -208,7 +208,7 @@ four belong to the older guided setup, and new screens start a team with a team 
 
 **Signing in:** make an `attempt_id` for each try. `signin-begin` with the same one only looks at that try. While
 `retryable` is true, a new one starts another. When `state` is `waiting`, `url` is the page to open and
-`expires_at` is the last moment a code is taken; the 20 seconds the computer needs are already off it. The code is
+`expires_at` is the last moment a code is taken; the time the computer needs is already off it (20 seconds, and 60 more when a new sign-in replaces a saved one, to try it first). The code is
 everything Claude shows: a part, `#`, and then the `state` that is in `url`.
 
 **How they say no:** 403 `denied` for everything from a missing session to a misspelled field, 404 for an

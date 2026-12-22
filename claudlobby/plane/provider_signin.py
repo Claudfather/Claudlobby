@@ -78,6 +78,9 @@ RETRYABLE = frozenset({("needs_attention", "timeout"), ("cancelled", "effect_unc
 # attempt with no code taken by then ends as a timeout at once, so Try again is
 # offered without a dead wait.
 CODE_MARGIN = 20
+# The longest a replacing sign-in's trial may take. It is held back from the code window as well,
+# so a late code leaves time to try the new sign-in and save it.
+TRIAL_SECONDS = 60
 # A begin needs at least this long for a code inside the approval's remaining time,
 # or it would only spend an attempt (and its executable copy).
 MIN_CODE_WINDOW = 30
@@ -477,7 +480,8 @@ def _replace_environment(parent, text, line, unchanged):
 
 
 # One short question asked with a replacing sign-in before it is saved, in a folder of its own: no
-# tools, settings, connectors or history of this account take part.
+# tools, connectors, history or settings of this account take part. Settings an administrator made
+# for the whole computer may still apply, as they do for every bot on it.
 _TRIAL = ("-p", "Reply with OK.", "--output-format", "json", "--model", "haiku", "--tools", "",
           "--strict-mcp-config", "--setting-sources", "", "--no-session-persistence")
 _TRIAL_FOLDER = "claude-trial-"
@@ -991,7 +995,11 @@ class ProviderSignin:
 
     def _room(self, grant):
         """Does the approval leave a useful code window for a new attempt? Begin and status share it."""
-        return grant.expires_at-self.store.access._now() >= CODE_MARGIN+MIN_CODE_WINDOW
+        return grant.expires_at-self.store.access._now() >= self._margin(grant)+MIN_CODE_WINDOW
+
+    def _margin(self, grant):
+        """The seconds kept free after the last moment a code is taken: a replacing sign-in is also tried."""
+        return CODE_MARGIN+(TRIAL_SECONDS if self._replaces(grant) else 0)
 
     def _settled(self, attempt):
         """Under the lock, for a row read as terminal: has this process's worker returned?
@@ -1085,6 +1093,7 @@ class ProviderSignin:
                                                else "signin_original_attempt_required")
                         # A crash can leave a new sign-in here; with the lease held, nobody is writing one.
                         (self.store.access.root/NEW_ENVIRONMENT).unlink(missing_ok=True)
+                        for left in staging(self.store.access.root).glob(_TRIAL_FOLDER+"*"): shutil.rmtree(left,ignore_errors=True)
                     if current is not None:
                         conn.execute("UPDATE setup_provider SET retired=1 WHERE attempt_id=?", (current['attempt_id'],))
                     conn.execute("INSERT INTO setup_provider VALUES(?,?,?,NULL,0,0,NULL)", (attempt,grant.generation,"starting"))
@@ -1228,12 +1237,12 @@ class ProviderSignin:
                     process=subprocess.Popen([str(staged),'setup-token'],cwd=self.store.access.root,env=env,
                         stdin=slave,stdout=slave,stderr=slave,start_new_session=True,close_fds=True)
             os.close(slave); slave=None
-            # The code window closes CODE_MARGIN seconds before the attempt's timeout or the
+            # The code window closes _margin(grant) seconds before the attempt's timeout or the
             # approval's expiry (which also ends it). Host-clock time is read first and the
             # result floored, so the reported expiry is never later than the enforced cutoff.
             wall=self.store.access._now(); begun=time.monotonic()
             deadline=begun+SECONDS
-            window=min(SECONDS,grant.expires_at-wall)-CODE_MARGIN
+            window=min(SECONDS,grant.expires_at-wall)-self._margin(grant)
             with self._lock: self._code_until,self._expires_at=begun+window,math.floor(wall+window)
             enter_at=None  # when the Enter after a delivered code is due
             delivered=False
@@ -1286,22 +1295,25 @@ class ProviderSignin:
                 if process.poll()==0 and token:
                     if self._replaces(grant):
                         # The saved sign-in stays until Claude has answered once with this one.
-                        for left in parent.glob(_TRIAL_FOLDER+"*"): shutil.rmtree(left,ignore_errors=True)  # a crash's
                         trial=tempfile.mkdtemp(prefix=_TRIAL_FOLDER,dir=parent)
                         answer=tempfile.TemporaryFile(dir=trial)
+                        # Left to itself, Claude retries for minutes when it is offline or overloaded.
+                        trial_env={key:value for key,value in env.items() if not key.startswith("XDG_")}
+                        trial_env.update({"HOME":trial,"CLAUDE_CONFIG_DIR":trial,"CLAUDE_CODE_OAUTH_TOKEN":token,
+                                          "CLAUDE_CODE_MAX_RETRIES":"1"})
                         with self._lock:
                             if self._cancel.is_set(): raise SigninRefused("effect_uncertain")
                             if _node(staged_info)!=_node(os.fstat(staged_fd)) or _node(staged_info)!=_node(staged.lstat()):
                                 raise SigninRefused("unsupported_provider")
                             with self._runtime(reader,grant):
-                                process=subprocess.Popen([str(staged),*_TRIAL],cwd=trial,
-                                    env={**env,"HOME":trial,"CLAUDE_CONFIG_DIR":trial,"CLAUDE_CODE_OAUTH_TOKEN":token},
+                                process=subprocess.Popen([str(staged),*_TRIAL],cwd=trial,env=trial_env,
                                     stdin=subprocess.DEVNULL,stdout=answer,stderr=subprocess.DEVNULL,
                                     start_new_session=True,close_fds=True)
+                        trial_ends=min(deadline,time.monotonic()+TRIAL_SECONDS)
                         while process.poll() is None:
                             if self._cancel.wait(0.1): raise SigninRefused("effect_uncertain")
                             self._admit(reader,grant)
-                            if time.monotonic()>=deadline: raise SigninRefused("timeout")
+                            if time.monotonic()>=trial_ends: raise SigninRefused("new_signin_untested")
                         answer.seek(0)
                         refusal=trial_refusal(process.returncode,answer.read(65536))
                         if refusal is not None: raise SigninRefused(refusal)
