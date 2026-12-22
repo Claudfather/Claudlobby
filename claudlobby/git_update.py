@@ -188,7 +188,7 @@ def _git_tool(installation, *, deadline=None):
         profile = policy.managed_browser_runtime(installation)
     except policy.InstallationError as exc:
         raise UpdateError(str(exc)) from None
-    command = ["git", "--no-optional-locks", "-c", "core.hooksPath=/dev/null"]
+    command = ["git", *policy._GIT_FLAGS]
     if profile is not None:
         env = policy._managed_environment(profile)
         command = [str(profile.git), *policy._managed_git_flags()]
@@ -199,11 +199,14 @@ def _git_tool(installation, *, deadline=None):
             if deadline is not None:
                 result = policy._inspect_git([*command, *args], env, deadline)
             else:
-                result = subprocess.run([*command, *args], env=env, capture_output=True, timeout=30)
+                # No time limit: a slow computer is not a broken checkout, and stopping a merge midway
+                # leaves the checkout half changed. `host update status` says what runs (#3529).
+                result = subprocess.run([*command, *args], env=env, capture_output=True)
         except (OSError, subprocess.SubprocessError) as exc:
             raise UpdateError("Git observation or cutover did not complete; inspect actual HEAD") from exc
         if check and result.returncode:
-            raise UpdateError("Git observation or cutover refused; local files were not discarded")
+            raise UpdateError("Git observation or cutover refused; local files were not discarded") from (
+                subprocess.CalledProcessError(result.returncode, [*command, *args], stderr=result.stderr))
         return result
 
     return run
@@ -229,7 +232,9 @@ def _fetch_prepared_target(installation, target):
     if (_git(installation, "merge-base", "--is-ancestor", receipt["revision"], before, check=False).returncode
             or _digest(_lock_bytes(installation, receipt["revision"], "requirements-runtime.lock")) != receipt["lock_sha256"]):
         raise UpdateError("prepared source history or original dependency lock differs")
-    _git(installation, "fetch", "--no-tags", "--no-recurse-submodules", "--", remote, target or ref)
+    # No limit in all: Git itself ends an HTTP transfer in which nothing has moved for a minute.
+    _git(installation, "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60",
+         "fetch", "--no-tags", "--no-recurse-submodules", "--", remote, target or ref)
     resolved = _git(installation, "rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.decode().strip()
     if not _COMMIT.fullmatch(resolved) or (target is not None and resolved != target):
         raise UpdateError("trusted remote did not resolve the exact full update commit")
@@ -338,8 +343,8 @@ def run_dependency_command(arguments, *, _managed_environment=None) -> bytes:
         environment = dict(_managed_environment)
     environment["PIP_CONFIG_FILE"] = os.devnull
     try:
-        result = subprocess.run([str(arg) for arg in arguments], env=environment,
-                                capture_output=True, timeout=300)
+        # No time limit: pip ends its own silent downloads, and the rest is work on local files (#3529).
+        result = subprocess.run([str(arg) for arg in arguments], env=environment, capture_output=True)
     except (OSError, subprocess.SubprocessError) as exc:
         raise UpdateError("dependency preparation or rebuild did not complete") from exc
     if result.returncode:
@@ -1184,6 +1189,92 @@ def _runner_birth(pid, timeout):
     except (ValueError, OSError, subprocess.SubprocessError):
         pass
     return None
+
+
+#: Which Git command, native call or stage a child of the updater's job is. No other part of its arguments is told.
+_CHILD = {"git": re.compile(r"(?<!\S)(status|rev-parse|merge-base|merge|show|worktree|cat-file|fetch)(?!\S)"),
+          "bash": re.compile(r"(?<!\S)(svc_\w+)(?!\S)"),
+          "python": re.compile(r"(?<!\S)(?:-m (pip)|(" + "|".join(sorted(_STAGES)) + r"))(?!\S)")}
+
+
+def _process_rows():
+    """Every process here as pid: (parent, seconds since it started, program), or None when `ps` cannot say."""
+    try:
+        listed = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,etime=,comm="], capture_output=True, check=True,
+                                timeout=10, env={"LC_ALL": "C"}).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        return None
+    rows = {}
+    for pid, parent, days, clock, program in re.findall(
+            r"^ *(\d+) +(\d+) +(?:(\d+)-)?([\d:]+) +(.*)$", listed, re.MULTILINE):
+        seconds = 0
+        for part in clock.split(":"):
+            seconds = seconds * 60 + int(part)
+        rows[int(pid)] = int(parent), int(days or 0) * 86400 + seconds, Path(program.strip()).name
+    # A list without this process leaves others out too.
+    return rows if os.getpid() in rows else None
+
+
+def _child_name(pid, program):
+    kind, found = "python" if program.lower().startswith("python") else program, None
+    if kind in _CHILD:
+        try:
+            found = _CHILD[kind].search(subprocess.run(
+                ["/bin/ps", "-ww", "-p", str(pid), "-o", "args="], capture_output=True, check=True,
+                timeout=10).stdout.decode("utf-8", "replace"))
+        except (OSError, subprocess.SubprocessError):
+            pass
+    word = next(filter(None, found.groups())) if found else None
+    if kind == "python" and word:
+        return word if word == "pip" else f"the {word} stage"
+    return f"{program} {word}" if word else program
+
+
+def job_now(installation, record):
+    """What only this moment can tell of the run `record` says has entered (#3529): {"running": ...} with what it
+    runs and since when, {"stopped": ...} when its process ended without a word, or {}. Saves nothing.
+    """
+    dispatch, facts = record.get("job_dispatch") or {}, record.get("runner_progress") or {}
+    pid, entered = facts.get("pid"), facts.get("entered")
+    if (not _pending(record) or dispatch.get("state") != "entered" or record.get("job_outcome")
+            or record.get("stage_error") or type(pid) is not int or not isinstance(entered, dict)):
+        return {}
+    rows, now = _process_rows(), _point()
+    if rows is None:
+        return {}
+    # A reboot restarts the monotonic clock, and a process younger than the entry only reuses the number.
+    ran = now["monotonic"] - entered["monotonic"]
+    if ran < 0 or pid not in rows or rows[pid][1] + 2 < ran:
+        # A run saves its outcome before it ends, so a record still without one never gets it.
+        return {"stopped": _ended_silently(record)} if read_update(installation) == record else {}
+    if _runner_birth(pid, 10) != facts.get("birth"):
+        return {}
+    children = [(seconds, child, program) for child, (parent, seconds, program) in rows.items() if parent == pid]
+    message = f"The updater's job is running, in {record['phase']}"
+    if children:
+        seconds, child, program = max(children)
+        message += f": {_child_name(child, program)}, since {_utc(now['at'] - seconds)}"
+    return {"running": {"message": message + "."}}
+
+
+def _ended_silently(record):
+    """`stopped` for a run whose process ended without saving an outcome: it was killed, or the computer went down."""
+    facts = record["runner_progress"]
+    points = [facts[name] for name in ("entered", "stage_started", "advanced", "unit") if name in facts]
+    if facts.get("wait"):
+        points.append(facts["wait"]["started"])
+    return {"message": f"The update stopped during {record['phase']}, at or after "
+                       f"{_utc(max(point['at'] for point in points))}, without giving a reason: "
+                       "its process ended before it could save one.",
+            "next": "claudlobby host update continue"}
+
+
+def _status_now(installation, record):
+    """`job_now` for a status, which says the rest when this cannot be read."""
+    try:
+        return job_now(installation, record) if record is not None else {}
+    except _READ_ERRORS:
+        return {}
 
 
 def _begin_progress(record, *, entering):
@@ -2593,18 +2684,21 @@ def _short_paths(record, text):
 
 
 def _said(exc):
-    """One error in a line. A command that failed or ran out of time says so, and what it wrote last."""
+    """One error in a line. A command that failed or ran out of time says so, with its own error line or its last."""
     if not isinstance(exc, (subprocess.TimeoutExpired, subprocess.CalledProcessError)):
         line = " ".join(str(exc).split()) or type(exc).__name__
         named = type(exc).__name__
         return line if isinstance(exc, UpdateError) or line == named else f"{named}: {line}"
     command = [str(part) for part in exc.cmd] if isinstance(exc.cmd, (list, tuple)) else str(exc.cmd).split()
-    # Only Git's arguments are ours to quote. Another command's can hold a whole script.
-    name = " ".join(command) if Path(command[0]).name == "git" else Path(command[0]).name
+    # Only Git's arguments are ours to quote, from its subcommand on. Another command's can hold a whole script.
+    name = Path(command[0]).name
+    if name == "git":
+        name = " ".join(["git", *command[command.index("-C") + 2 if "-C" in command else 1:]])
     line = (f"{name} did not end within {exc.timeout:g} s" if isinstance(exc, subprocess.TimeoutExpired)
             else f"{name} exited {exc.returncode}")
     output = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else exc.stderr or ""
-    return f"{line}: {output.strip().splitlines()[-1]}" if output.strip() else line
+    lines = output.strip().splitlines()
+    return f"{line}: {next((row for row in lines if row.startswith(('error:', 'fatal:'))), lines[-1])}" if lines else line
 
 
 def _reason(record, exc):
@@ -3498,7 +3592,7 @@ def progress_view(record, observation, now, *, summary=None):
              "wait": None, "units": None, "schedules": None, "entry_elapsed_s": None,
              "since_unit_s": None, "stage_inactive_s": None, "last_progress_at": None,
              "maintenance": None, "coverage": None, "prior_error": None, "sustained": False, "omitted": {},
-             "stopped": None}
+             "running": None, "stopped": None, "end": None}
     if record and _canonical_request_id(record.get("request_id")) and record.get("phase") in PHASES:
         frame.update(request_id=record["request_id"], phase=record["phase"], maintenance=record["maintenance"])
         try:
@@ -3771,13 +3865,14 @@ def _progress_text(frame):
         parts.append("An earlier run reported an error.")
     if frame["automatic"]:
         parts.append("Will continue automatically.")
-    if frame["stopped"]:
-        parts.append(frame["stopped"])
+    parts.extend(filter(None, (frame["running"], frame["stopped"])))
     if frame["next"] in ("continue", "repair"):
         parts.append("Resolve the cause first, then run claudlobby host update continue --expected-request "
                      + frame["request_id"])
     else:
         parts.append(_PROGRESS_ACTIONS[frame["next"]])
+    if frame["end"]:
+        parts.append(f'To end this run: {frame["end"]}. Then claudlobby host update continue goes on with it.')
     return "  ".join(parts)
 
 
@@ -3811,6 +3906,25 @@ def _progress_deadline():
         signal.signal(signal.SIGALRM, previous)
 
 
+def _add_now(installation, frame):
+    """Add what the job runs now, or that its process is gone; after a long wait, also the command that ends it."""
+    try:
+        record = read_update(installation)
+    except _READ_ERRORS:
+        return
+    if record is None or record["request_id"] != frame["request_id"]:
+        return
+    now = _status_now(installation, record)
+    if "stopped" in now and frame["next"] == "continue":
+        frame["stopped"] = now["stopped"]["message"]
+    elif "running" in now:
+        frame["running"] = now["running"]["message"]
+        if frame["next"] == "investigate":
+            job = record["updater_job"]
+            frame["end"] = (f"systemctl --user stop {job['target']}" if job["manager"] == "Linux"
+                            else f"launchctl kill SIGTERM {job['target']}")
+
+
 def _follow_progress(installation, args):
     expected = args.expected_request
     def bind(request_id):
@@ -3834,6 +3948,7 @@ def _follow_progress(installation, args):
             state = frame["state"]
             failures = failures + 1 if state == "unknown" else 0
             active = state in ("starting", "waiting", "running", "resolving")
+            _add_now(installation, frame)
             again = args.watch and (active or 0 < failures < 3)
             change = _progress_change(frame)
             if args.json:
@@ -3879,7 +3994,7 @@ def _status(installation, action):
     written_at = None
     if record is not None and before is not None and update_record_stamp(installation) == before:
         written_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(before[2] // 1_000_000_000))
-    return status_view(record, action=action, written_at=written_at)
+    return {**status_view(record, action=action, written_at=written_at), **_status_now(installation, record)}
 
 
 def _mission_status_cli(installation, argv):
@@ -4128,7 +4243,8 @@ def main(argv=None):
             print(json.dumps(_status(installation, args.action)))
             return 0
         record = read_update(installation)
-        stopped = stopped_view(record)
+        # Not `running`: a setup waiting through this update reads `--full`, and an older one takes no such key.
+        stopped = stopped_view(record) or _status_now(installation, record).get("stopped")
         result = {"update": record, "read_only": True, **({"stopped": stopped} if stopped else {})}
     else:
         if args.fleet or args.seed:

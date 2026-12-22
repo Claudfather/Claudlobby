@@ -828,10 +828,14 @@ def _managed_environment(profile):
         raise InstallationError("managed Darwin runtime refused: " + exc.code) from None
 
 
+#: What every Git command on an installation's checkout runs with: no lock another command waits on,
+#: and no hook, file watcher or background maintenance from the person's own Git configuration.
+_GIT_FLAGS = ("--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+              "-c", "maintenance.auto=false", "-c", "gc.auto=0")
+
+
 def _managed_git_flags():
-    return ["--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-            "-c", "credential.helper=", "-c", "core.askPass=/usr/bin/false", "-c", "http.sslVerify=true",
-            "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
+    return [*_GIT_FLAGS, "-c", "credential.helper=", "-c", "core.askPass=/usr/bin/false", "-c", "http.sslVerify=true"]
 
 
 def _inspect_git(command, env, deadline):
@@ -839,9 +843,6 @@ def _inspect_git(command, env, deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError("inspection expired")
-    if "core.fsmonitor=false" not in command:
-        command = [command[0], "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-                   "-c", "maintenance.auto=false", "-c", "gc.auto=0", *command[1:]]
     return subprocess.run(command, capture_output=True, timeout=remaining,
                           env=dict(env, GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1",
                                    GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
@@ -868,11 +869,11 @@ def checkout_revision(checkout: Path, *, clean: bool = False, _run_git=None, _in
     def git(*args):
         try:
             command = ([str(profile.git), *_managed_git_flags()] if profile is not None
-                       else ["git", "--no-optional-locks"])
+                       else ["git", *_GIT_FLAGS])
             command.extend(["-C", str(checkout), *args])
             if _run_git is None and _inspection_deadline is None:
-                result = subprocess.run(command, env=env, capture_output=True,
-                                        text=True, timeout=15, check=True)
+                # No time limit: these read local files, and a slow computer is not a broken checkout (#3529).
+                result = subprocess.run(command, env=env, capture_output=True, text=True, check=True)
             else:
                 result = (_inspect_git(command, env, _inspection_deadline) if _inspection_deadline is not None
                           else _run_git(command))

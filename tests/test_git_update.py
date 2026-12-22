@@ -2097,8 +2097,7 @@ def test_an_error_between_two_stages_keeps_its_reason_until_the_next_run(update,
     assert record["job_outcome"] == {"attempt": 1, "at": 1_800_000_000, "result": "unfinished"}
     assert set(record["stage_error"]) == {"stage", "detail"} and record["stage_error"]["stage"] == "restore"
     detail = record["stage_error"]["detail"]
-    assert detail.startswith("explicit installation Git checkout is unavailable; caused by git --no-optional-locks "
-                             "-C <installation>/src status ")
+    assert detail.startswith("explicit installation Git checkout is unavailable; caused by git status --porcelain=v1 ")
     assert " exited 128: fatal: cannot read <home>/.gitconfig with [redacted] (at " in detail
     assert re.search(r"_run_prepared_update:\d+, _head:\d+\)$", detail)
     assert str(installation.directory.parent) not in detail
@@ -2163,6 +2162,177 @@ def test_a_finished_update_never_gets_a_reason_nothing_would_clear(update, monke
     record = read_update(installation)
     assert updater.healthy_done(record) and record["job_outcome"]["result"] == "unfinished"
     assert "stage_error" not in record and "stopped" not in updater.status_view(record)
+
+
+def test_the_updaters_local_commands_run_to_their_end(update, monkeypatch):
+    """#3529: a slow computer is not a broken checkout. Every Git command shares one set of flags."""
+    from claudlobby import git_update as updater
+    from claudlobby.installation import _GIT_FLAGS, _managed_git_flags, checkout_revision
+    installation, _, _, _ = update
+    run, seen = subprocess.run, []
+    def record(command, **options):
+        seen.append((command, options))
+        return run(command, **options)
+    monkeypatch.setattr(subprocess, "run", record)
+    checkout_revision(installation.source, clean=True)
+    updater._git(installation, "rev-parse", "HEAD")
+    updater.run_dependency_command([sys.executable, "-c", ""])
+    assert len(seen) == 6 and not any("timeout" in options for _, options in seen)
+    assert all(tuple(command[1:len(_GIT_FLAGS) + 1]) == _GIT_FLAGS for command, _ in seen[:5])
+    assert "core.fsmonitor=false" in _GIT_FLAGS and tuple(_managed_git_flags()[:len(_GIT_FLAGS)]) == _GIT_FLAGS
+
+
+def test_a_reason_in_several_lines_is_kept_whole(update):
+    """A checkout with changed files names them below its first line, and a person needs the names."""
+    from claudlobby import git_update as updater
+    installation, _, _, _ = update
+    (installation.source / "left.txt").write_text("not the update's\n")
+    with pytest.raises(UpdateError) as refused:
+        updater._head(installation)
+    said = updater._reason({}, refused.value)
+    assert said.startswith("managed source is dirty; leave these paths unchanged: ?? left.txt") and said.count("dirty") == 1
+
+
+def test_a_refused_git_command_keeps_what_git_wrote(update):
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    (installation.source / ".git/index.lock").touch()  # what a Git stopped midway leaves
+    with pytest.raises(UpdateError, match="Git observation or cutover refused") as refused:
+        updater._git(installation, "merge", "--ff-only", "--no-edit", target)
+    said = updater._reason({"installation": str(installation.directory)}, refused.value)
+    assert f"caused by git merge --ff-only --no-edit {target} exited " in said
+    assert "Unable to create '<installation>/src/.git/index.lock': File exists." in said
+
+
+def _update_status(installation, *flags):
+    shown = subprocess.run([str(installation.cli), "host", "update", "status", *flags], env=constructed_env(),
+                           cwd=installation.data_root, capture_output=True, text=True, timeout=30)
+    assert shown.returncode == 0, shown.stderr
+    return json.loads(shown.stdout)
+
+
+@pytest.mark.parametrize("ending", ["SIGTERM", "SIGKILL"])
+def test_status_names_what_a_run_waits_for_and_a_killed_run_goes_on_later(update, tmp_path, monkeypatch, ending):
+    """#3529, with a real job process held inside a real `git status`. Fixture native observations only.
+
+    SIGTERM is what `launchctl kill` and `systemctl stop` send first."""
+    import signal
+    from types import SimpleNamespace
+    from claudlobby import git_update as updater
+    installation, _, _, commit = update
+    directory = _fixture_native_runner(installation)
+    before = commit("Retained fixture native observation provider")
+    (installation.source / "templates/candidate.txt").write_text("changed by the update\n")
+    target = commit("Candidate fixture update")
+    _run(["git", "-C", installation.source, "checkout", "--quiet", before], installation.data_root)
+    install_launcher(installation, interpreter=Path(sys.executable).resolve())
+    install_updater(installation, interpreter=Path(sys.executable).resolve())
+    with UpdateStore(installation) as store:
+        record = prepare(store, target, consumers={})
+        record["phase"] = "quiesce"
+        store.save(record)
+        _bind_fixture_job(store, directory)
+        record = store.load()
+        record.update(job_dispatch={"state": "pending", "attempt": 1}, native_install_directory=str(directory))
+        store.save(record)
+    # A clean filter holds `git status` while it reads this file again.
+    held, release = installation.source / "claudlobby/__init__.py", tmp_path / "release"
+    hold = tmp_path / "hold.sh"
+    hold.write_text(f'#!/bin/sh\nwhile [ ! -e "{release}" ]; do sleep 0.05; done\ncat\n')
+    hold.chmod(0o755)
+    _run(["git", "-C", installation.source, "config", "filter.hold.clean", str(hold)], tmp_path)
+    (installation.source / ".git/info").mkdir(exist_ok=True)
+    (installation.source / ".git/info/attributes").write_text("claudlobby/__init__.py filter=hold\n")
+    os.utime(held, (1, 1))
+    command = [str(installation.bin / "claudlobby-update"), "_run"]
+    job = subprocess.Popen(command, env=constructed_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            now = _update_status(installation).get("running", {}).get("message", "")
+            if "git status" in now:
+                break
+            time.sleep(0.1)
+        assert re.fullmatch(r"The updater's job is running, in quiesce: git status, since "
+                            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\.", now), now
+        # A setup that waits through this update takes no other key than these from `--full`.
+        assert set(_update_status(installation, "--full")) == {"read_only", "update"}
+        job.send_signal(getattr(signal, ending))
+        assert job.wait(timeout=10) == -getattr(signal, ending)
+        saved = (installation.data_root / "state/update.json").read_bytes()
+        for flags in ((), ("--full",)):
+            shown = _update_status(installation, *flags)
+            assert "running" not in shown and shown["stopped"]["next"] == "claudlobby host update continue"
+            assert re.fullmatch(r"The update stopped during quiesce, at or after \S+Z, without giving a reason: "
+                                r"its process ended before it could save one\.", shown["stopped"]["message"])
+        assert (installation.data_root / "state/update.json").read_bytes() == saved
+    finally:
+        release.touch()
+        job.kill()
+        job.wait(timeout=10)
+    inactive = SimpleNamespace(observe_update_job=lambda *_a, **_k: {"target": "example", "state": "inactive"})
+    with monkeypatch.context() as patch:
+        patch.setattr(updater, "_retained_job", lambda _store: (inactive, None, None))
+        patch.setattr(updater, "_check_bound_job", lambda *_a: None)
+        with UpdateStore(installation) as store:
+            assert updater._dispatch_update_job(store)[0] is None
+    again = subprocess.run(command, env=constructed_env(), capture_output=True, text=True, timeout=60)
+    # The next run passes the Git check, and stops only where this fixture has no environment.
+    assert again.returncode == 6 and "application stage interpreter is unavailable" in again.stderr
+    record = read_update(installation)
+    assert record["job_dispatch"]["attempt"] == 2 and record["job_outcome"]["result"] == "unfinished"
+    assert record["stage_error"]["detail"].startswith("application stage interpreter is unavailable")
+
+
+def _entered_record(monkeypatch, rows, birth="same"):
+    """A record whose job entered 100 s ago as process 4242, on a computer that runs `rows`."""
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record["runner_progress"].update(pid=4242, birth="same")
+    now = {"at": record["runner_progress"]["entered"]["at"] + 100,
+           "monotonic": record["runner_progress"]["entered"]["monotonic"] + 100}
+    monkeypatch.setattr(updater, "_process_rows", lambda: rows)
+    monkeypatch.setattr(updater, "_runner_birth", lambda *_args: birth)
+    monkeypatch.setattr(updater, "_point", lambda: now)
+    monkeypatch.setattr(updater, "read_update", lambda _installation: deepcopy(record))
+    return updater, record, now
+
+
+@pytest.mark.parametrize("rows, birth, expected", [
+    (None, "same", None),                                       # `ps` cannot say
+    ({4242: (1, 101, "python3")}, "other", None),                # as old as the runner, yet not it
+    ({4242: (1, 101, "python3")}, "same", "running"),
+    ({}, "same", "stopped"),
+    ({4242: (1, 40, "python3")}, "same", "stopped"),             # a younger process has its number
+], ids=["no-list", "unproved", "running", "gone", "reused"])
+def test_only_a_process_that_is_surely_gone_reads_as_a_killed_run(monkeypatch, rows, birth, expected):
+    updater, record, now = _entered_record(monkeypatch, rows, birth)
+    assert set(updater.job_now(None, record)) == ({expected} if expected else set())
+    # After a reboot the monotonic clock is behind the entry's, whatever has the number now.
+    if rows is not None:
+        now["monotonic"] = record["runner_progress"]["entered"]["monotonic"] - 1
+        assert set(updater.job_now(None, record)) == {"stopped"}
+
+
+def test_a_run_that_ended_while_status_looked_is_never_called_killed(monkeypatch):
+    updater, record, _ = _entered_record(monkeypatch, {})
+    monkeypatch.setattr(updater, "read_update", lambda _installation: {**record, "job_outcome": {"attempt": 2}})
+    assert updater.job_now(None, record) == {}
+
+
+@pytest.mark.parametrize("manager, target, command", [
+    ("Linux", "example.service", "systemctl --user stop example.service"),
+    ("Darwin", "gui/501/example", "launchctl kill SIGTERM gui/501/example")])
+def test_a_long_wait_says_what_runs_and_how_to_end_it(monkeypatch, manager, target, command):
+    updater, record, _ = _entered_record(monkeypatch, {4242: (1, 101, "python3"), 4243: (4242, 90, "lsof")})
+    record["updater_job"] = {"manager": manager, "target": target}
+    frame = updater.progress_view(None, None, {"at": 1, "monotonic": 1})
+    frame.update(request_id=record["request_id"], next="wait")
+    updater._add_now(None, frame)
+    assert frame["running"].startswith(f"The updater's job is running, in {record['phase']}: lsof, since ")
+    assert frame["end"] is None and frame["running"] in updater._progress_text(frame)
+    frame["next"] = "investigate"
+    updater._add_now(None, frame)
+    assert frame["end"] == command and command in updater._progress_text(frame)
 
 
 def test_progress_says_why_the_last_run_stopped():
@@ -3116,7 +3286,7 @@ def test_public_apply_fetches_missing_commit_only_from_prepared_source(
     calls = _stop_after_public_target(monkeypatch)
     actual_git, fetches = updater._git, []
     def git(current, *args, **kwargs):
-        if args[0] == "fetch":
+        if "fetch" in args:
             assert calls == ["authorize"] and read_update(installation) is None
             fetches.append(args)
         return actual_git(current, *args, **kwargs)
@@ -3128,7 +3298,9 @@ def test_public_apply_fetches_missing_commit_only_from_prepared_source(
     record = read_update(installation)
     assert record["before"] == before and record["target"] == target
     assert record["phase"] == "prepare" and record["maintenance"] is False
-    assert fetches == [("fetch", "--no-tags", "--no-recurse-submodules", "--",
+    # Git's own rule ends a transfer in which nothing moves: this command has no time limit (#3529).
+    assert fetches == [("-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60",
+                        "fetch", "--no-tags", "--no-recurse-submodules", "--",
                         receipt["remote"], target if explicit else receipt["ref"])]
     assert installation.preflight() == before
     assert not (installation.source / "templates/day-two.txt").exists()
@@ -3175,7 +3347,7 @@ def test_public_fetch_refuses_changed_preparation_or_dirty_source_before_network
     _stop_after_public_target(monkeypatch)
     actual_git = updater._git
     def git(current, *args, **kwargs):
-        assert args[0] != "fetch", "refused inputs reached fetch"
+        assert "fetch" not in args, "refused inputs reached fetch"
         return actual_git(current, *args, **kwargs)
     monkeypatch.setattr(updater, "_git", git)
     with pytest.raises(UpdateError):
