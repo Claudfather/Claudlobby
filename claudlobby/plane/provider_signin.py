@@ -1054,6 +1054,8 @@ class ProviderSignin:
                         if lease is None:
                             raise AccessDenied("signin_unconfirmed" if current is not None and current['state'] in _TERMINAL
                                                else "signin_original_attempt_required")
+                        # A crash can leave a new sign-in here; with the lease held, nobody is writing one.
+                        (self.store.access.root/NEW_ENVIRONMENT).unlink(missing_ok=True)
                     if current is not None:
                         conn.execute("UPDATE setup_provider SET retired=1 WHERE attempt_id=?", (current['attempt_id'],))
                     conn.execute("INSERT INTO setup_provider VALUES(?,?,?,NULL,0,0,NULL)", (attempt,grant.generation,"starting"))

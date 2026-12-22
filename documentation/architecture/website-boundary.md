@@ -123,7 +123,8 @@ no longer refuse; every other refusal and its order stay. The `link_provider`
 card carries `replaces: true` when there is a saved sign-in, so the page can say
 so, and the approval records it. The saved one stays in `.env`, and in use,
 until Claude has made the new one: the new `.env` takes the old one's place in
-one step. A no, a cancel, a timeout or a failure leaves the saved one. Bots that
+one step. A no, a cancel, a timeout or a failure
+before that step leaves the saved one; `storage_uncertain` or `interrupted` can come after it. Bots that
 are running keep the sign-in they started with. A computer that does not know
 the word answers `invalid_request`; it needs an update first.
 
