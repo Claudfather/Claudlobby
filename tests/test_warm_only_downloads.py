@@ -220,6 +220,100 @@ def test_beside_another_warm_the_copies_install_and_the_shared_caches_wait(
         assert cmd_warm_cache(warm_cache_args(fleet)) == 0, "the lock ends with its warm"
 
 
+def test_an_env_variable_that_only_ends_like_an_npm_setting_is_not_one(tmp_path: Path):
+    """A plain USERCONFIG names no `.npmrc`; npm's own spelling does, in any letter case."""
+    npmrc = tmp_path / "npmrc"
+    npmrc.write_text("//registry.example.invalid/:_authToken=${CORP_TOKEN}\n")
+    upper = "NPM_CONFIG_USERCONFIG"
+    with mock.patch.dict(os.environ, {"HOME": str(tmp_path), "CORP_TOKEN": "corp"}):
+        for name in (upper.lower(), upper):
+            os.environ.pop(name, None)
+        with mock.patch.dict(os.environ, {"USERCONFIG": str(npmrc)}):
+            assert "CORP_TOKEN" not in mcp_direct.installer_env("npm")
+        for name in (upper.lower(), upper, "Npm_Config_UserConfig"):
+            with mock.patch.dict(os.environ, {name: str(npmrc)}):
+                assert mcp_direct.installer_env("npm")["CORP_TOKEN"] == "corp", name
+
+
+# --- the daily job -----------------------------------------------------------------
+
+
+def _tick(fleet: Path, installers: StandIns, monkeypatch) -> int:
+    from claudlobby import context
+    from claudlobby.__main__ import main
+
+    package = make_paths(fleet).package
+    monkeypatch.setattr(context, "get_resources", lambda: package)
+    name = load_test_fleet(fleet).name
+    with mock.patch.dict(os.environ, {"PATH": installers.path, "UV_CACHE_DIR": str(installers.base / "uvcache")}):
+        return main(["--root", str(fleet), "_connector-copies-tick", name])
+
+
+def test_the_daily_job_downloads_beside_another_warm_and_says_what_it_is_at(
+    fleet: Path, installers: StandIns, monkeypatch
+):
+    """What a neighbour fleet's run is downloading is left for tomorrow, which is no failure."""
+    from claudlobby.commands.host_env_cache import daily_download
+
+    record = daily_download(fleet, load_test_fleet(fleet).name)
+    at, install = [], mcp_direct.install_copy
+    monkeypatch.setattr(mcp_direct, "install_copy", lambda *a, **k: at.append(record.read_text()) or install(*a, **k))
+    with mcp_direct.only_cache_warm(fleet):
+        assert _tick(fleet, installers, monkeypatch) == 0
+    assert {c["argv"][0] for c in installers.seen()} == {"npm", "uv"}
+    assert [text.splitlines()[0] for text in at] == [f"pid={os.getpid()}"] * 3
+    assert [text.splitlines()[2] for text in at] == [
+        "step=copied-mcp@1.0.0", "step=shell-mcp@1.0.0", f"step=uvcopied==1.0 as of {AS_OF}"]
+    assert not record.exists(), "a run that ended still says it is at a package"
+    assert _tick(fleet, installers, monkeypatch) == 0
+    assert {"npx", "uvx"} <= {c["argv"][0] for c in installers.seen()}
+
+
+def test_a_copy_that_fails_fails_the_daily_job_after_the_rest_installed(
+    fleet: Path, installers: StandIns, monkeypatch, caplog
+):
+    """A failed job is what the failed-unit alerts report. One copy could not even be started."""
+    from claudlobby.commands.host_env_cache import daily_download
+
+    make = mcp_direct.tempfile.mkdtemp
+
+    def full(prefix="", **kwargs):
+        if prefix.startswith(".copied-mcp"):
+            raise OSError(28, "No space left on device")
+        return make(prefix=prefix, **kwargs)
+
+    monkeypatch.setattr(mcp_direct.tempfile, "mkdtemp", full)
+    assert _tick(fleet, installers, monkeypatch) != 0
+    assert "copied-mcp@1.0.0: [Errno 28] No space left on device" in caplog.text
+    assert (fleet / f"state/mcp/uv/{AS_OF}/uvcopied@1.0").is_dir()
+    assert not daily_download(fleet, load_test_fleet(fleet).name).exists()
+
+
+def test_the_daily_job_prints_a_reason_through_the_redaction(fleet: Path, installers: StandIns, monkeypatch, caplog):
+    for name in ("npm", "npx"):
+        (installers.bin / name).write_text(
+            "#!/bin/sh\necho 'npm error 401 GET https://team:made-up-0@registry.example.invalid/x' >&2\n"
+            "echo 'npm error //registry.example/:_auth=made-up-1 //registry.example/:_password=made-up-2' >&2\nexit 1\n")
+    assert _tick(fleet, installers, monkeypatch) != 0
+    said = ("exited 1: npm error 401 GET https://[redacted]@registry.example.invalid/x; npm error "
+            "//registry.example/:_auth=[redacted] //registry.example/:_password=[redacted]")
+    assert f"copied-mcp@1.0.0: npm install {said}" in caplog.text
+    assert f"@org/ranged-mcp@^1.0.0: npx {said}" in caplog.text
+    assert "made-up" not in caplog.text
+
+
+def test_an_install_removes_the_folders_of_killed_ones_beside_it_and_no_other(fleet: Path, installers: StandIns):
+    ended = subprocess.Popen(["true"])
+    ended.wait()
+    beside = fleet / f"state/mcp/uv/{AS_OF}"
+    kept = [f".running-1.0.pid{os.getpid()}.abcd1234", ".other-1.0.0.abcd1234", "installed-1.0"]
+    for name in (*kept, f".killed-1.0.pid{ended.pid}.abcd1234"):
+        (beside / name / "part").mkdir(parents=True)
+    with mock.patch.dict(os.environ, {"PATH": installers.path, "UV_CACHE_DIR": str(installers.base / "uvcache")}):
+        assert cmd_warm_cache(warm_cache_args(fleet)) == 0
+    assert sorted(path.name for path in beside.iterdir()) == sorted([*kept, "uvcopied@1.0"])
+
+
 @pytest.mark.parametrize(("printed", "said"), [
     (("npm error code E404", "npm error 404 Not Found - GET https://registry.npmjs.org/ghost-mcp",
       "npm error 404 Note that you can also install from a tarball",

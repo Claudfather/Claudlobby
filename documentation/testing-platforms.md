@@ -11,8 +11,8 @@ Python 3.11 as `pytest`, on push to main only (#1945). Each supported
 platform's suite runs in shards (four on Linux, each running four tests at a time, and two on macOS, each running three),
 behind a gate job that carries its check name ([test-suite.md](test-suite.md)).
 These platforms do not expand our support promise.
-The only default-suite deselection remains the existing hook-command case
-tracked by #229. Optional vault/model/auth tests retain their skip reasons.
+No workflow deselects a test: `tests/test_ci_lanes.py` refuses `--deselect` and
+`-k`, and a flaky test is quarantined instead. Optional vault/model/auth tests retain their skip reasons.
 
 Every lane installs the package in a local virtual environment. Its log,
 JUnit report (including skip reasons), completion marker and exit status are

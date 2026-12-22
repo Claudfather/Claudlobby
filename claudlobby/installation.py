@@ -1482,7 +1482,10 @@ def _check_maintenance(installation: Installation, *, native=False) -> dict | No
     try:
         if record.is_symlink() or record.parent.resolve() != record.parent:
             raise InstallationError("maintenance record is redirected")
-        payload = json.loads(record.read_bytes())
+        with open(record, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("not a plain file")
+            payload = json.loads(stream.read())
         if (type(payload) is not dict or type(payload.get("schema")) is not int or payload["schema"] != 1
                 or type(payload.get("maintenance")) is not bool
                 or not isinstance(payload.get("phase"), str) or not payload["phase"]):

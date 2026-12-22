@@ -8,6 +8,7 @@ clears an unfinalized addition, and a finalized one is dispatched by its request
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -18,7 +19,7 @@ import pytest
 from claudlobby import git_update as updater
 from claudlobby.active_config import read_current_config
 from claudlobby.git_update import AdditionLapsed, NotContinuable, UpdateError, UpdateStore, read_update
-from tests.no_team_start import Case
+from tests.no_team_start import Case, nobody_reads
 
 GOAL = "Build a small page that lists my reading"
 
@@ -277,17 +278,19 @@ def test_a_team_file_that_appears_under_a_start_is_never_overwritten(tmp_path, m
     assert read_update(case.installation) is None
 
 
-def test_a_team_file_changed_by_hand_after_a_stop_is_kept_beside_and_never_deleted(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("read", [True, False], ids=["told", "nobody reads"])
+def test_a_team_file_changed_by_hand_after_a_stop_is_kept_beside_and_never_deleted(tmp_path, monkeypatch, capsys, read):
     case = _computer(tmp_path, monkeypatch)
     request_id = _stopped(case, monkeypatch, "_write_team_file")["request_id"]
     path = case.root / "local/web-app/fleet.yaml"
     edited = path.read_bytes() + b"# my own line\n"
     path.write_bytes(edited)
-    done = case.update(case.add_target())
+    with nullcontext() if read else nobody_reads():
+        done = case.update(case.add_target())
     assert done["phase"] == "done" and done["health_errors"] == {}
     aside = updater.set_aside_path(path, request_id)
     assert not path.exists() and aside.read_bytes() == edited
-    assert f"a changed team file was kept at {aside}" in capsys.readouterr().err
+    assert (f"a changed team file was kept at {aside}" in capsys.readouterr().err) is read
     assert read_current_config(case.root, installation=case.installation)["fleets"] == {}
 
 

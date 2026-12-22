@@ -3037,6 +3037,7 @@ def _resolve_fleet_ops_grants(bot: BotConfig, fleet: FleetConfig) -> list[str]:
         grants.append("Bash(claudlobby --json fleet notify --level * --event * --message *)")
         for verb in ("start", "stop", "restart"):
             grants.append(f"Bash(claudlobby --json fleet {verb} --workers)")
+        grants.append("Bash(claudlobby --json fleet stop --workers --now)")
         # The public lifecycle guard admits only this exact manager operating
         # another declared bot. Enumerate targets to avoid a wildcard mutation.
         for target in fleet.bots:
@@ -3052,6 +3053,8 @@ def _resolve_fleet_ops_grants(bot: BotConfig, fleet: FleetConfig) -> list[str]:
             for verb in ("start", "stop", "restart"):
                 grants.append(f"Bash(claudlobby --json bot {verb} {target})")
             grants.append(f"Bash(claudlobby --json bot stop {target} --reason *)")
+            grants.append(f"Bash(claudlobby --json bot stop {target} --now)")
+            grants.append(f"Bash(claudlobby --json bot stop {target} --now --reason *)")
             grants.append(f"Bash(claudlobby --json bot restart {target} --ceiling *)")
             grants.append(f"Bash(claudlobby --json bot restart {target} --fresh)")
     # Any generated bot can request only its own restart: continuing its session,
@@ -4099,7 +4102,7 @@ def _scaffold_env_merge(
 
     ``provided_upstream`` names vars that already resolve to a NON-EMPTY value at
     a higher .env tier. Their stubs are emitted commented-out, because
-    start-bot.sh sources the bot tier *last* — so a live ``export FOO=`` here
+    start-bot.sh sources the bot tier *last* — so a live ``export FOO=''`` here
     silently blanks a value the operator already set at the fleet tier. That is
     not hypothetical: following the /setup skill exactly (which writes the
     Telegram token to the fleet-tier .env) produced a bot whose token was wiped
@@ -4107,14 +4110,38 @@ def _scaffold_env_merge(
     to explain it. A commented stub still documents the per-bot override point,
     which is the real reason bot-tier stubs exist (one BotFather bot per bot).
     """
+    new_vars: list[EnvVar] = []
+
+    def merge(before: bytes) -> bytes:
+        # surrogateescape keeps a byte that is not UTF-8 as it is, and one never stops a render.
+        text, added = _scaffolded_env(before.decode("utf-8", "surrogateescape"), header, required, provided_upstream)
+        new_vars.extend(added)
+        return text.encode("utf-8", "surrogateescape")
+
+    if not dotenv.edit(env_path, merge):
+        _log.debug("%s: up to date", env_path.name)
+        if log is not None:
+            log(f"  {env_path.name}: up to date")
+    elif new_vars:
+        new_names = ", ".join(ev.name for ev in new_vars)
+        msg = f"  {env_path.name}: added {len(new_vars)} new vars ({new_names})"
+        _log.info("%s: added %d new vars (%s)", env_path.name, len(new_vars), new_names)
+        if log is not None:
+            log(msg)
+
+
+def _scaffolded_env(
+    existing_content: str,
+    header: str,
+    required: list[EnvVar],
+    provided_upstream: frozenset[str],
+) -> tuple[str, list[EnvVar]]:
+    """``existing_content`` with the stubs it lacks, and the vars those stubs are for."""
     existing_keys: set[str] = set()
-    existing_content = ""
     rewrote_stub = False
-    dotenv.refuse_unsafe_destination(env_path)
-    if env_path.is_file():
-        existing_content = env_path.read_text()
-        existing_keys = set(dotenv.read(env_path).keys())
-        # dotenv.read skips comment lines, so a stub this function previously
+    if existing_content:
+        existing_keys = set(dotenv.parse(existing_content))
+        # dotenv.parse skips comment lines, so a stub this function previously
         # commented out is invisible to it and would be appended again on the
         # next composition — unbounded growth across staged config changes.
         # Count them as present.
@@ -4124,7 +4151,7 @@ def _scaffold_env_merge(
         # key is first scaffolded, so the ordinary dev loop — generate while
         # iterating on fleet.yaml, obtain the token, fill it in, generate again —
         # leaves the original blanking stub in place forever and reproduces the
-        # bug in full. Only an untouched `export FOO=` is rewritten: an empty
+        # bug in full. Only an untouched stub is rewritten: an empty
         # value the operator typed themselves is indistinguishable from this on
         # disk, so anything carrying a value, a comment, or different spacing is
         # left exactly as found.
@@ -4152,11 +4179,7 @@ def _scaffold_env_merge(
         if ev.name not in existing_keys
     ]
     if not new_vars and existing_content and not rewrote_stub:
-        env_path.chmod(dotenv._kept_mode(env_path))  # the writer's rule: 0644 becomes 0600, 0400 stays
-        _log.debug("%s: up to date", env_path.name)
-        if log is not None:
-            log(f"  {env_path.name}: up to date")
-        return
+        return existing_content, []
 
     lines: list[str] = []
     if existing_content:
@@ -4174,7 +4197,7 @@ def _scaffold_env_merge(
             if ev.name in provided_upstream:
                 # Commented, not live — see the docstring on provided_upstream.
                 # The hint must not itself be a blanking stub: uncommenting
-                # `# export FOO=` yields an empty value and reproduces exactly
+                # `# export FOO=''` yields an empty value and reproduces exactly
                 # the bug this branch exists to prevent. Make it unusable until
                 # a value is supplied.
                 lines.append(
@@ -4182,22 +4205,15 @@ def _scaffold_env_merge(
                     f" uncomment and supply a value:\n# export {ev.name}=<value>"
                 )
             else:
-                lines.append(f"export {ev.name}=")
+                lines.append(dotenv.key_line(ev.name, ""))
 
-    dotenv._write_config(
-        env_path, ("\n".join(lines) + "\n").encode("utf-8"), replace=True, prefix=".env.tmp-"
-    )
-    if new_vars:
-        new_names = ", ".join(ev.name for ev in new_vars)
-        msg = f"  {env_path.name}: added {len(new_vars)} new vars ({new_names})"
-        _log.info("%s: added %d new vars (%s)", env_path.name, len(new_vars), new_names)
-        if log is not None:
-            log(msg)
+    return "\n".join(lines) + "\n", new_vars
 
 
-# Anchored so only an untouched scaffold stub matches. `rstrip("=")` also ate a
-# real value of "==" (export TOK===), silently dropping a per-bot override.
-_PRISTINE_STUB_RE = re.compile(r"export ([A-Za-z_]\w*)=")
+# Anchored so only an untouched scaffold stub matches, as `export FOO=''` or bare
+# `export FOO=`. `rstrip("=")` also ate a real value of "==" (export TOK===),
+# silently dropping a per-bot override.
+_PRISTINE_STUB_RE = re.compile(r"export ([A-Za-z_]\w*)=(?:'')?")
 _COMMENTED_STUB_RE = re.compile(r"^#\s*export ([A-Za-z_]\w*)=", re.MULTILINE)
 
 

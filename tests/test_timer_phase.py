@@ -103,9 +103,10 @@ EXPECTED = {
         ],
     ),
 }
-# reload-fleet declares `slot: true`: each fleet's copy of its calendar runs one minute after the
-# previous fleet's, at the declared second, with the default accuracy.
+# reload-fleet and connector-copies declare `slot: true`: each fleet's copy of its calendar runs one
+# minute after the previous fleet's, at the declared second, with the default accuracy.
 RELOAD = ["*-*-* 03:30:00", "*-*-* 03:31:00", "*-*-* 03:32:00", "*-*-* 03:33:00"]
+COPIES = ["*-*-* 03:45:00", "*-*-* 03:46:00", "*-*-* 03:47:00", "*-*-* 03:48:00"]
 HOST_PROBE = "claudlobby-plane-host-probe"
 ANCHORED = "# Anchored to the clock at this unit's own second on the host."
 
@@ -325,11 +326,12 @@ def test_calendar_jobs_without_a_slot_are_left_as_declared(host):
         )
 
 
-def test_each_fleet_s_reload_runs_a_minute_after_the_previous_fleet_s(host):
+@pytest.mark.parametrize(("job", "calendar"), [("reload-fleet", RELOAD), ("connector-copies", COPIES)])
+def test_each_fleet_s_daily_job_runs_a_minute_after_the_previous_fleet_s(host, job, calendar):
     """Each copy is due in its own minute, so the default 60 s accuracy keeps every start apart."""
     _, timers = host
-    sections = [_timer(timers[name], f"com.{name}.reload-fleet") for name in FLEETS]
-    assert [_value(lines, "OnCalendar") for lines in sections] == RELOAD
+    sections = [_timer(timers[name], f"com.{name}.{job}") for name in FLEETS]
+    assert [_value(lines, "OnCalendar") for lines in sections] == calendar
     for lines in sections:
         assert _value(lines, "AccuracySec") == "60", lines
         assert not any(

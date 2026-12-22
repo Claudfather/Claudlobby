@@ -59,7 +59,7 @@ the other two cannot** (#1035). Drop any one and a live hole reopens.
 
 | rc | situation | what the naive check did |
 |---|---|---|
-| 0 / 1 | passed / real failures | missed every failure — `addopts = "-rs"` **replaces** pytest's default `fE` reportchars (`-r` is store, not append), so no `FAILED` line is ever printed |
+| 0 / 1 | passed / real failures | missed every failure — `addopts` was `-rs` then (`-rsfE` now), which **replaced** pytest's default `fE` reportchars (`-r` is store, not append), so no `FAILED` line was ever printed |
 | 2 | collection error, suite aborted | printed `ERROR`, not `FAILED` — and the count line reads `1 error` rather than `N failed, M passed`, so counts do not catch this one either; the rc gate does |
 | 4 | bad path or flag | **invented a failure** — `ERROR: file or directory not found:` matches, so a typo in the *after* run fabricates a regression |
 | 5 | nothing collected | nothing to match — reads clean |
