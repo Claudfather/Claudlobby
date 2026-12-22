@@ -60,7 +60,11 @@ def discover_bot_dirs(root: Path) -> list[tuple[str, str, Path]]:
         except OSError:
             continue
         for bot_dir in entries:
-            if (bot_dir / "bot.conf").is_file():
+            try:
+                found = (bot_dir / "bot.conf").is_file()
+            except OSError:  # one folder nobody can open hides no other bot
+                continue
+            if found:
                 out.append((fleet_dir.name, bot_dir.name, bot_dir))
     return out
 

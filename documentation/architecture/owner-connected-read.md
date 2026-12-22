@@ -199,11 +199,11 @@ single-link regular file of this user with mode 0600 and at most 64 KiB, that
 changes while read, or that has a line before the sign-in line the check cannot
 read. It is `signed_out`, with `signed_out_since` beside it (UTC, or null when the
 time can't be read), when a sign-in is saved and Claude refused a session that started after
-that `.env` was last saved, whatever restarted since. The time is null too when that first refusal was of the sign-in
+that `.env` was last saved, whatever restarted since, and no bot on it has made a tool call after that. A stopped bot counts. The time is null too when that first refusal was of the sign-in
 saved before this one. A bot doesn't count when it signs in from elsewhere: any sign-in line in its own or its fleet's
-`.env`, an empty one too, an Anthropic API key in any file it starts from, or a file of its own that can't be read. A
-bot that was starting while the new one was saved may be counted wrongly, and a fleet folder that can't be listed hides
-every refusal. Otherwise `signed_out_since` is left out. It comes from the same record as
+`.env`, an empty one too, an Anthropic API key in any file it starts from, or a file of its own that can't be read, a link included. A
+bot that was starting while the new one was saved may be counted wrongly, and a fleet folder that can't be opened hides
+every refusal; a bot's hides only its own. Otherwise `signed_out_since` is left out. It comes from the same record as
 `presence`'s `signed_out`. `can_replace: true` is there
 only while nothing on this list would refuse a link run asked to replace the saved sign-in: `link`
 is `available`, `.env` has a sign-in line and every line of it can be read, no sign-in is under way,

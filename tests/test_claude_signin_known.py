@@ -2,6 +2,7 @@
 that replaces a saved one, which a page that was closed must find again."""
 import json
 import os
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from claudlobby.claude_signin import computer_signed_out
 from claudlobby.plane import owner_setup
 from claudlobby.plane.provider_signin import environment_linked, saved_signin
+from claudlobby.plane.sampler import discover_bot_dirs
 from tests.test_plane_owner_setup import (  # noqa: F401  (fixtures, and the helpers they come with)
     _signin_ended, _signin_until, link_signin, setup_authority, team_setup)
 from tests.test_replace_claude_signin import CODE, replacing  # noqa: F401
@@ -96,6 +98,39 @@ def test_a_bot_that_signs_in_from_elsewhere_says_nothing_of_the_computers_sign_i
         file.write(line + "\n")
     os.utime(folder / ".env", (100, 100))
     assert (computer_signed_out(tmp_path, [bot]) is None) is (where in elsewhere)
+
+
+@pytest.mark.parametrize("started, called, own, answer", [
+    (200, 900, False, False),  # Claude answered another bot on the same sign-in after the refusal
+    (200, 250, False, True),  # before it
+    (50, 900, False, True),  # in a session on the sign-in before this one
+    (950, 900, False, True),  # in a session that has ended: nobody knows which sign-in it had
+    (200, 900, True, True)])  # on a sign-in of its own
+def test_a_refusal_gives_way_to_a_later_answer_on_the_same_sign_in(tmp_path, monkeypatch, started, called, own, answer):
+    bot = _refused_bot(tmp_path, monkeypatch, started=200)
+    other = tmp_path / "local/g/runtime/bots/other"
+    (other / "data").mkdir(parents=True)
+    if own:
+        (other / ".env").write_text("CLAUDE_CODE_OAUTH_TOKEN=x\n")
+    for name, at in ((".spawn", started), (".last-tool-call", called)):
+        (other / "data" / name).touch()
+        os.utime(other / "data" / name, (at, at))
+    assert (computer_signed_out(tmp_path, [other, bot]) is not None) is answer
+
+
+def test_one_folder_nobody_can_open_hides_no_other_bot(tmp_path, monkeypatch):
+    bot = _refused_bot(tmp_path, monkeypatch, started=200)
+    (bot / "bot.conf").touch()
+    shut = bot.with_name("a-shut-one")
+    shut.mkdir()
+    real = Path.is_file
+
+    def is_file(path):  # as Python 3.12 answers for a folder of mode 000, whoever runs the test
+        if path.parent == shut:
+            raise PermissionError(13, "Permission denied")
+        return real(path)
+    monkeypatch.setattr(Path, "is_file", is_file)
+    assert [name for _, name, _ in discover_bot_dirs(tmp_path)] == ["b"]
 
 
 def test_a_bot_whose_own_settings_cannot_be_read_says_nothing(tmp_path, monkeypatch):

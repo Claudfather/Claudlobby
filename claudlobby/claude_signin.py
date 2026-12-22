@@ -44,7 +44,8 @@ def _settings(bot_dir: Path) -> set[Path]:
 
 def computer_signed_out(root: Path, bot_dirs) -> dict | None:
     """``signed_out`` for the sign-in saved in the computer's own ``.env``: None unless Claude
-    refused a session that started after it was saved, whatever restarted since. A bot that takes its
+    refused a session that started after it was saved, whatever restarted since, and has answered no
+    bot on it since: a bot that is never started again keeps its record for good. A bot that takes its
     sign-in from another file, or has one nobody can read, says nothing about the computer's.
     ``since`` is the earliest one known; a refusal of the sign-in before this one is not it.
 
@@ -52,11 +53,17 @@ def computer_signed_out(root: Path, bot_dirs) -> dict | None:
     while a new sign-in is saved can run on the old one and count against the new."""
     root = Path(root).absolute()
     saved, times = _time(root / ".env"), []
-    for bot_dir in bot_dirs:
-        bot_dir = Path(bot_dir).absolute()
-        found = signed_out(bot_dir)
-        if found is None or not saved < _refused_session(bot_dir) or any(
-                _signs_in(folder, own=folder != root and folder != Path.home()) for folder in _settings(bot_dir)):
+    bots = [Path(bot_dir).absolute() for bot_dir in bot_dirs]
+
+    def on_it(bot_dir):
+        return not any(_signs_in(folder, own=folder != root and folder != Path.home()) for folder in _settings(bot_dir))
+    refused = [(bot_dir, found) for bot_dir in bots if (found := signed_out(bot_dir)) is not None
+               and saved < _refused_session(bot_dir) and on_it(bot_dir)]
+    answered = max((_time(bot_dir / "data/.last-tool-call") for bot_dir in bots if refused
+                    and saved < _time(bot_dir / "data/.spawn") < _time(bot_dir / "data/.last-tool-call")
+                    and on_it(bot_dir)), default=0)
+    for bot_dir, found in refused:
+        if _time(bot_dir / "data" / RECORD_NAME) < answered:
             continue
         at = found["since"] and datetime.strptime(found["since"], "%Y-%m-%dT%H:%M:%S%z").timestamp()
         times.append(found["since"] if at and at * 10**9 >= saved else None)
