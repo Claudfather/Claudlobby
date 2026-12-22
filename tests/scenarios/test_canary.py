@@ -219,7 +219,7 @@ def test_only_declared_tokenless_bot_is_exempt(tokenless_fleet):
     failure = fleet("bot", "start", "worker", expected_error=(6, "unavailable"))
     assert failure["native_outcome"] == "unknown"
     for bot, verdict in (("manager", "BRIDGE_SKIP — no token by design"),
-                         ("worker", "BRIDGE_MISSING no_token")):
+                         ("worker", "BRIDGE_MISSING no_token — escalated tmux-first; keepalive CANNOT heal")):
         wait_for_log(fleet, bot, "startup.log", lambda lines: any(verdict in line for line in lines), verdict)
     timeout, = fleet("event", "list", "--type", "rc_timeout")["items"]
     assert timeout["bot"] == "worker" and timeout["data"]["last_state"] == "no_token"

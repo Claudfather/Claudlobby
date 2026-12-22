@@ -1,4 +1,5 @@
-"""A bot known to have no Telegram token ends both start-up waits at once.
+"""A bot known to have no Telegram token ends both start-up waits at once, and
+`bot start` says so.
 
 start-bot.sh waits for the bridge (wait_bridge_ready_state) and `bot start` waits
 for start-bot.sh's log (wait_bridge_ready). Neither can end well without a token,
@@ -14,12 +15,16 @@ import subprocess
 import pytest
 
 from tests.conftest import constructed_env
+from tests.fixtures.current_runtime import current_runtime as cold  # noqa: F401
+from tests.test_bot_operations import _worker_cli
 from tests.test_telegram_token_env_name import GOOD_NAME, LIB_COMMON, _channel_bot
 
 FENCE = "RR_FENCE_1_b1"
-MISSING_LINE = "BRIDGE_MISSING no_token — escalated tmux-first; keepalive owns heal"
-STATE_WAIT = 'wait_bridge_ready_state "$2" 1 "" "$(resolve_bot_telegram_token "$2" 2>/dev/null)"'
-LOG_WAIT = f'wait_bridge_ready "$2" 1 {FENCE}'
+MISSING_LINE = "BRIDGE_MISSING no_token — escalated tmux-first; keepalive CANNOT heal this one"
+# Limits of several waits, so that one given up partway is seen: the first waits
+# a second at a time here, the second counts three.
+STATE_WAIT = 'wait_bridge_ready_state "$2" 7 "" "$(resolve_bot_telegram_token "$2" 2>/dev/null)"'
+LOG_WAIT = f'wait_bridge_ready "$2" 7 {FENCE}'
 
 as_user = pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file no one may read")
 
@@ -139,25 +144,64 @@ def test_bot_start_does_not_wait_for_a_missing_token(tmp_path, bot):
 @as_user
 def test_start_up_keeps_its_wait_for_a_token_that_cannot_be_read(tmp_path, bot):
     unreadable_file(tmp_path, bot)
-    assert wait(tmp_path, bot, STATE_WAIT) == (1, "no_token", "none", 1)
+    assert wait(tmp_path, bot, STATE_WAIT) == (1, "no_token", "none", 7)
 
 
 @as_user
 def test_bot_start_keeps_its_wait_for_a_token_that_cannot_be_read(tmp_path, bot):
     unreadable_file(tmp_path, bot)
-    assert wait(tmp_path, bot, LOG_WAIT) == (1, "", "none", 1)
+    assert wait(tmp_path, bot, LOG_WAIT) == (1, "", "none", 3)
 
 
 def test_start_up_keeps_its_wait_for_a_slow_bridge(tmp_path, bot):
     (bot / ".env").write_text(f"{GOOD_NAME}=x\n")
-    assert wait(tmp_path, bot, STATE_WAIT) == (1, "no_bridge", "none", 1)
+    assert wait(tmp_path, bot, STATE_WAIT) == (1, "no_bridge", "none", 7)
 
 
 def test_bot_start_does_not_take_a_dark_bridge_for_a_missing_token(tmp_path, bot):
     call = 'sed -i.old s/no_token/no_bridge/ "$2/logs/startup.log"; ' + LOG_WAIT
-    assert wait(tmp_path, bot, call) == (1, "", "none", 1)
+    assert wait(tmp_path, bot, call) == (1, "", "none", 3)
 
 
 def test_bot_start_ignores_a_missing_token_logged_by_an_earlier_start(tmp_path, bot):
     call = f'printf "t {FENCE}\\n" >> "$2/logs/startup.log"; ' + LOG_WAIT
-    assert wait(tmp_path, bot, call) == (1, "", "none", 1)
+    assert wait(tmp_path, bot, call) == (1, "", "none", 3)
+
+
+def native_ready(tmp_path, bot):
+    """What the native readiness check answers once start-bot.sh has logged a missing token."""
+    with (bot / "bot.conf").open("a") as conf:
+        conf.write(f'TMUX_TMPDIR="{tmp_path}"\n')
+    (bot / "logs").mkdir()
+    (bot / "logs" / "startup.log").write_text(f"t {FENCE}\nt {MISSING_LINE}\n")
+    return subprocess.run(["bash", "-c", '. "$1"; svc_activation_bot_ready "$2" "$3" 0 "$4" "$5"', "_",
+                           str(LIB_COMMON.with_name("supervisor.sh")), str(tmp_path / "root"), str(bot), FENCE,
+                           str(tmp_path)],
+                          env=constructed_env(HOME=tmp_path / "home"), capture_output=True, text=True, timeout=60)
+
+
+def test_the_native_readiness_check_names_a_missing_token(tmp_path, bot):
+    r = native_ready(tmp_path, bot)
+    assert (r.returncode, r.stdout) == (0, "no-token\n"), r.stderr
+
+
+@as_user
+def test_the_native_readiness_check_does_not_name_a_token_that_cannot_be_read(tmp_path, bot):
+    unreadable_file(tmp_path, bot)
+    r = native_ready(tmp_path, bot)
+    assert (r.returncode, r.stdout) == (1, ""), r.stderr
+
+
+@pytest.mark.parametrize("action", ["start", "restart"])
+def test_the_person_is_told_the_token_is_missing_and_what_to_do(cold, monkeypatch, capsys, action):  # noqa: F811
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    if action == "start":
+        worker.host.states[worker.native.target] = "enabled loaded inactive"
+    worker.native.readiness = "no-token"
+    failed = worker.call("bot", action, "worker", expected=6)
+    assert failed["error"]["code"] == "unavailable"
+    assert failed["error"]["message"] == "worker has no Telegram token, so no Telegram message can reach it"
+    assert failed["error"]["hint"] == (
+        "in fleet.yaml, worker's telegram token_env names a variable: add that variable, with the token, "
+        "to the fleet's .env file; then run bot stop worker --now and bot start worker")
+    assert failed["data"]["native_outcome"] == "unknown" and failed["data"]["target"] == worker.native.target
