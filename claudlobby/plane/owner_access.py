@@ -843,8 +843,6 @@ class OwnerAccess:
 
     def revoke_owner(self, *, expected_revision: int) -> OwnerGrant:
         """Local removal, guarded against a stale approval revoking a new pairing."""
-        from .retired_workspace_connector import clear_enrollment
-
         if type(expected_revision) is not int or expected_revision < 1:
             raise AccessDenied("grant_changed")
         with self._connection(write=True) as conn:
@@ -856,5 +854,4 @@ class OwnerAccess:
                           grant.principal.subject, self._now()))
             conn.execute("DELETE FROM sessions")
             conn.execute("DELETE FROM challenges")
-            clear_enrollment(conn)
             return self._grant(conn)

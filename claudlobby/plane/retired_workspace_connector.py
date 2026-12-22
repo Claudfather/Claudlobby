@@ -10,7 +10,7 @@ import re
 from .owner_access import AccessDenied, AccessUnavailable
 from .workspace_assertion import _canonical_uuid
 
-NODE_ID = re.compile(r"n[A-Za-z0-9_-]{1,63}")
+_NODE_ID = re.compile(r"n[A-Za-z0-9_-]{1,63}")
 _GRANT = "workspace_connector_grant"
 _CREDENTIALS = ("connector_challenges", "connector_sessions")
 _ENROLLMENT = "connector_enrollment"
@@ -33,18 +33,18 @@ class StoredApproval:
     generation: str
 
 
-def valid_node_id(value):
+def _valid_node_id(value):
     """A tagged node's ID, or `member:<user>:<node>` for one person's node."""
     if type(value) is not str:
         return False
     if not value.startswith("member:"):
-        return NODE_ID.fullmatch(value) is not None
+        return _NODE_ID.fullmatch(value) is not None
     _, *parts = value.split(":")
     return (len(parts) == 2 and re.fullmatch(r"[1-9][0-9]{0,18}", parts[0]) is not None
-            and int(parts[0]) < 2**63 and NODE_ID.fullmatch(parts[1]) is not None)
+            and int(parts[0]) < 2**63 and _NODE_ID.fullmatch(parts[1]) is not None)
 
 
-def present(conn):
+def _present(conn):
     """True when all three approval tables exist as written; a partial or changed set refuses."""
     expected = {_GRANT, *_CREDENTIALS}
     found = {row[0] for row in conn.execute(
@@ -60,7 +60,7 @@ def present(conn):
     return True
 
 
-def stored(conn):
+def _stored(conn):
     row = conn.execute("SELECT singleton,node_id,binding_revision,binding_generation,generation "
                        f"FROM {_GRANT}").fetchone()
     if row is None:
@@ -68,26 +68,9 @@ def stored(conn):
     if (row["singleton"] != 1 or type(row["binding_revision"]) is not int
             or row["binding_revision"] <= 0
             or not all(_canonical_uuid(row[key]) for key in ("binding_generation", "generation"))
-            or not valid_node_id(row["node_id"])):
+            or not _valid_node_id(row["node_id"])):
         raise AccessUnavailable()
     return StoredApproval(row["node_id"], row["binding_revision"], row["binding_generation"], row["generation"])
-
-
-def enrollment_present(conn):
-    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-                        (_ENROLLMENT,)).fetchone() is not None
-
-
-def clear_enrollment(conn):
-    if enrollment_present(conn):
-        conn.execute(f"DELETE FROM {_ENROLLMENT}")
-
-
-def clear(conn):
-    """Remove the approval with every challenge, session and receipt that belonged to it."""
-    clear_enrollment(conn)
-    for table in (_GRANT, *_CREDENTIALS):
-        conn.execute(f"DELETE FROM {table}")
 
 
 class RetiredWorkspaceConnector:
@@ -96,11 +79,13 @@ class RetiredWorkspaceConnector:
 
     def status(self):
         with self.access._connection() as conn:
-            return stored(conn) if present(conn) else None
+            return _stored(conn) if _present(conn) else None
 
     def revoke(self, expected: StoredApproval):
-        """Clear exactly the approval the person was shown."""
+        """Clear the approval the person was shown, with every challenge, session and receipt of its own."""
         with self.access._connection(write=True) as conn:
-            if type(expected) is not StoredApproval or not present(conn) or stored(conn) != expected:
+            if type(expected) is not StoredApproval or not _present(conn) or _stored(conn) != expected:
                 raise AccessDenied("connected_connector_denied")
-            clear(conn)
+            enrolled = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (_ENROLLMENT,))
+            for table in (_GRANT, *_CREDENTIALS, *([_ENROLLMENT] if enrolled.fetchone() else [])):
+                conn.execute(f"DELETE FROM {table}")
