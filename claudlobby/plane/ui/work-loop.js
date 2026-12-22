@@ -1,5 +1,7 @@
 import { validViewerActorUid, runtimeFields, ActionState, rowKey, scopeKey, validContext, validTaskActionContext, validTaskActionTarget } from "./action-state.js";
-import { createPermissionPanel, taskPermissionSummary } from "./permission-panel.js";
+// The message rule lives in message-sends.js. It comes through the panel because several test loaders swap exactly
+// these three imports; import it directly once they no longer do.
+import { createMessageSends, createPermissionPanel, RECEIPT_FOLLOW_MS, sameAccess, taskPermissionSummary } from "./permission-panel.js";
 import { esc, ago, graphemePrefix, stateBlock } from "./panel-state.js";
 
 // One presentation for direct and embedded Plane. No transport is constructed
@@ -42,8 +44,6 @@ const RECHECK_DELAYS = Object.freeze([3000, 10000, 30000, ...Array(9).fill(60000
 // After this many answers in a row with no message access, no refusal and no "not yet" while the team reads fine, the
 // page stops saying it is checking: it says so plainly and offers Check again, and keeps reading quietly on its schedule.
 const NO_ANSWER_LIMIT = 3;
-// A send the computer recorded but has not yet confirmed is looked at once more after this long.
-const RECEIPT_FOLLOW_MS = 1500;
 
 export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = () => {}, onMessageRecipientActivate, timers = pageTimers }) {
   const root = document.getElementById("work-loop");
@@ -53,7 +53,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   try { storage = sessionStorage; } catch { storage = null; }
   const state = new ActionState(storage);
   const permissions = createPermissionPanel({api, storage, onSummaryChange: paintPermissionSummary});
-  const contextsByKind = new Map(), checkingReceipts = new Set();
+  const contextsByKind = new Map();
   const actionRefreshEpochs = new Map(), deniedContexts = new Set(), checkingTaskContexts = new Set();
   const deniedNote = 'Action access is not authorized for this team. Reading remains available. The computer’s owner must approve action access.';
   const taskContextReader = action => action === "nudge" ? api.nudgeContext : action === "feedback" ? api.feedbackContext : null;
@@ -79,9 +79,9 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   // It outlives a refresh of the same team (a connection change re-reads it), so the page cannot say "Checking…" forever.
   let noAnswers = 0, noAnswerRoom = null, manualCheck = false;
   let recheckCarry = null; // A refreshed team keeps its place in the recheck schedule: {room, step}.
-  // The person's own sends in this tab, by request ID: {request, body, status, note}. Each is shown at once as their
-  // bubble while its one request runs in the background. Bodies stay in memory; the saved row holds metadata only.
-  const outbox = new Map(), inFlight = new Set();
+  // The person's own sends in this tab. Each is shown at once as their bubble while its one request runs in the
+  // background.
+  const sends = createMessageSends(state);
   let recipientMarkup = "", shownRecipient = null;
   root.innerHTML = `<div id="work-composer">
     <div class="work-composer-heading"><h3 id="work-composer-label" tabindex="-1">Message</h3><span id="work-composer-status"></span>
@@ -245,8 +245,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   const row = () => context && target ? { ...(context.version === 2 ? { version: 2 } : {}), scope: context.scope, kind, target } : null;
   const requestContext = request => {
     const value = contextsByKind.get(request.kind);
-    return value && (request.version === 2 ? value.version === 2 : value.version === 1)
-      && scopeKey(value.scope) === scopeKey(request.scope) ? value : null;
+    return sameAccess(request, value) ? value : null;
   };
   const visibleRequest = request => requestContext(request) || (request.version === 2 && [...contextsByKind.values()].some(value =>
     ["workspace", "host", "fleet"].every(field => value.scope[field] === request.scope[field])))
@@ -300,7 +299,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   const missingAccess = () => accessReaders().filter(([action]) => !contextsByKind.has(action));
   const readsUnavailable = () => (channel && channel.state !== "ok") || (board && board.state !== "ok");
   const canRead = () => !!room && room !== "all" && !readsPaused && !readsUnavailable() && !sending;
-  const canCheckAll = () => canRead() && !inFlight.size && !checkingReceipts.size && pendingDetail === null
+  const canCheckAll = () => canRead() && sends.quiet() && pendingDetail === null
     && !checkingTaskContexts.size && missingAccess().length > 0;
   // A message-access read needs only one readable team, no send and no message read already out. A receipt, a task
   // detail or a nudge or feedback read in flight has nothing to do with it, so none of them holds it up.
@@ -439,30 +438,25 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   // unknown outcome with Check. A saved request from before a reload has no text here and can be checked or discarded.
   const MARKS = { sending: ["Sending", "pend"], sent: ["Sent", "pend"], delivered: ["Delivered", "ok"],
     not_sent: ["Not sent", "bad"], unknown: ["Outcome unknown", "bad"] };
+  const STEPS = { retry: ["retry", "Try again"], check: ["request", "Check"], discard: ["discard", "Discard"] };
   let pendingMarkup = null;
   function pendingRows() {
-    const busy = id => inFlight.has(id) || checkingReceipts.has(id);
-    const button = (data, id, text, disabled = busy(id)) =>
-      `<button class="pill ghost" type="button" data-${data}="${esc(id)}"${disabled ? " disabled" : ""}>${text}</button>`;
-    const saved = new Set(state.pending.map(p => p.request_id));
-    const mine = [...outbox.values()].filter(entry => entry.request.scope.fleet === room);
-    const earlier = state.pending.filter(p => visibleRequest(p) && !outbox.has(p.request_id));
-    const markup = mine.map(({ request, body, status, note }) => {
+    const buttons = request => sends.next(request, !!requestContext(request)).map(({ step, ready }) =>
+      `<button class="pill ghost" type="button" data-${STEPS[step][0]}="${esc(request.request_id)}"${ready ? "" : " disabled"}>${STEPS[step][1]}</button>`).join("");
+    const mine = sends.entries().filter(entry => entry.request.scope.fleet === room);
+    const earlier = sends.earlier().filter(visibleRequest);
+    const markup = mine.map(({ request, body, status, reply }) => {
       const id = request.request_id;
-      const [label, tone] = checkingReceipts.has(id) ? ["Checking…", "pend"] : MARKS[status] || MARKS.unknown;
-      const check = button("request", id, "Check", busy(id) || !requestContext(request));
-      const actions = status === "not_sent" ? button("retry", id, "Try again")
-        : (status === "unknown" || status === "sent") && saved.has(id) ? check + button("discard", id, "Discard")
-        : status === "unknown" ? check : "";
+      const [label, tone] = sends.isChecking(id) ? ["Checking…", "pend"] : MARKS[status];
       return `<div class="pending-action outbox-message outbox-${status}" data-outbox="${esc(id)}"><div>
         <p class="outbox-body">${esc(body)}</p><small class="delivery ${tone}">${esc(`${label} · to ${recipientLabel(request)}`)}</small>
-        ${note ? `<p class="note">${esc(note)}</p>` : ""}${(status === "unknown" || status === "sent") && !requestContext(request)
-          ? '<p class="note">Outcome remains unknown; reconnect with the same access to check it. Nothing was resent.</p>' : ""}</div>${actions}</div>`;
+        ${reply === "rejected" ? '<p class="note">The computer refused it. Nothing was delivered.</p>' : ""}${(status === "unknown" || status === "sent") && !requestContext(request)
+          ? '<p class="note">Outcome remains unknown; reconnect with the same access to check it. Nothing was resent.</p>' : ""}</div>${buttons(request)}</div>`;
     }).join("") + earlier.map(p => `<div class="pending-action outbox-message outbox-unknown"><div>
         <p class="outbox-body">An earlier ${esc(p.kind)} to ${esc(recipientLabel(p))}${p.target.task_id ? ` · task ${esc(p.target.task_id)}` : ""}</p>
         <small class="delivery bad">Outcome unknown · sent ${esc(ago(p.submitted_at))}</small>
         ${!requestContext(p) ? '<p class="note">Retained request from prior access. Outcome remains unknown; reconnect with the same access to check it. Nothing was resent.</p>' : ""}</div>
-      ${button("request", p.request_id, "Check", busy(p.request_id) || !requestContext(p))}${button("discard", p.request_id, "Discard")}</div>`).join("")
+      ${buttons(p)}</div>`).join("")
       + [...state.discarded.values()].filter(p => requestContext(p))
         .map(p => `<p class="note">Discarded locally · ${esc(p.kind)} to ${esc(recipientLabel(p))}${p.target.task_id ? ` · task ${esc(p.target.task_id)}` : ""} · ${esc(p.request_id)}. Outcome unknown; this ID is retained only until this tab reloads.</p>`).join("");
     // Unchanged rows are left alone, so a repaint keeps focus on their buttons.
@@ -517,7 +511,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
         : kind === "feedback" ? `Feedback to ${recipient} about ${targetTitle || target.task_id}. This does not approve, reopen or change the task.`
         : `Question to ${recipient} about ${targetTitle || target.task_id}. This does not approve or complete the task.`;
       $("work-send").textContent = sending ? "Sending…" : kind === "nudge" ? "Ask team lead" : kind === "feedback" ? "Send feedback" : "Send message";
-      $("work-send").disabled = sending || !context.actions.includes(kind) || !!state.unresolved(row()) || state.storageError;
+      $("work-send").disabled = sending || !context.actions.includes(kind) || !sends.mayBegin(row());
       if (restoreDraft) $("work-body").value = readDraft();
     } else $("work-send").disabled = true;
     if (retainedComposition && usable && rowKey(retainedComposition.row) === selectionKey()) retainedComposition = null;
@@ -1191,24 +1185,22 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     event.preventDefault();
     if (!context || !target || sending) return;
     saveDraft(); const originContext = context, token = epoch, composition = compositionEpoch, selection = selectionKey(), body = $("work-body").value;
-    let request;
+    let entry;
     try {
       if (typeof globalThis.crypto?.randomUUID !== "function")
         throw new Error("A safe request ID is unavailable. Nothing was sent.");
       let requestId;
       try { requestId = globalThis.crypto.randomUUID(); }
       catch { throw new Error("A safe request ID is unavailable. Nothing was sent."); }
-      if (state.pending.some(p => p.request_id === requestId) || state.discarded.has(requestId) || outbox.has(requestId))
-        throw new Error("This request ID was already used. Nothing was sent; check its original receipt.");
       sending = true;
       if (originContext.version === 2) {
-        const preparation = state.prepare(originContext, target, body, requestId);
+        const preparation = sends.prepare(originContext, target, body, requestId);
         notice = `Checking the selected task ${preparation.kind}…`; paint();
         const prepared = await api.prepareAction(preparation);
         if (token !== epoch || composition !== compositionEpoch || selection !== selectionKey() || $("work-body").value !== body
             || requestContext(preparation) !== originContext) throw new Error("Task action selection changed. Nothing was sent; select it again.");
-        request = state.beginPrepared(originContext, preparation, prepared);
-      } else request = state.begin(originContext, kind, target, body, requestId);
+        entry = sends.beginPrepared(originContext, preparation, prepared);
+      } else entry = sends.begin(originContext, kind, target, body, requestId);
     } catch (error) {
       sending = false;
       if (token === epoch) notice = originContext.version === 2 ? originContext.actions[0] === "feedback" ? "Task feedback was not sent. Your comment is kept; refresh the task and select feedback again." : "Task nudge was not sent. Your reason is kept; refresh the task and select its nudge again." : error.message;
@@ -1218,8 +1210,8 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     // The saved row exists, so the request ID is kept whatever happens next. A message becomes the person's own
     // bubble at once and the box is free for the next one while its one request runs in the background. A task
     // nudge or feedback keeps its text in its box until the lead has it, as before.
-    const entry = { request, body, status: "sending", note: "", shownBefore: shownBodies().get(body) || 0 };
-    outbox.set(request.request_id, entry); inFlight.add(request.request_id);
+    const { request } = entry;
+    entry.shownBefore = shownBodies().get(body) || 0;
     if (request.version !== 2) {
       state.draft(request, "");
       if (selection === selectionKey()) $("work-body").value = "";
@@ -1236,37 +1228,21 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   };
   // The one send of a saved request: its answer moves the bubble on, and nothing here ever sends it again.
   async function deliver(entry, originContext) {
-    const { request } = entry, id = request.request_id;
+    const { request } = entry;
     const say = text => { if (room === originContext.room) notice = text; };
-    try {
-      const status = state.accept(request, await api.sendAction(request));
-      settle(entry, status);
+    const { reply, refused } = await sends.send(entry, saved => api.sendAction(saved));
+    if (reply) {
+      releaseRetained(request, reply);
       // Recorded, not yet confirmed: look at its receipt again shortly, once, then leave Check to the person.
       if (entry.status === "sent") timers.setTimeout(() => void checkReceipt(request, { automatic: true }), RECEIPT_FOLLOW_MS);
-      say(`${requestLabel(request)}: ${receiptNotice(status, originContext.simulation, request.kind)}`);
+      say(`${requestLabel(request)}: ${receiptNotice(reply, originContext.simulation, request.kind)}`);
       refresh();
-    } catch (error) {
-      if (error.effect === "not_started") {
-        // Only this fresh, owned send row is resolved. Receipt lookups never
-        // clear older IDs merely because a new invocation did not start.
-        try {
-          state.accept(request, { ...state.metadata(request), version: request.version || 1, status: "rejected" });
-          entry.status = "not_sent";
-          say(request.version === 2
-            ? "This submission was refused before delivery; your draft is kept."
-            : "This submission was refused before delivery. Try again sends it as a new message.");
-        } catch {
-          entry.status = "unknown";
-          say("This submission was refused before delivery, but its saved row could not be updated. Check it before sending again.");
-        }
-      } else {
-        entry.status = "unknown";
-        say(`${requestLabel(request)}: Outcome unknown.${request.version === 2 ? " Your draft is kept." : ""} Check the original receipt before sending again; nothing was resent.`);
-      }
-    } finally {
-      inFlight.delete(id);
-      paint(); revealNotice();
-    }
+    } else if (entry.status === "not_sent") say(request.version === 2
+      ? "This submission was refused before delivery; your draft is kept."
+      : "This submission was refused before delivery. Try again sends it as a new message.");
+    else if (refused) say("This submission was refused before delivery, but its saved row could not be updated. Check it before sending again.");
+    else say(`${requestLabel(request)}: Outcome unknown.${request.version === 2 ? " Your draft is kept." : ""} Check the original receipt before sending again; nothing was resent.`);
+    paint(); revealNotice();
   }
   // A delivered bubble steps aside once the conversation itself shows that text; the newest few stay otherwise.
   // How many times each text shows in the conversation: a bubble steps aside only once its text shows more often
@@ -1278,35 +1254,30 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     return counts;
   }
   function retireDelivered() {
-    const delivered = [...outbox.values()].filter(entry => entry.status === "delivered");
+    const delivered = sends.entries().filter(entry => entry.status === "delivered");
     if (!delivered.length) return;
     const shown = shownBodies();
     for (const [index, entry] of delivered.entries())
-      if ((shown.get(entry.body) || 0) > entry.shownBefore || index < delivered.length - 5) outbox.delete(entry.request.request_id);
+      if ((shown.get(entry.body) || 0) > entry.shownBefore || index < delivered.length - 5) sends.forget(entry.request.request_id);
     pendingRows();
   }
-  function settle(entry, status) {
-    entry.status = status === "delivered" ? "delivered" : status === "rejected" ? "not_sent" : "sent";
-    entry.note = status === "rejected" ? "The computer refused it. Nothing was delivered." : "";
-    if (status === "delivered" && retainedComposition && rowKey(entry.request) === rowKey(retainedComposition.row)) retainedComposition = null;
+  // A retained copy of the text is no longer needed once its own request is delivered.
+  function releaseRetained(request, reply) {
+    if (reply === "delivered" && retainedComposition && rowKey(request) === rowKey(retainedComposition.row)) retainedComposition = null;
   }
   async function checkReceipt(request, { automatic = false } = {}) {
-    const id = request.request_id, entry = outbox.get(id);
-    if (!requestContext(request) || inFlight.has(id) || checkingReceipts.has(id)
-        || automatic && (!entry || entry.status !== "sent" || !state.pending.some(p => p.request_id === id))) return;
+    if (!sends.mayCheck(request, !!requestContext(request), { automatic })) return;
     const token = epoch, simulation = requestContext(request).simulation, selection = selectionKey();
     const label = requestLabel(request);
-    checkingReceipts.add(id);
+    const looking = sends.check(request, saved => api.actionReceipt(saved));
     paintAccess(); pendingRows();
-    try {
-      const status = state.accept(request, await api.actionReceipt(request));
-      if (entry) settle(entry, status);
-      else if (status === "delivered" && retainedComposition && rowKey(request) === rowKey(retainedComposition.row)) retainedComposition = null;
-      if (token === epoch && !(automatic && status === "recorded")) notice = `${label}: ${receiptNotice(status, simulation, request.kind)}`;
+    const reply = await looking;
+    if (reply) {
+      releaseRetained(request, reply);
+      if (token === epoch && !(automatic && reply === "recorded")) notice = `${label}: ${receiptNotice(reply, simulation, request.kind)}`;
       refresh();
-    } catch {
-      if (token === epoch && !automatic) notice = `${label}: Receipt unavailable or mismatched. Outcome remains unknown; nothing was resent.`;
-    } finally { checkingReceipts.delete(id); if (token === epoch) paint({ restoreDraft: selection === selectionKey() }); }
+    } else if (token === epoch && !automatic) notice = `${label}: Receipt unavailable or mismatched. Outcome remains unknown; nothing was resent.`;
+    if (token === epoch) paint({ restoreDraft: selection === selectionKey() });
   }
   $("work-clear-saved").onclick = () => {
     if (!state.corruptStorage || !globalThis.confirm("Saved request records cannot be read. They may include requests already delivered or still awaiting delivery. Copy any readable IDs shown above first. Clearing them removes their saved receipt IDs and allows new requests; it does not cancel or resend anything. Clear these unreadable records?")) return;
@@ -1322,11 +1293,11 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
     if (!button) return;
     const id = discardButton ? button.dataset.discard : button.dataset.request;
     const saved = state.pending.find(p => p.request_id === id && visibleRequest(p));
-    const request = discardButton ? saved : saved || outbox.get(id)?.request;
-    if (!request || inFlight.has(id) || checkingReceipts.has(id)) return;
+    const request = discardButton ? saved : saved || sends.entry(id)?.request;
+    if (!request || sends.busy(id)) return;
     if (discardButton) {
       if (!globalThis.confirm(`Request ${id} may already have been delivered or may still be delivered. Copy this ID before discarding: it is retained only until this tab reloads. Discarding stops saving its receipt and lets you send a new request, which could duplicate the original. Nothing will be cancelled or resent. Discard this saved request?`)) return;
-      try { state.discard(request); outbox.delete(id); notice = `Discarded saved request ${id}. Its outcome remains unknown; nothing was cancelled or resent.`; }
+      try { sends.discard(request); notice = `Discarded saved request ${id}. Its outcome remains unknown; nothing was cancelled or resent.`; }
       catch (error) { notice = error.message; }
       paint(); return;
     }
@@ -1334,8 +1305,8 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
   };
   // Not sent: put the original text back and, once the person agrees, send it as a new request.
   async function retry(id) {
-    const entry = outbox.get(id);
-    if (!entry || entry.status !== "not_sent" || inFlight.has(id)) return;
+    const entry = sends.retryable(id);
+    if (!entry) return;
     const { request, body } = entry, message = contextsByKind.get("message"), typed = $("work-body").value;
     // Never over the person's own typing or another send: say what to do and keep the bubble.
     if (sending || typed.trim() && typed !== body) {
@@ -1344,7 +1315,7 @@ export function mountWorkLoop({ api, renderThread, refresh, onActionsChange = ()
       paint(); revealNotice(); return;
     }
     if (!globalThis.confirm("This message was not sent. Send it again as a new message?")) return;
-    outbox.delete(id);
+    sends.forget(id);
     if (request.version !== 2 && message && scopeKey(message.scope) === scopeKey(request.scope)
         && message.recipients.some(recipient => recipient.id === request.target.recipient)) {
       saveDraft(); ++compositionEpoch; context = message; kind = "message"; targetTitle = null;
