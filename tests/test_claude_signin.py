@@ -47,3 +47,17 @@ def test_a_record_older_than_what_ended_the_refusal_says_nothing(tmp_path, monke
 def test_a_folder_that_cannot_be_looked_at_is_not_a_refusal(tmp_path):
     (tmp_path / "data").write_text("a file where the folder should be")
     assert signed_out(tmp_path) is None
+
+
+@pytest.mark.parametrize("kind", ["pipe", "link", "folder"])
+def test_a_record_that_is_not_a_plain_file_has_no_time(tmp_path, kind):
+    record = tmp_path / "data/.signed-out"
+    record.parent.mkdir()
+    if kind == "pipe":
+        os.mkfifo(record)
+    elif kind == "link":
+        (tmp_path / "other").write_text("1791578400\n")
+        record.symlink_to(tmp_path / "other")
+    else:
+        record.mkdir()
+    assert signed_out(tmp_path) == {"since": None}

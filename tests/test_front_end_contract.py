@@ -372,6 +372,14 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         refuse("no-bot-named", "equipment")
         refuse("no-session", "tasks", Authorization=None)
         refuse("another-website", "tasks", Origin="https://other.example.test")
+        refuse("a-write", "tasks", method="POST")
+        refuse("no-such-team", "tasks?fleet=shop")
+        with monkeypatch.context() as slow:
+            slow.setattr(view, "_QUERY_SECONDS", -1.0)
+            ask(read, "the-records-are-slow", f"stream?cursor={last}&once=1")
+            refuse("the-records-are-slow", "tasks" + here)
+            refuse("the-records-are-slow-overview", "overview")
+            refuse("the-records-are-slow-presence", "presence" + here)
         for bot in BOTS:
             folder = busy / "local" / FLEET / "runtime/bots" / bot
             (folder / "data").mkdir(parents=True)
@@ -386,14 +394,6 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
             write_stop(busy / "local" / FLEET / "runtime/bots" / bot, by="operator", reason="Back on Monday.",
                        request_id=f"stop-{number}", now=NOW - 3600 + number)
         ask(read, "a-team-stopped-on-purpose", "presence" + here)
-        refuse("a-write", "tasks", method="POST")
-        refuse("no-such-team", "tasks?fleet=shop")
-        with monkeypatch.context() as slow:
-            slow.setattr(view, "_QUERY_SECONDS", -1.0)
-            ask(read, "the-records-are-slow", f"stream?cursor={last}&once=1")
-            refuse("the-records-are-slow", "tasks" + here)
-            refuse("the-records-are-slow-overview", "overview")
-            refuse("the-records-are-slow-presence", "presence" + here)
         db_file(busy).rename(busy / "moved.db")
         refuse("the-records-cannot-be-read", "tasks" + here)
     team.conn.close()

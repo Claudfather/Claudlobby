@@ -110,9 +110,13 @@ def test_a_deliberate_stop_is_the_record_beside_no_installed_unit(tmp_path, monk
     unreadable = {"state": "unknown", "since": None, "by": None}
     assert stop_record.deliberate_stop(bot, "") == unreadable
 
-    def refused(label):
-        raise PermissionError("a synthetic refusal")
-    monkeypatch.setattr(stop_record, "unit_installed", refused)
+    real = Path.stat
+
+    def refused(path, **kwargs):
+        if path == unit:
+            raise PermissionError("a synthetic refusal")
+        return real(path, **kwargs)
+    monkeypatch.setattr(Path, "stat", refused)
     assert stop_record.deliberate_stop(bot, label) == unreadable
     stop_record.clear_stop(bot)  # started again
     assert stop_record.deliberate_stop(bot, label) is None
