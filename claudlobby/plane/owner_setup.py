@@ -792,13 +792,14 @@ class SetupEngine:
         configuration lists a team; ``teams`` counts the committed configuration's teams. ``provider`` is
         ``linked`` exactly when a Claude sign-in line is saved on this computer, by the check every sign-in
         attempt already makes (the line's value is never read out); no approval and no attempt's record
-        decides it, and an empty value or an unreadable file is not linked (``environment_linked``). ``teams`` is a
+        decides it. It is ``unknown`` when the file is there and cannot be read (``saved_signin``). ``teams`` is a
         count, not a running state: it is also true mid-Launch, after a failed Launch and after a stop.
         ``provider.link`` is ``available`` on a started Linux computer (phase 1's ``start_state``) with no team
         approval or Launch retained, where Claude is linked with a link approval; ``not_here`` on every other
         computer (a nine-card one, an unstarted one, a Mac). It is the same for a computer whatever its approvals.
         ``provider.signin`` is present only while the computer holds a link approval that has not lapsed unused
-        and Claude is not linked (``_link_signin_part``); a computer with no link approval never has it.
+        and Claude is not linked, or that approval replaces the saved sign-in (``_link_signin_part``); a
+        computer with no link approval never has it.
         ``team.state`` is ``launch_unfinished`` while a team preparation that a Launch dispatched has not
         finished cleanly (its update record is not ``done``, or is ``done`` with health errors), or when the
         update record cannot be read; ``approved`` when it is not that, the retained team approval is valid
@@ -812,7 +813,7 @@ class SetupEngine:
         from ..active_config import read_current_config
         from ..config_plan import PlanError
         from .owner_source import STARTED, start_state
-        from .provider_signin import _TEAM_TABLES, SigninRefused, _names, environment_linked, team_retained
+        from .provider_signin import _TEAM_TABLES, _names, saved_signin, team_retained
         from .team_start import team_state
         self.store.session(reader)
         package=managed_setup(self.root)
@@ -827,9 +828,9 @@ class SetupEngine:
                 with self.store.access._connection() as conn:
                     if not team_retained(self.store.access,conn): link="available"
             except (AccessDenied,AccessUnavailable): pass  # a team setup that cannot be read is not this road
-        try: linked=environment_linked(self.root)
-        except (SigninRefused,OSError): linked=False  # no environment file, or one the sign-in check refuses
-        signin=None if linked else self._link_signin_part()  # linked wins
+        provider=saved_signin(self.root)
+        linked=provider=="linked"
+        signin=self._link_signin_part(replacing=linked)  # linked wins, except over an approval to replace it
         unfinished=launch_unfinished(installation)  # an unreadable record counts: the guide's own view stays
         approved=False
         if not unfinished and fleets is not None:
@@ -844,7 +845,7 @@ class SetupEngine:
         try: start=team_state(self.store.access,installation,live=self.live)
         except (AccessDenied,AccessUnavailable,OSError,ValueError,KeyError,TypeError): start={"state":"none"}  # unread: nothing started here
         return {"version":1,"revision":package.source_revision,"computer":"started" if started else "not_started",
-            "provider":{"state":"linked" if linked else "not_linked","link":link,**({"signin":signin} if signin is not None else {})},
+            "provider":{"state":provider,"link":link,**({"signin":signin} if signin is not None else {})},
             "team":{"state":team,"start":start,"requests_waiting":self._requests_waiting(package),
                     "projects_change":self._projects_change(package)},
             "teams":teams if started else 0,"bots":[],"helper":{"state":"later" if linked else "asleep"}}
@@ -947,12 +948,13 @@ class SetupEngine:
         try: return starter_instructions(self.root,package,bot,free_project_name())
         except StarterRefused as refused: raise AccessDenied(refused.code) from None
 
-    def _link_signin_part(self):
+    def _link_signin_part(self,*,replacing=False):
         """The parts read's ``provider.signin``: the link approval's sign-in, which a view resumes from alone.
 
         None with no link approval, one that lapsed unused (no attempt has its generation and its
         ``unused_until`` has passed), one whose whole allowance (``expires_at``) has passed with no attempt
-        running, or one that cannot be read: the view then offers Link Claude again. Otherwise ``generation`` and ``phase``:
+        running, or one that cannot be read: the view then offers Link Claude again. ``replacing`` leaves out every
+        approval but one that replaces the saved sign-in. Otherwise ``generation`` and ``phase``:
         ``approved`` before its first attempt, ``waiting`` while its current attempt runs (a starting or
         waiting row with the sign-in lease held), else ``ended``. Then that attempt's ``attempt_id``,
         ``state`` and ``reason`` (null before one; a starting or waiting row whose lease is free reads
@@ -964,7 +966,7 @@ class SetupEngine:
         try:
             with self.store.access._connection() as conn:
                 approval=LinkStore._read(conn)
-                if approval is None: return None
+                if approval is None or replacing and not approval.replaces: return None
                 rows=0
                 current=None
                 if "setup_provider" in _names(conn):

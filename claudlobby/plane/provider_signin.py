@@ -413,28 +413,36 @@ def environment_ready(root, *, replaces=False):
     finally: os.close(fd)
 
 
-def environment_linked(root):
-    """The parts read's Linked: a sign-in line with a value is saved in ``.env``. Reads only; never returns the value.
+def saved_signin(root):
+    """Is a Claude sign-in saved in ``.env``? ``linked``, ``not_linked`` or ``unknown``. Never returns the value.
 
-    The same file checks as ``environment_ready``: a file that is not a single-link
-    regular file of this user with mode 0600 and at most 64 KiB, a line before the sign-in line it cannot read, or
-    a file that changed while read, is not linked. An empty value (``CLAUDE_CODE_OAUTH_TOKEN=``, ``''`` or ``""``)
-    is not a sign-in. An API key or Claude's own login files are not this line, so they are not linked either.
+    ``linked``: a sign-in line with a value. ``not_linked``: no file, no such line, or an empty value
+    (``CLAUDE_CODE_OAUTH_TOKEN=``, ``''`` or ``""``); an API key or Claude's own login files are not this line.
+    ``unknown``: there is a file, but it could not be read, is not a single-link regular file of this user with
+    mode 0600 and at most 64 KiB, changed while read, or has a line before the sign-in line that cannot be read.
     """
-    fd,before=_open_file(root/".env")
+    try: fd,before=_open_file(root/".env")
+    except FileNotFoundError: return "not_linked"
+    except (SigninRefused,OSError): return "unknown"
     try:
         raw=os.read(fd,65537)
-        if _node(before)!=_node(os.fstat(fd)) or _node(before)!=_node((root/".env").lstat()): return False
+        if _node(before)!=_node(os.fstat(fd)) or _node(before)!=_node((root/".env").lstat()): return "unknown"
+    except OSError: return "unknown"
     finally: os.close(fd)
     try: _environment_format(raw.decode("utf-8"))
-    except UnicodeError: return False
+    except UnicodeError: return "unknown"
     except SigninRefused as exc:
-        if exc.code!="credential_already_present": return False
+        if exc.code!="credential_already_present": return "unknown"
         # The check stopped at the first sign-in line, which it read as well formed: that line decides.
         for line in raw.decode("utf-8").splitlines():
             match=re.fullmatch(r"(?:export )?CLAUDE_CODE_OAUTH_TOKEN=(.*)",line)
-            if match: return match[1] not in ("","''",'""')
-    return False
+            if match: return "linked" if match[1] not in ("","''",'""') else "not_linked"
+    return "not_linked"
+
+
+def environment_linked(root):
+    """Is a sign-in known to be saved? For a check that must refuse when it cannot tell."""
+    return saved_signin(root)=="linked"
 
 
 _SAVED_SIGNIN = re.compile(r"(?:export )?CLAUDE_CODE_OAUTH_TOKEN=")
