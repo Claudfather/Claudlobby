@@ -448,6 +448,22 @@ def _first_call_of(row: dict | None, session: str | None) -> dict | None:
             "model": data.get("model")}
 
 
+def _recorded_stop(bot_dir: Path, installed: bool | None) -> tuple[str | None, dict]:
+    """#2243 F8: what the stop door's record says of a bot whose session is gone, and the record.
+
+    ``stopped`` takes fleet-pulse's two facts: no ``installed`` unit file (svc_is_registered)
+    and the record. A missing unit with no record is never ``stopped`` (the sweep calls it
+    unit_missing). ``unknown``: the record is damaged, or nobody can tell about the unit (None).
+    None: the record says nothing, so the state stays."""
+    if installed:
+        return None, {}
+    evidence = stop_evidence(bot_dir.resolve())[0]
+    if evidence == "unknown" or (installed is None and evidence == "recorded"):
+        return "unknown", {}
+    record = read_stop(bot_dir)
+    return (None, {}) if installed is None or record is None else ("stopped", record)
+
+
 def collect_fleet_status(
     fleet: FleetConfig,
     paths: Paths,
@@ -561,23 +577,19 @@ def collect_fleet_status(
             bs.state = "unknown"
         else:
             bs.state = "unknown"
-        # #2243 F8: stopped on purpose, not down. fleet-pulse's two facts: no
-        # installed unit file (svc_is_registered) and the stop door's record. A
-        # missing unit with no record is never `stopped` (the sweep calls it
-        # unit_missing), nor is a bot whose session is still up.
-        unenrolled = not bs.tmux_alive and (
-            current_services[bot_id][2] is False if current_services is not None
-            else bool(label) and not unit_installed(label, system=platform.system()))
-        if unenrolled:
-            record = read_stop(bot_dir)
-            if stop_evidence(bot_dir.resolve())[0] == "unknown":
-                bs.state = "unknown"  # a damaged record is neither a stop nor a crash
-            elif record is not None:
-                bs.state = "stopped"
-                bs.stopped_since, bs.stopped_by, bs.stop_reason = (
-                    value if isinstance(value, str) else None
-                    for value in (record.get("stopped_at"), record.get("by"),
-                                  record.get("reason")))
+        if not bs.tmux_alive:
+            if current_services is not None:
+                installed = current_services[bot_id][2]
+            else:
+                try:
+                    installed = unit_installed(label, system=platform.system()) if label else None
+                except OSError:
+                    installed = None
+            state, record = _recorded_stop(bot_dir, installed)
+            bs.state = state or bs.state
+            bs.stopped_since, bs.stopped_by, bs.stop_reason = (
+                value if isinstance(value, str) else None
+                for value in (record.get("stopped_at"), record.get("by"), record.get("reason")))
 
         results.append(bs)
 

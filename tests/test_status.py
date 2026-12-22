@@ -934,6 +934,30 @@ class TestRecordedStop:
         alice, row = self._alice(mock_fleet, mock_paths)
         assert (alice.state, row["stopped_by"], row["stopped_since"]) == ("unknown", None, None)
 
+    @pytest.mark.parametrize("installed, record, state", [
+        (False, True, "stopped"), (None, True, "unknown"), (True, True, None),
+        (False, False, None), (None, False, None)])
+    def test_a_record_counts_only_when_the_unit_is_known_to_be_gone(
+            self, tmp_path, mock_paths, monkeypatch, installed, record, state):
+        from claudlobby.status import _recorded_stop
+        self._stage(tmp_path, mock_paths, monkeypatch, record=record, unit=False)
+        found, kept = _recorded_stop(mock_paths.bot_runtime("alice"), installed)
+        assert found == state and bool(kept) is (state == "stopped")
+
+    @pytest.mark.parametrize("cannot_tell", ["no label", "refused"])
+    def test_a_unit_nobody_can_tell_about_is_not_a_missing_one(
+            self, tmp_path, mock_fleet, mock_paths, monkeypatch, cannot_tell):
+        import claudlobby.status as status
+        self._stage(tmp_path, mock_paths, monkeypatch, record=True, unit=False)
+        if cannot_tell == "no label":
+            (mock_paths.bot_runtime("alice") / "bot.conf").write_text("")
+        else:
+            def refused(*args, **kwargs):
+                raise PermissionError("a synthetic refusal")
+            monkeypatch.setattr(status, "unit_installed", refused)
+        alice, row = self._alice(mock_fleet, mock_paths)
+        assert (alice.state, row["stopped_by"], row["stopped_since"]) == ("unknown", None, None)
+
     def test_a_missing_unit_with_no_record_is_not_stopped(self, tmp_path, mock_fleet, mock_paths, monkeypatch):
         self._stage(tmp_path, mock_paths, monkeypatch, record=False, unit=False)
         alice, row = self._alice(mock_fleet, mock_paths)
