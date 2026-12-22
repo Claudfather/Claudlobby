@@ -1265,7 +1265,7 @@ def _ended_silently(record):
         points.append(facts["wait"]["started"])
     return {"message": f"The update stopped during {record['phase']}, at or after "
                        f"{_utc(max(point['at'] for point in points))}, without giving a reason: "
-                       "its process ended before it could save one.",
+                       "its process ended before it could save one." + _bring_back(record),
             "next": "claudlobby host update continue"}
 
 
@@ -2754,6 +2754,21 @@ def _stage_reason(record, detail):
     return _redacted(_short_paths(record, " ".join(lines[-1].split())))[:_ERROR_LIMIT] if lines else ""
 
 
+def _bots_down(record):
+    """Which bots an unfinished update stopped and has not brought back, in words, or "" for none (#3529).
+
+    Only the bots that ran before it count: it leaves any other as it was.
+    """
+    rows = record.get("consumers")
+    bots = [row for row in (rows.values() if isinstance(rows, dict) else ())
+            if isinstance(row.get("intent"), dict) and row["intent"].get("bot_binding")
+            and row["intent"].get("disposition") == "running" and row["intent"].get("kind") != "added"]
+    down = sum(row.get("stop") == "done" and not _unit_done(row, "restore") for row in bots)
+    if not down:
+        return ""
+    return "The team is stopped" if down == len(bots) else f"{down} of {len(bots)} bots are stopped"
+
+
 def stopped_view(record):
     """What `host update status` says of an update whose last run ended early: why, and the command that
     goes on with it. None when no run did, or nothing is left to go on with (#3529)."""
@@ -2769,10 +2784,17 @@ def stopped_view(record):
     # An operator check runs before a new run: the outcome beside its refusal is an earlier run's.
     at = f" at {_utc(outcome['at'])}" if ended and during != "authorize" else ""
     view = {"message": f"The update stopped during {during}{at}"
-            + (f": {reason}" if reason else ". That run kept no reason.")}
+            + (f": {reason}" if reason else ". That run kept no reason.") + _bring_back(record, reason)}
     if not (team_preparation(record) and record.get("job_dispatch") is None):
         view["next"] = "claudlobby host update continue"
     return view
+
+
+def _bring_back(record, reason=""):
+    """The end of a `stopped` message when bots are down: that they are, and what starts them again."""
+    down = _bots_down(record)
+    return ((" " if not reason or reason.endswith(".") else ". ")
+            + f"{down}: claudlobby host update continue finishes the update and starts what it stopped.") if down else ""
 
 
 def _unfinished_text(root, record, failure):
@@ -2801,8 +2823,9 @@ def _unfinished_text(root, record, failure):
         cause = cause or "it stopped before it finished"
     request = record["request_id"]
     pin = f" --expected-request {request}" if _canonical_request_id(request) else ""
+    down = _bots_down(record)
     return (f"FLEET ALERT: host update {request} did not finish "
-            f"(root {root}, phase {record['phase']}): {cause}. Whatever it stopped and has not "
+            f"(root {root}, phase {record['phase']}): {cause}. {down + '. ' if down else ''}Whatever it stopped and has not "
             "restored stays down: read claudlobby host update status, then run claudlobby host "
             f"update continue{pin} from a shell outside any bot session.")
 

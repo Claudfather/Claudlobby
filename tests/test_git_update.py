@@ -2113,6 +2113,34 @@ def test_a_stages_reason_outlives_a_failed_save_of_it(update, monkeypatch, capsy
     assert "exited 1: the unit file changed" in read_update(installation)["stage_error"]["detail"]
 
 
+@pytest.mark.parametrize("rows, said", [
+    ([("running", "done", None), ("running", "done", "files")], "The team is stopped"),
+    ([("running", "done", None), ("running", "done", "done")], "1 of 2 bots are stopped"),
+    ([("running", "done", None), ("stopped", "done", None)], "The team is stopped"),  # the second never ran
+    ([("running", "done", "done"), ("running", "done", "done")], ""),
+    ([("running", None, None)], ""),
+], ids=["all", "some", "one-was-paused", "back", "before-the-stop"])
+def test_an_update_that_holds_bots_stopped_says_so_and_what_starts_them(rows, said):
+    """#3529: in status after a refusal and after a killed run, and in the notice."""
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record["consumers"] = {f"bot-{index}": {
+        "intent": {"bot_binding": ["/data/bot", "bot", "/data"], "disposition": disposition},
+        **{key: value for key, value in (("stop", stop), ("restore", restore)) if value}}
+        for index, (disposition, stop, restore) in enumerate(rows)}
+    record["consumers"]["example.timer"] = {"intent": {"bot_binding": None, "disposition": "resident"}, "stop": "done"}
+    end = f"{said}: claudlobby host update continue finishes the update and starts what it stopped."
+    killed = updater._ended_silently(record)["message"]
+    record["stage_error"] = {"stage": "quiet", "detail": "KeyError: 'scope' (at _head:1)"}
+    refused = updater.stopped_view(record)["message"]
+    notice = updater._unfinished_text("/data", record, UpdateError("refused"))
+    if said:
+        assert killed.endswith(f"could save one. {end}") and refused.endswith(f"(at _head:1). {end}")
+        assert f": refused. {said}. Whatever it stopped and has not restored stays down: " in notice
+    else:
+        assert "stopped:" not in killed + refused and ": refused. Whatever it stopped" in notice
+
+
 def _refusing_git(monkeypatch, line):
     """Git as it is, except that `git status` fails and writes `line`."""
     from claudlobby import installation as policy
