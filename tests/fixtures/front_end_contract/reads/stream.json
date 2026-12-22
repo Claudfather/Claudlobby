@@ -21,7 +21,7 @@
       "text": "retry: 3000\n\nid: 123\ndata: {\"rows\": [{\"ingest_seq\": 121, \"family\": \"metric_sample\", \"ingested_at\": \"2027-01-15T07:59:00.123456+00:00\"}, {\"ingest_seq\": 122, \"family\": \"metric_sample\", \"ingested_at\": \"2027-01-15T07:59:00.123456+00:00\"}, {\"ingest_seq\": 123, \"family\": \"metric_sample\", \"ingested_at\": \"2027-01-15T07:59:00.123456+00:00\"}], \"cursor\": 123}\n\n"
     },
     "coming-back": {
-      "about": "A browser that lost the line and reconnects: Last-Event-ID wins over the older `cursor` in the address, so only what is new comes.",
+      "about": "A browser that had `id` 122 lost the line and reconnects: Last-Event-ID wins over the older `cursor` in the address, so only what is new comes.",
       "world": "reads",
       "request": "GET /api/owner/connected/read/stream?cursor=120&once=1, with Last-Event-ID: 122",
       "status": 200,
@@ -29,7 +29,7 @@
       "text": "retry: 3000\n\nid: 123\ndata: {\"rows\": [{\"ingest_seq\": 123, \"family\": \"metric_sample\", \"ingested_at\": \"2027-01-15T07:59:00.123456+00:00\"}], \"cursor\": 123}\n\n"
     },
     "the-records-are-slow": {
-      "about": "A `source` event in place of rows: the records can't be read now, and why. It comes once, then only pings; no event says they can be read again, the next rows do. Nothing is lost.",
+      "about": "A `source` event in place of rows: the records can't be read now, and why. It comes once for each kind of failure, then only pings. No event says that they can be read again: the next rows do. Nothing is lost.",
       "world": "reads",
       "request": "GET /api/owner/connected/read/stream?cursor=123&once=1",
       "status": 200,

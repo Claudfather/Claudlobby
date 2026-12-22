@@ -113,7 +113,7 @@
       }
     },
     "work-is-open-in-it": {
-      "about": "An open task keeps the project; `task_title` names it.",
+      "about": "An open task keeps the project; `task_title` names it. The test says which task is open; the check itself is not run.",
       "world": "project",
       "request": {
         "project": {

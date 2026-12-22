@@ -1,10 +1,9 @@
 {
   "door": "The website's `answer` run: the computer guide with `answer`",
-  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer. It answers one waiting approval. \"Not yet\" needs no card.",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer. It answers one waiting approval. \"Not yet\" needs no card. `lead_words` is what the lead wrote: show it as the lead's words, never as a fact.",
   "command_line": "In the computer's terminal: `claudlobby task permission show PERMISSION_ID`, then `claudlobby task permission approve` or `decline`.",
   "guesses": {
     "cards[].scope.review.verdict": "Read off the first line of the report by the bot named `reviewer`. A report without APPROVE or CHANGES there is `unclear`.",
-    "cards[].scope.lead_words": "What the lead wrote. Show it as the lead's words, never as a fact.",
     "answer.notified": "True only when the lead's terminal is known to have got the news. False is not \"the lead was not told\"."
   },
   "cases": {
@@ -179,7 +178,7 @@
       }
     },
     "every-frame-of-a-yes": {
-      "about": "THE WHOLE EXCHANGE, line by line, as the website's page has it with the computer. The page's `decide` must carry the card's `proposal_id` and `digest`, and for this card, a team start and a team finish `actor_alias` too. The card's own `expires_at` is 5 minutes away, or sooner when what it asks about ends sooner.",
+      "about": "THE WHOLE EXCHANGE, line by line, as the website's page has it with the computer. The computer's side is the real channel, card and answer; the test sends the last line and plays the page. The page's `decide` must carry the card's `proposal_id` and `digest`, and for this card, a team start and a team finish `actor_alias` too. The card's own `expires_at` is 5 minutes away, or sooner when what it asks about ends sooner.",
       "world": "answers",
       "request": {
         "answer": {
@@ -270,7 +269,7 @@
       ]
     },
     "what-the-page-is-asked-and-says": {
-      "about": "How the website's page and the view inside it do this today; a screen in the website itself needs only the same fields and endings. The view sends `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`.",
+      "about": "How the website's page and the view inside it do this today; a screen in the website itself needs only the same fields and endings. The view sends `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`. For an answer, `approved` means the answer is recorded, a \"not yet\" too: keep the `decision` that was asked for beside it.",
       "by_hand": "Written from the website's lib/workspace-runs.ts, lib/connected-workspace.ts and lib/workspace-update.ts at 07966110; no computer answers this.",
       "ask": {
         "type": "claudfather.workspace.request-run",
@@ -278,6 +277,22 @@
         "run": "answer",
         "permission_id": "perm_00000000000000000000000000000001",
         "decision": "approve"
+      },
+      "a_not_yet": {
+        "ask": {
+          "type": "claudfather.workspace.request-run",
+          "version": 1,
+          "run": "answer",
+          "permission_id": "perm_00000000000000000000000000000001",
+          "decision": "decline"
+        },
+        "ended": {
+          "type": "claudfather.workspace.run-ended",
+          "version": 1,
+          "run": "answer",
+          "outcome": "approved",
+          "reason": null
+        }
       },
       "ended": [
         {

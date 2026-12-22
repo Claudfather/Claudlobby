@@ -1,7 +1,7 @@
 {
   "door": "GET /api/owner/connected/read/trust",
   "about": "Can the record be believed? Messages set aside, writes still waiting, who may write.",
-  "command_line": "claudlobby plane doctor --json",
+  "command_line": "None. `claudlobby plane doctor --json` comes nearest: health checks, not these counts.",
   "guesses": {
     "answer.data.provisional_actor_suspects": "Names that look like a bot misspelled."
   },

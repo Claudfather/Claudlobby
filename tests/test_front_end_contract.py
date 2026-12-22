@@ -49,7 +49,7 @@ from tests import (test_host_install as host, test_owner_computer_run as link_ru
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
                    test_projects_read as projects_read, test_team_answer as answer_run,
                    test_team_projects as project_run, test_team_run as team_run, test_team_start as team_start)
-from tests.front_end_contract import (NOW, WRITE, Moment, Samples, difference, load, numbered, paths, sample_files,
+from tests.front_end_contract import (NOW, WRITE, Moment, Samples, difference, ids, load, numbered, paths, sample_files,
                                       taken, write)
 from tests.package_fixtures import source_package
 from tests.plane_setup import initialize_plane
@@ -326,6 +326,11 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
             assert [card["title"] for card in cards] == [f"Task {number}" for number in range(201, 1, -1)]
             alike = [numbered({}, {**card, "title": ""}) for card in cards]
             assert not [line for card in alike for line in difference(alike[0], card)], "a card between is not like these"
+            found = [ids(card) for card in cards]
+            shared = set(found[0]).intersection(*found)
+            assert len({tuple(one if one in shared else None for one in card) for card in found}) == 1, "one shares other ids"
+            own = [one for card in found for one in set(card) - shared]
+            assert len(own) == len(set(own)), "two cards share an id that is one card's own"
             del cards[1:-1]
             return "The 198 tasks between these two are left out of data.tasks. They differ in title and ids only."
 
@@ -569,6 +574,12 @@ class Turns:
         self.free, self.waiting, self.turn = threading.Event(), threading.Event(), threading.Semaphore(0)
         self.free.set()
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):  # a worker still held would keep the app from closing after a failure
+        self.free.set()
+
     def select(self, *args):
         if not self.free.is_set():
             self.waiting.set()
@@ -595,7 +606,7 @@ def signin(link_signin, profile, monkeypatch):  # noqa: F811
     team_run._linux(monkeypatch)
     monkeypatch.setattr(provider_signin, "select", turns)
     samples.say(link_signin.access.root.resolve(), DATA)
-    with setup_session(samples, link_signin.access, link_signin.clock, profile, link_signin.approval) as (ask, app):
+    with setup_session(samples, link_signin.access, link_signin.clock, profile, link_signin.approval) as (ask, app), turns:
         def attempt():
             return {"generation": link_signin.approval.generation, "attempt_id": str(uuid4())}
 

@@ -18,13 +18,23 @@ SAMPLES = Path(__file__).resolve().parent / "fixtures" / "front_end_contract"
 NOW = 1800000000
 #: Set, the test writes the samples instead of comparing them.
 WRITE = "FRONT_END_CONTRACT_WRITE"
-#: Not compared by value, all through: by ``kind`` only, an operator's sentence, a library's, or a count of the
-#: computer's own records; by all but its ``number``s, how long a read took.
-LOOSE = {**dict.fromkeys(("remediation", "msg", "pid", "ingest_seq", "latest_seq", "last_ingest_seq"), "kind"),
-         "query_diagnostic": "number"}
+#: Compared by kind only, all through: an operator's sentence, a library's, a count of the computer's own records, or
+#: how long a read took and how far it got.
+LOOSE = {"remediation", "msg", "pid", "ingest_seq", "latest_seq", "last_ingest_seq",
+         "elapsed_ms", "phase_elapsed_ms", "progress_callbacks"}
 
 _ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
                  r"|(?<![0-9a-f])(?:[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})(?![0-9a-f])")
+
+
+def ids(value):
+    """Every id in ``value``, in order."""
+    return _ID.findall(json.dumps(value))
+
+
+def _form(found):
+    """What two ids have to share for one to stand for the other: the length, and a UUID's version."""
+    return len(found), found[14] if "-" in found else ""
 
 
 def _fixed(found):
@@ -35,8 +45,8 @@ def _fixed(found):
 class Moment:
     """The clock the seeded records are written under, and the one every read then sees.
 
-    ``datetime`` is replaced in the claudlobby modules that hold it and in its own module, for the functions
-    that import it when they run. ``restore`` puts the real one back wherever the stand-in has got to.
+    ``datetime`` is replaced in the claudlobby modules that hold it, under any name, and in its own module, for
+    the functions that import it when they run. ``restore`` puts the real one back wherever a module holds the stand-in.
     """
 
     def __init__(self):
@@ -61,8 +71,9 @@ class Moment:
     @staticmethod
     def _swap(old, new, chosen):
         for name, module in list(sys.modules.items()):
-            if chosen(name) and getattr(module, "__dict__", {}).get("datetime") is old:
-                module.datetime = new
+            if chosen(name):
+                for held in [key for key, value in list(getattr(module, "__dict__", {}).items()) if value is old]:
+                    setattr(module, held, new)
 
     def ago(self, **delta):
         self.at = NOW - timedelta(**delta).total_seconds()
@@ -133,8 +144,8 @@ def taken(world):
 def numbered(sample, answered):
     """``answered`` with counted ids for its random ones, and the sample's number for an id in the same place.
 
-    So one more id in an answer is one difference, not a new number for every id after it. An id that stands
-    alone can only be checked for its form: it is new for each run.
+    So one more id in an answer is one difference, not a new number for every id after it. What is checked of an
+    id is its form and which others it equals, not which id it is: most are new for each run.
     """
     numbers, last = {}, {}
 
@@ -148,7 +159,7 @@ def numbered(sample, answered):
                 bind(*pair)
         elif isinstance(old, str) and isinstance(new, str):
             for number, found in zip(_ID.findall(old), _ID.findall(new)):
-                if len(number) == len(found) and number not in used and not _fixed(number) and not _fixed(found):
+                if _form(number) == _form(found) and number not in used and not _fixed(number) and not _fixed(found):
                     if numbers.setdefault(found, number) == number:
                         used.add(number)
                         last[len(number)] = max(last.get(len(number), 0), int(number[-12:]))
@@ -160,7 +171,8 @@ def numbered(sample, answered):
         if found not in numbers:
             size = len(found)
             last[size] = last.get(size, 0) + 1
-            numbers[found] = f"00000000-0000-4000-8000-{last[size]:012d}" if "-" in found else f"{last[size]:0{size}d}"
+            numbers[found] = (f"00000000-0000-{found[14]}000-8000-{last[size]:012d}" if "-" in found
+                              else f"{last[size]:0{size}d}")
         return numbers[found]
 
     def count(value):
@@ -194,8 +206,8 @@ def write(world, answered):
         path.write_text(json.dumps({**sample, "cases": cases}, indent=2, ensure_ascii=False) + "\n")
 
 
-def difference(sample, answer, path="", loose=None) -> list[str]:
-    """Where a handler's answer and its sample part, one line each; ``loose`` is what ``LOOSE`` says of a value."""
+def difference(sample, answer, path="", loose=False) -> list[str]:
+    """Where a handler's answer and its sample part, one line each; ``loose``, only where a value's kind does."""
     if isinstance(sample, dict) and isinstance(answer, dict):
         lines = []
         for key in dict.fromkeys([*sample, *answer]):
@@ -205,13 +217,12 @@ def difference(sample, answer, path="", loose=None) -> list[str]:
             elif key not in sample:
                 lines.append(f"{here}: new, {json.dumps(answer[key])[:200]}")
             else:
-                lines += difference(sample[key], answer[key], here, loose or LOOSE.get(key))
+                lines += difference(sample[key], answer[key], here, loose or key in LOOSE)
         return lines
     if isinstance(sample, list) and isinstance(answer, list) and len(sample) == len(answer):
         return [line for index, pair in enumerate(zip(sample, answer))
                 for line in difference(*pair, f"{path}[{index}]", loose)]
-    same = type(sample) is type(answer) and (
-        sample == answer or loose == "kind" or loose == "number" and type(sample) in (int, float))
+    same = type(sample) is type(answer) and (loose or sample == answer)
     return [] if same else [f"{path}: sample {json.dumps(sample)[:200]}, handler {json.dumps(answer)[:200]}"]
 
 

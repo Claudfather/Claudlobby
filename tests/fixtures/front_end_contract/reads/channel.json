@@ -7,7 +7,7 @@
     "answer.data.threads[].messages[].delivery_state": "`delivery` in words. Compares what the bot's terminal received with what was sent. `unconfirmed` means no proof came back, not that it was lost.",
     "answer.data.threads[].messages[].body_words": "`body` with the wrapping the bots add taken off, or a report's own sentence. Show this one: a report's `body` is raw JSON.",
     "answer.data.threads[].delivered": "Only that a send was recorded. It is true for messages that arrived cut short or changed; read each message's `delivery`.",
-    "answer.data.threads[].work_item_id": "A reply is put with its task by following what it replies to, up to 32 steps back."
+    "answer.data.threads[].work_item_id": "A reply is put with its task by following what it replies to, up to 32 steps back and 1,000 messages in all."
   },
   "cases": {
     "no-team-yet": {

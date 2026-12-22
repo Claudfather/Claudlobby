@@ -1,6 +1,6 @@
 {
   "door": "The website's `team` run: the computer guide with `start_team`",
-  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer. It starts the first team, and later sends its goal.",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer. It starts the first team. With no goal it also finishes a start the computer did not finish by itself.",
   "command_line": "`claudlobby fleet setup` starts a team on the computer.",
   "guesses": {},
   "cases": {
@@ -370,7 +370,7 @@
       }
     },
     "said-yes": {
-      "about": "Starting. Follow it in setup/state: `launching`, then `goal_unsent` or `running`.",
+      "about": "Starting. Follow it in setup/state: `launching`, then `running`. `goal_unsent` there means one more run is needed.",
       "world": "team",
       "request": {
         "start_team": {
@@ -539,7 +539,7 @@
       }
     },
     "sends-the-goal": {
-      "about": "The run after the start: a card for sending the goal, and then the team runs.",
+      "about": "Only for a start that reads `goal_unsent`: a run with no goal. Its card shows the kept goal, and the yes sends it. A run with a goal is refused here, as `team_exists`.",
       "world": "team",
       "request": {
         "start_team": {}
@@ -589,7 +589,7 @@
       }
     },
     "said-yes-with-no-goal": {
-      "about": "Started without a goal: `goal` is null on the card. Follow setup/state, then run once more.",
+      "about": "Started without a goal: `goal` is null on the card. Follow setup/state; run once more only if it says `unfinished`.",
       "world": "team",
       "request": {
         "start_team": {}
@@ -757,7 +757,7 @@
       }
     },
     "finishes-a-start-with-no-goal": {
-      "about": "That second run. Its card also has `goal` null; the yes lets the person and the team message each other.",
+      "about": "That second run. Its card also has `goal` null; the yes lets the person and the team message each other, and sends nothing.",
       "world": "team",
       "request": {
         "start_team": {}
@@ -779,7 +779,7 @@
       }
     },
     "what-the-page-is-asked-and-says": {
-      "about": "How the website's page and the view inside it do this today; a screen in the website itself needs only the same fields and endings. The view sends `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`. `ask_with_no_goal` starts a team without one, and later finishes the start or sends the goal that waits.",
+      "about": "How the website's page and the view inside it do this today; a screen in the website itself needs only the same fields and endings. The view sends `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`. `ask_with_no_goal` starts a team without one, and finishes a start that reads `unfinished` or `goal_unsent`, where a goal would be refused.",
       "by_hand": "Written from the website's lib/workspace-runs.ts, lib/connected-workspace.ts and lib/workspace-update.ts at 07966110; no computer answers this.",
       "ask": {
         "type": "claudfather.workspace.request-run",

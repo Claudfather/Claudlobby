@@ -5,7 +5,7 @@
   "guesses": {},
   "cases": {
     "said-no-to-installing": {
-      "about": "Claude is not on the computer yet, so its install is asked first. Nothing changed.",
+      "about": "Claude is not on the computer yet, so its install is asked first. Nothing changed. The test makes up the install card's `scope` in the real one's shape.",
       "world": "link",
       "request": {
         "link_claude": true

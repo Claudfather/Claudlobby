@@ -21,7 +21,7 @@
       }
     },
     "who-can-get-one": {
-      "about": "The bots that can get a message. Send `scope` back exactly as it came. A team can answer this while its start still reads `launching`.",
+      "about": "The bots that can get a message. Send `scope` back exactly as it came. A new team answers this as soon as its start allows messages, which can be while the start still reads `launching`.",
       "world": "actions",
       "request": {
         "post": "/api/owner/connected/actions/context",
@@ -342,7 +342,7 @@
       }
     },
     "no-answer-after-it-started": {
-      "about": "The answer was lost after the send. A 503 or 403 on `send` with no `effect` means \"unknown\": ask for the receipt.",
+      "about": "Something broke after the send began, and the computer answered 503 with no `effect`. That, or a 403 with none, means \"unknown\": ask for the receipt. No answer at all is `the-computer-does-not-answer`.",
       "world": "actions",
       "request": {
         "post": "/api/owner/connected/actions/send",
@@ -576,7 +576,7 @@
       }
     },
     "the-team-is-up-and-its-start-is-not-finished": {
-      "about": "The bots are up and messages are not allowed yet: 403, the same as a team nobody allowed. `team.start.state` tells them apart: `goal_unsent` or `unfinished` means one more team run, which allows messages and then sends the goal.",
+      "about": "The bots are up and messages are not allowed yet: 403, the same as a team nobody allowed. `team.start.state` tells them apart. The computer finishes a start by itself, so `launching` means wait. Only `goal_unsent` or `unfinished` needs one more team run, with no goal.",
       "world": "team",
       "request": {
         "post": "/api/owner/connected/actions/context",

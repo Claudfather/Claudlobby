@@ -1,7 +1,7 @@
 {
   "door": "GET /api/owner/connected/read/tasks?fleet=NAME&cursor=CURSOR",
-  "about": "A team's tasks as cards, newest first, 200 on a page, each with its last 5 assignments. `expected_by` is the due time on record: set by somebody, moved later, or filled in once at hand-out from the lead's setting (24 hours unless changed). Null means no due time. Nothing says which it was. `workstream_id` is on record too, and most tasks have one of their own, so it seldom groups anything.",
-  "command_line": "`claudlobby task list --state all` (the same states, without the attention fields).",
+  "about": "A team's tasks as cards, newest first, 200 on a page, each with its last 5 assignments. `expected_by` is the due time on record: set by somebody, moved later, or filled in once at hand-out from the lead's setting (24 hours unless changed). Null means no due time. Nothing says which it was. `workstream_id` is on record too: a task gets one of its own unless it joined or was moved to another, so it seldom groups anything. An old task can have none.",
+  "command_line": "`claudlobby task list --state all`: the same states for the team in use, 100 on a page unless `--limit` says otherwise, without the attention fields.",
   "guesses": {
     "answer.data.tasks[].attention": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval).",
     "answer.data.tasks[].attention_reason": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval). `escalated` is a question to you, `permission_pending` an approval; the rest are not waiting on you.",

@@ -1,6 +1,6 @@
 {
   "door": "GET /api/owner/connected/read/identities?fleet=NAME",
-  "about": "Every name the records mention, 200 at most, last seen first.",
+  "about": "Every team, bot and person the records name, 200 at most, last seen first.",
   "command_line": "None. The nearest is `claudlobby plane registry`.",
   "guesses": {},
   "cases": {

@@ -5,7 +5,7 @@
   "guesses": {},
   "cases": {
     "state-once-approved": {
-      "about": "After the link run's yes: `phase: approved`, no try yet. The first try must begin within 15 minutes, and a try lasts 10 minutes at most.",
+      "about": "After the link run's yes: `phase: approved`, no try yet. The first try must begin within 15 minutes, later ones while the approval lasts (25 minutes in all). A try lasts 10 minutes at most.",
       "world": "signin",
       "request": {
         "post": "/api/owner/connected/setup/state",
@@ -46,7 +46,7 @@
       }
     },
     "begun": {
-      "about": "A try began. You choose `attempt_id`; keep it. A quick computer may already say `waiting`.",
+      "about": "A try began. You choose `attempt_id`; keep it, since beginning again with the same one only looks at this try. A quick computer may already say `waiting`.",
       "world": "signin",
       "request": {
         "post": "/api/owner/connected/setup/signin-begin",
@@ -64,7 +64,7 @@
       }
     },
     "waiting-for-the-code": {
-      "about": "Open `url` in a new tab. The person comes back with a code, at least 20 seconds before `expires_at`.",
+      "about": "Open `url` in a new tab. The person comes back with a code before `expires_at`, which is already the last moment the computer takes one.",
       "world": "signin",
       "request": {
         "post": "/api/owner/connected/setup/signin-status",
@@ -140,7 +140,7 @@
       }
     },
     "a-code-that-is-not-one": {
-      "about": "Not a code, or one from another try. The try goes on: let the person paste again.",
+      "about": "Not a code, or one from another try. A code is all of what Claude shows: a part, `#`, and then the `state` that is in `url`. The try goes on: let the person paste again.",
       "world": "signin",
       "request": {
         "post": "/api/owner/connected/setup/signin-code",
@@ -156,7 +156,7 @@
       }
     },
     "cancelled": {
-      "about": "`retryable` is there only when another try is allowed.",
+      "about": "`retryable` is there only when another try is allowed, under a new `attempt_id`.",
       "world": "signin",
       "request": {
         "post": "/api/owner/connected/setup/signin-cancel",

@@ -1,7 +1,7 @@
 {
   "door": "POST /api/owner/connected/setup/state",
   "about": "What this computer has: started, Claude, a team, waiting requests. Needs only the connected session.",
-  "command_line": "claudlobby host status",
+  "command_line": "None. `claudlobby host status` comes nearest: the computer itself, without Claude, the team's start or the requests.",
   "guesses": {
     "answer.provider.state": "`linked` means a sign-in line is saved on the computer. It is not a check that Claude still accepts it.",
     "answer.team.start.state": "`running` means the start finished. It is no news about now, and stays after the team stops.",
@@ -140,7 +140,7 @@
       }
     },
     "a-team-is-starting": {
-      "about": "The person said yes and the bots are being made. This can take minutes.",
+      "about": "The person said yes and the bots are being made, which can take minutes. It stays `launching` until the computer has also finished the start by itself: messages allowed, the goal sent.",
       "world": "team",
       "request": {
         "post": "/api/owner/connected/setup/state",
@@ -172,7 +172,7 @@
       }
     },
     "its-goal-is-not-sent-yet": {
-      "about": "The team is up and has not been told what to do. A second team run sends the goal.",
+      "about": "The team is up, and the computer did not finish the start by itself: the goal is kept and not sent. Offer one more team run, with no goal; its card sends the kept one. In the test nothing finishes by itself, which is how this shows.",
       "world": "team",
       "request": {
         "post": "/api/owner/connected/setup/state",
@@ -449,7 +449,7 @@
       }
     },
     "started-with-no-goal-and-not-finished": {
-      "about": "The same moment for a team started with no goal. `unfinished` is not an ending: a second team run finishes it.",
+      "about": "The same for a team started with no goal. `unfinished` is not an ending: one more team run with no goal lets the person and the team message each other.",
       "world": "team",
       "request": {
         "post": "/api/owner/connected/setup/state",
