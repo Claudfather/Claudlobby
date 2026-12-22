@@ -175,8 +175,8 @@ def _is_rule(line):
 # releases and from the server: 2.1.296 can add "Press ⏎ to continue after
 # reset", and its continue notices are server copy. The #996 reader took any
 # line it did not know for moving on, and every production stop read IDLE. A
-# turn that ended normally since the stop has removed the hook's record
-# (usage-limit-hook.sh, on Stop), which keepalive asks before this reader.
+# turn that newer input started and that ended normally has removed the hook's
+# record (usage-limit-hook.sh, on Stop), which keepalive asks before this reader.
 _PROMPT_RE = re.compile(r"^❯\s*\S")
 _RESUMED_NOTICE_RE = re.compile(r"^\S Usage limit available again")
 _NATIVE_RE = re.compile(r"[Cc]ontinuing (automatically|shortly)")

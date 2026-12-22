@@ -615,6 +615,55 @@ class TestAlertChat:
         estate.add("manager", telegram=True, token_env="M_TG", levels={"M_TG": (TG, "fleet")})
         assert estate.check().route.answer.detail == "no bot in the alert chat has a working Telegram token"
 
+    def test_a_chat_whose_every_token_got_no_answer_is_no_answer(self, estate, fake):
+        """An outage says nothing of the tokens, so it says nothing of the chat."""
+        fake.on("GET", r"/tg/bot.+/getMe", status=502, body={"ok": False, "error_code": 502})
+        estate.chat = self.CHAT
+        estate.add("manager", telegram=True, token_env="M_TG", levels={"M_TG": (TG, "fleet")})
+        estate.add("worker", telegram=True, token_env="W_TG", levels={"W_TG": (TG + "worker", "fleet")})
+        found = estate.check()
+        assert found.route.sender is None
+        assert found.route.answer == kc.Answer(
+            "no_answer", "no bot in the alert chat has a Telegram token that could be confirmed; "
+                         "manager: getMe: error_code 502")
+        assert not one(found, kc.ALERT_CHAT).failing
+
+    def test_a_token_without_an_answer_beside_a_refused_one_is_no_answer(self, estate, fake):
+        telegram(fake, {})
+        fake.on("GET", rf"/tg/bot{TG}worker/getMe", status=502, body={"ok": False, "error_code": 502})
+        estate.chat = self.CHAT
+        estate.add("manager", telegram=True, token_env="M_TG", levels={"M_TG": (TG, "fleet")})
+        estate.add("worker", telegram=True, token_env="W_TG", levels={"W_TG": (TG + "worker", "fleet")})
+        found = estate.check()
+        assert one(found, "M_TG").result == "rejected"
+        assert found.route.answer.result == "no_answer"
+        assert found.route.answer.detail.endswith("; worker: getMe: error_code 502")
+
+    def test_a_channel_file_that_cannot_be_read_beside_a_refused_token_is_unknown(self, estate, fake):
+        telegram(fake, {})
+        estate.chat = self.CHAT
+        estate.add("manager", telegram=True, token_env="M_TG", levels={"M_TG": (TG, "fleet")})
+        estate.add("worker", telegram=True)
+        estate.channel("worker", TG)
+        (estate.home / ".claude/channels/telegram-worker/.env").write_bytes(b"\xff\xfe\n")
+        answer = estate.check().route.answer
+        assert answer.result == "unknown" and "; worker: " in answer.detail
+        assert answer.detail.endswith("the channel's own .env cannot be read")
+
+    def test_a_run_with_no_answers_opens_no_problem_and_ends_none(self, estate, fake):
+        from claudlobby import key_problems as kp
+
+        fake.on("GET", r"/tg/bot.+/getMe", status=502, body={"ok": False, "error_code": 502})
+        estate.chat = self.CHAT
+        estate.add("manager", telegram=True, token_env="M_TG", levels={"M_TG": (TG, "fleet")})
+        groups = kp.group_results(estate.check().results)
+        before, now = (datetime(2026, 12, day, tzinfo=timezone.utc) for day in (1, 3))
+        chat = f"{kc.ALERT_CHAT}@computer"
+        first_run = kp.Record({}, {}, {}, {})
+        assert kp.decide(groups, first_run, now, "f") == []
+        open_already = kp.Record({chat: kp.Episode(before, 0)}, {}, {chat: now}, {})
+        assert kp.decide(groups, open_already, now, "f") == []
+
     def test_a_fleet_with_no_chat_has_no_route(self, estate):
         estate.add("manager")
         found = estate.check()

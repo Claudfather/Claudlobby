@@ -2,7 +2,7 @@
 
 Scope tripwire (operator ruling 2026-08-24): this process owns INGEST AND
 NOTHING ELSE. It never schedules, never supervises, never acts on the world;
-the Phase-4 UI is a separate consumer. If a feature wants to "live in the
+the Phase-4 local reads are a separate consumer. If a feature wants to "live in the
 daemon", that want is the tripwire firing.
 
 Transport can never change semantics: every request runs the SAME

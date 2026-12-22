@@ -46,7 +46,7 @@ PARTS = {
     ("guardrails", "pii-protection"): ("Keeps personal details and secrets out of shared files, chat and logs.", "rules"),
     ("guardrails", "no-fabrication"): ("Reports what really happened, and never makes up results.", "rules"),
     ("guardrails", "claudlobby-dev-in-projects"): ("Keeps the team's own tools apart from your project.", None),
-    ("protocols", "context-management"): ("Clears its working memory between tasks.", None),
+    ("protocols", "context-management"): ("Keeps its conversation across restarts, and asks to compact it when it grows too big.", None),
     ("protocols", "inbound-acknowledgment"): ("Answers your messages straight away, before starting the work.", None),
     ("protocols", "report-back"): ("Reports back on each piece of work.", None),
     ("protocols", "dispatch"): ("Records each handoff on the team's task list.", None),
@@ -102,8 +102,9 @@ ASKS_FIRST = (
      (("mission", "show the owner any message for people outside the team"), ("guardrail", "confirm-before-send"))),
 )
 
-#: Model families in words; anything else reads "Claude".
-MODELS = (("opus", "Claude Opus"), ("sonnet", "Claude Sonnet"), ("haiku", "Claude Haiku"))
+#: Model families in words, every one known_values knows (tests/test_plane_bot_words.py); anything else reads "Claude".
+MODELS = (("mythos", "Claude Mythos"), ("fable", "Claude Fable"), ("opus", "Claude Opus"), ("sonnet", "Claude Sonnet"),
+          ("haiku", "Claude Haiku"))
 
 
 def model_words(model):

@@ -81,7 +81,7 @@
           "files": {
             "SKILL.md": "610e6f2a3ac7a58ae196d493ee685a773e532351330bba7a8d56face81ecdd83",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "ed479deb2a723dba68898b0e203a92c6d7362a5af26b6fe2c9e096f4824914ed",
+            "command-reference.md": "9b2858fbee28d9a582b456aa9859042e9b7823b629a6be5db61396551f5edca7",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
             "merge-policy-reference.md": "8edb5925d424519350c323eea5644a7b39c8c338bab0eed900f0052c84ee89be",
@@ -175,6 +175,7 @@
           "Bash(claudlobby --json bot automation resume *)",
           "Bash(claudlobby --json bot automation status *)",
           "Bash(claudlobby --json bot capabilities *)",
+          "Bash(claudlobby --json bot compact manager --request-id *)",
           "Bash(claudlobby --json bot compact worker)",
           "Bash(claudlobby --json bot handoff worker --check)",
           "Bash(claudlobby --json bot handoff worker)",
@@ -424,7 +425,7 @@
           "files": {
             "SKILL.md": "610e6f2a3ac7a58ae196d493ee685a773e532351330bba7a8d56face81ecdd83",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "ed479deb2a723dba68898b0e203a92c6d7362a5af26b6fe2c9e096f4824914ed",
+            "command-reference.md": "9b2858fbee28d9a582b456aa9859042e9b7823b629a6be5db61396551f5edca7",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
             "merge-policy-reference.md": "8edb5925d424519350c323eea5644a7b39c8c338bab0eed900f0052c84ee89be",
@@ -502,6 +503,7 @@
           "Bash(claudlobby --json bot automation resume *)",
           "Bash(claudlobby --json bot automation status *)",
           "Bash(claudlobby --json bot capabilities *)",
+          "Bash(claudlobby --json bot compact worker --request-id *)",
           "Bash(claudlobby --json bot logs worker --lines *)",
           "Bash(claudlobby --json bot logs worker)",
           "Bash(claudlobby --json bot restart worker --fresh)",

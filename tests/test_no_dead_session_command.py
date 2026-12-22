@@ -3,8 +3,8 @@
 clauDNA collapsed its three standalone session skills into one `/claudna:session`
 engine with SPACE-form subcommands (`/claudna:session resume|handoff|checkpoint|name`);
 the old spellings were hard-removed. `start-bot.sh` and `pre-stop-handoff.sh` inject
-these commands as live keystrokes into the bot's Claude REPL on restart/stop, so a dead
-spelling resolves to "Unknown command" and the restart silently loses its handoff (#543).
+these commands as live keystrokes into the bot's Claude REPL on start and on `bot handoff`,
+so a dead spelling resolves to "Unknown command" and the handoff is silently lost (#543).
 
 Two dead spelling classes must never reappear in claudlobby/_runtime_scripts/:
   - any namespaced hyphen-form `/claudna:session-<verb>` — a rename or a typo of

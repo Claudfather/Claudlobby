@@ -1,35 +1,40 @@
 # Claudlobby and the website
 
-Claudlobby runs the team on the owner's computer. Claudfather.ai supplies the
-public website, account and workspace navigation. The same Claudlobby package
-owns the operational UI and behavior used through the website, direct Plane and
-the supported CLI. Installing or using a standalone host does not require a
-Claudfather.ai account.
+Claudlobby runs the team on the owner's computer. Claudfather.ai is the website: the
+public pages, the account and every screen a person uses. The line between them:
+
+- **The website owns every screen.** Claudlobby serves no page and never adds one.
+- **Claudlobby owns what happens:** the bots, the commands, the records and the rules.
+  It publishes one list of what a screen can read and do, the
+  [front-end contract](front-end-contract.md), with an example of every answer.
+
+Every action a screen offers is one from that list, the same one a person could type.
+Each computer keeps its own records; the browser combines them. Running Claudlobby from
+the command line needs no website account.
 
 ## Ownership
 
 | Capability | Owner |
 | --- | --- |
+| Every screen: its layout, words, styles and code in the browser | Website |
 | Product pages, Google login, account sessions and workspace membership | Website |
 | Saved computer names and exact HTTPS addresses | Website navigation metadata; saving an address does not connect or authorize a host |
 | Fleet configuration, identities, project wiring, permissions and supervision | Claudlobby on the host |
 | Tasks, assignments, conversations, results and delivery receipts | The host's canonical Plane records and existing command owners |
-| Operational renderer, styles and interaction controllers | `claudlobby/plane/ui/`, shared by direct and website-connected views |
+| What a screen can read and do, and the example of every answer | Claudlobby's [front-end contract](front-end-contract.md) |
 | Local owner pairing, workspace approval, host sessions and action grants | Claudlobby's host authority |
 | Installation, release selection, configuration staging and activation | Claudlobby's existing setup and lifecycle owners |
 | Runtime provider credentials and native provider sign-in | The host and provider; never an account cookie or a field in a website task store |
 
-The website repository has two deployment roots: the account/public site and a
-separate-origin Plane publisher. The publisher downloads a pinned, hash-checked
-core UI graph. It does not implement another renderer or execute agents on
-Vercel. Both publishers share repository write authority; separate origins do
-not create separate maintainers.
+The website repository has two deployment roots: the account/public site and the
+workspace app on its own origin. Neither runs agents or keeps a copy of a computer's
+records.
 
 ## Connecting and acting
 
 The website issues purpose-specific statements about current account/workspace
-context. The isolated Plane browser document reads fresh account metadata and
-connects directly to each saved private host. Website servers never fetch a
+context. Its workspace app reads fresh account metadata and connects from the
+browser directly to each saved private host. Website servers never fetch a
 saved private address or proxy operational records.
 
 Each host independently verifies the native owner and its local workspace
@@ -55,22 +60,21 @@ The guide's cards travel over the computer's Tailscale connection, not in a
 website session, and carry no website-signed statement. Core cannot tell which
 website account a setup page is signed into: whoever can act as the computer's
 Tailscale user already reaches the guide's cards, so the team card's name is an
-accident boundary, like the operator terminal. The website's name-card change
-adds the page-side rule: the page fills the card's name only for the account the
-computer is bound to. Today's page has no such rule and sends no name, so core
-refuses its answer to the marked team card (`invalid_request`). Core refuses the finish only when the binding the approval pinned has
+accident boundary, like the operator terminal. The browser side must fill the
+card's name only for the account the computer is bound to. Core refuses an answer
+to the marked team card that carries no name (`invalid_request`). It refuses the finish only when the binding the approval pinned has
 changed (a re-pair or re-bind); it cannot refuse a different account on the
 same binding.
 
-The shared UI retains host-qualified target identities and original request
-receipts across navigation and uncertain outcomes. Inspecting a receipt does
+A screen keeps which computer each target belongs to, and the original request
+receipt, across navigation and uncertain outcomes. Inspecting a receipt does
 not resend a request. Recorded, delivered and completed work remain different
 outcomes. A host losing admission must not move a draft or action to another
 host; another independently admitted host can remain usable.
 
 Detailed contracts live in [owner access and actions](observable-plane.md),
 [local workspace approval](owner-workspace.md) and
-[connected sessions and the canonical browser entry](owner-connected-read.md).
+[connected sessions](owner-connected-read.md).
 A managed Mac is reached over the person's SSH connection instead of HTTPS; its
 source contract, including the saved-reference `transport` field, is in
 [owner operations over a Mac SSH connection](owner-ssh-carrier.md).
@@ -165,57 +169,20 @@ every refusal; the order and the words are in the contract. `team_start_failed`
 means a start that stopped or failed and needs help the website cannot give
 yet.
 
-### The Claude part and the two run messages
+### After a run approves Claude sign-ins
 
-A started computer's parts view draws one Claude part in its provider row. It
-reads only the setup state's `provider` object (`link`, `signin`); a value it
-does not know makes the whole answer unusable. It never starts a run itself.
-Two messages cross between the view and the setup page or workspace page that
-embeds it (the `owner_transport=browser-v1` frame, alone or with
-`workspace_page=1`; never the saved entry), each with exactly its keys, a closed
-set of values, and only between the view's parent window and the shell origin:
+A screen reads the setup state's `provider` object (`link`, `signin`) to know what to
+offer, and treats a value it does not know as an unusable answer. After `link_ready` it
+sends a new parts read, since one already in flight was sent before the answer, and
+begins the sign-in only when that read offers one. Core's answers mean:
 
-- View to page, `{type: "claudfather.workspace.request-run", version: 1, run}`,
-  with `run` `link` or `update`, sent only from a click on the part's button.
-- Page to view, `{type: "claudfather.workspace.run-ended", version: 1, run,
-  outcome, reason}`. `outcome` is `approved`, `declined`, `timed_out`,
-  `refused` or `stopped`; `reason` is `null` except with `refused`, where it is
-  one of `revision_differs`, `installation_changed`, `not_started`,
-  `already_linked`, `signin_live`, `signin_unconfirmed`, `busy`,
-  `credential_present`, `environment_format`, `install_failed`,
-  `use_full_guide` or `other`. An `update` run ends only as `stopped` with no
-  reason or `refused` with `other`. On `refused` the view hides
-  "Go to the update", since the page has no update offer to show, until a
-  read with a link marker or a new connection.
-
-Any other shape is ignored. On `approved` the view reads the parts once and
-begins the sign-in by itself when a sign-in is offered; on any other outcome it
-reads once and returns the part to its button. On the workspace page, a `link`
-answered `refused` with `other` while the view waits on it means the page cannot
-run it there: the view hides Link Claude with no line or error and reads
-nothing, until a new connection. That read is a fresh one: a
-read already in flight was sent before the answer, so one new read follows it.
-Only a refused begin (core refuses with 403), or a begin that never reached the
-computer, ends at "could not start yet"; a begin whose answer is lost or fails
-may have started, so its attempt is kept and Check sign-in progress offered.
-When core then refuses that check, which also stops that attempt in this
-browser, the step ends at the closing line and the browser releases the session
-hold it kept for that begin. A hold never refuses a begin without asking
-core once: a begin asked while any earlier begin holds the session first checks
-the held attempt, with its own ID and approval. An ending (unknown included) or
-a refused check releases the hold and the begin is sent; a live answer
-(starting or waiting), or none, keeps it, so two begins are never in flight for
-a live attempt. A parts read naming the held attempt, under its approval, as
-ended (terminal, or its sign-in lease free) also releases the hold, and so does
-one that shows Claude linked (core then refuses every begin), as does a status
-naming the held attempt unknown, as after a restart; a read naming
-no attempt or another one, or sent under an earlier hold, releases nothing.
-Off the setup page, a lost or failed sign-in call keeps the attempt and offers Check
-sign-in progress, as on the setup page. Only core's refusal of a call that view did not
-start sends the person to the page where they added the computer, and a Try again the
-browser never sent leaves no step to check.
-"Stop waiting" appears only after ten seconds of waiting. The sign-in step is the module `claude-signin.js`, with no
-storage.
+- A begin core refuses (403), or one that never reached the computer, did not start. A
+  begin whose answer was lost may have started: keep its attempt ID and check it.
+- Never have two begins in flight. Before a new begin, check the earlier attempt with its
+  own ID and approval. It is over when core says so, refuses the check, names it as ended
+  in a parts read, or shows Claude linked.
+- An attempt read as `unknown` after a restart is over. A read that names no attempt, or
+  another one, says nothing about the earlier one.
 
 ## Setup, availability and current limits
 
@@ -226,14 +193,13 @@ queue, credential fallback or operational completion flag. Core release assembly
 does not select a release or activate a fleet; configuration activation remains
 a separate consequential operation.
 
-A website outage does not stop host supervision or erase host records. Direct
-private Plane access uses its own host authorization and the shared core UI.
-Removing a saved website address changes navigation only; revoke host authority
+A website outage does not stop host supervision or erase host records; the command
+line keeps working. Removing a saved website address changes navigation only; revoke host authority
 through the host's local controls when that is intended.
 
-The published connected UI supports approved existing-host reads and separately
-granted actions. Publication is not proof of a working account-to-host journey.
-Same-site distinct HTTPS website/Plane origins, real Google configuration,
+Connected access covers approved existing-host reads and separately
+granted actions. A published website is not proof of a working account-to-host journey.
+Same-site distinct HTTPS website and workspace-app origins, real Google configuration,
 Tailscale/browser permissions and actual host acceptance remain deployment
 requirements. Fresh-host installation, website-guided creation and launch of a
 new team, and its verified GitHub connection remain unfinished product work.

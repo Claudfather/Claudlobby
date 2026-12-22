@@ -316,7 +316,7 @@ class TestStartBotShScrubsTheLeakedMarkers:
 class TestStartBotShKeepsSessionsOffTheDesktop:
     """#2332: on a host with a desktop, the user manager hands every unit the
     desktop's DISPLAY and WAYLAND_DISPLAY, so a bot session that opened a browser
-    (a login CLI, an Artifact preview, `claudlobby plane open`) put a window on the
+    (a login CLI, an Artifact preview) put a window on the
     host's screen, and the window outlived the command. The launch command cuts the
     desktop before the env file: DISPLAY unset, WAYLAND_DISPLAY set empty and
     BROWSER=true.

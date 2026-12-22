@@ -438,9 +438,10 @@ SHELL_CALLS = {("subprocess", "getoutput"), ("subprocess", "getstatusoutput"), (
 SPAWN_CALLS = {("os", "spawn" + suffix) for suffix in EXEC_SUFFIXES}
 # Other callables that take a command first: counted when given an argv literal.
 LIKELY = {"run", "Popen", "check_output", "check_call", "call", "which", "_sh", "_run", "create_subprocess_exec"}
-# Tools that run the command after their options (and, for some, one argument).
-WRAPPERS = {"timeout": 1, "flock": 1, "with_timeout": 1, "setsid": 0, "nice": 0, "env": 0, "stdbuf": 0,
-            "nohup": 0, "command": 0, "exec": 0, "xargs": 0}
+# Tools that run the command after their options (and, for some, one or more arguments).
+# supervisor.sh's _svc_noted_start takes a bot directory and a cause before the start call.
+WRAPPERS = {"timeout": 1, "flock": 1, "with_timeout": 1, "_svc_noted_start": 2, "setsid": 0, "nice": 0, "env": 0,
+            "stdbuf": 0, "nohup": 0, "command": 0, "exec": 0, "xargs": 0}
 TOOL = re.compile(r"/?[A-Za-z_][\w.+/-]*")
 
 
@@ -837,11 +838,11 @@ TOOLS = {
         "cp", "curl", "cut", "date", "df", "dirname", "du", "find", "grep", "head", "hostname", "id", "journalctl",
         "ln", "locale", "ls", "md5sum", "mkdir", "mktemp", "mv", "od", "openssl", "pgrep", "ps", "python3",
         "readlink", "rm", "rmdir", "sed", "seq", "sha256sum", "sleep", "sort", "stat", "sysctl", "systemctl",
-        "systemd-run", "tail", "tailscale", "tee", "touch", "tr", "uname", "uniq", "uptime", "wc")},
+        "systemd-run", "tail", "tee", "touch", "tr", "uname", "uniq", "uptime", "wc")},
     **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/plutil", "/usr/sbin/lsof", "gtimeout", "launchctl",
-                                   "md5", "open", "pagesize", "shasum", "sw_vers", "vm_stat")},
+                                   "md5", "pagesize", "shasum", "sw_vers", "vm_stat")},
     **{name: "user" for name in ("claude", "claudron", "npm", "npx", "uv")},
-    "bwrap": "refuses", "xdg-open": "refuses",
+    "bwrap": "refuses",
     "vcgencmd": "hardware",
     "ssh": "operator",
 }
@@ -876,7 +877,7 @@ UNRESOLVED = {
     "claudlobby/canary.py": 2,  # the canary installation's own Claudlobby launcher, not a tool root installs
     "claudlobby/commands/core.py": 1, "claudlobby/commands/host_github_app.py": 2,
     "claudlobby/commands/host_owner.py": 1, "claudlobby/commands/host_owner_setup.py": 5,
-    "claudlobby/commands/lessons_migrate.py": 1, "claudlobby/commands/plane.py": 2,
+    "claudlobby/commands/lessons_migrate.py": 1,
     "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1, "claudlobby/composer.py": 1,
     "claudlobby/conformance.py": 1, "claudlobby/doctor.py": 1,
     "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1,
@@ -899,8 +900,9 @@ SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/keepalive-all.sh": ["$KEEPALIVE"],
     "claudlobby/_runtime_scripts/keepalive.sh": ["$pidf"],
     "claudlobby/_runtime_scripts/lib-common.sh": [
-        "$@", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON", "$_TMUX_BIN", "$bin", "$claude_bin", "$notify_fn",
-        "$p", "$profile", "$py", "$python"],
+        "$@", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON", "$_TMUX_BIN", "$bin", "$claude_bin",
+        "$fd",  # job_observation redirects printf to this numeric file descriptor.
+        "$notify_fn", "$p", "$profile", "$py", "$python"],
     "claudlobby/_runtime_scripts/log-rotate-fleet.sh": ["$ROTATE"],
     "claudlobby/_runtime_scripts/mint-github-token.sh": ["$HELPER"],
     "claudlobby/_runtime_scripts/notify-behind.sh": ["$CLAUDLOBBY_CLI"],
@@ -915,7 +917,8 @@ SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/selfstart-snapshot.sh": ["$r_cmp"],
     "claudlobby/_runtime_scripts/setup-github-app.sh": ["$MINT", "$dep"],
     "claudlobby/_runtime_scripts/start-bot.sh": ["$CLAUDE", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON"],
-    "claudlobby/_runtime_scripts/supervisor.sh": ["$before_action", "$cli", "$launchctl_command", "$logger"],
+    # $@: _svc_noted_start runs its caller's start call; WRAPPERS reads that call where it is made.
+    "claudlobby/_runtime_scripts/supervisor.sh": ["$@", "$before_action", "$cli", "$launchctl_command", "$logger"],
     "claudlobby/_runtime_scripts/update-claude-code.sh": ["$CLAUDLOBBY_CLI", "$_npm"],
     "claudlobby/_runtime_scripts/update-siblings.sh": ["$CLAUDLOBBY_CLI"],
 }

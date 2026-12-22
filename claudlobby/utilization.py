@@ -2,7 +2,7 @@
 
 The busy/idle series is the plane's ``bot.heartbeat`` samples (F18 closure
 R2b: ``claudlobby.plane.utilization.heartbeat_series`` is the ONE reader,
-shared with the operator plane's surface; keepalive.log is gone), joined with
+shared with the plane's utilization read; keepalive.log is gone), joined with
 the canonical Task snapshot for current assignments. No new data
 collection — pure aggregation of recorded samples.
 

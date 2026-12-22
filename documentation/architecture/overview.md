@@ -2,7 +2,7 @@
 
 Claudlobby composes and supervises a team of Claude Code agents on one host. It reads a private fleet declaration and the managed Git library, then publishes the selected instructions, tools, identities and permission grants into each bot's runtime directory. Codex execution is tracked in [#2149](https://github.com/Claudfather/Claudlobby/issues/2149) and current fleet validation refuses it.
 
-Claudlobby owns fleet configuration, policy and supervision. Fleet skills cover operations such as dispatch, status and restart. clauDNA provides engineering workflows, Claudron holds durable knowledge, and Claudosseum owns evaluation. Claudlobby can configure a Claudosseum tenant for a bot. The Plane keeps its operational records on the host. The optional website supplies account and workspace navigation. The host retains its own authority, records and operational UI. [Website and host boundary](website-boundary.md)
+Claudlobby owns fleet configuration, policy and supervision. Fleet skills cover operations such as dispatch, status and restart. clauDNA provides engineering workflows, Claudron holds durable knowledge, and Claudosseum owns evaluation. Claudlobby can configure a Claudosseum tenant for a bot. The Plane keeps its operational records on the host. The optional website owns the account and every screen. The host retains its own authority and records. [Website and host boundary](website-boundary.md)
 
 ## The four layers
 
@@ -189,11 +189,11 @@ An ordinary `host update apply` prepares and dispatches an update of a reviewed 
 
 ## The observable plane
 
-The Plane records the fleet's work in a typed SQLite database on the host. Runtime hooks and commands report events through the recorder’s Unix socket. The local Plane monitor reads those records, and the host-owned operational UI can also accept actions from operators with an authorized host session and the matching local grant. [Observable Plane](observable-plane.md) · [Website and host boundary](website-boundary.md)
+The Plane records the fleet's work in a typed SQLite database on the host. Runtime hooks and commands report events through the recorder’s Unix socket. Claudlobby answers reads of those records and serves no page: every screen belongs to the website, and its actions need an authorized host session and the matching local grant. [Observable Plane](observable-plane.md) · [Website and host boundary](website-boundary.md)
 
 The canonical `claudlobby task admit` and `task assign` commands record work. `assignment deliver` sends the committed assignment, and `assignment progress|block|return|complete|fail` records a linked worker report. `message send` and `fleet reports submit` handle ordinary and unlinked communication.
 
-The recorder, local monitor and related sweeps are host jobs enrolled by default. Inspect their switches with `claudlobby host doctor --switches`. Records for preparation, startup, delivery and completion describe different stages. An operator evaluates the result against the team's assigned work. [System defaults](../system-yaml-schema.md#defaults-the-rule)
+The recorder, this computer's local reads and related sweeps are host jobs enrolled by default. Inspect their switches with `claudlobby host doctor --switches`. Records for preparation, startup, delivery and completion describe different stages. An operator evaluates the result against the team's assigned work. [System defaults](../system-yaml-schema.md#defaults-the-rule)
 
 ## Validation
 

@@ -30,15 +30,76 @@ def _apple_xml(*, duplicate=False):
             + extra + b"<key>Program</key><string>/System/Library/foreign</string></dict></plist>")
 
 
-def test_spawn_scheduled_projection_is_binding_only_for_explicit_restore(tmp_path):
+def _spawn_scheduled(target, source, installed, *, pid=False):
+    """A print of a job launchd waits to relaunch: spawn scheduled, with no PID unless asked."""
+    if pid:
+        return observed_print(target, source, installed).replace("\tstate = running", "\tstate = spawn scheduled", 1)
+    return observed_print(target, source, installed, active=False).replace(
+        "\tstate = not running", "\tstate = spawn scheduled", 1)
+
+
+def test_spawn_scheduled_without_a_pid_reads_activating_for_every_caller(tmp_path):
     source = {"Label": "fixture", "ProgramArguments": ["/bin/sleep", "60"],
               "WorkingDirectory": str(tmp_path), "EnvironmentVariables": {}}
-    # Grounded in the native failed resident restore: no PID, spawn scheduled.
-    observed = observed_print("gui/501/fixture", source, tmp_path / "fixture.plist", active=False)
-    observed = observed.replace("\tstate = not running", "\tstate = spawn scheduled", 1)
+    installed = tmp_path / "fixture.plist"
+    # Grounded in the native failed resident restore and in a job relaunched on every
+    # failed exit (#2713): no PID, spawn scheduled. systemd shows that wait as
+    # activating (auto-restart), and every caller reads it so, not only a restore.
+    assert inventory._darwin_print(_spawn_scheduled("gui/501/fixture", source, installed),
+                                   "gui/501/fixture")["ActiveState"] == "activating"
+    # With a PID it is no known projection, and neither is any other state.
+    spawned = _spawn_scheduled("gui/501/fixture", source, installed, pid=True)
+    assert "\tpid = " in spawned
     with pytest.raises(InventoryError, match="unknown or transitional"):
-        inventory._darwin_print(observed, "gui/501/fixture")
-    assert inventory._darwin_print(observed, "gui/501/fixture", restore_pending=True)["ActiveState"] == "activating"
+        inventory._darwin_print(spawned, "gui/501/fixture")
+    exited = observed_print("gui/501/fixture", source, installed, active=False).replace(
+        "\tstate = not running", "\tstate = exited", 1)
+    with pytest.raises(InventoryError, match="unknown or transitional"):
+        inventory._darwin_print(exited, "gui/501/fixture")
+
+
+def test_the_parking_recheck_binds_a_waiting_job_only_for_an_explicit_restore(tmp_path):
+    """The list shows the waiting job with no PID (inactive) and its print reads activating:
+    the recheck takes that pair only as a restore's pending binding, as before."""
+    obs = Observations(tmp_path)
+    obs.manager = "Darwin"
+    installed = obs.add("com.fixture.worker.plist", scope="bot")
+    content = installed.read_bytes()
+    source = plistlib.loads(content)
+    reads = {"svc_inventory_state": "unchanged loaded inactive\n", "svc_inventory_disabled": obs.disabled,
+             "svc_inventory_properties": _spawn_scheduled("gui/501/com.fixture.worker", source, installed)}
+    native = type("Native", (), {"read": lambda self, function, *args: reads[function]})()
+    binding = dict(source=content, installed_path=str(installed), working_directory=source["WorkingDirectory"],
+                   environment=source["EnvironmentVariables"],
+                   original={"DisabledOverride": "unset", "EnabledState": "enabled", "LoadState": "loaded"})
+    with pytest.raises(InventoryError, match="disabling, binding or load state changed"):
+        inventory.validate_darwin_unit(native, "gui/501/com.fixture.worker", **binding)
+    restored = inventory.validate_darwin_unit(native, "gui/501/com.fixture.worker", restore_pending=True, **binding)
+    assert restored["ActiveState"] == "activating"
+
+
+def test_a_bot_job_launchd_waits_to_relaunch_reads_activating_in_the_inventory(tmp_path):
+    """bot start and bot stop read the bot through this inventory. The list shows the
+    waiting job with no PID and its print says spawn scheduled: that one pair reads
+    activating, and the list/print check still refuses every other disagreement."""
+    obs = Observations(tmp_path)
+    obs.manager = "Darwin"
+    name = "com.fixture.worker.plist"
+    installed = obs.add(name, scope="bot")
+    obs.launchd[name] = _spawn_scheduled("gui/501/com.fixture.worker", plistlib.loads(installed.read_bytes()),
+                                         installed)
+
+    def collect():
+        return collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
+                                  runner=obs.runner, only_names=frozenset({name})).require_complete()
+    obs.launchd_active[name] = False
+    (unit,) = collect().units
+    assert dict(unit.properties)["ActiveState"] == "activating"
+    assert unit.installed[0].path == str(installed)
+    # The list shows a PID while the print waits to spawn: the two reads disagree.
+    obs.launchd_active[name] = True
+    with pytest.raises(InventoryError, match="launchd list/print activity changed"):
+        collect()
 
 
 @pytest.mark.parametrize("fault", [None, "missing-service", "foreign-service", "wrong-trigger"])

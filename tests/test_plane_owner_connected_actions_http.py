@@ -294,18 +294,20 @@ def test_action_queue_cancellation_and_shutdown_retain_started_work(connected_ac
     import threading
     import httpx
     f=connected_actions;allow(f,"message");handler=f[0].connected_actions
-    entered=threading.Event();release=threading.Event();original=handler.actions.context
+    entered=[];release=threading.Event();original=handler.actions.context
     def held(*args):
-        result=original(*args);entered.set();assert release.wait(5);return result
+        result=original(*args);entered.append(True);assert release.wait(5);return result
     monkeypatch.setattr(handler.actions,"context",held)
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=f[0]),base_url=HOST) as client:
             headers={"Origin":ORIGIN,"Authorization":"Bearer "+f[8],"Content-Type":"application/json","X-Claudlobby-Owner":"1"}
             jobs=[asyncio.create_task(client.post(PREFIX+"context",json={"room":"example"},headers=headers)) for _ in range(8)]
-            for _ in range(200):
-                if len(handler._workers)==8 and entered.is_set():break
+            # All eight must be in their action: shutdown ends a job that has not started one.
+            # Eight take longer than one: 600 polls of 5 ms, under the 5 s a held action waits.
+            for _ in range(600):
+                if len(handler._workers)==8 and len(entered)==8:break
                 await asyncio.sleep(.005)
-            assert len(handler._workers)==8 and entered.is_set()
+            assert len(handler._workers)==8 and len(entered)==8
             jobs[0].cancel()
             with pytest.raises(asyncio.CancelledError):await jobs[0]
             assert len(handler._workers)==8

@@ -1,35 +1,25 @@
 # Visible gates: audit and implementation boundary
 
-Audit date: 2026-11-03. This inventories the connected workspace, website entry,
+Audit date: 2026-11-03. This inventories what core answers about a gate, the
 canonical CLI reads and the shipped switch registry. It is an audit, not a new
-permission registry or a claim that every deployment has been upgraded.
+permission registry or a claim that every deployment has been upgraded. The website
+owns every screen and its own gates; they are not listed here.
 
-A blocked view must name its known prerequisite, explain why content is absent,
+A blocked answer must name its known prerequisite, explain why content is absent,
 and give the next supported action. A successful empty read is different from a
-refused, unavailable or unfinished read. The explanation must use the decision
-already returned by the gate; it must not reconstruct authority in the renderer.
+refused, unavailable or unfinished read. A screen shows the decision the gate already
+returned; it must not reconstruct authority of its own.
 
-## Workspace and website
+## Connected answers
 
-| Gate family | Disposition | Decision and presentation source |
+| Gate family | Disposition | Decision source |
 | --- | --- | --- |
-| No connected computer; expired or lost session | Fixed: Rooms/Tasks carry each source's known reason and connection guidance. Readable peers remain visible. | `plane/ui/connected-read-client.js` snapshot and `two-source-read.js` admission/result projection. |
-| Connect challenge, website assertion, session issue | Fixed: failures before issue say no session issue was sent; a lost issue result retains uncertainty. No automatic resend. | `connected-read-client.js` current request stage and existing session invalidation. |
-| Owner pairing and workspace binding | Existing explicit owner states retained: pairing required, waiting for local approval, sign-in required, expired and refused. First-time workspace guidance points to computer access. | `plane/owner_browser.py`, `plane/ui/owner-entry.js`, `workspace-enrollment.js`. |
-| Pairing allegedly disabled | Deferred: the connected protocol does not advertise a typed `pairing_disabled` state. A generic denial/404 cannot establish it. Show the known connection failure and owner-access door instead. | No inferred state or new unauthenticated authority disclosure. |
-| Website account admission, changed workspace generation or retired document | Existing explicit account-check/reopen guidance retained; no private clients admitted on account refusal. | `connected-workspace.js` account validation and retirement. |
-| Unsupported connected tools | Fixed: visible text explains unavailable Team details, Recorder and search instead of relying solely on hover text. | `connected-workspace.js` existing supported-view allowlist. |
-| First-team approval, goal and preview prerequisites | Fixed: setup displays the current missing approval, goal, preview or receipt step alongside the existing disabled controls. | `guided-setup.js` current state and existing eligibility predicates. |
-| Setup receipt-identifier storage | Fixed: failed retention explains the storage prerequisite; launch remains unsent. Original identifiers and uncertain receipts are retained. | The existing `guided-setup.js` storage guard. |
-| Read timeout, partial coverage, truncated history or genuinely empty data | Existing separate states retained; per-source explanations now survive aggregation. Older hosts cannot be described as complete task history. | `panel-state.js`, `two-source-read.js`, `app.js`, canonical task-page result. |
-| Message, nudge, feedback and permission-decision grants | Existing per-capability status/help retained. Read access does not imply action access. Permission decisions remain separate from ordinary action grants. | `plane/owner_access.py`, action context, `work-loop.js`. |
-| Invalid task action, absent current recipient or unknown action receipt | Existing disabled controls and explanations retained; no guessed manager, replacement request or replay. | `work-loop.js`, `action-state.js` and canonical action context. |
-| Website sign-in configuration | Website companion fix: the same `enabled` value disables Google sign-in and explains the missing website configuration and administrator remedy. | Website `authConfigured()` → `GoogleLogin`. No configuration values exposed. |
-| Website session pending versus ended | Website companion fix: pending stays loading; ended session hides private content and gives sign-in guidance while existing navigation proceeds. | Website `WorkspaceSession` and `WorkspaceEntry`. |
-| Website workspace publisher configuration | Website companion fix: missing/invalid configuration names the website-side remedy; it does not send users to change host pairing. | Website `workspacePlaneConfig()` → `ConnectedWorkspace`. |
-| Website storage, saved computers and address validation | Existing failure/uncertainty/reload guidance retained. Successful absence alone offers creation; saving an address is not proof of connection. | Website workspace/computer validators and request-state components. |
-| Document ticket and child startup | Existing account-expired, changed-context, timeout and explicit-reopen guidance retained. Neither retry nor host pairing is automatic. | Website `openWorkspaceDocument`, current-attempt checks and startup state. |
-| Installer, platform, repository/provider and setup publication prerequisites | Existing explicit unsupported/unavailable and versioned-instruction states retained. Installer assembly is not provider authorization, native consent or team readiness. | Website setup release lock/config and `SetupGuide`; core setup observations. |
+| Owner pairing and workspace binding | Explicit owner states: pairing required, waiting for local approval, sign-in required, expired and refused. | `plane/owner_browser.py`, `plane/owner_access.py`. |
+| Pairing allegedly disabled | Deferred: the connected protocol does not advertise a typed `pairing_disabled` state, and a generic denial/404 cannot establish it. | No inferred state or new unauthenticated authority disclosure. |
+| First-team approval, goal and preview prerequisites | The setup state names the current missing approval, goal, preview or receipt step. | `plane/owner_setup.py`. |
+| Read timeout, partial coverage, truncated history or genuinely empty data | Separate states per computer. Older hosts cannot be described as complete task history. | Canonical task-page result. |
+| Message, nudge, feedback and permission-decision grants | Per-capability status. Read access does not imply action access. Permission decisions remain separate from ordinary action grants. | `plane/owner_access.py`, action context. |
+| Invalid task action, absent current recipient or unknown action receipt | Refused or reported as unknown; no guessed manager, replacement request or replay. | Canonical action context and receipts. |
 
 ## CLI, reports and operational switches
 
@@ -71,16 +61,11 @@ arming steps or runtime state. Those remain in `claudlobby/switches.py`.
 
 ## Validation and limits
 
-The changed gate families extend existing focused tests: connected client,
-workspace and multi-source renderer; task recheck; switch resolution/doctor;
-fleet/host/job status; report reading and configuration diagnostics. Website
-tests distinguish configuration refusal, no saved addresses, pending sign-in
-and an ended session. Shared switch tests exercise each registered carrier and
+The changed gate families extend existing focused tests: task recheck; switch
+resolution/doctor; fleet/host/job status; report reading and configuration
+diagnostics. Shared switch tests exercise each registered carrier and
 the on/off/unknown rendering contract without creating 33 independent harnesses.
 
-The actual default Rooms view and Tasks view are also inspected in an isolated
-browser fixture with one unconnected source, no known fleets and no host action.
-Known expiry and readable-peer behavior have controller integration coverage.
 The real hosts keep their existing settings and runtime versions. This source
 audit does not certify native cold start, grant changes, activation, message
 delivery or every possible deployment-specific failure. Those require their own

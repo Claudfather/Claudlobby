@@ -697,3 +697,39 @@ def test_complete_help_warns_about_terminal_task_and_review_handoff(capsys):
     assert "Closes the whole task, not only this assignment" in text
     assert "assignment progress" in text and "reassign the same open task" in text
     assert "after the reviewed outcome is verified" in text
+
+
+def test_open_task_list_names_the_empty_scope_after_reassignment(active, capsys):
+    root, _ = active
+    task = _call(capsys, root, "task", "admit", "--title", "Check the inventory",
+                 "--request-id", str(uuid4()))["data"]["task_id"]
+    assigned = _call(capsys, root, "task", "assign", task, "--bot", "worker",
+                     "--request-id", str(uuid4()))["data"]
+
+    def open_work(bot):
+        data = _call(capsys, root, "task", "list", "--state", "open", "--bot", bot)["data"]
+        assert (data["fleet"], data["bot"]) == ("example", bot)
+        assert data["issues"] == [] and data["next_cursor"] is None
+        return [(row["task_id"], row["current_assignment_id"]) for row in data["items"]]
+
+    assert open_work("worker") == [(task, assigned["assignment_id"])]
+    moved = _call(capsys, root, "task", "reassign", task, "--bot", "manager",
+                  "--reason", "Manager review", "--request-id", str(uuid4()))["data"]
+    assert open_work("worker") == []
+    assert open_work("manager") == [(task, moved["assignment_id"])]
+
+
+def test_open_task_list_refuses_a_ledger_path_even_with_the_right_argument_count(active, capsys):
+    root, _ = active
+    refused = _call(capsys, root, "task", "list", "--bot", "state/dispatch-log.jsonl", expected=3)
+    assert refused["error"]["code"] == "not_found"
+    assert refused["error"]["hint"].endswith("--fleet example bot list")
+    assert "items" not in refused["data"]
+
+    with pytest.raises(SystemExit) as missing:
+        main(["--root", str(root), "--json", "task", "list", "--bot"])
+    assert missing.value.code == 2
+    syntax = json.loads(capsys.readouterr().out)
+    assert syntax["error"]["code"] == "invalid_argument"
+    assert syntax["error"]["hint"] == "inspect claudlobby task list --help"
+    assert "items" not in syntax["data"]

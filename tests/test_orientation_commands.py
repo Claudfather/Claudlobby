@@ -541,3 +541,31 @@ def test_caller_cannot_borrow_membership_from_another_publication(staging_case, 
     monkeypatch.setattr(directory, "read_current_snapshot", lambda *a, **kw: next(publications))
     monkeypatch.setattr(active_config, "read_current_snapshot", lambda *a, **kw: next(publications))
     assert "items" not in _call(capsys, case.root, "fleet", "list", expected=4)
+
+
+def test_bot_show_reports_the_claude_md_size_and_lists_parts_only_with_the_flag(staging_case, monkeypatch, capsys):
+    case = staging_case
+    monkeypatch.setattr(context, "get_resources", lambda: case.package)
+
+    size = _call(capsys, case.root, "bot", "show", "primary-worker")["bot"]["claude_md_size"]
+    assert size["state"] == "measured" and size["installed_matches"] is None
+    assert size["unattributed"] == 0 and "parts" not in size
+    full = _call(capsys, case.root, "bot", "show", "primary-worker", "--parts")["bot"]["claude_md_size"]
+    listed = sum(row[full["columns"].index("chars")] for row in full["parts"])
+    assert listed + full["rest"] + full["unattributed"] == full["chars"]
+    assert "claude_md_size" not in _call(capsys, case.root, "bot", "capabilities", "primary-worker")["bot"]
+    assert main(["--root", str(case.root), "bot", "show", "primary-worker", "--parts"]) == 0
+    text = capsys.readouterr().out
+    assert "CLAUDE.md: " in text and "expertise stage-role (fleet library/expertise/stage-role.md)" in text
+
+
+def test_bot_show_still_answers_when_the_claude_md_render_fails(staging_case, monkeypatch, capsys):
+    case = staging_case
+    monkeypatch.setattr(context, "get_resources", lambda: case.package)
+    _write(case.root / "templates/claude.md.j2", "{% if %}\n")
+
+    detail = _call(capsys, case.root, "bot", "show", "primary-worker")["bot"]
+
+    assert detail["claude_md_size"]["state"] == "unknown"
+    assert detail["claude_md_size"]["reason"].startswith("TemplateSyntaxError: ")
+    assert detail["composed"]["files"]["CLAUDE.md"]["state"] == "absent"
