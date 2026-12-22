@@ -431,7 +431,7 @@ class ProjectChange:
         try:
             projects_edit.apply_projects(self.package, self.fleet, self.change, self.request_id,
                                          self._review(self.label), authorize=self.authority,
-                                         owner_process=False, guard=self._locked)
+                                         guard=self._locked)
         except projects_edit.ProjectsRefused as exc:
             if exc.code == "busy":
                 raise AccessDenied("busy") from None

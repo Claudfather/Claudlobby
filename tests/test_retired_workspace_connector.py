@@ -11,7 +11,6 @@ from fastapi.testclient import TestClient
 from claudlobby.commands import host_owner
 from claudlobby.plane.owner_access import (AccessDenied, AccessUnavailable, OwnerAccess, PrincipalRef,
                                            SESSION_SECONDS, _digest)
-from claudlobby.plane.owner_browser import COOKIE_NAME
 from claudlobby.plane.owner_ingress import ServePrincipalVerifier
 from claudlobby.plane.retired_workspace_connector import RetiredWorkspaceConnector, StoredApproval
 from tests.test_host_owner import call, terminal
@@ -82,7 +81,7 @@ def retained(request, connected_http, monkeypatch):
 
 def test_the_revoke_command_shows_the_stored_approval_and_clears_only_it(retained, monkeypatch, capsys):
     _, access, _, _, binding, node_id, _ = retained
-    direct, stored = access.open_session(OWNER), rows(access)
+    stored = rows(access)
     assert all(len(found) == 1 for found in stored.values())
     terminal(monkeypatch, iter(["DECLINE\n"]))
     assert call(access, "revoke-workspace-connector") != 0
@@ -93,7 +92,7 @@ def test_the_revoke_command_shows_the_stored_approval_and_clears_only_it(retaine
     # Every row that belonged to it, and no table.
     assert rows(access) == {table: [] for table in SCHEMA}
     assert access.workspace().active_binding(OWNER) == binding
-    assert access.authorize_read(direct.token, OWNER, host_uid=binding.owner.host_uid) == binding.owner
+    assert access.current_grant() == binding.owner
     capsys.readouterr()
     terminal(monkeypatch, iter([]))
     assert call(access, "revoke-workspace-connector") != 0
@@ -168,7 +167,7 @@ def through_ingress(app, node):
         return {"Node": {**node, "Addresses": [SOURCE + "/32"]}, "UserProfile": {"ID": node["User"]}}
 
     verifier._command = command
-    for road in (app, app.workspace_bootstrap, app.connected_reads, app.connected_actions, app.connected_setup):
+    for road in (app.workspace_bootstrap, app.connected_reads, app.connected_actions, app.connected_setup):
         road.verify_principal = verifier
 
     async def unix_proxy(scope, receive, send):
@@ -197,7 +196,7 @@ def refused_everywhere(client, extra=None):
         assert post(client, action, token=TOKEN, extra=extra).status_code == 403, action
     used = post(client, "issue", {"nonce": NONCE, "assertion": "signed.elsewhere.entirely"}, extra=extra)
     assert (used.status_code, used.json()) == (403, {"state": "denied"})
-    assert client.get("/api/tasks", headers={"Cookie": COOKIE_NAME + "=" + TOKEN}).status_code == 403
+    assert client.get("/api/tasks", headers=headers(TOKEN)).status_code == 403
 
 
 def test_the_approved_peer_is_no_owner_and_no_browser(retained):
@@ -225,12 +224,8 @@ def test_the_stored_credentials_never_work_for_the_paired_owner(retained):
         refused_everywhere(client)
     with pytest.raises(AccessDenied):
         access.connected().expected(NONCE, OWNER)
-    for attempt in (lambda: access.connected().authorize(TOKEN, OWNER, host_uid=binding.owner.host_uid,
-                                                         operational_origin=PLANE),
-                    lambda: access.authorize_read(TOKEN, OWNER, host_uid=binding.owner.host_uid),
-                    lambda: access.renew_session(TOKEN, OWNER)):
-        with pytest.raises(AccessDenied):
-            attempt()
+    with pytest.raises(AccessDenied):
+        access.connected().authorize(TOKEN, OWNER, host_uid=binding.owner.host_uid, operational_origin=PLANE)
     assert rows(access) == before
 
 
@@ -242,7 +237,7 @@ def test_a_stored_approval_never_counts_as_or_extends_an_ordinary_grant(retained
     assert not (status.message_grants or status.nudge_grants or status.feedback_grants
                 or status.permission_grants or status.mission_grants)
     other = PrincipalRef(OWNER.namespace, OTHER_PERSON)
-    for attempt in (lambda: access.connected().begin(other), lambda: access.open_session(other),
+    for attempt in (lambda: access.connected().begin(other),
                     lambda: access.workspace().active_binding(other),
                     lambda: access.connected().authorize_action(
                         "message", TOKEN, OWNER, host_uid=binding.owner.host_uid,
@@ -258,8 +253,6 @@ def test_a_stored_approval_never_counts_as_or_extends_an_ordinary_grant(retained
     access.revoke_owner(expected_revision=binding.owner.revision)
     with pytest.raises(AccessDenied):
         access.connected().begin(OWNER)
-    with pytest.raises(AccessDenied):
-        access.open_session(OWNER)
     assert rows(access) == before
 
 

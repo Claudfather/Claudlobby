@@ -928,6 +928,7 @@ def test_stage_freezes_overlay_skill_bytes_and_refuses_changed_inputs(staging_ca
         plan.check_fresh()
 
 
+@pytest.mark.pin("the skill links that leave library/skills/", steps="the note and the expected list in the test itself")
 def test_each_skill_link_beside_its_directory_resolves_in_a_bot_copy(staging_case):
     """A skill's link to a file beside its own directory, a shared partial
     (../_<name>.md), names the same bytes in a bot's copy as in library/skills/,
@@ -963,7 +964,7 @@ def test_each_skill_link_beside_its_directory_resolves_in_a_bot_copy(staging_cas
             assert str(library / key) in plan.inputs
             checked.append(key)
     assert checked, "no skill links a file beside its own directory, so this checked nothing"
-    assert outside == [("bootstrap/SKILL.md", "../../../documentation/getting-started.md")] * 2, (
+    assert outside == [], (
         f"a link out of library/skills/ names nothing in a bot's copy (#2633): {outside}")
 
 

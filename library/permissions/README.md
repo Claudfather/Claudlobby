@@ -6,7 +6,7 @@ Despite the name, this is **not** where Claude Code tool permissions come from. 
 
 `access.json.template` shows the fields the Telegram plugin reads from `~/.claude/channels/telegram-<handle>/access.json` at boot: `dmPolicy`, `allowFrom`, `groups.<chat_id>.requireMention`, `pending`.
 
-**It's reference-only — nothing reads this file.** `composer.py::compose_access_json` builds each bot's live `access.json` from scratch out of `bot.telegram`, `fleet.telegram_group_chat_id`, and `fleet.human_telegram_id`; it never opens `access.json.template` from disk (confirmed: no reference to the filename anywhere in `claudlobby/`). The template just happens to match the shape the compositor generates. Treat it as documentation, not an input. For hand-editing a *live* access.json (e.g. flipping `requireMention` after a BotFather privacy-mode change), see `library/lessons/telegram-bot-group-setup.md`.
+**It's reference-only — nothing reads this file.** `composer.py::compose_access_json` builds each bot's live `access.json` from scratch out of `bot.telegram`, `fleet.telegram_group_chat_id`, and `fleet.human_telegram_id`; it never opens `access.json.template` from disk (confirmed: no reference to the filename anywhere in `claudlobby/`). The template just happens to match the shape the compositor generates. Treat it as documentation, not an input. To change `requireMention` after a BotFather privacy-mode change, see `library/lessons/telegram-bot-group-setup.md`.
 
 **Real Claude Code tool permissions** — which tools a bot can use automatically vs. which need human approval — are composed from two entirely different places:
 - `permissions:` YAML frontmatter (`allow_all`, `bash_allow`, `allow`, `deny`) in `library/expertise/*.md`

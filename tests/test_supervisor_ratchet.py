@@ -77,6 +77,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 REPO_DIR = Path(__file__).resolve().parent.parent
 LIB_DIR = REPO_DIR / "claudlobby/_runtime_scripts"
 ALLOWLIST_PATH = Path(__file__).resolve().parent / "supervisor_ratchet_allowlist.json"
@@ -137,6 +139,7 @@ def _allowlist() -> dict[str, int]:
     return json.loads(ALLOWLIST_PATH.read_text())
 
 
+@pytest.mark.pin("the count of direct supervisor calls", steps="the note at the top of tests/test_supervisor_ratchet.py")
 def test_no_new_or_grown_direct_supervisor_calls():
     current = _current_counts()
     allowed = _allowlist()

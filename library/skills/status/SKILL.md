@@ -138,7 +138,7 @@ output is precisely where one gets believed.
 The readout is *for the human*, so it goes through the messaging tool. **Terminal output never reaches
 their device** (`messaging-channel-discipline`).
 
-Plain text, no `parseMode` — technical identifiers render correctly and there are no escape failures.
+Plain text, no `format` — technical identifiers render correctly and there are no escape failures.
 See [_telegram-formatting.md](../_telegram-formatting.md).
 
 Bars: **≤600 chars** for the message. Over the bar means the detail has no address yet — file the
