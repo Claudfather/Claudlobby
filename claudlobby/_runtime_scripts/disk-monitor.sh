@@ -14,8 +14,9 @@
 # dir if needed). Alerting rides the shared emit_failure_alert primitive, so
 # delivery works fleet-less (host job) via the cross-fleet fallback. Exits 0
 # on OK and on alert — non-fatal.
-# A data/ folder that cannot be read in full is marked "incomplete", and the run
-# goes on.
+# A data/ folder that cannot be read in full is marked "incomplete" and the run
+# goes on to the next bot. The script then exits 1, so the failed job still
+# raises its alert.
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -72,6 +73,7 @@ else
 fi
 
 echo "$TS BOT DATA SIZES:" >>"$LOG"
+UNREAD=""
 # A computer with no team has no bots directory; bash 3.2 (macOS) refuses an
 # empty array under `set -u` unless it is expanded this way.
 for bots_dir in ${BOTS_DIRS[@]+"${BOTS_DIRS[@]}"}; do
@@ -85,10 +87,16 @@ for bots_dir in ${BOTS_DIRS[@]+"${BOTS_DIRS[@]}"}; do
             # prints what it counted: mark this bot's figure and go on.
             # `trap - ERR`: bash 3.2 can fire the inherited trap inside the
             # substitution for a failure that is handled here.
-            size=$(trap - ERR; du -sh "$data_dir" 2>/dev/null | cut -f1) \
-                || size="${size:-unknown} (incomplete)"
+            if ! size=$(trap - ERR; du -sh "$data_dir" 2>/dev/null | cut -f1); then
+                size="${size:-unknown} (incomplete)"
+                UNREAD="${UNREAD:+$UNREAD, }$bot_name/data"
+            fi
             echo "  $bot_name/data: $size" >>"$LOG"
         fi
     done
 done
+if [ -n "$UNREAD" ]; then
+    emit_script_error "" "disk-monitor.sh" 1 "could not read in full: $UNREAD" >/dev/null || true
+    exit 1
+fi
 exit 0

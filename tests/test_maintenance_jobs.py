@@ -6,6 +6,7 @@ npx-cache preflight fold.
 Real scripts run against throwaway CLAUDLOBBY_ROOTs; tg-post.sh is stubbed
 to capture signal delivery (the notify-behind harness pattern)."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -104,6 +105,13 @@ def three_bots(tmp_path):
     locked.chmod(0o700)          # or pytest cannot clean up
 
 
+def _one_script_error(root, script, reason):
+    """The run recorded exactly one script_error with this message, or none."""
+    rows = [json.loads(line) for line in _events(root).splitlines()]
+    errors = [row["data"] for row in rows if row["type"] == "script_error"]
+    assert errors == ([{"script": script, "exit_code": 1, "message": reason}] if reason else [])
+
+
 def _silent_du(tmp_path):
     """PATH on which `du` prints nothing and exits 1."""
     bindir = tmp_path / "bin"
@@ -182,21 +190,24 @@ class TestDataSweep:
         assert r.returncode == 2
 
     @pytest.mark.parametrize("mode", [UNREADABLE, DELETE_FAILS, READABLE])
-    def test_a_folder_it_cannot_sweep_in_full_is_marked_and_the_sweep_goes_on(
+    def test_a_folder_it_cannot_sweep_in_full_is_named_and_the_sweep_goes_on(
             self, tmp_path, three_bots, mode, *, scratch_plane_env):
+        """Bot c, after the bad one, is still swept; only then does the job fail."""
         root, bots, locked = three_bots
         locked.chmod(mode)
         r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path,
                  scratch_plane_env=scratch_plane_env, serve=True)
         locked.chmod(0o700)
-        assert r.returncode == 0, r.stderr
+        assert r.returncode == (0 if mode == 0o700 else 1), r.stdout + r.stderr
 
-        def bot(name, files, purged, read="", swept=""):
-            return [rf"  {name}: {SIZE} \({files} files{read}\)",
-                    rf"    purged {purged} ephemeral files older than 30 days{swept}"]
+        def bot(name, files, purged, read="", undone=()):
+            return [rf"  {name}: {SIZE} \({files} files{read}\)", *undone,
+                    rf"    purged {purged} ephemeral files older than 30 days"]
 
-        b = {0o000: bot("b", 2, 1, ", incomplete", r" \(incomplete\)"),
-             0o500: bot("b", 4, 2, swept=r" \(incomplete\)"),
+        reason = {0o000: "could not read b/data/locked",
+                  0o500: "could not delete from b/data/locked", 0o700: None}[mode]
+        b = {0o000: bot("b", 2, 1, ", incomplete", [f"    {reason}"]),
+             0o500: bot("b", 4, 1, undone=[f"    {reason}"]),
              0o700: bot("b", 4, 2)}[mode]
         expected = bot("a", 2, 1) + b + bot("c", 2, 1)
         lines = r.stdout.splitlines()[1:]
@@ -207,16 +218,38 @@ class TestDataSweep:
         for data in (bots / "a" / "data", bots / "b" / "data", bots / "c" / "data", locked):
             assert (data / "notes.md").exists()
             assert (data / "old.bak").exists() == (mode != 0o700 and data == locked)
-        assert "script_error" not in _events(root)
+        _one_script_error(root, "data-sweep.sh", reason)
+
+    def test_each_folder_is_named_once_and_every_reason_is_kept(
+            self, tmp_path, three_bots, *, scratch_plane_env):
+        if os.geteuid() == 0:
+            pytest.skip("root ignores a folder's mode")
+        root, bots, locked = three_bots
+        (locked / "second.bak").write_text("stale\n")
+        os.utime(locked / "second.bak", (0, 0))
+        locked.chmod(0o500)
+        closed = bots / "c"
+        closed.chmod(0o000)
+        try:
+            r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path,
+                     scratch_plane_env=scratch_plane_env, serve=True)
+        finally:
+            closed.chmod(0o700)
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert r.stdout.count("    could not delete from b/data/locked\n") == 1, r.stdout
+        assert "  c: unknown\n    could not read c\n" in r.stdout
+        _one_script_error(root, "data-sweep.sh",
+                          "could not delete from b/data/locked; could not read c")
 
     def test_a_size_that_cannot_be_read_at_all_says_unknown(self, tmp_path, *, scratch_plane_env):
         root = tmp_path / "root"
         self._fleet_data(root)
         r = _run("data-sweep.sh", ["f7"], root, tmp_path, _silent_du(tmp_path),
                  scratch_plane_env=scratch_plane_env, serve=True)
-        assert r.returncode == 0, r.stderr
-        assert re.search(r"^  b1: unknown \(\d+ files, incomplete\)$", r.stdout, re.M), r.stdout
-        assert "script_error" not in _events(root)
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert re.search(r"^  b1: unknown \(\d+ files, incomplete\)\n    could not read b1/data$",
+                         r.stdout, re.M), r.stdout
+        _one_script_error(root, "data-sweep.sh", "could not read b1/data")
 
 
 class TestDiskMonitor:
@@ -258,7 +291,7 @@ class TestDiskMonitor:
         locked.chmod(mode)
         r = _run("disk-monitor.sh", ["--threshold", "100"], root, tmp_path,
                  scratch_plane_env=scratch_plane_env, serve=True)
-        assert r.returncode == 0, r.stderr
+        assert r.returncode == (1 if mode == 0o000 else 0), r.stderr
         log = (root / "state" / "logs" / "disk-monitor.log").read_text()
         lines = [line for line in log.splitlines() if "/data:" in line]
         mark = r" \(incomplete\)" if mode == 0o000 else ""
@@ -266,7 +299,8 @@ class TestDiskMonitor:
         assert len(lines) == len(expected), log
         for pattern, line in zip(expected, lines):
             assert re.fullmatch(pattern, line), log
-        assert "script_error" not in _events(root)
+        _one_script_error(root, "disk-monitor.sh",
+                          "could not read in full: b/data" if mode == 0o000 else None)
         assert "disk_high" not in _events(root)
 
     def test_a_size_that_cannot_be_read_at_all_says_unknown(self, tmp_path, *, scratch_plane_env):
@@ -274,10 +308,10 @@ class TestDiskMonitor:
         (root / "local" / "eng" / "runtime" / "bots" / "tbot" / "data").mkdir()
         r = _run("disk-monitor.sh", ["--threshold", "100"], root, tmp_path, _silent_du(tmp_path),
                  scratch_plane_env=scratch_plane_env, serve=True)
-        assert r.returncode == 0, r.stderr
+        assert r.returncode == 1, r.stderr
         log = (root / "state" / "logs" / "disk-monitor.log").read_text()
         assert "  tbot/data: unknown (incomplete)\n" in log
-        assert "script_error" not in _events(root)
+        _one_script_error(root, "disk-monitor.sh", "could not read in full: tbot/data")
 
 
 class TestFleetMemoryCheck:
