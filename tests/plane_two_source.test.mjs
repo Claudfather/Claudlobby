@@ -1306,6 +1306,7 @@ test('held old one-source detail cannot paint private bytes after disposal or co
 test('canonical module graph stays inside its release directory', async () => {
   const files = ['app.js', 'panel-state.js', 'bot-text.js', 'api-client.js', 'browser-owner-transport.js', 'work-loop.js', 'permission-panel.js', 'mission-form.js',
     'action-state.js', 'connected-actions.js', 'owner-api-client.js', 'two-source-read.js', 'connected-read-client.js', 'connected-workspace.js', 'workspace-enrollment.js', 'workspace-display.js', 'phone-layout.js', 'guided-setup.js', 'claude-signin.js', 'workspace-parts.js', 'team-chart.js', 'team-start.js', 'team-projects.js', 'team-bots.js'];
+  files.push('message-sends.js', 'decision-facts.js');
   for (const prefix of ['https://plane.example.test/', 'https://plane.example.test/connected-assets/release/']) {
     for (const name of files) {
       const source = await readFile(new URL('../claudlobby/plane/ui/' + name, import.meta.url), 'utf8');
