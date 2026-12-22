@@ -65,7 +65,8 @@
 #                 lacks_permission status counts only with a JSON body: any
 #                 other body is no answer from the provider.
 #   check.wrong_value
-#                 {status: NAME}: the key works and NAME is at fault.
+#                 {status: NAME}: the key works and NAME is at fault, where a
+#                 level sets NAME and the provider answers in JSON.
 #   check.status_page
 #                 {url, component}: the provider's status page, and the
 #                 component (a name prefix) the request depends on. During an

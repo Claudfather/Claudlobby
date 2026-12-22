@@ -393,7 +393,7 @@ class _Session:
             return self.refusal("lacks_permission",
                                 f"HTTP {status}{said}: the key is valid but may not do this", page)
         for code, name in (wrong_value or {}).items():
-            if int(code) == status:
+            if int(code) == status and reply.json() is not None:
                 return Answer("works", f"The key works. {name} was not found (HTTP {status}).",
                               at_fault=str(name))
         return Answer("unknown", f"HTTP {status}{said}")
@@ -634,7 +634,8 @@ def _judge(session: _Session, check: dict, reply: _Reply, page: dict | None) -> 
                 return Answer(result or "unknown", f"HTTP {status}{said}")
     return session.verdict(reply, page=page, rejected=tuple(check.get("rejected", (401,))),
                            lacks_permission=tuple(check.get("lacks_permission", (403,))),
-                           wrong_value=check.get("wrong_value"), said=said)
+                           wrong_value={c: n for c, n in (check.get("wrong_value") or {}).items() if values.get(n)},
+                           said=said)
 
 
 def _reached(check: dict, reply: _Reply, host: str) -> Answer:
@@ -1000,7 +1001,7 @@ def _github_hosts(session: _Session) -> tuple[str, ...]:
 #: The forms a shell and ``dotenv.read`` read alike: single quotes, double
 #: quotes around nothing a shell expands, or characters no shell reads
 #: specially; then perhaps a comment, which neither sends.
-_ALIKE = re.compile(r"""(?:'([^'\x00-\x1f]*)'|"([^"$`\\!\x00-\x1f]*)"|((?!=)[A-Za-z0-9_./,:@%+=-]*))"""
+_ALIKE = re.compile(r"""(?:'([^'\x00-\x1f]*)'|"([^"$`\\!\x00-\x1f]*)"|((?!=|[^ \t]*:=)[A-Za-z0-9_./,:@%+=-]*))"""
                     r"(?:[ \t]+#.*)?[ \t]*")
 #: A key file's path may begin with the bot's home.
 _HOME = re.compile(r'~/|("?)\$(?:HOME|\{HOME\})/')
@@ -1023,6 +1024,20 @@ def _may_set(line: str, name: str) -> bool:
     return bool(re.search(rf"(?:^|[;&|])[ \t]*(?:\.|source)[ \t]+\S|(?<![\w$]){name}=", line))
 
 
+def _set_unseen(session: _Session, values: dict, name: str) -> Answer | None:
+    """``unknown`` when a line in any level file may set ``name`` where
+    ``dotenv.read`` does not see it (``_may_set``): then it is never missing."""
+    for path in getattr(values, "files", ()):
+        if any(_may_set(line, name) for line in session.level(path)[1]):
+            return Answer("unknown", f"a line in {path} may set {name} in a form this check cannot read")
+    return None
+
+
+def _none(session: _Session, values: dict, name: str) -> Answer:
+    """The answer for a name no level gives a value, as far as can be seen."""
+    return _set_unseen(session, values, name) or _missing(values.get(name), name)
+
+
 def _bot_value(session: _Session, values: dict, name: str, *, exported: bool = True) -> str | Answer:
     """What the bot has for ``name``: its value, or the answer when it has
     none (``missing``) or what it has is not known here (``unknown``).
@@ -1032,15 +1047,13 @@ def _bot_value(session: _Session, values: dict, name: str, *, exported: bool = T
     (``_ALIKE``), and a key file's path may begin with ``~/`` or ``$HOME/``.
     start-bot.sh exports each level line its own reader takes, and that reader
     refuses ``$(``, a backtick, ``|`` and ``;``: such a line without
-    ``export`` never reaches a bot that reads ``name`` from its environment
-    (``exported``). A level line that may set the name where ``dotenv.read``
-    does not see it (``_may_set``) leaves it unknown, never missing."""
+    ``export`` reaches a bot that reads ``name`` from its environment
+    (``exported``) only if another line exports the name."""
     res = values.get(name)
-    for path in dict.fromkeys(str(r.path) for r in values.values() if getattr(r, "path", None)):
-        if any(_may_set(line, name) for line in session.level(path)[1]):
-            return Answer("unknown", f"a line in {path} may set {name} in a form this check cannot read")
+    if (unseen := _set_unseen(session, values, name)) is not None:
+        return unseen
     if unset(res):
-        return _missing(res, name)
+        return _none(session, values, name)
     path = name.endswith("_PATH")
     if getattr(res, "path", None) is None:  # no level file to read it from
         return os.path.expanduser(res.value) if path else res.value
@@ -1057,9 +1070,8 @@ def _bot_value(session: _Session, values: dict, name: str, *, exported: bool = T
     if alike is None:
         return Answer("unknown", f"{name} {next(why for rx, why in _OTHERWISE if re.search(rx, raw))}")
     if exported and not m[1] and re.search(r"\$\(|`|[|;]", line):
-        alone = len(getattr(res, "assignments", ())) <= 1
-        return Answer("missing" if alone else "unknown", f"{name} is set without `export` on a line start-bot.sh "
-                      f"does not export, so the bot {'does not get it' if alone else 'gets it only if another level exports it'}")
+        return Answer("unknown", f"{name} is set without `export` on a line start-bot.sh does not export, "
+                      "so the bot gets it only if another line exports it")
     value = home + next(g for g in alike.groups() if g is not None)
     if not value:
         return Answer("missing", f"the {res.tier} level sets {name} empty")
@@ -1441,9 +1453,9 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
                 # its private key): it takes that answer and opens no problem.
                 bot_targets.append(_Target(bot_id, decl.name, service, _level(res),
                                            part_of=covered[decl.name],
-                                           answer=_missing(res, decl.name) if unset(res) else None))
+                                           answer=_none(session, values, decl.name) if unset(res) else None))
             elif row is None:
-                answer = _missing(res, decl.name) if unset(res) else \
+                answer = _none(session, values, decl.name) if unset(res) else \
                     Answer("unknown", "Not checked: no check is written for this key")
                 bot_targets.append(_Target(bot_id, decl.name, service, _level(res),
                                            answer=answer, checked=False))

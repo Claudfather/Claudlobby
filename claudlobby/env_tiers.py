@@ -220,12 +220,19 @@ def _fleet_name_for(paths: Paths) -> str:
     return paths.fleet_name or ""
 
 
+class Cascade(dict):
+    """What `cascade` returns: each name's `Resolution`, and ``files``, the level
+    files it read, one that sets no name included."""
+
+    files: tuple[Path, ...] = ()
+
+
 def cascade(tiers: list[EnvTier]) -> dict[str, Resolution]:
     """Merge the tiers the way the shell does: later assignment wins.
 
     Empty values are assignments and they win. See the module docstring.
     """
-    winner: dict[str, Resolution] = {}
+    winner = Cascade()
     for tier in tiers:
         if not tier.exists or tier.path is None:
             continue
@@ -236,6 +243,7 @@ def cascade(tiers: list[EnvTier]) -> dict[str, Resolution]:
             # skipping is the same direction _upstream_env_names already takes.
             _log.warning("could not read env tier %s, skipping", tier.path)
             continue
+        winner.files += (tier.path,)
         for name, value in parsed.items():
             prior = winner.get(name)
             winner[name] = Resolution(

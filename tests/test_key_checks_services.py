@@ -489,6 +489,14 @@ class TestPostHog:
         found = one(service(self.CASE, POSTHOG_PROJECT_ID="7"), "POSTHOG_API_KEY")
         assert found.at_fault == "POSTHOG_PROJECT_ID" and "POSTHOG_PROJECT_ID was not found" in found.detail
 
+    @pytest.mark.parametrize(("project", "body"), [
+        ({}, {"detail": "Not found."}), ({"POSTHOG_PROJECT_ID": "7"}, "<html>Not here</html>")],
+        ids=["no project set", "a web page"])
+    def test_another_404_says_nothing_of_the_key_or_the_project(self, service, fake, project, body):  # noqa: F811
+        fake.on("GET", "/[ue][su].posthog.com/api/projects/.*", status=404, body=body)
+        found = one(service(self.CASE, **project), "POSTHOG_API_KEY")
+        assert (found.result, found.at_fault) == ("unknown", None), found.detail
+
     @pytest.mark.parametrize("project", ["7/../..", "seven"])
     def test_a_project_id_that_is_not_a_number_is_never_sent_the_key(self, service, fake, project):  # noqa: F811
         found = one(service(self.CASE, POSTHOG_PROJECT_ID=project), "POSTHOG_API_KEY")
@@ -828,6 +836,7 @@ def test_a_secret_quoted_as_the_shell_reads_it_is_tested(sourced, fake, written,
     ("=cmd", "in a form a shell may read otherwise"),
     ("a{b,c}", "in a form a shell may read otherwise"),
     ("x:~/y", "in a form a shell may read otherwise"),
+    ("x:=ls", "in a form a shell may read otherwise"),
     ('"xoxb-\\$x"', "names another value or a shell expansion"),
     ('"xoxb!x"', "in a form a shell may read otherwise"),
     ("xoxb-abc\r", "holds a control character, such as a carriage return"),
@@ -843,14 +852,16 @@ def test_a_form_a_shell_may_read_otherwise_is_never_sent(sourced, fake, written,
     assert fake.seen == []
 
 
-def test_a_line_start_bot_does_not_export_never_reaches_the_bot(sourced, fake):  # noqa: F811
-    """start-bot.sh exports each level line its own reader takes, and it
-    refuses a ``;``: without ``export``, the value stays in the session's shell."""
+def test_a_line_start_bot_does_not_export_leaves_the_key_unknown(sourced, fake):  # noqa: F811
+    """start-bot.sh exports each level line its own reader takes, and it refuses
+    a ``;``: without ``export``, the bot has the value only if another line, such
+    as an empty ``export`` of the name above it, exports it."""
     case = BY_KEY["SLACK_TOKEN"]
     play(fake, case, 200, case.works)
-    found = one(sourced(case, SLACK_TOKEN="'xoxb;abc'"), case.key)
-    assert (found.result, found.failing) == ("missing", True)
-    assert "set without `export` on a line start-bot.sh does not export, so the bot does not get it" in found.detail
+    for above in ("", "export SLACK_TOKEN=\n", "set -a\n"):
+        found = one(sourced(case, SLACK_TOKEN=None, extra=f"{above}SLACK_TOKEN='xoxb;abc'\n"), case.key)
+        assert (found.result, found.failing) == ("unknown", False), found.detail
+        assert "set without `export` on a line start-bot.sh does not export" in found.detail
     assert fake.seen == []
     found = one(sourced(case, SLACK_TOKEN=None, extra="export SLACK_TOKEN='xoxb;abc'\n"), case.key)
     assert found.result == "works"
@@ -860,11 +871,12 @@ def test_a_line_start_bot_does_not_export_never_reaches_the_bot(sourced, fake): 
 @pytest.mark.parametrize("line", ["export A=1 SLACK_TOKEN=xoxb-abc", "A=1; SLACK_TOKEN=xoxb-abc",
                                   "export\tSLACK_TOKEN=xoxb-abc", '[ -n "$A" ] && SLACK_TOKEN=xoxb-abc',
                                   ". /elsewhere/more.env", "source /elsewhere/more.env"])
+@pytest.mark.parametrize("above", ["A=1\n", ""], ids=["beside another name", "alone in its file"])
 @pytest.mark.parametrize("level", ["xoxb-unquoted", None], ids=["set", "unset"])
-def test_a_line_the_levels_reader_skips_leaves_the_key_unknown(sourced, estate, fake, line, level):  # noqa: F811
+def test_a_line_the_levels_reader_skips_leaves_the_key_unknown(sourced, estate, fake, line, level, above):  # noqa: F811
     """Such a line may set the key, or set it otherwise: never missing, never tested."""
     case = BY_KEY["SLACK_TOKEN"]
-    found = one(sourced(case, SLACK_TOKEN=level, extra=f"A=1\n{line}\n"), case.key)
+    found = one(sourced(case, SLACK_TOKEN=level, extra=f"{above}{line}\n"), case.key)
     assert (found.result, found.failing) == ("unknown", False), found.detail
     assert found.detail.startswith(f"a line in {estate.home / 'manager.env'} may set SLACK_TOKEN")
     assert "xoxb" not in found.detail and fake.seen == []
