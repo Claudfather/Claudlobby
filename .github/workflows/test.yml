@@ -308,13 +308,15 @@ jobs:
           overwrite: true
 
   # The check name the merge gate reads for Linux 3.10. It runs whatever its
-  # shards did (always(), not !cancelled(): a skipped job reports success) and
-  # passes only when every shard passed and the shards ran the suite they
-  # collected, each test once, skipping no more tests than SKIP_CEILINGS allows.
+  # shards did, and passes only when every shard passed and the shards ran the
+  # suite they collected, each test once, skipping no more tests than
+  # SKIP_CEILINGS allows. A shard that ran out of time fails it too. Only a
+  # cancelled run stops it, and GitHub then marks it cancelled, not skipped,
+  # which would read as passed (tried 2026-12-22: runs 51190691744, 51191331254).
   supported-ubuntu:
     name: supported (ubuntu-latest, py3.10)
     needs: [supported-ubuntu-shard]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -471,7 +473,7 @@ jobs:
     name: ${{ matrix.macos-ci-not-selected }}
     needs: [macos-scope, supported-macos-shard]
     if: >-
-      ${{ always() && (contains(github.event.pull_request.labels.*.name, 'macos-on-draft') ||
+      ${{ !cancelled() && (contains(github.event.pull_request.labels.*.name, 'macos-on-draft') ||
       (github.event.pull_request.draft != true && needs.macos-scope.outputs.docs-only != 'true')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -585,7 +587,7 @@ jobs:
   harness:
     name: harness
     needs: [harness-shard]
-    if: always()
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

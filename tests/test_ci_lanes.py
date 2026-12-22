@@ -383,7 +383,7 @@ MACOS_RUNS = (
 MACOS_LANE = {
     MACOS_SHARDS[1]: f"${{{{ !cancelled() && ({MACOS_RUNS}) }}}}",
     HARNESS_MACOS[1]: f"${{{{ !cancelled() && ({MACOS_RUNS}) }}}}",
-    GATES[MACOS_SHARDS][0]: f"${{{{ always() && ({MACOS_RUNS}) }}}}",
+    GATES[MACOS_SHARDS][0]: f"${{{{ !cancelled() && ({MACOS_RUNS}) }}}}",
 }
 # The matrix key that gives the macOS gate job its name. GitHub shows a job its
 # `if` skips under its unexpanded name, so this is what a skipped gate is called.
@@ -400,7 +400,7 @@ def test_the_linux_311_lane_runs_on_main_only():
         job: spec.get("if") for job, spec in jobs.items()
         if job not in {"pytest", "report", MACOS_SCOPE, *MACOS_LANE}
     }
-    assert set(others.values()) <= {None, "always()"}, others
+    assert set(others.values()) <= {None, "${{ !cancelled() }}"}, others
 
 
 def _remove_base(base):
@@ -848,10 +848,11 @@ def test_each_gate_carries_its_check_name_and_waits_for_every_shard(lane):
     else:
         assert gate["name"] == check_name
         assert gate["needs"] == [lane[1]]
-    # always(), so a failed or cancelled shard never skips it: a skipped job
-    # reports success. The macOS gate skips with its shards where the lane does
-    # not run, and only then (MACOS_LANE), under another name.
-    assert gate["if"] == MACOS_LANE.get(gate_id, "always()")
+    # !cancelled(), so a failed or timed-out shard never skips it: a skipped job
+    # reports success. GitHub marks a cancelled run's gate cancelled; under
+    # always() it ran and read as a failure. The macOS gate skips with its shards
+    # where the lane does not run, and only then (MACOS_LANE), under another name.
+    assert gate["if"] == MACOS_LANE.get(gate_id, "${{ !cancelled() }}")
 
 
 @pytest.mark.parametrize("lane", GATES, ids=lambda lane: lane[1])
