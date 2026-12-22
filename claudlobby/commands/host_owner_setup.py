@@ -300,34 +300,6 @@ def _ready(path, origin):
         connection.close()
 
 
-def check_workspace_read_ingress(root):
-    from ..config import load_host_jobs
-    from ..plane.workspace_entry_preflight import PreflightRefused, inspect_workspace_entry
-    from .operator_context import require_operator_context
-
-    try:
-        require_operator_context(root)
-    except CommandFailure:
-        raise PreflightRefused("operator_context_required") from None
-    try:
-        owner = load_host_jobs()["plane-owner"]
-    except (KeyError, OSError, ValueError, RuntimeError):
-        raise PreflightRefused("private_owner_route_required") from None
-    address, origin = owner.get("socket"), owner.get("origin")
-    if (owner.get("enroll") is not True or owner.get("unit") != "service"
-            or owner.get("script") != "$CLAUDLOBBY_CLI" or not isinstance(address, str)
-            or not Path(address).is_absolute()):
-        raise PreflightRefused("private_owner_route_required")
-    path = Path(address)
-    relay_target = Path.home() / ".local/share/claudlobby-browser/data/state/owner/owner.sock"
-    observation = inspect_workspace_entry(path, relay_uid=os.geteuid() if path == relay_target else None)
-    if origin != "https://" + observation.node[2]:
-        raise PreflightRefused("private_owner_route_required")
-    if not _ready(path, origin):
-        raise PreflightRefused("owner_service_unavailable")
-    return observation
-
-
 @contextmanager
 def _serving(command, path, origin, *, consent=None):
     from ..plane.owner_server import check_listener_available
@@ -417,6 +389,15 @@ def _ssh_origin(source):
         return asyncio.run(inspect())
     except (AccessDenied, AccessUnavailable, ValueError, OSError, asyncio.TimeoutError):
         raise StdioRefused("ssh_identity_prerequisite_missing") from None
+
+
+def _require_paired(store):
+    """The active owner, or a refusal: a terminal alone cannot start a pairing, only the website's setup does."""
+    owner = store.current_grant() if os.path.lexists(store.path) else None
+    if owner is None or not owner.active:
+        raise CommandFailure("conflict", "this computer is not paired, and pairing now starts from the website's setup; "
+                             "open setup on the website and follow its steps. Nothing was changed here")
+    return owner
 
 
 def _operation_retained(root, retained, record):
@@ -1384,6 +1365,8 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, u
     typed = {"consent": consent} if consent is not None else {}
     if ssh is not None and consent is None:
         raise CommandFailure("invalid_argument", "SSH-controlled setup is the typed guide only")
+    if consent is None:
+        _require_paired(store)  # before the questions
     carrier = {}
     if ssh is not None:
         from ..plane.owner_ssh import TRANSPORT
@@ -1412,10 +1395,13 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, u
     config, approval = _configuration(args, paths, terminal, cli)
     if load_host_jobs()["plane-owner"].get("enroll", True) and approval.managed_owner is None:
         raise CommandFailure("conflict", "configured owner enrollment requires explicit --managed-owner handover")
-    # No authority method is reached before the terminal's ancestry check.
-    if not os.path.lexists(store.path):
-        console._initialize_first_owner(paths, terminal, **typed)
-    owner = store.current_grant()
+    if consent is None:
+        owner = _require_paired(store)  # the questions waited for a person: a pairing revoked meanwhile stops here too
+    else:
+        # No authority method is reached before the terminal's ancestry check.
+        if not os.path.lexists(store.path):
+            console._initialize_first_owner(paths, terminal, **typed)
+        owner = store.current_grant()
     if (owner is None or not owner.active) and ssh is not None:
         # The browser begins pairing through its own typed SSH operation; the
         # same local confirmation as every other transport follows here.
@@ -1423,13 +1409,10 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, u
         console._confirm_owner(paths, store, terminal, **typed)
     elif owner is None or not owner.active:
         direct = {**config, "workspace_issuer": None, "workspace_origin": None}
-        _say(terminal, "Open " + json.dumps(config["origin"] + "/owner") + " and choose Start pairing.\n")
         command = service_command(paths.root, cli, direct)
-        if consent is not None:
-            command += ["--bootstrap-pairing-origin", config["workspace_origin"]]
+        command += ["--bootstrap-pairing-origin", config["workspace_origin"]]
         with _serving(command, Path(config["socket"]), config["origin"], **typed):
-            if consent is not None:
-                consent.state("pairing_ready", origin=config["origin"])
+            consent.state("pairing_ready", origin=config["origin"])
             console._confirm_owner(paths, store, terminal, **typed)
     owner = console._active_owner(store)
     console._describe(terminal, owner)

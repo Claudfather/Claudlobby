@@ -217,8 +217,79 @@ def test_every_answer_is_a_sample_with_names_and_never_a_value(run):
                             " WHERE metric = 'env.key_state'").fetchall()
     assert sorted(status for _, status in rows) == ["alert", "ok"]
     values = [json.loads(value) for value, _ in rows]
-    assert {tuple(sorted(v)) for v in values} == {("at_fault", "key", "level", "problem", "result")}
+    assert {tuple(sorted(v)) for v in values} == {("at_fault", "checked", "detail", "key", "level",
+                                                   "part_of", "problem", "result", "service")}
     assert {v["key"] for v in values} == {"LINEAR_API_KEY"}
+
+
+class TestTheLastRun:
+    """``last_run`` gives back what the newest run recorded, so ``host doctor``
+    shows the job's own answers (#3400, part 2c)."""
+
+    def test_no_run_is_none(self, run):
+        assert kp.last_run(run.root, FLEET) is None
+
+    def test_an_unopenable_plane_is_unusable_never_no_run(self, tmp_path):
+        with pytest.raises(kp.RecordUnusable):
+            kp.last_run(tmp_path / "no-plane", FLEET)
+
+    def test_the_newest_run_comes_back_whole_and_groups_as_the_job_did(self, run):
+        run(check(row(result="works"), row(bot="writer", result="works")), at())
+        newest = check(
+            row(result="rejected", detail="HTTP 401: the provider refused the key"),
+            row(bot="writer", result="rejected", detail="HTTP 401: the provider refused the key"),
+            row(bot="tester", key="GITHUB_APP_ID", level="bot", service="github-app",
+                part_of="GITHUB_APP_PRIVATE_KEY", detail="HTTP 200"),
+            row(bot="tester", key="SHOP_ID", service="shopify", result="unknown",
+                detail="Not checked: no check is written for this key", checked=False),
+            row(bot="manager", key="APP_KEY", level="bot", service="github-app",
+                result="rejected", at_fault="GITHUB_APP_ID", detail="HTTP 401"))
+        job = run(newest, at(hours=1))
+        found = kp.last_run(run.root, FLEET)
+        assert found.at == at(hours=1)
+        assert set(found.results) == set(newest.results) and len(found.results) == 5
+        assert kp.group_results(found.results) == list(job.groups)
+
+    @staticmethod
+    def _write(root, *values, now):
+        """Samples written as an older or a foreign writer left them."""
+        from claudlobby.plane.emit_api import emit_batch
+
+        bots = ("worker", "writer")[:len(values)]
+        raws = kp.samples(FLEET, check(*(row(bot=bot) for bot in bots)).results, now)
+        for raw, value in zip(raws, values):
+            raw["payload"]["value"] = value
+        emit_batch(root, raws, require_commit=True)
+
+    def test_a_sample_from_before_checked_was_recorded_reads_unknown_as_not_checked(self, run):
+        """Samples written before this change carry no `checked`, `service`
+        or `detail`; their "Not checked" rows are the ones that read
+        `unknown`, so they do not read as checks that gave no answer."""
+        old = {"level": "fleet", "at_fault": None, "problem": None}
+        self._write(run.root, {"key": "SHOP_ID", "result": "unknown", **old},
+                    {"key": "LINEAR_API_KEY", "result": "works", **old}, now=at())
+        found = kp.last_run(run.root, FLEET)
+        assert [(r.bot, r.key, r.checked, r.service, r.detail) for r in found.results] == [
+            ("worker", "SHOP_ID", False, "", ""), ("writer", "LINEAR_API_KEY", True, "", "")]
+        assert [g.state for g in kp.group_results(found.results)] == ["works", "unchecked"]
+        # A sample that records `checked` is read as it says.
+        run(check(row(result="unknown", detail="the check failed (OSError)")), at(hours=1))
+        (newest,) = kp.last_run(run.root, FLEET).results
+        assert newest.checked
+
+    def test_a_run_none_of_whose_samples_can_be_read_is_unusable_never_empty(self, run):
+        """Read as a run with no answers, it would pass as "0 work"."""
+        self._write(run.root, {"name": "LINEAR_API_KEY"}, {"key": "X"}, now=at())
+        with pytest.raises(kp.RecordUnusable, match="none of the newest key check's 2 sample"):
+            kp.last_run(run.root, FLEET)
+
+    def test_another_fleets_run_is_not_read(self, run, tmp_path):
+        run(check(row(result="rejected")), at())
+        other = Run(run.root)
+        other.context.fleet.name = "g"
+        other(check(row(bot="writer", result="works")), at(hours=1))
+        found = kp.last_run(run.root, FLEET)
+        assert (found.at, [r.bot for r in found.results]) == (at(), ["worker"])
 
 
 def test_retrying_a_run_records_nothing_twice(run):
@@ -301,3 +372,101 @@ def test_open_problems_returns_only_open_ones_oldest_first(run):
 def test_a_fleet_the_plane_has_never_seen_has_an_empty_record(run):
     record = kp.read_record(run.root, "never-seen")
     assert record == kp.Record({}, {}, {}, {})
+
+
+def test_a_key_notice_is_recorded_before_it_is_typed_and_its_bot_can_verify_it(run, monkeypatch):
+    import hashlib
+
+    from claudlobby import message_context, message_queries, message_transport
+    from claudlobby.plane.emit_api import emit_batch
+    from claudlobby.task_operations import TaskActor, TaskOperationContext
+
+    def wire(body):
+        return "sha256:" + hashlib.sha256(body.encode()).hexdigest()
+
+    seen = []  # _deliver swallows an assert raised inside send, so keep what it saw
+
+    def send(package, destination, *, message_id, body, **kwargs):
+        with ro(run.root) as conn:  # the row as the Plane held it when the text was typed
+            found = conn.execute("SELECT sender_alias, message_class, recipient_alias, body"
+                                 " FROM communications WHERE msg_id=?", (message_id,)).fetchone()
+        seen.append((message_id, found and tuple(found), body))
+        return message_transport.TransportOutcome("submitted", wire(body), len(body.encode()), 0)
+
+    monkeypatch.setattr(message_context, "_transport", lambda context, bot: SimpleNamespace(session=bot))
+    monkeypatch.setattr(message_transport, "send", send)
+    kp.report(run.context, check(row(result="rejected")), now=at(), notify=run.notify)
+    kp.report(run.context, check(row(result="works")), now=at(hours=1), notify=run.notify)
+
+    assert len(seen) == 2 and seen[0][0] != seen[1][0]
+    assert "[key problem]" in seen[0][2] and "[key problem ended]" in seen[1][2]
+    for message_id, found, body in seen:
+        assert found == ("system:key-check", "notice", f"bot:{FLEET}/worker", body)
+    with ro(run.root) as conn:
+        host, fleet = conn.execute("SELECT host_uid, fleet_uid FROM communications WHERE msg_id=?",
+                                   (seen[0][0],)).fetchone()
+        uid, = conn.execute("SELECT uid FROM identity_registry WHERE kind='actor' AND alias=?",
+                            (f"bot:{FLEET}/worker",)).fetchone()
+    ctx = TaskOperationContext(run.context, host, fleet, TaskActor(uid, f"bot:{FLEET}/worker"), {})
+    for message_id, _, body in seen:
+        emit_batch(run.root, [{"event_type": "transmission", "emitter": "dispatch-in-hook", "fleet": FLEET,
+                               "payload": {"msg_id": message_id, "attempt_no": 1, "carrier": "tmux",
+                                           "destination": "worker", "state": "received",
+                                           "received_bytes": len(body.encode()),
+                                           "received_sha256": wire(body)}}])
+        receipt = message_queries.receipt(ctx, message_id)
+        assert (receipt.receipt_observation, receipt.integrity_verdict) == ("received", "delivered")
+        assert receipt.sender.alias == "system:key-check"
+
+
+def test_a_key_notice_the_plane_cannot_record_is_typed_without_a_receipt_id(run, monkeypatch):
+    import sqlite3
+
+    from claudlobby import message_context, message_transport
+    from claudlobby.plane import emit_api
+
+    real_emit, sent = emit_api.emit_batch, []
+
+    def emit(root, raws, **kwargs):
+        if any(r["event_type"] == "communication" for r in raws):
+            raise sqlite3.OperationalError("database is locked")
+        return real_emit(root, raws, **kwargs)
+
+    def send(package, destination, *, message_id, body, **kwargs):
+        sent.append(message_id)
+        return message_transport.TransportOutcome("submitted")
+
+    monkeypatch.setattr(message_context, "_transport", lambda context, bot: SimpleNamespace(session=bot))
+    monkeypatch.setattr(message_transport, "send", send)
+    monkeypatch.setattr(emit_api, "emit_batch", emit)
+    result = kp.report(run.context, check(row(result="rejected")), now=at(), notify=run.notify)
+    assert sent == [None]
+    assert "worker: submitted, not recorded (OperationalError)" in result.sent
+
+
+@pytest.mark.parametrize("status, proof", [
+    ("failed", (None, None)),
+    ("unknown", ("sha256:" + "0" * 64, 7)),
+], ids=["failed", "unknown"])
+def test_a_key_notice_that_did_not_go_out_is_recorded_as_what_happened(run, monkeypatch, status, proof):
+    from claudlobby import message_context, message_transport
+
+    seen = []
+
+    def send(package, destination, *, message_id, body, **kwargs):
+        seen.append(message_id)
+        if status == "failed":
+            return message_transport.TransportOutcome("failed", reason="the session could not be reached")
+        return message_transport.TransportOutcome("unknown", wire_sha256=proof[0], wire_bytes=proof[1])
+
+    monkeypatch.setattr(message_context, "_transport", lambda context, bot: SimpleNamespace(session=bot))
+    monkeypatch.setattr(message_transport, "send", send)
+    result = kp.report(run.context, check(row(result="rejected")), now=at(), notify=run.notify)
+
+    assert f"worker: {status}" in result.sent
+    assert len(seen) == 1
+    with ro(run.root) as conn:
+        found = conn.execute("SELECT event, json_extract(detail, '$.wire_sha256'),"
+                             " json_extract(detail, '$.wire_bytes') FROM events"
+                             " WHERE kind='transmission' AND msg_id=?", (seen[0],)).fetchall()
+    assert [tuple(r) for r in found] == [(status, *proof)]

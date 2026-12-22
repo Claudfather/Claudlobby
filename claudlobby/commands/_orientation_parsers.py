@@ -247,7 +247,10 @@ def register_orientation_subparsers(sub, *, list_only=None):
                                else _dispatch, public_command=f"{domain}.{verb}")
             if domain == "bot":
                 route.add_argument("bot_id", metavar="BOT", help="Exact local bot ID")
-                if verb == "restart":
+                if verb == "show":
+                    route.add_argument("--parts", action="store_true",
+                                       help="List every part of the composed CLAUDE.md by size")
+                elif verb == "restart":
                     route.add_argument("--ceiling", type=int, metavar="SECONDS",
                                        help="Override the per-bot bridge readiness ceiling")
                     route.add_argument("--fresh", action="store_true",

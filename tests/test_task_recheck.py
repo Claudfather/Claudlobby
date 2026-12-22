@@ -6,11 +6,19 @@ from datetime import datetime, timedelta, timezone
 import sqlite3
 from uuid import uuid4
 
-from claudlobby import message_operations, operation_context
+import pytest
+
+from claudlobby import message_operations, operation_context, task_recheck
 from claudlobby.__main__ import main
 from claudlobby.message_transport import TransportOutcome
+from claudlobby.plane import PLANE_SCHEMA_VERSION
 from claudlobby.plane.db import db_file
+from claudlobby.plane.emit_api import emit_batch
+from claudlobby.plane.ids import mint_msg_id
+from claudlobby.plane.view import _fetch_channel
+from claudlobby.task_state import TASK_EMITTER
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — active fixture dependencies
+from tests.plane_fixtures import ro
 from tests.test_releases import installed  # noqa: F401 — dependency of cold
 from tests.test_task_write_cli import _call, active  # noqa: F401 — shared private activated fixture
 from tests.test_task_state import (_assignment, _deadline_fact, _read, _task,  # noqa: F401 — reducer rows
@@ -84,6 +92,46 @@ def test_recheck_caps_one_digest_and_debounces_per_canonical_task(active, monkey
     second = _recheck(capsys, root, expected=5)
     assert second["data"]["task_ids"] == ids[8:]
     assert second["data"]["held"] == 8 and len(sent) == 2
+
+
+@pytest.mark.parametrize(("outcome", "state"), [
+    (TransportOutcome("failed"), "not_sent"),
+    (TransportOutcome("submitted", "sha256:" + "a" * 64, 99, 0), "sent"),
+    (TransportOutcome("unknown"), "unknown"),
+])
+def test_the_room_carries_whether_each_task_s_ask_was_sent(active, monkeypatch, capsys, outcome, state):  # noqa: F811
+    """One digest is sent for all its tasks, so its result is every task's (#3596)."""
+    root, _release = active
+    monkeypatch.setattr(operation_context, "_local_operator_alias", lambda: "human:operator")
+    strict = message_operations.send_committed_native_attempt
+    monkeypatch.setattr(message_operations, "send_committed_native_attempt",
+                        lambda *args, **kwargs: strict(*args, transport=lambda *_, **__: outcome, **kwargs))
+    ids = [_admit(capsys, root, f"Queued {index}") for index in range(3)]
+    _recheck(capsys, root, expected=5)
+
+    def asks(limit):
+        with ro(root) as conn:
+            threads = _fetch_channel(conn, {}, limit, "example")["threads"]
+        return {m["work_item_id"]: m.get("recheck") for thread in threads for m in thread["messages"]}
+
+    assert asks(120) == dict.fromkeys(ids, {"state": state})
+    # The newest ask alone in the room's window, its digest's own message outside it.
+    assert asks(1) == {ids[-1]: {"state": state}}
+
+
+def test_a_task_message_that_opens_like_a_recheck_carries_no_recheck_state(active):  # noqa: F811
+    """An assignment's message has the same emitter and free text; only a recheck asks (command type `query`)."""
+    root, _release = active
+    bodies = [f"{task_recheck.DIGEST_OPENING}read this", f"{task_recheck.BOOKKEEPING_OPENING}msg_{'1' * 32}: read this"]
+    emit_batch(root, [{"event_type": "communication", "schema_version": PLANE_SCHEMA_VERSION, "emitter": TASK_EMITTER,
+                       "fleet": "example", "source_ref": f"request:{index}", "occurred_at": "2026-01-01T00:00:00Z",
+                       "payload": {"msg_id": mint_msg_id(), "sender": "bot:example/manager",
+                                   "recipient": "bot:example/worker", "recipient_raw": "worker",
+                                   "message_class": "task_request", "command_type": "task", "body": body}}
+                      for index, body in enumerate(bodies)], require_commit=True)
+    with ro(root) as conn:
+        threads = _fetch_channel(conn, {}, 120, "example")["threads"]
+    assert {m["body"]: m.get("recheck") for thread in threads for m in thread["messages"]} == dict.fromkeys(bodies)
 
 
 def test_known_failure_retries_next_tick_and_empty_uuid_stays_empty(active, monkeypatch, capsys):  # noqa: F811
@@ -301,14 +349,10 @@ def test_git_recheck_refuses_route_from_another_config_before_recording(active, 
     assert not calls and not list((root / 'state/requests').rglob(request_id + '.json'))
 
 
-def test_recheck_openings_are_the_ones_the_plane_reads():
-    """The Plane shows a recheck as an event line by these openings; both sides keep one spelling."""
-    from pathlib import Path
-    from claudlobby import task_recheck
-
+def test_a_digest_starts_with_the_opening_a_screen_knows_it_by():
+    """The website shows a recheck as an event line by these openings, so their spelling is fixed here."""
+    assert task_recheck.DIGEST_OPENING == "[Claudlobby task recheck] "
+    assert task_recheck.BOOKKEEPING_OPENING == "Bookkeeping ask in digest "
     body = task_recheck.digest(task_recheck.RecheckSelection((), 0, 0, 0, 0, ()), fleet="f",
                                manager="lead", max_age_h=24, by="human:owner")
     assert body.startswith(task_recheck.DIGEST_OPENING)
-    ui = (Path(task_recheck.__file__).parent / "plane" / "ui" / "workspace-display.js").read_text()
-    for opening in (task_recheck.DIGEST_OPENING, task_recheck.BOOKKEEPING_OPENING):
-        assert opening.replace("[", "\\[").replace("]", "\\]") in ui

@@ -250,14 +250,13 @@ host:
       enroll: true
       unit: service
       script: "$CLAUDLOBBY_NATIVE_DIR/plane-daemon.sh"
-    # Phase-4 operator plane (read-only UI). Same compose-time dormancy
+    # This computer's local reads (JSON, no page). Same compose-time dormancy
     # contract as plane-daemon: unarmed composes NO units.
     #
     # ON by default, bound to LOCALHOST. Read-only over the plane db by
     # construction (mode=ro + query_only, no non-GET route, pinned), so it
-    # cannot reach any of the four categories. Exposing it beyond the host --
-    # the Tailscale Serve step -- stays deliberately the operator's, and is
-    # the only part of this that could send anything anywhere.
+    # cannot reach any of the four categories. It stays on this computer: the
+    # website's screens read through plane-owner, never through this service.
     #
     # The managed environment needs the [plane-ui] extra (fastapi + uvicorn).
     # If those imports are unavailable, composition skips the unit and the
@@ -449,8 +448,8 @@ defaults:
       # on every path (UserPromptSubmit stdout feeds the model). Same dormancy.
       - command: "$CLAUDLOBBY_NATIVE_DIR/plane-dispatch-in.sh"
         timeout: 15
-      # #1053: when input last reached the session (data/.turn-input). stdout
-      # empty, exit 0 on every path; nothing reads it yet.
+      # #1053: when input last reached the session (data/.turn-input), which
+      # usage-limit-hook.sh reads on Stop. stdout empty, exit 0 on every path.
       - command: "$CLAUDLOBBY_NATIVE_DIR/turn-marker.sh"
         timeout: 10
     # Observable-plane Telegram carrier, the RC-relay OUTBOUND half (#1412):
@@ -461,7 +460,7 @@ defaults:
     Stop:
       - command: "$CLAUDLOBBY_NATIVE_DIR/plane-rc-relay-out.sh"
         timeout: 15
-      # #996: a turn that ended normally clears the usage-limit record below.
+      # #996: a Stop after newer input clears the usage-limit record below.
       - command: "$CLAUDLOBBY_NATIVE_DIR/usage-limit-hook.sh"
         timeout: 10
       # #1053: when the turn ended (data/.turn-ended), normally or not, below.

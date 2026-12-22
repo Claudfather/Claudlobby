@@ -87,49 +87,6 @@ def test_stdio_approves_the_retained_original_object_only(pipes, action):
     assert not thread.is_alive() and outcome == [original]
 
 
-def test_first_connector_login_uses_the_real_guide_consent(pipes, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-    import select
-    from types import SimpleNamespace
-    from uuid import uuid4
-
-    from claudlobby.commands.owner_stdio import OwnerStdio, _workspace_connector_login
-    from claudlobby.plane import owner_connector_observation as observed
-
-    incoming, outgoing, client, observer = pipes
-    channel = OwnerStdio(incoming, outgoing)
-    workspace = {"issuer": "https://example.test", "subject": str(uuid4()), "workspace_id": str(uuid4())}
-    binding = SimpleNamespace(owner=SimpleNamespace(host_uid="fixture"), revision=1, generation=str(uuid4()))
-    profile = SimpleNamespace(runtime=None, origin=lambda: "https://fixture.example.ts.net")
-    starts = []
-    url = "https://login.tailscale.com/a/fixture"
-    def provider_offer(*, start=False):
-        starts.append(start)
-        return ("approval", url) if start else ("new", None)
-
-    monkeypatch.setattr(observed, "connector_login_offer", provider_offer)
-    channel.hello()
-    session = read_frame(observer)["session_id"]
-    os.write(client, wire(start(session, workspace=workspace)))
-    assert channel.start(connector="login")["workspace"] == workspace
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        result = executor.submit(_workspace_connector_login, channel, workspace, profile,
-                                 lambda: (binding, None), binding, None)
-        try:
-            assert select.select([observer], [], [], 2)[0], "guide failed before sending consent"
-            proposal = read_frame(observer)
-            assert proposal["proposal"]["action"] == "start_workspace_connector_login"
-            assert proposal["proposal"]["scope"]["workspace"] == workspace
-            assert starts == [False]
-            os.write(client, wire({"version": 1, "type": "decide", "seq": 2, "session_id": session,
-                     "proposal_id": proposal["proposal_id"], "digest": proposal["digest"], "approve": True}))
-            assert result.result(timeout=2) == {"state": "workspace_connector_login_required", "approval_url": url}
-        finally:
-            if not result.done():
-                os.close(client)
-    assert starts == [False, True]
-
-
 @pytest.mark.parametrize("mutation", [
     {"seq": 2}, {"session_id": "different"}, {"profile": "other"},
     {"expected_uid": True}, {"source_revision": "A" * 40},
@@ -1060,9 +1017,8 @@ def test_darwin_stdio_admits_exact_root_only_after_native_operator_context(darwi
 
 def test_the_guide_admission_answers_within_its_settle_budget(darwin_fixed_profile, monkeypatch):
     """A guide run's admission reads the started computer's gate again for at most
-    ``ADMISSION_GATE_SETTLE_S`` while the unit catalog still moves: the website's connector sign-in run
-    stops waiting 120 s after it starts, and connecting and the guide's prelude (up to 15 s each) come
-    first. The refusal, naming the units, comes well before that."""
+    ``ADMISSION_GATE_SETTLE_S`` while the unit catalog still moves. Connecting and the guide's prelude (up
+    to 15 s each) come first, and the refusal, naming the units, comes within two minutes of the start."""
     from claudlobby.command_result import CommandFailure
     from claudlobby.commands import owner_stdio
     from claudlobby import context
@@ -1416,16 +1372,11 @@ def test_stdio_computer_is_one_more_hidden_mode_of_the_same_exclusive_group(monk
                 if "--stdio" in [flag for action in group._group_actions for flag in action.option_strings]]
     modes = {action.option_strings[0]: action.help for action in group._group_actions}
     assert modes == {"--stdio": argparse.SUPPRESS, "--stdio-status": argparse.SUPPRESS,
-                     "--stdio-computer": argparse.SUPPRESS, "--stdio-connector": argparse.SUPPRESS}
+                     "--stdio-computer": argparse.SUPPRESS}
     routed = []
     monkeypatch.setattr(parsers, "import_module", lambda name, package: SimpleNamespace(
         dispatch=lambda value: routed.append(name) or 0))
     assert parsers._dispatch(args) == 0 and routed == [".owner_stdio"]
-    for operation in ("status", "revoke", "enroll"):
-        connector = parser.parse_args(["owner", "setup", "--stdio-connector", operation])
-        assert connector.stdio_connector == operation
-        assert parsers._dispatch(connector) == 0
-    assert routed == [".owner_stdio"] * 4
 
 
 def _team_card(pipes, *, marked, answer):
@@ -1805,38 +1756,6 @@ def test_team_refusals_on_the_wire_keep_todays_error_keys(fixed_profile, monkeyp
     assert frames[-1]["state"] == "stopped" and frames[-1]["retry"] is False
 
 
-@pytest.mark.parametrize("operation", ["status", "revoke", "enroll"])
-def test_connector_dispatch_at_updated_installed_source(moved_profile, monkeypatch, pipes, operation):
-    from claudlobby.commands import owner_stdio
-
-    paths, request, _, _ = moved_profile
-    workspace = {"issuer": "https://issuer.example.test", "subject": "11111111-1111-4111-8111-111111111111",
-                 "workspace_id": "22222222-2222-4222-8222-222222222222"}
-    incoming, outgoing, client, observer = pipes
-
-    class Channel(owner_stdio.OwnerStdio):
-        def __init__(self, _incoming, _outgoing):
-            super().__init__(incoming, outgoing)
-
-        def hello(self):
-            super().hello()
-            enrollment = {"enrollment": {"ticket_sha256": "a" * 64, "response": "A" * 43,
-                                         "expires_at": int(time.time()) + 120}} if operation == "enroll" else {}
-            os.write(client, wire({**request, "session_id": self.session_id, "workspace": workspace, **enrollment}))
-
-    monkeypatch.setattr(owner_stdio, "OwnerStdio", Channel)
-    monkeypatch.setattr(owner_stdio, "_selectors", lambda args: None)
-    monkeypatch.setattr(owner_stdio, "_admit", lambda args, value: paths)
-    code = owner_stdio.dispatch(SimpleNamespace(stdio_status=False, stdio_connector=operation))
-    assert read_frame(observer)["type"] == "hello"
-    result = read_frame(observer)
-    if operation == "enroll":
-        assert code == 4 and result["type"] == "error" and result["code"] == "workspace_connector_changed"
-        return
-    assert code == 0 and result["type"] == "result"
-    assert result["state"] == ("workspace_connector_status" if operation == "status" else "workspace_connector_absent")
-
-
 # The computer run's answer intent: one team request answered, its key, its card and its frames on the wire.
 PERMISSION = "perm_" + "0123456789abcdef" * 2
 
@@ -1990,25 +1909,22 @@ def test_stdio_computer_start_refuses_a_missing_binding_otherwise(pipes, extra):
     assert refused.value.code == "invalid_request" and refused.value.data == {}
 
 
-@pytest.mark.parametrize("connector", [False, "status", "revoke"])
-def test_stdio_other_starts_never_take_a_missing_binding(pipes, connector):
-    """Today's guide, the status read and every connector start keep their binding."""
+def test_stdio_other_starts_never_take_a_missing_binding(pipes):
+    """Today's guide and the status read keep their binding."""
     from claudlobby.commands.owner_stdio import OwnerStdio, StdioRefused
     console = OwnerStdio(pipes[0], pipes[1])
     console.hello()
     hello = read_frame(pipes[3])
-    extra = {} if not connector else {"workspace": {"issuer": "https://site.example.test",
-        "subject": "11111111-1111-4111-8111-111111111111", "workspace_id": "22222222-2222-4222-8222-222222222222"}}
-    os.write(pipes[2], wire(start(hello["session_id"], binding_sha256=None, **extra)))
+    os.write(pipes[2], wire(start(hello["session_id"], binding_sha256=None)))
     with pytest.raises(StdioRefused) as refused:
-        console.start(**({"connector": connector} if connector else {}))
+        console.start()
     assert refused.value.code == "invalid_request"
     # The same start with a binding is taken: only the missing binding refused it.
     console = OwnerStdio(pipes[0], pipes[1])
     console.hello()
     hello = read_frame(pipes[3])
-    os.write(pipes[2], wire(start(hello["session_id"], **extra)))
-    assert console.start(**({"connector": connector} if connector else {}))["binding_sha256"] == "b" * 64
+    os.write(pipes[2], wire(start(hello["session_id"])))
+    assert console.start()["binding_sha256"] == "b" * 64
 
 
 def test_an_intent_first_profile_reads_its_own_binding(fixed_profile):

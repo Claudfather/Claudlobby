@@ -160,17 +160,18 @@ bot_tmux() {
             if [ "${*: -1}" = '#{pane_in_mode}' ]; then printf '%s\n' "${answer%% *}"; else printf '%s\n' "$answer"; fi
             ;;
         capture-pane)
-            local remaining fixture
+            local remaining fixture caller="${FUNCNAME[1]:-}"
+            [ "$caller" = pane_capture ] && caller="${FUNCNAME[2]:-}"
             # FAIL_LOCKED_CAPTURE=1: the capture under the send lock fails, as
             # when the pane went away after its box was drawn.
             if [ -n "${FAIL_LOCKED_CAPTURE:-}" ] &&
-                [ "${FUNCNAME[1]:-}" = _pane_send_verified_locked ]; then
+                [ "$caller" = _pane_send_verified_locked ]; then
                 return 1
             fi
             # The pre-write look observes the last readiness frame. Future
             # frames describe the authored payload after send-keys, not input
             # that existed before it. Keep this snapshot across subshells.
-            if [ "${FUNCNAME[1]:-}" = _pane_send_verified_locked ] &&
+            if [ "$caller" = _pane_send_verified_locked ] &&
                 [ ! -s "$SENT_LOG" ] && [ -s "$TMPD/last-ready" ]; then
                 fixture=$(cat "$TMPD/last-ready")
             else
@@ -187,7 +188,11 @@ bot_tmux() {
             else
                 printf 'capture:predraw:%s\n' "${fixture##*/}" >> "$ORDER_LOG"
             fi
-            cat "$fixture"
+            # A capture without -e prints a frame without its attributes.
+            case " $* " in
+                *' -e '*) cat "$fixture" ;;
+                *) LC_ALL=C sed $'s/\033\\[[0-9;]*m//g' "$fixture" ;;
+            esac
             ;;
     esac
 }
@@ -1278,6 +1283,21 @@ cat "$CHUNK_DIR"/[0-9]* > "$TMPD/joined"
 r=$(grep -c "plane:msg_" "$TMPD/joined" || true)
 assert_eq "no PLANE_MSG_ID -> no trailer appended" "0" "$r"
 
+# An empty PLANE_MSG_ID is how the sender says that no recorded message exists,
+# so it must read exactly as unset: no trailer, no wire proof, nothing disclosed.
+export PLANE_MSG_ID=""
+PLANE_WIRE_SHA256=stale
+run_bot_send "dispatch with an empty plane id" $(sent_frames "dispatch with an empty plane id") 2>"$TMPD/bt-empty.log"
+cat "$CHUNK_DIR"/[0-9]* > "$TMPD/joined"
+r=$(grep -c "⟦plane:" "$TMPD/joined" || true)
+assert_eq "an empty PLANE_MSG_ID appends NO trailer" "0" "$r"
+[ -z "${PLANE_WIRE_SHA256:-}" ] && r=yes || r=no
+assert_eq "an empty PLANE_MSG_ID records NO wire proof" "yes" "$r"
+r=$(grep -c 'not a minted id' "$TMPD/bt-empty.log" || true)
+assert_eq "...and discloses nothing on stderr" "0" "$r"
+assert_eq "...and the send succeeds" "0" "$BOT_SEND_RC"
+unset PLANE_MSG_ID
+
 # A non-minted PLANE_MSG_ID must never inject a newline or a stray glyph — it is
 # refused and disclosed, the send proceeds untagged.
 export PLANE_MSG_ID="not-a-minted-id; rm -rf /"
@@ -1374,6 +1394,16 @@ assert_eq "the refusal says that nothing was sent" "1" "$r"
 # not an authored input hold. The payload disappearing into that queue submits.
 r=$(run_send_rc 'ordinary queued message' $(sent_frames 'ordinary queued message' "$FIXTURES/input-queued-hint.txt" "$FIXTURES/input-queued-hint.txt"))
 assert_eq "queued hint remains writable and is not mistaken for held input" "2 0" "$r"
+# The words of a hint change from release to release, but a hint is always faint.
+# The look under the lock asks for the attributes, so a faint line no list knows
+# is an empty box, and typed text with a faint suggestion behind it is not.
+faint_hint="$TMPD/faint-hint.txt"
+sed $'s/Try ".*"/\033[2mAsk for anything\033[0m/' "$HINT" > "$faint_hint"
+r=$(run_send_rc 'NEW PAYLOAD' $(sent_frames 'NEW PAYLOAD' '' "$faint_hint"))
+assert_eq "a faint hint no list knows: typed and submitted" "2 0" "$r"
+sed $'s/Try ".*"/fix\033[2m typecheck errors\033[0m/' "$HINT" > "$TMPD/typed-then-faint.txt"
+r=$(run_send_rc 'NEW PAYLOAD' "$TMPD/typed-then-faint.txt")
+assert_eq "typed text with a faint suggestion behind it: no keystrokes and definite refusal" "0 4" "$r"
 
 echo "=== a menu on screen refuses every new payload: nothing is typed into it ==="
 # A menu reads typed keys as choices: a digit can choose an option by its number

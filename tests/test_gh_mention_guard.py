@@ -22,7 +22,7 @@ from pathlib import Path
 
 import pytest
 
-from claudlobby.composer import compose_host_bot_handles
+from claudlobby.composer import compose_host_bot_handles, compose_host_mention_allowlist
 from tests.conftest import constructed_env
 from tests.package_fixtures import source_package
 from claudlobby.paths import Paths
@@ -104,6 +104,21 @@ def test_no_fleets_yields_an_empty_but_present_manifest(tmp_path):
     assert out.is_file() and out.read_text() == ""
 
 
+def test_standalone_handles_ignore_unrelated_malformed_allowlist(tmp_path):
+    _host(tmp_path, {"alpha": ["helper"]})
+    with (tmp_path / "local/alpha/fleet.yaml").open("a") as manifest:
+        manifest.write("  github:\n    mention_allowlist: true\n")
+    assert _handles(tmp_path) == ["helper"]
+
+
+def test_standalone_allowlist_ignores_unrelated_malformed_bots(tmp_path):
+    _host(tmp_path, {"alpha": []})
+    (tmp_path / "local/alpha/fleet.yaml").write_text(
+        "fleet:\n  name: alpha\n  bots: true\n  github:\n    mention_allowlist: [reviewer]\n")
+    path = compose_host_mention_allowlist(Paths(root=tmp_path, package=source_package()), output_dir=tmp_path / "out")
+    assert path.read_text().split() == ["reviewer"]
+
+
 # --- the hook itself, for every GitHub server (#3399, 1a) --------------------
 # The guard matched only `mcp__github__`, so the App's `mcp__github-app__*`
 # tools posted mentions untouched. Payloads go in through files, never through
@@ -114,18 +129,22 @@ GITHUB_SERVERS = ["github", "github-app", "plugin_github_github"]
 REWRITTEN_FIELDS = ["body", "title", "commit_message", "message", "comment"]
 
 
-def _guard(tmp_path: Path, payload: dict) -> str:
+def _guard(tmp_path: Path, payload: dict, *, missing_handles=False) -> str:
     handles = tmp_path / "bot-handles"
-    handles.write_text("worker-2\n", encoding="utf-8")
+    if not missing_handles:
+        handles.write_text("worker-1\nworker-2\n", encoding="utf-8")
     request = tmp_path / "payload.json"
     request.write_text(json.dumps(payload), encoding="utf-8")
     env = constructed_env(
         GH_MENTION_HANDLES_FILE=str(handles),
-        GH_MENTION_ALLOWLIST_FILE=str(tmp_path / "no-allowlist"),
+        GH_MENTION_ALLOWLIST_FILE=str(tmp_path / "mention-allowlist"),
         CLAUDLOBBY_ROOT=str(tmp_path),
     )
     with request.open(encoding="utf-8") as stdin:
-        r = subprocess.run(["bash", str(GUARD)], stdin=stdin, capture_output=True, text=True, env=env)
+        r = subprocess.run(
+            ["bash", str(GUARD)], cwd=tmp_path, stdin=stdin,
+            capture_output=True, text=True, env=env,
+        )
     assert r.returncode == 0, r.stderr
     return r.stdout
 
@@ -154,8 +173,7 @@ def test_a_bash_command_naming_a_github_server_is_still_checked_as_bash(tmp_path
     command = 'echo "mcp__github-app__x"; gh issue comment 1 --body "thanks @worker-2"'
     out = _guard(tmp_path, {"tool_name": "Bash", "tool_input": {"command": command}})
     new = json.loads(out)["hookSpecificOutput"]["updatedInput"]["command"]
-    assert "@worker-2" not in new
-    assert "thanks worker-2" in new and "`" not in new
+    assert new == command.replace("@", "")
 
 
 def test_a_server_that_is_not_github_is_left_alone(tmp_path):
@@ -164,3 +182,132 @@ def test_a_server_that_is_not_github_is_left_alone(tmp_path):
         {"tool_name": "mcp__plugin_telegram_telegram__reply", "tool_input": {"text": "@worker-2 see github"}},
     )
     assert out == ""
+
+
+def _bash(command):
+    # Only the hook runs. The command stays in the JSON request, even for file inputs.
+    return {"tool_name": "Bash", "tool_input": {"command": command}}
+
+
+@pytest.mark.parametrize("command", [
+    'gh pr comment 1 --body "thanks @worker-2"',
+    'gh pr comment 1 --body "cc @example-reviewer"',
+    'gh api repos/o/r/issues/1/comments \\\n  -f body="thanks @worker-2"',
+])
+def test_bash_writes_remove_the_sigil_without_adding_backticks(tmp_path, command):
+    result = json.loads(_guard(tmp_path, _bash(command)))
+    assert result["hookSpecificOutput"]["updatedInput"]["command"] == command.replace("@", "")
+
+
+def test_missing_handles_make_no_decision(tmp_path):
+    command = _bash('gh pr comment 1 -b "@worker-2"')
+    assert _guard(tmp_path, command, missing_handles=True) == ""
+
+
+def test_reads_and_telegram_make_no_decision(tmp_path):
+    assert _guard(tmp_path, _bash("gh pr view 1 --json body")) == ""
+    assert _guard(tmp_path, _bash('tg-post.sh "done @worker-2"')) == ""
+
+
+def test_mentions_in_mcp_bodies_obey_the_allowlist_and_closed_fences(tmp_path):
+    (tmp_path / "mention-allowlist").write_text("example-reviewer\n")
+
+    def comment(body):
+        return _guard(tmp_path, {
+            "tool_name": "mcp__github__add_issue_comment",
+            "tool_input": {"owner": "o", "repo": "r", "body": body},
+        })
+
+    assert comment("cc @example-reviewer") == ""
+    assert comment("x\n```\n@worker-2 in a closed fence\n```\ny") == ""
+    for body, expected in [
+        ("@worker-2 and @worker-1 found it", "`worker-2` and `worker-1` found it"),
+        ("see @ExampleReviewer @example-other @444000123", "see `ExampleReviewer` `example-other` `444000123`"),
+        ("a\n```\n@worker-2 after an unclosed fence", "a\n```\n`worker-2` after an unclosed fence"),
+    ]:
+        updated = json.loads(comment(body))["hookSpecificOutput"]["updatedInput"]
+        assert updated["body"] == expected
+
+
+_REVIEW = "gh api -X POST repos/o/r/pulls/1/reviews"
+_COMMENT = "gh api -X POST repos/o/r/issues/1/comments"
+_RELATIVE = f"{_REVIEW} --input review.json"
+_CONTINUED = _REVIEW + " \\\n  --input "
+
+
+@pytest.fixture
+def guard_files(tmp_path):
+    (tmp_path / "sub").mkdir()
+    clean = "ordinary body\nno mentions\n"
+    dirty = "intro\nthanks worker-2 and @example-other\n"
+    for directory, text in [(tmp_path, clean), (tmp_path / "sub", dirty)]:
+        (directory / "body.md").write_text(text)
+        (directory / "review.json").write_text(json.dumps({"event": "COMMENT", "body": text}))
+    (tmp_path / "line.json").write_text(json.dumps({"body": "verdict\n@worker-2 please review\n"}))
+    return tmp_path
+
+
+@pytest.mark.parametrize("command", [
+    'gh issue comment 1 --body-file {root}/body.md',
+    'gh issue comment 1 --body-file "{root}/body.md"',
+    'ls && gh pr comment 1 --body-file body.md',
+    _REVIEW + " --input {root}/review.json",
+    "cd sub && " + _REVIEW + " --input {root}/review.json",
+    _RELATIVE + " --jq .html_url",
+    _CONTINUED + "review.json",
+])
+def test_inspectable_files_without_mentions_pass(guard_files, command):
+    assert _guard(guard_files, _bash(command.format(root=guard_files))) == ""
+
+
+@pytest.mark.parametrize("command", [
+    "gh issue comment 1 --body-file {root}/sub/body.md",
+    "gh issue comment 1 --body-file={root}/sub/body.md",
+    "gh issue comment 1 --notes-file {root}/sub/body.md",
+    'gh issue comment 1 --body-file "{root}/sub/body.md"',
+    "gh issue comment 1 --body-file '{root}/sub/body.md'",
+    'gh issue comment 1 --body-file="{root}/sub/body.md"',
+    'gh api repos/o/r/issues/1/comments -F body=@"{root}/sub/body.md"',
+    "cat x | gh issue comment 1 --body-file -",
+    _REVIEW + " --input {root}/sub/review.json",
+    _COMMENT + " --input {root}/sub/review.json",
+    _REVIEW + " --input={root}/sub/review.json",
+    _REVIEW + " --input {root}/line.json",
+    _REVIEW + " --input {root}/missing.json",
+    "jq -Rs . x.md | " + _COMMENT + " --input -",
+    "jq -Rs . x.md > {root}/review.json; " + _REVIEW + " --input {root}/review.json",
+    "cd sub && " + _REVIEW + " --input {root}/sub/review.json",
+    _REVIEW + " --input sub/review.json",
+    _CONTINUED + "sub/review.json",
+])
+def test_unverifiable_or_mentioning_files_are_refused_without_edits(guard_files, command):
+    files = [*guard_files.rglob("*.md"), *guard_files.rglob("*.json")]
+    before = {p: p.read_bytes() for p in files}
+    response = _guard(guard_files, _bash(command.format(root=guard_files)))
+    assert json.loads(response)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert {p: p.read_bytes() for p in files} == before
+
+
+@pytest.mark.parametrize("command", [
+    "cd sub && " + _RELATIVE,
+    "cd sub && gh pr comment 1 --body-file body.md",
+    "pushd sub && " + _RELATIVE,
+    f"(cd sub && {_RELATIVE})",
+    f"bash -c 'cd sub && {_RELATIVE}'",
+    "source env.sh && " + _RELATIVE,
+    "env -C sub " + _RELATIVE,
+    "ls && " + _RELATIVE,
+    _RELATIVE + " && cd sub",
+])
+def test_uncertain_directory_cannot_use_a_clean_twin(guard_files, command):
+    response = json.loads(_guard(guard_files, _bash(command)))["hookSpecificOutput"]
+    assert response["permissionDecision"] == "deny"
+    assert "absolute path" in response["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("path", ['"$D/review.json"', "~/review.json", "sub/revie*.json", '"$(ls sub/*.json)"'])
+def test_runtime_paths_are_refused_with_a_reason(guard_files, path):
+    response = _guard(guard_files, _bash(f"{_REVIEW} --input {path}"))
+    decision = json.loads(response)["hookSpecificOutput"]
+    assert decision["permissionDecision"] == "deny"
+    assert "built when the command runs" in decision["permissionDecisionReason"]

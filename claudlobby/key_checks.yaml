@@ -31,7 +31,15 @@
 #                 the body of a POST. A key goes in a form only where the
 #                 provider takes it nowhere else.
 #   check.only    {NAME: [address, ...]}: the addresses NAME may hold. The key
-#                 is sent nowhere else.
+#                 is sent nowhere else, and NAME is at fault.
+#   check.instead {NAME: "METHOD URL"}: where a level sets NAME, the key lives
+#                 at that address (a provider run on the fleet's own
+#                 computer), and only this request is made.
+#   check.known   {NAME: [value, ...]}: the values of NAME this row can place.
+#                 Any other names an address the row does not know: the key is
+#                 not sent, and reads unknown.
+#   check.means   what a works answer means, where the request alone could
+#                 be read as more.
 #   check.reads   other values the check needs that no request names.
 #   check.query   graphql only: the query, whose answer must carry data.
 #   check.error, check.codes
@@ -47,7 +55,9 @@
 #   check.rejected, check.lacks_permission
 #                 HTTP statuses that mean the key is not valid, or valid but
 #                 unable to do what the bot needs. Defaults [401] and [403];
-#                 [] where the provider's status alone does not say.
+#                 [] where the provider's status alone does not say. A
+#                 lacks_permission status counts only with a JSON body: any
+#                 other body is no answer from the provider.
 #   check.wrong_value
 #                 {status: NAME}: the key works and NAME is at fault.
 #   check.status_page
@@ -174,8 +184,7 @@ gws:
       # The client signs people in; it reaches no mailbox by itself. So this
       # asks Google to renew a sign-in that does not exist: a client Google
       # accepts is told the sign-in is wrong, and a client it refuses is told
-      # that instead. Each person's own sign-in is a file on this computer,
-      # which the gws-reauth skill tests.
+      # that instead. Each person's own sign-in is not read.
       request: POST https://oauth2.googleapis.com/token
       form:
         client_id: ${GOOGLE_OAUTH_CLIENT_ID}
@@ -186,6 +195,7 @@ gws:
       codes:
         works: [invalid_grant]
         rejected: [invalid_client, unauthorized_client, deleted_client, disabled_client]
+      means: Google accepts the OAuth client. Whether each person is still signed in is not tested
       needs: renew the sign-ins of the people whose mail and calendar the bot reads
 
 homeassistant:
@@ -325,6 +335,12 @@ posthog:
       request:
         US: GET https://us.posthog.com/api/projects/
         EU: GET https://eu.posthog.com/api/projects/
+      # A self-hosted PostHog is given to the bot's server as POSTHOG_BASE_URL
+      # (library/integrations/posthog.md). With no such address, a server
+      # pointed at another proxy than PostHog Cloud's leaves the key's home
+      # unknown.
+      instead: {POSTHOG_BASE_URL: "GET ${POSTHOG_BASE_URL}/api/projects/"}
+      known: {POSTHOG_HOST: [mcp.posthog.com, mcp-eu.posthog.com]}
       send: {Authorization: "Bearer ${POSTHOG_API_KEY}"}
       # PostHog also answers 403 for reasons other than a missing scope, such
       # as a key limited to some projects, which its pages do not describe.

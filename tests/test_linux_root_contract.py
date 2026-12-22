@@ -838,11 +838,11 @@ TOOLS = {
         "cp", "curl", "cut", "date", "df", "dirname", "du", "find", "grep", "head", "hostname", "id", "journalctl",
         "ln", "locale", "ls", "md5sum", "mkdir", "mktemp", "mv", "od", "openssl", "pgrep", "ps", "python3",
         "readlink", "rm", "rmdir", "sed", "seq", "sha256sum", "sleep", "sort", "stat", "sysctl", "systemctl",
-        "systemd-run", "tail", "tailscale", "tee", "touch", "tr", "uname", "uniq", "uptime", "wc")},
+        "systemd-run", "tail", "tee", "touch", "tr", "uname", "uniq", "uptime", "wc")},
     **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/plutil", "/usr/sbin/lsof", "gtimeout", "launchctl",
-                                   "md5", "open", "pagesize", "shasum", "sw_vers", "vm_stat")},
+                                   "md5", "pagesize", "shasum", "sw_vers", "vm_stat")},
     **{name: "user" for name in ("claude", "claudron", "npm", "npx", "uv")},
-    "bwrap": "refuses", "xdg-open": "refuses",
+    "bwrap": "refuses",
     "vcgencmd": "hardware",
     "ssh": "operator",
 }
@@ -877,7 +877,7 @@ UNRESOLVED = {
     "claudlobby/canary.py": 2,  # the canary installation's own Claudlobby launcher, not a tool root installs
     "claudlobby/commands/core.py": 1, "claudlobby/commands/host_github_app.py": 2,
     "claudlobby/commands/host_owner.py": 1, "claudlobby/commands/host_owner_setup.py": 5,
-    "claudlobby/commands/lessons_migrate.py": 1, "claudlobby/commands/plane.py": 2,
+    "claudlobby/commands/lessons_migrate.py": 1,
     "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1, "claudlobby/composer.py": 1,
     "claudlobby/conformance.py": 1, "claudlobby/doctor.py": 1,
     "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1,
@@ -886,7 +886,7 @@ UNRESOLVED = {
     "claudlobby/installation.py": 8,  # inspection reads through the same Git supplied by the card
     # openssl, found on a fixed search path, and gh, as check_fleet is handed it
     "claudlobby/key_checks.py": 2,
-    "claudlobby/mcp_packages.py": 1, "claudlobby/plane/owner_connector_observation.py": 1,
+    "claudlobby/mcp_packages.py": 1,
     "claudlobby/plane/owner_ingress.py": 1, "claudlobby/plane/provider_signin.py": 1,
     "claudlobby/plane/sampler.py": 1, "claudlobby/repo_pull_operations.py": 1,
     "claudlobby/setup_observations.py": 1,
@@ -900,8 +900,9 @@ SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/keepalive-all.sh": ["$KEEPALIVE"],
     "claudlobby/_runtime_scripts/keepalive.sh": ["$pidf"],
     "claudlobby/_runtime_scripts/lib-common.sh": [
-        "$@", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON", "$_TMUX_BIN", "$bin", "$claude_bin", "$notify_fn",
-        "$p", "$profile", "$py", "$python"],
+        "$@", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON", "$_TMUX_BIN", "$bin", "$claude_bin",
+        "$fd",  # job_observation redirects printf to this numeric file descriptor.
+        "$notify_fn", "$p", "$profile", "$py", "$python"],
     "claudlobby/_runtime_scripts/log-rotate-fleet.sh": ["$ROTATE"],
     "claudlobby/_runtime_scripts/mint-github-token.sh": ["$HELPER"],
     "claudlobby/_runtime_scripts/notify-behind.sh": ["$CLAUDLOBBY_CLI"],
@@ -1062,7 +1063,6 @@ def test_the_relay_target_is_where_core_binds_its_owner_socket():
     from claudlobby.commands.owner_setup_consent import BROWSER_FAMILY
     setup = (ROOT / "claudlobby/commands/host_owner_setup.py").read_text()
     assert tail == "/" + BROWSER_FAMILY + "/data/state/owner/owner.sock"
-    assert f'Path.home() / "{tail[1:]}"' in setup
     sockets = re.findall(r'args\.socket = paths\.root / "([^"]+)"', setup)
     assert sockets and set(sockets) == {"state/owner/owner.sock"}
     for path in (ROOT / "claudlobby").rglob("*"):
@@ -1071,9 +1071,9 @@ def test_the_relay_target_is_where_core_binds_its_owner_socket():
                 assert "/" + BROWSER_FAMILY + "/" + found.split("claudlobby-browser/", 1)[1] == tail, path
 
 
-def test_core_accepts_the_command_the_trial_entry_unit_runs(monkeypatch):
-    """Root writes the read entry's unit with an ExecStart that runs installed core:
-    core's own CLI must accept it, at the installation's own CLI path."""
+def test_core_refuses_the_command_the_retired_entry_unit_runs(monkeypatch):
+    """The sealed leaf still holds the read entry's unit, so a computer that finished root setup is
+    asked for nothing. Core no longer has the command the unit runs: it refuses before any dispatch."""
     from claudlobby.__main__ import main
     from claudlobby.commands import _host_owner_parsers
     from claudlobby.commands.owner_setup_consent import BROWSER_FAMILY
@@ -1086,8 +1086,7 @@ def test_core_accepts_the_command_the_trial_entry_unit_runs(monkeypatch):
     assert argv[0] == "/home/claudlobby/" + BROWSER_FAMILY + "/install/bin/claudlobby"
     seen = []
     monkeypatch.setattr(_host_owner_parsers, "_dispatch", lambda args: seen.append(args) or 0)
-    assert main(argv[1:]) == 0
-    (args,) = seen
-    assert (args.owner_action, str(args.config), str(args.socket)) == (
-        "serve-workspace-read-entry", "/home/claudlobby/" + BROWSER_FAMILY + "/data/state/owner/workspace-read-entry.json",
-        "/run/claudlobby-workspace-read-entry/entry.sock")
+    assert argv[1:4] == ["host", "owner", "serve-workspace-read-entry"]
+    with pytest.raises(SystemExit) as refused:
+        main(argv[1:])
+    assert refused.value.code == 2 and not seen

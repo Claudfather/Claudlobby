@@ -82,9 +82,38 @@ the work. `worker` reports the verified native state. `automatic` is true
 only for a live entered worker within the applicable limit. `wait` identifies
 the current blocker. `units` breaks completions into bots and other units,
 excluding failed restores. `schedules.success_after_restore` stays null
-until actual job outcomes are known. `record_written_at` is separate from
+because some schedules have no work signal. `record_written_at` is separate from
 `last_progress_at`, `since_unit_s` and `stage_inactive_s`. Missing timings
 are null. `omitted` counts private health errors when available.
+
+After a healthy update, CLI progress can include `schedules.jobs`. For each
+supported job, `expected` counts enrolled fleets. `verified` counts complete
+results in the latest recorded checks since restore. For example,
+`keepalive 1/2` means one of two fleets has verified checks. Inspect the
+other fleet at the next scheduled run. A continuation can verify new work
+after restore even if the earlier pause duration remains unknown. Never
+trigger a catch-up from this display.
+
+* Keepalive requires a verdict for every member except a verified, unchanged
+  stop with no installed unit. Pulse names each published service, and a
+  stopped verdict requires the same proof. A stop file alone can suppress
+  an alert but cannot verify work. Other members require successful session
+  and pane reads. A failed tmux lookup cannot distinguish a missing session
+  from a refused query. Pulse must finish its overdue, failed-unit and
+  critical-event reads. A refused task escalation, idle-worker or browser scan also leaves
+  the sweep unverified. An observed service fault can still count as work.
+* Session export checks every member, including stopped ones. It needs
+  acknowledged committed or duplicate output. `empty` counts complete polls
+  without output. Skips, refusals and spooled work remain unverified.
+
+Each supported job clears its previous observation before recording a new
+tick. Counts can drop while a tick runs or if storage fills up. If the state
+directory becomes read-only, the last recorded check can outlive newer
+invocations. An incomplete tick, an older launcher or missing evidence
+cannot establish success. These observations
+show work under the published settings. They do not establish what triggered
+the invocation, when the next tick is due or whether a bot is healthy.
+Browser v2 retains its existing aggregate fields.
 
 The optional `coverage` object describes the current request. Its `fenced_at`
 marks the save that first fences native starts, which can precede dispatch.
@@ -143,23 +172,21 @@ the earlier status protocol until they opt in.
 
 ### Change a team or member mission
 
-1. In the enrolled owner Plane, select a launched team and open **Team settings**. A workspace
-   opened from the website shows no Team settings: the website's road carries no instruction
-   edit. Choose **Whole team** for the mission shared by every member, or choose any member,
+1. Choose the whole team, for the mission shared by every member, or any one member,
    including a manager. The list comes from the team's host declaration.
    On the host, `claudlobby --fleet sample config mission read --team --json` shows the shared
    mission and available targets. Use your team's name in place of `sample`. To edit one member,
    replace `--team` with `--bot MEMBER_NAME` on read, preview and recompose. Older commands
    without a selector still address the engineer when present. Otherwise a read lists the
    available targets and the shared mission. Choose the target explicitly before writing.
-2. Enter the proposed mission and choose **Preview**. Check the old and new text, the bots
+2. Preview the proposed mission. Check the old and new text, the bots
    whose instructions change on restart, and the enrolled bots the host update may pause
-   and restore. Closing the preview leaves the declaration and the running fleet alone.
-   For the same preview on the host, run
+   and restore. A preview leaves the declaration and the running fleet alone.
+   Run
    `claudlobby --fleet sample config mission preview --team --mission "Review sample results" --json`.
-3. Choose **Recompose** to accept that review. A persistent foreground `host owner serve`
+3. Recompose to accept that review. A persistent foreground `host owner serve`
    holds the runtime open. Stop that server before using the CLI to preview and recompose,
-   or use the enrolled owner service. In the CLI, pass the same text and the two values
+   or use the enrolled owner service. Pass the same text and the two values
    returned in the preview’s `data` object.
 
    ```sh
@@ -169,26 +196,25 @@ the earlier status protocol until they opt in.
    ```
 
    Preview and accept through the same authorized session or CLI. If the host reports a
-   later edit or a change in approval, reopen the field and review the current values
-   before applying. Reopen Team settings in the same browser, team, and workspace to
-   retrieve the original operation. Reapproving the same paired owner and actor in that
+   later edit or a change in approval, read again and review the current values
+   before applying. Reapproving the same paired owner and actor in that
    workspace preserves access to its receipts. A `refused` receipt is final. Resolve the
    reported edit and start a fresh preview.
-   **Check operation status** reads its phase and publication result. The CLI accepts
+   `config mission status` reads its phase and publication result, and accepts
    the same operation ID during cutover.
 4. After the host reports `done` and `config_committed` with no failed stage or health errors,
-   reopen the field. In a canary, compare the authored declaration with its pre-edit copy
+   read the mission again. In a canary, compare the authored declaration with its pre-edit copy
    and inspect the published `CLAUDE.md` for each member listed in the preview. A shared mission
    reaches every member on their next session. A personal mission changes only that member's
    instructions. The manager's longer charter in `mission_file` stays intact.
 
-Mission editing is available on the local Plane served by the computer itself and on the
-command line (`claudlobby config mission ...`). The website's connections, both the HTTPS
-connection and the SSH carrier, accept messages and reads only: they refuse every
-`mission-*` operation with 403 even when a grant exists, until the workspace carries
+Mission editing is available on the command line (`claudlobby config mission ...`) and
+through the computer's direct owner API, which needs a grant. The website's connections,
+both the HTTPS connection and the SSH carrier, accept messages and reads only: they refuse
+every `mission-*` operation with 403 even when a grant exists, until the workspace carries
 instruction edits as runs the person confirms one at a time.
 
-For the local Plane, pair the owner and grant mission editing for the team at the host terminal:
+For the direct owner API, grant mission editing for the team at the host terminal:
 
 ```sh
 claudlobby host owner allow-mission --target-fleet sample --actor human:sample
@@ -199,18 +225,18 @@ Use an existing human actor, or add `--register-actor` to review first-contact r
 the same approval command to enable all missions. This retires earlier previews. To withdraw it, run
 `claudlobby host owner revoke-mission --fleet-uid "$fleet_uid"`.
 
-The local Plane offers four operations: `mission-read`, `mission-preview`,
-`mission-recompose` and `mission-status`. Open the picker with a read targeting `team`. A full
-grant returns the shared mission and available `targets`. Send the same `target` (`team` or
-`bot:MEMBER_NAME`) on read, preview and recompose. A member named `team` is distinct from the
-shared mission. A read without a selector keeps the original engineer response. If initial
-discovery is denied, the form tries that legacy read for owners with an older grant. It never
-retries a write with a different target. Status takes only the room and original request ID.
+It has four operations: `mission-read`, `mission-preview`, `mission-recompose` and
+`mission-status`. Start with a read targeting `team`. A full grant returns the shared mission
+and available `targets`. Send the same `target` (`team` or `bot:MEMBER_NAME`) on read, preview
+and recompose. A member named `team` is distinct from the shared mission. A read without a
+selector keeps the original engineer response, for owners with an older grant. Never retry a
+write with a different target. Status takes only the room and original request ID.
 
 ### While an update runs
 
 Once an update is prepared, its fence turns new native starts away, and the updater waits for the work it admitted before that.
 
+- **Each unfinished run still reports its failure.** The host alert can also count distinct schedules the updater confirmed quiet during a planned pause. The first count covers only schedules with matching stop evidence at that point. Once the carrier accepts that summary and the updater saves its receipt, later alerts for the same request omit the count. A failed send or an unsaved receipt can leave the summary eligible to repeat. The count says nothing about a particular missed run or current availability. Check the next scheduled runs after recovery. Independent job and monitor alerts continue as usual.
 - **A scheduled job that meets the fence skips its tick.** It prints `claudlobby: skipped UNIT: native startup is fenced while the update quiesces consumers` and exits 0, so its `OnFailure=` alert never starts. A resident unit exits 75 and still reads as failed. The native shell that `keepalive.sh` and `start-bot.sh` use exits 75 too, which `keepalive-all.sh` logs as a pause. Maintenance, a busy runtime lock and an unreadable update record still exit 6 (#2741).
 - **The updater waits for readers of the runtime lock.** At both of its gates, before it quiesces consumers and before the cutover, it tries every 50 ms and takes the first free moment. After 300 s it posts one notice to the alert chat naming up to three holders as `<unit> (<command> pid <n>, running <s> s)`, and how many more, and goes on waiting: nothing needs running. From then on, `host update status` shows them all as `runtime_wait`. After 6 hours it refuses, naming them, and `host update continue` starts a fresh wait. Each wait, taken or refused, leaves a row in `runtime_waits` (#2739).
 - **A drift found at the stop says what clears it.** A timer, or a service that is not a bot, that has only gone down to inactive since the update was prepared passes (a timer that has failed, too), and the restore brings it back as it was frozen. Any other drift refuses with `native state drifted before stop: KEY was "SAVED" when this update was prepared and reads "OBSERVED" now.`, then the step that clears it and `then run claudlobby host update continue`. On Linux the step is a `systemctl --user` command (`enable`, `disable`, `disable --runtime`, `unmask`, `unmask --runtime`, `reset-failed` or `stop`) where one is known to work under the fence; otherwise it is `Put KEY back to "SAVED"`. A bot whose unit read active when the update was prepared and no longer does cannot start under the fence, and its refusal says no command clears it (#2743).
@@ -698,15 +724,12 @@ one stamp, `FLEET_MANIFEST_SHA256`, and nothing volatile, because `diff`
 compares `bot.conf` as exact text and a timestamp there would read as permanent
 drift on every bot.
 
-Two rungs read that record:
+One rung reads that record:
 
 - `claudlobby --fleet <name> host doctor` → `manifest-provenance`: **warns** when the
   manifest on disk differs from what the running fleet was composed from, and
-  names the restart step above.
-- `claudlobby --fleet <name> config diff` prints one line first: `manifest: unchanged
-  since compose (<when>)`, or `manifest: CHANGED`. Without it, a diff body
-  cannot say whether the *runtime* drifted or the *inputs* moved — they look
-  identical.
+  names the restart step above. (`config diff` does not read it: it compares
+  the owned generated outputs with the disk and says nothing about the inputs.)
 
 `generate` also warns, loudly, when it composes from a checkout that is
 mid-operation or off its default branch: those are the two states in which the
@@ -727,8 +750,8 @@ that state is still present when `generate` runs**:
 | vault wedges → `generate` runs → operator investigates | **Yes.** The compose is flagged `interrupted` / off-branch, and `doctor` says so afterwards. This is the shape of the outage this exists for — that stopped rebase persisted for twelve days, so every compose in the window is flagged. |
 | vault wedges → operator repairs it (`git rebase --abort` is the reflex) → `generate` runs | **No.** The clean compose records a clean state, overwrites the evidence, and a still-wrong manifest is indistinguishable from a legitimate edit. |
 
-**What still answers after that window** is the change attribution `doctor` and
-`diff` print when the manifest has moved, which asks the tree as it is *now*:
+**What still answers after that window** is the change attribution `doctor`
+prints when the manifest has moved, which asks the tree as it is *now*:
 
 - *"the input is modified in the working tree"* — an uncommitted local edit.
 - *"the input matches its committed state"* — the content arrived **through

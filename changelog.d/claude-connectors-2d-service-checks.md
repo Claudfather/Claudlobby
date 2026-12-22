@@ -10,13 +10,15 @@ permission, or reaches nothing, reads "lacks permission". No test writes, sends
 a message, spends money or starts a query warehouse.
 
 - PostHog is asked in both of its regions. The one that accepts the key settles
-  the region.
+  the region. A self-hosted PostHog, set as `POSTHOG_BASE_URL`, is asked at that
+  address alone. A server pointed at a proxy other than PostHog Cloud's reads
+  "unknown", and the key is not sent.
 - A private key (Google's service accounts, Snowflake's users) signs here with
   `openssl` and is never sent.
 - A Snowflake bot needs either `SNOWFLAKE_PRIVATE_KEY_PATH` or
   `SNOWFLAKE_PRIVATE_KEY`. The one it does not use no longer reads "missing".
 - Google Workspace's client ID and secret are tested. Each person's own sign-in
-  is not.
+  is not, and a passing answer says so.
 - Modal's two keys still read "Not checked", now with the reason: Modal
   publishes no web API that reads a token.
 

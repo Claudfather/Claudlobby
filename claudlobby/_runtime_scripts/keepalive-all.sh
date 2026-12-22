@@ -138,6 +138,7 @@ if [ "$attempted" -eq 0 ]; then
     : # No admitted bot was observed; preserve any previous fault marker.
 elif [ -z "$paused" ]; then
     debounce_clear "$CLAUDLOBBY_ROOT/state" "$alert_name" "failed"
+    job_observation done
 else
     echo "$TS PAUSED — a host update's fence turned away: $paused" >>"$LOG"
 fi

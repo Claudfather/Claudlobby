@@ -11,182 +11,26 @@ touched.
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
-import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
 from claudlobby import key_checks as kc
+from claudlobby.composer import _GH_APP_SHIM
 from claudlobby.config import (BotConfig, FleetConfig, FleetPulseConfig, GitProject,
                                GithubAppConfig, TelegramConfig)
-from tests.fixtures.provider_status import PAGES
+from tests.fixtures.fake_provider import Estate, Fake, decl, endpoints, fake, table  # noqa: F401
 
 MARK = "LEAKMARK7f3a9c"
 PAT = f"ghp_{MARK}000000000000000000"
 TG = f"123456:{MARK}AAAAAAAAAAAAAAAAAAAA"
-
-
-# ----------------------------------------------------------------------
-# The fake provider
-# ----------------------------------------------------------------------
-
-
-@dataclass
-class Seen:
-    method: str
-    path: str
-    headers: dict
-    body: bytes
-
-
-@dataclass
-class Fake:
-    base: str = ""
-    routes: list = field(default_factory=list)
-    seen: list = field(default_factory=list)
-
-    def on(self, method: str, pattern: str, status: int = 200, body=None, headers=None, fn=None):
-        """Answer requests whose path (query included) fully matches ``pattern``;
-        the newest route wins."""
-        self.routes.insert(0, (method, re.compile(pattern),
-                               fn or (lambda req: (status, headers or {}, body))))
-
-    def page(self, path: str, name: str):
-        self.on("GET", re.escape(path), body=json.loads((PAGES / f"{name}.json").read_text()))
-
-    def answer(self, req: Seen):
-        self.seen.append(req)
-        for method, rx, fn in self.routes:
-            if method == req.method and rx.fullmatch(req.path):
-                return fn(req)
-        return 418, {}, {"unrouted": req.path}
-
-    def count(self, pattern: str) -> int:
-        return sum(1 for s in self.seen if re.fullmatch(pattern, s.path))
-
-
-@pytest.fixture
-def fake():
-    state = Fake()
-
-    class Handler(BaseHTTPRequestHandler):
-        def _serve(self):
-            length = int(self.headers.get("Content-Length") or 0)
-            req = Seen(self.command, self.path, {k.lower(): v for k, v in self.headers.items()},
-                       self.rfile.read(length) if length else b"")
-            status, headers, body = state.answer(req)
-            data = body if isinstance(body, bytes) else (
-                body.encode() if isinstance(body, str) else json.dumps(body).encode())
-            self.send_response(status)
-            for k, v in headers.items():
-                self.send_header(k, v)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-        do_GET = do_POST = _serve
-
-        def log_message(self, *args):
-            pass
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    state.base = f"http://127.0.0.1:{server.server_address[1]}"
-    # GitHub's status page reads operational unless a case says otherwise.
-    state.page("/ghstatus", "github-operational")
-    yield state
-    server.shutdown()
-    server.server_close()
-
-
-def endpoints(fake: Fake) -> kc.Endpoints:
-    return kc.Endpoints(github=f"{fake.base}/gh", github_status=f"{fake.base}/ghstatus",
-                        telegram=f"{fake.base}/tg")
-
-
-def table(fake: Fake) -> dict:
-    """The shipped GitHub rows, and two rows of the kinds every other service
-    uses, pointed at the fake."""
-    rows = kc.load_table()
-    rows["railway"] = {"RAILWAY_TOKEN": kc.Row("railway", "RAILWAY_TOKEN", False, {
-        "kind": "graphql", "request": f"POST {fake.base}/railway/graphql",
-        "send": {"Authorization": "Bearer ${RAILWAY_TOKEN}"}, "query": "query{me{email}}",
-        "status_page": {"url": f"{fake.base}/railwaystatus", "component": "API"}})}
-    rows["example"] = {"TOKEN": kc.Row("example", "TOKEN", False, {
-        "kind": "http", "request": f"GET {fake.base}/example/projects/${{PROJECT}}",
-        "send": {"Authorization": "Bearer ${TOKEN}"}, "rejected": [401], "lacks_permission": [403],
-        "wrong_value": {404: "PROJECT"}})}
-    rows["linear"] = {"API_KEY": kc.Row("linear", "API_KEY", True, {
-        "kind": "http", "request": f"GET {fake.base}/linear/viewer",
-        "send": {"Authorization": "${API_KEY}"}})}
-    return rows
-
-
-# ----------------------------------------------------------------------
-# A fleet, its declarations and its levels
-# ----------------------------------------------------------------------
-
-
-def decl(name, origin, *, secret=True, instance=None):
-    return SimpleNamespace(name=name, canonical_name=name, origin=origin, secret=secret,
-                           instance=instance, default_tier="fleet", description="", source=None)
-
-
-def bot(bot_id, *, telegram=False, handle=None, token_env=None, chat=None, env=None,
-        projects=(), github_app=None):
-    return BotConfig(bot_id=bot_id, name=bot_id, expertise=["x"],
-                     channels=["telegram"] if telegram else [],
-                     telegram=TelegramConfig(handle=handle, token_env=token_env, chat_id=chat),
-                     env=dict(env or {}), github_app=github_app,
-                     **({"projects": list(projects)} if projects else {}))
-
-
-class Estate:
-    def __init__(self, fake: Fake, tmp_path: Path, monkeypatch):
-        self.fake = fake
-        self.home = tmp_path / "home"
-        self.home.mkdir()
-        monkeypatch.setenv("HOME", str(self.home))
-        self.bots: dict[str, BotConfig] = {}
-        self.needs: dict[str, list] = {}
-        self.levels: dict[str, dict[str, tuple[str, str]]] = {}
-        self.chat = None
-        self.pulse = None
-        self.table = None
-        monkeypatch.setattr("claudlobby.credentials.declared_by_bot",
-                            lambda name, b, paths: list(self.needs.get(name, [])))
-
-    def add(self, bot_id, *needs, levels=None, **kwargs):
-        self.bots[bot_id] = bot(bot_id, **kwargs)
-        self.needs[bot_id] = list(needs)
-        self.levels[bot_id] = dict(levels or {})
-        return self
-
-    def channel(self, handle, token):
-        directory = self.home / ".claude/channels" / f"telegram-{handle}"
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / ".env").write_text(f"TELEGRAM_BOT_TOKEN={token}\n")
-
-    def resolve(self, paths, *, bot_name, fleet_name):
-        return {name: SimpleNamespace(name=name, value=value, tier=tier)
-                for name, (value, tier) in self.levels[bot_name].items()}
-
-    def check(self, gh=None, **kwargs) -> kc.FleetCheck:
-        manager = "manager" if "manager" in self.bots else sorted(self.bots)[0]
-        fleet = FleetConfig(name="f", manager=manager, service_prefix="t", bots=self.bots,
-                            telegram_group_chat_id=self.chat, fleet_pulse=self.pulse)
-        return kc.check_fleet(SimpleNamespace(), fleet, endpoints=endpoints(self.fake),
-                              table=self.table or table(self.fake), resolve=self.resolve, gh=gh,
-                              **kwargs)
 
 
 @pytest.fixture
@@ -248,6 +92,29 @@ class TestSixResults:
                                table=rows, resolve=estate.resolve, gh=None)
         answer = one(found, "RAILWAY_TOKEN")
         assert answer.result == "no_answer" and "URLError" in answer.detail
+
+    @pytest.mark.parametrize("broken", [
+        {"kind": "http"},
+        {"kind": "http", "request": "GET http://127.0.0.1:9/x", "status_page": {"component": "API"}},
+        {"kind": "http", "request": "GET http://[bad/x"},
+    ])
+    def test_a_row_that_cannot_be_read_fails_only_its_own_key(self, estate, fake, broken):
+        fake.on("POST", "/railway/graphql", body={"data": {"me": {"email": "x"}}})
+        rows = table(fake)
+        rows["example"] = {"TOKEN": kc.Row("example", "TOKEN", False, broken)}
+        estate.table = rows
+        estate.add("manager", RAILWAY, decl("TOKEN", "integration/example"),
+                   levels={"RAILWAY_TOKEN": ("tok-123456", "fleet"), "TOKEN": ("tok-abcdef", "fleet")})
+        found = estate.check()
+        assert one(found, "RAILWAY_TOKEN").result == "works"
+        answer = one(found, "TOKEN")
+        assert answer.checked and answer.result in {"unknown", "no_answer"}
+
+    @pytest.mark.parametrize("page", [{"component": "API"}, "https://status.example",
+                                      {"url": "https://[bad"}, None])
+    def test_a_row_names_its_address_even_when_its_status_page_cannot_be_read(self, page):
+        assert kc._row_hosts({"request": "GET http://api.example/x", "status_page": page},
+                             {}) == ("api.example",)
 
     def test_a_request_that_outlasts_its_timeout_is_no_answer(self, estate, fake, monkeypatch):
         monkeypatch.setattr(kc, "TIMEOUT_S", 0.3)
@@ -496,6 +363,14 @@ class TestGithubApp:
         github_app(fake, pub, tmp_path)
         needs, levels = app_needs(key)
         estate.add("manager", *needs, levels=levels)
+        # The plan's pairs are the job's grouping: the ID and installation
+        # are the private key's (``part_of``), so they are not pairs of their own.
+        fleet = FleetConfig(name="f", manager="manager", service_prefix="t", bots=estate.bots)
+        keys = {key for _bot, key in kc.plan_fleet(
+            SimpleNamespace(), fleet, endpoints=endpoints(fake), table=table(fake),
+            resolve=estate.resolve, gh=None).pairs}
+        assert "GITHUB_APP_PRIVATE_KEY_PATH" in keys
+        assert not keys & {"GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID"}
         found = estate.check()
         main = one(found, "GITHUB_APP_PRIVATE_KEY_PATH")
         assert main.result == "works" and "reaches 3 repositories" in main.detail
@@ -627,6 +502,29 @@ class TestGhSignIn:
                    github_app=GithubAppConfig())
         assert not [r for r in estate.check(gh=gh_stub(tmp_path, out=PAT)).results
                     if r.key == kc.SIGN_IN]
+
+    def test_only_the_computers_sign_in_is_sent(self, estate, fake, tmp_path, monkeypatch):
+        """#1377, for `host credentials check` and `host doctor --live` alike: a token
+        or a gh profile only in the caller's shell, and a bot's own tools/gh first on
+        PATH, are not the computer's sign-in, and none of them reaches GitHub."""
+        tools = tmp_path / "a-fleet-kept-anywhere/runtime/bots/manager/tools"
+        wrapper = "\n".join([*_GH_APP_SHIM.splitlines()[:2], "echo ghs_the_bots_own_login"])
+        installed = tmp_path / "an-unusual-folder"
+        shell = "$GH_CONFIG_DIR$GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN"
+        for folder, text in ((tools, wrapper), (installed, (
+                f'#!/bin/sh\n[ -z "{shell}" ] && echo {PAT} || echo ghp_from_the_shell'))):
+            folder.mkdir(parents=True)
+            (folder / "gh").write_text(text + "\n")
+            (folder / "gh").chmod(0o755)
+        monkeypatch.setenv("PATH", os.pathsep.join([str(tools), str(installed), os.environ["PATH"]]))
+        for name in ("GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+                     "GITHUB_ENTERPRISE_TOKEN"):
+            monkeypatch.setenv(name, "only-in-the-shell")
+        fake.on("GET", r"/gh/user/repos\?per_page=1", body=[{"id": 1}])
+        self.project_bot(estate)
+        assert one(estate.check(gh=kc._FIND), kc.SIGN_IN).result == "works"
+        assert [r.headers["authorization"] for r in fake.seen if r.path.startswith("/gh/")] == [
+            f"Bearer {PAT}"]
 
 
 def test_without_gh_no_sign_in_is_checked_and_the_keys_still_are(estate, fake, tmp_path, monkeypatch):
@@ -765,10 +663,80 @@ class TestAlertChat:
         estate.add("manager", telegram=True, token_env="M_TG", levels={"M_TG": (TG, "fleet")})
         assert estate.check().route.answer.detail == "no bot in the alert chat has a working Telegram token"
 
+    def test_a_chat_whose_every_token_got_no_answer_is_no_answer(self, estate, fake):
+        """An outage says nothing of the tokens, so it says nothing of the chat."""
+        fake.on("GET", r"/tg/bot.+/getMe", status=502, body={"ok": False, "error_code": 502})
+        estate.chat = self.CHAT
+        estate.add("manager", telegram=True, token_env="M_TG", levels={"M_TG": (TG, "fleet")})
+        estate.add("worker", telegram=True, token_env="W_TG", levels={"W_TG": (TG + "worker", "fleet")})
+        found = estate.check()
+        assert found.route.sender is None
+        assert found.route.answer == kc.Answer(
+            "no_answer", "no bot in the alert chat has a Telegram token that could be confirmed; "
+                         "manager: getMe: error_code 502")
+        assert not one(found, kc.ALERT_CHAT).failing
+
+    def test_a_token_without_an_answer_beside_a_refused_one_is_no_answer(self, estate, fake):
+        telegram(fake, {})
+        fake.on("GET", rf"/tg/bot{TG}worker/getMe", status=502, body={"ok": False, "error_code": 502})
+        estate.chat = self.CHAT
+        estate.add("manager", telegram=True, token_env="M_TG", levels={"M_TG": (TG, "fleet")})
+        estate.add("worker", telegram=True, token_env="W_TG", levels={"W_TG": (TG + "worker", "fleet")})
+        found = estate.check()
+        assert one(found, "M_TG").result == "rejected"
+        assert found.route.answer.result == "no_answer"
+        assert found.route.answer.detail.endswith("; worker: getMe: error_code 502")
+
+    def test_a_channel_file_that_cannot_be_read_beside_a_refused_token_is_unknown(self, estate, fake):
+        telegram(fake, {})
+        estate.chat = self.CHAT
+        estate.add("manager", telegram=True, token_env="M_TG", levels={"M_TG": (TG, "fleet")})
+        estate.add("worker", telegram=True)
+        estate.channel("worker", TG)
+        (estate.home / ".claude/channels/telegram-worker/.env").write_bytes(b"\xff\xfe\n")
+        answer = estate.check().route.answer
+        assert answer.result == "unknown" and "; worker: " in answer.detail
+        assert answer.detail.endswith("the channel's own .env cannot be read")
+
+    def test_a_run_with_no_answers_opens_no_problem_and_ends_none(self, estate, fake):
+        from claudlobby import key_problems as kp
+
+        fake.on("GET", r"/tg/bot.+/getMe", status=502, body={"ok": False, "error_code": 502})
+        estate.chat = self.CHAT
+        estate.add("manager", telegram=True, token_env="M_TG", levels={"M_TG": (TG, "fleet")})
+        groups = kp.group_results(estate.check().results)
+        before, now = (datetime(2026, 12, day, tzinfo=timezone.utc) for day in (1, 3))
+        chat = f"{kc.ALERT_CHAT}@computer"
+        first_run = kp.Record({}, {}, {}, {})
+        assert kp.decide(groups, first_run, now, "f") == []
+        open_already = kp.Record({chat: kp.Episode(before, 0)}, {}, {chat: now}, {})
+        assert kp.decide(groups, open_already, now, "f") == []
+
     def test_a_fleet_with_no_chat_has_no_route(self, estate):
         estate.add("manager")
         found = estate.check()
         assert found.route is None and not [r for r in found.results if r.key == kc.ALERT_CHAT]
+
+    def test_the_alert_chats_address_is_named_before_it_is_asked(self, estate, fake, tmp_path):
+        """#1377: the manager's tier pair, with no channel bot whose own check
+        would name Telegram, is among the addresses a plan names before its
+        run asks Telegram about the chat."""
+        state = tmp_path / "telegram-m_bot"
+        state.mkdir()
+        (state / ".env").write_text(f"TELEGRAM_BOT_TOKEN={TG}\n")
+        telegram(fake, {TG: "m_bot"}, {TG: {self.CHAT}})
+        estate.add("manager", levels={"TELEGRAM_GROUP_CHAT_ID": (self.CHAT, "fleet"),
+                                      "TELEGRAM_STATE_DIR": (str(state), "fleet")})
+        fleet = FleetConfig(name="f", manager="manager", service_prefix="t", bots=estate.bots)
+        plan = kc.plan_fleet(SimpleNamespace(), fleet, endpoints=endpoints(fake), table=table(fake),
+                             resolve=estate.resolve, gh=None)
+        assert plan.targets == [] and not plan.answers_nothing
+        assert plan.pairs == {("manager", kc.ALERT_CHAT)}
+        assert plan.hosts == (fake.base.removeprefix("http://"),) and fake.seen == []
+        found = plan.run()
+        assert (found.route.source, found.route.answer.result) == ("tiers", "works")
+        assert {(r.bot, r.key) for r in found.results} == plan.pairs
+        assert fake.count(r"/tg/bot.+/getChat") == 1
 
 
 # ----------------------------------------------------------------------
@@ -809,7 +777,7 @@ def test_a_marked_fake_key_appears_in_no_result_record_or_argument(estate, fake,
 def test_declarations_that_cannot_be_read_stop_the_check(estate, monkeypatch):
     from claudlobby.credentials import DeclarationsUnreadable
 
-    def unreadable(name, b, paths):
+    def unreadable(name, b, paths, **_):
         raise DeclarationsUnreadable(name, OSError("library/mcp/github.json cannot be read"))
 
     monkeypatch.setattr("claudlobby.credentials.declared_by_bot", unreadable)
@@ -1051,3 +1019,40 @@ def test_the_key_check_and_the_reconcile_read_one_walk(fake, library_paths, rost
                            resolve=lambda paths, **kwargs: {}, gh=None)
     assert {(r.bot, r.key) for r in found.results} == counted and counted
     assert {r.result for r in found.results} == {"missing"} and fake.seen == []
+
+
+def test_a_projects_declared_key_is_in_the_one_walk(fake, library_paths):
+    """#2489: a key a project declares (`validation.preview.bypass_env`) is a
+    surface of the one walk, so the key check lists it for exactly the bots
+    the reconcile counts: the bot whose scope reaches the project (written
+    bare, with its org, and in another case) and the bot that keeps its git
+    copy, never the third. No check is written for it, so a set value reads
+    "Not checked"; an unset one is missing."""
+    from claudlobby.config import ProjectConfig, ProjectValidationConfig, ScopeConfig
+    from claudlobby.credentials import declared_for_fleet
+
+    shop = ProjectConfig(key="shop", title="Shop", repos=["Acme/Storefront"],
+                         validation=ProjectValidationConfig(
+                             tier="preview", preview={"bypass_env": "SHOP_BYPASS_SECRET"}))
+    fleet = FleetConfig(name="f", manager="manager", service_prefix="t", projects={"shop": shop},
+                        bots={
+        "manager": BotConfig(bot_id="manager", name="manager", expertise=["x"], channels=[],
+                             scope=ScopeConfig(org="acme", repos=["storefront"])),
+        "worker": BotConfig(bot_id="worker", name="worker", expertise=["x"], channels=[],
+                            projects=[GitProject(name="shop", local="/srv/git/shop.git")]),
+        "other": BotConfig(bot_id="other", name="other", expertise=["x"], channels=[],
+                           scope=ScopeConfig(org="acme", repos=["elsewhere"]))})
+    declarations, _ = declared_for_fleet(fleet, library_paths)
+    counted = {(bot, d.var) for d in declarations for bot in d.equipped_by}
+    assert counted == {("manager", "SHOP_BYPASS_SECRET"), ("worker", "SHOP_BYPASS_SECRET")}
+    assert {(d.kind, d.source) for d in declarations} == {("project", "shop")}
+
+    def levels(paths, *, bot_name, fleet_name):
+        value = SimpleNamespace(name="SHOP_BYPASS_SECRET", value="bypass-xxxxxxxx", tier="fleet")
+        return {"SHOP_BYPASS_SECRET": value} if bot_name == "manager" else {}
+
+    found = kc.check_fleet(library_paths, fleet, endpoints=endpoints(fake), resolve=levels, gh=None)
+    assert {(r.bot, r.key): (r.result, r.checked) for r in found.results} == {
+        ("manager", "SHOP_BYPASS_SECRET"): ("unknown", False),
+        ("worker", "SHOP_BYPASS_SECRET"): ("missing", False)}
+    assert fake.seen == []

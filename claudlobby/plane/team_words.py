@@ -102,8 +102,9 @@ ASKS_FIRST = (
      (("mission", "show the owner any message for people outside the team"), ("guardrail", "confirm-before-send"))),
 )
 
-#: Model families in words; anything else reads "Claude".
-MODELS = (("opus", "Claude Opus"), ("sonnet", "Claude Sonnet"), ("haiku", "Claude Haiku"))
+#: Model families in words, every one known_values knows (tests/test_plane_bot_words.py); anything else reads "Claude".
+MODELS = (("mythos", "Claude Mythos"), ("fable", "Claude Fable"), ("opus", "Claude Opus"), ("sonnet", "Claude Sonnet"),
+          ("haiku", "Claude Haiku"))
 
 
 def model_words(model):

@@ -470,24 +470,19 @@ time.sleep(60)
                 pass
 
 
-def test_tagged_node_classified_only_by_connected_serve_lookup(monkeypatch):
-    from claudlobby.plane.owner_connector import ConnectorPeer
-
+@pytest.mark.parametrize("extra", [[], [(b"x-claudlobby-workspace-binding", b"any")]], ids=["plain", "binding-header"])
+def test_a_tagged_node_is_never_an_identity(monkeypatch, extra):
+    """Whatever it sends, a node that is no person's own is refused."""
     tagged = {**WHOIS, "Node": {**WHOIS["Node"], "Tags": ["tag:service"], "StableID": "nSyntheticConnector"}}
-    verify, calls = verifier(monkeypatch, [PREFS, tagged, PREFS, PREFS, tagged])
-    assert asyncio.run(verify.connected_peer(scope())) == ConnectorPeer("nSyntheticConnector")
+    verify, calls = verifier(monkeypatch, [PREFS, tagged])
     with pytest.raises(AccessDenied, match="owner_identity_not_human"):
-        asyncio.run(verify(scope()))
-    assert calls[:3] == [('debug', 'prefs'), ('whois', '--json', '--proto=tcp', SOURCE), ('debug', 'prefs')]
+        asyncio.run(verify(scope(headers=[(b"x-forwarded-for", SOURCE.encode()), *extra])))
+    assert calls == [('debug', 'prefs'), ('whois', '--json', '--proto=tcp', SOURCE)]
 
 
-@pytest.mark.parametrize("mutation", [
-    {"StableID": ""}, {"StableID": 123}, {"Tags": "tag:service"}, {"Tags": [None]},
-    {"Expired": True}, {"Addresses": [SOURCE.rsplit(".", 1)[0] + ".0/32"]},
-])
-def test_connected_serve_rejects_unverified_connector_node(monkeypatch, mutation):
-    tagged = {**WHOIS, "Node": {**WHOIS["Node"], "Tags": ["tag:service"],
-                              "StableID": "nSyntheticConnector", **mutation}}
-    verify, _ = verifier(monkeypatch, [PREFS, tagged])
-    with pytest.raises(AccessDenied):
-        asyncio.run(verify.connected_peer(scope()))
+def test_no_header_changes_who_a_person_s_own_node_is(monkeypatch):
+    own = {**WHOIS, "Node": {**WHOIS["Node"], "StableID": "nSyntheticMember"}}
+    verify, _ = verifier(monkeypatch, [PREFS, own, PREFS])
+    headers = [(b"x-forwarded-for", SOURCE.encode()), (b"x-claudlobby-workspace-binding", b"any")]
+    assert asyncio.run(verify(scope(headers=headers))) == PrincipalRef(
+        "tailscale:controlplane.tailscale.com", "123456789")

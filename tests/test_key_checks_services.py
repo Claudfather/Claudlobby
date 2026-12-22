@@ -17,13 +17,16 @@ import json
 from pathlib import Path
 import re
 import subprocess
+from types import SimpleNamespace
 import urllib.parse
 
 import pytest
 import yaml
 
 from claudlobby import key_checks as kc, key_problems
-from tests.test_key_checks import decl, estate, fake, one  # noqa: F401
+from claudlobby.config import FleetConfig
+from tests.fixtures.fake_provider import decl, endpoints, fake  # noqa: F401
+from tests.test_key_checks import estate, one  # noqa: F401
 
 REPO = Path(__file__).resolve().parent.parent
 MARK = "LEAKMARK5d2b8e"
@@ -208,14 +211,14 @@ def service(estate, fake, pem, google_file):  # noqa: F811
                 # One line, as an .env level holds it.
                 "SNOWFLAKE_PRIVATE_KEY": pem.read_text().replace("\n", "\\n")}.get(case.key, TOKEN)
 
-    def check(case, **levels):
+    def check(case, run=True, **levels):
         values = {case.key: key_value(case),
                   **{k: v.replace("{base}", fake.base) for k, v in case.others.items()}, **levels}
         origin = f"mcp/{case.service}"
         estate.add("manager", decl(case.key, origin, instance="default" if case.short else None),
                    *(decl(name, origin, secret=name in SECRET_OTHERS) for name in values if name != case.key),
                    levels={name: (value, "fleet") for name, value in values.items() if value is not None})
-        return estate.check()
+        return estate.check() if run else None
 
     return check
 
@@ -309,7 +312,7 @@ def test_a_key_that_works(service, fake, case, pem):  # noqa: F811
     assert (result.result, result.at_fault, result.checked) == ("works", None, True), result.detail
     request = next(s for s in fake.seen if s.path == case.path)
     assert {name: request.headers.get(name) for name in case.sends} == case.sends
-    assert request.headers["user-agent"].startswith("claudlobby")
+    assert request.headers["user-agent"] == kc.CLIENT_NAME
     # The key is in the header or the form its provider takes it in, and nowhere else.
     secret = pem.read_text().splitlines()[1]
     for sent in fake.seen:
@@ -351,14 +354,64 @@ def test_a_key_no_level_sets_is_missing_and_sends_nothing(service, fake, case): 
 
 @pytest.mark.parametrize("case", [c for c in CASES if kc.load_table()[c.service][c.short or c.key].check.get("error")],
                          ids=lambda c: c.key)
-def test_a_page_in_the_providers_place_is_unknown(service, fake, case):  # noqa: F811
-    """A proxy or a captive portal answers for the provider: its refusal, or
-    its sign-in page with HTTP 200, says nothing of the key."""
-    for status in (200, 401, 403):
+def test_a_page_in_the_providers_place_is_no_answer(service, fake, case):  # noqa: F811
+    """A proxy or a captive portal answers for a provider that answers in JSON:
+    its sign-in page with HTTP 200, or its refusal, never read the key."""
+    row = kc.load_table()[case.service][case.short or case.key]
+    for status, result in ((200, "no_answer"),
+                           (403, "no_answer" if 403 in row.check.get("lacks_permission", [403]) else "unknown")):
         play(fake, case, status, "<html>Sign in to the network</html>")
         if case.key == "POSTHOG_API_KEY":
             fake.on("GET", "/eu.posthog.com/.*", status=status, body="<html></html>")
-        assert one(service(case), case.key).result == "unknown"
+        assert one(service(case), case.key).result == result, status
+
+
+# ----------------------------------------------------------------------
+# The addresses host doctor --live names first
+# ----------------------------------------------------------------------
+
+
+ADDRESSED = [
+    *((case.key, {}) for case in CASES),
+    ("GITGUARDIAN_API_KEY", {"GITGUARDIAN_API_URL": "https://api.eu1.gitguardian.com"}),
+    ("POSTHOG_API_KEY", {"POSTHOG_BASE_URL": "https://posthog.example.com"}),
+    ("POSTHOG_API_KEY", {"POSTHOG_HOST": "mcp.example.com"}),
+]
+
+
+@pytest.mark.parametrize("key,levels", ADDRESSED, ids=lambda v: v if isinstance(v, str) else "-".join(v))
+def test_live_names_every_address_the_run_contacts(service, estate, fake, monkeypatch, key, levels):  # noqa: F811
+    """The plan's addresses, from the shipped rows, against every address the
+    run then asks, each request sent on to the fake."""
+    case = BY_KEY[key]
+    contacted, real = [], kc._Session.fetch
+
+    def fetch(self, method, url, *args, **kwargs):
+        contacted.append(kc._host(url))
+        return real(self, method, url.replace("https://", f"{fake.base}/", 1), *args, **kwargs)
+
+    monkeypatch.setattr(kc._Session, "fetch", fetch)
+    fake.on("POST", GOOGLE_TOKEN, body={"access_token": "not-a-real-access-token"})
+    fake.on("GET", "/[^/]*posthog[^/]*/api/projects/", status=401, body={"detail": "Invalid personal API key."})
+    fake.on("GET", "/api.eu1.gitguardian.com/.*", body=[])
+    status, body = (200, case.works) if case.works is not None else (400, {"error": "invalid_grant"})
+    play(fake, case, status, body)
+    if key == "POSTHOG_API_KEY":  # the US region refuses the key, so both are asked
+        fake.on("GET", "/us.posthog.com/api/projects/", status=401, body={"detail": "Invalid personal API key."})
+        fake.on("GET", "/eu.posthog.com/api/projects/", body=case.works)
+    service(case, run=False, **({"HA_URL": "https://home"} if key == "HA_TOKEN" else {}), **levels)
+    fleet = FleetConfig(name="f", manager="manager", service_prefix="t", bots=estate.bots)
+    plan = kc.plan_fleet(SimpleNamespace(), fleet, endpoints=endpoints(fake), table=kc.load_table(),
+                         resolve=estate.resolve, gh=None)
+    named = plan.hosts
+    plan.run()
+    assert contacted and set(contacted) == set(named) or (contacted, named) == ([], ())
+    assert "" not in named
+
+
+def test_an_address_that_is_empty_is_not_named():
+    page = {"url": "", "component": "API"}
+    assert kc._row_hosts({"request": "GET http://api.example/x", "status_page": page}, {}) == ("api.example",)
 
 
 # ----------------------------------------------------------------------
@@ -394,6 +447,24 @@ class TestPostHog:
         assert self.ask(service, fake, self.REFUSED, (503, {})).result == "no_answer"
         assert self.ask(service, fake, (503, {}), self.REFUSED).result == "no_answer"
 
+    def test_a_self_hosted_posthog_is_asked_at_its_own_address_alone(self, service, fake):  # noqa: F811
+        fake.on("GET", "/posthog.example.com/api/projects/", body=self.PROJECTS[1])
+        found = one(service(self.CASE, POSTHOG_BASE_URL=f"{fake.base}/posthog.example.com/"), "POSTHOG_API_KEY")
+        assert found.result == "works" and found.choices[0] == {"id": 7, "name": "Example"}
+        assert [s.path for s in fake.seen] == ["/posthog.example.com/api/projects/"]
+        fake.on("GET", "/posthog.example.com/api/projects/", status=401, body=self.REFUSED[1])
+        assert one(service(self.CASE, POSTHOG_BASE_URL=f"{fake.base}/posthog.example.com"),
+                   "POSTHOG_API_KEY").result == "rejected"
+
+    def test_a_server_pointed_at_another_proxy_leaves_the_key_unknown(self, service, fake):  # noqa: F811
+        """Cloud's refusal would say nothing of a key that lives elsewhere."""
+        found = one(service(self.CASE, POSTHOG_HOST="mcp.example.com"), "POSTHOG_API_KEY")
+        assert (found.result, found.at_fault, found.failing) == ("unknown", None, False)
+        assert fake.seen == []
+        for host in ("mcp.posthog.com", "mcp-eu.posthog.com"):
+            fake.on("GET", "/us.posthog.com/api/projects/", body=self.PROJECTS[1])
+            assert one(service(self.CASE, POSTHOG_HOST=host), "POSTHOG_API_KEY").result == "works"
+
     def test_nobody_is_asked_for_a_host_or_a_project(self, service, fake):  # noqa: F811
         found = self.ask(service, fake, self.PROJECTS, self.REFUSED)
         assert found.at_fault is None and found.result == "works"
@@ -423,6 +494,16 @@ def test_the_gitguardian_key_is_sent_to_no_other_host(service, fake):  # noqa: F
     found = one(service(case, GITGUARDIAN_API_URL=f"{fake.base}/elsewhere"), case.key)
     assert (found.result, found.at_fault) == ("unknown", "GITGUARDIAN_API_URL")
     assert fake.seen == []
+
+
+def test_a_google_workspace_pass_says_only_the_client_is_tested(service, fake):  # noqa: F811
+    case = BY_KEY["GOOGLE_OAUTH_CLIENT_SECRET"]
+    play(fake, case, 400, {"error": "invalid_grant", "error_description": "Bad Request"})
+    found = one(service(case), case.key)
+    assert found.result == "works"
+    assert "Google accepts the OAuth client. Whether each person is still signed in is not tested" in found.detail
+    form = urllib.parse.parse_qs(fake.seen[-1].body.decode())
+    assert form["grant_type"] == ["refresh_token"] and form["client_id"] == ["not-a-real-client"]
 
 
 def test_modal_says_why_it_is_not_checked(estate, fake):  # noqa: F811
