@@ -423,9 +423,10 @@ For the observability / trust-loop behaviors, this harness *is* the Observe step
 bash harness/validate-bot-change.sh   # exit 0 = behavior matched intent
 ```
 
-Cover new pulse checks with a public canary scenario when the CLI exposes
-the behavior. For internal observations, extend an existing Python test.
-Keep the shell checks until their replacements demonstrate the same effects.
+Cover new pulse checks, event types and watchdog decisions with a public
+canary scenario when the CLI exposes the behavior. For internal observations,
+extend an existing Python test. Keep the shell checks until their replacements
+demonstrate the same effects.
 
 > This harness already earned its keep: it caught a `fleet-pulse.sh` bug where a `bot.conf` missing a `BOT_SERVICE` line aborted the **entire** fleet sweep under `set -euo pipefail` — invisible to every composer unit test, because composition was fine; only *running* the sweep exposed it.
 
@@ -467,7 +468,7 @@ Any change that affects **how a bot behaves at runtime** (claudlobby/_runtime_sc
 2. **Add config** — set the relevant field(s) in the canary's authored `fleet.yaml`.
 3. **Apply in an independent canary** — a separate installation with its own data root and native labels (distinct fleet/bot labels, host `unit_prefix`, Plane state and throwaway channels). Prepare it per [Getting started](getting-started.md) and apply the reviewed commit with `host update apply FULL_COMMIT` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)); inspect with `host update status`. Confirm config, skills and permissions in the published output; `config diff` covers published-output drift only. An update is a whole-installation operation, so never use a production root to simulate a single-bot canary.
 4. **Observe** — run it and watch the real behavior:
-   - For observability/trust-loop behaviors: `bash harness/validate-bot-change.sh` stands up a throwaway bot + tmux sessions and asserts the events fire end-to-end. Use the public scenarios above for new coverage.
+   - For observability/trust-loop behaviors: `bash harness/validate-bot-change.sh` stands up a throwaway bot + tmux sessions and asserts the events fire end-to-end. For new coverage, follow [the rule above](#harnessvalidate-bot-changesh--the-observe-step-runnable).
    - For other behavior: use the canary's stable CLI to drive the affected path, then inspect `event list --bot BOT` and the receiving session. Keep existing production no-restart holds in force.
 
 **Cite the observation in the PR body** ("ran `validate-bot-change.sh` → activity_stuck + overdue_dispatch fired; manager notified") — claimed evidence is not evidence.
