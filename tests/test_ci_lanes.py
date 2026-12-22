@@ -403,6 +403,36 @@ def test_the_linux_311_lane_runs_on_main_only():
     assert set(others.values()) <= {None, "always()"}, others
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes from a read-only directory")
+@pytest.mark.parametrize("fake_rc,locks,step_rc", [(0, False, 0), (0, True, 1), (3, True, 3)])
+def test_the_linux_311_lane_fails_on_files_it_cannot_delete(tmp_path, fake_rc, locks, step_rc):
+    """A test's own files are the conftest's to delete (test_conftest_kept_directory.py); its
+    tmp_path is in the --basetemp, which the step deletes. Runs the real step with a stand-in
+    Python that can leave a directory there nobody can delete."""
+    assert _job(PYTEST)["env"]["CLAUDLOBBY_TEST_DISPOSABLE_HOST"] == "0"
+    run, = [s["run"] for s in _steps(PYTEST) if "-m pytest" in s.get("run", "")]
+    fake = tmp_path / ".venv/bin/python"
+    fake.parent.mkdir(parents=True)
+    fake.write_text(
+        "#!/bin/bash\n"
+        'while [ "$1" != --basetemp ]; do shift; done\n'
+        f'echo "$2" > "{tmp_path}/base"; mkdir -p "$2/popen-gw0/left"; touch "$2/popen-gw0/left/file"\n'
+        + ('chmod 500 "$2/popen-gw0/left"\n' if locks else "") + f"exit {fake_rc}\n")
+    fake.chmod(0o755)
+    try:
+        proc = subprocess.run(["bash", "-e", "-c", run], cwd=tmp_path, capture_output=True, text=True,
+                              env={"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path), "TEST_WORKERS": "4"})
+    finally:
+        base = Path((tmp_path / "base").read_text().strip())
+        left = base.exists()
+        if left:
+            (base / "popen-gw0/left").chmod(0o700)
+            shutil.rmtree(base)
+    assert proc.returncode == step_rc, proc.stdout + proc.stderr
+    assert (tmp_path / "pytest.rc").read_text().strip() == str(step_rc)
+    assert left is (step_rc != 0)
+
+
 def test_only_the_macos_lane_depends_on_pr_scope():
     jobs = _workflow("test.yml")["jobs"]
     assert {job: jobs[job].get("if") for job in MACOS_LANE} == MACOS_LANE

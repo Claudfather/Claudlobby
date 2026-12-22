@@ -111,10 +111,12 @@ def test_files_that_cannot_be_deleted_fail_the_session_in_any_worker(flags, tmp_
         "    locked.chmod(0o500)\n"
     )
     others = [f"def test_passes_{number}():\n    pass\n" for number in range(7)]
-    result, roots = _child_session(tmp_path, leaves, *others, flags=flags,
+    try:
+        result, _ = _child_session(tmp_path, leaves, *others, flags=flags,
                                    CLAUDLOBBY_TEST_DISPOSABLE_HOST="0")
-    locked, = roots.rglob("locked")
-    locked.chmod(0o700)
+    finally:
+        for locked in (tmp_path / "roots").rglob("locked"):
+            locked.chmod(0o700)
     output = result.stdout + result.stderr
     assert result.returncode == 1, output
     assert "8 passed, 1 error" in output and "PermissionError" in output

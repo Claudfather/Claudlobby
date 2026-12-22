@@ -136,10 +136,13 @@ five slots (two shards and `harness-macos`). When macOS ran on every PR push, th
 (2026-11-21).
 
 **Main's runs take turns.** The pushes to main share one concurrency group: the run going now
-finishes, and GitHub keeps only the newest push waiting and cancels the ones it replaces. So a
-cancelled run on main was replaced, not broken, and the next run tests every merge since the last
-one that finished. A failed run does not hold up the next. To find it: `gh run list --workflow tests --branch main
---status failure`. Its cause is in one of the merges since the previous finished run.
+finishes, and GitHub keeps only the newest push waiting and cancels the ones it replaces. The
+next run tests every merge since the last one that finished. A failed run does not hold up the next.
+To find it, look at `gh run list --workflow tests --branch main --event push`. A run marked `failure`
+failed. A run marked `cancelled` was replaced if none of its jobs started; if some did, a job ran
+into its time limit or somebody stopped the run, so open it. The cause is in one of the merges since
+the previous finished run. Re-run an old main run only when no newer one is waiting, because the
+re-run takes the waiting one's place.
 
 **CI's shards.** Linux's suite runs in `TEST_SPLITS` (four) shard jobs (`test.yml`),
 `supported (ubuntu-latest, py3.10) shard 1` to `shard 4`, and macOS's in `MACOS_TEST_SPLITS` (two),
