@@ -2,14 +2,15 @@
 
 The keepalive cases drive the REAL keepalive.sh tick through the compaction test's rig. The frame
 ``signed-out-idle`` is Claude Code 2.1.354's own screen after it refused a made-up token."""
-import json
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from claudlobby import stop_record
 from tests.test_keepalive_compact import Rig
+from tests.test_work_resume import PROMPT, _refuse, _start, _start_block
 
 LIB = Path(__file__).resolve().parent.parent / "claudlobby/_runtime_scripts"
 FRAME = (Path(__file__).parent / "fixtures/pane-states/signed-out-idle.txt").read_text(encoding="utf-8")
@@ -17,16 +18,17 @@ FOOTER = "bypass permissions on (shift+tab to cycle)"
 HINT = 'Try "Once fixed, send a message"'
 RESUMED = FRAME.replace(HINT, "")  # the bare prompt a real session showed after --resume
 
-# The service manager: a restart is written down and starts a session. With "slow", as on a Mac, it returns first
-# and the old session is still there.
+# The service manager: a restart is written down and starts a session, through start-bot.sh's own block. With
+# "slow", as on a Mac, it returns first and the old session is still there.
 SERVICE = r'''
-svc_is_registered() { [ ! -e "$STUB_DIR/deenrolled" ]; }
+_fake_start() { local _native_mode=resume; eval "$(cat "$STUB_DIR/start-block")"; }
 svc_kick() {
     SVC_KICK_SELECTED=1
     [ ! -e "$STUB_DIR/kick-fails" ] || return 7
     "$2" "test unit"
     echo "$CLAUDLOBBY_START_CAUSE" >> "$STUB_DIR/kicks"
     [ ! -e "$STUB_DIR/slow" ] || return 0
+    _fake_start
     touch "$1/data/.spawn"
 }
 '''
@@ -35,28 +37,41 @@ svc_kick() {
 class SignedOut(Rig):
     def __init__(self, tmp_path):
         super().__init__(tmp_path)
+        self.env["PANE_SEND_CHUNK_BYTES"] = "4000"  # the whole prompt in one keystroke the stub can log
         with open(self.lib / "lib-common.sh", "a") as stream:
             stream.write(SERVICE)
+        (self.stub_dir / "start-block").write_text(_start_block())
         self.show("idle-before-turn", text=FRAME)
         (self.data / ".signed-out").write_text(f"{self.now - 500}\n")
         self.at(self.data / ".spawn", 3600)
-        self.on("0a")
         self.settings = tmp_path / ".env"
+        self.units = [tmp_path / ".config/systemd/user/com.k.b1.service", tmp_path / "Library/LaunchAgents/com.k.b1.plist"]
+        for unit in self.units:
+            unit.parent.mkdir(parents=True)
+            unit.touch()
         self.saved(ago=60)
 
     def at(self, path, ago):
         path.touch()
         os.utime(path, (self.now - ago, self.now - ago))
 
-    def on(self, conversation):
-        """The conversation the bot is on, as native_session.py records it."""
-        (self.data / "native-session.json").write_text(json.dumps(
-            {"checkpoint": {"session_id": "ff"}, "session_id": conversation, "tmpdir": "/t"}))
-
-    def restarted(self):
+    def restarted(self, mode="resume"):
         """Somebody else restarted it: a planned restart, an update, a person."""
-        self.at(self.data / ".signin-owed", 100)
+        _start(self.bot, mode)
         (self.data / ".spawn").touch()
+        self.show("idle-before-turn", text=RESUMED)
+
+    def prompts(self):
+        return self.keys().count("TEXT " + PROMPT)
+
+    def stopped(self):
+        """`bot stop`: its record first, then the service file goes."""
+        stop_record.write_stop(self.bot, by="operator", reason="parked", request_id="r-1")
+        for unit in self.units:
+            unit.unlink()
+
+    def session_gone(self):
+        (self.tmp / "tmux").write_text("#!/bin/bash\nexit 1\n")
 
     def saved(self, *, ago, path=None):
         """A sign-in saved ``ago`` seconds ago; the value is never read."""
@@ -83,11 +98,8 @@ def test_a_new_sign_in_restarts_the_bot_once_and_owes_it_the_refused_message(rig
     assert (rig.data / ".signed-out").exists(), "only a turn that succeeds proves the new sign-in"
     rig.show("idle-before-turn", text=RESUMED)  # the resumed session: a bare prompt
     rig.tick()
-    assert rig.kicks() == ["watchdog"] and not (rig.data / ".signin-owed").exists()
-    typed = rig.keys()
-    assert typed, "the recovery prompt"
     rig.tick()
-    assert rig.keys() == typed and rig.kicks() == ["watchdog"]
+    assert rig.prompts() == 1 and rig.kicks() == ["watchdog"]
 
 
 def test_a_restart_that_is_slow_to_start_is_not_done_twice(rig):
@@ -95,8 +107,9 @@ def test_a_restart_that_is_slow_to_start_is_not_done_twice(rig):
     rig.tick()
     rig.tick()
     assert rig.kicks() == ["watchdog"] and rig.keys() == [], "nothing is typed into the old session"
-    assert (rig.data / ".signin-owed").exists() and not (rig.data / ".interrupted").exists()
-    assert not (rig.data / ".turn-open").exists(), "a start that is refused must not leave a turn open"
+    rig.restarted()  # the session comes up at last
+    rig.tick()
+    assert rig.kicks() == ["watchdog"] and rig.prompts() == 1
 
 
 def test_a_file_dated_in_the_future_gets_one_restart(rig):
@@ -140,7 +153,7 @@ def test_the_bots_own_settings_file_counts_too(rig):
 
 
 @pytest.mark.parametrize("case", ["no new sign-in", "not signed out", "a turn open", "working", "a shell in the background",
-                                  "text in the box", "a menu", "a tool call just now", "a tool call since"])
+                                  "text in the box", "a draft that starts with an empty line", "a menu", "a tool call just now", "a tool call since"])
 def test_a_bot_is_left_alone(rig, case):
     if case == "no new sign-in":
         rig.saved(ago=7200)
@@ -155,6 +168,8 @@ def test_a_bot_is_left_alone(rig, case):
         rig.show("idle-before-turn", text=FRAME.replace(FOOTER, "bypass permissions on · 1 shell · ↓ to manage"))
     elif case == "text in the box":
         rig.show("idle-before-turn", text=FRAME.replace(HINT, "half a message"))
+    elif case == "a draft that starts with an empty line":
+        rig.show("idle-before-turn", text=FRAME.replace(HINT, "\n  half a message"))
     elif case == "a menu":
         rig.show("question-menu")
     elif case == "a tool call just now":
@@ -166,10 +181,43 @@ def test_a_bot_is_left_alone(rig, case):
     assert rig.kicks() == [] and not (rig.data / ".interrupted").exists()
 
 
-def test_a_bot_stopped_meanwhile_is_not_started(rig):
-    (rig.stub_dir / "deenrolled").touch()
+def test_a_bot_with_no_service_is_not_started(rig):
+    """Its stop is not on record, and its session is still closing."""
+    for unit in rig.units:
+        unit.unlink()
     rig.tick()
-    assert rig.kicks() == [] and not (rig.data / ".interrupted").exists()
+    assert rig.kicks() == [] and "explicit bot start required" in rig.log()
+
+
+def test_a_stop_that_has_only_been_recorded_is_respected(rig):
+    """`bot stop` writes its record before the service file goes."""
+    stop_record.write_stop(rig.bot, by="operator", reason="parked", request_id="r-1")
+    rig.tick()
+    assert rig.kicks() == [] and not (rig.data / ".signin-restart").exists()
+
+
+def test_the_restart_waits_for_a_compaction(rig):
+    taken = subprocess.run(["python3", "-S", "-E", str(LIB / "compaction-slot.py"), "take", "--fleet", "kfleet", "--bot", "b1", "--json"],
+                           capture_output=True, text=True, env=rig.env, timeout=30)
+    assert taken.returncode == 0, taken.stderr
+    rig.tick()
+    assert rig.kicks() == [] and "the restart waits" in rig.log() and not (rig.data / ".signin-restart").exists()
+
+
+@pytest.mark.parametrize("on_purpose", [True, False])
+def test_a_bot_whose_session_is_gone_stays_stopped_only_when_stopped_on_purpose(rig, on_purpose):
+    """Claude refused it, it was stopped or it crashed, and then a person signed in again."""
+    if on_purpose:
+        rig.stopped()
+    rig.session_gone()
+    for ago in (60, 0):  # and again after a second new sign-in
+        rig.saved(ago=ago)
+        rig.tick()
+    if on_purpose:
+        assert rig.kicks() == [] and "explicit bot start required" in rig.log()
+        assert stop_record.read_stop(rig.bot)["reason"] == "parked"
+    else:
+        assert rig.kicks()
 
 
 def test_a_restart_that_fails_is_said_and_tried_once_and_the_message_is_still_owed(rig):
@@ -178,21 +226,34 @@ def test_a_restart_that_fails_is_said_and_tried_once_and_the_message_is_still_ow
         rig.tick()
     assert rig.log().count("failed (rc 7)") == 1 and not (rig.data / ".interrupted").exists()
     rig.restarted()  # the person followed the alert
-    rig.show("idle-before-turn", text=RESUMED)
     rig.tick()
-    assert rig.keys(), "the recovery prompt"
+    assert rig.prompts() == 1
 
 
-@pytest.mark.parametrize("conversation, prompted", [("0a", True), ("0b", False)])
-def test_a_restart_by_somebody_else_owes_the_same_conversation_only(rig, conversation, prompted):
+@pytest.mark.parametrize("mode, prompts", [("resume", 1), ("fresh", 0)])
+def test_a_restart_by_somebody_else_owes_a_resumed_conversation_only(rig, mode, prompts):
     rig.saved(ago=7200)  # nothing for keepalive to do
     rig.tick()
-    assert (rig.data / ".signin-owed").read_text() == "0a\n" and rig.kicks() == []
-    rig.restarted()
-    rig.on(conversation)
-    rig.show("idle-before-turn", text=RESUMED)
+    rig.restarted(mode)
     rig.tick()
-    assert bool(rig.keys()) is prompted and not (rig.data / ".signin-owed").exists()
+    assert rig.prompts() == prompts and rig.kicks() == []
+
+
+def test_two_starts_while_still_refused_get_one_prompt_each(rig):
+    rig.saved(ago=7200)
+    for start in (1, 2):
+        rig.restarted()
+        for _ in range(2):
+            rig.tick()
+        assert rig.prompts() == start
+        _refuse(rig.bot)  # Claude refuses the prompt as well
+        (rig.data / ".turn-ended").touch()
+        rig.show("idle-before-turn", text=FRAME)
+        for _ in range(2):
+            rig.tick()
+        assert rig.prompts() == start
+    assert rig.kicks() == [] and "FLEET ALERT" not in rig.log()
+    assert rig.rows("work_resume_failed") == rig.rows("signin_restart_failed") == rig.rows("script_error") == []
 
 
 def test_a_session_whose_start_is_not_known_is_left_alone(rig):
@@ -221,14 +282,6 @@ def test_the_file_a_link_leads_to_counts(rig, tmp_path):
     os.utime(rig.settings, (rig.now - 7200,) * 2, follow_symlinks=False)
     rig.tick()
     assert rig.kicks() == ["watchdog"]
-
-
-def test_a_prompt_is_not_owed_once_a_turn_succeeded(rig):
-    rig.at(rig.data / ".signin-owed", 500)
-    (rig.data / ".signed-out").unlink()
-    rig.at(rig.data / ".spawn", 400)
-    rig.tick()
-    assert not (rig.data / ".signin-owed").exists() and not (rig.data / ".interrupted").exists()
 
 
 # supervisor.sh's idle answer, which bot restart and updates wait for.
@@ -267,7 +320,6 @@ ENDED = ".signed-out .turn-ended"
     (FRAME.replace(HINT, "half a message"), ENDED, "unready"),
     (FRAME.replace("∷ Please", "✻ Baking… (3s)\n\n∷ Please"), ENDED, "unready"),
     (FRAME.replace("❯\u00a0" + HINT, ""), ENDED, "unready"),
-    (FRAME.replace(HINT, "\n  half a message"), ENDED, "unready"),  # a draft that starts with an empty line
 ])
 def test_a_refused_bots_box_with_a_hint_is_idle_only_when_nothing_runs(tmp_path, frame, marks, answer):
     assert _idle(tmp_path, frame, marks) == answer

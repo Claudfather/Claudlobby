@@ -772,7 +772,9 @@ held_press_tick() {
 # The recovery prompt for a turn a restart cut off
 # ---------------------------------------------------------------------------
 # start-bot.sh writes data/.interrupted when it resumes a conversation whose
-# last turn was still open (data/.turn-open; see turn-marker.sh). Claude Code
+# last turn was still open (data/.turn-open; see turn-marker.sh), or was refused
+# for its sign-in: the marker then holds "signed-out", and the prompt is dropped
+# when the refusal is over, because a turn has succeeded since. Claude Code
 # closes such a turn itself when it resumes, and does not carry on. On the
 # first IDLE tick that tried nothing else (no reload, no later press),
 # work_resume_tick removes the marker with a plain rm, and only the run whose
@@ -788,9 +790,14 @@ held_press_tick() {
 _WORK_RESUME_PROMPT="Recovery check: a restart cut off your last turn. Before you continue, check what was in flight: a command that may not have finished, a change left half made, a message you meant to send. For anything with an effect outside this machine, check whether it already happened before doing it again. Then carry on. If you cannot tell whether something happened, say so in your next report, or to the operator in your channel if you have no manager."
 
 work_resume_tick() {
-    local rc=0 why
+    local rc=0 why owed
+    owed=$(cat "$BOT_DIR/data/.interrupted" 2>/dev/null || true)
     if ! rm "$BOT_DIR/data/.interrupted" 2>/dev/null; then
         echo "$(ts_iso) RESUME-PROMPT — data/.interrupted was not removed (another run took it, or it cannot be removed); no prompt from this run" >> "$LOG"
+        return 0
+    fi
+    if [ "$owed" = signed-out ] && ! svc_refused "$BOT_DIR"; then
+        echo "$(ts_iso) RESUME-PROMPT — not needed: a turn has succeeded since Claude refused the sign-in" >> "$LOG"
         return 0
     fi
     _work_resume_tried=1
@@ -800,7 +807,7 @@ work_resume_tick() {
         emit_fleet_event work_resume_prompt keepalive '{"outcome":"submitted"}' "$BOT_DIR" "$BOT_NAME" || true
         return 0
     fi
-    if [ "$rc" -eq 4 ] && { : >"$BOT_DIR/data/.interrupted"; } 2>/dev/null; then
+    if [ "$rc" -eq 4 ] && { printf '%s' "$owed" >"$BOT_DIR/data/.interrupted"; } 2>/dev/null; then
         echo "$(ts_iso) RESUME-PROMPT — not sent, nothing typed: the pane went busy, held text, showed a menu or could not be read (rc 4); data/.interrupted put back for a later idle tick" >> "$LOG"
         return 0
     fi
@@ -836,15 +843,11 @@ work_resume_tick() {
 # screen reads UNKNOWN, because a hint stands in its box where IDLE wants a bare
 # prompt, so both verdicts get here.
 #
-# The turn Claude refused did nothing, so its conversation is owed the recovery
-# prompt, whoever restarts the bot. data/.signin-owed names that conversation from
-# the first tick that sees the refusal. Once a session has started since,
-# signin_tick turns it into data/.interrupted when the same conversation came back,
-# and drops it when a new one began, which has nothing to carry on. Then
-# work_resume_tick sends the prompt when that session is idle. No hook touches
-# data/.signin-owed, so nothing the old session still does can lose it. The
-# prompt's turn is also the proof: when it succeeds the hook removes
-# data/.signed-out, and when Claude refuses it the bot reads signed out again.
+# The turn Claude refused did nothing, so start-bot.sh owes the resumed
+# conversation the recovery prompt, whoever restarts the bot, and
+# work_resume_tick sends it. The prompt's turn is also the proof: when it
+# succeeds the hook removes data/.signed-out, and when Claude refuses it the bot
+# reads signed out again.
 
 # The .env files saved since this session started, each with its time. A link
 # counts by the file it leads to.
@@ -874,33 +877,6 @@ _signin_due() {
     return 1
 }
 
-# The id of the conversation this bot is on (native_session.py); nothing when it cannot be told.
-_signin_conversation() {
-    sed -n 's/.*"session_id": *"\([a-f0-9-]*\)".*/\1/p' "$BOT_DIR/data/native-session.json" 2>/dev/null || true
-}
-
-# Keeps data/.signin-owed for a bot Claude refused, and settles it once a session has started since.
-_signin_owed_tick() {
-    local owed="$BOT_DIR/data/.signin-owed" now
-    if ! svc_refused "$BOT_DIR"; then
-        rm -f "$owed"  # a turn has succeeded since
-        return 0
-    fi
-    now=$(_signin_conversation)
-    if [ -e "$owed" ] && marker_is_newer "$BOT_DIR/data/.spawn" "$owed"; then
-        if [ -n "$now" ] && [ "$now" = "$(cat "$owed" 2>/dev/null || true)" ]; then
-            mv "$owed" "$BOT_DIR/data/.interrupted" 2>/dev/null || true
-        else
-            rm -f "$owed"
-        fi
-        return 0
-    fi
-    # Only of the session that was refused: one started since has its own turn to come.
-    if [ ! -e "$owed" ] && [ -n "$now" ] && ! marker_is_newer "$BOT_DIR/data/.spawn" "$BOT_DIR/data/.signed-out"; then
-        { printf '%s\n' "$now" >"$owed"; } 2>/dev/null || true
-    fi
-}
-
 # _signin_restart_locked <the screen this tick started from>: run under the pane's send lock. Returns 5 when it tried nothing, 6 when the
 # restart failed.
 _signin_restart_locked() {
@@ -909,6 +885,8 @@ _signin_restart_locked() {
     frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || return 5
     [ "$frame" = "$1" ] || return 5
     svc_refused_box_empty "$BOT_DIR" "$frame" || return 5
+    [ ! -e "$BOT_DIR/data/.stopped" ] || return 5  # `bot stop` writes this before the service goes
+    if compaction_lease_left "${FLEET_NAME:-}" "$BOT_NAME" >/dev/null 2>&1; then return 5; fi
     { printf '%s\n' "$saved" >"$BOT_DIR/data/.signin-restart"; } 2>/dev/null || return 5
     # 9 is the send lock's: nothing the restart starts may keep it.
     restart_bot_service "new Claude sign-in" 9>&- || rc=$?
@@ -921,7 +899,6 @@ _signin_restart_locked() {
 # signin_tick: returns 0 when it tried the restart, and the tick is over.
 signin_tick() {
     local rc=0
-    _signin_owed_tick
     case "$state" in IDLE | UNKNOWN) ;; *) return 1 ;; esac
     if ! (_signin_due >/dev/null); then return 1; fi
     _pane_with_send_lock signin "${SIGNIN_LOCK_WAIT_S:-5}" "$TMUX_SOCKET" "$TMUX_SESSION" _signin_restart_locked "$pane_content" || rc=$?
