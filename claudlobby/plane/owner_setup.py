@@ -799,7 +799,8 @@ class SetupEngine:
         ``provider.link`` is ``available`` on a started Linux computer (phase 1's ``start_state``) with no team
         approval or Launch retained, where Claude is linked with a link approval; ``not_here`` on every other
         computer (a nine-card one, an unstarted one, a Mac). It is the same for a computer whatever its approvals.
-        ``provider.signin`` is present only while the computer holds a link approval that has not lapsed unused
+        ``provider.can_replace`` is true while a link run asked to replace the saved sign-in would reach its card
+        (``replacement_ready``), and left out otherwise. ``provider.signin`` is present only while the computer holds a link approval that has not lapsed unused
         and Claude is not linked, or that approval replaces the saved sign-in (``_link_signin_part``); a
         computer with no link approval never has it.
         ``team.state`` is ``launch_unfinished`` while a team preparation that a Launch dispatched has not
@@ -815,7 +816,7 @@ class SetupEngine:
         from ..active_config import config_absent, read_current_config
         from ..config_plan import PlanError
         from .owner_source import STARTED, start_state
-        from .provider_signin import _TEAM_TABLES, _names, saved_signin, team_retained
+        from .provider_signin import _TEAM_TABLES, _names, replacement_ready, saved_signin, team_retained
         from .team_start import team_state
         from .sampler import discover_bot_dirs
         from ..claude_signin import computer_signed_out
@@ -837,6 +838,7 @@ class SetupEngine:
         linked=provider=="linked"
         signin=self._link_signin_part(replacing=linked)  # linked wins, except over an approval to replace it
         refused=computer_signed_out(self.root,[path for _,_,path in discover_bot_dirs(self.root)]) if linked else None
+        can_replace=link=="available" and replacement_ready(self.root,installation)
         unfinished=launch_unfinished(installation)  # an unreadable record counts: the guide's own view stays
         approved=False
         if not unfinished and fleets is not None:
@@ -851,7 +853,7 @@ class SetupEngine:
         try: start=team_state(self.store.access,installation,live=self.live)
         except (AccessDenied,AccessUnavailable,OSError,ValueError,KeyError,TypeError): start={"state":"unknown"}
         return {"version":1,"revision":package.source_revision,"computer":"started" if started else "not_started",
-            "provider":{**({"state":provider} if refused is None else {"state":"signed_out","signed_out_since":refused["since"]}),"link":link,**({"signin":signin} if signin is not None else {})},
+            "provider":{**({"state":provider} if refused is None else {"state":"signed_out","signed_out_since":refused["since"]}),"link":link,**({"can_replace":True} if can_replace else {}),**({"signin":signin} if signin is not None else {})},
             "team":{"state":team,"start":start,"requests_waiting":self._requests_waiting(package),
                     "projects_change":self._projects_change(package)},
             "teams":teams,"bots":[],"helper":{"state":"later" if linked else "asleep"}}

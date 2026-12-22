@@ -1,5 +1,6 @@
 """What the setup read says of a saved Claude sign-in: saved, not saved, or that it can't tell; and a sign-in
 that replaces a saved one, which a page that was closed must find again."""
+import json
 import os
 from uuid import uuid4
 
@@ -58,6 +59,37 @@ def test_the_computer_says_signed_out_when_a_bot_that_uses_its_sign_in_was_refus
     for name in ("damaged", "lead"):
         os.utime(bots / name / "data/.signed-out", (200, 200))
     assert provider() == ("linked", "left out")
+
+
+def test_a_replacement_is_offered_only_when_the_run_would_take_it(link_signin, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(owner_setup, "_linux", lambda: True)
+    link, update = link_signin, link_signin.engine.root / "state/update.json"
+
+    def offered():
+        return link.engine.state(link.reader)["provider"].get("can_replace", "left out")
+    for text, answer in (("export A=1\n", "left out"), (SAVED + "two words\n", "left out"),
+                         ("CLAUDE_CODE_OAUTH_TOKEN=\n", True), (SAVED, True)):
+        link.env.write_text(text)
+        assert offered() == answer, text[:30]
+    link.env.chmod(0o640)
+    assert offered() == "left out"
+    link.env.chmod(0o600)
+    for record in ({"schema": 1, "phase": "quiesce", "maintenance": False}, {"schema": 1, "phase": "commit", "maintenance": True}):
+        update.write_text(json.dumps(record))
+        assert offered() == "left out", record
+    update.unlink()
+    assert offered() is True
+    approval = link.engine.signin.link.write(link.scope, replaces=True)
+    attempt = str(uuid4())
+    link.engine.signin_begin(link.reader, approval.generation, attempt)
+    _signin_until(link.engine, approval, link.reader, attempt, "waiting")
+    assert offered() == "left out", "one is under way"
+    link.engine.signin_cancel(link.reader, approval.generation, attempt)
+    _signin_ended(link.engine, approval, link.reader, attempt)
+    link.engine.signin._thread.join(30)
+    assert offered() is True
+    monkeypatch.setattr(owner_setup, "_linux", lambda: False)
+    assert offered() == "left out"
 
 
 def test_a_replacing_sign_in_is_found_again_while_the_old_one_is_saved(link_signin, monkeypatch):  # noqa: F811

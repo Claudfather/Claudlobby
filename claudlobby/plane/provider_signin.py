@@ -418,6 +418,24 @@ def environment_ready(root, *, replaces=False):
     finally: os.close(fd)
 
 
+def replacement_ready(root, installation):
+    """Would a run asked to replace the saved sign-in reach its card? The checks ``_link_claude`` makes of this
+    computer: a sign-in line to replace (an empty one too), every line readable, no sign-in under way, and no
+    update in the way. A read's answer: the run, the writer and begin each check again."""
+    from ..installation import InstallationError, _check_maintenance
+    try:
+        environment_ready(root)
+        return False  # nothing to replace: a first sign-in
+    except SigninRefused as exc:
+        if exc.code!="credential_already_present": return False
+    except OSError: return False
+    try:
+        environment_ready(root,replaces=True)
+        _check_maintenance(installation,native=True)
+        return not signin_running(root)
+    except (SigninRefused,InstallationError,OSError): return False
+
+
 def saved_signin(root):
     """Is a Claude sign-in saved in ``.env``? ``linked``, ``not_linked`` or ``unknown``. Never returns the value.
 

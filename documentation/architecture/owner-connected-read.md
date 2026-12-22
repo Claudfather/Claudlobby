@@ -195,8 +195,12 @@ single-link regular file of this user with mode 0600 and at most 64 KiB, that
 changes while read, or that has a line before the sign-in line the check cannot
 read. It is `signed_out`, with `signed_out_since` beside it (UTC, or null when the
 time can't be read), when a sign-in is saved and Claude refused a bot that uses it,
-with nothing saved in that `.env` since. It comes from the same record as
-`presence`'s `signed_out`. For `unknown`, a screen says it can't tell, and never offers a first sign-in as if none were
+with nothing saved in that `.env` since; otherwise `signed_out_since` is left out. It comes from the same record as
+`presence`'s `signed_out`. `can_replace: true` is there
+only while a link run asked to replace the saved sign-in would reach its card: `link`
+is `available`, `.env` has a sign-in line and every line of it can be read, and no
+sign-in or update is under way. A screen offers a new sign-in in place of the saved one
+only then; the run checks everything again. For `unknown`, a screen says it can't tell, and never offers a first sign-in as if none were
 saved. These read as `not_linked`: no `.env`; an empty value
 (`CLAUDE_CODE_OAUTH_TOKEN=`, `''` or `""`); and an API key or Claude's own
 `claude login` files, which are not this line. `provider.link` says whether

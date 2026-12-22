@@ -472,11 +472,11 @@ def _today(answer):
                    b',"requests_waiting":'+_wire(body['team']['requests_waiting']),b',"projects_change":null'):
         assert content.count(marker)==1
         content=content.replace(marker,b'')
-    return content
+    return content.replace(b',"can_replace":true',b'')  # there only while a saved sign-in can be replaced
 
 
 def _today_provider(answer):
-    return {key:value for key,value in answer.json()['provider'].items() if key!='link'}
+    return {key:value for key,value in answer.json()['provider'].items() if key not in ('link','can_replace')}
 
 
 @pytest.mark.parametrize('computer,marker',[('fresh','not_here'),('starting','not_here'),('started','available'),
