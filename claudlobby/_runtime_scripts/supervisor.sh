@@ -630,7 +630,8 @@ svc_refused() {
 # for, so this asks for more: the refusal on record, the turn hooks' word that
 # the last turn ended and none is open, and a screen with no running turn, menu,
 # typed or queued text, and no background work, which Claude Code counts under
-# the box ("1 shell"). The prompt itself is looked for last and the same way as
+# the box ("1 shell"). The box must be that one line, with its bottom rule right
+# under it: a draft can start with an empty line. The prompt itself is looked for last and the same way as
 # the rest, so a look that cannot be made reads as not idle. Reads lib-common.sh's
 # pane helpers, so load that first.
 svc_refused_box_empty() {
@@ -646,6 +647,7 @@ svc_refused_box_empty() {
         || [[ "$region" =~ '· '[0-9]+' '[a-z] ]]; then
         return 1
     fi
+    grep -qE '^[[:space:]]*─' <<<"$(sed -n 2p <<<"$region")" || return 1
     grep -qE '^[[:space:]]*(❯|>)' <<<"$region"
 }
 

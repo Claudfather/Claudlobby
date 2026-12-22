@@ -823,17 +823,24 @@ work_resume_tick() {
 # person saves a new one. It gets one restart when an .env file it starts from is
 # newer than its session (data/.spawn). data/.signin-restart names the files and
 # times a restart was tried for, written before it: the same ones never get a
-# second try, whatever the clock says or however slowly the session comes back.
+# second try, whatever the clock says or however slowly the session comes back. If
+# this run dies between that record and the restart, that sign-in is not tried again.
 #
 # Never on a bot at work: svc_refused_box_empty (supervisor.sh) reads the screen
-# again under the pane's send lock, so no message is typed between that look and
-# the restart. A bot it holds back is looked at again next tick. The refused
+# again under the pane's send lock, and it must still be the screen this tick
+# started from: one that changed may be a message whose turn has not shown yet.
+# On Linux the old session is gone before the lock is let go. On a Mac it lives on
+# until start-bot.sh ends it: a message sent then is an open turn, which gets the
+# recovery prompt like any turn a restart cut off, but words a person types into
+# the box then are lost. A bot it holds back is looked at again next tick. The refused
 # screen reads UNKNOWN, because a hint stands in its box where IDLE wants a bare
 # prompt, so both verdicts get here.
 #
-# The turn Claude refused did nothing, so the restarted bot is owed the recovery
-# prompt. data/.signin-owed says so from before the restart; once a session has
-# started since, signin_tick turns it into data/.interrupted, and
+# The turn Claude refused did nothing, so its conversation is owed the recovery
+# prompt, whoever restarts the bot. data/.signin-owed names that conversation from
+# the first tick that sees the refusal. Once a session has started since,
+# signin_tick turns it into data/.interrupted when the same conversation came back,
+# and drops it when a new one began, which has nothing to carry on. Then
 # work_resume_tick sends the prompt when that session is idle. No hook touches
 # data/.signin-owed, so nothing the old session still does can lose it. The
 # prompt's turn is also the proof: when it succeeds the hook removes
@@ -843,7 +850,8 @@ work_resume_tick() {
 # counts by the file it leads to.
 _signin_saved() {
     local path at started
-    started=$(stat_mtime "$BOT_DIR/data/.spawn" 2>/dev/null) || started=0
+    started=$(stat_mtime "$BOT_DIR/data/.spawn" 2>/dev/null) || return 0  # cannot tell what is new
+    case "$started" in ''|0|*[!0-9]*) return 0 ;; esac
     while IFS=$'\t' read -r _ path _; do
         [ -n "$path" ] && [ -f "$path" ] || continue
         case "$_OS" in Darwin) at=$(stat -Lf %m "$path" 2>/dev/null) || continue ;; *) at=$(stat -Lc %Y "$path" 2>/dev/null) || continue ;; esac
@@ -866,39 +874,57 @@ _signin_due() {
     return 1
 }
 
-# Run under the pane's send lock. Returns 5 when it tried nothing, 6 when the
+# The id of the conversation this bot is on (native_session.py); nothing when it cannot be told.
+_signin_conversation() {
+    sed -n 's/.*"session_id": *"\([a-f0-9-]*\)".*/\1/p' "$BOT_DIR/data/native-session.json" 2>/dev/null || true
+}
+
+# Keeps data/.signin-owed for a bot Claude refused, and settles it once a session has started since.
+_signin_owed_tick() {
+    local owed="$BOT_DIR/data/.signin-owed" now
+    if ! svc_refused "$BOT_DIR"; then
+        rm -f "$owed"  # a turn has succeeded since
+        return 0
+    fi
+    now=$(_signin_conversation)
+    if [ -e "$owed" ] && marker_is_newer "$BOT_DIR/data/.spawn" "$owed"; then
+        if [ -n "$now" ] && [ "$now" = "$(cat "$owed" 2>/dev/null || true)" ]; then
+            mv "$owed" "$BOT_DIR/data/.interrupted" 2>/dev/null || true
+        else
+            rm -f "$owed"
+        fi
+        return 0
+    fi
+    # Only of the session that was refused: one started since has its own turn to come.
+    if [ ! -e "$owed" ] && [ -n "$now" ] && ! marker_is_newer "$BOT_DIR/data/.spawn" "$BOT_DIR/data/.signed-out"; then
+        { printf '%s\n' "$now" >"$owed"; } 2>/dev/null || true
+    fi
+}
+
+# _signin_restart_locked <the screen this tick started from>: run under the pane's send lock. Returns 5 when it tried nothing, 6 when the
 # restart failed.
 _signin_restart_locked() {
     local saved frame rc=0
     saved=$(_signin_due) || return 5  # an overlapping tick got here first
     frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || return 5
+    [ "$frame" = "$1" ] || return 5
     svc_refused_box_empty "$BOT_DIR" "$frame" || return 5
     { printf '%s\n' "$saved" >"$BOT_DIR/data/.signin-restart"; } 2>/dev/null || return 5
-    { : >"$BOT_DIR/data/.signin-owed"; } 2>/dev/null || return 5
     # 9 is the send lock's: nothing the restart starts may keep it.
     restart_bot_service "new Claude sign-in" 9>&- || rc=$?
     if [ "$rc" -ne 0 ]; then
-        rm -f "$BOT_DIR/data/.signin-owed"
         echo "$(ts_iso) SIGN-IN — the restart for a new Claude sign-in failed (rc $rc); nothing retries" >> "$LOG"
         return 6
     fi
-    # Stopped meanwhile: it was not restarted, and its next start owes nothing.
-    svc_is_registered "$BOT_DIR" "${BOT_SERVICE:-}" || rm -f "$BOT_DIR/data/.signin-owed"
 }
 
 # signin_tick: returns 0 when it tried the restart, and the tick is over.
 signin_tick() {
-    local rc=0 owed="$BOT_DIR/data/.signin-owed"
-    if [ -e "$owed" ] && marker_is_newer "$BOT_DIR/data/.spawn" "$owed"; then
-        if svc_refused "$BOT_DIR"; then
-            mv "$owed" "$BOT_DIR/data/.interrupted" 2>/dev/null || true
-        else
-            rm -f "$owed"  # a turn has succeeded since
-        fi
-    fi
+    local rc=0
+    _signin_owed_tick
     case "$state" in IDLE | UNKNOWN) ;; *) return 1 ;; esac
     if ! (_signin_due >/dev/null); then return 1; fi
-    _pane_with_send_lock signin "${SIGNIN_LOCK_WAIT_S:-5}" "$TMUX_SOCKET" "$TMUX_SESSION" _signin_restart_locked || rc=$?
+    _pane_with_send_lock signin "${SIGNIN_LOCK_WAIT_S:-5}" "$TMUX_SOCKET" "$TMUX_SESSION" _signin_restart_locked "$pane_content" || rc=$?
     case "$rc" in
         0) return 0 ;;
         6)  # after the lock: the alert may be typed into this very pane

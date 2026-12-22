@@ -2,6 +2,7 @@
 
 The keepalive cases drive the REAL keepalive.sh tick through the compaction test's rig. The frame
 ``signed-out-idle`` is Claude Code 2.1.354's own screen after it refused a made-up token."""
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -39,12 +40,23 @@ class SignedOut(Rig):
         self.show("idle-before-turn", text=FRAME)
         (self.data / ".signed-out").write_text(f"{self.now - 500}\n")
         self.at(self.data / ".spawn", 3600)
+        self.on("0a")
         self.settings = tmp_path / ".env"
         self.saved(ago=60)
 
     def at(self, path, ago):
         path.touch()
         os.utime(path, (self.now - ago, self.now - ago))
+
+    def on(self, conversation):
+        """The conversation the bot is on, as native_session.py records it."""
+        (self.data / "native-session.json").write_text(json.dumps(
+            {"checkpoint": {"session_id": "ff"}, "session_id": conversation, "tmpdir": "/t"}))
+
+    def restarted(self):
+        """Somebody else restarted it: a planned restart, an update, a person."""
+        self.at(self.data / ".signin-owed", 100)
+        (self.data / ".spawn").touch()
 
     def saved(self, *, ago, path=None):
         """A sign-in saved ``ago`` seconds ago; the value is never read."""
@@ -154,17 +166,51 @@ def test_a_bot_is_left_alone(rig, case):
     assert rig.kicks() == [] and not (rig.data / ".interrupted").exists()
 
 
-def test_a_bot_stopped_meanwhile_is_not_started_and_owes_nothing(rig):
+def test_a_bot_stopped_meanwhile_is_not_started(rig):
     (rig.stub_dir / "deenrolled").touch()
     rig.tick()
-    assert rig.kicks() == [] and not (rig.data / ".interrupted").exists() and not (rig.data / ".signin-owed").exists()
+    assert rig.kicks() == [] and not (rig.data / ".interrupted").exists()
 
 
-def test_a_restart_that_fails_is_said_and_owes_nothing(rig):
+def test_a_restart_that_fails_is_said_and_tried_once_and_the_message_is_still_owed(rig):
     (rig.stub_dir / "kick-fails").touch()
+    for _ in range(3):
+        rig.tick()
+    assert rig.log().count("failed (rc 7)") == 1 and not (rig.data / ".interrupted").exists()
+    rig.restarted()  # the person followed the alert
+    rig.show("idle-before-turn", text=RESUMED)
     rig.tick()
-    assert "failed (rc 7)" in rig.log() and not (rig.data / ".interrupted").exists()
-    assert not (rig.data / ".signin-owed").exists()
+    assert rig.keys(), "the recovery prompt"
+
+
+@pytest.mark.parametrize("conversation, prompted", [("0a", True), ("0b", False)])
+def test_a_restart_by_somebody_else_owes_the_same_conversation_only(rig, conversation, prompted):
+    rig.saved(ago=7200)  # nothing for keepalive to do
+    rig.tick()
+    assert (rig.data / ".signin-owed").read_text() == "0a\n" and rig.kicks() == []
+    rig.restarted()
+    rig.on(conversation)
+    rig.show("idle-before-turn", text=RESUMED)
+    rig.tick()
+    assert bool(rig.keys()) is prompted and not (rig.data / ".signin-owed").exists()
+
+
+def test_a_session_whose_start_is_not_known_is_left_alone(rig):
+    (rig.data / ".spawn").unlink()
+    rig.tick()
+    assert rig.kicks() == []
+
+
+def test_a_message_sent_while_the_tick_waited_is_kept(rig):
+    """The box is empty again and its turn has not shown yet; only the screen has changed."""
+    with open(rig.lib / "lib-common.sh", "a") as stream:
+        stream.write('eval "$(declare -f _pane_with_send_lock | sed 1s/_pane_with_send_lock/_real_send_lock/)"\n'
+                     '_pane_with_send_lock() { SENT=1; _real_send_lock "$@"; }\n'
+                     'eval "$(declare -f pane_capture | sed 1s/pane_capture/_real_capture/)"\n'
+                     'pane_capture() { if [ -n "${SENT:-}" ]; then cat "$STUB_DIR/sent"; else _real_capture "$@"; fi; }\n')
+    (rig.stub_dir / "sent").write_text(FRAME.replace("∷ Please", "∷ One more thing\n\n∷ Please"), encoding="utf-8")
+    rig.tick()
+    assert rig.kicks() == [] and "the restart waits" in rig.log()
 
 
 def test_the_file_a_link_leads_to_counts(rig, tmp_path):
@@ -221,6 +267,7 @@ ENDED = ".signed-out .turn-ended"
     (FRAME.replace(HINT, "half a message"), ENDED, "unready"),
     (FRAME.replace("∷ Please", "✻ Baking… (3s)\n\n∷ Please"), ENDED, "unready"),
     (FRAME.replace("❯\u00a0" + HINT, ""), ENDED, "unready"),
+    (FRAME.replace(HINT, "\n  half a message"), ENDED, "unready"),  # a draft that starts with an empty line
 ])
 def test_a_refused_bots_box_with_a_hint_is_idle_only_when_nothing_runs(tmp_path, frame, marks, answer):
     assert _idle(tmp_path, frame, marks) == answer
