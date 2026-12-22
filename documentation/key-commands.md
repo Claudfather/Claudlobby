@@ -78,7 +78,7 @@ claudlobby event list  # the fleet's events (rc 3 when the plane cannot answer)
 claudlobby workstream list  # the fleet's workstream registry
 claudlobby brief --bot <name> [--json] # one read door over fleet state for a bot
 claudlobby host cache warm  # pre-download npx + uvx MCP packages
-claudlobby bot move <bot> --to <fleet> # move a bot between fleets
+claudlobby bot move <bot> --to <fleet> # refuses today: Git roster changes are not yet supported
 
 # A manager's acts on one open task (#1481), and the check-in
 claudlobby --json task withdraw TASK_ID --reason "…" --request-id UUID  # terminal withdrawal

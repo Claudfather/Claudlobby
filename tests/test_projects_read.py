@@ -175,7 +175,8 @@ def test_a_team_lists_its_projects_each_bots_copy_and_the_repositories_here(comp
     clone(shop, computer.bot("web-app", "lead") / "projects/shop")
     clone(notes, computer.bot("web-app", "engineer") / "projects/shop")
     answer = computer.read()
-    assert set(answer) == {"version", "teams", "local", "more"} and answer["version"] == 1 and answer["more"] is False
+    assert set(answer) == {"version", "teams", "local", "more", "unread"} and answer["version"] == 1
+    assert answer["more"] is False and answer["unread"] == []
     (team,) = answer["teams"]
     assert set(team) == TEAM_KEYS and team["fleet"] == "web-app" and team["editable"] is None and team["more"] is False
     assert team["change"] == {"state": "none", "request_id": None, "line": None} and set(team["change"]) == CHANGE_KEYS
@@ -245,12 +246,26 @@ def test_a_mission_edit_or_another_teams_change_says_none(computer, home):
 
 @pytest.mark.parametrize("error", [git_update.UpdateError("damaged"), PermissionError("closed")])
 def test_a_record_that_cannot_be_read_is_not_a_record_with_no_change(computer, home, monkeypatch, error):
-    """``change_record`` tells its callers apart what this read then shows as no change."""
+    """The change may be any team's, so none of them says that it has none."""
     computer.team("web-app", [local_entry(shared(home, "shop"), "shop")])
     monkeypatch.setattr(git_update, "read_update", lambda installation: (_ for _ in ()).throw(error))
     with pytest.raises(projects_read.RecordUnread):
         projects_read.change_record(computer.package.installation, computer.root)
-    assert computer.read()["teams"][0]["change"] == {"state": "none", "request_id": None, "line": None}
+    computer.team("other", [local_entry(shared(home, "notes"), "notes")])
+    assert [team["change"] for team in computer.read()["teams"]] == [
+        {"state": "unknown", "request_id": None, "line": None}] * 2
+
+
+def test_a_team_that_cannot_be_read_is_named_and_the_rest_are_listed(computer, home):
+    entry = [local_entry(shared(home, "shop"), "shop")]
+    computer.team("web-app", entry)
+    computer.team("broken", entry)
+    computer.team("no-file", entry)
+    computer.team("seed", entry, under=None)  # not one this read lists, so nothing is missing without it
+    computer.teams["broken"]["fleet"] = "fleet: ["
+    del computer.teams["no-file"]["manifest"]
+    answer = computer.read()
+    assert [team["fleet"] for team in answer["teams"]] == ["web-app"] and answer["unread"] == ["broken", "no-file"]
 
 
 def test_only_teams_under_local_are_listed_and_editable_says_why_not(computer, home):
