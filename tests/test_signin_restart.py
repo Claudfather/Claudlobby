@@ -2,6 +2,7 @@
 
 The keepalive cases drive the REAL keepalive.sh tick through the compaction test's rig. The frame
 ``signed-out-idle`` is Claude Code 2.1.354's own screen after it refused a made-up token."""
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -224,6 +225,8 @@ def test_a_restart_that_fails_is_said_and_tried_once_and_the_message_is_still_ow
     (rig.stub_dir / "kick-fails").touch()
     for _ in range(3):
         rig.tick()
+    [alert] = rig.rows("signin_restart_failed")
+    assert "b1" in json.dumps(alert) and rig.rows("script_error") == []
     assert rig.log().count("failed (rc 7)") == 1 and not (rig.data / ".interrupted").exists()
     rig.restarted()  # the person followed the alert
     rig.tick()
