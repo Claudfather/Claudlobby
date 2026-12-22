@@ -154,7 +154,7 @@ Three shapes, from the schema reference
   as you, and **the App needs zero permissions on the company org** for those pushes, which
   route through the host's default git helper. `orgs:` scopes `git` only: the bot's `gh` runs
   as the App in every repo unless `GH_TOKEN` or `GITHUB_TOKEN` is set, so `gh pr create` on a
-  company repo acts as the App.
+  company repo acts as the App, and fails where the App is not installed.
 
 Worked example — a fleet that works in both `AcmeBot`'s repos (as the bot) and your company
 `AcmeCorp`'s repos (as you):
@@ -197,16 +197,18 @@ root and fleet tiers, not a bot's own values. There is **no single host-level `g
 Do Step 2 first, then ask the App bot to run these in its own session. `git` and `gh` there
 resolve the App identity automatically (the composed gitconfig routes credentials through the
 App helper; the `tools/gh` wrapper mints per call when neither `GH_TOKEN` nor `GITHUB_TOKEN`
-is set). Do not run them in your own shell: there `git` and `gh` use your login.
+is set). Do not run them in your own shell: there `git` and `gh` use your login. A bot that
+follows the `no-push-main` or `no-merge-own-pr` guardrail declines #3 or #4. That refusal does
+not test the ruleset, so check the ruleset in the repo's settings instead.
 
 ```bash
+# With `orgs:`, use repos in those orgs for every check below.
 # 1. The bot can push a branch to a repo the App is installed on.
 #    (in a checkout under the bot's projects/, on a NON-protected branch)
 git commit --allow-empty -m "app-auth smoke test"
 git push origin HEAD:app-auth-smoke      # succeeds silently — helper minted a ghs_ token
 
 # 2. Scoping: a repo NOT in the App's installation is refused.
-#    (with `orgs:`, pick a repo in one of those orgs)
 git ls-remote https://github.com/<org>/<repo-the-app-cannot-see>.git   # 404 / auth failure
 
 # 3. Branch protection blocks the bot from main — even for an admin operator.
@@ -216,7 +218,7 @@ git push origin HEAD:main
 # 4. The bot cannot merge its own unreviewed PR.
 gh pr create --fill --head app-auth-smoke --base main
 gh pr merge --squash <PR#>
-# Expected: HTTP 405 — the PR is not mergeable (lacks a required approval from a non-author)
+# Expected: refused — the PR is not mergeable (lacks a required approval from a non-author)
 ```
 
 Then confirm on github.com that the smoke commit shows the **`my-fleet-bot[bot]`** avatar and
