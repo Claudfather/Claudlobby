@@ -402,10 +402,15 @@ class TokenScreen:
         return self._candidate
 
 
+def _lines(text):
+    """The file's lines as a shell and ``dotenv.set_key`` split them: at newlines alone."""
+    return [line.removesuffix("\r") for line in text.split("\n")]
+
+
 def _environment_format(text, *, replaces=False):
-    if any(ord(c)<32 and c not in "\r\n" for c in text) or re.search(r"\r(?!\n)",text): raise SigninRefused("environment_format")
-    for line in text.splitlines():
-        if not line.strip() or line.lstrip().startswith("#"): continue
+    if any(ord(c)<32 and c not in "\r\n" for c in text): raise SigninRefused("environment_format")
+    for line in _lines(text):
+        if not line.strip(" ") or line.lstrip(" ").startswith("#"): continue
         match = re.fullmatch(r"(?:export )?([A-Za-z_][A-Za-z0-9_]*)=(?:'[^'\r\n]*'|\"[^\"$`\\\r\n]*\"|[^\s'\"`$\\;|&()<>#\r\n]*)", line)
         if not match: raise SigninRefused("environment_format")
         if match[1] == "CLAUDE_CODE_OAUTH_TOKEN" and not replaces: raise SigninRefused("credential_already_present")
@@ -448,7 +453,7 @@ def environment_linked(root):
     except SigninRefused as exc:
         if exc.code!="credential_already_present": return False
         # The check stopped at the first sign-in line, which it read as well formed: that line decides.
-        for line in raw.decode("utf-8").splitlines():
+        for line in _lines(raw.decode("utf-8")):
             match=re.fullmatch(r"(?:export )?CLAUDE_CODE_OAUTH_TOKEN=(.*)",line)
             if match: return match[1] not in ("","''",'""')
     return False
@@ -987,7 +992,7 @@ class ProviderSignin:
         finally: self._lock.acquire()
         if self._cancel.is_set(): raise SigninRefused("effect_uncertain")
         self._admit(reader,grant)
-        if time.monotonic()>=deadline: raise SigninRefused("timeout")
+        if time.monotonic()>=deadline: raise SigninRefused("environment_busy")
 
     def begin(self, reader, grant, attempt):
         with self._lock:

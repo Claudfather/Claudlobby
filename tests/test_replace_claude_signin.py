@@ -121,10 +121,17 @@ def test_an_empty_file_that_goes_away_meanwhile_is_not_made_again(tmp_path):
     assert os.listdir(root) == [".env.lock"]
 
 
-def test_a_lone_carriage_return_is_a_line_that_cannot_be_read(tmp_path):
-    root, _env_file = _env(tmp_path, "CLAUDE_CODE_OAUTH_TOKEN=x\rexport B=2\n")
+@pytest.mark.parametrize("between", ["\r", "\u2028", "\u0085"])
+def test_only_a_newline_ends_a_line(tmp_path, between):
+    """As in a shell: what follows is still the same value, or the same comment."""
+    root, env = _env(tmp_path, f"CLAUDE_CODE_OAUTH_TOKEN=x{between}export B=2\n")
     with pytest.raises(SigninRefused, match="^environment_format$"):
         environment_ready(root, replaces=True)
+    env.write_bytes(f"# a{between}CLAUDE_CODE_OAUTH_TOKEN=x\n".encode())
+    environment_ready(root)
+    assert not provider_signin.environment_linked(root)
+    env.write_bytes((SAVED + f"# a{between}b\n").encode())
+    assert provider_signin.environment_linked(root)
 
 
 def test_a_saved_sign_in_still_refuses_without_the_word(tmp_path):
@@ -215,28 +222,36 @@ os.kill(os.getpid(), signal.SIGSTOP)
 """
 
 
-@pytest.mark.parametrize("then", ["cancel", "shutdown", "the yes runs out", "the lock is free"])
+@pytest.mark.parametrize("then", ["cancel", "shutdown", "the yes runs out", "an update starts",
+                                  "its time is up", "the lock is free"])
 def test_a_stopped_program_that_holds_the_file_never_holds_the_person(replacing, monkeypatch, then):
     """Another program was stopped while it changed ``.env``. The sign-in waits for it, and only as long as
     the person, the approval and the computer let it."""
     link, before = replacing, replacing.env.read_bytes()
     waits = threading.Event()
     let_go = link.engine.signin._let_go
-    monkeypatch.setattr(link.engine.signin, "_let_go", lambda *args: (waits.set(), let_go(*args)))
+    late = threading.Event()
+    monkeypatch.setattr(link.engine.signin, "_let_go", lambda reader, grant, deadline: (
+        waits.set(), let_go(reader, grant, 0 if late.is_set() else deadline)))
     holder = subprocess.Popen([sys.executable, "-I", "-c", HOLDS_THE_LOCK, str(link.env) + ".lock"],
                               stdout=subprocess.PIPE, text=True)
     try:
         assert holder.stdout.readline() == "held\n"
         attempt = _send_code(link)
         assert waits.wait(20), "the save never reached the lock"
-        assert link.engine.signin_status(link.reader, link.approval.generation, attempt)["state"] == "waiting"
+        assert link.engine.signin_status(link.reader, link.approval.generation, attempt)["state"] == "starting", "a read answers"
         if then == "the lock is free":
             holder.send_signal(signal.SIGCONT)
             _signin_until(link.engine, link.approval, link.reader, attempt, "connected")
             assert link.token in link.env.read_text()
             return
-        if then == "the yes runs out":
-            link.clock[0] = link.approval.expires_at + 1
+        if then in ("the yes runs out", "an update starts", "its time is up"):
+            if then == "the yes runs out":
+                link.clock[0] = link.approval.expires_at + 1
+            elif then == "an update starts":
+                (link.engine.root / "state/update.json").write_text(UPDATING)
+            else:
+                late.set()
             link.engine.signin._thread.join(timeout=10)
             assert not link.engine.signin._thread.is_alive()
         else:
@@ -249,6 +264,11 @@ def test_a_stopped_program_that_holds_the_file_never_holds_the_person(replacing,
             assert answers, "the person was left waiting"
             if then == "cancel":
                 assert answers[0]["state"] == "cancelled"
+        row = _attempts(link.access)[-1]
+        assert (row["state"], row["reason"]) == {
+            "cancel": ("cancelled", "effect_uncertain"), "shutdown": ("cancelled", "service_stopped"),
+            "its time is up": ("needs_attention", "environment_busy"),
+        }.get(then, ("needs_attention", "boundary_or_process_failure"))
         assert link.env.read_bytes() == before
     finally:
         holder.kill()
