@@ -113,7 +113,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # Deleting the files fails the run when a test left some that cannot be
-      # deleted. This job has no one waiting on it, so it keeps that check.
+      # deleted. No other job checks that.
       CLAUDLOBBY_TEST_DISPOSABLE_HOST: "0"
       # A push runs four tests at a time, because the next push waits for it. The
       # nightly runs the whole suite in one process (-n 0), the only run that
