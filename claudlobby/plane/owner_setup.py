@@ -791,8 +791,7 @@ class SetupEngine:
         ``started`` for a computer started with no team (phase 1's ``start_state``) or one whose committed
         configuration lists a team; ``teams`` counts the committed configuration's teams, 0 where there is
         none yet and None where it cannot be read; ``not_started`` beside that None means "can't tell".
-        ``provider`` is
-        ``linked`` exactly when a Claude sign-in line is saved on this computer, by the check every sign-in
+        ``provider`` is ``linked`` exactly when a Claude sign-in line is saved on this computer, by the check every sign-in
         attempt already makes (the line's value is never read out); no approval and no attempt's record
         decides it, and an empty value or an unreadable file is not linked (``environment_linked``). ``teams`` is a
         count, not a running state: it is also true mid-Launch, after a failed Launch and after a stop.
@@ -809,8 +808,7 @@ class SetupEngine:
         0 alone, which an absent configuration also gives, never says so); otherwise ``none``.
         So a computer with no committed configuration yet reads ``none`` even with an approval. ``team.start``
         is ``team_state``'s answer, with liveness from this process's live poll, or ``unknown`` when that
-        cannot be read. Later
-        versions add keys and states inside a part; ``version`` stays 1 while nothing is removed.
+        cannot be read. Later versions add keys and states inside a part; ``version`` stays 1 while nothing is removed.
         """
         from ..active_config import config_absent, read_current_config
         from ..config_plan import PlanError
@@ -822,7 +820,7 @@ class SetupEngine:
         installation=package.installation
         try: fleets=read_current_config(self.root,installation=installation)["fleets"]; teams=len(fleets)
         except (PlanError,OSError,ValueError,KeyError,TypeError):  # says nothing of a team
-            fleets,teams=None,0 if config_absent(self.root) else None
+            fleets=None; teams=0 if config_absent(self.root) else None
         here=start_state(self.root,installation) in STARTED
         started=here or bool(teams)
         link="not_here"

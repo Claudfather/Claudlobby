@@ -806,6 +806,20 @@ def test_a_start_that_cannot_be_read_is_unknown_and_nothing_acts_on_it(tmp_path,
             assert shown() == {"state": "none"}
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens a mode-000 folder")
+def test_a_plan_s_lease_in_a_folder_that_cannot_be_opened_is_not_no_plan(tmp_path):
+    from claudlobby.plane.owner_access import AccessUnavailable
+    state = tmp_path / "state"
+    state.mkdir()
+    assert team_start._planning_now(tmp_path) is False
+    state.chmod(0)
+    try:
+        with pytest.raises(AccessUnavailable):
+            team_start._planning_now(tmp_path)
+    finally:
+        state.chmod(0o700)
+
+
 def test_a_started_team_that_stopped_says_so_by_the_owner_door_s_live_poll(tmp_path, monkeypatch):
     """The owner door's parts read carries the view's own live poll: up, then down once the team's bots stop."""
     from tests.test_owner_ssh_api import canonical_app

@@ -445,7 +445,7 @@ def _waiting_rows(access, package):
         return [], False, None
     rows, more, unread = [], False, []
     for fleet in sorted(fleets):
-        missed = []
+        missed = False
         try:
             host_uid, fleet_uid = _bindings(root, package, fleet)
             try:
@@ -453,14 +453,14 @@ def _waiting_rows(access, package):
             except AccessDenied:
                 ctx = None
             with _snapshot(root, host_uid) as conn:
-                items, cut = list_waiting_permissions(conn, root=root, host_uid=host_uid, fleet_uid=fleet_uid,
-                                                      limit=COUNT_CAP + 1, unread=missed)
+                items, cut, missed = list_waiting_permissions(conn, root=root, host_uid=host_uid,
+                                                              fleet_uid=fleet_uid, limit=COUNT_CAP + 1)
                 more = more or cut
                 for permission, asked_at in items:
                     try:
                         task = show_task(conn, permission.task_id, fleet_uid=fleet_uid).require_resolved()
                     except (TaskQueryError, TaskStateError):
-                        missed.append(permission.permission_id)
+                        missed = True
                         continue
                     answerable = ctx is not None
                     if answerable:
@@ -478,7 +478,7 @@ def _waiting_rows(access, package):
                         "task_title": task.title, "asked_at": asked_at, "answerable": answerable,
                         "project": project}))
         except Exception:
-            missed.append(fleet)
+            missed = True
         if missed:
             unread.append(fleet)
     rows.sort(key=lambda item: item[0], reverse=True)
@@ -487,18 +487,20 @@ def _waiting_rows(access, package):
 
 def cli_rows(conn, root, fleet, bindings):
     """``task permission list``: the selected fleet's waiting requests, from the same query the workspace's
-    request list uses, as (rows, more). A row carries the request, its task, the target and when it was asked,
-    and a merge also its project and branch. Reads only."""
+    request list uses, as (rows, more, unread): ``unread`` says that one which waits may be missing because it
+    could not be read. A row carries the request, its task, the target and when it was asked, and a merge also
+    its project and branch. Reads only."""
     from ..task_permissions import list_waiting_permissions
     from ..task_queries import TaskQueryError, show_task
     from ..task_state import TaskStateError
-    items, more = list_waiting_permissions(conn, root=root, host_uid=bindings["host_uid"],
-                                           fleet_uid=bindings["fleet_uid"], limit=50)
+    items, more, unread = list_waiting_permissions(conn, root=root, host_uid=bindings["host_uid"],
+                                                   fleet_uid=bindings["fleet_uid"], limit=50)
     rows = []
     for permission, asked_at in sorted(items, key=lambda item: item[1], reverse=True):
         try:
             task = show_task(conn, permission.task_id, fleet_uid=bindings["fleet_uid"]).require_resolved()
         except (TaskQueryError, TaskStateError):
+            unread = True
             continue
         row = {"permission_id": permission.permission_id, "kind": permission.scope.action,
                "asked_by": _short(permission.requester), "task_id": task.task_id, "task_title": task.title,
@@ -507,7 +509,7 @@ def cli_rows(conn, root, fleet, bindings):
             parts = _merge_parts(SimpleNamespace(context=SimpleNamespace(fleet=fleet)), permission)
             row.update(project=None if parts is None else parts[0].name, branch=None if parts is None else parts[1])
         rows.append(row)
-    return rows, more
+    return rows, more, unread
 
 
 def waiting(access, package):

@@ -6,6 +6,8 @@ told that nothing was. `setup-state` now answers null for `teams` and for `team.
 can't be told, and `unknown` for `team.start` and `team.projects_change`. `setup-requests` names the teams it
 could not read in full in `unread`, and still lists what it could read. In `setup-projects`, a team with more
 than 20 projects says so in its own `more`. A computer with nothing yet still answers 0 and `none`. A change
-to a team's projects now refuses while the computer can't say whether a team start is being planned. A team
-that asked for more than 1,000 approvals in its life is told apart too: this list and `task permission list`
-say that there are more only when one of the older ones may still wait.
+to a team's projects now refuses while the computer can't say whether a team start is being planned, and
+removing a project refuses while a request that waits on it might be unread. `task permission list` says when
+it could not read some requests, in its text and as `unread` in `--json`, instead of leaving them out or
+refusing the whole list. A team with more than 1,000 approvals on record says that there are more only when
+one of the older ones may still wait.

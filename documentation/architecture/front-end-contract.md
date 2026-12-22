@@ -189,7 +189,7 @@ digits, `source_revision` 40 or 64, and `bot` is a small letter and then up to 3
 | Operation | Takes | Limits | The same on the command line |
 | --- | --- | --- | --- |
 | `state` | `{}` | `requests_waiting` stops at 99, and is null when it can't be counted | none; `host status` comes nearest, for the computer alone |
-| `requests` | `{}` | 20, newest first, then `more`; `unread` names the teams not read in full, and is null when the computer can't say which teams it has | `task permission list`, one team at a time |
+| `requests` | `{}` | 20, newest first, then `more`; `unread` names the teams not read in full, and is null when the computer can't tell for any team | `task permission list`, one team at a time |
 | `projects` | `{}` | 20 a team, then the team's own `more`; 50 repositories; 2 seconds of looking in all, 1 for each look, after which a copy reads `unknown`; the last `more` is about the repositories only | none; `project list` comes nearest, without copies or repositories |
 | `team` | `{}` | only before a team is started, and before an older guided setup has a plan | none |
 | `instructions` | `bot` | as `team`; 256 KiB for the whole answer, else `too_long: true` | none |

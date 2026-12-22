@@ -71,8 +71,12 @@ def _planning_now(root):
     there and cannot be read raises AccessUnavailable: nobody can say."""
     from .owner_setup import lease_held, state_lease_path
     path = state_lease_path(root, "team-plan.lock")
-    if not os.path.lexists(path):
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
         return False
+    except OSError:
+        pass  # there or not, nobody can say: neither can the lease's own reader
     held = lease_held(path)
     if held is None:
         raise AccessUnavailable("the team plan's lease cannot be read")
@@ -522,7 +526,8 @@ def _handed(start, record, fleets):
 
 
 def _committed(root, installation, unread=frozenset()):
-    """The committed configuration's teams; ``unread`` when it cannot be read."""
+    """The committed configuration's teams, or what the caller passes as ``unread`` (no team, unless it
+    says otherwise) when it cannot be read."""
     from ..active_config import read_current_config
     from ..config_plan import PlanError
     try:

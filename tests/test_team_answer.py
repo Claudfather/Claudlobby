@@ -594,8 +594,8 @@ def test_the_cli_list_matches_the_workspace_list_and_leaves_out_decided_requests
         finally:
             conn.close()
     with reader() as conn:
-        rows, more = answer_module.cli_rows(conn, team.lead.root, fleet, bindings)
-    assert more is False
+        rows, more, unread = answer_module.cli_rows(conn, team.lead.root, fleet, bindings)
+    assert more is unread is False
     assert [row["permission_id"] for row in rows] == [
         row["permission_id"] for row in answer_module.waiting(team.access, team.package)["requests"]] == [
         deploy.permission_id, merge.permission_id]
