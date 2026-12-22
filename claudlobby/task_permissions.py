@@ -147,7 +147,9 @@ def read_permission(conn, permission_id, *, root, host_uid, fleet_uid):
     if own_snapshot:
         conn.execute("BEGIN")
     try:
-        return _permission_snapshot(conn, permission_id, root=root, host_uid=host_uid, fleet_uid=fleet_uid)
+        ref = f"permission:{permission_id}"
+        return _reduce(conn, permission_id, _histories(conn, [ref], host_uid=host_uid, fleet_uid=fleet_uid)[ref],
+                       root=root)
     finally:
         if own_snapshot:
             conn.rollback()
@@ -169,6 +171,8 @@ def list_task_permissions(conn, task_id, *, root, host_uid, fleet_uid):
         f"THEN json_extract(detail, '$.task_id') END=? ORDER BY ingest_seq DESC LIMIT {WAITING_SCAN + 1}",
         (EMITTER, host_uid, fleet_uid, task_id),
     ).fetchall()
+    refs = [row["source_ref"] for row in rows[:WAITING_SCAN]]
+    histories = _histories(conn, refs, host_uid=host_uid, fleet_uid=fleet_uid)
     items = []
     for row in rows[:WAITING_SCAN]:
         try:
@@ -184,8 +188,7 @@ def list_task_permissions(conn, task_id, *, root, host_uid, fleet_uid):
             raise TaskConflictError("canonical permission request reference is inconsistent")
         permission_id = ref.removeprefix("permission:")
         try:
-            permission = read_permission(conn, permission_id,
-                root=root, host_uid=host_uid, fleet_uid=fleet_uid)
+            permission = _reduce(conn, permission_id, histories[ref], root=root)
             if permission.task_id != task_id:
                 raise TaskConflictError("permission request belongs to a different task")
             item = permission.as_dict()
@@ -197,7 +200,19 @@ def list_task_permissions(conn, task_id, *, root, host_uid, fleet_uid):
     return tuple(items[:50]), len(items) > 50 or len(rows) > WAITING_SCAN
 
 
-def _row_permission(conn, row, *, root, host_uid, fleet_uid):
+def _histories(conn, refs, *, host_uid, fleet_uid):
+    """What is on record under each of ``refs``, oldest first: a request and the answers to it. One walk over
+    the fleet's records, however many are asked for, since nothing indexes them by reference."""
+    histories = {ref: [] for ref in refs}
+    for row in conn.execute(
+            "SELECT * FROM events WHERE kind='system' AND emitter=? AND host_uid=? AND fleet_uid=? "
+            "AND source_ref IN (SELECT value FROM json_each(?)) ORDER BY ingest_seq",
+            (EMITTER, host_uid, fleet_uid, json.dumps(list(histories)))):
+        histories[row["source_ref"]].append(row)
+    return histories
+
+
+def _row_permission(conn, row, histories, *, root):
     """The permission a ``permission_requested`` row asked for, or None for a row that is not a request
     of this owner. Raises TaskOperationUnavailableError when its proof cannot be opened, and another
     TaskQueryError when the row, its proof or its later history cannot be read or do not agree."""
@@ -213,8 +228,7 @@ def _row_permission(conn, row, *, root, host_uid, fleet_uid):
     if proof is None or not isinstance(ref, str) or not ref.startswith("permission:"):
         raise TaskConflictError("permission request cannot be proven")
     try:
-        return _permission_snapshot(conn, ref.removeprefix("permission:"),
-                                    root=root, host_uid=host_uid, fleet_uid=fleet_uid)
+        return _reduce(conn, ref.removeprefix("permission:"), histories[ref], root=root)
     except TaskOperationUnavailableError as exc:  # only the request's own proof answers "unavailable"
         raise TaskConflictError("permission history cannot be read") from exc
 
@@ -235,9 +249,11 @@ def _older_waits(conn, before, *, root, host_uid, fleet_uid):
         "AND r.event='permission_requested' AND r.detail_truncated=0 AND r.ingest_seq<? "
         "AND (last IS NULL OR last<r.ingest_seq) ORDER BY r.ingest_seq DESC LIMIT ?",
         (EMITTER, host_uid, fleet_uid, *events, EMITTER, host_uid, fleet_uid, before, WAITING_SCAN + 1)).fetchall()
+    refs = [row["source_ref"] for row in rows[:WAITING_SCAN]]
+    histories = _histories(conn, refs, host_uid=host_uid, fleet_uid=fleet_uid)
     for row in rows[:WAITING_SCAN]:
         try:
-            if _row_permission(conn, row, root=root, host_uid=host_uid, fleet_uid=fleet_uid) is not None:
+            if _row_permission(conn, row, histories, root=root) is not None:
                 return True
         except TaskQueryError:
             return True
@@ -264,10 +280,12 @@ def list_waiting_permissions(conn, *, root, host_uid, fleet_uid, limit):
             "AND host_uid=? AND fleet_uid=? AND event='permission_requested' "
             f"AND detail_truncated=0 ORDER BY ingest_seq DESC LIMIT {WAITING_SCAN + 1}",
             (EMITTER, host_uid, fleet_uid)).fetchall()
+        refs = [row["source_ref"] for row in rows[:WAITING_SCAN]]
+        histories = _histories(conn, refs, host_uid=host_uid, fleet_uid=fleet_uid)
         waiting, unread = [], False
         for row in rows[:WAITING_SCAN]:
             try:
-                permission = _row_permission(conn, row, root=root, host_uid=host_uid, fleet_uid=fleet_uid)
+                permission = _row_permission(conn, row, histories, root=root)
             except TaskQueryError:
                 unread = True
                 continue
@@ -312,13 +330,9 @@ def permission_decision_digest(permission_id, scope_sha256, reason, *, release_i
     return semantic_digest(dict(permission_id=permission_id, scope_sha256=scope_sha256, reason=reason, **extra))
 
 
-def _permission_snapshot(conn, permission_id, *, root, host_uid, fleet_uid):
+def _reduce(conn, permission_id, rows, *, root):
+    """The permission that ``rows``, everything on record for it in order, add up to."""
     _id(permission_id, _PERMISSION_ID, "reference")
-    rows = conn.execute(
-        "SELECT e.* FROM events e WHERE e.kind='system' AND e.emitter=? "
-        "AND e.host_uid=? AND e.fleet_uid=? AND e.source_ref=? ORDER BY e.ingest_seq",
-        (EMITTER, host_uid, fleet_uid, "permission:" + permission_id),
-    )
     permission = None
     for row in rows:
         try:
