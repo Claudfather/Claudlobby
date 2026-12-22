@@ -1674,16 +1674,16 @@ def test_a_restore_failing_every_unit_is_stopped_at_the_limit(update, monkeypatc
 def _limit_starts_at(monkeypatch, ready):
     """A stage's limit counts from the moment its process has made `ready`, however slowly this computer started it.
     Returns that moment, in a list."""
-    from claudlobby import git_update as updater
     at = []
-    def units(*_args):
-        until = time.monotonic() + 60
-        while not at:
-            if ready.exists() or time.monotonic() > until:
+    class Started(subprocess.Popen):
+        def __init__(self, command, **options):
+            super().__init__(command, **options)
+            if Path(command[0]).name.startswith("python"):
+                until = time.monotonic() + 60
+                while not ready.exists() and time.monotonic() < until:
+                    time.sleep(0.01)
                 at.append(time.monotonic())
-            time.sleep(0.01)
-        return 0
-    monkeypatch.setattr(updater, "_finished_units", units)
+    monkeypatch.setattr(subprocess, "Popen", Started)
     return at
 
 
@@ -1709,6 +1709,39 @@ def test_a_hanging_stage_is_stopped_at_the_limit_with_what_it_wrote(update, monk
     assert "restoring example.service" in (errors.decode() if isinstance(errors, bytes) else errors)
     with pytest.raises(ProcessLookupError):
         os.kill(int(pidfile.read_text()), 0)
+
+
+def test_an_ended_run_waits_for_a_stuck_stage_no_longer_than_its_limit(update, monkeypatch, tmp_path):
+    """#3529: a stage finishes its unit first, but one that never does must not hold the lock and the alert back."""
+    import signal
+    import threading
+    from claudlobby import git_update as updater
+    installation, _ = _notice_job(update, monkeypatch, _lines(
+        "import signal", "signal.signal(signal.SIGTERM, signal.SIG_IGN)",
+        f"pathlib.Path({str(tmp_path / 'stuck')!r}).touch()", "time.sleep(90)"))
+    monkeypatch.setattr(updater, "_STAGE_TIMEOUT", 3)
+    began = _limit_starts_at(monkeypatch, tmp_path / "stuck")
+
+    def person():
+        until = time.monotonic() + 90
+        while not began and time.monotonic() < until:
+            time.sleep(0.05)
+        time.sleep(0.5)
+        os.kill(os.getpid(), signal.SIGTERM)
+    previous = signal.signal(signal.SIGTERM, lambda *_: None)  # a late signal must not end the test run itself
+    asked = threading.Thread(target=person)
+    asked.start()
+    try:
+        with pytest.raises(SystemExit) as ended:
+            updater._run_native_update(installation)
+    finally:
+        asked.join()
+        signal.signal(signal.SIGTERM, previous)
+    assert ended.value.code == 143 and 2.9 < time.monotonic() - began[0] < 45
+    assert "the run was ended from outside (SIGTERM)" in read_update(installation)["stage_error"]["detail"]
+    assert len(_posted(installation)) == 1
+    with UpdateStore(installation):  # the lock is free
+        pass
 
 
 def test_a_stage_without_units_keeps_a_plain_limit(update, monkeypatch):
@@ -2996,7 +3029,7 @@ def test_a_run_is_offered_to_be_ended_only_while_that_leaves_nothing_half_done(m
     updater._add_now(None, frame)
     text = updater._progress_text(frame)
     assert f": {name}, since " in text and ("launchctl kill SIGTERM gui/501/example" in text) is safe
-    assert ("It goes on by itself. Let it finish: ended now, it would only be half done." in text) is not safe
+    assert ("It goes on by itself. Let it finish: it is changing something that must not stop halfway." in text) is not safe
     notice = updater._long_command_text("/data", record, name, 400, safe)
     assert ("launchctl kill" in notice) is safe and "It goes on by itself when that ends. " in notice
 

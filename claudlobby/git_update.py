@@ -184,10 +184,12 @@ def _remaining(deadline):
     return left
 
 
-def _end(process):
-    """End `process` by SIGTERM and wait for it, reading what it still writes."""
+def _end(process, until=None):
+    """End `process` by SIGTERM and wait for it, reading what it still writes. SIGKILL ends it once `until` has passed."""
     process.terminate()
     while process.poll() is None:
+        if until is not None and time.monotonic() >= until:
+            process.kill()
         with suppress(subprocess.TimeoutExpired):
             process.communicate(timeout=1)
 
@@ -1531,9 +1533,10 @@ def record_progress_wait(record, reason=None, *, unit=None, limit=None, started=
 def _run_stage(store, stage, command, **options):
     """Run one stage process to its end, stopping it if `_STAGE_TIMEOUT` s pass with no unit finished.
 
-    When the run is ended, the stage is ended by SIGTERM and waited for: it first finishes the unit it is at
-    (`undivided`). What else it had started is in the job's own process group, which the service manager clears once
-    the updater has gone. This watches finished units and not every save: a stage failing each unit in
+    When the run is ended, the stage is ended by SIGTERM and waited for, up to the same limit: it first finishes the
+    unit it is at (`undivided`). What else it had started is left to the service manager once the updater has gone.
+    Linux ends all of the job. macOS ends the job's process group, which a stage's native calls are not in: each
+    leads a session of its own. This watches finished units and not every save: a stage failing each unit in
     turn saves as often as a healthy one. The pipes are read all the while, and
     what the process wrote goes up with the timeout, as subprocess.run's does.
     The connectors stage leads a process group of its own, which is stopped
@@ -1543,11 +1546,11 @@ def _run_stage(store, stage, command, **options):
     grouped = stage == "connectors"
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                           start_new_session=grouped, **options) as process:
+        deadline = time.monotonic() + _STAGE_TIMEOUT
         try:
             counted = grouped or stage in _STAGE_UNITS
             told = not grouped
             best = _finished_units(store, stage) if counted else 0
-            deadline = time.monotonic() + _STAGE_TIMEOUT
             while True:
                 try:
                     output, errors = process.communicate(timeout=_STAGE_POLL)
@@ -1563,7 +1566,7 @@ def _run_stage(store, stage, command, **options):
                 else:
                     return subprocess.CompletedProcess(command, process.returncode, output, errors)
         except BaseException:
-            _end(process)
+            _end(process, deadline)
             raise
         finally:
             if grouped:
@@ -2193,7 +2196,7 @@ def _wait_for_readers(store, fd, lock, gate):
 _ENDS_LATE = "A command that waits for the disk ends only when the disk answers."
 
 
-_LET_IT_END = "Let it finish: ended now, it would only be half done."
+_LET_IT_END = "Let it finish: it is changing something that must not stop halfway."
 
 
 def _end_command(record):
@@ -3266,7 +3269,12 @@ def _record_event(event, store, record, reason):
 
     The door keeps the event in its queue while the Plane is down, as an update leaves it, and the Plane
     takes it when it is back. An event that could not be kept is told on stderr.
+
+    A first installation has no Plane before `restore`, and its next run refuses any queue folder it finds in that
+    place (`_fresh_root`). So until then it records none: the record, status and the alert have the reason.
     """
+    if record.get("initialization_scope") is not None and record["phase"] not in {"restore", "done"}:
+        return
     try:
         data = json.dumps({"reason": reason, "request_id": record["request_id"], "phase": record["phase"],
                            "attempt": (record.get("job_dispatch") or {}).get("attempt")})
