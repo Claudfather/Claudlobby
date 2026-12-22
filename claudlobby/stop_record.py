@@ -29,6 +29,8 @@ import stat
 import tempfile
 import time
 
+from .stdio_json import unique_object
+
 RECORD_NAME = ".stopped"
 _BY = re.compile(r"[A-Za-z0-9:/._@-]{1,128}")
 _REASON_MAX_BYTES = 2000
@@ -70,12 +72,6 @@ def stop_evidence(bot: Path) -> tuple[str, tuple[int, int] | None]:
     """Strict forecast evidence. Leave the pulse's lenient presence check unchanged."""
     from .supervision_inventory import read_bounded_regular
 
-    def unique_fields(pairs):
-        fields = dict(pairs)
-        if len(fields) != len(pairs):
-            raise StopRecordError("ambiguous stop record")
-        return fields
-
     path = record_path(bot)
     try:
         if path.resolve() != path:
@@ -83,7 +79,7 @@ def stop_evidence(bot: Path) -> tuple[str, tuple[int, int] | None]:
         info, raw = read_bounded_regular(path, 16384)
         if info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o022:
             return "unknown", None
-        stop = json.loads(raw, object_pairs_hook=unique_fields)
+        stop = json.loads(raw, object_pairs_hook=unique_object)
         if (not isinstance(stop, dict)
                 or set(stop) != {"by", "request_id", "stopped_epoch", "stopped_at", "reason"}
                 or not isinstance(stop["by"], str) or not _BY.fullmatch(stop["by"])

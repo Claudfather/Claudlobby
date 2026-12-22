@@ -20,6 +20,7 @@ from pathlib import Path
 import signal
 import stat
 
+from ..stdio_json import unique_object
 from .owner_access import AccessDenied, AccessUnavailable, PrincipalRef
 
 _CONTROL_URL = "https://controlplane.tailscale.com"
@@ -55,15 +56,8 @@ def _source_ip(scope) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
 
 
 def _json_object(raw: bytes) -> dict:
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError
-            result[key] = value
-        return result
     try:
-        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique,
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object,
                           parse_constant=lambda _: (_ for _ in ()).throw(ValueError()))
         if not isinstance(data, dict):
             raise ValueError

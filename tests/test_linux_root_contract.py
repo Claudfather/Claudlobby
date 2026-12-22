@@ -877,7 +877,6 @@ UNRESOLVED = {
     "claudlobby/canary.py": 2,  # the canary installation's own Claudlobby launcher, not a tool root installs
     "claudlobby/commands/core.py": 1, "claudlobby/commands/host_github_app.py": 2,
     "claudlobby/commands/host_owner.py": 1, "claudlobby/commands/host_owner_setup.py": 5,
-    "claudlobby/commands/lessons_migrate.py": 1,
     "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1, "claudlobby/composer.py": 1,
     "claudlobby/conformance.py": 1, "claudlobby/doctor.py": 1,
     "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1,
