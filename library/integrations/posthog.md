@@ -110,8 +110,8 @@ layer 2 into one all-tunnelling grant).
 
 5. **Wire the MCP** — add `posthog` to a bot's `mcp:` list, then the
    operator applies the reviewed change with `claudlobby host update apply FULL_COMMIT`
-   (see *Equipping a bot*). First `npx` run downloads `mcp-remote` into the cache —
-   `claudlobby host cache warm` warms it so the first bot use isn't slow.
+   (see *Equipping a bot*). Run `claudlobby host cache warm` once: it installs
+   `mcp-remote`, so the first bot use isn't slow.
 6. **Verify it's connected *and* capturing.** These are two different questions —
    check both:
    - **Connected?** Run a trivial read (e.g. `projects-get`) to confirm auth + project

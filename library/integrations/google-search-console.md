@@ -155,9 +155,8 @@ Never set `GSC_ALLOW_DESTRUCTIVE=true`, and never add a write tool to a bot's
    To reuse the GA4 service account, this is the *same* path as `GA4_SA_KEY_PATH`.
 6. **Attach the MCP** — add `google-search-console` to a bot's `mcp:` list, then
    the operator applies the reviewed change with `claudlobby host update apply FULL_COMMIT`
-   (see *Equipping a bot*). The first `uvx` run downloads the
-   package into the uv cache — warm it once (`uvx --from mcp-search-console==0.6.0
-   mcp-search-console --help`, or `claudlobby host cache warm`) so first bot use isn't slow.
+   (see *Equipping a bot*). Run `claudlobby host cache warm` once, so first bot use
+   isn't a cold download.
 7. **Verify the connection.** On first live use, run `list_properties` to confirm the
    SA sees the property, then a small `get_search_analytics` for the last 7 days on
    its `site_url`. A successful authenticated response is the proof — see gotchas on
