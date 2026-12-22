@@ -353,9 +353,9 @@ def _mission_section(fleet, bot, paths: Paths) -> dict:
     # the config already models (projects declare `repos`, bots declare scope).
     # A folder project is joined on the bot's own `project` mount instead, and
     # is listed with or without a mission file: it is where the bot may work.
-    from .config import project_mount_folder
+    from .config import project_mount_folder, scope_repos, shares_repo
 
-    bot_repos = {r.lower() for r in (bot.scope.repos if bot.scope else [])}
+    bot_repos = scope_repos(bot)
     bot_folder = project_mount_folder((getattr(bot, "mounts", None) or {}).get("project"))
     projects = []
     for key, proj in sorted(getattr(fleet, "projects", {}).items()):
@@ -365,7 +365,7 @@ def _mission_section(fleet, bot, paths: Paths) -> dict:
                 continue
         elif not proj.mission_file:
             continue
-        elif bot_repos and not {r.lower() for r in proj.repos} & bot_repos:
+        elif bot_repos and not shares_repo(bot, proj):
             continue
         projects.append(
             {
