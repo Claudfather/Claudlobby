@@ -213,7 +213,7 @@ def test_presence_endpoint_joins_both_halves(tmp_path):
 
 def test_the_reads_tell_a_stopped_bot_from_a_crashed_one(tmp_path, monkeypatch):
     """Over real bot folders: the reads that count bots agree on which were stopped on purpose."""
-    from claudlobby.stop_record import write_stop
+    from claudlobby.stop_record import clear_stop, write_stop
     from fastapi.testclient import TestClient
     from claudlobby.plane.emit_api import emit_batch
     from claudlobby.plane.view import create_app
@@ -221,13 +221,19 @@ def test_the_reads_tell_a_stopped_bot_from_a_crashed_one(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     root = tmp_path / "root"
     initialize_plane(root)
-    names = ("crashed", "damaged", "refused", "stopped")
+    names = ("crashed", "damaged", "half", "refused", "restarted", "stopped")  # half: recorded, and its unit still installed
     for name in names:
         bot = root / "local/f/runtime/bots" / name
         (bot / "data").mkdir(parents=True)
         (bot / "bot.conf").write_text(f"BOT_SERVICE=com.f.{name}\n")
     bots = root / "local/f/runtime/bots"
-    record = write_stop(bots / "stopped", by="bot:f/lead", reason=None, request_id="r-1")
+    record = write_stop(bots / "stopped", by="bot:f/lead", reason="private words", request_id="r-1")
+    for name in ("half", "restarted"):
+        write_stop(bots / name, by="bot:f/lead", reason=None, request_id="r-2")
+    clear_stop(bots / "restarted")  # what a start does; it crashed afterwards
+    for unit in (".config/systemd/user/com.f.half.service", "Library/LaunchAgents/com.f.half.plist"):
+        (tmp_path / "home" / unit).parent.mkdir(parents=True)
+        (tmp_path / "home" / unit).write_text("unit\n")
     (bots / "refused/data/.signed-out").write_text("1791578400\n")
     (bots / "damaged/data/.stopped").write_text("{" * 5000)
     emit_batch(root, [{"event_type": "metric_sample", "emitter": "keepalive", "fleet": "f", "payload": {
@@ -253,11 +259,13 @@ def test_the_reads_tell_a_stopped_bot_from_a_crashed_one(tmp_path, monkeypatch):
     assert {b["alias"].split("/")[1]: (b["presence"], b["stopped_since"], b["stopped_by"]) for b in data["bots"]
             if b["live"] == "down"} == {
         "crashed": ("down", None, None), "damaged": ("unknown", None, None),
+        "half": ("down", None, None), "restarted": ("down", None, None),
         "stopped": ("stopped", record["stopped_at"], "bot:f/lead")}
     (row,) = client.get("/api/overview").json()["data"]["fleets"]
     assert row["presence"]["counts"] == data["counts"]
     assert data["counts"]["signed_out"] == 1
-    assert (data["counts"]["stopped"], data["counts"]["down"], data["counts"]["unknown"]) == (1, 1, 1)
+    assert (data["counts"]["stopped"], data["counts"]["down"], data["counts"]["unknown"]) == (1, 3, 1)
+    assert sum(data["counts"].values()) == len(names) and "private words" not in str(data)
 
 
 def test_stale_horizon_follows_the_keepalive_active_window(tmp_path,

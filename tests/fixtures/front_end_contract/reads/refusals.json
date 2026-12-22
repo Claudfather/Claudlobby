@@ -157,26 +157,37 @@
               "presence": "unknown",
               "marker_age_s": null,
               "heartbeat_age_s": null,
-              "live": "up"
+              "live": "up",
+              "stopped_since": null,
+              "stopped_by": null,
+              "signed_out_since": null
             },
             {
               "alias": "bot:web-app/lead",
               "presence": "unknown",
               "marker_age_s": null,
               "heartbeat_age_s": null,
-              "live": "up"
+              "live": "up",
+              "stopped_since": null,
+              "stopped_by": null,
+              "signed_out_since": null
             },
             {
               "alias": "bot:web-app/reviewer",
               "presence": "down",
               "marker_age_s": null,
               "heartbeat_age_s": null,
-              "live": "down"
+              "live": "down",
+              "stopped_since": null,
+              "stopped_by": null,
+              "signed_out_since": null
             }
           ],
           "counts": {
             "working": 0,
             "idle": 0,
+            "signed_out": 0,
+            "stopped": 0,
             "down": 1,
             "stale": 0,
             "unknown": 2,

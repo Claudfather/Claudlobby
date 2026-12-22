@@ -32,8 +32,13 @@ def _outdated(bot_dir: Path, refused: int) -> bool:
     if _time(bot_dir / "data/.last-tool-call") > refused:
         return True
     started = _time(bot_dir / "data/.spawn")
-    return started > refused and any(
-        refused < _time(folder / ".env") <= started for folder in (bot_dir, *bot_dir.parents))
+    return started > refused and any(refused < _time(folder / ".env") <= started for folder in _settings(bot_dir))
+
+
+def _settings(bot_dir: Path) -> set[Path]:
+    """The folders whose ``.env`` a bot starts from: lib-common.sh's ``env_tier_rows``."""
+    parents = bot_dir.parents  # <fleet>/runtime/bots/<bot>, the fleet under <root>/local/ or the root itself
+    return {bot_dir, *parents[2:3], *(folder.parent for folder in parents if folder.name == "local"), Path.home()}
 
 
 def signed_out(bot_dir: Path) -> dict | None:
