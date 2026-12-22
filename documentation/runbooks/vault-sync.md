@@ -1,7 +1,7 @@
 # Runbook — the `vault-sync` host job
 
 **What it is.** A dormant host job that runs Claudron's `sync` door on a
-cadence against every vault this host's bots are wired to, records each outcome
+cadence against every vault that bots in this host's `local/` fleets are wired to (a root-mode fleet is not scanned; set `claudron_vault_path` to an absolute path), records each outcome
 on the observable plane, and pages once when the state changes.
 
 **Why it exists.** Claudron's sync fires only at session boundaries, under a
@@ -15,7 +15,7 @@ sibling fixes stop the wedge happening. This is the job that notices one.
 Dormant by default — `enroll: false` composes **no unit at all**. Armed, it
 **commits and pushes** on every host it runs on, which is why it is opt-in.
 
-In **that host's own** `system.yaml` (host jobs bypass the fleet merge —
+In **that host's own** override, `~/.config/claudlobby/system.yaml` (a browser-set-up installation uses its own `host-policy/system.yaml`; `CLAUDLOBBY_HOST_SYSTEM_YAML` names another), not the packaged `claudlobby/system.yaml` (host jobs bypass the fleet merge —
 `fleet.yaml` cannot reach them):
 
 ```yaml
@@ -29,23 +29,23 @@ then apply the reviewed commit with `host update apply FULL_COMMIT` using the
 stable installation CLI, and inspect it with `host update status` ([Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)). On Linux, inspect the enrolled
 timer with `systemctl --user list-timers | grep vault-sync`.
 
-Arm **one** host, watch `vault.sync_ok` for a week, then arm the second.
+Arm **one** host, watch `vault.sync_result` for a week, then arm the second.
 `claudlobby host doctor --switches` lists the job either way, so the off state is
 visible rather than merely documented.
 
 **Backout limitation:** the current Git updater refuses removal of an already declared native unit. Setting `enroll: false` alone does not stop an installed timer. Keep its original configuration and use an explicitly reviewed operator stop until unit removal is supported; do not treat a refused update as a completed backout.
 
-When you arm the job, inspect the first few `vault.state` samples. If the
+When you arm the job, inspect `state=` in the first few lines of `<data-root>/state/vault-sync.log`. If the
 installed engine has no `sync --check` flag, expect `unknown`. Otherwise
-the sample describes the vault **before** that sync. A later manual
+that value describes the vault **before** that sync. A later manual
 `claudron sync --check --vault <path>` can show a different state because
 the sync may have changed the vault. The [offline rehearsal](#rehearsing-it)
 supplies its own engine responses.
 
 ## Cadence
 
-Every 15 minutes, with a 120-second randomised delay so two hosts do not hit
-the same remote at the same instant. The cadence *is* the deliverable: it
+Every 15 minutes. On Linux a randomised delay of up to 120 seconds keeps two
+hosts off the remote at the same instant; macOS has no such delay. The cadence *is* the deliverable: it
 bounds how long a wedge can sit unseen, which was twelve days.
 
 ## What it records
@@ -100,15 +100,9 @@ Measured: three ticks across that transition, marker `ok` throughout, no page,
 while a real failure on the next tick paged normally.
 
 It is **recorded, not lost**: every tick writes a `vault.state` sample, so the
-change is on the plane and queryable —
-
-```
-claudlobby --fleet <name> event list --type vault_sync --limit 50   # the failures
-```
-
-— and the samples themselves (`vault.state`) carry the verdict per run. If you
-want to know that the health door stopped answering, read the samples; do not
-wait for a page. That gap is deliberate rather than overlooked — a verdict
+change is on the plane. `plane samples` reads only registered metrics, and
+`vault.state` is not one, so `plane samples` cannot read it; the job's log line
+carries it as `state=`. Do not wait for a page. That gap is deliberate rather than overlooked — a verdict
 change with a succeeding sync is a softer signal than a failed sync — and it is
 tracked as #1741, so whoever meets the decision makes it rather than inheriting
 this answer by accident.
@@ -135,8 +129,12 @@ verdict will be a real one.
 ## Reading the history
 
 ```
-claudlobby --fleet <name> event list --type vault_sync --limit 50
+claudlobby plane samples vault.sync_result --kind vault --subject vault:<name> --since 7d
+tail -n 50 <data-root>/state/vault-sync.log
 ```
+
+`<name>` is the vault folder's name. The job's `vault_sync` events are
+host-level, so `event list` does not show them. Samples are kept 30 days.
 
 The samples answer "when did this vault last sync successfully, and how often
 does it fail" — the denominator the hook-only path never had.
