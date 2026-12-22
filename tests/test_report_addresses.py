@@ -49,7 +49,6 @@ KEEP = {
     "protocols/fleet-observability.md": (2, "a framework marker file scripts read (the idle marker), and the retired event files"),
     "skills/fleet-pulse/fleet-observability-reference.md": (3, "framework marker files scripts read (the idle marker, the stop record)"),
     "skills/adversarial-review/SKILL.md": (1, "users/data/systems, not a directory"),
-    "lessons/review/empirical-verification.md": (1, "evidence the author quotes; no reader is sent to the path"),
 }
 
 #: The offers this fix removed from token-efficiency, comms-topology and report-back.
