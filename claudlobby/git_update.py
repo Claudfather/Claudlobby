@@ -1303,7 +1303,9 @@ def _begin_progress(record, *, entering):
     previous = record.get("runner_progress", {})
     prior = previous.get("prior_error")
     error = record.pop("stage_error", None)
-    if error or (record.get("job_outcome") or {}).get("result") in {"unfinished", "refused"}:
+    # An entry without an outcome was killed before it could save one.
+    silent = "entered" in previous and not record.get("job_outcome")
+    if error or silent or (record.get("job_outcome") or {}).get("result") in {"unfinished", "refused"}:
         prior = {key: previous.get(key) for key in ("request_id", "attempt", "entry_seq", "phase")}
         prior["stage"] = error.get("stage") if isinstance(error, dict) else None
     record.pop("runtime_wait", None)
@@ -2247,11 +2249,17 @@ def _dispatch_update_job(store):
         return {"request_id": record["request_id"], **observed, "dispatch": "attached"}, None
     if observed["state"] not in {"inactive", "failed"}:
         raise UpdateError("independent updater job is not enrolled and inactive")
+    # A run that was killed could tell no one. The dispatch after it records its event (#3529).
+    killed = (deepcopy(record) if (prior or {}).get("state") == "entered" and not record.get("job_outcome")
+              and "entered" in record.get("runner_progress", {}) else None)
     record["job_dispatch"] = {"state": "pending", "attempt": 1 if prior is None else prior["attempt"] + 1}
     # A new dispatch starts its own clock, and no earlier run's outcome speaks for it.
     record["job_clock"] = {"pending_at": _epoch()}
     _begin_progress(record, entering=False)
     store.save(record)
+    if killed is not None:
+        _record_event("host_update_stopped", store, killed,
+                      (stopped_view(killed) or _ended_silently(killed))["message"])
     return None, (jobs, installation, adapter, directory, record["updater_job"]["target"])
 
 
@@ -2983,6 +2991,67 @@ def _stop_door(process):
         pass
 
 
+#: One event through the installation's own Plane door, the one every script's FLEET ALERT is recorded through.
+_EVENT = r'''
+. "$1/lib-common.sh" >/dev/null 2>&1 || exit 3
+set +e
+emit_fleet_event "$2" claudlobby-update "$3" "" fleet
+exit "${FLEET_EVENT_RC:-0}"
+'''
+
+
+def _record_event(event, store, record, reason):
+    """Record on the Plane that one job run stopped, and why (#3529). Never raises, and changes no update.
+
+    The door keeps the event in its queue while the Plane is down, as an update leaves it, and the Plane
+    takes it when it is back. An event that could not be kept is told on stderr.
+    """
+    try:
+        data = json.dumps({"reason": reason, "request_id": record["request_id"], "phase": record["phase"],
+                           "attempt": (record.get("job_dispatch") or {}).get("attempt")})
+        process = subprocess.Popen(
+            ["/bin/bash", "--noprofile", "--norc", "-c", _EVENT, "update-event", str(store.installation.native),
+             event, data],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=store.root,
+            env={"PATH": f"{Path(sys.executable).parent}:{_NOTICE_PATH}", "LC_ALL": "C", "HOME": str(Path.home()),
+                 "CLAUDLOBBY_ROOT": str(store.root), "FLEET_EVENT_EMIT_TIMEOUT_S": str(_NOTICE_TIMEOUT - 5),
+                 **{key: os.environ[key] for key in ("PLANE_EMIT_DISABLED",) if key in os.environ}},
+            start_new_session=True)
+        try:
+            status = process.wait(timeout=_NOTICE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            _stop_door(process)
+            status = None
+        if status in (0, 6):  # recorded, or kept in the queue
+            return
+        detail = f"no answer within {_NOTICE_TIMEOUT} s" if status is None else f"the Plane door exited {status}"
+    except Exception as exc:
+        detail = type(exc).__name__
+    print(f"claudlobby update: the Plane has no event for this stopped run: {detail}", file=sys.stderr)
+
+
+def _record_stopped_run(store, failure):
+    """The Plane event of a run that ended unfinished or refused, or finished and left a unit unhealthy."""
+    try:
+        record = store.load()
+        if record is None:
+            return
+        view, errors = stopped_view(record), sorted(record.get("health_errors") or {})
+        if view:
+            reason = view["message"]
+        elif failure is not None:
+            reason = f"The run did not end cleanly, in {record['phase']}: {_reason(record, failure)}"
+        elif errors:
+            reason = (f"The update left {len(errors)} unit{'s' if len(errors) > 1 else ''} unhealthy: "
+                      + ", ".join(errors[:_HOLDERS_NAMED]) + (" and more" if len(errors) > _HOLDERS_NAMED else ""))
+        else:
+            return
+    except Exception as exc:
+        print(f"claudlobby update: the Plane has no event for this run: {type(exc).__name__}", file=sys.stderr)
+        return
+    _record_event("host_update_stopped", store, record, reason)
+
+
 def _send_notice(store, door, text):
     """Post one line through the alert door in `door`: (status, detail)."""
     command = ["/bin/bash", "--noprofile", "--norc", "-c", _NOTICE, "update-notice",
@@ -3131,8 +3200,8 @@ def _record_outcome(store, *, returned, entered, proven, failure):
 def _run_native_update(installation):
     """Fixed job entry: kernel membership, then the one resumable coordinator.
 
-    A run that leaves the update unfinished posts one notice before it exits, a
-    refused run included (#2715), unless the refusal says this process may not
+    A run that leaves the update unfinished records one Plane event and posts one
+    notice before it exits, a refused run included (#2715), unless the refusal says this process may not
     be the update's job. It records its outcome and why it stopped first, and a
     record that cannot be saved never stops the notice or replaces the run's own
     error: the reason then goes to stderr.
@@ -3184,6 +3253,7 @@ def _run_native_update(installation):
                     raise
             finally:
                 if speaks:
+                    _record_stopped_run(store, failure)
                     _notify_unfinished(store, failure)
 
 

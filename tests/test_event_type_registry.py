@@ -386,6 +386,8 @@ PY_WRITERS = {
     "claudlobby/message_operations.py": "fleet_event_request",
     "claudlobby/native_session.py": "fleet_event_request",
     "claudlobby/key_problems.py": "fleet_event_request",
+    # #3529: the managed updater's job, through emit_fleet_event in its own shell.
+    "claudlobby/git_update.py": "_record_event",
 }
 
 

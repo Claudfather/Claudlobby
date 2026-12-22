@@ -1336,6 +1336,11 @@ def _notice_job(update, monkeypatch, restore, *, real_carrier=False, python=None
     def door():
         for name in ("lib-common.sh", "supervisor.sh", "cli-context.sh", *(("tg-post.sh",) if real_carrier else ())):
             shutil.copy2(repository / "claudlobby/_runtime_scripts" / name, package / "_runtime_scripts" / name)
+        # The Plane door, and what it needs to keep an event in the queue (#3529).
+        for name in ("_runtime_scripts/plane-emit.sh", "_runtime_scripts/plane-socket-client.py", "plane/__init__.py",
+                     "plane/capture_policy.py", "plane/registries.py", "plane/queue_names.py", "runtime_versions.py"):
+            (package / name).parent.mkdir(exist_ok=True)
+            shutil.copy2(repository / "claudlobby" / name, package / name)
         if not real_carrier:
             (package / "_runtime_scripts/tg-post.sh").write_text(TELEGRAM_STUB)
             (package / "_runtime_scripts/tg-post.sh").chmod(0o755)
@@ -1395,7 +1400,18 @@ def _notice_job(update, monkeypatch, restore, *, real_carrier=False, python=None
     monkeypatch.setattr(updater, "_retained_job", lambda _: (jobs, installation, object()))
     monkeypatch.setattr(updater, "_STAGE_TIMEOUT", 3)
     monkeypatch.setattr(updater, "_STAGE_POLL", 0.05)
+    monkeypatch.setenv("PLANE_EMIT_DISABLED", "0")  # no daemon: this root's own queue keeps its events
+    (installation.source / ".git/info").mkdir(exist_ok=True)
+    (installation.source / ".git/info/exclude").write_text("__pycache__/\n")  # as this repository's .gitignore says
     return installation, channel
+
+
+def _events(installation):
+    """The payloads waiting in the Plane's queue, oldest first."""
+    queue = installation.data_root / "state/plane/staged"
+    rows = [event for batch in sorted(queue.glob("*.batch")) for event in json.loads(batch.read_text())["events"]]
+    assert all(row["fleet"] == "_host" and row["payload"]["event"] == "host_update_stopped" for row in rows)
+    return [row["payload"]["data"]["data"] for row in rows]
 
 
 def _posted(installation):
@@ -1924,8 +1940,10 @@ def test_a_job_run_refused_before_the_update_tells_the_alert_chat_unless_it_may_
     posted, stderr = _posted(installation), capsys.readouterr().err
     if refusal in {"membership", "binding"}:
         assert posted == [] and "did not finish" not in stderr
-        assert "stage_error" not in record
+        assert "stage_error" not in record and _events(installation) == []
         return
+    event, = _events(installation)
+    assert event["reason"] == updater.stopped_view(record)["message"] and message in event["reason"]
     # The refusal is kept with the phase it was in, though it entered nothing (#3529).
     assert record["stage_error"]["stage"] == "restore" and record["stage_error"]["detail"].startswith(message)
     assert len(posted) == 1
@@ -2183,12 +2201,15 @@ def test_an_error_between_two_stages_keeps_its_reason_until_the_next_run(update,
         shown = subprocess.run([str(installation.cli), "host", "update", "status", *flags], env=constructed_env(),
                                cwd=installation.data_root, capture_output=True, text=True, timeout=30)
         assert json.loads(shown.stdout)["stopped"] == stopped, shown.stderr
+    # One Plane event a run, kept in the queue while the update has the Plane stopped.
+    assert _events(installation) == [{"reason": stopped["message"], "request_id": record["request_id"],
+                                      "phase": "restore", "attempt": 1}]
     # What a page quotes later, from the record alone.
     assert "explicit installation Git checkout is unavailable" in updater._unfinished_text("/data", record, None)
     updater._run_native_update(installation)
     record = read_update(installation)
     assert updater.healthy_done(record) and "stage_error" not in record
-    assert "stopped" not in updater.status_view(record)
+    assert "stopped" not in updater.status_view(record) and len(_events(installation)) == 1
 
 
 @pytest.mark.parametrize("raised, said", [
@@ -2238,6 +2259,49 @@ def test_a_finished_update_never_gets_a_reason_nothing_would_clear(update, monke
     record = read_update(installation)
     assert updater.healthy_done(record) and record["job_outcome"]["result"] == "unfinished"
     assert "stage_error" not in record and "stopped" not in updater.status_view(record)
+    event, = _events(installation)
+    assert event["reason"].startswith("The run did not end cleanly, in done: candidate checkout has changed; ")
+
+
+def test_a_run_that_left_a_unit_down_is_one_plane_event(update, monkeypatch):
+    from claudlobby import git_update as updater
+    installation, _ = _notice_job(update, monkeypatch,
+                                  'record.update(phase="done", health_errors={"example.service": "/home/x: not ready"})')
+    updater._run_native_update(installation)
+    assert [event["reason"] for event in _events(installation)] == ["The update left 1 unit unhealthy: example.service"]
+
+
+@pytest.mark.parametrize("silenced", [False, True], ids=["no-door", "silenced"])
+def test_an_event_the_plane_cannot_keep_never_replaces_the_runs_error(update, monkeypatch, capsys, silenced):
+    from claudlobby import git_update as updater
+    installation, _ = _notice_job(update, monkeypatch, 'sys.exit("not ready")')
+    if silenced:
+        monkeypatch.setenv("PLANE_EMIT_DISABLED", "1")
+    else:
+        monkeypatch.setattr(updater, "_EVENT", "exit 3")
+    with pytest.raises(UpdateError, match="application stage restore refused"):
+        updater._run_native_update(installation)
+    assert _events(installation) == [] and len(_posted(installation)) == 1
+    said = "the Plane has no event for this stopped run: the Plane door exited 3" in capsys.readouterr().err
+    assert said is not silenced
+
+
+def test_the_dispatch_after_a_killed_run_records_its_one_event(update, monkeypatch):
+    """#3529: a killed run could tell no one, so `continue` does, once."""
+    from claudlobby import git_update as updater
+    installation, _ = _notice_job(update, monkeypatch, "")
+    with UpdateStore(installation) as store:
+        assert updater._dispatch_update_job(store)[0] is None and _events(installation) == []
+        record = store.load()
+        record["job_dispatch"]["state"] = "entered"
+        updater._begin_progress(record, entering=True)
+        store.save(record)
+        for _ in range(2):
+            updater._dispatch_update_job(store)
+            event, = _events(installation)
+        assert "without giving a reason: its process ended before it could save one." in event["reason"]
+        assert event["attempt"] == 2 and store.load()["job_dispatch"]["attempt"] == 4
+        assert store.load()["runner_progress"]["prior_error"]["attempt"] == 2
 
 
 def test_the_updaters_local_commands_run_to_their_end(update, monkeypatch):
