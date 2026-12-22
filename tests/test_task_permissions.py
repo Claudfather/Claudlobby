@@ -460,6 +460,15 @@ def test_list_waiting_permissions_skips_a_request_it_cannot_prove(estate):
     assert [item[0] for item in items] == [proven] and more is False and unread is False
 
 
+def test_a_request_whose_reference_is_not_text_does_not_cost_the_others_their_answer(estate):
+    ctx, conn, worker, human, task = _setup(estate)
+    options = dict(root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid, limit=20)
+    odd, proven = _request(worker, task), _request(worker, task)
+    conn.execute("UPDATE events SET source_ref=? WHERE event_id=?", (b"\xff", odd.request_event_id))
+    items, more, unread = permissions.list_waiting_permissions(conn, **options)
+    assert [item[0] for item in items] == [proven] and more is False and unread is True
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
 def test_list_waiting_permissions_says_when_it_could_not_read_one(estate):
     """The rest of the list still comes, whether the proof is damaged or cannot be opened."""

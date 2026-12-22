@@ -21,7 +21,8 @@ Reads only, for a connected session alone (like ``setup-requests``). The answer,
 * ``teams`` lists every committed team whose declaration is under ``<root>/local/``. A project is any a
   bot of the team keeps (the union over its bots), at most 20 per team, by name; the team's own ``more``
   is true when it has others. ``unread`` names the ones that could not be read, which are not in
-  ``teams``: a repository's ``teams`` cannot count them either.
+  ``teams``: a repository's ``teams`` cannot count them either. A team whose record does not say where its
+  declaration is counts as one of these.
 * ``editable`` says why the team's projects cannot be changed from the workspace, else null:
   ``bot_projects`` (a bot has a ``projects`` list of its own), ``not_a_project_team`` (no
   ``defaults.projects``) and ``team_file_edited`` (the declaration or projects.yaml on disk is not what

@@ -202,8 +202,9 @@ def list_task_permissions(conn, task_id, *, root, host_uid, fleet_uid):
 
 def _histories(conn, refs, *, host_uid, fleet_uid):
     """What is on record under each of ``refs``, oldest first: a request and the answers to it. One walk over
-    the fleet's records, however many are asked for, since nothing indexes them by reference."""
-    histories = {ref: [] for ref in refs}
+    the fleet's records, however many are asked for, since nothing indexes them by reference. A reference that
+    is not text is left out: its row is no request, and must not cost the others their answer."""
+    histories = {ref: [] for ref in refs if isinstance(ref, str)}
     for row in conn.execute(
             "SELECT * FROM events WHERE kind='system' AND emitter=? AND host_uid=? AND fleet_uid=? "
             "AND source_ref IN (SELECT value FROM json_each(?)) ORDER BY ingest_seq",
@@ -237,8 +238,8 @@ def _older_waits(conn, before, *, root, host_uid, fleet_uid):
     """Whether a request older than ``before`` may still wait: one with no later decision on record, unless
     nothing proves it a request (``_row_permission``). A recorded decision counts here without its own
     proof, on purpose: a team's whole life is not proven again at each read. One a history could never
-    hold (cut, imported or not an actor's) decides nothing. One walk over the recorded decisions, not one
-    for each request."""
+    hold (cut, imported or not an actor's) decides nothing. Two walks over the fleet's records, however
+    many requests there are."""
     events = tuple("permission_" + state for _before, state in _DECISIONS.values())
     rows = conn.execute(
         "SELECT r.* FROM events r LEFT JOIN (SELECT source_ref AS ref, MAX(ingest_seq) AS last FROM events "
