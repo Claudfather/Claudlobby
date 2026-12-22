@@ -1322,19 +1322,23 @@ check_tmux_session() {
 #   up        a live `bun server.ts` poller OWNED by this bot (exact, NUL-delimited
 #             TELEGRAM_STATE_DIR env match) whose parent is a live `claude`.
 #   no_bridge handle + token configured, but no such live owned bridge.
-#   no_token  handle configured but the resolved token is empty (the plugin exits
+#   no_token  handle configured but no token found for the plugin (it exits
 #             before writing bot.pid; a bounce cannot help — escalate, don't heal).
 #   no_handle the bot has no Telegram handle (not a channel bot; callers skip).
 #   unknown   a candidate poller exists but ownership can't be verified (its
 #             /proc/<pid>/environ is unreadable, or this is not Linux). Callers
 #             MUST NOT heal on `unknown`.
 # The token VALUE is not in bot.conf — only its var NAME (TELEGRAM_TOKEN_ENV_NAME)
-# is; the value lives in the .env chain, which keepalive/fleet-pulse never source.
-# Resolve it via source_env_tiered IN A SUBSHELL so the caller's env is untouched.
+# is; the value lives in the .env chain, which keepalive/fleet-pulse never source,
+# or in the channel folder. Resolve it IN A SUBSHELL so the caller's env is untouched.
 # resolve_bot_telegram_token <bot_dir> [--cause]
-# Print the bot's Telegram token, resolved the way start-bot.sh resolves it:
-# bot.conf names the var (TELEGRAM_TOKEN_ENV_NAME); the value lives in the
-# tiered .env chain. Runs in a subshell so the calling env is untouched.
+# Print the token the bot's Telegram plugin runs with, the first there is of:
+#   1. the var bot.conf names (TELEGRAM_TOKEN_ENV_NAME), from the tiered .env
+#      chain, which start-bot.sh exports as TELEGRAM_BOT_TOKEN;
+#   2. a TELEGRAM_BOT_TOKEN in that chain, which the plugin reads itself;
+#   3. the one in the channel folder's .env, which the plugin reads when
+#      start-bot.sh exports none.
+# Runs in a subshell so the calling env is untouched.
 # Empty output = no token reaches this bot. The key check (key_checks.py)
 # resolves the same variable through the same tiers (env_tiers.py), so it never
 # validates a token no bot actually runs with. A TELEGRAM_TOKEN_ENV_NAME
@@ -1347,12 +1351,17 @@ check_tmux_session() {
 resolve_bot_telegram_token() {
     local bot_dir="${1:?Usage: resolve_bot_telegram_token /path/to/bot/dir [--cause]}"
     (
+        # shellcheck disable=SC2030  # subshell-local by design: never touch the calling env
+        TELEGRAM_STATE_DIR=""
         load_bot_conf "$bot_dir" >/dev/null 2>&1 || true
         # shellcheck disable=SC2030  # subshell-local by design: never touch the calling env
         # NO apostrophes in comments inside subshells scanned by bash 3.2 —
         # see the warning at bridge_state; gate: tests/test_bash_parse.py
         BOT_DIR="$bot_dir"
+        # A token of the caller is not a token of this bot.
+        [ "${TELEGRAM_TOKEN_ENV_NAME:-}" = TELEGRAM_BOT_TOKEN ] || TELEGRAM_BOT_TOKEN=""
         source_env_tiered 2>/dev/null || true
+        _token=""
         _te="${TELEGRAM_TOKEN_ENV_NAME:-}"
         if [ -n "$_te" ]; then
             case "$_te" in
@@ -1364,9 +1373,13 @@ resolve_bot_telegram_token() {
                         printf 'resolve_bot_telegram_token: TELEGRAM_TOKEN_ENV_NAME is not a variable name, so no token is read for %s\n' "$bot_dir" >&2
                     fi
                     ;;
-                *) [ "${2:-}" = --cause ] || printf '%s' "${!_te:-}" ;;
+                *) _token="${!_te:-}" ;;
             esac
         fi
+        [ "${2:-}" != --cause ] || exit 0
+        [ -n "$_token" ] || _token="${TELEGRAM_BOT_TOKEN:-}"
+        [ -n "$_token" ] || _token="$(channel_state_token "$TELEGRAM_STATE_DIR")"
+        printf '%s' "$_token"
     ) || true
 }
 
@@ -1374,16 +1387,14 @@ resolve_bot_telegram_token() {
 # True only when the Telegram plugin is KNOWN to get no token: bot.conf, every
 # .env tier and the channel folder's .env were read, or are proved absent, and none
 # gives one. The empty answer of resolve_bot_telegram_token alone does not say
-# that: it reads a file it cannot open as one that is not there, and it does not
-# look for the two tokens the plugin finds itself, a TELEGRAM_BOT_TOKEN in a tier
-# and the one in the channel folder. False means a token exists or nobody can
-# tell, so a caller keeps waiting.
+# that: it reads a file it cannot open as one that is not there. False means a
+# token exists or nobody can tell, so a caller keeps waiting.
 bot_token_missing() {
     local bot_dir="${1:?Usage: bot_token_missing /path/to/bot/dir}"
     (
         [ -r "$bot_dir/bot.conf" ] || exit 1
         # shellcheck disable=SC2030  # subshell-local by design: never touch the calling env
-        TELEGRAM_STATE_DIR="" TELEGRAM_BOT_TOKEN=""
+        TELEGRAM_STATE_DIR=""
         load_bot_conf "$bot_dir" >/dev/null 2>&1 || exit 1
         # shellcheck disable=SC2030  # subshell-local by design: never touch the calling env
         BOT_DIR="$bot_dir"
@@ -1407,10 +1418,7 @@ bot_token_missing() {
             done
             [ -d "${path:-/}" ] && [ -x "${path:-/}" ] || exit 1
         done < <(env_tier_rows; printf 'channel\t%s/.env\tabsent\n' "$channel")
-        [ -z "$(resolve_bot_telegram_token "$bot_dir" 2>/dev/null)" ] || exit 1
-        [ -z "$(channel_state_token "$channel")" ] || exit 1
-        source_env_tiered 2>/dev/null || true
-        [ -z "${TELEGRAM_BOT_TOKEN:-}" ]
+        [ -z "$(resolve_bot_telegram_token "$bot_dir" 2>/dev/null)" ]
     )
 }
 

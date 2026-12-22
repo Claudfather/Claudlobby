@@ -241,6 +241,27 @@ def test_the_resolver_still_reads_a_variable_name(tmp_path):
 CAUSE = '_cause() { resolve_bot_telegram_token "$1" --cause; }; _cause'
 
 
+@pytest.mark.parametrize("name", [GOOD_NAME, "TELEGRAM_BOT_TOKEN", None, "not-a-name"])
+def test_the_resolver_takes_the_first_token_the_plugin_would_get(tmp_path, name):
+    """The named variable, then the plugin's own name in a .env, then the channel folder."""
+    bot = _channel_bot(tmp_path, name)
+    with (bot / "bot.conf").open("a") as conf:
+        conf.write(f'export TELEGRAM_STATE_DIR="{tmp_path}/channel"\n')
+    (tmp_path / "channel").mkdir()
+    (tmp_path / "channel" / ".env").write_text("TELEGRAM_BOT_TOKEN=channel\n")
+
+    def resolved(env):
+        (bot / ".env").write_text(env)
+        assert _lib_call(tmp_path, CAUSE, bot).stdout == ("not_a_name" if name == "not-a-name" else "")
+        return _lib_call(tmp_path, "resolve_bot_telegram_token", bot).stdout
+
+    assert resolved(f"{GOOD_NAME}=named\nTELEGRAM_BOT_TOKEN=own\n") == ("named" if name == GOOD_NAME else "own")
+    assert resolved(f"{GOOD_NAME}=\nTELEGRAM_BOT_TOKEN=own\n") == "own"
+    assert resolved(f"{GOOD_NAME}=\nTELEGRAM_BOT_TOKEN=\n") == "channel"
+    (tmp_path / "channel" / ".env").unlink()
+    assert resolved("") == ""
+
+
 @BAD
 def test_the_resolver_names_the_cause_for_a_name_that_is_not_a_variable_name(tmp_path, name):
     """With --cause the resolver prints `not_a_name` in place of a token, for
