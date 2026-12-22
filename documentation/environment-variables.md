@@ -58,7 +58,7 @@ one fleet sets it — it is the interface. Reasoning from "anything credential-a
 
 ## The Host's Desktop
 
-A bot session never reaches the host's desktop (#2332). On a host with a desktop, the user manager hands every unit the desktop session's display variables, so a browser opened from a bot session (a login CLI, an Artifact preview, `claudlobby plane open`) put a window on the host's screen that outlived the command. `start-bot.sh` sets these three in the session's shell before the env tiers and `bot.conf` are read:
+A bot session never reaches the host's desktop (#2332). On a host with a desktop, the user manager hands every unit the desktop session's display variables, so a browser opened from a bot session (a login CLI, an Artifact preview) put a window on the host's screen that outlived the command. `start-bot.sh` sets these three in the session's shell before the env tiers and `bot.conf` are read:
 
 | Variable | Value | Why |
 |----------|-------|-----|

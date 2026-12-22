@@ -220,11 +220,7 @@ def test_the_no_keyframe_hints_name_only_commands_the_parser_knows(tmp_path, cap
     initialize_plane(bare)
     org = TestClient(create_app(bare, package=source_package())).get("/api/org").json()
     assert org["state"] == "idle"
-    page = (Path(__file__).resolve().parent.parent / "claudlobby/plane/ui/app.js").read_text()
-    no_bots = re.search(r'"no bots keyframed yet[^"]*"', page)
-    assert no_bots, "the inventory page's no-bots hint moved"
-    for where, hint in (("equipment", miss["remediation"]), ("org", org["remediation"]),
-                        ("page", no_bots.group(0))):
+    for where, hint in (("equipment", miss["remediation"]), ("org", org["remediation"])):
         commands = re.findall(r"`claudlobby ([^`]+)`", hint)
         assert commands, f"the {where} hint names no command"
         for command in commands:

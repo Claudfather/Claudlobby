@@ -169,6 +169,22 @@ def running_server(root, socket_path, binary, *, origin="https://plane.example.t
         assert not socket_path.exists()
 
 
+def test_setup_commands_see_a_running_service_without_a_session(tmp_path, socket_path):
+    from claudlobby.commands.host_owner_setup import _ready
+
+    _seed(tmp_path)
+    bind_source(tmp_path)
+    OwnerAccess.initialize(tmp_path)
+    origin = "https://plane.example.test"
+    assert not _ready(socket_path, origin)
+    with running_server(tmp_path, socket_path, sys.executable, origin=origin):
+        assert _ready(socket_path, origin)
+        assert not _ready(socket_path, "https://other.example.test")
+        code, headers, body = request(socket_path, "/owner")
+        assert code == 200 and headers["content-type"].startswith("text/plain")
+        assert body == b"This computer's private Claudlobby service is running.\n"
+
+
 def test_parent_pipe_eof_drains_real_foreground_server(tmp_path, socket_path):
     _seed(tmp_path)
     bind_source(tmp_path)
@@ -257,7 +273,6 @@ def test_serve_unix_forwarded_authority_is_exact_and_keeps_browser_origin(tmp_pa
     with running_server(tmp_path, socket_path, sys.executable,
                         origin="https://" + authority):
         assert raw_request(socket_path, "/owner", forwarded)[0] == 200
-        assert raw_request(socket_path, "/owner-entry.js", forwarded)[0] == 200
         cases = {
             "duplicate host": forwarded + [("Host", "localhost")],
             "duplicate forwarded host": forwarded + [("X-Forwarded-Host", authority)],
@@ -465,6 +480,34 @@ def test_private_listener_preserves_unrecorded_dead_and_recorded_live_sockets(so
         with private_listener(socket_path):
             pytest.fail("replaced an unrecorded dead socket")
     assert socket_path.stat().st_ino == stamp.st_ino
+
+
+def test_private_listener_reclaims_its_dead_socket_after_a_reboot_renumbers_the_volume(socket_path):
+    # macOS assigns a volume's st_dev when it mounts, so after a reboot a recorded dead socket keeps its
+    # inodes but not its device number (#3488). The inodes still name it; an inode the record does not
+    # name is still refused.
+    lease = socket_path.with_name(socket_path.name + ".lock")
+    with socket.socket(socket.AF_UNIX) as dead:
+        dead.bind(str(socket_path))
+    socket_path.chmod(0o600)
+    stamp, parent = socket_path.stat(), socket_path.parent.stat()
+
+    def record(socket_inode):
+        lease.write_text(json.dumps({"version": 1, "parent": [parent.st_dev + 1, parent.st_ino],
+                                     "socket": [stamp.st_dev + 1, socket_inode]}))
+        lease.chmod(0o600)
+
+    record(stamp.st_ino + 1)
+    with pytest.raises(OwnerServerConfigurationError, match="path exists"):
+        with private_listener(socket_path):
+            pytest.fail("reclaimed a socket the record does not name")
+    assert socket_path.stat().st_ino == stamp.st_ino
+    record(stamp.st_ino)
+    with private_listener(socket_path) as listener:
+        with socket.socket(socket.AF_UNIX) as client:
+            client.connect(str(socket_path))
+            listener.accept()[0].close()
+    assert not socket_path.exists()
 
 
 def test_private_listener_refuses_invalid_or_shared_lock_record(socket_path):

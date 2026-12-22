@@ -403,7 +403,7 @@ CLAUDE="$(fleet_claude_bin)"
 # The host's desktop is cut first, before the env file (#2332). On a host with
 # a desktop, the user manager hands every unit the desktop's DISPLAY and
 # WAYLAND_DISPLAY, and a tmux server keeps whatever started it, so a login
-# CLI's browser, an Artifact preview or `claudlobby plane open` put a window on
+# CLI's browser or an Artifact preview put a window on
 # the host's screen that outlived the command. DISPLAY is unset: X clients need
 # it. WAYLAND_DISPLAY is set EMPTY, never unset: unset, libwayland falls back to
 # $XDG_RUNTIME_DIR/wayland-0 and a Wayland client still reaches the desktop

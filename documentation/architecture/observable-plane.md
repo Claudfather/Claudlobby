@@ -4,16 +4,17 @@ The plane is the fleet's flight recorder: one append-only SQLite database per
 host that records what the fleet did — every dispatch, report, transmission,
 heartbeat, registry keyframe and operator message — as typed facts with minted
 identities, and derives everything else (open work, attention, presence,
-utilization) from those facts at read time. The operator plane (`claudlobby
-plane view`) renders it; `brief` answers from it; the legacy JSONL ledgers are
+utilization) from those facts at read time. `claudlobby plane view` serves it
+as this computer's local reads; `brief` answers from it; the legacy JSONL ledgers are
 gone — retired reader by reader (the F18 cutover, below) and then removed
 outright with the F18 closure (R1: no door writes a file any more).
 
 Design of record: `documentation/plans/2026-08-18-observable-plane-design-v2.md`
 (the forks F1–F18 are LOCKED there; this page describes what shipped). The
 cutover walk is `documentation/plans/2026-09-02-plane-cutover-f18-design-walk.md`.
-The view daemon's runbook:
-`documentation/runbooks/plane-view.md`.
+The local reads' runbook:
+`documentation/runbooks/plane-view.md`. Every screen belongs to the website; what a
+screen can read and do is listed in [the front-end contract](front-end-contract.md).
 
 ## Where it lives
 
@@ -189,7 +190,7 @@ use real private activation/Plane owners with a synthetic native receiver.
 `create_owner_app` wraps the canonical `view.create_app` in one outer ASGI gate.
 The resolved source root also selects its owner authority and host UID; request
 parameters cannot select an authority store or another deployment. There is no
-path allowlist: API routes, search, grid, health details, static files, HEAD,
+path allowlist: API routes, search, grid, health details, HEAD,
 errors and later-added routes all cross the gate. Even an admitted reader
 cannot use a write method or WebSocket through this factory.
 
@@ -203,8 +204,8 @@ the separate browser transport below owns those exact lifecycle routes.
 Admission happens before calling the view and again immediately before every
 response body chunk, using current host identity, grant and session state.
 Headers are held until the first body is admitted. Every response is
-`Cache-Control: no-store`; sendfile extensions are disabled so static bytes
-cannot bypass the gate. Non-SSE responses preserve Content-Length when supplied.
+`Cache-Control: no-store`; sendfile extensions are disabled so no bytes
+can bypass the gate. Non-SSE responses preserve Content-Length when supplied.
 Before headers are sent, denial is 403 and unavailable authority is 503, both
 with generic bodies. After an SSE stream starts, refusal closes it normally
 without another private frame or a replacement status. Other started responses
@@ -263,9 +264,6 @@ private output is suppressed. Shutdown refuses new work and drains accepted work
 This bounds outstanding work; it does not terminate arbitrary Python/filesystem
 work or impose a CPU quota. The SQL progress deadline remains a separate inner
 cooperative bound. Separate serving processes have separate capacity limits.
-Root and static assets retain their existing authorization and response gates,
-but do not compete for data slots: a saturated API must not prevent the page and
-its recovery controls from loading.
 
 Streams keep their own lifetime and revocation handling. Pairing/session lifecycle
 routes and started mutations keep their existing capacity, deadline, receipt and
@@ -276,12 +274,7 @@ the response; worker deadline cancellation cannot interrupt a JSON response body
 Overview uses the board's same bounded task selection and canonical attention and
 permission reduction, but requests counts without actor aliases, card formatting
 or presentation-only delivery/nudge evidence. Ownership and assignment axes remain
-separate, and the 200-task coverage limit stays disclosed. The connected renderer
-may publish accepted healthy source/panel results before a held peer completes;
-unread sources remain explicit and partial totals never imply full coverage.
-Epoch/account fences apply to every partial update. Channel task links receive the
-accepted channel snapshot, while action selection keeps its paired final board and
-channel snapshots.
+separate, and the 200-task coverage limit stays disclosed.
 
 ### Owner-only maintenance follow-up
 
@@ -415,37 +408,14 @@ challenge is not a session: local `confirm_pairing` must still verify its exact
 token and displayed principal. No HTTP confirmation, revocation, message grant
 or bot action exists.
 
-The exact public shell routes `/owner`, `/owner-entry.js` and `/owner-entry.css`
-contain no private facts and accept only query-free GET/HEAD under the same
-Host/Origin boundary. Their CSP permits only same-origin scripts, styles and
-requests, denies framing and uses no inline script or external asset. The page
-distinguishes unpaired, awaiting local approval, expired, sign-in-required,
-ready, signed-out, denied and unavailable states. Its local pairing countdown
-uses the supplied relative lifetime, not clock equality with the host; the host
-still enforces the absolute expiry on approval. Pairing, sign-in and sign-out
-require explicit interaction; page load never opens a session. Pairing details
-stay in page memory, and successful sign-out does not immediately sign in again.
-
-The protected Plane selects its owner transport only after the read gate admits
-`/api-client.js`. It offers explicit renewal and sign-out. Renewal fences old
-reads and streams, refreshes immediately, then refreshes again when SSE opens;
-active inventory, equipment and search reads resume too. A refused sign-out
-that still has a valid session explicitly says it did not complete. Panel HTTP
-errors stay local; network failures or read-gate 503 pause private reads and
-permit one automatic status GET. Its recovery budget is rearmed by an admitted
-stream message or explicit interaction; renewal and logout are never replayed. An
-SSE failure has its own one-probe budget, unaffected by successful board reads
-or a short open/error cycle. An admitted stream message, explicit Check or
-successful renewal rearms it. A quiet connection that remained open for at
-least 30 seconds, measured with a monotonic clock, earns one fresh status probe
-on failure; a connection that never opened earns no additional probes.
-Inventory preserves the intended equipment
-selection in memory and only its latest request can restore that panel; grid
-reads also reject results spanning a session pause. An
-expired or absent session on GET/HEAD `/` redirects only to same-origin `/owner`.
+`/owner` says only that this service is up. A query-free GET or HEAD under the same
+Host/Origin boundary answers 200 with one fixed line of plain text, without a
+session; a query is refused with 403, and any other method with 405 and `Allow`. It
+names no person, computer, pairing or state. The setup commands ask for it before
+they rely on the service. No path serves a page, and a refused `/` is a plain 403.
 
 All other paths still cross the protected canonical read gate, including
-the operational renderer's static files and each SSE body delivery. Logout or locally applied revocation
+each SSE body delivery. Logout or locally applied revocation
 therefore blocks the next private delivery. Tests exercise this with disposable
 state and an injected synthetic principal, plus a loopback HTTP subprocess
 simulating a proxy. They do not prove actual HTTPS browser cookie behavior or
@@ -739,25 +709,25 @@ their own flag). The read side (`brief`, `plane view`) needs no flag.
 
 ## The read side
 
-**Two fleets on one host (U, #1467).** The operator plane reads the fleet
+**Two fleets on one host (U, #1467).** The local reads take the fleet
 dimension from the plane itself: `/api/fleets` from the registry's fleet
 identities, every per-fleet route scoped through one fleet-axis predicate
 (`queries.fleet_alias_range` in SQL, `inventory.fleet_of` in Python —
 case-sensitive like the room's equality arms), a typed `unknown` state for a
 fleet the plane does not hold, names qualified `fleet/name` wherever two fleets
 meet, and an overview whose `open` is the matcher's own rule
-(`OPEN_ASSIGNMENTS_AT_SQL`), so the strip and `claudlobby brief` can never
+(`OPEN_ASSIGNMENTS_AT_SQL`), so it and `claudlobby brief` can never
 disagree on the same fleet. Details: `documentation/runbooks/plane-view.md`.
 
 - **`brief`** (`claudlobby/brief.py`) — the fleet's one read door; its
   `degraded[]` envelope says which sections were LABELED or OMITTED and why
   (an unreachable source is never an empty answer — `source_state.py`).
-- **`plane view`** (`view.py`, the `[plane-ui]` extra) — the operator plane:
-  read-only by construction (`mode=ro` + `query_only`, no non-GET route),
-  the channel threaded by work item, attention, identity cards, the thumbnail
-  grid + one live pane, trust/gaps, SSE off the ingest-ledger cursor, `/healthz`.
-  Enrolled by default as the `claudlobby-plane-view` host service when the
-  `[plane-ui]` dependencies are available; Tailscale Serve is an explicit operator step.
+- **`plane view`** (`view.py`, the `[plane-ui]` extra) — this computer's local
+  reads, as JSON on localhost and with no page: read-only by construction
+  (`mode=ro` + `query_only`, no non-GET route), the channel threaded by work item,
+  attention, identities, the terminal grid + one live pane, trust/gaps, SSE off the
+  ingest-ledger cursor, `/healthz`. Enrolled by default as the
+  `claudlobby-plane-view` host service when the `[plane-ui]` dependencies are available.
 - **`plane samples <metric>`** (#1644) — one `metric_samples` family for one
   subject over `--since`/`--until`, as text or `--json`; the host probe's
   `host.*` families by default (`host.load`, `host.mem_available_mb`, …), the
@@ -1145,17 +1115,14 @@ trusted ingress and native receiver validation remain separate rollout gates.
 A send refusal may include `effect: "not_started"` only when that HTTP submission
 was stopped before any message adapter invocation. This is not a `rejected`
 receipt for the UUID: an earlier use of the UUID may already have had an effect,
-and missing retained history never proves otherwise. The controller can resolve
+and missing retained history never proves otherwise. A client may resolve
 only the fresh pending row created by that exact in-flight send, keeping its
 draft. Receipt checks and reused local IDs cannot use this marker to clear old
 uncertainty. Adapter-entry failures and held-response admission refusals remain
 unknown, even when their HTTP status is 403 or 503. No path automatically resends.
 
-A send or receipt 403 invalidates only the composer with the same complete
-originating scope; context refusals use the controller room epoch. An action 403 probes the read session
-once without pausing a valid board/SSE session or recreating a grant. Session
-pauses keep the selected team and saved draft and make no action-context request;
-a subsequent authorized resume refreshes the context. Unexpected action-context
+A send or receipt 403 speaks only for its own complete scope: it says nothing
+about the read session or another capability. Unexpected action-context
 or response-admission failures return generic unavailable responses without
 exception text. Cancellation remains distinct and owned workers retain capacity
 until they finish.
@@ -1178,12 +1145,9 @@ waits for the finish. After asking, the context reads the grant once more
 admitted rather than refused. Every other case, any unreadable state,
 task contexts, sends and receipts still refuse with 403 and never ask
 (`OwnerActions.context` alone asks); `AccessPending` is an
-`AccessDenied`, so a handler that does not name it refuses. The browser treats
-the pending answer as "not yet": it shows "Turning on messages for this team…"
-and keeps its bounded message rechecks (about 3, 10 and 30 seconds, then each
-minute, for about ten minutes, only while the page is visible); a 403 ends
-them, and a plain unavailable answer is "Checking for messages on this team…"
-and then "Messages aren't available for this team right now."
+`AccessDenied`, so a handler that does not name it refuses. A screen treats
+the pending answer as "not yet" and asks again a bounded number of times; a 403
+ends that.
 
 Owner source admission also requires the operator-created covering indexes. A
 table-rebuild migration may drop them even when the ownership marker survives;
@@ -1265,14 +1229,10 @@ HTTP tests use synthetic identity/activation and receiver fixtures; actual
 native receiver, browser, trusted ingress and rollout require their separate
 canary evidence.
 
-The browser keeps message and nudge capabilities independently. A nudge refusal
-allows one fenced read-only capability recheck; it never repeats preparation or
-sending. If ordinary messaging remains granted, its composer and selected
-recipient remain available. An unsent reason belongs to the logical task and
-manager within the authorized scope, so selecting a changed assignment or
-release preserves that draft. Submitted pending metadata retains its original
-assignment, release, digest and UUID; a new selection cannot bypass its pending
-receipt guard. Session loss still pauses all action kinds.
+Message and nudge capabilities are independent: a refused nudge says nothing about
+ordinary messaging, and a client never repeats preparation or sending after one.
+Submitted pending metadata keeps its original assignment, release, digest and UUID.
+Losing the session pauses every action kind.
 
 ### Independently granted owner browser task feedback
 
@@ -1289,8 +1249,8 @@ authored text through `MessageBody`, and returns the canonical
 terminal tasks accept comments with an explicit null current assignment;
 historical assignments never become current selections. Nudges remain open-only.
 
-After preparation the browser rechecks its capability, selection and unchanged
-draft, saves only immutable metadata, then sends once. The server rechecks the
+After preparation a client saves only the immutable metadata, never the text, and
+sends once. The server rechecks the
 digest and selection before `OwnerFeedback.submit`. Feedback records one linked
 human chat; it changes no task or assignment state and provides no approval.
 
@@ -1299,14 +1259,8 @@ scope and digest. `recorded` requires that exact committed communication fact;
 `delivered` also requires the independent receiver's matching bytes and identities.
 Uncertain requests retain their original UUID. Receipt checks, reload and
 capability refresh never resend, repair Enter or fill notification gaps.
-
-The shared core task detail enables Give feedback only with that capability and
-a valid canonical selection. Its composer states that the comment goes to the
-lead without approving or changing the task. Message, nudge and feedback drafts
-and pending requests remain separate. A refused capability gets one fenced
-read-only recheck; it cannot erase another draft or restore an old task selection.
-Old-grant pending metadata stays visible with receipt checking disabled under a
-replacement grant. Authored comment text remains in tab memory only.
+A screen that offers feedback says that the comment goes to the lead without
+approving or changing the task.
 
 `owner_task_action_protocol.py` shares only the strict version-2 metadata codec
 between the two fixed task kinds. Their authority, task policy and receipt
@@ -1324,26 +1278,13 @@ Source admission, reduction and envelope provenance share the connection and
 read transaction; the existing protected view also admits the response before
 releasing private bytes. No read initializes, repairs or mutates the source.
 
-Main-channel conversations with validated task ownership expose `task_link`
-(`task_id`, recorded `fleet`, `fleet_uid`, `host_uid`) and a **View task** button.
-This opens the same exact protected detail dialog even outside the board cap.
-Missing or contradictory ownership shows no opener. Direct-host reads emit
-unqualified opaque IDs. An injected transport may supply `qualifier::ID` only
-when its exact detail route serves that qualified task ID. Each host/fleet UID
-may be unqualified or carry that same task qualifier; it cannot introduce a
-different qualifier, and an unqualified task cannot use qualified owner UIDs.
-The browser-local demo already serves qualified task IDs (for example,
-`workshop::wi_…`) with a raw fleet UID. This transport form does not imply its
-current channel already emits `task_link`. The shared renderer preserves the
-exact task ID and compares the returned fleet UID without inferring ownership.
-A cross-team conversation
-uses the task's recorded owner rather than its sender or the current room;
-opening it never switches rooms or acquires another team's action context.
-The dialog's conversation has no recursive opener. Closing restores focus to
-the same task/owner/thread button after a keyed refresh, or the channel region
-if that button has gone. Once the browser observes session/source loss, it fences unfinished detail replies;
-settled detail refusals retain their specific remediation. Action access
-invalidation does not pause readable task navigation.
+Main-channel conversations with validated task ownership carry `task_link`
+(`task_id`, recorded `fleet`, `fleet_uid`, `host_uid`), which names the exact
+detail read even outside the board cap. Missing or contradictory ownership
+carries none. Reads emit unqualified opaque IDs. A screen that combines computers
+keeps the exact task ID with the computer it came from and compares the returned
+fleet UID, without inferring ownership. A cross-team conversation
+uses the task's recorded owner rather than its sender or the current room.
 
 The response includes the full stored task title/body, canonical lifecycle,
 current assignment, assignments, task/assignment history and unresolved issues.
@@ -1361,24 +1302,15 @@ to certify task state. Bodies are not silently shortened: a detail payload above
 2 MiB is unavailable with the canonical `task show` remedy. These are response
 limits, not a bound on reducing a task with unusually large retained history.
 
-The existing dialog reads this endpoint through `jget`, fences delayed replies
-against selection/close/refresh, and refreshes only explicitly while reading.
-Closing or pausing access erases the body/history DOM as well as fencing replies.
-Known string summary/reason/question fields render as escaped prose; full exact
-raw event details (including malformed/non-object JSON) and record identifiers
-remain in collapsed disclosures. Action copy names only actually granted actions.
-Linked conversation/results remain honestly limited to the existing recent
-channel window, and completion alone does not imply review. Older non-owner or
-synthetic transports can retain a labelled limited board snapshot when full
-detail is unavailable. A task without a recorded team may show its unresolved
-board snapshot only on an unprotected read-only transport, without requesting
-a guessed team. Protected refusals and mismatched IDs never fall back to stale
-private detail. No task actions or grants are enabled by this read slice.
+Every text field is a bot's or a person's own words, so a screen escapes it. A
+linked conversation covers only the recent channel window, and completion alone
+does not imply review. A refusal or a mismatched ID never falls back to an older
+private answer. This read enables no task action or grant.
 
 
 ### Authenticated direct-owner read profile
 
-The core-owned direct-host browser and server must match. An authenticated
+An authenticated
 `GET /api/owner/status` and successful explicit `login`/`renew` return
 `read_profile: {version: 1, profile: "direct-owner-read-v1", host_uid: "host_<32 lowercase hex>"}`.
 Only these three fields are admitted. The profile promises the existing
@@ -1396,145 +1328,34 @@ An unavailable source yields 503; denied source/session yields 403 without the
 profile or new cookie. This contract does not change admission of existing task
 snapshots. A read-only owner needs no action grant to obtain the read profile.
 
-The canonical owner transport uses one profile validator for status, renewal and
-action-refusal status recovery. It pins the first admitted host UID for its entire
-lifetime. Missing, malformed, extra-field or unsupported profiles stop reads,
-streams and actions with an update-and-reload remedy; a different host requires
-reopening Plane on the intended host. There is no automatic login or mutation
-replay. A lifecycle-only older server is deliberately incompatible with this
-new client, rather than silently treated as the same read contract. The default
-read-only transport and injected synthetic transports are unchanged.
-
-### Admitted source reads
-
-The core `createOwnerReadHandle` factory uses the same authenticated owner status
-admission and pinned read profile as the direct browser transport. Its lifecycle
-is independent of DOM session controls and global redirects. `start`, `snapshot`,
-`subscribe`, `jget`, `createEventSource` and `dispose` expose reads only; a profile
-object supplied by a caller cannot stand in for an admitted handle. Direct-host
-controls retain their existing login, renewal and sign-out behavior.
-
-`createWorkspaceReadTransport({sources})` accepts one or two core-issued
-handles with immutable distinct source keys and labels. A first computer needs
-no fake second source: coverage reports one readable source out of one, or zero
-out of one after loss. `createTwoSourceReadTransport({sources})` remains the
-exactly-two compatibility factory over the same implementation. Neither provisions
-sessions nor chooses a cross-origin carrier. An injected `/api-client.js` can expose
-the resulting read/stream/disposal methods to the one canonical renderer. The
-shipped default and direct-owner module selection remain unchanged. The injected
-wrapper must import the same cache-versioned owner module URL as the adapter: read
-handles belong to that canonical module instance, not a second admission registry.
-
-The finite first slice combines fleets, recent activity, tasks, participants,
-overview and summary. Exact qualified team selection routes activity/tasks and
-linked task detail to that source, including a task outside the board window.
-Task links require the recorded fleet UID and admitted host UID; they never infer
-ownership from an emitter or another host. Structural identities are qualified
-by source, while literal bodies and event detail are preserved. Each source keeps
-its own snapshot provenance, stream cursor and recent-window metadata. An initially unavailable source does not hide any other host; a source may
-admit later only through its controller, with distinct pinned host identity. Source
-loss fences unfinished replies and omits that source's private rows; previously
-admitted fleet labels remain visibly unavailable. Partial totals cover readable
-sources, with separate host facts rather than an invented aggregate recorder.
-
-Inventory, equipment, search, grid, presence and trust are explicitly unavailable
-in this bounded adapter. No action capability/context/prepare/send/receipt is
-exported, and reconnection never replays a mutation. Synthetic injected proof does
-not establish OAuth, website bootstrap, private-device reachability or a real
-cross-origin connection. A future publisher must explicitly lock any new shared
-module instead of forking its renderer or deciding production host authority.
-
-Fleet and overview replies share one source-local routing roster. Later owner
-admission and registry changes are learned through the renderer's existing overview
-refresh. A newer roster request fences an older reply; changed alias/UID mappings
-fence unfinished focused reads. `fleet_choices` retains last-admitted teams with
-the current read state, separately from readable overview cards and totals. A
-missing endpoint or malformed projection degrades that read only; authenticated
-owner lifecycle and stream source facts control source epochs. The summary keeps
-each recorder's daemon state and ingest freshness, including down, unknown and
-quiet states.
-
-Qualification changes structural references, including assignment history and the
-last task event, but leaves canonical wire bodies and event detail literal. Nudge
-prose requires a consistent source qualifier on the projected pair; the unchanged
-wire body must match its corresponding bare task and assignment identities.
-
-Each authenticated absent/unreadable stream frame advances the source epoch,
-including a repeated loss after quiet recovery on the same connection. The
-canonical stream producer already deduplicates loss frames; endpoint successes
-do not infer stream recovery or rearm failure notifications. A changed routing
-identity triggers one coalesced refresh after publication so a channel response
-that arrived before later-admitted ownership cannot leave task links missing.
-Stable routing identities and endpoint errors never trigger that refresh.
+A client checks the profile on status, renewal and after a refused action, and pins
+the first admitted host UID for its whole life. Missing, malformed, extra-field or
+unsupported profiles stop its reads, streams and actions; a different host needs a
+new connection. It never signs in by itself or repeats a change. A lifecycle-only
+older server is deliberately incompatible, rather than treated as the same read
+contract.
 
 ### Connected session continuity
 
-Host session expiry remains fixed at 15 minutes (120 seconds for a read-only
-workspace entry). The connected client renews an unexpired session in its final
-two minutes (final 20 seconds for an entry) while a person can see the view, with
-no input needed: ready, read-only and first-team setup sessions alike. Owner
-sessions rotate host-locally through the existing endpoint; entry sessions are
-replaced with a fresh website statement, as before. Two bounds stop renewal when
-nobody is there: a hidden view keeps renewing for 30 minutes after it was last
-visible (best effort, since some browsers suspend hidden pages), and a visible
-view with no trusted input (keyboard, pointer, input, user wheel or touch
-movement; a tab switched back to also counts) for 24 hours stops renewing until
-its next input. Polling, stream traffic and programmatic events never count.
-The open view checks the website account every 30 seconds while visible; that
-check pauses while the view is hidden, so a hidden view renews a host-local
-session only after one website account check succeeds just before. A website
-sign-out in another tab, an account change or an unreachable website therefore
-stops a hidden view's renewal, and its session ends within its own 15 minutes,
-as before this policy. Entry sessions need a fresh website statement for every
-refresh anyway.
-Renewal never runs while a Claude sign-in holds the session, during an action or
-first-team setup call (a rotated bearer would discard its answer), or after
-Disconnect; a Disconnect pressed during a renewal signs out the session it
-leaves. **Keep connected** stays under Connection options; it is asked for only
-after a renewal failed before its request was sent.
+A host session ends 15 minutes after it was issued or renewed (120 seconds for a
+read-only one). Owner sessions rotate on the host through the existing endpoint; a
+read-only session is replaced with a fresh website statement. When to renew or
+reconnect is the website client's decision, within these limits:
 
-The client keeps a wall-clock end beside its monotonic one, both counted from the
-request start, and uses the earlier: a laptop woken from sleep, where some
-browsers pause the monotonic clock, knows its session ended. A wall clock moved
-back extends nothing.
+- Only an unexpired session renews. Each reconnect is a fresh challenge and website
+  statement, never a replay.
+- Renewal rotates the credential, so it waits for an action, a setup call or a
+  Claude sign-in that is still using the old one; its answer would be lost.
+- A renewal whose answer was lost may have rotated the credential away. A computer
+  that then refuses the old one needs a fresh connection; that is not a refusal of
+  the person.
+- A sign-out during a renewal ends the session the renewal leaves.
+- Nothing renews or reconnects after a sign-out, an account change, or a refusal at
+  challenge or issue.
 
-A visible view whose connection lapsed reconnects by itself when it is seen
-again: the tab shown, the window focused, the page restored, the network back, or
-the lapse itself as it happens in a visible view. After the 24-hour stop only
-input reconnects it (a click or key, or the tab shown again). Every trigger feeds
-one reconnect per computer, two tries per lapse: the second, 10 seconds later,
-only when the first could not reach the computer (Tailscale still waking); a try
-that reached the computer and failed waits for **Reconnect**. A reconnect that
-admits a session with under 40 seconds left (a read-only entry whose website
-statement is about to expire) still counts as a try. Each try is a fresh
-challenge and website statement, never a replay, so a wake asks at most one
-statement per saved computer, and none for a computer it could not reach. The
-website signs at most six statements per account per minute: with more than six
-saved computers waking at once, the rest are refused at the statement and offer
-**Reconnect**. A lapse seen while a renewal is still settling waits for it, and
-the renewal's end tries instead. The row shows a ring and
-"Reconnecting…" while it works, keeps the chat on screen and does not move focus;
-after the tries it offers **Reconnect**. A hidden view, a refusal at challenge or
-issue, an ended page, Disconnect, an account change and a held Claude sign-in
-never reconnect by itself. A renewal whose answer was lost first gets one
-read-only status check: if the computer refuses the old token (it may already
-have rotated it away), that counts as needing a fresh Connect, not as a refusal.
-A read-only refresh lost after its replacing issue was sent is treated the same
-way and never offered again through **Keep connected**.
-
-Renewal waits for an in-flight action to finish, fences replies using the old
-bearer and never resends an action. Explicit disconnect during rotation signs out
-the new token before it can publish a ready session. Existing unsent drafts stay
-in memory in the open view and return only with matching freshly admitted action
-context; neither this continuity policy nor draft retention creates authority.
-
-A finite connected-read timeout or 503 is ambiguous. Only a fresh status check
-for the same token and workspace context, validating the same host read profile,
-allows just the failed panel to become unavailable while healthy results and the
-stream survive. Concurrent failures share an in-flight check; its result is not
-cached as an authority lease. Failed status, profile or identity checks still
-fence the entire source. No mutation is retried, and direct-owner read recovery
-is unchanged.
+A finite connected-read timeout or 503 is ambiguous. Only a fresh status check for
+the same token and workspace context, with the same host read profile, shows that the
+session still holds and only that read failed. No change is retried.
 
 ### Connected action admission
 
@@ -1542,4 +1363,4 @@ The opt-in connected factory exposes finite POST context/prepare/send/receipt at
 
 All three kinds share a separate eight active-plus-queued action ceiling, strict duplicate-rejecting 32KiB/5s JSON, 45s send and 15s other response budgets. Pool wait consumes the budget; a queued local invocation cannot start after its deadline. Already-started canonical work stays owned and counted through timeout/disconnect and is drained at app shutdown. A lost response preserves an unknown original UUID; receipt lookup is pure and never resends. Only a proven refusal before adapter invocation may mark this fresh submission not_started. Closing denial after an effect must not claim it never happened. Recorded means canonical committed facts, with delivery still unconfirmed; delivered additionally requires exact receiver-integrity proof. Message records ordinary chat to a declared bot with no task/reply/decision grant; nudge records the task-request/communication pair for selected open work; feedback records one linked comment, including terminal work, without task lifecycle or approval semantics. Retained task receipt assignment/release/digest stay frozen.
 
-The connected workspace routes the canonical message, nudge and feedback composers through this carrier. Its private action interface translates source-qualified display identities into exact canonical host metadata while keeping read handles read-only. See [the connected browser contract](owner-connected-read.md) for source selection, pending receipts and session fences. Actual browser private-network access, live native ingress and production activation still require operator acceptance.
+See [connected sessions](owner-connected-read.md) for the session, the receipts and what the browser side must do. Actual browser private-network access, live native ingress and production activation still require operator acceptance.

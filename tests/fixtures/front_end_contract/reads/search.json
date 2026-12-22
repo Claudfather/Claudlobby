@@ -1,0 +1,98 @@
+{
+  "door": "GET /api/owner/connected/read/search?q=WORDS&fleet=NAME&limit=1..200",
+  "about": "Finds messages by their words, newest first, 50 unless `limit` says otherwise; a number out of range becomes the nearest one allowed. There is no next page.",
+  "command_line": "None.",
+  "guesses": {
+    "answer.data.results[].snip": "A cut piece of the message, 12 words or so. For a report it is a cut piece of JSON."
+  },
+  "cases": {
+    "no-team-yet": {
+      "about": "A new computer: nothing has been set up or recorded yet.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/search?q=form",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": null,
+          "last_ingest_at": null
+        },
+        "data": {
+          "query": "form",
+          "unsearchable": 0,
+          "partially_indexed": 0,
+          "results": [],
+          "marker_open": "\u0001aaaaaaaa\u0001",
+          "marker_close": "\u0002bbbbbbbb\u0002"
+        }
+      }
+    },
+    "a-team-at-work": {
+      "about": "Found words stand between `marker_open` and `marker_close`, which are new for each answer. Split on them; never treat `snip` as HTML.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/search?q=form&fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "query": "form",
+          "unsearchable": 0,
+          "partially_indexed": 0,
+          "results": [
+            {
+              "ingest_seq": 65,
+              "msg_id": "msg_00000000000000000000000000000010",
+              "occurred_at": "2027-01-15T07:58:00+00:00",
+              "message_class": "chat",
+              "work_item_id": null,
+              "snip": "How far along is the contact \u0001aaaaaaaa\u0001form\u0002bbbbbbbb\u0002?",
+              "sender_short": "sam",
+              "recipient_short": "lead"
+            },
+            {
+              "ingest_seq": 54,
+              "msg_id": "msg_00000000000000000000000000000015",
+              "occurred_at": "2027-01-15T07:00:00.123456+00:00",
+              "message_class": "report",
+              "work_item_id": "wi_00000000000000000000000000000013",
+              "snip": "{\"format\":\"claudlobby.report\",\"version\":1,\"status\":\"progress\",\"summary\":\"The \u0001aaaaaaaa\u0001form\u0002bbbbbbbb\u0002 sends; checking … ",
+              "sender_short": "engineer",
+              "recipient_short": "lead"
+            }
+          ],
+          "marker_open": "\u0001aaaaaaaa\u0001",
+          "marker_close": "\u0002bbbbbbbb\u0002"
+        }
+      }
+    },
+    "no-words": {
+      "about": "An empty search finds nothing and has no markers.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/search?q=",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "query": "",
+          "unsearchable": 0,
+          "partially_indexed": 0,
+          "results": []
+        }
+      }
+    }
+  }
+}

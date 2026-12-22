@@ -1,0 +1,201 @@
+{
+  "door": "Every read",
+  "about": "How the reads say no. Look at the HTTP status first and then at `state`: several refusals come as 200.",
+  "command_line": "None: these are the door's own.",
+  "guesses": {},
+  "cases": {
+    "an-unknown-question": {
+      "about": "A query key this read does not take.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks?team=web-app",
+      "status": 400,
+      "answer": {
+        "state": "invalid_request"
+      }
+    },
+    "an-unknown-read": {
+      "about": "No read by that name.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/bots",
+      "status": 400,
+      "answer": {
+        "state": "invalid_request"
+      }
+    },
+    "a-number-that-is-not-one": {
+      "about": "`limit=ten`. This one has another shape: `detail`, and no `state`.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/channel?limit=ten",
+      "status": 422,
+      "answer": {
+        "detail": [
+          {
+            "type": "int_parsing",
+            "loc": [
+              "query",
+              "limit"
+            ],
+            "msg": "Input should be a valid integer, unable to parse string as an integer",
+            "input": "ten"
+          }
+        ]
+      }
+    },
+    "no-bot-named": {
+      "about": "`equipment` without `alias`. The same other shape.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/equipment",
+      "status": 422,
+      "answer": {
+        "detail": [
+          {
+            "type": "missing",
+            "loc": [
+              "query",
+              "alias"
+            ],
+            "msg": "Field required",
+            "input": null
+          }
+        ]
+      }
+    },
+    "no-session": {
+      "about": "No session, or one that ended. Connect again.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks",
+      "status": 403,
+      "answer": {
+        "state": "denied",
+        "remediation": "A current owner read session is required."
+      }
+    },
+    "another-website": {
+      "about": "The same request, sent from a page of another website (its Origin header).",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks",
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    },
+    "a-write": {
+      "about": "A read asked with POST. Only GET and HEAD are allowed, beside the OPTIONS a browser sends first.",
+      "world": "reads",
+      "request": "POST /api/owner/connected/read/tasks",
+      "status": 405,
+      "answer": {
+        "state": "denied"
+      }
+    },
+    "no-such-team": {
+      "about": "The HTTP status is 200, and the advice names the teams there are.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks?fleet=shop",
+      "status": 200,
+      "answer": {
+        "state": "unknown",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "remediation": "no fleet 'shop' on this plane — it holds: web-app"
+      }
+    },
+    "the-records-are-slow": {
+      "about": "The records took over 10 seconds. The HTTP status is 200; asking again may work.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "unreadable",
+        "reason": "query_timeout",
+        "remediation": "query timed out — retry this read"
+      }
+    },
+    "the-records-are-slow-overview": {
+      "about": "The same, from overview, which adds `query_diagnostic` for a developer. Its numbers are only examples.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/overview",
+      "status": 200,
+      "answer": {
+        "state": "unreadable",
+        "reason": "query_timeout",
+        "remediation": "query timed out — retry this read",
+        "query_diagnostic": {
+          "elapsed_ms": 10000,
+          "phase": "query_start",
+          "phase_elapsed_ms": 10000,
+          "progress_callbacks": 0,
+          "statement": null,
+          "version": 1
+        }
+      }
+    },
+    "the-records-cannot-be-read": {
+      "about": "The computer answered, and could not read its records. The same status, without the advice, comes when 8 reads already run.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks?fleet=web-app",
+      "status": 503,
+      "answer": {
+        "state": "unavailable",
+        "remediation": "Owner access could not be verified."
+      }
+    },
+    "the-records-are-slow-presence": {
+      "about": "The same, from presence, which still answers: `recorded_unavailable` is true, and only the look at the terminals counts. A bot reads `unknown`, `down` or `sampling`, never working or idle.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/presence?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "data": {
+          "bots": [
+            {
+              "alias": "bot:web-app/engineer",
+              "presence": "unknown",
+              "marker_age_s": null,
+              "heartbeat_age_s": null,
+              "live": "up"
+            },
+            {
+              "alias": "bot:web-app/lead",
+              "presence": "unknown",
+              "marker_age_s": null,
+              "heartbeat_age_s": null,
+              "live": "up"
+            },
+            {
+              "alias": "bot:web-app/reviewer",
+              "presence": "down",
+              "marker_age_s": null,
+              "heartbeat_age_s": null,
+              "live": "down"
+            }
+          ],
+          "counts": {
+            "working": 0,
+            "idle": 0,
+            "down": 1,
+            "stale": 0,
+            "unknown": 2,
+            "sampling": 0
+          },
+          "sampler_available": true,
+          "recorded_unavailable": true
+        },
+        "state": "unreadable",
+        "provenance": {},
+        "remediation": "query timed out — retry this read"
+      }
+    },
+    "the-computer-does-not-answer": {
+      "about": "There is no status and no body: the request itself fails. Give up after 15 seconds. Keep showing the last answer with its time, say the computer isn't answering, and never turn it into \"no tasks\" or \"stopped\".",
+      "by_hand": "No handler runs when a computer is off, asleep or out of reach, so no test can take this answer.",
+      "request": "GET /api/owner/connected/read/tasks?fleet=web-app",
+      "status": null,
+      "answer": null
+    }
+  }
+}
