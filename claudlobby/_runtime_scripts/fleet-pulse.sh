@@ -63,10 +63,6 @@ mkdir -p "$state_dir"
 # enough that one delivery has stopped being a live signal. The 2026-07-27
 # outage ran ~360 ticks on a single delivery. Set 0 to disable.
 _RENOTIFY_AFTER_S="${FLEET_PULSE_RENOTIFY_AFTER_S:-21600}"  # 6h
-# keepalive re-stamps data/.held on every tick that sees its box hold text (one
-# a minute), so a marker older than five ticks means keepalive stopped seeing a
-# held box (#2070, #2854).
-_HELD_FRESH_S=300
 # A bot stopped on purpose gets a reminder, never a page (#2243 F5): one push to
 # its manager once it has been stopped this many days, then one every as many
 # days again. 0 turns the reminder off.

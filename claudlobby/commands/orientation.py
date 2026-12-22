@@ -345,6 +345,12 @@ def dispatch(args) -> CommandOutput:
             line += (f", commands: {', '.join(item['hook'] for item in hooks['commands']) or 'none'}"
                      + ("" if hooks["matches_declaration"] else "; they do not match the declaration"))
         lines.append(line + ".")
+        if command == "bot.show":
+            from ..prompt_parts import size_lines, size_report
+            size = size_report(context.fleet.bots[context.bot_id], context.fleet, context.paths,
+                               full=getattr(args, "parts", False))
+            data["bot"]["claude_md_size"] = size
+            lines.extend(size_lines(size))
     else:
         projects = fleet.projects
         if command == "project.show":
