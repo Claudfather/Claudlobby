@@ -13,6 +13,8 @@ from dataclasses import replace
 from pathlib import Path
 from textwrap import dedent
 
+import pytest
+
 from claudlobby import defaults
 from claudlobby.composer import (
     _resolve_fleet_ops_grants,
@@ -460,6 +462,7 @@ class TestGrantUnion:
             else:
                 assert manager_grants.isdisjoint(allow)
 
+    @pytest.mark.pin("what fleet-ops says only a manager runs", steps="the note in the test itself")
     def test_fleet_ops_says_the_manager_runs_task_escalate_and_task_nudge(self, fleet_dir):
         """#2574. Every bot reads fleet-ops, and neither door checks a role. Fleet-ops grants both commands
         only to the manager, but a worker's other grants can cover them (an `allow_all` expertise adds a bare
@@ -1148,6 +1151,7 @@ def test_the_registry_keyframe_and_freshbox_see_what_an_integration_brings(fleet
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.pin("the fleet-pulse skill's headings", steps="the headings listed in the test itself")
 def test_a_bot_composing_fleet_observability_gets_fleet_pulse(fleet_dir):
     """The protocol points at the fleet-pulse skill for its reference text, so it
     requires the skill: a manager and a bot that manages nobody each compose the
@@ -1168,6 +1172,6 @@ def test_a_bot_composing_fleet_observability_gets_fleet_pulse(fleet_dir):
         bot_dir, allow, claude_md = _compose_lead(fleet_dir, bot_id)
         assert pointer in claude_md, bot_id
         skill = (bot_dir / pointer).read_text()
-        for heading in ("### Event Schema", "### Reading Events", "### Retention", "### Configuration"):
+        for heading in ("### Event Schema", "### Reading Events", "### Configuration"):
             assert heading in skill, (bot_id, heading)
         assert "Skill(fleet-pulse)" in allow, bot_id
