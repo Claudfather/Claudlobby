@@ -267,6 +267,12 @@ def test_a_body_file_is_read(env, tmp_path):
     )
 
 
+def test_a_body_file_glued_to_its_flag_is_read(env, tmp_path):
+    (tmp_path / "body.md").write_text(HIT)
+    command = "gh pr create -R pub-org/pub-repo --title t -Fbody.md"
+    assert bash(env, command, tmp_path)[0] == "deny"
+
+
 def test_the_current_repository_is_the_target_without_R(env, tmp_path):
     pub = repo(tmp_path, env, "pub-org/pub-repo")
     priv = repo(tmp_path, env, "priv-org/priv-repo")

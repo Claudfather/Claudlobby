@@ -1384,7 +1384,7 @@ def test_a_bot_lost_after_render_is_frozen_stopped_and_the_legacy_update_dispatc
 
     monkeypatch.setattr(updater, "_application_stage", stage)
     record = updater.apply_or_continue(case.installation, target=later)["update"]
-    assert case.trace == ["authorize", "retire-render", "render", "prepare"]
+    assert case.trace == ["authorize", "retire-render", "render", "connectors", "prepare"]
     assert observations == ["ready", "absent"]
     assert renders == [record["config_fingerprint"]]
     read_rendered(case.root, renders[0]).check_inputs()
@@ -1738,7 +1738,7 @@ def test_a_refused_candidate_renders_again_once_its_cause_is_fixed(tmp_path, mon
     case.trace.clear()
     with pytest.raises(UpdateError, match=f"removal is unsupported in this update: {LASTING}"):
         _as_the_script_runs(case, monkeypatch, "continue", without=SETTINGS)
-    assert case.trace == ["authorize", "retire-render", "render", "prepare"]
+    assert case.trace == ["authorize", "retire-render", "render", "connectors", "prepare"]
     again = read_update(case.installation)
     assert again["request_id"] == refused["request_id"] and again["candidate_render"] == refused["candidate_render"]
     assert "render_retirement" not in again
@@ -1747,7 +1747,7 @@ def test_a_refused_candidate_renders_again_once_its_cause_is_fixed(tmp_path, mon
     case.trace.clear()
     code, continued = _as_the_script_runs(case, monkeypatch, "continue")
     assert code == 0 and continued["job"] == {"dispatch": "started"}
-    assert case.trace[:4] == ["authorize", "retire-render", "render", "prepare"]
+    assert case.trace[:5] == ["authorize", "retire-render", "render", "connectors", "prepare"]
     record = continued["update"]
     assert (record["request_id"], record["target"], record["phase"]) == (refused["request_id"], later, "quiesce")
     assert record["config_fingerprint"] != refused["candidate_render"] and LASTING in record["consumers"]
@@ -1816,7 +1816,7 @@ def test_a_render_interrupted_around_its_fingerprint_save_is_rebuilt_on_plain_co
     # The original host policy is now visible. Replaying the unapproved render would remove the owner.
     code, continued = _as_the_script_runs(case, monkeypatch, "continue")
     record = continued["update"]
-    assert code == 0 and case.trace == ["authorize", "retire-render", "render", "prepare"]
+    assert code == 0 and case.trace == ["authorize", "retire-render", "render", "connectors", "prepare"]
     assert record["request_id"] == stalled["request_id"] and record["target"] == later
     assert record["config_fingerprint"] != fingerprint and LASTING in record["consumers"]
     assert record["phase"] == "quiesce" and case.dispatches == [stalled["request_id"]]
@@ -1883,7 +1883,7 @@ def test_an_interrupted_retirement_is_finished_before_the_next_render(tmp_path, 
     assert stalled["render_retirement"]["fingerprint"] == refused["candidate_render"]
     case.trace.clear()
     code, continued = _as_the_script_runs(case, monkeypatch, "continue")
-    assert code == 0 and case.trace[:4] == ["authorize", "retire-render", "render", "prepare"]
+    assert code == 0 and case.trace[:5] == ["authorize", "retire-render", "render", "connectors", "prepare"]
     assert "render_retirement" not in continued["update"]
     finished = case.run_job()
     assert finished["phase"] == "done" and finished["health_errors"] == {} and "render_retirement" not in finished

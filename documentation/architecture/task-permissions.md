@@ -22,7 +22,7 @@ ceiling or deletion selection that the human needs to assess. Never include
 credentials. These fields and the reason are retained in the host's Plane.
 The scope digest covers all three fields; it is not a bearer credential.
 
-`task permission list` lists the requests still waiting for a decision in the selected fleet (permission id, kind, who asked, task, target, when, and for a merge its project and branch; `--json` for the full rows). It reads the same records as the workspace's request list and, like `show`, may be run by a bot or an operator; it has no expiry column because requests do not expire. `task permission show PERMISSION_ID` reads the original scope, requester, task,
+`task permission list` lists the requests still waiting for a decision in the selected fleet (permission id, kind, who asked, task and its title, target; `--json` adds when it was asked and, for a merge, its project and branch). When some requests could not be read, it says that more may be waiting than are listed (`unread` in `--json`). It reads the same records as the workspace's request list and, like `show`, may be run by a bot or an operator; it has no expiry column because requests do not expire. `task permission show PERMISSION_ID` reads the original scope, requester, task,
 assignment and latest decision. A local operator uses
 `task permission approve|decline|revoke PERMISSION_ID --scope-sha256 DIGEST
 --reason TEXT --request-id UUID`. The CLI previews the complete record and
@@ -118,52 +118,27 @@ command, or run the git commands that move `main` or turn off its push guard,
 and only the lead may run `project merge`. A GitHub origin is not
 merged by this command yet.
 
-## Host-authorized browser decisions
+## Where a permission is answered
 
-The local Plane's direct-owner action endpoint accepts the fixed `permission` kind. The
-website's connected endpoint and the SSH carrier carry messages, nudges and feedback only and
-refuse it; permission answers stay on the local Plane and `task permission` until the workspace
-carries them as runs the person confirms one at a time. A local operator must first approve the independent
-`host owner allow-permissions --target-fleet F --actor human:ALIAS` capability
-at a terminal (with separately confirmed `--register-actor` if needed). Read,
-message, nudge, feedback and workspace grants never imply this capability.
-`host owner revoke-permissions --fleet-uid FLEET_UID` removes it without touching
-other capabilities. This stops new decisions; already recorded approvals must
-be individually revoked through `task permission revoke` or an authorized
-browser decision. Normal task closure or reassignment also invalidates their use.
+A permission is answered with `task permission` on the computer, or on the website
+through a run the person confirms ([the front-end contract](front-end-contract.md)).
+The website's connections, over HTTPS and over SSH, carry no permission decision:
+their action routes refuse the `permission` kind.
 
-The context endpoint accepts `kind`, `room`, and canonical `task_id`, returning
-up to 50 newest proven requests and an explicit `has_more` flag (also set when
-the bounded 1,000-event scan is exhausted). Unproven request rows are omitted; a
-genuine request with ambiguous history is shown as unavailable, never approved. Preparation
-binds the permission ID, task, exact scope digest, active release, decision,
-reason and request UUID to the current owner/grant/workspace generation. Sending
-calls the same canonical decision owner as the CLI. Receipt inspection never
-submits, repairs or retries: it proves the original recorded decision and reports
-the permission's *current* state, including a later revocation. An uncertain
-response keeps the original UUID; it does not authorize another decision.
+`host owner allow-permissions --target-fleet F --actor human:ALIAS` and
+`host owner revoke-permissions --fleet-uid FLEET_UID` keep a separate local grant that
+read, message, nudge, feedback and workspace grants never imply. No connection uses
+that grant yet, and revoking it leaves recorded approvals in place: revoke each with
+`task permission revoke`. Normal task closure or reassignment also ends their use.
 
-After the first recorded decision, the CLI and HTTP adapter attempt a notice to
-the original requesting bot through canonical messaging. The decision UUID
-determines a separate durable message request. The independent permission grant
-authorizes this fixed notice; it does not grant ordinary messaging. Delivery is
-reported separately as `received`, `unknown`, or `failed`. Only matching receiver
-byte evidence confirms receipt. An unreachable bot does not undo the decision.
-Replay and receipt inspection never resend or fill a crash gap between recording
-and notification. The notice names the record; it is not an execution ticket.
-These endpoints execute no approved effects. All records remain on the host.
+After the first recorded decision, a notice goes to the original requesting bot
+through canonical messaging. The decision UUID determines a separate durable message
+request. Delivery is reported separately as `received`, `unknown`, or `failed`. Only
+matching receiver byte evidence confirms receipt. An unreachable bot does not undo
+the decision. Repeating the command never resends the notice; the website's run,
+repeated after a lost answer, sends the same durable request again when the notice
+has not been received. The notice names the record; it is not an execution ticket.
+No approved effect is executed. All records remain on the host.
 
-The shared task detail panel displays the requested action, target and limits.
-An admitted owner can approve or decline a pending request, or revoke an approved
-request, with an explicit reason and confirmation. The same controls serve direct
-host access and connected workspaces; connected identifiers stay qualified by host.
-
-Before sending, the browser retains the original request UUID and exact intent
-metadata in session storage. The reason stays in memory. An uncertain response
-leaves a **Check receipt** action; inspection never resubmits the decision. A
-recorded approval can show a later revocation. The panel reports the current
-permission state without claiming that the requested action was executed.
-If the decision is recorded but bot notification is still unknown, its saved
-UUID remains available after reload for receipt inspection. A confirmed approval
-can still be revoked while that earlier notification is unconfirmed. Nothing
-automatically resends either notice.
+A confirmed approval can still be revoked while its earlier notice is
+unconfirmed.

@@ -24,17 +24,17 @@ dev = ["pytest>=7.0", "tomli; python_version < '3.11'",
        # CI's shards: each runs its share of a platform's suite, divided by the
        # times in .test_durations (.github/workflows/test.yml, tests/ci_shards.py).
        "pytest-split==0.11.0",
-       # macOS shards run three tests at a time (-n 3 in test.yml); nothing else
-       # passes -n, so local runs and Linux CI stay serial.
+       # CI's shards run several tests at a time (-n in test.yml); nothing else
+       # passes -n, so local runs stay serial.
        "pytest-xdist==3.9.0",
        # the plane-ui battery runs in CI; self-extra keeps ONE copy of the
        # pins (httpx = starlette TestClient engine)
        "claudlobby[plane-ui]"]
-# Phase-4 operator plane UI (design walk ruling 2026-08-28): the view daemon.
+# This computer's local reads and its private owner service; the extra keeps its old name.
 # OPTIONAL by §14's degrade rule — the core ledger, doors, and ingest daemon
 # never import these; `claudlobby plane view` refuses helpfully without them.
 # FastAPI's telemetry calls the legacy positional get_logger API; OpenTelemetry
-# 1.46 makes that API keyword-only. Keep the UI usable until those versions agree.
+# 1.46 makes that API keyword-only. Keep the reads usable until those versions agree.
 plane-ui = ["fastapi>=0.110,<1", "uvicorn>=0.27,<1", "PyJWT[crypto]==2.15.1", "httpx==0.28.1", "httpcore==1.0.9", "opentelemetry-api<1.46"]
 # Pinned (F1 lock) — bump policy: documentation/integrations/claudron-integration.md
 vault = ["claudron @ git+https://github.com/Claudfather/Claudron.git@v0.9.0"]
@@ -52,7 +52,7 @@ include-package-data = false
 # and a missing or empty copy is refused by _load_system_defaults. key_checks.yaml
 # is the key check's table of provider requests (key_checks.load_table).
 claudlobby = ["system.yaml", "key_checks.yaml", "contracts/*.json", "contracts/*.ref", "preinstall/*.sh"]
-"claudlobby.plane" = ["migrations/*.sql", "ui/*"]
+"claudlobby.plane" = ["migrations/*.sql"]
 
 [tool.pytest.ini_options]
 # The framework's suite is exactly tests/. Bare `pytest` from the root otherwise
@@ -90,4 +90,5 @@ markers = [
     "vault: requires the [vault] extra (pinned claudron); run in the vault-tests CI lane",
     "harness: the end-to-end validation harness; runs in its own CI job (test.yml harness)",
     "quarantine(issue): a known-flaky test out of CI's required lanes until its tracking issue is fixed; still runs in the quarantine workflow",
+    "pin(list, steps): checks an exact list or count that ordinary changes must refresh; steps says where. `bin/test-local.py --pins` runs only these, and they stay in their usual lane",
 ]

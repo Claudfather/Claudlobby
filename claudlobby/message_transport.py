@@ -402,7 +402,7 @@ _repair_look_and_press() {
     if compaction_lease_left "$FLEET_NAME" "$3" >/dev/null 2>&1; then
         printf 'repair-v1\tcompacting\t0\t-\n'; return 0
     fi
-    pane=$(bot_tmux "$2" capture-pane -p -t "=$3:" 2>/dev/null) || { printf 'repair-v1\tunknown\t0\t-\n'; return 3; }
+    pane=$(pane_capture "$2" "=$3:" 2>/dev/null) || { printf 'repair-v1\tunknown\t0\t-\n'; return 3; }
     verdict=$(held_delivery_match "$pane" "$4" "${6:-}") && ok=1 || ok=0
     match=-
     if [ "$ok" = 1 ]; then
@@ -516,7 +516,7 @@ def press_held_enter(package: PackageResources, destination: TransportDestinatio
 _BOX_SCRIPT = r'''
 set -uo pipefail
 . "$1" >/dev/null 2>&1 || { printf 'box-v1\tunknown\n'; exit 3; }
-pane=$(bot_tmux "$2" capture-pane -p -t "=$3:" 2>/dev/null) || { printf 'box-v1\tunknown\n'; _lc_cleanup >/dev/null 2>&1; exit 3; }
+pane=$(pane_capture "$2" "=$3:" 2>/dev/null) || { printf 'box-v1\tunknown\n'; _lc_cleanup >/dev/null 2>&1; exit 3; }
 if [ "${4:-}" = busy ] && pane_is_busy "$pane"; then printf 'box-v1\tbusy\n'
 elif pane_is_held "$pane" || pane_box_end_held "$pane"; then printf 'box-v1\theld\n'; else printf 'box-v1\tempty\n'; fi
 _lc_cleanup >/dev/null 2>&1

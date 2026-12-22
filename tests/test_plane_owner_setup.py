@@ -230,7 +230,7 @@ def test_no_setup_grant_or_optional_schema_never_repairs(setup_authority):
     assert access.path.read_bytes()==before
     store.allow(grant)
     assert store.authorize(reader)==grant
-    with pytest.raises(AccessDenied):store.authorize(VerifiedReader(OWNER,access.open_session(OWNER).token))
+    with pytest.raises(AccessDenied):store.authorize(VerifiedReader(OWNER,'A'*43))
 
 
 def test_preview_freezes_one_canonical_original_request_without_dispatch(setup_authority):
@@ -420,7 +420,7 @@ def test_context_says_failed_once_no_preview_runs_here_and_offers_a_command_only
 def test_an_unreadable_lease_reads_preparing_up_to_the_bound_and_a_held_one_past_it(setup_authority,monkeypatch):
     from claudlobby import git_update
     from claudlobby.plane import owner_setup
-    assert owner_setup.preparing_seconds()==3*git_update._STAGE_TIMEOUT+300  # authorize, render, prepare, plus Git and file steps
+    assert owner_setup.preparing_seconds()==7*git_update._STAGE_TIMEOUT+300  # the stages of a render with a download, plus Git and file steps
     # The connected session lasts less than that bound, so the clock walks a shortened one.
     monkeypatch.setattr(owner_setup,"preparing_seconds",lambda:120)
     engine,grant,reader=_begun(setup_authority,_preparing,lease=False)  # no lease file: the signal cannot be read
@@ -653,6 +653,33 @@ def test_guide_reuses_matching_git_approval_and_stable_cli_without_renewal(setup
     assert result.data["state"]=="serving_stopped" and len(commands)==1
     assert commands[0][0]==str(Path(grant.installation)/"bin/claudlobby")
     assert access.path.read_bytes()==before and store.local()==grant
+
+
+@pytest.mark.parametrize("when", ["before", "while-asking"])
+def test_terminal_guide_refuses_to_pair_before_any_write_or_listener(setup_authority, monkeypatch, when):
+    from claudlobby.commands import host_owner_setup as guide
+    from claudlobby.context import resolve_paths
+    from tests.test_host_owner import terminal
+    store, access, grant, *_ = setup_authority
+    monkeypatch.setattr(guide, "_serving", lambda *_a, **_k: pytest.fail("started a server"))
+
+    def revoke():
+        access.revoke_owner(expected_revision=access.current_grant().revision)
+        return access.path.read_bytes()
+    before = revoke() if when == "before" else None
+
+    def ask(*_):
+        nonlocal before
+        assert when == "while-asking", "asked before refusing"
+        before = revoke()
+        return {}, SimpleNamespace(managed_owner=None)
+    monkeypatch.setattr(guide, "_configuration", ask)
+    console = terminal(monkeypatch, iter(()))
+    with pytest.raises(CommandFailure, match="pairing now starts from the website's setup") as refused:
+        guide.run(SimpleNamespace(), resolve_paths(root=access.root), access, console)
+    assert refused.value.error.code == "conflict"
+    assert access.path.read_bytes() == before and not (access.root / "state/owner/owner.sock").exists()
+    assert console.getvalue() == ""
 
 
 @pytest.mark.parametrize("platform,xdg,observed,preferred,override", [
@@ -5102,14 +5129,23 @@ def test_a_hanging_unattended_finish_is_cut_off_and_the_page_sends_once(setup_au
     and before the record, the page finds the request by its derived id and sends nothing. Cut off while the
     native transport child runs (its own session, so the exit leaves it), that child may still finish the
     paste; the request was committed with its transport unrecorded, so the page finds it by the same id,
-    records ``unknown`` (``send_uncertain``) and sends nothing."""
-    import os, signal, subprocess, sys, time
+    records ``unknown`` (``send_uncertain``) and sends nothing.
+
+    The half second runs from the moment the send hangs: counted from the start of the finish, a slow computer
+    could spend it before the send, or before the permission that comes first was recorded."""
+    import os, signal, subprocess, sys, threading, time
     from claudlobby.commands import host_owner_setup as guide
     from claudlobby.commands.host_owner_setup import _keep, card_status, goal_request_id
     engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
     access = setup_authority[1]
     _keep(access, grant, {"starter": "computer"}, key="finish")
     sent, landed = tmp_path / "sent", tmp_path / "landed"
+    hanging = threading.Event()
+
+    class FromTheHang(threading.Timer):
+        def run(self):
+            hanging.wait()
+            super().run()
 
     class Hanging(FakeCard):
         def send(self, alias, request_id, text, check):
@@ -5126,10 +5162,12 @@ def test_a_hanging_unattended_finish_is_cut_off_and_the_page_sends_once(setup_au
                          "pending.write_text('pasted'); pending.replace(receipt)")
                 subprocess.Popen([sys.executable, "-I", "-c", paste, str(landed)],
                                  stdin=subprocess.DEVNULL, start_new_session=True)  # As the transport's _run.
+            hanging.set()
             time.sleep(60)  # A send that never returns.
 
     monkeypatch.setattr(guide, "_CardEffects", lambda *_: Hanging(access))
     monkeypatch.setattr(guide, "UNATTENDED_FINISH_DEADLINE_S", 0.5)
+    monkeypatch.setattr(guide, "threading", SimpleNamespace(Timer=FromTheHang))
     pid = os.fork()
     if pid == 0:  # The waiter's exec of the finish, with no terminal.
         code = 0

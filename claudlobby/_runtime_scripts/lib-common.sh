@@ -658,10 +658,12 @@ load_bot_conf() {
 
 # Safely parse a .env file without executing arbitrary shell code.
 # Accepts `[export ]KEY=VALUE` lines; rejects lines with $(), backticks, pipes, semicolons.
+# A line of exactly the form claudlobby writes (documentation/env-file-grammar.md) may hold any
+# of them: its single quotes make every character between them text.
 parse_env_file() {
     local file="${1:?Usage: parse_env_file /path/to/.env}"
     [ -f "$file" ] || return 0
-    local line key value
+    local line key value written="^export [A-Z_][A-Z0-9_]*='[ -&(-~]*'\$"
     # Positional parameters cannot be overwritten by accepted KEY assignments.
     set -- "$file" 0
     while IFS= read -r line || [ -n "$line" ]; do
@@ -669,6 +671,19 @@ parse_env_file() {
         # Skip comments and blank lines
         case "$line" in
             ''|\#*) continue ;;
+        esac
+        # The written form, export NAME='VALUE': the value is text, taken as it is.
+        # Only a line shaped like it pays for the subshell, where the C locale makes a range mean
+        # its ASCII characters.
+        case "$line" in
+            "export "*"='"*"'")
+                if (LC_ALL=C; [[ $line =~ $written ]]); then
+                    key="${line#export }"
+                    value="${line#*=\'}"
+                    export "${key%%=*}=${value%\'}"
+                    continue
+                fi
+                ;;
         esac
         # Tolerate a leading `export ` (with any leading whitespace) — many
         # hand-written .env files use it. The value is still treated as data.
@@ -1610,7 +1625,7 @@ claude_cwd_slug() {
 # (2026-10-21T16-05-25-798Z.jsonl), so the greatest name is the newest session; a
 # name of any other shape is not read, and neither is a session that started
 # before the bot's spawn marker (data/.spawn, stamped as start-bot.sh starts the
-# session), which is a previous session's.
+# session; the two are compared by milliseconds), which is a previous session's.
 channel_mcp_log() {
     local bot_dir="${1:?Usage: channel_mcp_log <bot_dir>}"
     local slug dir newest spawn floor LC_ALL=C
@@ -1627,14 +1642,15 @@ channel_mcp_log() {
     newest="${logs[${#logs[@]}-1]}"
     if [ ! -e "$newest" ]; then printf 'no channel MCP log in %s' "$dir"; return 1; fi
     newest="${newest##*/}"
-    spawn="$(stat_mtime "$bot_dir/data/.spawn" 2>/dev/null || true)"
+    spawn="$(stat_mtime_ms "$bot_dir/data/.spawn" 2>/dev/null || true)"
     if [ -n "$spawn" ]; then
-        floor="$(epoch_to_iso_utc "$spawn" 2>/dev/null || true)"
+        floor="$(epoch_to_iso_utc "${spawn%.*}" 2>/dev/null || true)"
         if [ -z "$floor" ]; then printf 'cannot read the session start %s' "$spawn"; return 1; fi
         floor="${floor//:/-}"
-        if [[ "${newest:0:19}" < "${floor:0:19}" ]]; then
+        floor="${floor%Z}-${spawn#*.}"
+        if [[ "${newest:0:23}" < "$floor" ]]; then
             printf 'no channel MCP log in %s from the session started at %s (newest %s)' \
-                "$dir" "${floor:0:19}" "$newest"
+                "$dir" "$floor" "$newest"
             return 1
         fi
     fi
@@ -1727,7 +1743,8 @@ channel_refused_clear() {
 # (alerted once per session through channel_refused_report), and
 # `unknown:channel<TAB>why` when no decision can be read, which is not ready.
 # bridge_state cannot see a skip: the poller it proves is alive, ours and under a
-# live claude either way. A log with no decision yet is re-read for up to
+# live claude either way. The session's log can come after the poller, and the
+# decision after the log: one wait covers both, a look each second for up to
 # CHANNEL_DECISION_WAIT_S seconds (default 10).
 bridge_bringup_verify() {
     local bot_dir="${1:?Usage: bridge_bringup_verify <bot_dir> <bots_dir> [timeout]}"
@@ -1774,12 +1791,16 @@ bridge_bringup_verify() {
             rm -f "$marker" 2>/dev/null || true
             local log kind detail cwait="${CHANNEL_DECISION_WAIT_S:-10}" cwaited=0
             case "$cwait" in ''|*[!0-9]*) cwait=10 ;; esac
-            kind=unknown
-            detail="$(channel_mcp_log "$bot_dir" || true)"
-            case "$detail" in /*) log="$detail" ;; *) log="" ;; esac
-            while [ -n "$log" ]; do
-                IFS=$'\t' read -r kind detail <<<"$(channel_decision "$log")"
-                if [ "$kind" != pending ] || [ "$cwaited" -ge "$cwait" ]; then break; fi
+            while :; do
+                detail="$(channel_mcp_log "$bot_dir" || true)"
+                case "$detail" in
+                    /*)
+                        log="$detail"
+                        IFS=$'\t' read -r kind detail <<<"$(channel_decision "$log")"
+                        [ "$kind" = pending ] || break ;;
+                    *) kind=unknown ;; # no log of this session yet
+                esac
+                if [ "$cwaited" -ge "$cwait" ]; then break; fi
                 sleep 1
                 cwaited=$((cwaited + 1))
             done
@@ -3921,7 +3942,7 @@ _pane_send_verified_locked() {
     # new payload would submit both as one prompt. Inspect after readiness and
     # under the same recipient lock as the write; never clear or submit the hold.
     local before captured=0
-    if before=$(bot_tmux "$socket" capture-pane -t "$session" -p 2>/dev/null); then
+    if before=$(pane_capture "$socket" "$session" 2>/dev/null); then
         captured=1
     fi
     # PANE_SEND_IDLE_ONLY=1 (see above): this capture is the last look before
@@ -4156,6 +4177,77 @@ pane_is_busy() {
     LC_ALL=C grep -qE "$_BUSY_ACTIVITY_LINE_RE" <<<"$text"
 }
 
+# The awk of pane_capture: takes the codes of an attributes capture out, and puts
+# a hint that stands alone in the input box into Try "...".
+_PANE_MARK_HINT_AWK='
+function sgr(codes,   n, i, c, at) {
+    n = split(codes, at, ";")
+    if (!n) faint = inverse = 0
+    for (i = 1; i <= n; i++) {
+        c = at[i]
+        if (c == 38 || c == 48 || c == 58) i += (at[i + 1] == 5 ? 2 : 4) # a colour
+        else if (c == "" || c == 0) faint = inverse = 0
+        else if (c == 2) faint = 1
+        else if (c == 22) faint = 0
+        else if (c == 7) inverse = 1
+        else if (c == 27) inverse = 0
+    }
+}
+{
+    rest = $0; text = runs = ""
+    gsub(/\033\]8;[^\033]*\033\\/, "", rest) # a link, as tmux 3.4 and later give it
+    do {
+        at = match(rest, /\033\[[0-9;:]*m/); len = RLENGTH
+        part = at ? substr(rest, 1, at - 1) : rest
+        seen = (text ~ glyph); text = text part
+        if (!seen) { faint_sign = faint; part = match(text, glyph) ? substr(text, RLENGTH + 1) : "" }
+        gsub(/\302\240|[ \t]/, "", part)
+        if (part != "") runs = runs (faint ? "f" : ((inverse && length(part) == 1) ? "i" : "t"))
+        if (at) { sgr(substr(rest, at + 2, len - 3)); rest = substr(rest, at + len) }
+    } while (at)
+    if (text ~ /[\016\017\033]/) unknown = 1
+    sub(/ +$/, "", text)
+    line[NR] = text
+    if (text ~ glyph) { box = NR; hint = (!faint_sign && runs ~ /^i?f+$/) }
+}
+END {
+    if (unknown) exit 1
+    if (hint) {
+        match(line[box], glyph "(\302\240|[ \t])*")
+        words = substr(line[box], RLENGTH + 1)
+        if (words !~ /^[0-9][0-9]?\. |\[[A-Za-z. ]* #[0-9]|^Try ".*"$/)
+            line[box] = substr(line[box], 1, RLENGTH) "Try \"" words "\""
+    }
+    for (i = 1; i <= NR; i++) print line[i]
+}'
+
+# pane_capture <socket> <target> [capture-pane flag]...
+# The pane as `capture-pane -p` prints it, with one change: a hint Claude Code
+# draws in the empty input box stands in Try "...", the form pane_is_held knows
+# an empty box by. Every capture whose frame reaches pane_is_held or
+# pane_box_end_held goes through here: a hint whose words no list holds read as
+# typed text, and every message to that pane was refused.
+#
+# A hint is faint (SGR 2) and typed text is not, so the last prompt line counts
+# as a hint only when all its text is faint and the prompt sign itself is not;
+# the first character may be the cursor cell (inverse) instead. Where the sign is
+# faint too, the line can be an older prompt: Claude Code dims the conversation
+# behind a dialog. A colour or a grey is not faint. A paste chip is typed text
+# however it is drawn, and a menu option stays as it is. tmux does not repeat an
+# attribute at the start of a line, so the state runs on through the frame. A
+# code the awk does not know, or any failure, gives the plain capture:
+# pane_is_held then goes by the words it lists.
+pane_capture() {
+    local socket="$1" target="$2" frame
+    shift 2
+    if frame=$(bot_tmux "$socket" capture-pane -t "$target" -p -e "$@") &&
+        frame=$(LC_ALL=C awk -v glyph="$_PANE_INPUT_GLYPH_RE" "$_PANE_MARK_HINT_AWK" <<<"$frame"); then
+        printf '%s\n' "$frame"
+    else
+        bot_tmux "$socket" capture-pane -t "$target" -p "$@"
+    fi
+}
+
 # pane_is_held <pane_text>
 # Returns 0 when the input box holds text that was never submitted (#2070):
 # the box's input line (pane_input_region's first line, with the glyph and its
@@ -4169,6 +4261,7 @@ pane_is_busy() {
 #   Try "fix typecheck errors"         an empty box's suggestion
 #   Press up to edit queued messages   a message queued behind a running turn
 #   Resend your message to try again   the faint line drawn after an API error (#2986)
+#   Send a message to try again        the same line in newer releases
 #   1. Yes, try it                     a menu's selected option: Enter CHOOSES
 # A menu also offers its own exit below the options ("Esc to cancel").
 # Exit words inside authored text are not chrome. An unnumbered footer is
@@ -4186,7 +4279,8 @@ pane_is_held() {
     first=$(_pane_strip_chrome "${region%%$'\n'*}")
     [ -n "$first" ] || return 1
     case "$first" in
-        'Try "'*'"'|'Press up to edit queued messages'|'Resend your message to try again') return 1 ;;
+        'Try "'*'"'|'Press up to edit queued messages'|'Resend your message to try again'|\
+            'Send a message to try again') return 1 ;;
     esac
     _pane_region_is_menu "$region" "$first" && return 1
     return 0
@@ -4800,6 +4894,18 @@ stat_mtime() {
         stat -f %m "$file"
     else
         stat -c %Y "$file"
+    fi
+}
+
+stat_mtime_ms() {
+    # Print file modification time as epoch seconds with three decimals, cut to
+    # the millisecond as a JavaScript timestamp is (1766402700.625). A Rust stat
+    # can print the last nanoseconds of a millisecond as the next one.
+    local file="${1:?Usage: stat_mtime_ms <file>}"
+    if [ "$_OS" = "Darwin" ]; then
+        stat -f %.3Fm "$file"
+    else
+        LC_ALL=C stat -c %.3Y "$file" # GNU stat prints the locale's decimal point
     fi
 }
 

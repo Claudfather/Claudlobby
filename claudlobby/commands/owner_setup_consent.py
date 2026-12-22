@@ -95,8 +95,8 @@ def own_update(installation):
 class FixedOwnerProfile:
     """One account-database profile; a preparation receipt never licenses repair."""
     def __init__(self, paths, request, *, updated_source=False, computer=False):
-        """``updated_source`` admits the one-operation SSH API or connector management.
-        These carry no finish tuple, and the installed revision is compared exactly.
+        """``updated_source`` admits the one-operation SSH API.
+        It carries no finish tuple, and the installed revision is compared exactly.
 
         ``computer`` is the computer run. It carries no finish tuple. At the
         receipt's revision it is admitted as today's guide is; at a later

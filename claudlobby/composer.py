@@ -36,6 +36,7 @@ from . import defaults, dotenv, mcp_direct, tool_resolve
 from . import switches as _switches
 from .boot import BootPolicy, bot_conf_lines, resolve_boot_policy
 from .context import native_environment
+from .git_projects import commit_identity, commit_title
 from .resources import selected_cli
 from .config import (
     GITHUB_APP_ENV_VARS,
@@ -257,6 +258,8 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
     what the arguments written here carry and what it does with them. A server
     reached by address (``url``) is written as it is.
     """
+    from .mcp_grammar import grammar
+
     launcher = str(paths.package.runtime_native / mcp_direct.LAUNCHER_FILENAME)
     merged: dict = {"mcpServers": {}}
     identities = _mcp_identities_by_fragment(bot)
@@ -270,6 +273,10 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
             continue
         contract = frag.pop("_env_contract", {})
         global_binary = frag.pop("_global_binary", None)
+        as_of = mcp_direct.fragment_as_of(frag, paths, frag_path)
+        # The commands that resolve a package, so only they carry a date.
+        dated_runtimes = grammar(paths).WARM_RUNTIMES if as_of else {}
+        wrapper = mcp_direct.fragment_wrapper(frag, paths, frag_path)
         # Operator-supplied variables, by canonical name: composer-provided ones
         # (the install's own paths) are not the operator's to fill in.
         required = {
@@ -314,8 +321,18 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
                     launch += ["--needs", ",".join(needs)]
                 if must := [name for name in needs if required[name]]:
                     launch += ["--required", ",".join(must)]
-                if global_binary and command == "npx":
+                # A dated server never runs a global binary (whatever version
+                # someone installed), so only an undated one names it.
+                if global_binary and command == "npx" and not as_of:
                     launch += ["--binary", global_binary]
+                # The day the pin was last checked (#3399, 1e): the launcher
+                # runs the copy installed as of that day.
+                if command in dated_runtimes:
+                    launch += ["--as-of", as_of]
+                # A script the launcher starts in place of the server, with the
+                # server's resolved command as its arguments (github-app).
+                if wrapper:
+                    launch += ["--wrapper", wrapper]
                 instance_config["command"] = launcher
                 instance_config["args"] = [*launch, "--", command, *instance_config.get("args", [])]
 
@@ -694,6 +711,9 @@ COMPOSED_INVARIANT_ENV = frozenset({"CLAUDNA_STATE_DIR"})
 # App declares `orgs:` + an identity (#1300). Kept separate because includeIf
 # includes a FILE; referenced relatively so no absolute path is baked.
 GH_APP_IDENTITY_FILENAME = ".gitconfig-github-app-id"
+# The name and role a bot signs its GitHub posts with, beside its tools/gh
+# wrapper. claudlobby/github_signature.py reads it on each post.
+GITHUB_SIGNATURE_FILENAME = tool_resolve.SIGNATURE_FILENAME
 
 # GitHub ignores the username when the password is a PAT; this is its documented
 # placeholder. Hardcoding a real login here would be both PII and wrong for any
@@ -712,8 +732,12 @@ def _resolve_gh_executable() -> str | None:
     ``gh`` because this lands in a gitconfig consulted by a non-login git
     process, where an unresolvable helper is a silent auth failure — omitting
     the fallback line entirely is the honest degradation.
+
+    The key check looks for the same gh the same way: a bot's own tools/gh
+    wrapper, first on its PATH, is passed over, so the composed file names the
+    installed gh.
     """
-    return shutil.which("gh")
+    return tool_resolve.installed_program("gh")
 
 
 def _operator_gitconfig() -> Path:
@@ -725,14 +749,20 @@ def _operator_gitconfig() -> Path:
     return Path.home() / ".gitconfig"
 
 
-def _gh_app_user_block(app: "GithubAppConfig") -> str:
-    """The App ``[user]`` name/email lines — the one place the ``<slug>[bot]``
-    noreply format lives, shared by the inline (host-generic) and fragment
-    (per-org) identity paths so they cannot drift."""
-    return (
-        "[user]\n"
-        f"\tname = {app.slug}[bot]\n"
-        f"\temail = {app.bot_user_id}+{app.slug}[bot]@users.noreply.github.com\n"
+def _user_block(name: str, email: str) -> str:
+    quoted = name.replace("\\", "\\\\").replace('"', '\\"')
+    return f'[user]\n\tname = "{quoted}"\n\temail = {email}\n'
+
+
+def _gh_app_user_block(bot: BotConfig) -> str:
+    """The ``[user]`` lines of a commit made through the App: the bot's name with
+    the App's noreply email, so GitHub shows the App and the commit names the bot.
+    Shared by the inline (host-generic) and fragment (per-org) identity paths so
+    they cannot drift."""
+    app = bot.github_app
+    return _user_block(
+        commit_title(bot.bot_id, bot.name),
+        f"{app.bot_user_id}+{app.slug}[bot]@users.noreply.github.com",
     )
 
 
@@ -751,7 +781,7 @@ def compose_bot_gitconfig_app_identity(bot: BotConfig) -> str | None:
     return (
         "# Generated by claudlobby — do not hand-edit. Pulled in by a per-org\n"
         "# includeIf from .gitconfig for repos whose remote is an App org.\n"
-        + _gh_app_user_block(app)
+        + _gh_app_user_block(bot)
     )
 
 
@@ -761,16 +791,12 @@ def _project_identity_block(bot: BotConfig, fleet_name: str | None) -> str:
     Composed, never set by the bot (the git-identity-no-overrides guardrail).
     ``.invalid`` never resolves, so the address reaches no one.
     """
-    from .git_projects import commit_identity
-
     if fleet_name is None:
         raise ValueError(f"bot '{bot.bot_id}': a project bot's commit identity needs its fleet name")
-    name, email = commit_identity(bot.bot_id, bot.name, fleet_name)
-    quoted = name.replace("\\", "\\\\").replace('"', '\\"')
     return (
         "\n# Commit identity for this bot's git projects, AFTER the operator "
         "include, so these keys win.\n"
-        f'[user]\n\tname = "{quoted}"\n\temail = {email}\n'
+        + _user_block(*commit_identity(bot.bot_id, bot.name, fleet_name))
     )
 
 
@@ -813,9 +839,9 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths, fleet_name: str | None =
     App's token (#3399, 1c; #1286). It also
     adds the ssh→https ``insteadOf`` rewrite (App tokens are HTTPS-only; an
     ssh remote would silently bypass the helper), and — iff ``slug`` AND
-    ``bot_user_id`` are both declared — overrides the commit identity to
-    ``<slug>[bot]`` AFTER the operator include (later keys win; F-identity
-    variant a). PAT-beats-App falls out of section ORDER (first-both-fields
+    ``bot_user_id`` are both declared — overrides the commit identity to the
+    bot's name with the App's noreply email, AFTER the operator include (later
+    keys win; F-identity variant a, #3405). PAT-beats-App falls out of section ORDER (first-both-fields
     wins): explicit per-org PAT sections precede the App block.
 
     The gh fallback is emitted ONLY when the App block is org-scoped: for a
@@ -918,7 +944,7 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths, fleet_name: str | None =
                 # keeps the operator identity from the include above. Keyed on
                 # the repo REMOTE via `includeIf hasconfig:remote.*.url` (git
                 # >= 2.36), not the checkout path — so a multi-org bot commits
-                # as <slug>[bot] on the App's org and as the operator elsewhere,
+                # with the App's email on its org and as the operator elsewhere,
                 # WITHOUT the App needing access to those other orgs. The
                 # identity lives in a sibling fragment file (compose_bot writes
                 # it); the include is relative so no absolute path is baked.
@@ -947,7 +973,7 @@ def compose_bot_gitconfig(bot: BotConfig, paths: Paths, fleet_name: str | None =
                 out += (
                     "\n# App commit identity (F-identity variant a) — AFTER the "
                     "operator include, so these keys win.\n"
-                    + _gh_app_user_block(app)
+                    + _gh_app_user_block(bot)
                 )
         for org in scopes:
             prefix = f"{org}/" if org else ""
@@ -1482,11 +1508,10 @@ def compose_bot_conf(bot: BotConfig, fleet: FleetConfig, paths: Paths,
         # start-bot.sh clones each missing copy into projects/<name> (clone_project_copies).
         sources = " ".join(f"{project.name}={project.clone_url}" for project in bot.projects)
         lines.append(f"export CLAUDLOBBY_PROJECTS={_shq(sources)}")
-    if bot.github_app:
-        # The composed tools/gh shim must SHADOW the system gh so per-call
-        # App minting is mechanical, not remembered (#1283 R6).
-        lines.append("# tools/gh shim shadows system gh — per-call App minting")
-        lines.append('export PATH="$BOT_DIR/tools:$PATH"')
+    # The composed tools/gh wrapper must SHADOW the system gh, so the mention rule,
+    # signing a post and per-call App minting (#1283 R6) are mechanical, not remembered.
+    lines.append("# tools/ first: its gh wrapper shadows the system gh")
+    lines.append('export PATH="$BOT_DIR/tools:$PATH"')
 
     lines.append("")
     if bot.startup_prompt:
@@ -1962,56 +1987,116 @@ def compose_tool_outputs(
             ) from None
         outputs[target_name] = content
 
-    # App-mode gh shim (App-auth P3, #1283 R6): per-call minting must be
-    # MECHANICAL, not remembered — a forgotten GH_TOKEN prefix on an App bot
-    # silently rides the operator PAT otherwise. Composer-owned content (like
-    # the gitconfig), injected here so tools/ reconciliation manages its
-    # lifecycle: rendered while github_app is declared, reaped when dropped.
-    if bot.github_app:
-        if "gh" in outputs:
-            raise ValueError(
-                f"bot '{bot.bot_id}': github_app composes a tools/gh shim, but a "
-                "declared tool also renders 'gh' — rename the tool or disable "
-                "github_app for this bot"
-            )
-        outputs["gh"] = _GH_APP_SHIM
+    # Every bot's gh wrapper (#3405): the mention rule and a signature on what it
+    # sends, and for an App bot the App's token, minted per call. Each must be
+    # MECHANICAL, not remembered: a forgotten GH_TOKEN prefix on an App bot silently
+    # rides the operator PAT otherwise (App-auth P3, #1283 R6). Composer-owned
+    # content, like the gitconfig. A declared tool of either name gives way to it,
+    # and `config validate` says so.
+    outputs["gh"] = _GH_FIND + (_GH_APP_MINT if bot.github_app else "") + _GH_RUN
+    outputs[GITHUB_SIGNATURE_FILENAME] = json.dumps({
+        "bot": bot.bot_id,
+        "fleet": fleet.name,
+        "name": commit_title(bot.bot_id, bot.name),
+        "role": bot.role,
+        **({"public_write_guard": True} if bot.public_write_guard else {}),
+    }, indent=2, ensure_ascii=False) + "\n"
     return outputs
 
 
-# The composed tools/gh shim. Runtime-only logic (no Jinja): the mint CLI
-# resolves through $CLAUDLOBBY_ROOT (always exported first in bot.conf), and
-# the REAL gh is found by stripping this shim's own directory from PATH.
+def _rendered_tools(outputs: dict[str, str]) -> dict[str, RenderedFile]:
+    """Each tool with its mode: all are programs but the signature's data file."""
+    return {name: RenderedFile(content, 0o644 if name == GITHUB_SIGNATURE_FILENAME else 0o755)
+            for name, content in outputs.items()}
+
+
+# The composed tools/gh wrapper. Runtime-only logic (no Jinja): the native
+# scripts resolve through $CLAUDLOBBY_NATIVE_DIR (exported in bot.conf). It
+# starts no process to find the real gh or to choose a road.
+_GH_FIND = """#!/bin/bash
+# __MARK__ — do not hand-edit (replaced by a staged config plan and host activation).
+# gh for this bot: what it sends gets the mention rule and its signature. Each
+# call keeps the login it would have without this file.
+set -euo pipefail
+# The real gh, found on PATH at run time: the first gh that is not a claudlobby
+# wrapper, told apart by the line above. A host that installs gh after the
+# composition then works with no change, and a host without gh fails here,
+# before an App bot spends a mint on a call that cannot run.
+case "${BASH_SOURCE[0]}" in */*) _self_dir=${BASH_SOURCE[0]%/*} ;; *) _self_dir=. ;; esac
+_real='' _rest="$PATH:"
+while [ -n "$_rest" ]; do
+    _dir=${_rest%%:*}
+    _rest=${_rest#*:}
+    [ -n "$_dir" ] && [ -f "$_dir/gh" ] && [ -x "$_dir/gh" ] || continue
+    _head=''
+    IFS= read -r -d '' -n 200 _head 2>/dev/null <"$_dir/gh" || true
+    case "$_head" in *"__MARK__"*) continue ;; esac
+    _real="$_dir/gh"
+    break
+done
+if [ -z "$_real" ]; then
+    printf 'gh (bot wrapper): no real gh on PATH beyond this wrapper\\n' >&2
+    exit 127
+fi
+""".replace("__MARK__", tool_resolve.COMPOSED_MARK)
+
 # Mint failure is LOUD (exit 1) — falling through to gh's own keychain auth
 # would be the silent operator-identity substitution the helper's quit=1
 # exists to stop, one surface over.
-_GH_APP_SHIM = """#!/bin/bash
-# Generated by claudlobby — do not hand-edit (replaced by a staged config plan and host activation).
-# gh with the App identity, mechanically (App-auth P3). Mints per call (F5):
-# the token dies in about an hour, so nothing is exported at boot.
-set -euo pipefail
-# Real gh resolved at RUNTIME, deliberately not the composer-baked path the
-# gitconfig fallback uses (_resolve_gh_executable): the shim only ever runs
-# after being FOUND via PATH, so PATH is the full session PATH by
-# construction — and a bake would go dead (or compose no shim at all) on a
-# host that installs gh after generate, while runtime resolution self-heals.
-# Resolved FIRST so a gh-less host fails fast instead of burning a network
-# mint and a live token on a doomed call. The tr/grep strip removes EVERY
-# occurrence of this dir; a naive ${PATH//...} single pass leaves one entry
-# behind on adjacent duplicates and exec self-loops (measured).
-_self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-_clean="$(printf '%s' "$PATH" | tr ':' '\\n' | grep -v -F -x "$_self_dir" | tr '\\n' ':')"
-_clean="${_clean%:}"
-_real="$(PATH="$_clean" command -v gh || true)"
-if [ -z "$_real" ]; then
-    printf 'gh (App shim): no real gh on PATH beyond this shim\\n' >&2
-    exit 127
-fi
+_GH_APP_MINT = """# The App identity, mechanically (App-auth P3). Mints per call (F5): the
+# token dies in about an hour, so nothing is exported at boot.
 if [ -z "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; then
     if ! GH_TOKEN="$("$CLAUDLOBBY_NATIVE_DIR/mint-github-token.sh")"; then
-        printf 'gh (App shim): mint failed — refusing to fall through to another identity; see stderr above\\n' >&2
+        printf 'gh (App wrapper): mint failed — refusing to fall through to another identity; see stderr above\\n' >&2
         exit 1
     fi
     export GH_TOKEN
+fi
+"""
+
+# Straight to gh only what cannot carry text: a pr, issue or release verb that sends
+# text only through a flag, given none of them; gh api with GET (the last method
+# given), with no field, or a GraphQL query that names no mutation and reads no
+# file. Anything else that may send text goes through gh-post.sh, which runs it as
+# typed when it has nothing to do.
+_GH_RUN = """# The road: through the signer when the command may send text, else straight to gh.
+_group='' _sends='' _edit='' _text='' _fields='' _method='' _graphql='' _unsure='' _prev=''
+for _arg in "$@"; do
+    case "$_group:$_arg" in
+    :pr | :issue | :release | :api) _group=$_arg ;;
+    pr:create | pr:new | pr:comment | pr:review | issue:create | issue:new | issue:comment) _sends=1 ;;
+    release:create | release:new) _sends=1 ;;
+    pr:edit | pr:close | pr:reopen | pr:merge | pr:revert | issue:edit | issue:close | issue:reopen) _edit=1 ;;
+    release:edit) _edit=1 ;;
+    pr:--title* | pr:--body* | pr:--subject* | pr:--comment* | issue:--title* | issue:--body* | issue:--comment*) _text=1 ;;
+    release:--title* | release:--notes*) _text=1 ;;
+    pr:--* | issue:--* | release:--*) ;;
+    pr:-*[tbFc]* | issue:-*[tbFc]* | release:-*[tnF]*) _text=1 ;;
+    api:graphql) _graphql=1 ;;
+    api:--input*) _fields=1 _unsure=1 ;;
+    api:--field* | api:--raw-field*) _fields=1 ;;
+    api:--method=*) _method=${_arg#--method=} ;;
+    api:-X?*) _method=${_arg#-X} _method=${_method#=} ;;
+    api:--*) ;;
+    api:-*[fF]*) _fields=1 ;;
+    esac
+    case "$_group:$_prev" in api:-X | api:--method) _method=$_arg ;; esac
+    case "$_group:$_arg" in api:*mutation* | api:*=@*) _unsure=1 ;; esac
+    _prev=$_arg
+done
+_via=''
+case "$_group" in
+pr | issue | release) if [ -n "$_sends" ] || { [ -n "$_edit" ] && [ -n "$_text" ]; }; then _via=1; fi ;;
+api)
+    case "$_method" in [Gg][Ee][Tt]) _fields='' ;; esac
+    if [ -n "$_fields" ] && { [ -z "$_graphql" ] || [ -n "$_unsure" ]; }; then _via=1; fi
+    ;;
+esac
+if [ -n "$_via" ]; then
+    if [ -x "${CLAUDLOBBY_NATIVE_DIR:-}/gh-post.sh" ]; then
+        exec "$CLAUDLOBBY_NATIVE_DIR/gh-post.sh" "$_real" "$_self_dir" "$@"
+    fi
+    printf 'gh (bot wrapper): no gh-post.sh in CLAUDLOBBY_NATIVE_DIR, so this runs as typed, unsigned and unchecked for mentions\\n' >&2
 fi
 exec "$_real" "$@"
 """
@@ -2026,11 +2111,7 @@ def compose_tools(
     detached tools are removed on every generate; a tool's runtime outputs
     (snapshots, ledgers) belong in data/, which this never touches.
     """
-    outputs = {
-        name: RenderedFile(content, 0o755)
-        for name, content in compose_tool_outputs(bot, fleet, paths, bot_dir).items()
-    }
-    _write_tool_outputs(bot_dir, outputs)
+    _write_tool_outputs(bot_dir, _rendered_tools(compose_tool_outputs(bot, fleet, paths, bot_dir)))
 
 
 def _write_tool_outputs(bot_dir: Path, outputs: dict[str, RenderedFile]) -> None:
@@ -2956,6 +3037,7 @@ def _resolve_fleet_ops_grants(bot: BotConfig, fleet: FleetConfig) -> list[str]:
         grants.append("Bash(claudlobby --json fleet notify --level * --event * --message *)")
         for verb in ("start", "stop", "restart"):
             grants.append(f"Bash(claudlobby --json fleet {verb} --workers)")
+        grants.append("Bash(claudlobby --json fleet stop --workers --now)")
         # The public lifecycle guard admits only this exact manager operating
         # another declared bot. Enumerate targets to avoid a wildcard mutation.
         for target in fleet.bots:
@@ -2971,6 +3053,8 @@ def _resolve_fleet_ops_grants(bot: BotConfig, fleet: FleetConfig) -> list[str]:
             for verb in ("start", "stop", "restart"):
                 grants.append(f"Bash(claudlobby --json bot {verb} {target})")
             grants.append(f"Bash(claudlobby --json bot stop {target} --reason *)")
+            grants.append(f"Bash(claudlobby --json bot stop {target} --now)")
+            grants.append(f"Bash(claudlobby --json bot stop {target} --now --reason *)")
             grants.append(f"Bash(claudlobby --json bot restart {target} --ceiling *)")
             grants.append(f"Bash(claudlobby --json bot restart {target} --fresh)")
     # Any generated bot can request only its own restart: continuing its session,
@@ -3346,7 +3430,7 @@ def compose_settings_local(
     _append_unique(deny_patterns, _resolve_integration_rules(bot, paths, "deny_grants"))
 
     # Ensure base tools are present whenever allow list is non-empty
-    # (settings.local.json allow REPLACES global — without these, bots lose basic access)
+    # (allow lists union with the shared global; these keep basic access without relying on it)
     if allow_patterns:
         for t in BASE_TOOLS:
             if t not in allow_patterns and t not in bot_deny_plain:
@@ -3671,8 +3755,8 @@ def render_bot_files(
     ):
         files[name] = RenderedFile(content) if content is not None else None
     files.update({
-        f"tools/{name}": RenderedFile(content, 0o755)
-        for name, content in compose_tool_outputs(bot, fleet, paths, bot_dir).items()
+        f"tools/{name}": rendered
+        for name, rendered in _rendered_tools(compose_tool_outputs(bot, fleet, paths, bot_dir)).items()
     })
     for name in files:
         paths.assert_writable(bot_dir / name)
@@ -4018,7 +4102,7 @@ def _scaffold_env_merge(
 
     ``provided_upstream`` names vars that already resolve to a NON-EMPTY value at
     a higher .env tier. Their stubs are emitted commented-out, because
-    start-bot.sh sources the bot tier *last* — so a live ``export FOO=`` here
+    start-bot.sh sources the bot tier *last* — so a live ``export FOO=''`` here
     silently blanks a value the operator already set at the fleet tier. That is
     not hypothetical: following the /setup skill exactly (which writes the
     Telegram token to the fleet-tier .env) produced a bot whose token was wiped
@@ -4026,14 +4110,38 @@ def _scaffold_env_merge(
     to explain it. A commented stub still documents the per-bot override point,
     which is the real reason bot-tier stubs exist (one BotFather bot per bot).
     """
+    new_vars: list[EnvVar] = []
+
+    def merge(before: bytes) -> bytes:
+        # surrogateescape keeps a byte that is not UTF-8 as it is, and one never stops a render.
+        text, added = _scaffolded_env(before.decode("utf-8", "surrogateescape"), header, required, provided_upstream)
+        new_vars.extend(added)
+        return text.encode("utf-8", "surrogateescape")
+
+    if not dotenv.edit(env_path, merge):
+        _log.debug("%s: up to date", env_path.name)
+        if log is not None:
+            log(f"  {env_path.name}: up to date")
+    elif new_vars:
+        new_names = ", ".join(ev.name for ev in new_vars)
+        msg = f"  {env_path.name}: added {len(new_vars)} new vars ({new_names})"
+        _log.info("%s: added %d new vars (%s)", env_path.name, len(new_vars), new_names)
+        if log is not None:
+            log(msg)
+
+
+def _scaffolded_env(
+    existing_content: str,
+    header: str,
+    required: list[EnvVar],
+    provided_upstream: frozenset[str],
+) -> tuple[str, list[EnvVar]]:
+    """``existing_content`` with the stubs it lacks, and the vars those stubs are for."""
     existing_keys: set[str] = set()
-    existing_content = ""
     rewrote_stub = False
-    dotenv.refuse_unsafe_destination(env_path)
-    if env_path.is_file():
-        existing_content = env_path.read_text()
-        existing_keys = set(dotenv.read(env_path).keys())
-        # dotenv.read skips comment lines, so a stub this function previously
+    if existing_content:
+        existing_keys = set(dotenv.parse(existing_content))
+        # dotenv.parse skips comment lines, so a stub this function previously
         # commented out is invisible to it and would be appended again on the
         # next composition — unbounded growth across staged config changes.
         # Count them as present.
@@ -4043,7 +4151,7 @@ def _scaffold_env_merge(
         # key is first scaffolded, so the ordinary dev loop — generate while
         # iterating on fleet.yaml, obtain the token, fill it in, generate again —
         # leaves the original blanking stub in place forever and reproduces the
-        # bug in full. Only an untouched `export FOO=` is rewritten: an empty
+        # bug in full. Only an untouched stub is rewritten: an empty
         # value the operator typed themselves is indistinguishable from this on
         # disk, so anything carrying a value, a comment, or different spacing is
         # left exactly as found.
@@ -4071,11 +4179,7 @@ def _scaffold_env_merge(
         if ev.name not in existing_keys
     ]
     if not new_vars and existing_content and not rewrote_stub:
-        env_path.chmod(dotenv._kept_mode(env_path))  # the writer's rule: 0644 becomes 0600, 0400 stays
-        _log.debug("%s: up to date", env_path.name)
-        if log is not None:
-            log(f"  {env_path.name}: up to date")
-        return
+        return existing_content, []
 
     lines: list[str] = []
     if existing_content:
@@ -4093,7 +4197,7 @@ def _scaffold_env_merge(
             if ev.name in provided_upstream:
                 # Commented, not live — see the docstring on provided_upstream.
                 # The hint must not itself be a blanking stub: uncommenting
-                # `# export FOO=` yields an empty value and reproduces exactly
+                # `# export FOO=''` yields an empty value and reproduces exactly
                 # the bug this branch exists to prevent. Make it unusable until
                 # a value is supplied.
                 lines.append(
@@ -4101,22 +4205,15 @@ def _scaffold_env_merge(
                     f" uncomment and supply a value:\n# export {ev.name}=<value>"
                 )
             else:
-                lines.append(f"export {ev.name}=")
+                lines.append(dotenv.key_line(ev.name, ""))
 
-    dotenv._write_config(
-        env_path, ("\n".join(lines) + "\n").encode("utf-8"), replace=True, prefix=".env.tmp-"
-    )
-    if new_vars:
-        new_names = ", ".join(ev.name for ev in new_vars)
-        msg = f"  {env_path.name}: added {len(new_vars)} new vars ({new_names})"
-        _log.info("%s: added %d new vars (%s)", env_path.name, len(new_vars), new_names)
-        if log is not None:
-            log(msg)
+    return "\n".join(lines) + "\n", new_vars
 
 
-# Anchored so only an untouched scaffold stub matches. `rstrip("=")` also ate a
-# real value of "==" (export TOK===), silently dropping a per-bot override.
-_PRISTINE_STUB_RE = re.compile(r"export ([A-Za-z_]\w*)=")
+# Anchored so only an untouched scaffold stub matches, as `export FOO=''` or bare
+# `export FOO=`. `rstrip("=")` also ate a real value of "==" (export TOK===),
+# silently dropping a per-bot override.
+_PRISTINE_STUB_RE = re.compile(r"export ([A-Za-z_]\w*)=(?:'')?")
 _COMMENTED_STUB_RE = re.compile(r"^#\s*export ([A-Za-z_]\w*)=", re.MULTILINE)
 
 
@@ -5898,8 +5995,9 @@ def compose_host_bot_handles(
 ) -> Path:
     """Write every bot name on the HOST, one per line, for the mention guard.
 
-    Consumed by ``claudlobby/_runtime_scripts/gh-mention-guard.sh`` (#1019), which rewrites ``@<name>``
-    out of GitHub-bound tool calls. Every one of this estate's bot names is also
+    Consumed by ``claudlobby/_runtime_scripts/gh-mention-guard.sh`` (#1019) and every bot's
+    ``tools/gh`` (``claudlobby/github_signature.py``), which rewrite ``@<name>`` out of
+    the GitHub server's tool calls and out of what a bot sends with ``gh``. Every one of this estate's bot names is also
     a real GitHub account — all 21 resolve, 19 of them to real people and 2 to
     organizations — so an unguarded teammate reference emails a stranger. One of
     them asked us to stop. There is no safe name.

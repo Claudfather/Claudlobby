@@ -93,7 +93,7 @@ The script:
 3. If available RAM drops below the reserve floor (`total * (100 - threshold) / 100`),
    raises a FLEET ALERT via the shared signal path (fleet event + manager tmux
    nudge + Telegram) — no per-script env needed; delivery works fleet-less.
-4. Writes a fleet-wide summary line (fleet RSS, available RAM/%, reserve floor) to `lib/fleet-memory-check.log`, followed by a per-bot RSS breakdown — one line per bot directory, walked via that bot's tmux session process tree. Not a single line: the alert/OK verdict line is appended after.
+4. Writes a fleet-wide summary line (fleet RSS, available RAM/%, reserve floor) to `state/logs/fleet-memory-check.log` under the data root, followed by a per-bot RSS breakdown — one line per bot directory, walked via that bot's tmux session process tree. Not a single line: the alert/OK verdict line is appended after.
 5. Exits 0 unconditionally — monitoring must not abort the timer chain.
 
 ## What the 80% Threshold Means
@@ -132,13 +132,13 @@ the private check's policy, not flags to pass to `host job run`.
 
 1. Check selected supervision and session state with `claudlobby --fleet FLEET
    fleet reconcile` and `claudlobby --fleet FLEET fleet status`.
-2. Check the candidate bot for uncommitted WIP in its `projects/` checkouts,
-   then run `claudlobby --fleet FLEET bot stop BOT`. This de-enrolls and stops
-   the declared bot while retaining its identity and directory; keepalive
-   cannot restart it. Use `bot start BOT` when ready to bring it back.
-   For permanent retirement, omit the bot from authored configuration,
-   activate that plan, then run
-   `claudlobby --root ROOT --fleet FLEET bot remove BOT`. Do not use a raw
+2. Pick an idle bot, check it for uncommitted WIP in its `projects/` checkouts,
+   then run `claudlobby --fleet FLEET bot stop BOT --now`. This de-enrolls and
+   stops the declared bot at once, even in the middle of a step, while retaining
+   its identity and directory, so its memory is free when the command returns;
+   keepalive cannot restart it. Use `bot start BOT` when ready to bring it back.
+   Permanent retirement is not yet supported: `bot remove` refuses, and the
+   updater does not apply roster removals. Do not use a raw
    `systemctl --user stop` as a substitute for de-enrollment.
 3. If all bots are active, defer new dispatches until at least one completes.
 4. Consider scaling to a host with more RAM if alerts are frequent.
@@ -150,7 +150,7 @@ the private check's policy, not flags to pass to `host job run`.
 |-----------------------------|--------------------------|----------------|
 | `claudlobby/_runtime_scripts/disk-monitor.sh`       | Disk usage %             | FLEET ALERT    |
 | `claudlobby/_runtime_scripts/fleet-memory-check.sh` | Fleet RSS %              | FLEET ALERT    |
-| `claudlobby/_runtime_scripts/keepalive.sh`          | Bot session liveness     | Log only       |
+| `claudlobby/_runtime_scripts/keepalive.sh`          | Bot session liveness     | Log; FLEET ALERT if bridge healing gives up, Claude Code refuses the Telegram channel, or a recovery prompt cannot be sent |
 | `claudlobby fleet reconcile` | Supervision state      | CLI result     |
 | `claudlobby/key_problems.py` (hourly `creds-check`) | Keys refused, lacking permission or missing | Manager session + Telegram (when a problem opens, at 1, 3 and 7 days then weekly, and when it ends) |
 

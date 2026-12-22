@@ -206,7 +206,7 @@ notify_manager() {
         echo "fleet-pulse: $mgr did not take a push less than ${floor}s ago; $(basename "$bot_dir")'s alert waits for the floor to lapse" >&2
         return 3
     fi
-    pane=$(bot_tmux "$mgr_socket" capture-pane -p -t "$mgr" 2>/dev/null) || pane=""
+    pane=$(pane_capture "$mgr_socket" "$mgr" 2>/dev/null) || pane=""
     if pane_is_held "$pane"; then
         echo "fleet-pulse: $mgr's box holds text; $(basename "$bot_dir")'s alert is not typed into it" >&2
         return 3
@@ -652,6 +652,43 @@ if [ -n "${_alert_refusal:-}" ]; then
 else
     debounce_clear "$state_dir" "$fleet" alert_target_refused
 fi
+
+# --- a daily job that never ends ----------------------------------------------
+# The plugin reload and the connector download each record the step they are in.
+# One still running and a day in the same step has missed its next run: a timer
+# starts no second copy of a job that is running, so the job cannot say so
+# itself. Raised once, then daily.
+# _stuck_step <record> <pid> <its command line names this>: that step, or nothing.
+_stuck_step() {
+    [ -n "$2" ] && [ -n "$(find "$1" -mtime +0 2>/dev/null || true)" ] || return 0
+    case "$(ps -ww -o args= -p "$2" 2>/dev/null || true)" in
+        *"$3"*) sed -n 's/^step=//p' "$1" 2>/dev/null || true ;;
+    esac
+}
+_reload_stuck_page() { emit_failure_alert "$BOTS_DIR" "reload_failed" "$1"; }
+_copies_stuck_page() { emit_failure_alert "$BOTS_DIR" "connector_copies_stuck" "$1"; }
+# _report_stuck <marker> <page function> <message, or empty when none is stuck>
+_report_stuck() {
+    if [ -n "$3" ]; then
+        unset CLAUDLOBBY_JOB_FD
+        debounce_notify "$state_dir" "$fleet" "$1" "$2" "$3" "" 86400 || true
+    else
+        debounce_clear "$state_dir" "$fleet" "$1"
+    fi
+}
+_stuck=""
+for _rs_f in "$CLAUDLOBBY_ROOT/state/reload-fleet.inflight/$fleet".*[0-9]; do
+    [ "${_rs_f%.*}" = "$CLAUDLOBBY_ROOT/state/reload-fleet.inflight/$fleet" ] || continue  # not a longer name
+    _step=$(_stuck_step "$_rs_f" "${_rs_f##*.}" reload-fleet)
+    [ -z "$_step" ] || _stuck="the daily reload (pid ${_rs_f##*.}) has been at one step for over a day: $_step. No daily reload of ${fleet} starts until it ends"
+done
+_report_stuck reload_stuck _reload_stuck_page "$_stuck"
+_stuck=""
+_rs_f="$CLAUDLOBBY_ROOT/state/connector-copies.inflight/$fleet"
+_rs_pid=$(sed -n 's/^pid=//p' "$_rs_f" 2>/dev/null || true)
+_step=$(_stuck_step "$_rs_f" "$_rs_pid" _connector-copies-tick)
+[ -z "$_step" ] || _stuck="the daily connector download (pid $_rs_pid) has been installing one package for over a day: $_step. No daily connector download of ${fleet} starts until it ends"
+_report_stuck copies_stuck _copies_stuck_page "$_stuck"
 
 # --- keepalive_silent (#2862): who keepalive has stopped watching ------------
 # Check 5 calls this for every bot. A live, supervised bot (unit installed, not
@@ -1552,7 +1589,7 @@ IFS="$(printf '\t')" read -r _HOST_FIRST_FLEET _ < <(discover_fleet_manifests 2>
 
 # --- Browsers outside a render scope (#2332) ----------------------------------
 # A browser that a bot session opened on the host's desktop (a login CLI, an
-# Artifact preview, `claudlobby plane open`) ran on long after the command:
+# Artifact preview) ran on long after the command:
 # the worst for 4.7 h holding 867 MiB, each case found by hand. This leg
 # REPORTS such a browser and never stops one. browser-scan.py reads /proc
 # (Linux; elsewhere it finds nothing) and lists each browser older than

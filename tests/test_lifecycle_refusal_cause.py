@@ -15,8 +15,10 @@ layer, where a host's unit files and reads fail.
 """
 
 import json
+import os
 import shlex
 import subprocess
+import time
 from argparse import Namespace
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,6 +33,7 @@ from claudlobby.config_plan import PlanError
 from claudlobby.config_units import current_git_declarations
 from claudlobby.supervision_inventory import InventoryError
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
+from tests.settle_clock import settle_clock
 from tests.test_bot_operations import _worker_cli
 
 # Bound at import, before _worker_cli replaces it with the harness's own observation.
@@ -59,8 +62,8 @@ def _refusal(command, failure):
             else "fleet native state cannot be established")
 
 
-def _fail(worker, monkeypatch, failure):
-    """Make the native layer fail the way a host does, before any native effect."""
+def _native_inventory(worker, monkeypatch, failure=None):
+    """Report the fixture's installed units, optionally failing a native read."""
     native, host = worker.native, worker.host
     monkeypatch.setattr(bot_operations, "_observed", REAL_OBSERVED)
     units = {row.source.name: row for row in current_git_declarations(host.snapshot, "Linux")
@@ -109,7 +112,7 @@ def _fail(worker, monkeypatch, failure):
 def test_each_lifecycle_command_names_the_native_failure_that_stopped_it(command, failure, cold,
                                                                          monkeypatch, capsys):
     worker = _worker_cli(cold, monkeypatch, capsys)
-    _fail(worker, monkeypatch, failure)
+    _native_inventory(worker, monkeypatch, failure)
     rc = main(["--root", str(worker.root), "--json", *COMMANDS[command]])
     body = json.loads(capsys.readouterr().out)
     assert (rc, body["ok"], body["error"]["code"]) == (6, False, "unavailable")
@@ -128,9 +131,61 @@ def test_each_lifecycle_command_names_the_native_failure_that_stopped_it(command
     assert capsys.readouterr().err.splitlines()[0] == body["error"]["message"]
 
 
+@pytest.mark.parametrize("moves", [1, None])
+def test_a_stop_reads_again_when_the_bot_service_moves_during_its_read(moves, cold, monkeypatch, capsys):
+    """#3646: a bot's service that moved during the stop's first read refused the stop. Nothing has been
+    attempted then, so the read is taken again. A service that never holds still is still refused, with
+    nothing stopped (``moves=None``)."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    _native_inventory(worker, monkeypatch)
+    waits, native = settle_clock(monkeypatch), worker.native
+    serve, moved = native.call, []
+
+    def call(function, *args, timeout=30):
+        answer = serve(function, *args, timeout=timeout)
+        if (function == "svc_inventory_catalog" and "svc_inventory_properties" in native.calls
+                and (moves is None or len(moved) < moves)):
+            # The read after the units: the bot's own service has gone from the loaded list.
+            moved.append(function)
+            native.calls.clear()
+            answer.stdout = answer.stdout.replace("loaded\tcom.example.worker.service\n", "")
+        return answer
+    native.call = call
+    if moves:
+        # What the stop reads once it has stopped the bot is the harness's own observation.
+        harness, after = bot_operations._observed, SimpleNamespace(installed=(), properties=())
+        monkeypatch.setattr(bot_operations, "_observed",
+                            lambda *args: after if "stop" in native.actions else harness(*args))
+        assert worker.call("bot", "stop", "worker")["data"]["state"] == "stopped"
+        assert (len(moved), waits, native.actions) == (1, [1.0], ["stop"])
+        return
+    data = worker.call("bot", "stop", "worker", expected=6)["data"]
+    assert data["native_outcome"] == "unattempted" and native.actions == []
+    assert "selected installed/loaded catalog changed during inventory" in data["cause"]
+    assert sum(waits) == bot_operations._STOP_SETTLE_S
+
+
+def test_reconcile_reports_session_presence_with_a_stale_marker(cold, monkeypatch, capsys):
+    """#934. An old tool call says nothing about the current session's presence."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    _native_inventory(worker, monkeypatch)
+    data = worker.root / "runtime/bots/worker/data"
+    marker = data / ".last-tool-call"
+    marker.touch()
+    old = time.time() - 7 * 86400
+    os.utime(marker, (old, old))
+    (data / ".spawn").touch()
+
+    for session, state in (("ready", "healthy"), ("absent", "missing")):
+        worker.native.session = session
+        rows = worker.call("fleet", "reconcile")["data"]["bots"]
+        row, = [bot for bot in rows if bot["bot"] == "worker"]
+        assert row["enrolled"] and (row["session"], row["state"]) == (session, state)
+
+
 def test_fleet_reconcile_names_a_failure_inside_its_per_bot_reads(cold, monkeypatch, capsys):
     worker = _worker_cli(cold, monkeypatch, capsys)
-    _fail(worker, monkeypatch, "session")  # the inventory is complete; a session read fails
+    _native_inventory(worker, monkeypatch, "session")  # the inventory is complete; a session read fails
     rc = main(["--root", str(worker.root), "--json", "fleet", "reconcile"])
     body = json.loads(capsys.readouterr().out)
     assert (rc, body["error"]["code"]) == (6, "unavailable")
@@ -144,7 +199,7 @@ def test_a_fleet_sweep_keeps_the_text_of_any_other_failure_private(cold, monkeyp
     exception's text can carry a configuration value or a native call's arguments, so it
     stays private."""
     worker = _worker_cli(cold, monkeypatch, capsys)
-    _fail(worker, monkeypatch, "timeout")
+    _native_inventory(worker, monkeypatch, "timeout")
     rc = main(["--root", str(worker.root), "--json", "fleet", "stop", "--workers"])
     out = capsys.readouterr().out
     body = json.loads(out)

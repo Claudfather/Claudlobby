@@ -12,6 +12,7 @@ import threading
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
+from ..stdio_json import unique_object
 from .owner_access import AccessDenied, PrincipalRef
 from .owner_source import inspect_source, inspect_owner_setup
 from .db import db_file
@@ -60,15 +61,8 @@ async def _json(receive, limit):
         raw.extend(chunk)
         if not message.get("more_body", False):
             break
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise InvalidRequest
-            result[key] = value
-        return result
     try:
-        result = json.loads(raw, object_pairs_hook=unique,
+        result = json.loads(raw, object_pairs_hook=unique_object,
                             parse_constant=lambda _: (_ for _ in ()).throw(InvalidRequest()))
     except (ValueError, RecursionError, UnicodeError):
         raise InvalidRequest from None
@@ -87,7 +81,7 @@ class WorkspaceBootstrapHTTP:
     def __init__(self, access, *, config, authority, verify_principal):
         from .owner_workspace_jwks import WorkspaceKeyset
         # Validate optional dependency readiness/schema without startup network
-        # or initialization; current direct-owner path never constructs this.
+        # or initialization.
         __import__("jwt")  # Explicit optional dependency readiness, not network.
         if type(config) is not WorkspaceBootstrapConfig:
             raise ValueError("explicit workspace bootstrap configuration is required")

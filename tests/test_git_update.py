@@ -1686,6 +1686,27 @@ def test_a_stage_without_units_keeps_a_plain_limit(update, monkeypatch):
         "interrupted: no unit finished within 1 s; the stage process was stopped"
 
 
+@pytest.mark.parametrize("call, said", [
+    ("read_update(installation)", "UpdateError: current update record cannot be read"),
+    ("_check_maintenance(installation)", "InstallationError: maintenance record cannot be verified"),
+])
+def test_an_update_record_that_is_no_plain_file_is_refused_at_once(update, call, said):
+    """The record is read as a plain file: a named pipe with no writer never makes its reader wait."""
+    from claudlobby.installation import _check_maintenance
+    installation = update[0]
+    assert read_update(installation) is None and _check_maintenance(installation) is None  # no record yet
+    record = installation.data_root / "state/update.json"
+    record.parent.mkdir(exist_ok=True)
+    os.mkfifo(record)
+    answer = subprocess.run([sys.executable, "-c", "import sys\nfrom pathlib import Path\n"
+        "from claudlobby.git_update import read_update\n"
+        "from claudlobby.installation import _check_maintenance, read_installation\n"
+        "installation = read_installation(Path(sys.argv[1]))\n"
+        f"try: {call}\nexcept ValueError as exc: print(f'{{type(exc).__name__}}: {{exc}}')", str(installation.directory)],
+        capture_output=True, text=True, timeout=30)
+    assert answer.stdout.strip() == said, answer.stderr
+
+
 def test_an_unreadable_record_counts_no_units_and_stops_nothing(update, monkeypatch, tmp_path):
     """#2734: no news is not bad news; the stage runs on while the record cannot be read."""
     from claudlobby import git_update as updater
@@ -2186,8 +2207,13 @@ def test_the_notice_never_quotes_text_shaped_like_a_credential(update, monkeypat
     ('{"password": "hunter2"}', '{"password": "[redacted]"}'),
     ("url:password=hunter2", "url:password=[redacted]"),
     ("api-key: abc123", "api-key: [redacted]"),
+    ("//registry.example/:_auth=abc123", "//registry.example/:_auth=[redacted]"),
+    ("gh_auth_status: ok", None),
     ("Authorization: Bearer abcdefgh12345678", "Authorization: [redacted]"),
     ("fetch https://user:hunter2@example.invalid/repo.git", "fetch https://[redacted]@example.invalid/repo.git"),
+    ("fetch https://user:hunter@2@example.invalid/repo.git", "fetch https://[redacted]@example.invalid/repo.git"),
+    ("//user:hunter@2@example.invalid/npm/", "//[redacted]@example.invalid/npm/"),
+    ("https_proxy=user:hunter@2@example.invalid:3128", "https_proxy=[redacted]@example.invalid:3128"),
     ("push refused for ghp_xxxxxxxxxxxxxxxxxxxx", "push refused for [redacted]"),
     ("github_pat_" + "x" * 30, "[redacted]"),
     ("xoxb-0000000000-xxxxxxxxxxxx", "[redacted]"),
@@ -2201,6 +2227,10 @@ def test_the_notice_never_quotes_text_shaped_like_a_credential(update, monkeypat
     ("/opt/example/claudlobby/local/example/runtime/bots/worker/bot.conf", None),
     ("restoring com.claudlobby.update.0123456789abcdef.service", None),
     ("interrupted: no result within 900 s; the stage process was stopped", None),
+    ("fatal: git@example.invalid:org/repo.git and git@example.invalid:22 refused", None),
+    ("mail ops@example.invalid: closed, mailto:ops@example.invalid", None),
+    ("//registry.example:8080/npm/left-pad@1.3.0", None),
+    ("npm:left-pad@1.3.0 in node:22@sha256:" + "4e5a6562" * 8, None),
 ])
 def test_the_notice_redacts_each_credential_shape_and_keeps_what_it_needs(text, shown):
     """#2715: the shapes the redaction takes, and what it leaves for the reader."""
@@ -5219,7 +5249,7 @@ def _inspection_fixture(update, tmp_path):
     install_updater(installation, interpreter=python)
     package = installation.source / "claudlobby"
     for name in ("git_update", "update_entry", "update_plan", "command_result", "reference_hints",
-                 "paths", "stop_record", "supervision_inventory"):
+                 "paths", "stop_record", "stdio_json", "supervision_inventory"):
         shutil.copy2(Path(__file__).parents[1] / "claudlobby" / (name + ".py"), package)
     (package / "commands").mkdir()
     (package / "commands/operator_context.py").write_text("""

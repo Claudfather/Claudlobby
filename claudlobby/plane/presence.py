@@ -25,7 +25,7 @@ a bot with no heartbeat yet is ``unknown``.
 This module is a PURE function of (heartbeats, live panes, now) — no db,
 no tmux, no FastAPI — so the whole verdict table is unit-testable, and the
 one definition of "what presence means" lives here rather than smeared
-across the endpoint and the UI.
+across the endpoint and the screens.
 """
 
 from __future__ import annotations
@@ -46,11 +46,15 @@ STALE_AFTER_S = 180.0
 # The presence vocabulary, closed:
 #   working  — live-up AND a fresh heartbeat says BUSY
 #   idle     — live-up AND a fresh heartbeat says IDLE
-#   down     — the live poll says the session is dead (wins over any record)
+#   stopped  — the session is dead and the stop door recorded that it was meant
+#   signed_out — not dead, and Claude refused the bot's sign-in at its last turn: it can
+#              do nothing until somebody signs in again, whatever its heartbeat says
+#   down     — the live poll says the session is dead (wins over any heartbeat)
 #   stale    — live-up (or unknown) but the recorded half went quiet
-#   unknown  — live-up but the newest heartbeat is UNKNOWN, or none exists
+#   unknown  — live-up but the newest heartbeat is UNKNOWN, or none exists; or
+#              dead beside a stop record that cannot be read (stopped or crashed)
 #   sampling — the live poll has not reached this pane yet (no verdict)
-PRESENCE_STATES = ("working", "idle", "down", "stale", "unknown", "sampling")
+PRESENCE_STATES = ("working", "idle", "signed_out", "stopped", "down", "stale", "unknown", "sampling")
 
 
 @dataclass
@@ -60,6 +64,9 @@ class Presence:
     marker_age_s: int | None = None      # from the heartbeat, when fresh
     heartbeat_age_s: float | None = None  # how old the recorded half is
     live: str = "sampling"                # the raw live-poll status
+    stopped_since: str | None = None      # with `stopped` only: the stop record's
+    stopped_by: str | None = None
+    signed_out_since: str | None = None   # with `signed_out` only: the first refusal
 
 
 def _parse_iso(ts: str) -> datetime | None:
@@ -69,7 +76,7 @@ def _parse_iso(ts: str) -> datetime | None:
         return None
 
 
-def derive_presence(heartbeats, live_panes, *, now,
+def derive_presence(heartbeats, live_panes, *, now, stops=None, signed_out=None,
                     stale_after_s: float = STALE_AFTER_S) -> list[Presence]:
     """Join the recorded and live halves into one verdict per bot.
 
@@ -77,6 +84,11 @@ def derive_presence(heartbeats, live_panes, *, now,
       marker_age_s}), and an ``ingested_at`` ISO string (LATEST_HEARTBEAT_SQL).
     live_panes: the sampler snapshot's ``panes`` — dicts with fleet, bot,
       status (up|down|sampling).
+    stops: ``{alias: stop_record.deliberate_stop(...)}`` for the dead bots
+      that have one; it only ever explains a dead session, never overrides a
+      live one.
+    signed_out: ``{alias: claude_signin.signed_out(...)}`` for the bots that
+      have such a record.
     now: a timezone-aware datetime (the caller's clock — injected, never
       read here, so the function stays pure and testable).
 
@@ -113,6 +125,7 @@ def derive_presence(heartbeats, live_panes, *, now,
         age = (now - ingested).total_seconds() if ingested else None
         hb_by_alias[alias] = (val, age)
 
+    stops, signed_out = stops or {}, signed_out or {}
     out = []
     for alias in sorted(set(live_by_alias) | set(hb_by_alias)):
         live = live_by_alias.get(alias, "sampling")
@@ -121,9 +134,14 @@ def derive_presence(heartbeats, live_panes, *, now,
         marker = (val or {}).get("marker_age_s")
         fresh = age is not None and age <= stale_after_s
 
+        stop = stops.get(alias) if live == "down" else None
+
         # Liveness is the LIVE poll's decision and it wins outright.
         if live == "down":
-            presence = "down"
+            presence = {None: "down", "recorded": "stopped"}.get(
+                stop["state"] if stop else None, "unknown")
+        elif alias in signed_out:
+            presence = "signed_out"
         elif not hb_by_alias.get(alias):
             # up or sampling, but nothing recorded — no-evidence, not down.
             presence = "unknown" if live == "up" else "sampling"
@@ -146,7 +164,10 @@ def derive_presence(heartbeats, live_panes, *, now,
             marker_age_s=(marker if presence in ("working", "idle")
                           else None),
             heartbeat_age_s=round(age, 1) if age is not None else None,
-            live=live))
+            live=live,
+            stopped_since=stop["since"] if stop else None,
+            stopped_by=stop["by"] if stop else None,
+            signed_out_since=signed_out[alias]["since"] if presence == "signed_out" else None))
     return out
 
 

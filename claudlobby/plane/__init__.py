@@ -1,7 +1,7 @@
 """The observable plane's write substrate (design v2, forks F1-F18).
 
 Append-only event kernel: canonical serialization, minted identity, one
-transactional ingest path, filesystem spool. No UI here — the daemon (Phase 4)
+transactional ingest path, filesystem spool. No screen here — the local reads (Phase 4)
 and the doors (Phase 2) are consumers of this package, never part of it.
 """
 

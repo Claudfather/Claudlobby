@@ -50,11 +50,12 @@ bot_tmux() {
         display-message) case "${*: -1}" in '#{pane_in_mode}') echo 0 ;; *) echo "0 0" ;; esac ;;
         send-keys) shift 3; printf '%s\n' "$*" >> "$SENT_LOG" ;;
         capture-pane)
-            local remaining fixture
+            local remaining fixture caller="${FUNCNAME[1]:-}"
+            [ "$caller" = pane_capture ] && caller="${FUNCNAME[2]:-}"
             # The pre-write look observes the last readiness frame. Future
             # frames describe the authored payload after send-keys, not input
             # that existed before it. Keep this snapshot across subshells.
-            if [ "${FUNCNAME[1]:-}" = _pane_send_verified_locked ] &&
+            if [ "$caller" = _pane_send_verified_locked ] &&
                 [ ! -s "$SENT_LOG" ] && [ -s "$TMPD/last-ready" ]; then
                 fixture=$(cat "$TMPD/last-ready")
                 cat "$fixture"; return 0

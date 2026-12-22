@@ -54,5 +54,6 @@
       "PRINTIFY_API_KEY": "${PRINTIFY_API_KEY}",
       "PRINTIFY_SHOP_ID": "${PRINTIFY_SHOP_ID}"
     }
-  }
+  },
+  "_resolve_as_of": "2026-09-26"
 }

@@ -13,6 +13,9 @@
 # intact.
 #
 # Reports sizes to stdout and to $CLAUDLOBBY_ROOT/state/logs/data-sweep.log.
+# A folder that cannot be read, or whose old files cannot be deleted, is named
+# there and the run goes on to the next bot. The script then exits 1, so the
+# failed job still raises its alert.
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -71,6 +74,23 @@ find_stale_ephemeral() {
         -mtime +"$2" -print0 2>/dev/null
 }
 
+# The folders under $1 that this user cannot list or enter, each ended by a NUL.
+unreadable_folders() {
+    find "$1" -type d -exec sh -c \
+        'for d; do [ -r "$d" ] && [ -x "$d" ] || printf "%s\0" "$d"; done' sh {} + 2>/dev/null
+}
+
+# left_undone <could not read|could not delete from> <folder>
+# Name the folder once in the log, and remember it for the end of the run.
+UNDONE=""
+left_undone() {
+    local line="$1 ${2#"$BOTS_DIR"/}"
+    line="${line//$'\n'/ }"      # one folder, one log line
+    case "$UNDONE" in *"; $line;"*) return 0 ;; esac
+    UNDONE="${UNDONE:-;} $line;"
+    printf '    %s\n' "$line" | tee -a "$LOG"
+}
+
 BOTS_DIR=$(resolve_bots_dir "$FLEET")
 
 if [ ! -d "$BOTS_DIR" ]; then
@@ -80,23 +100,72 @@ fi
 
 echo "$TS DATA SWEEP (purge=$PURGE, days=$DAYS)" | tee -a "$LOG"
 
+if [ ! -r "$BOTS_DIR" ] || [ ! -x "$BOTS_DIR" ]; then
+    left_undone "could not read" "$BOTS_DIR"
+fi
+OLD_FILES=$(safe_mktemp)      # lib-common.sh removes it at exit
+
 for bot_dir in "$BOTS_DIR"/*/; do
     [ -d "$bot_dir" ] || continue
+    bot_dir="${bot_dir%/}"
     data_dir="$bot_dir/data"
     bot_name="$(basename "$bot_dir")"
+    if [ ! -x "$bot_dir" ]; then
+        # Whether it has a data/ folder cannot be told.
+        echo "  $bot_name: unknown" | tee -a "$LOG"
+        left_undone "could not read" "$bot_dir"
+        continue
+    fi
     if [ ! -d "$data_dir" ]; then
         continue
     fi
 
-    size=$(du -sh "$data_dir" 2>/dev/null | cut -f1)
-    file_count=$(find "$data_dir" -type f 2>/dev/null | wc -l | tr -d ' ')
-    echo "  $bot_name: $size ($file_count files)" | tee -a "$LOG"
+    # du and find exit 1 when they could not read the whole folder, and still
+    # print what they counted: mark this bot's figures and go on.
+    # `trap - ERR`: bash 3.2 can fire the inherited trap inside each
+    # substitution for a failure that is handled here.
+    partial=""
+    size=$(trap - ERR; du -sh "$data_dir" 2>/dev/null | cut -f1) || partial=", incomplete"
+    file_count=$(trap - ERR; find "$data_dir" -type f 2>/dev/null | wc -l | tr -d ' ') || partial=", incomplete"
+    echo "  $bot_name: ${size:-unknown} ($file_count files$partial)" | tee -a "$LOG"
+    if [ -n "$partial" ]; then
+        named=0
+        while IFS= read -r -d '' folder; do
+            named=1
+            left_undone "could not read" "$folder"
+        done < <(trap - ERR; unreadable_folders "$data_dir")
+        # Nothing to name, for example a folder that went away during the scan.
+        [ "$named" -eq 1 ] || left_undone "could not read" "$data_dir"
+    fi
 
     if [ "$PURGE" -eq 1 ]; then
-        old_count=$(find_stale_ephemeral "$data_dir" "$DAYS" | tr -dc '\0' | wc -c | tr -d ' ')
-        if [ "$old_count" -gt 0 ]; then
-            find_stale_ephemeral "$data_dir" "$DAYS" | xargs -0 rm -f
-            echo "    purged $old_count ephemeral files older than $DAYS days" | tee -a "$LOG"
+        # A scan that fails here and not above is named too, and still purges what it found.
+        find_stale_ephemeral "$data_dir" "$DAYS" >"$OLD_FILES" \
+            || [ -n "$partial" ] || left_undone "could not read" "$data_dir"
+        # Only whole names go to rm: on a full disk the list can end in the middle
+        # of one, and that part can be the name of a file to keep.
+        failed=""
+        while IFS= read -r -d '' file; do printf '%s\0' "$file"; done <"$OLD_FILES" \
+            | xargs -0 rm -f 2>/dev/null || failed="$data_dir"
+        purged=0
+        while IFS= read -r -d '' file; do
+            if [ -e "$file" ]; then
+                left_undone "could not delete from" "${file%/*}"
+                failed=""
+            else
+                purged=$((purged + 1))
+            fi
+        done <"$OLD_FILES"
+        # A delete failed, and no file above says where.
+        [ -z "$failed" ] || left_undone "could not delete from" "$failed"
+        if [ "$purged" -gt 0 ]; then
+            echo "    purged $purged ephemeral files older than $DAYS days" | tee -a "$LOG"
         fi
     fi
 done
+
+if [ -n "$UNDONE" ]; then
+    undone="${UNDONE#; }"
+    emit_script_error "" "data-sweep.sh" 1 "${undone%;}" >/dev/null || true
+    exit 1
+fi

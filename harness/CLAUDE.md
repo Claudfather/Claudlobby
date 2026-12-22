@@ -7,6 +7,10 @@ the index and the rules.
 
 The [fleet equipment canary](fleet-canary/README.md) measures installed equipment, staged inputs and a challenged assignment on the isolated Claude control.
 
+Run `tests/scenarios/` for public CLI coverage. For manual checks, follow
+[the canary procedure](../documentation/validating-bot-changes.md) starting with `claudlobby --json canary up`.
+The [vault sync rehearsal](../documentation/runbooks/vault-sync.md#rehearsing-it) is in `tests/test_vault_sync.py`.
+
 ## Index
 
 - `validate-bot-change.sh` — end-to-end harness for bot behavior changes (throwaway bot + tmux); writes and starts user units under `$HOME` and leaves empty ones: give it a scratch HOME, as CI does
@@ -19,6 +23,7 @@ The [fleet equipment canary](fleet-canary/README.md) measures installed equipmen
 - `freshbox-boot-gate.sh` — boots a bot on a fresh config dir; checks composed permissions hold
 - `freshbox_boot_gate.py` — checks composed permissions and the two freshbox transcripts
 - `naked-bot-observe.py` — records what a bot gets from a fleet that declares nothing
+- `gh-wrapper-real-gh.py` — drives a composed `tools/gh` through the installed gh against a fake GitHub on a Unix socket, with outbound IP refused (macOS)
 - `boot-strand-sampler.sh` — real-boot sampler for startup prompts left unsubmitted
 - `reliability_baseline.py` — summarize a saved uptime read and canary observations with missing coverage
 - `boot-strand-summary.py` — statistics for `boot-strand-sampler.sh`
@@ -33,7 +38,6 @@ The [fleet equipment canary](fleet-canary/README.md) measures installed equipmen
 - `scratch-dir.sh` — sourced: makes an instrument's throwaway directory or stops it, and refuses to remove a home, start, current or checkout directory
 - `rehearse-briefing-timer.sh` — rehearses the briefing-timer chain on a throwaway fleet
 - `rehearse-permissions-ladder.sh` — single-factor permissions ladder on a disposable bot
-- `rehearse-vault-sync.sh` — proves `vault-sync.sh`'s outcomes against a real plane
 - `vault-git-base-rate.py` — how often state-changing git reaches the vault guard directly
 - `runtime-neutral-canary.py` — P0 canaries for #2145 (Claude C6a/C10/C11, Codex C1–C3): raw OTLP receiver, hook logger, tmux env probe (shapes and ids, never content)
 - `tailscale-canary.py` — weekly canary (`tailscale-canary.yml`): the newest stable Tailscale against the sealed root card's LocalAPI door and the installed preflight, signed out
@@ -55,7 +59,7 @@ A script indexed above without a row documents itself in its header.
 
 | Script | Purpose |
 |--------|---------|
-| `harness/ab-comms-eval.sh` | Task content + quality rubric are F2 stubs; `--dry-run` is CI-safe (synthetic transcripts, zero model calls); real mode (`AB_EVAL_REAL=1`) is refused pending F2 + P1. |
+| `harness/ab-comms-eval.sh` | Task content + quality rubric are F2 stubs; `--dry-run` is CI-safe (synthetic transcripts, zero model calls); real mode (`AB_EVAL_REAL=1`) is refused pending F2 (the cost-weighted battery and pass bar) for the default `token-efficiency` experiment only. `--experiment coverage-honesty` and `--experiment channel-brevity` do run real under `AB_EVAL_REAL=1`: they spend model calls and copy the host's Claude sign-in file into throwaway config dirs. |
 | `harness/ab-comms-verdict.py` | #729 stage-C pass-bar / verdict for `ab-comms-eval.sh` — pairs per-rep deltas by task, runs a seeded bootstrap CI on the median relative reduction per axis, and applies the cost-weighted-co-primary, per-task, INCONCLUSIVE-never-PASS bar (no F2-ratified threshold → INCONCLUSIVE by construction). |
 | `harness/ab-recoverability-scorer.py` | Two tiers, separated so the cheap half runs without spend: STRUCTURAL (zero model calls, no tunables) contributes one sound one-way refutation — a follow-up no longer than the message it expands cannot have returned the detail, so it refutes without a judge and never confirms; SEMANTIC (`in_full`, `unre_summarised`) needs a judge and is consumed from `--judgements`, never called here, so the spend seam stays in the harness behind its existing keys. An unjudged pair is UNSCORED (`None`), never a failure — a missing judge must not manufacture a regression. Emits a comparable per-(task,variant) recovery rate plus the control-vs-treatment delta and **no verdict**: A1's bar is ratified at 25% CI-low, A2's is must-not-degrade and unratified, so inventing one here would pre-empt a ratification that has not happened. |
 | `harness/ab-recoverability-judge.py` | #881 A2 semantic judge — fills the slot `ab-recoverability-scorer.py` leaves open, and does not redefine its contract: judge emits judgements, scorer consumes them, **neither decides anything**. Fails **closed**: an unreadable verdict is omitted, never guessed, so a flaky judge degrades coverage (surfaced as UNSCORED) instead of manufacturing a result. Real calls are two-key (`--real` + `AB_JUDGE_REAL=1`) and deliberately NOT the matrix's `AB_EVAL_REAL`, so a judge run can never ride in on an eval gate; `--dry-run` drives the real prompt + parse path at zero cost. `--calibrate` scores it against hand labels and reports agreement **per boolean, never pooled** — `in_full` is the easy axis, `unre_summarised` is the one the anti-lossy guard rests on, and a blended figure hides a coin flip on the second. |

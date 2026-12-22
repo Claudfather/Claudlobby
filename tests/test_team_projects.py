@@ -493,8 +493,8 @@ def _applied(monkeypatch, plan, intent, *, raises=None, previous=None, reserved=
     records = iter([previous, reserved])
     monkeypatch.setattr(git_update, "read_update", lambda installation: next(records, None))
 
-    def apply_projects(package, fleet, edit, request_id, review, *, authorize, owner_process, guard):
-        calls.append((fleet, edit, request_id, review, authorize(), owner_process))
+    def apply_projects(package, fleet, edit, request_id, review, *, authorize, guard):
+        calls.append((fleet, edit, request_id, review, authorize()))
         with guard():
             pass
         if raises is not None:
@@ -509,7 +509,7 @@ def test_apply_dispatches_the_reviewed_change_under_the_card_s_label(tmp_path, m
     change, calls = _applied(monkeypatch, plan, "new_project")
     assert change.apply() == {"state": "projects_changing", "request_id": change.request_id}
     label = change.authority()
-    assert calls == [("web-app", change.change, change.request_id, "review:" + label, label, False)]
+    assert calls == [("web-app", change.change, change.request_id, "review:" + label, label)]
 
 
 @pytest.mark.parametrize("raises, previous, code", [
@@ -701,6 +701,18 @@ def test_open_work_in_the_project_keeps_it(team):
 
 def test_open_work_that_cannot_be_read_refuses(team, monkeypatch):
     monkeypatch.setattr(team_answer, "_bindings", lambda root, package, fleet: (_ for _ in ()).throw(OSError()))
+    with pytest.raises(AccessDenied, match="^unreadable$"):
+        team_projects._in_use(team.access, team.package, "example", "shop", deadline=_soon())
+
+
+def test_a_request_that_cannot_be_read_refuses(team):
+    """It may wait on a merge into this project: nobody can say it does not."""
+    _task, _commit, permission = _merge_request(team)
+    receipts = team.lead.root / "state/requests" / team.lead.fleet_uid
+    kept = [path for path in receipts.iterdir() if permission.request_event_id in path.read_text()]
+    assert kept
+    for path in kept:
+        path.write_text("{")
     with pytest.raises(AccessDenied, match="^unreadable$"):
         team_projects._in_use(team.access, team.package, "example", "shop", deadline=_soon())
 

@@ -12,9 +12,11 @@ with this checkout's resources bound to the fixture's revision.
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager, redirect_stderr, suppress
 from copy import deepcopy
 from dataclasses import replace
 import hashlib
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -49,6 +51,20 @@ OWNER_ON = (
 )
 #: What the settings file says over SSH (owner_setup_consent.py).
 OWNER_OFF = "host:\n  jobs:\n    plane-owner:\n      enroll: false\n"
+
+
+@contextmanager
+def nobody_reads():
+    """stderr is a pipe whose reader is gone, as after `2>&1 | head` or a closed terminal."""
+    reader, writer = os.pipe()
+    os.close(reader)
+    stream = os.fdopen(writer, "w", buffering=1)
+    try:
+        with redirect_stderr(stream):
+            yield
+    finally:
+        with suppress(BrokenPipeError):
+            stream.close()
 
 
 def default_on_jobs() -> set[str]:
@@ -397,6 +413,10 @@ class Case:
             update_entry._retire_completed_render(store)
         elif stage == "render":
             update_entry._render_candidate(
+                store, record, self.package(record["target"])
+            )
+        elif stage == "connectors":
+            update_entry._install_connectors(
                 store, record, self.package(record["target"])
             )
         elif stage == "prepare":

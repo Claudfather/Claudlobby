@@ -42,8 +42,9 @@ SUPPORTED = {
     "7b6e484b1989a5a14a4b354709ccc8672518a3ec5b9ccd7981fc6254327fde67": "2.1.325",  # Linux arm64 glibc
     "0dc4f4a9a165fc60746d7ae8489712e5fc352f1e7ad4eb22e7141bd0812eb0cf": "2.1.325",  # Linux x86_64 glibc
 }
-# Attempt length; codes are taken until CODE_MARGIN before it. CONVERSATION_SECONDS must cover
-# it, and SIGNIN_LIFETIME and CALL_LIMIT follow from that (a relation test checks all three).
+# Attempt length; codes are taken until CODE_MARGIN before it. CONVERSATION_SECONDS must cover it
+# and CALL_LIMIT follows from that (a relation test checks both). The website begins a sign-in only
+# on a session that outlives the conversation, with 15 s for admission.
 SECONDS = 600
 ENTER_DELAY = 0.25  # seconds between delivering the code and pressing Enter
 # Each attempt stages its own verified executable copy (roughly 350 MiB). Its worker
@@ -63,12 +64,15 @@ MAX_ATTEMPTS = 10
 # delivered the CLI never had what it needs to mint one. cancelled/effect_uncertain
 # (Cancel, or a conversation that drained) has the same proof: with no code delivered
 # no token can exist, and the worker reaped its child before writing it; a cancel
-# after a code has code_delivered 1. Every other ending keeps the single attempt:
+# after a code has code_delivered 1. cancelled/service_stopped is that same ending when the
+# process running the sign-in was told to stop, as when the tab that began it over SSH
+# closes: the worker reaped its child and wrote the row itself. Every other ending keeps the single attempt:
 # provider_failed and the output refusals would recur; changed files and
 # credential_already_present need the computer; storage_uncertain and environment_*
 # can follow a minted token; boundary_or_process_failure names no cause; unknown
 # (child_quiet_unproven, interrupted) cannot rule out a live child.
-RETRYABLE = frozenset({("needs_attention", "timeout"), ("cancelled", "effect_uncertain")})
+RETRYABLE = frozenset({("needs_attention", "timeout"), ("cancelled", "effect_uncertain"),
+                       ("cancelled", "service_stopped")})
 # A code is taken only while at least this many seconds of the attempt remain, so a
 # late code cannot be cut off mid-exchange by the timeout (a token the provider may
 # have minted but this host never stored); the reported expires_at is that cutoff. An

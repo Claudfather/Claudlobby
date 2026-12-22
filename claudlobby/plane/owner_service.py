@@ -1,6 +1,5 @@
 """Private owner serving through committed configuration and native enrollment."""
 
-from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 import os
@@ -8,6 +7,7 @@ from pathlib import Path
 import subprocess
 
 from ..activation_state import ActivationError, ActivationRefusal
+from ..caller_markers import ANY_FLEET_SETTING, carries
 
 
 def service_command(root, cli, config):
@@ -69,9 +69,6 @@ def preflight(starts, *, managed=()):
 # Process proof lasts for one synchronous adapter invocation, never a server
 # instance/session. Context-local state keeps concurrent requests independent.
 _ACTION_PROCESS = ContextVar('owner_action_process', default=None)
-_OWNER_API_OPERATION = ContextVar('owner_api_operation', default=None)
-_ACTION_SELECTORS = ('BOT_ID', 'BOT_NAME', 'BOT_DIR', 'BOT_SERVICE', 'FLEET_ROOT',
-                     'FLEET_NAME', 'CLAUDLOBBY_FLEET', 'CLAUDLOBBY_TIMER_CONTEXT')
 _GIT_ACTION_IDENTITY = ('CLAUDLOBBY_ROOT', 'CLAUDLOBBY_INSTALLATION', 'CLAUDLOBBY_CLI',
                         'CLAUDLOBBY_NATIVE_DIR', 'CLAUDLOBBY_LIBRARY_DIR')
 _ACTION_MARKERS = ('CLAUDLOBBY_ROOT', 'CLAUDLOBBY_RELEASE_ID', 'CLAUDLOBBY_INSTALLATION')
@@ -84,7 +81,7 @@ ACTION_GATE_SETTLE_S = 5
 def _action_context(root, package):
     from .owner_access import AccessDenied
 
-    if any(key in os.environ for key in _ACTION_SELECTORS):
+    if carries(ANY_FLEET_SETTING):
         raise AccessDenied('generated_context_refused')
     if package.installation is None:
         raise AccessDenied('managed_installation_required')
@@ -106,28 +103,6 @@ def check_action_process(root, package):
         raise AccessDenied('generated_context_refused')
     if any(key in os.environ for key in _ACTION_MARKERS) and proof != context:
         raise AccessDenied('generated_context_refused')
-
-
-def enrolled_action_process(root, package):
-    """Confirm the current invocation proved the enrolled owner service."""
-    context = _action_context(root, package)
-    return _ACTION_PROCESS.get() == context and all(value for _, value in context[3])
-
-
-@contextmanager
-def owner_api_operation(operation):
-    """Bind the policy app task to the compiled SSH operation for its lifetime."""
-    token = _OWNER_API_OPERATION.set(operation)
-    try:
-        yield
-    finally:
-        _OWNER_API_OPERATION.reset(token)
-
-
-def ssh_mission_recompose_process(root, package):
-    """A proved foreground caller may recompose during a one-operation SSH request."""
-    return (_OWNER_API_OPERATION.get() == "action-mission-recompose"
-            and _ACTION_PROCESS.get() == _action_context(root, package))
 
 
 def action_runtime_identity(package):

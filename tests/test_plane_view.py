@@ -1034,91 +1034,19 @@ def test_healthz_ok_is_one_envelope_with_summary(tmp_path, monkeypatch):
     assert "corrective" in data
 
 
-def test_index_served_from_package_data(tmp_path):
-    r = TestClient(create_app(tmp_path, package=source_package())).get("/")
-    assert r.status_code == 200
-    assert "<title>Your teams · Claudfather</title>" in r.text
-    assert r.headers.get("cache-control") == "no-store"
-    # asset refs carry the cache-bust token (defeats a pinned ES module)
-    assert "/app.js?v=" in r.text
-    assert "/workspace.css?v=" in r.text
-
-
-def test_app_js_import_is_cache_busted(tmp_path):
+@pytest.mark.parametrize("path", ["/", "/index.html", "/app.js", "/style.css", "/owner-entry.html", "/plane/ui",
+                                  "/favicon.ico", "/docs", "/openapi.json", "/api/summary/", "/healthz/"])
+def test_no_address_answers_a_page_or_a_redirect(tmp_path, path):
+    """The daemon answers reads only: every other address is the same plain 404."""
     client = TestClient(create_app(tmp_path, package=source_package()))
-    r = client.get("/app.js")
-    assert r.status_code == 200
-    assert r.headers.get("cache-control") == "no-store"
-    assert 'from "./panel-state.js?v=' in r.text  # intra-module import busts too
-    assert 'from "./api-client.js?v=' in r.text
-    assert 'from "./work-loop.js?v=' in r.text
-    work_loop = client.get("/work-loop.js")
-    assert work_loop.status_code == 200
-    assert work_loop.headers.get("cache-control") == "no-store"
-    assert 'from "./action-state.js?v=' in work_loop.text
-    assert 'from "./panel-state.js?v=' in work_loop.text
-    assert 'from "./permission-panel.js?v=' in work_loop.text
-    permissions = client.get("/permission-panel.js")
-    assert permissions.status_code == 200 and permissions.headers["cache-control"] == "no-store"
-    assert 'from "./action-state.js?v=' in permissions.text
-    assert 'from "./panel-state.js?v=' in permissions.text
-    transport = client.get("/api-client.js")
-    assert transport.status_code == 200
-    assert transport.headers.get("cache-control") == "no-store"
+    result = client.get(path, follow_redirects=False)
+    assert result.status_code == 404 and result.json() == {"detail": "Not Found"}
 
 
-def test_connected_reader_asset_uses_same_versioned_owner_graph(tmp_path, monkeypatch):
-    import os
-    import shutil
-    from claudlobby.plane import view
-    ui = tmp_path / "ui"
-    shutil.copytree(view.UI_DIR, ui)
-    monkeypatch.setattr(view, "UI_DIR", ui)
-    client = TestClient(create_app(tmp_path, package=source_package()))
-    before = client.get("/connected-read-client.js")
-    assert before.status_code == 200
-    assert before.headers["cache-control"] == "no-store"
-    assert 'from "./owner-api-client.js?v=' in before.text
-    assert 'from "./connected-actions.js?v=' in before.text
-    actions = client.get("/connected-actions.js")
-    assert actions.status_code == 200 and actions.headers["cache-control"] == "no-store"
-    assert 'from "./action-state.js?v=' in actions.text
-    module = ui / "connected-read-client.js"
-    info = module.stat()
-    os.utime(module, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
-    after = client.get("/connected-read-client.js")
-    assert before.text != after.text
-
-
-def test_connected_workspace_entry_has_complete_versioned_static_graph(tmp_path):
-    client = TestClient(create_app(tmp_path, package=source_package()))
-    api = client.get("/api-client.js")
-    assert api.status_code == 200 and api.headers["cache-control"] == "no-store"
-    assert 'from "./connected-workspace.js?v=' in api.text
-    head = client.head("/api-client.js")
-    assert head.status_code == 200 and head.content == b""
-    assert head.headers["content-length"] == api.headers["content-length"]
-    assert head.headers["cache-control"] == "no-store"
-    workspace = client.get("/connected-workspace.js")
-    assert workspace.status_code == 200
-    assert 'from "./workspace-enrollment.js?v=' in workspace.text
-    assert workspace.headers["cache-control"] == "no-store"
-    enrollment = client.get("/workspace-enrollment.js")
-    assert enrollment.status_code == 200 and enrollment.headers["cache-control"] == "no-store"
-    assert 'from "./connected-read-client.js?v=' in workspace.text
-    assert 'from "./two-source-read.js?v=' in workspace.text
-    assert 'from "./workspace-parts.js?v=' in workspace.text
-    parts = client.get("/workspace-parts.js")
-    assert parts.status_code == 200 and parts.headers["cache-control"] == "no-store"
-    assert 'from "./claude-signin.js?v=' in parts.text
-    assert 'from "./team-chart.js?v=' in parts.text
-    assert 'from "./team-start.js?v=' in parts.text
-    assert 'from "./team-projects.js?v=' in parts.text
-    app_js = client.get("/app.js")
-    assert app_js.status_code == 200 and app_js.headers["cache-control"] == "no-store"
-    assert 'from "./team-bots.js?v=' in app_js.text and 'from "./phone-layout.js?v=' in app_js.text
-    assert "import(" not in workspace.text
-    assert "<!--CONNECTED_CONTEXT-->" in client.get("/").text
+def test_only_reads_are_registered(tmp_path):
+    app = create_app(tmp_path, package=source_package())
+    assert {route.path for route in app.routes if not route.path.startswith("/api/")} == {"/healthz"}
+    assert all(route.methods == {"GET"} for route in app.routes)
 
 
 def test_stream_defaults_to_head_never_replays(tmp_path):
@@ -1144,33 +1072,6 @@ def test_stream_honors_last_event_id(tmp_path):
                 break
     assert payload is not None
     assert payload["rows"][0]["ingest_seq"] == 2  # resumed AFTER the id
-
-
-def test_plane_open_matches_its_own_port(monkeypatch, capsys, tmp_path):
-    """Probed in review: the first-https match opened someone else's service
-    the moment Tailscale Serve fronted a second app."""
-    import shutil
-    import types
-
-    from claudlobby.commands.plane import cmd_plane_open
-
-    stub = tmp_path / "tailscale"
-    stub.write_text(
-        "#!/bin/bash\n"
-        "cat <<'OUT'\n"
-        "https://other.tail.ts.net (tailnet only)\n"
-        "|-- proxy http://127.0.0.1:3000\n"
-        "\n"
-        "https://mini.tail.ts.net (tailnet only)\n"
-        "|-- proxy http://127.0.0.1:8899\n"
-        "OUT\n")
-    stub.chmod(0o755)
-    monkeypatch.setattr(shutil, "which",
-                        lambda name: str(stub) if name == "tailscale" else None)
-    args = types.SimpleNamespace(port=8899, no_browser=True)
-    assert cmd_plane_open(args) == 0
-    out = capsys.readouterr().out.strip()
-    assert out == "https://mini.tail.ts.net"
 
 
 # ---------------------------------------------------------------------------
@@ -1288,24 +1189,6 @@ def test_tasks_and_identities_follow_the_fleet_and_qualify_twins(tmp_path):
     assert shorts["bot:data/one"] == "data/one"
     assert shorts["bot:engineering/one"] == "engineering/one"
     assert shorts["human:chris"] == "chris"       # never fleet-qualified
-
-
-def test_index_ids_are_unique_and_the_room_panel_owns_its_id(tmp_path):
-    """U4: the fleet room shared id="fleet" with the roster rail, so
-    getElementById always returned the rail and the room never rendered
-    into its own panel. Ids are unique; app.js targets the room's id."""
-    import re
-    from importlib.resources import files
-    ui = files("claudlobby.plane").joinpath("ui")
-    html = ui.joinpath("index.html").read_text()
-    ids = re.findall(r'\bid="([^"]+)"', html)
-    assert len(ids) == len(set(ids)), sorted(
-        i for i in ids if ids.count(i) > 1)
-    assert "fleet-room" in ids and "fleet" in ids
-    js = ui.joinpath("app.js").read_text()
-    assert '$("fleet-room")' in js
-    assert re.search(r'\bjget\("/api/fleets"\s*[,)]', js)  # exact dimension source
-    assert "localStorage" in js and "try {" in js   # the remembered pick
 
 
 # ---------------------------------------------------------------------------
@@ -1583,26 +1466,6 @@ def test_overview_discloses_a_missing_live_poll_and_a_malformed_policy(tmp_path)
     assert {r["capture"] for r in ov["fleets"]} == {"full"}
 
 
-def test_ui_carries_the_overview_strip_and_the_cross_fleet_mark():
-    """Structural: the page owns the strip's panel, app.js fetches the
-    overview door and routes card clicks through the ONE pick path the
-    tabs use, and the mark + the strip are styled."""
-    import re
-    from importlib.resources import files
-    ui = files("claudlobby.plane").joinpath("ui")
-    html = ui.joinpath("index.html").read_text()
-    assert 'id="overview"' in html
-    js = ui.joinpath("app.js").read_text()
-    assert re.search(r'\bjget\("/api/overview"\s*[,)]', js)
-    assert "function renderOverview" in js
-    assert js.count("function pickFleet") == 1
-    assert "pickFleet(b.dataset.fleet)" in js       # the tab row
-    assert "pickFleet(button.dataset.overviewFleet)" in js  # explicit strip button
-    assert "t.cross_fleet" in js and "xfleet" in js
-    css = ui.joinpath("style.css").read_text()
-    assert ".tag.xfleet" in css and ".ov-card" in css
-
-
 # --- chunk L (#1479): what the operator reads ---------------------------------
 
 _UNSET = object()          # `title=None` MEANS wordless — hence a sentinel
@@ -1687,50 +1550,6 @@ def test_tasks_payload_stamps_the_terminal_instant_and_the_attention_reason(tmp_
     late = rows["asg_" + "3" * 32]
     assert late["attention"] is True and late["attention_reason"] == ["overdue"]
     assert late["attention_since"] == late["current_assignment"]["expected_by"]
-
-
-def test_ui_reads_in_the_operators_language():
-    """Structural (chunk L, #1479 + its fold): the page's RULES, not its
-    identifiers. The header and the machinery rail read the overview envelope;
-    scoped invalidation may retain safe sibling snapshots, while an unscoped
-    source failure or paused session clears them (§16). The page keeps no copy of a
-    server vocabulary and re-derives no magnitude of its own; the clamp height
-    is derived from the one constant that decides a body is long."""
-    import re
-    from importlib.resources import files
-    ui = files("claudlobby.plane").joinpath("ui")
-    html = ui.joinpath("index.html").read_text()
-    assert 'id="fleet-totals"' in html and 'id="host-facts"' in html
-    assert 'id="age"' not in html and 'id="total"' not in html and 'id="spool"' not in html
-    js = ui.joinpath("app.js").read_text()
-    # one door for both: the header's totals and the rail's host line come
-    # from the overview envelope. Only an active session may retain a scoped
-    # snapshot; unscoped source failures still clear all three panels.
-    assert "renderHeader(ov)" in js and "renderHostFacts(ov)" in js
-    invalidator = re.search(r"function invalidateOverview\([^)]*\) \{([\s\S]*?)\n\}", js)
-    assert invalidator is not None
-    invalidation = invalidator.group(1)
-    assert re.search(r"!sessionPaused\s*&&\s*snapshot\?\.data\?\.sources\s*\?\s*snapshot\s*:", invalidation)
-    assert 'state: "unavailable"' in invalidation and "provenance: null" in invalidation
-    assert all(f"render{panel}(env)" in invalidation for panel in ("Header", "HostFacts", "Overview"))
-    source_failure = js.split('es.addEventListener("source", (ev) => {', 1)[1].split("es.onerror", 1)[0]
-    assert "invalidateOverview();" in source_failure
-    scoped_failure = js.split('function openStream()', 1)[1].split('es.addEventListener("source"', 1)[0]
-    assert "payload.coverage_changed || payload.overview_invalidated" in scoped_failure
-    assert "invalidateOverview(payload.overview || payload.overview_invalidated)" in scoped_failure
-    assert "hostFacts" not in js              # the dead module state is gone
-    # no copied vocabulary, no client-side re-derivation (folds F4 + F7)
-    assert "TERMINAL_STATUSES" not in js
-    assert "r.terminal_event?.occurred_at" in js
-    assert 'dueLabel(r.expected_by).replace' not in js
-    # the clamp: ONE number, read by the stylesheet; the toggle finds its
-    # body by structure and remembers what the operator opened
-    assert "--clamp-lines" in js and "openBodies" in js
-    assert "previousElementSibling" not in js
-    css = ui.joinpath("style.css").read_text()
-    assert ".msg .body.clamp" in css and ".card .why" in css
-    assert "var(--clamp-lines)" in css and "11.5em" not in css
-    assert "var(--panel, " not in css         # a fallback that was the wrong color
 
 
 # --- chunk L, the fold: one row, the queue's own arms, totals with caveats --
@@ -2305,17 +2124,6 @@ def test_a_rail_row_carries_the_fleet_the_server_says_it_belongs_to(tmp_path):
     assert {r["fleet"] for r in room} == {"data", None}   # the fleet + a human
 
 
-def test_ui_renders_one_card_per_task_and_keeps_roster_fleet_grouping():
-    from importlib.resources import files
-    js = files("claudlobby.plane").joinpath("ui/app.js").read_text()
-    assert "env.data.tasks" in js and "r.current_assignment" in js
-    assert "task ${esc(r.task_id)}" in js
-    assert "groupBroadcasts" not in js and "broadcast_key" not in js
-    assert "groupBy(rows, (a) => a.fleet" in js
-    assert "taskIssueNote(r)" in js and "Message delivery:" in js
-    assert "Older work may still need attention" in js
-
-
 # --- the task loop's human arms (chunk M-A, #1481) ---------------------------
 
 def _task_event(root: Path, stem: str, event: str, *, at: str,
@@ -2537,21 +2345,14 @@ def test_every_arm_carries_its_own_date_column(tmp_path):
     assert got["attention_since"] == got["current_assignment"]["occurred_at"]
 
 
-def test_the_page_speaks_exactly_the_arms_and_canonical_task_states():
-    """Attention names canonical work/permission reasons; lifecycle stays unchanged."""
-    import re
-    from pathlib import Path as _P
+def test_the_sheet_names_every_attention_reason_and_task_state():
+    """A screen gives each of these its own words, so the published list must name them all."""
+    from typing import get_args
 
     from claudlobby.plane.queries import ATTENTION_ARMS
+    from claudlobby.task_state import WorkState
 
-    src = (_P(__file__).resolve().parent.parent / "claudlobby" / "plane" / "ui"
-           / "app.js").read_text()
-    why = src.split("const WHY = {", 1)[1].split("\n};", 1)[0]
-    assert set(re.findall(r"^  (\w+):", why, re.M)) == \
-        ({name for name, _s, _a, _w in ATTENTION_ARMS}
-         | {"permission_pending", "permission_unavailable"})
-    status = src.split("const TASK_STATUS = {", 1)[1].split("\n};", 1)[0]
-    labelled = set(re.findall(r"^  (\w+):", status, re.M))
-    assert labelled == {"queued", "assigned", "active", "blocked",
-                        "completed", "failed", "cancelled"}
-    assert "state unknown" in src
+    sheet = (Path(__file__).resolve().parent.parent / "documentation/architecture/front-end-contract.md").read_text()
+    reasons = {name for name, _sql, _at, _window in ATTENTION_ARMS} | {"permission_pending", "permission_unavailable"}
+    for word in reasons | set(get_args(WorkState)):
+        assert f"`{word}`" in sheet, word

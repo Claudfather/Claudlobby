@@ -44,7 +44,6 @@ from claudlobby.composer import (
     scaffold_env_files,
     telegram_handle,
 )
-from claudlobby.diff import diff_bot
 from tests.package_fixtures import git_package, source_package
 from claudlobby.paths import Paths
 
@@ -454,6 +453,7 @@ def _expected_default_fleet_ops_allow() -> list[str]:
         "Bash(claudlobby --json fleet start --workers)",
         "Bash(claudlobby --json fleet stop --workers)",
         "Bash(claudlobby --json fleet restart --workers)",
+        "Bash(claudlobby --json fleet stop --workers --now)",
         "Bash(claudlobby --json bot session solo)",
         "Bash(claudlobby --json bot logs solo)",
         "Bash(claudlobby --json bot logs solo --lines *)",
@@ -545,6 +545,11 @@ class TestComposeSettingsLocal:
         assert "Bash(claudlobby --json bot compact worker)" in lead_grants
         assert "Bash(claudlobby --json bot stop worker --reason *)" in lead_grants
         assert "Bash(claudlobby --json bot stop lead --reason *)" not in lead_grants
+        stops_now = [g for g in lead_grants if "stop" in g and "--now" in g]
+        assert stops_now == ["Bash(claudlobby --json fleet stop --workers --now)",
+                             "Bash(claudlobby --json bot stop worker --now)",
+                             "Bash(claudlobby --json bot stop worker --now --reason *)"]
+        assert not any("--now" in g for g in worker_grants)
         assert "Bash(claudlobby --json fleet notify --level * --event * --message *)" in lead_grants
         assert "Bash(claudlobby --json bot handoff lead)" not in lead_grants
         assert "Bash(claudlobby --json bot restart worker)" in worker_grants
@@ -5206,23 +5211,6 @@ class TestGitConfigLifecycleThroughComposeBot:
         stale.write_text("stale routing\n")
         compose_bot(bot, fleet, paths)
         assert not stale.exists(), "a dropped declaration must remove the file"
-
-    def test_diff_surfaces_a_hand_edited_gitconfig(self, fleet_dir):
-        """F1's whole mitigation: `git config --global` inside a bot session
-        writes to the composed file and is lost on regenerate, so drift
-        detection is the only thing that surfaces the loss."""
-        paths = _make_paths(fleet_dir)
-        fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
-        bot = fleet.bots["lead"]
-        bot.git_credentials = {"OrgA": "ORG_A_PAT"}
-        compose_bot(bot, fleet, paths)
-        gitconfig = paths.bot_runtime("lead") / GITCONFIG_FILENAME
-        assert gitconfig.is_file()
-        gitconfig.write_text(gitconfig.read_text() + "\n[user]\n\tname = Hand Edited\n")
-        out = diff_bot("lead", fleet, paths)
-        assert ".gitconfig drift in lead" in out
-        assert "Hand Edited" in out
-
 
 class TestBotEnvStubDoesNotShadowUpstream:
     """A bot-tier stub must never blank a value the fleet tier already set.

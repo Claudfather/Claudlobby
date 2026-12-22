@@ -56,11 +56,13 @@ Pick whatever name makes sense for your fleet — `mac-mini`, `fleet-host`, etc.
 
 System Settings → Users & Groups → "Automatically log in as" → pick your user.
 
-This ensures user-level services start after a reboot/power loss without anyone needing to type a password. Requires FileVault to be **off** (or the option will be greyed out).
+This ensures user-level services start after a reboot/power loss without anyone needing to type a password. Requires FileVault to be **off** (or the option will be greyed out). Auto-login gives whoever is at the Mac your desktop session, and with FileVault off the disk is not locked behind your password, so keep the Mac somewhere physically secure.
 
 ### 1.5 Uninstall the GUI Tailscale app (if present)
 
 If you already had the GUI Tailscale app installed, **uninstall it first** — it's sandboxed by Apple and can't run the Tailscale SSH server. The brew CLI version is what you want for headless.
+
+> **If you will connect to this Mac from the website, keep the app: skip the commands below and Phase 4**, and keep the app installed and signed in, with Remote Login on (1.1). That connection asks `/Applications/Tailscale.app/Contents/MacOS/Tailscale` who is calling. The brew and Tailscale SSH route in this guide is for terminal access.
 
 ```bash
 # stop and remove any existing GUI app first
@@ -158,15 +160,17 @@ In the [Tailscale admin console](https://login.tailscale.com), rename the device
 
 ## Phase 5: Install Node + Claude Code
 
-`jq` is also required here — several `claudlobby/_runtime_scripts/` scripts (dispatch, reconcile-fleet, etc.) depend on it for JSON parsing.
+`tmux`, `jq`, Git and Python 3.10 or newer are also required. `jq`: several `claudlobby/_runtime_scripts/` scripts (start-bot, reconcile-fleet, etc.) depend on it for JSON parsing.
 
 ```bash
-brew install node jq
+brew install node jq tmux git python
 npm install -g @anthropic-ai/claude-code
 
 # verify
 node --version
 jq --version
+tmux -V
+python3 --version
 claude --version
 
 # first run — completes OAuth
@@ -239,8 +243,7 @@ Anything Claude Code does (installs, git, file edits, scripts) runs on the mini.
 If your SSH session drops (laptop sleeps, wifi blips, you close the lid), any running command dies with it. Fix:
 
 ```bash
-# install on the mini
-brew install tmux
+# installed in Phase 5
 
 # start a named session
 tmux new -s work
@@ -250,7 +253,7 @@ tmux new -s work
 tmux attach -t work
 ```
 
-The claudlobby bots use tmux for session persistence — installing it is required if you plan to run a fleet on this mini.
+The claudlobby bots use tmux for session persistence — a fleet on this mini requires it, which is why Phase 5 installs it.
 
 ### mosh (better than SSH for flaky networks)
 
@@ -283,7 +286,6 @@ brew install mosh
 - First-time SSH enable
 - Auto-login configuration
 - macOS major OS updates (sometimes)
-- FileVault unlock on boot
 - App Store GUI installs
 
 **Fully remote-able:**
@@ -304,6 +306,8 @@ xcode-select -p             # /Library/Developer/CommandLineTools
 brew --version              # Homebrew x.x.x
 node --version              # vXX.X.X
 jq --version                # jq-X.X.X
+tmux -V                     # tmux X.X
+python3 --version           # Python 3.10 or newer
 claude --version            # claude code version
 tailscale status            # shows your tailnet, mini listed with --ssh
 tailscale ip -4             # 100.x.x.x
@@ -322,7 +326,7 @@ If all of those work, you're set.
 
 ## Next Steps
 
-Once the mini is reachable and Claude Code is installed, follow the [getting-started guide](../getting-started.md) to prepare one managed Git installation (with its data root kept separate) and an explicitly approved first fleet. Later source and configuration changes go through `host update status` and `host update apply`, described in the [update guide](../fleet-update-lifecycle.md#managed-git-delivery). A Mac already installed through the earlier sealed-release model needs a reviewed conversion that is not yet implemented; do not run the walkthrough over its data root.
+Once the mini is reachable and Claude Code is installed, follow the [getting-started guide](../getting-started.md) to prepare one managed Git installation (with its data root kept separate) and an explicitly approved first fleet. Later source and configuration changes go through `host update status` and `host update apply`, described in the [update guide](../fleet-update-lifecycle.md#managed-git-delivery). A Mac already installed through the earlier sealed-release model is converted as [Converting an existing sealed host](../fleet-update-lifecycle.md#converting-an-existing-sealed-host) describes; do not run the walkthrough over its data root.
 
 - Every bot runs as the account you set up here, and inherits its `sudo` rules and groups. Read the README's [Safety model](../../README.md#safety-model) before the fleet starts.
 - For details on launchd vs systemd vs cron install patterns, see [install-patterns.md](../install-patterns.md).

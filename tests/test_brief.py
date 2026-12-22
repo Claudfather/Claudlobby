@@ -337,6 +337,26 @@ def test_mission_carries_pointers_not_inlined_charters(paths: Paths, tmp_path: P
     assert m["projects"][0]["mission_file"].endswith("missions/widget.md")
 
 
+def test_mission_joins_a_bare_scope_repo_through_its_org_and_without_case(paths: Paths, tmp_path: Path):  # noqa: F811
+    """One join rule (`config.shares_repo`, which the credential walk reads
+    too): a bare scope entry takes its scope's org, and names compare without
+    case, as GitHub's do."""
+    alex = BotConfig(bot_id="alex", name="Alex", expertise=["software-engineering"],
+                     scope=ScopeConfig(org="Acme", repos=["Widget"]))
+    fleet = _fleet(
+        bots={"alex": alex, "ari": BotConfig(bot_id="ari", name="Ari", expertise=[])},
+        projects={
+            "widget": ProjectConfig(key="widget", title="Widget", repos=["acme/widget"],
+                                    mission_file="missions/widget.md"),
+            "other": ProjectConfig(key="other", title="Other", repos=["acme/unrelated"],
+                                   mission_file="missions/other.md"),
+        },
+    )
+    _seed_plane(paths)
+    assert [p["project"] for p in build_brief(fleet, paths, "alex", NOW)["mission"]["projects"]] == [
+        "widget"]
+
+
 def test_mission_lists_the_bots_own_folder_project_without_a_mission_file(paths: Paths, tmp_path: Path):  # noqa: F811
     """The lead of a local team read "projects: []" at start-up (41-05)."""
     from claudlobby.config import derive_projects

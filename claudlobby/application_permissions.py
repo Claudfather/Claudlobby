@@ -54,7 +54,7 @@ def inspect_permission_notification(ctx, request_id, permission, decision):
 
 def decide_and_notify_permission(ctx, package, request_id, permission_id, *, decision,
                                  scope_sha256, reason, release_id=None, source_revision=None,
-                                 config_fingerprint=None, admit_read=None, admit_notification=None, resend=False):
+                                 config_fingerprint=None, admit_read=None, resend=False):
     """Canonical decision first, then one durable notice to its original requester.
 
     The caller holds runtime admission and authenticates the human. A replay or
@@ -84,8 +84,6 @@ def decide_and_notify_permission(ctx, package, request_id, permission_id, *, dec
                     or runtime and permission_runtime_fields(release_id=route.release_id,
                         source_revision=route.revision, config_fingerprint=route.config_fingerprint) != runtime):
                 raise ValueError("permission notification route changed")
-            if admit_notification is not None:
-                admit_notification()
             child, body = _notification(request_id, permission, decision)
             deliver_bound_message(route, body=body, request_id=child, kind="notice",
                                   caller_context=ctx, require_durable_request=True, emitter=PERMISSION_NOTICE_EMITTER)

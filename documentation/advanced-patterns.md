@@ -8,7 +8,7 @@ Two mechanics run through most of these patterns. Read them once here:
 
 - **Every bot runs on its own tmux server.** A bot's session lives on a *private* tmux server addressed by `-L <socket>`, where the socket name is the bot's `BOT_SERVICE` (also written to `bot.conf` as `TMUX_SOCKET`). One server's death drops only that bot, never the fleet. Use the canonical task, assignment, message, and report commands for work; Section 5 covers that model. Legacy lifecycle scripts that inspect or restart a pane must address its private socket.
 
-- **Several patterns below ship as library skills, not recipes.** Where a pattern is a real skill, add its name to a bot's `skills:` list in `fleet.yaml` and apply the reviewed change through the managed Git updater (see the [update guide](fleet-update-lifecycle.md#managed-git-delivery)). The compositor links `library/skills/<name>/` into that bot's `.claude/skills/<name>/`. Never hand-author a skill in a generated bot directory. For those patterns, this doc gives the *why*, the wiring and scheduling; the skill file itself owns the steps.
+- **Several patterns below ship as library skills, not recipes.** Where a pattern is a real skill, add its name to a bot's `skills:` list in `fleet.yaml` and apply the reviewed change through the managed Git updater (see the [update guide](fleet-update-lifecycle.md#managed-git-delivery)). The updater copies `library/skills/<name>/` into that bot's `.claude/skills/<name>/`. Never hand-author a skill in a generated bot directory. For those patterns, this doc gives the *why*, the wiring and scheduling; the skill file itself owns the steps.
 
 ---
 
@@ -236,7 +236,7 @@ The CLI identifies a trusted local caller by its OS account. Optional `--by`
 records provenance for an existing allowed actor; it does not grant that actor's
 authority. Local callers may assign work, but delivery requires the generated
 fleet manager, and linked worker reports require the assigned bot's context.
-The shipped Plane web UI is read-only. This CLI contract does not establish that
+The local reads (`claudlobby plane view`) are read-only. This CLI contract does not establish that
 an independently deployed integration has adopted it.
 
 ---
@@ -290,7 +290,7 @@ fleet:
     # label / schedule / enabled have sensible defaults
 ```
 
-On a timer, the no-LLM selector `claudlobby/_runtime_scripts/code-audit-sweep.sh` asks GitHub for the most recent issue on each repo carrying the staleness label (default `auto-audit`), picks the **stalest** repo (oldest newest-audit, or never audited), and dispatches `/code-audit-sweep <org/repo> <audit-type>` into the owner bot's session via `claudlobby/_runtime_scripts/bot-sweep-cron.sh`. The `code-audit-sweep` skill runs the corresponding `/claudna:<audit-type>` audit and **guarantees the `auto-audit` label on every issue it files**.
+On a timer, the no-LLM selector `claudlobby/_runtime_scripts/code-audit-sweep.sh` asks GitHub for the most recent issue on each repo carrying the staleness label (default `auto-audit`), picks the **stalest** repo (oldest newest-audit, or never audited), and dispatches `/code-audit-sweep <org/repo> <audit-type>` into the owner bot's session via `claudlobby/_runtime_scripts/bot-sweep-cron.sh`. The `code-audit-sweep` skill runs the corresponding audit (with clauDNA, `/claudna:audit <audit-type>`, or `/claudna:product-enhance` for that type) and **guarantees the `auto-audit` label on every issue it files**.
 
 The design's key property: **GitHub is the only ledger.** The labelled issues *are* the staleness record — an audit's own filed issues make its repo look "fresh" for the next run — so there's no local tracker file to maintain and nothing to drift out of sync. (Earlier guidance here described a hand-built `next-audit-target.py` + `audit-tracker.json`; that approach was replaced precisely because a local tracker drifts.)
 

@@ -16,16 +16,18 @@ import pytest
 
 from claudlobby import message_operations, operation_context
 from claudlobby.activation_state import ActivationError
+from claudlobby.caller_markers import ANY_FLEET_SETTING
 from claudlobby.command_result import CommandFailure
 from claudlobby.message_payload import MessagePayloadError
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.db import db_file
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.owner_access import AccessDenied, OwnerAccess, PrincipalRef, VerifiedReader
-from claudlobby.plane.owner_messages import OwnerMessages, _GENERATED_ENV
+from claudlobby.plane.owner_messages import OwnerMessages
 from claudlobby.request_queries import RequestNotFoundError
 from claudlobby.request_receipts import ReceiptConflict, RequestStore
 from claudlobby.recording_alerts import ChannelOutcome, RecordingAlertOutcome
+from tests.connected_session import connect, pair
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_task_read_cli import active  # noqa: F401
 from tests.test_message_write_cli import _human
@@ -41,12 +43,9 @@ def gateway(active, monkeypatch):  # noqa: F811
     ctx = operation_context.resolve_task_mutation_context(
         root=root, fleet="example", operator_alias="human:paired-owner", package=package)
     access = OwnerAccess.initialize(root)
-    principal = PrincipalRef("synthetic-verifier", "owner-001")
-    challenge = access.begin_pairing(principal)
-    owner = access.confirm_pairing(challenge.token, expected_principal=principal)
-    session = access.open_session(principal)
-    reader = VerifiedReader(principal, session.token)
-    adapter = OwnerMessages(root, package=package)
+    owner = pair(access)
+    _, reader, authorization = connect(access, owner)
+    adapter = OwnerMessages(root, package=package, authorization=authorization)
     options = dict(fleet="example", fleet_uid=ctx.fleet_uid,
                    recipient_uid=ctx.bots["worker"].uid, request_id=str(uuid4()))
     options["expected_grant"] = access.allow_messages(
@@ -101,7 +100,8 @@ def test_send_records_paired_actor_and_proves_receipt_then_recovers_without_rese
     assert output.data["transport"] == "submitted" and output.data["delivery"] == "received"
     assert output.data["integrity_verdict"] == "delivered"
     # Discard the response, recreate the adapter as after a server restart.
-    recovered = OwnerMessages(adapter.root, package=adapter.package).inspect(reader, **options)
+    recovered = OwnerMessages(adapter.root, package=adapter.package,
+                              authorization=adapter.access).inspect(reader, **options)
     assert recovered.request.message_id == output.data["message_id"]
     assert recovered.request.caller_uid == ctx.caller.uid
     assert recovered.receiver.integrity_verdict == "delivered"
@@ -114,7 +114,7 @@ def test_send_records_paired_actor_and_proves_receipt_then_recovers_without_rese
     with sqlite3.connect(db_file(adapter.root)) as conn:
         assert conn.execute("SELECT sender_uid, sender_alias FROM communications").fetchall() == [
             (ctx.caller.uid, "human:paired-owner")]
-    assert b"Review the example draft" not in adapter.access.path.read_bytes()
+    assert b"Review the example draft" not in adapter.access.access.path.read_bytes()
     stored = adapter.root / "state/requests" / ctx.fleet_uid / (options["request_id"] + ".json")
     assert b"Review the example draft" not in stored.read_bytes()
 
@@ -139,9 +139,9 @@ def test_invalid_authority_or_binding_has_no_effect(gateway, monkeypatch, failur
     adapter, reader, owner, ctx, options = gateway
     calls = native_receiver(monkeypatch)
     if failure == "ungranted":
-        adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+        adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
     elif failure == "expired":
-        adapter.access._clock = lambda: 9_000_000_000.0
+        adapter.access.access._clock = lambda: 9_000_000_000.0
     elif failure == "wrong_principal":
         reader = VerifiedReader(PrincipalRef("synthetic-verifier", "other-owner"), reader.token)
     elif failure == "wrong_fleet":
@@ -149,11 +149,11 @@ def test_invalid_authority_or_binding_has_no_effect(gateway, monkeypatch, failur
     elif failure == "wrong_recipient":
         options["recipient_uid"] = "actor_" + "f" * 32
     elif failure == "actor_rebound":
-        adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
-        adapter.access.allow_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid,
+        adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+        adapter.access.access.allow_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid,
                                       actor_uid="actor_" + "f" * 32, actor_alias=ctx.caller.alias)
     elif failure == "revoked":
-        adapter.access.revoke_owner(expected_revision=owner.revision)
+        adapter.access.access.revoke_owner(expected_revision=owner.revision)
     elif failure == "new_host":
         (adapter.root / "state/host-uid").write_text("host_" + "f" * 32 + "\n")
     elif failure == "unknown_fleet":
@@ -164,7 +164,7 @@ def test_invalid_authority_or_binding_has_no_effect(gateway, monkeypatch, failur
     assert not list((adapter.root / "state/requests").glob("*/*.json"))
 
 
-@pytest.mark.parametrize("carrier", _GENERATED_ENV)
+@pytest.mark.parametrize("carrier", (*ANY_FLEET_SETTING, "CLAUDLOBBY_ROOT", "CLAUDLOBBY_RELEASE_ID"))
 def test_generated_environment_never_overrides_owner(gateway, monkeypatch, carrier):
     adapter, reader, _, _, options = gateway
     calls = native_receiver(monkeypatch)
@@ -181,7 +181,7 @@ def test_revocation_during_route_lookup_refuses_dispatch(gateway, monkeypatch):
 
     def resolve(*a, **k):
         route = original(*a, **k)
-        adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+        adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
         return route
 
     monkeypatch.setattr(owner_messages, "resolve_message_route", resolve)
@@ -197,7 +197,7 @@ def test_request_read_requires_original_parties_and_current_grant(gateway, monke
     adapter.send(reader, **options, text="Synthetic body")
     with pytest.raises(AccessDenied, match="request_scope_mismatch"):
         adapter.inspect(reader, **{**options, "recipient_uid": ctx.bots["manager"].uid})
-    adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+    adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
     with pytest.raises(AccessDenied, match="messages_not_allowed"):
         adapter.inspect(reader, **options)
     assert len(calls) == 1
@@ -209,8 +209,8 @@ def test_rebound_human_cannot_read_previous_actors_request(gateway, monkeypatch)
     adapter.send(reader, **options, text="Original owner's work")
     other = operation_context.resolve_task_mutation_context(root=adapter.root, fleet="example",
                 operator_alias="human:other-actor", package=adapter.package)
-    adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
-    options["expected_grant"] = adapter.access.allow_messages(
+    adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+    options["expected_grant"] = adapter.access.access.allow_messages(
         expected_owner=owner, fleet_uid=ctx.fleet_uid,
         actor_uid=other.caller.uid, actor_alias=other.caller.alias)
     with pytest.raises(AccessDenied, match="request_scope_mismatch"):
@@ -228,8 +228,8 @@ def test_expected_grant_cannot_change_during_owner_operation(gateway, monkeypatc
         root=adapter.root, fleet="example", operator_alias="human:replacement", package=adapter.package)
 
     def regrant():
-        adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
-        adapter.access.allow_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid,
+        adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+        adapter.access.access.allow_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid,
                                       actor_uid=ctx.caller.uid if same_actor else other.caller.uid,
                                       actor_alias=ctx.caller.alias if same_actor else other.caller.alias)
 
@@ -281,12 +281,12 @@ def test_failure_outcome_is_withheld_when_authority_changes(gateway, monkeypatch
 
     def deliver(*a, **k):
         if change in {"revoke", "reallow"}:
-            adapter.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
+            adapter.access.access.revoke_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid)
             if change == "reallow":
-                adapter.access.allow_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid,
+                adapter.access.access.allow_messages(expected_owner=owner, fleet_uid=ctx.fleet_uid,
                                               actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
         elif change == "expire":
-            adapter.access._clock = lambda: 10**12
+            adapter.access.access._clock = lambda: 10**12
         raise outcome
 
     monkeypatch.setattr(owner_messages, "deliver_bound_message", deliver)
@@ -850,19 +850,16 @@ def _stored_receipt(adapter, ctx, request_id):
     return json.loads(path.read_bytes())
 
 
-def test_direct_session_and_computer_sends_record_no_provenance(gateway, monkeypatch):
+def test_a_send_from_the_computer_records_no_provenance(gateway, monkeypatch):
     from claudlobby.application_messages import deliver_bound_message
     from claudlobby.message_context import resolve_message_route
     from claudlobby.message_payload import MessageBody
-    adapter, reader, _, ctx, options = gateway
+    adapter, _, _, ctx, _ = gateway
     calls = native_receiver(monkeypatch)
-    adapter.send(reader, **options, text="Direct session example")
-    assert "provenance" not in _stored_receipt(adapter, ctx, options["request_id"])
-    assert adapter.inspect(reader, **options).request.provenance is None
     route = resolve_message_route("worker", root=adapter.root, fleet="example",
                                   package=adapter.package, caller_context=ctx)
     computer = str(uuid4())
     deliver_bound_message(route, body=MessageBody.from_input("Computer example"),
                           request_id=computer, caller_context=ctx)
     assert "provenance" not in _stored_receipt(adapter, ctx, computer)
-    assert len(calls) == 2
+    assert len(calls) == 1

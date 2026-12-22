@@ -17,6 +17,13 @@ for recording, standalone-shell, and census conventions.
 
 **`python3 bin/test-local.py [pytest args]` does all of the above for a few tests.** It exports this working tree, makes a Python 3.11 venv with uv, prepares resources, runs the named tests (or, when no argument names a test path, the test files changed against `origin/main`) with a scratch HOME/TMPDIR and the venv on `PATH`, and removes the export and venv afterwards. Run it unsandboxed. It runs only what you name. CI runs the full suite. For a before/after comparison, run it once at each commit.
 
+**Run `python3 bin/test-local.py --pins` before you push, with `origin/main` merged in.** It runs only the tests marked `pin`:
+exact lists and counts that an ordinary change has to refresh, such as the canary bots' expected
+files. A failure names the list and where its refresh steps are; the command never refreshes one.
+When a list that is not marked breaks a branch on CI, mark its test too, beside the test:
+`@pytest.mark.pin("<the list>", steps="<where>")`. The front-end samples are left out, because they
+take minutes.
+
 **Three things about the test suite that will otherwise cost you an hour.**
 
 *Run it unsandboxed — and do not diff sandboxed runs either.* `claudlobby/_runtime_scripts/` scripts call `mktemp -d`
@@ -52,7 +59,7 @@ the other two cannot** (#1035). Drop any one and a live hole reopens.
 
 | rc | situation | what the naive check did |
 |---|---|---|
-| 0 / 1 | passed / real failures | missed every failure — `addopts = "-rs"` **replaces** pytest's default `fE` reportchars (`-r` is store, not append), so no `FAILED` line is ever printed |
+| 0 / 1 | passed / real failures | missed every failure — `addopts` was `-rs` then (`-rsfE` now), which **replaced** pytest's default `fE` reportchars (`-r` is store, not append), so no `FAILED` line was ever printed |
 | 2 | collection error, suite aborted | printed `ERROR`, not `FAILED` — and the count line reads `1 error` rather than `N failed, M passed`, so counts do not catch this one either; the rc gate does |
 | 4 | bad path or flag | **invented a failure** — `ERROR: file or directory not found:` matches, so a typo in the *after* run fabricates a regression |
 | 5 | nothing collected | nothing to match — reads clean |
@@ -94,13 +101,14 @@ Redirect, read `$?`, then grep the file. Same `${PIPESTATUS[0]}` trap as
 exactly one CI lane, chosen by its markers (pinned by `tests/test_ci_lanes.py`). On a pull
 request, `test.yml` runs `-m "not quarantine and not harness"` on each supported platform, Linux
 with Python 3.10 and macOS with Python 3.11, in shards (below); a `harness` job runs the
-validation harness (`@pytest.mark.harness`) beside them, on Linux with Python 3.11 and on macOS;
+validation harness (`@pytest.mark.harness`) beside them, on Linux with Python 3.11 (in two
+shards behind a gate; below) and on macOS;
 the macOS jobs follow the PR rules below;
 and `quarantine.yml` runs every test marked `@pytest.mark.quarantine(issue=<N>)`. The `pytest`
 job runs the shards' selection on Linux with Python 3.11, on push to main only. The `[vault]`
 tests skip in the shards and in `pytest`, and run in conformance's `vault-tests`. Fix a flaky
 test when its cause is clear and small. Otherwise quarantine it: it leaves the required lanes
-(the shards, both `harness` jobs, `pytest`, conformance's `vault-tests`) but still runs on every
+(the shards, both platforms' harness, `pytest`, conformance's `vault-tests`) but still runs on every
 PR and push to main, in a check nothing should require. Collection refuses a quarantine that
 names no tracking issue. Never `--deselect` or `-k` a test out of a workflow: a node id that
 stops matching deselects nothing and says so nowhere. The suite still runs everything locally,
@@ -127,17 +135,18 @@ for how the check name interacts with branch rules.
 The `macos-on-draft` label requests macOS on any PR. Use it when you want macOS coverage on a
 docs-only PR or on a long-lived draft that other PRs merge into. A fresh workflow event, such as
 a push, picks up label changes. Re-running an older run uses its original draft flag and labels
-and can cancel a newer run in the same concurrency group. When you merge a PR whose run is still
-going, cancel the PR run to free its macOS slots. A full run needs three of the account's
+and can cancel a newer run in the same concurrency group. Merging or closing a PR cancels
+what is left of its run (`stop-tests-on-close.yml`), which frees its macOS slots. GitHub starts no such
+workflow for a PR with a merge conflict, so cancel that run by hand when you close one. A full run needs three of the account's
 five slots (two shards and `harness-macos`). When macOS ran on every PR push, the median runner wait was 19 minutes across 14 runs
 (2026-11-21).
 
 **CI's shards.** Linux's suite runs in `TEST_SPLITS` (four) shard jobs (`test.yml`),
 `supported (ubuntu-latest, py3.10) shard 1` to `shard 4`, and macOS's in `MACOS_TEST_SPLITS` (two),
-`supported (macos-latest, py3.11) shard 1` and `shard 2`. A macOS shard runs three tests at a time
-(pytest-xdist, `-n 3`, with a short `--basetemp` because xdist's nested worker directories push
-Unix socket paths past macOS's 104-byte limit); nothing else passes `-n`, so local runs and
-Linux stay serial. pytest-split
+`supported (macos-latest, py3.11) shard 1` and `shard 2`. A shard runs one test per core of its
+runner at a time (pytest-xdist: `-n 4` on Linux, `-n 3` on macOS, with a short `--basetemp` because
+xdist's nested worker directories push Unix socket paths past macOS's 104-byte limit); nothing
+else passes `-n`, so local runs stay serial. pytest-split
 hands each shard a share by the recorded times in `.test_durations`. Each shard first lists the
 whole suite it collected, in the step and environment it runs it in. The platform's gate job
 carries its check name, `supported (ubuntu-latest, py3.10)` or `supported (macos-latest,
@@ -150,10 +159,15 @@ uuid, the time) needs explicit `ids=`, or the shards' listings disagree. To run 
 ran, with the `dev` extra installed: `PYTHONHASHSEED=0 pytest -m "not quarantine and not
 harness" --splits 4 --group 3 --splitting-algorithm least_duration`.
 
+The Linux harness runs the same way, in `HARNESS_SPLITS` (two) jobs, `harness shard 1` and `shard 2`,
+behind a gate named `harness`. Each runs one test at a time on a runner of its own, because the
+canaries on one computer share its systemd user manager and can disturb one another. The two share
+the tests by count: `.test_durations` holds none of them. The macOS harness is still one job.
+
 **Refreshing `.test_durations`.** A test missing from it gets the average time, so stale times
 make the shards uneven but never skip a test. The file's times are macOS's, from before
-the macOS shards ran under xdist (which cannot store times). The artifact now holds the Linux
-shards' times, which put tests that are quick on Linux but slow on macOS into one macOS shard,
+the macOS shards ran under xdist (which cannot store times). The artifact now holds the times in the
+Linux shards' JUnit reports, which put tests that are quick on Linux but slow on macOS into one macOS shard,
 so refresh only when a shard is a long way behind. Judge drift over several green runs, not one:
 runner speed alone moves a shard a long way (with the same tests, one macOS shard took 10
 minutes in one run and 16 in the next). When the macOS shards stay more than about a quarter

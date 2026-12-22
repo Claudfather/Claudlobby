@@ -28,6 +28,8 @@ The operator gate (the `authorize` stage) comes first, before any new operation 
 
 A refusal before consent stops nothing. When the candidate's `render` or `prepare` stage refuses before the operation is finalized, `status` shows `phase: prepare`, a `stage_error` naming that stage and no `job_dispatch`. Fix the cause, then run `host update continue`: the updater retires that unconsented candidate render and renders again from current inputs, for the same request and target. Another target still waits for this one. Once the operation is finalized, bound to its job or dispatched, its render is the operation's consent, and continuing never replaces it.
 
+Between `render` and `prepare`, while every bot still runs, the `connectors` stage installs the pinned connector copies the rendered teams need, with the new version's own code and the installer of `host cache warm`. It finds npm and uv on the daily job's `PATH`, and while it works `apply` says how many copies are left. An `apply` that ends early, such as with its closed terminal, takes the stage and its installer with it, and `host update continue` goes on. `update.connectors` in `status`, and in what `apply` prints, names each copy: `present`, `installed`, or why it is missing, and `apply` prints one line for each missing one. A copy's reason goes through the updater's redaction before it is kept or printed. A copy that fails never stops the update. One that hits the 1,200 s limit is stopped with everything it started, and the copies after it still install. Its servers start through npx or uvx until the daily `connector-copies` job, or `host cache warm`, installs it; `host doctor` names it, with the update's reason. After a download the candidate renders again, so an input that changed meanwhile is taken as it is now. `host update continue` skips a finished copy. `step` in place of a copy's name means that the stage itself could not run, as with a target older than the stage. These rows say what that update came to and never make it read as failed; `host doctor` says what is missing now. Reviewed mission and project edits skip the stage. Nothing is agreed yet at that point: when `prepare` then refuses, the copies stay for the next try.
+
 A team start on a computer started with no team is an addition (`addition_scope` in the record). The operator gate admits it first. It checks the committed configuration against the plan the person approved, writes its record, then the team file (a hidden temporary file beside it, then linked into an empty place, never over a file already there), then an unfinalized render, which it checks against the plan: the team file's bytes, the installed revision and the host settings file as that render read it (the updater reads it itself). Only then is it finalized and dispatched. A start that stops before it is finalized never blocks the computer: the next `host update apply` or `continue`, start or team start, once the operator gate admits it, first clears it, retiring its render, removing its candidate checkout (by force when a hard stop left it part made), removing the team file when its bytes are still the approved ones, then dropping the record. A team file whose bytes changed is never deleted: it is renamed beside itself to `fleet.yaml.set-aside-REQUEST_ID`, so renders go on, and the entry prints where it was kept. A finalized addition is consented, because only an approved team start finalizes one, after its render matched its plan: its team start dispatches it by its request id, and a plain `continue` dispatches it too, while `continue --expected-request` and `apply` refuse it. Once dispatched, it is continued like any update.
 
 A refusal that the candidate removes native consumers names the units it would remove. If a listed unit is a host job, it may be armed only by this computer's host policy, which leaves the candidate when `CLAUDLOBBY_HOST_SYSTEM_YAML` does not name that file ([host overrides](system-yaml-schema.md)). The stable CLI of a browser-set-up installation names its own family's `host-policy/system.yaml` when the variable is unset, as its units do; an explicit variable wins.
@@ -172,23 +174,21 @@ the earlier status protocol until they opt in.
 
 ### Change a team or member mission
 
-1. In the enrolled owner Plane, select a launched team and open **Team settings**. A workspace
-   opened from the website shows no Team settings: the website's road carries no instruction
-   edit. Choose **Whole team** for the mission shared by every member, or choose any member,
+1. Choose the whole team, for the mission shared by every member, or any one member,
    including a manager. The list comes from the team's host declaration.
    On the host, `claudlobby --fleet sample config mission read --team --json` shows the shared
    mission and available targets. Use your team's name in place of `sample`. To edit one member,
    replace `--team` with `--bot MEMBER_NAME` on read, preview and recompose. Older commands
    without a selector still address the engineer when present. Otherwise a read lists the
    available targets and the shared mission. Choose the target explicitly before writing.
-2. Enter the proposed mission and choose **Preview**. Check the old and new text, the bots
+2. Preview the proposed mission. Check the old and new text, the bots
    whose instructions change on restart, and the enrolled bots the host update may pause
-   and restore. Closing the preview leaves the declaration and the running fleet alone.
-   For the same preview on the host, run
+   and restore. A preview leaves the declaration and the running fleet alone.
+   Run
    `claudlobby --fleet sample config mission preview --team --mission "Review sample results" --json`.
-3. Choose **Recompose** to accept that review. A persistent foreground `host owner serve`
+3. Recompose to accept that review. A persistent foreground `host owner serve`
    holds the runtime open. Stop that server before using the CLI to preview and recompose,
-   or use the enrolled owner service. In the CLI, pass the same text and the two values
+   or use the enrolled owner service. Pass the same text and the two values
    returned in the preview’s `data` object.
 
    ```sh
@@ -197,44 +197,24 @@ the earlier status protocol until they opt in.
    claudlobby --fleet sample config mission status --request-id "$request_id" --json
    ```
 
-   Preview and accept through the same authorized session or CLI. If the host reports a
-   later edit or a change in approval, reopen the field and review the current values
-   before applying. Reopen Team settings in the same browser, team, and workspace to
-   retrieve the original operation. Reapproving the same paired owner and actor in that
-   workspace preserves access to its receipts. A `refused` receipt is final. Resolve the
+   If the host reports a later edit, read again and review the current values
+   before applying. A `refused` receipt is final. Resolve the
    reported edit and start a fresh preview.
-   **Check operation status** reads its phase and publication result. The CLI accepts
+   `config mission status` reads its phase and publication result, and accepts
    the same operation ID during cutover.
 4. After the host reports `done` and `config_committed` with no failed stage or health errors,
-   reopen the field. In a canary, compare the authored declaration with its pre-edit copy
+   read the mission again. In a canary, compare the authored declaration with its pre-edit copy
    and inspect the published `CLAUDE.md` for each member listed in the preview. A shared mission
    reaches every member on their next session. A personal mission changes only that member's
    instructions. The manager's longer charter in `mission_file` stays intact.
 
-Mission editing is available on the local Plane served by the computer itself and on the
-command line (`claudlobby config mission ...`). The website's connections, both the HTTPS
-connection and the SSH carrier, accept messages and reads only: they refuse every
-`mission-*` operation with 403 even when a grant exists, until the workspace carries
-instruction edits as runs the person confirms one at a time.
+Mission editing is available on the command line (`claudlobby config mission ...`). The
+website's connections, both the HTTPS connection and the SSH carrier, refuse every
+`mission-*` operation with 403, until the workspace carries instruction edits as runs the
+person confirms one at a time.
 
-For the local Plane, pair the owner and grant mission editing for the team at the host terminal:
-
-```sh
-claudlobby host owner allow-mission --target-fleet sample --actor human:sample
-```
-
-Use an existing human actor, or add `--register-actor` to review first-contact registration.
-`host owner status` lists the grant and fleet UID. Renew an older engineer-only grant with
-the same approval command to enable all missions. This retires earlier previews. To withdraw it, run
-`claudlobby host owner revoke-mission --fleet-uid "$fleet_uid"`.
-
-The local Plane offers four operations: `mission-read`, `mission-preview`,
-`mission-recompose` and `mission-status`. Open the picker with a read targeting `team`. A full
-grant returns the shared mission and available `targets`. Send the same `target` (`team` or
-`bot:MEMBER_NAME`) on read, preview and recompose. A member named `team` is distinct from the
-shared mission. A read without a selector keeps the original engineer response. If initial
-discovery is denied, the form tries that legacy read for owners with an older grant. It never
-retries a write with a different target. Status takes only the room and original request ID.
+`claudlobby host owner allow-mission` and `revoke-mission` keep a paired person's mission
+grant, and `host owner status` lists it. No connection uses that grant yet.
 
 ### While an update runs
 
@@ -246,7 +226,7 @@ Once an update is prepared, its fence turns new native starts away, and the upda
 - **A drift found at the stop says what clears it.** A timer, or a service that is not a bot, that has only gone down to inactive since the update was prepared passes (a timer that has failed, too), and the restore brings it back as it was frozen. Any other drift refuses with `native state drifted before stop: KEY was "SAVED" when this update was prepared and reads "OBSERVED" now.`, then the step that clears it and `then run claudlobby host update continue`. On Linux the step is a `systemctl --user` command (`enable`, `disable`, `disable --runtime`, `unmask`, `unmask --runtime`, `reset-failed` or `stop`) where one is known to work under the fence; otherwise it is `Put KEY back to "SAVED"`. A bot whose unit read active when the update was prepared and no longer does cannot start under the fence, and its refusal says no command clears it (#2743).
 - **A bot whose session is gone no longer stops the update.** At the stop, a bot frozen running is marked `session_gone` when no tmux server listens on its private socket, that is, the path is missing or an owned socket refuses a connection, and the session read does not find it ready. The stop takes no checkpoint from it and stops it as it stops any bot, the quiet check accepts it, and the restore starts it, running, as it was frozen. A socket that still accepts a connection, or cannot be read, leaves the bot its checkpoint as before, and a session read that fails refuses. A bot whose unit has gone down still meets the drift refusal above (#2744).
 - **The owner service is away for the least time.** Among the services that are not bots or schedules, the update stops the owner service (`plane-owner`, the server behind the workspace chat) last before the recorder, and restores it first after the recorder. The order is a hint, never an authority: every consumer is still proved quiet before the cutover. The workspace view keeps the chat it last read and says the team is restarting while it checks the connection again by itself.
-- **A stage stops only when its units stop finishing.** Quiesce and restore run for as long as units keep finishing. 1,200 s with none finished stops the stage: `stage_error` ends `interrupted: no unit finished within 1200 s; the stage process was stopped`, and the job's notice says so. A unit that records a restore error has not finished. Every other stage stops after 1,200 s in all. Either way, continue the same operation (#2740).
+- **A stage stops only when its units stop finishing.** Quiesce and restore run for as long as units keep finishing. 1,200 s with none finished stops the stage: `stage_error` ends `interrupted: no unit finished within 1200 s; the stage process was stopped`, and the job's notice says so. A unit that records a restore error has not finished. The `connectors` stage counts finished connector copies the same way. Every other stage stops after 1,200 s in all. Either way, continue the same operation (#2740).
 
 The update that installs these changes still behaves as before: a job run keeps the coordinator it started with, its stop runs from the previous checkout, and its fenced jobs run the old launcher until its publish stage installs the new one. If its restore is cut at 900 s, `host update continue` finishes it under the new coordinator. The next update is the first to skip ticks, wait for readers, name what clears a drift, stop a bot whose session is gone, and count units.
 
@@ -273,7 +253,7 @@ to another request. Earlier requests have no retained history in this view.
 
 ### Converting an existing sealed host
 
-Conversion is a one-time mode of the same updater, not a second activation service. It requires a separately prepared managed installation bound to the existing data root; do not run first-fleet initialization against that root. From its stable CLI, prepare the exact conversion without stopping consumers:
+Conversion is a one-time mode of the same updater, not a second activation service. It requires a separately prepared managed installation bound to the existing data root; do not run first-fleet initialization against that root. The target must have the same jobs as the sealed release: conversion refuses one that adds a job. `connector-copies` is such a job, so convert to a version from before it first, then update as usual. From the managed installation's stable CLI, prepare the exact conversion without stopping consumers:
 
 ```bash
 "$CLI" --root "$DATA" host update apply FULL_COMMIT --convert-sealed --prepare-only --json
@@ -324,7 +304,7 @@ correctly from that row ran `generate` across a live estate without a canary (#1
 | **Composed instructions** (`CLAUDE.md`, `bot.conf` env) | **once, at session start** | **no** — arrives at the next restart | yes | Git configuration update |
 | **Composed MCP config** (`.mcp.json`) | **once, at session start** | **no** — servers are bound at startup | yes | Git configuration update |
 | **Repo `CLAUDE.md`** (project instructions) | once, at session start | no | yes | a project checkout update (separate from the managed installation) |
-| **Composed skills** (`.claude/skills/` symlinks) | **on demand, per use** | **YES — live the instant the symlink lands** | yes | Git configuration update |
+| **Composed skills** (`.claude/skills/` copies) | **on demand, per use** | **YES — live the instant the file lands** | yes | Git configuration update |
 | **Hook script** (`claudlobby/_runtime_scripts/*.sh` wired via `PreToolUse` etc.) | on demand, per call | yes — at the next tool call | yes | Git update (framework source) |
 | **Composed permissions** (`settings.local.json`) | **reads: not during a turn. enforcement: on demand, per tool call — see below** | **YES for enforcement — live if rewritten during a session. NO for reads** | yes | Git configuration update |
 
@@ -640,19 +620,10 @@ running `generate` across a live estate without a canary (#1310).
 
 **Hook script — no canary *window*.** One pull and it is live on every bot at its
 next tool call, so staging cannot be applied *around* the change; it has to be
-built *into* it, via a dormant flag. Two precedents exist — cited rather than
-generalised, because copyable beats abstract. `claudlobby/_runtime_scripts/spin-down-bot.sh:22-27` states
-the problem, the solution and the procedure:
-
-> `DEFAULT 0 (dormant): the flags above still parse and the teardown is
-> unchanged, but no ledger row is written. claudlobby/_runtime_scripts/ is a shared install, so this is
-> what keeps a root-pull from making new behavior live on a destructive door
-> without a canary. Arm per fleet in fleet.yaml `env:`, canary on a throwaway
-> first.`
+built *into* it, via a dormant flag.
 
 The digest hook retired in #2145 P3. Its model-spending switches now live in
-`claudna:` composition and take effect at the next session open. The spindown
-receipt remains a session-door example; switch carriers are in `host doctor --switches`.
+`claudna:` composition and take effect at the next session open. Switch carriers are in `host doctor --switches`.
 
 A stronger form of this row — "no staging by construction" — was proposed,
 refuted and retracted within the hour (#1078). The surviving claim is about
@@ -728,15 +699,12 @@ one stamp, `FLEET_MANIFEST_SHA256`, and nothing volatile, because `diff`
 compares `bot.conf` as exact text and a timestamp there would read as permanent
 drift on every bot.
 
-Two rungs read that record:
+One rung reads that record:
 
 - `claudlobby --fleet <name> host doctor` → `manifest-provenance`: **warns** when the
   manifest on disk differs from what the running fleet was composed from, and
-  names the restart step above.
-- `claudlobby --fleet <name> config diff` prints one line first: `manifest: unchanged
-  since compose (<when>)`, or `manifest: CHANGED`. Without it, a diff body
-  cannot say whether the *runtime* drifted or the *inputs* moved — they look
-  identical.
+  names the restart step above. (`config diff` does not read it: it compares
+  the owned generated outputs with the disk and says nothing about the inputs.)
 
 `generate` also warns, loudly, when it composes from a checkout that is
 mid-operation or off its default branch: those are the two states in which the
@@ -757,8 +725,8 @@ that state is still present when `generate` runs**:
 | vault wedges → `generate` runs → operator investigates | **Yes.** The compose is flagged `interrupted` / off-branch, and `doctor` says so afterwards. This is the shape of the outage this exists for — that stopped rebase persisted for twelve days, so every compose in the window is flagged. |
 | vault wedges → operator repairs it (`git rebase --abort` is the reflex) → `generate` runs | **No.** The clean compose records a clean state, overwrites the evidence, and a still-wrong manifest is indistinguishable from a legitimate edit. |
 
-**What still answers after that window** is the change attribution `doctor` and
-`diff` print when the manifest has moved, which asks the tree as it is *now*:
+**What still answers after that window** is the change attribution `doctor`
+prints when the manifest has moved, which asks the tree as it is *now*:
 
 - *"the input is modified in the working tree"* — an uncommitted local edit.
 - *"the input matches its committed state"* — the content arrived **through
@@ -771,6 +739,10 @@ reader go and look instead of trusting a word.
 A durable per-generate trail would close the second row and is **not** built
 here — tracked as #1732.
 
+## Daily connector download
+
+The `connector-copies` job runs `host cache warm` for its fleet at `03:45`, one minute later for each fleet before its own on the host. It downloads what a managed update could not install, and the npx or uvx cache of a server with no pinned copy. It holds neither the reload's lock nor the installation's runtime lock, so a download that never ends holds up no reload and no update, and an update's `quiesce` stops it like any other job. A copy that fails makes the job fail, which the failed-unit alerts report. While it runs, `state/connector-copies.inflight/<fleet>` names the package it is at, and `fleet-pulse` raises `connector_copies_stuck` when a day later it is still at the same one.
+
 ## Mechanism 1 — daily selected-fleet plugin refresh
 
 The `reload-fleet` timer calls the installation's `claudlobby fleet reload` at `03:30`, one minute later for each fleet before its own on the host (`slot: true` in `claudlobby/system.yaml`), so no two fleets' reloads start in the same second. The public command uses the committed configuration’s fleet roster and plugin list, then calls the packaged `claudlobby/_runtime_scripts/reload-fleet.sh` owner.
@@ -781,11 +753,11 @@ The `reload-fleet` timer calls the installation's `claudlobby fleet reload` at `
 
 The timer never composes or enrolls native units. Changes to authored configuration, composed skills, or native enrollment go through the same managed Git updater.
 
-Every step is announced in `state/reload-fleet.log` before it runs (`reload-fleet[<fleet>] pid N step: …`), and its output streams there as it runs. A run killed or aborted mid-step raises `reload_failed` naming the step: at once on SIGTERM, SIGINT or SIGHUP, from its EXIT trap, and at the next run for a SIGKILL, which runs no trap (each run keeps a record under `state/reload-fleet.inflight/` until it ends).
+Every step is announced in `state/reload-fleet.log` before it runs (`reload-fleet[<fleet>] pid N step: …`), and its output streams there as it runs. A run killed or aborted mid-step raises `reload_failed` naming the step: at once on SIGTERM, SIGINT or SIGHUP, from its EXIT trap, and at the next run for a SIGKILL, which runs no trap (each run keeps a record under `state/reload-fleet.inflight/` until it ends). `fleet-pulse` raises `reload_failed` for a run still at one step a day later.
 
 Activation is consolidated in `claudlobby/_runtime_scripts/keepalive.sh`: on its next idle-classification tick (each watchdog pass), if `data/.reload-pending` exists, keepalive sends `/reload-plugins` then `/reload-skills` and clears the marker. A bot mid-task is never interrupted by *this* path, and there's no separate broadcaster racing the idle check. Convergence lag is bounded by the keepalive tick interval (on the order of a minute), which is immaterial for a daily reload.
 
-> **The idle gate does not cover composed skill symlinks.** A Git configuration update that replaces a skill symlink makes it visible on demand immediately, even while a bot is busy. This timer no longer writes those symlinks.
+> **The idle gate does not cover composed skill symlinks or copies.** A Git configuration update that replaces a skill's copy makes it visible on demand immediately, even while a bot is busy. This timer no longer writes those files.
 >
 > The idle gate covers the plugin-cache refresh. Whether `/reload-skills` is required for another purpose has not been established.
 
@@ -863,7 +835,7 @@ has confirmed the new UUID. Every fresh UUID, this one included, first submits
 `SESSION_RESUME_COMMAND` when the handoff is under `RESUME_MAX_AGE_S` (86400 s)
 old, then the authored startup prompt. The handoff is the one the replaced
 session saved (the renewal records which session it replaced): its own
-`R/sessions/<native session ID>/handoff.md` when it has one, else
+`R/sessions/<native session ID>/handoff.md` (R is the bot's `CLAUDNA_STATE_DIR`, `<bot dir>/data/claudna`) when it has one, else
 `.claude/session.md`. A self restart into a fresh
 session also requires a handoff under 300 s old, when it is requested and again
 after the idle wait. If the unit restart fails after the new UUID is retained,
@@ -926,7 +898,7 @@ Full design history, decision forks, and rationale: `documentation/plans/archive
 ### Stop one supported job without a rollout
 
 From an operator shell, `host supervision stop --host-job plane-daemon --json`
-stops and de-enrolls this installation's committed recorder. For a selected
+stops and de-enrolls this installation's committed recorder (`--host-job plane-owner` is the only other host job it accepts). For a selected
 fleet, use `--fleet FLEET host supervision stop --fleet-job NAME --json`, where
 NAME is `keepalive`, `fleet-pulse` or `log-rotation`. Include the stable
 installation CLI and explicit `--root DATA` as for other lifecycle commands.
