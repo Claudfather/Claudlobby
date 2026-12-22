@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -44,7 +45,7 @@ NPM_INSTALL_FLAGS = ("--no-audit", "--no-fund")
 _INSTALLER_VARS = frozenset(
     "PATH HOME USER LOGNAME SHELL TMPDIR LANG TZ "
     "HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy "
-    "SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS".split()
+    "SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS NODE_USE_SYSTEM_CA NODE_OPTIONS".split()
 )
 _INSTALLER_VAR_PREFIXES = ("LC_", "XDG_", "npm_config_", "NPM_CONFIG_", "UV_")
 
@@ -129,19 +130,36 @@ def launcher(paths: Paths):
     return mod
 
 
+#: How the lines that say why an install failed begin: npm's (whose last line
+#: only names its log), and uv's.
+_REASONS = ("npm error", "npm ERR!", "error:", "╰─▶", "hint:")
+
+
 class InstallerMissing(RuntimeError):
     """npm, npx, uv or uvx, named by the message, is not on this computer."""
 
 
-def installer_env() -> dict[str, str]:
+def _npmrc_vars() -> set[str]:
+    """The variables the user's own ``.npmrc`` names as ``${NAME}``, such as a
+    private registry's token: npm reads them itself, so they are its settings."""
+    path = os.environ.get("npm_config_userconfig") or Path.home() / ".npmrc"
+    try:
+        return set(re.findall(r"\$\{(\w+)\??\}", Path(path).read_text()))
+    except (OSError, UnicodeDecodeError):
+        return set()
+
+
+def installer_env(program: str) -> dict[str, str]:
     """The environment every npm, npx, uv and uvx child gets: what it needs to
     run and reach its registry, and npm's and uv's own settings. An allow-list,
     so any other variable, a connector's key included, stays out by default."""
-    return {
+    names = _INSTALLER_VARS | (_npmrc_vars() if program in ("npm", "npx") else set())
+    kept = {
         name: value
         for name, value in os.environ.items()
-        if name in _INSTALLER_VARS or name.startswith(_INSTALLER_VAR_PREFIXES)
+        if name in names or name.startswith(_INSTALLER_VAR_PREFIXES)
     }
+    return {**kept, "UV_NO_WRAP": "1"}  # uv then gives its reason on one line
 
 
 def _run(argv: list[str], what: str, cwd: Path | None = None) -> str:
@@ -156,7 +174,7 @@ def _run(argv: list[str], what: str, cwd: Path | None = None) -> str:
             capture_output=True,
             text=True,
             cwd=cwd,
-            env=installer_env(),
+            env=installer_env(argv[0]),
         )
     except FileNotFoundError as exc:
         raise InstallerMissing(argv[0]) from exc
@@ -164,9 +182,7 @@ def _run(argv: list[str], what: str, cwd: Path | None = None) -> str:
         return f"{what} could not run: {exc}"
     if proc.returncode != 0:
         lines = [t for t in map(str.strip, (proc.stderr or proc.stdout or "").splitlines()) if t]
-        # npm says why in its first lines, and its last only names its log. uv ends with why.
-        npm = [t for t in lines if t.startswith(("npm error", "npm ERR!"))]
-        said = npm[:2] or lines[-1:]
+        said = [t for t in lines if t.startswith(_REASONS)][:2] or lines[-1:]
         return f"{what} exited {proc.returncode}: {'; '.join(said) or '(no output)'}"
     return ""
 

@@ -169,11 +169,12 @@ def _probe(argv: list[str]) -> tuple[str, str]:
     try:
         proc = subprocess.run(
             argv,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=PROBE_TIMEOUT_S,
             check=False,
-            env=installer_env(),
+            env=installer_env(runtime),
         )
     except FileNotFoundError:
         return UNCHECKED, f"{runtime} is not installed on this host"

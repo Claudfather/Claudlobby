@@ -26,7 +26,7 @@ LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$LIB_DIR/lib-common.sh"
 install_error_trap ""
 
-NPX_CACHE="${NPX_CACHE_DIR:-$HOME/.npm/_npx}"
+NPX_CACHE="${NPX_CACHE_DIR:-${npm_config_cache:-$HOME/.npm}/_npx}"
 
 # Parse --fleet arg
 FLEET=""
@@ -55,6 +55,11 @@ for _f in "$BOTS_DIR"/*/.mcp.json; do
     bot_in_fleet "${_b##*/}" "$_declared" || continue
     COMPOSED+=("$_f")
 done
+
+if [ ${#COMPOSED[@]} -eq 0 ]; then
+    echo "check-npx-cache: no bot here has a composed .mcp.json, so there is nothing to check"
+    exit 0
+fi
 
 # One question to the launcher, which answers by its own rules, so this probe
 # holds no copy of them. Rows are `copy<TAB><pin>` for a missing copy, and

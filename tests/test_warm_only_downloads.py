@@ -152,6 +152,19 @@ def test_the_validate_probe_gives_npx_no_key_either(fleet: Path, installers: Sta
     _only_its_own(call, settings)
 
 
+def test_npm_gets_the_variables_its_own_settings_file_names(fleet: Path, installers: StandIns):
+    npmrc = installers.base / "npmrc"
+    npmrc.write_text("//registry.example.invalid/:_authToken=${CORP_TOKEN}\ncafile=${CORP_CA?}\n")
+    corp = {"CORP_TOKEN": "corp-token", "CORP_CA": "/corp/ca.pem"}
+    with mock.patch.dict(os.environ, {**SHELL_KEYS, **corp, "PATH": installers.path,
+                                      "UV_CACHE_DIR": str(installers.base / "uvcache"),
+                                      "npm_config_userconfig": str(npmrc)}):
+        assert cmd_warm_cache(warm_cache_args(fleet)) == 0
+    for call in installers.seen():
+        reads_npmrc = call["argv"][0] in ("npm", "npx")
+        _only_its_own(call, corp if reads_npmrc else dict.fromkeys(corp))
+
+
 # --- a warm satisfies the check ----------------------------------------------------
 
 
@@ -196,9 +209,23 @@ def test_a_warm_downloads_what_the_cache_check_counts(fleet: Path, installers: S
       "npm error 404 Note that you can also install from a tarball",
       "npm error A complete log of this run can be found in: /x/debug-0.log"),
      "npm error code E404; npm error 404 Not Found - GET https://registry.npmjs.org/ghost-mcp"),
-    (("Using CPython 3.12", "  x No solution found when resolving dependencies:",
-      "  `-> Because ghost was not found in the package registry, it cannot be used."),
-     "`-> Because ghost was not found in the package registry, it cannot be used."),
+    # uv 0.11.7's own words, with UV_NO_WRAP=1.
+    (("Using Python 3.14.4 environment at: /x/v", "  × No solution found when resolving dependencies:",
+      "  ╰─▶ Because ghost was not found in the package registry and you require ghost==1.0, we can "
+      "conclude that your requirements are unsatisfiable."),
+     "╰─▶ Because ghost was not found in the package registry and you require ghost==1.0, we can "
+     "conclude that your requirements are unsatisfiable."),
+    (("  × No solution found when resolving dependencies:",
+      "  ╰─▶ Because there is no version of hass-mcp==0.6.0 and you require hass-mcp==0.6.0, we can "
+      "conclude that your requirements are unsatisfiable.", "",
+      "      hint: `hass-mcp` was filtered by `exclude-newer` to only include packages uploaded before "
+      "2020-01-01T23:59:59Z."),
+     "╰─▶ Because there is no version of hass-mcp==0.6.0 and you require hass-mcp==0.6.0, we can "
+     "conclude that your requirements are unsatisfiable.; hint: `hass-mcp` was filtered by "
+     "`exclude-newer` to only include packages uploaded before 2020-01-01T23:59:59Z."),
+    (("error: Failed to fetch: `http://127.0.0.1:9/simple/x/`", "  Caused by: tcp connect error"),
+     "error: Failed to fetch: `http://127.0.0.1:9/simple/x/`"),
+    (("something else", "went wrong"), "went wrong"),
     ((), "(no output)"),
 ])
 def test_a_failed_download_says_why(printed, said):
