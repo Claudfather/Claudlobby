@@ -403,6 +403,21 @@ def test_the_linux_311_lane_runs_on_main_only():
     assert set(others.values()) <= {None, "always()"}, others
 
 
+def _remove_base(base):
+    """Remove a real step's --basetemp, and nothing that only might be one."""
+    if base.parent == Path("/tmp") and base.name.startswith("pt."):
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def _remove_scratch(scratch, tmp_path):
+    """Remove a real step's scratch tree, which macOS's mktemp makes outside tmp_path."""
+    made = ["cache", "config", "data", "home", "state", "tmp"]
+    if (scratch.is_dir() and not scratch.is_relative_to(tmp_path)
+            and scratch.name.startswith("tmp.")
+            and sorted(child.name for child in scratch.iterdir()) == made):
+        shutil.rmtree(scratch)
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root deletes from a read-only directory")
 @pytest.mark.parametrize("fake_rc,locks,step_rc", [(0, False, 0), (0, True, 1), (3, True, 3)])
 def test_the_linux_311_lane_fails_on_files_it_cannot_delete(tmp_path, fake_rc, locks, step_rc):
@@ -415,19 +430,22 @@ def test_the_linux_311_lane_fails_on_files_it_cannot_delete(tmp_path, fake_rc, l
     fake.parent.mkdir(parents=True)
     fake.write_text(
         "#!/bin/bash\n"
-        'while [ "$1" != --basetemp ]; do shift; done\n'
-        f'echo "$2" > "{tmp_path}/base"; mkdir -p "$2/popen-gw0/left"; touch "$2/popen-gw0/left/file"\n'
+        'while [ "$1" != --basetemp ]; do [ $# -gt 0 ] || exit 9; shift; done\n'
+        f'printf "%s\\n" "$2" "$HOME" > "{tmp_path}/made"; mkdir -p "$2/popen-gw0/left"; touch "$2/popen-gw0/left/file"\n'
         + ('chmod 500 "$2/popen-gw0/left"\n' if locks else "") + f"exit {fake_rc}\n")
     fake.chmod(0o755)
     try:
         proc = subprocess.run(["bash", "-e", "-c", run], cwd=tmp_path, capture_output=True, text=True,
-                              env={"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path), "TEST_WORKERS": "4"})
+                              env={"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path), "TEST_WORKERS": "4"}, timeout=60)
     finally:
-        base = Path((tmp_path / "base").read_text().strip())
-        left = base.exists()
-        if left:
-            (base / "popen-gw0/left").chmod(0o700)
-            shutil.rmtree(base)
+        left = False
+        if (tmp_path / "made").exists():  # the stand-in ran
+            base, home = map(Path, (tmp_path / "made").read_text().splitlines())
+            left = (base / "popen-gw0/left").is_dir()
+            if left:
+                (base / "popen-gw0/left").chmod(0o700)
+            _remove_base(base)
+            _remove_scratch(home.parent, tmp_path)
     assert proc.returncode == step_rc, proc.stdout + proc.stderr
     assert (tmp_path / "pytest.rc").read_text().strip() == str(step_rc)
     assert left is (step_rc != 0)
@@ -785,14 +803,8 @@ def test_a_shard_step_lists_and_runs_its_suite_in_one_environment(
             assert (tmp_path / "collected.txt").read_text() == listing.split("\n\n")[0] + "\n"
     finally:
         if ran is not None and "--basetemp" in ran["argv"]:
-            base = Path(ran["argv"][ran["argv"].index("--basetemp") + 1])
-            if base.parent == Path("/tmp") and base.name.startswith("pt."):
-                shutil.rmtree(base, ignore_errors=True)
-        made = ["cache", "config", "data", "home", "state", "tmp"]
-        if (scratch.is_dir() and not scratch.is_relative_to(tmp_path)
-                and scratch.name.startswith("tmp.")
-                and sorted(child.name for child in scratch.iterdir()) == made):
-            shutil.rmtree(scratch)
+            _remove_base(Path(ran["argv"][ran["argv"].index("--basetemp") + 1]))
+        _remove_scratch(scratch, tmp_path)
 
 
 def test_only_the_full_suite_lanes_run_tests_in_parallel_under_a_short_base():

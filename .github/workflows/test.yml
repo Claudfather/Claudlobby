@@ -116,7 +116,7 @@ jobs:
     timeout-minutes: 180
     env:
       # Deleting the files fails the run when a test left some that cannot be
-      # deleted; the last step's rm does the same for pytest's own directories.
+      # deleted; the `rm` in Run tests does the same for pytest's own directories.
       # No other job in this workflow checks that.
       CLAUDLOBBY_TEST_DISPOSABLE_HOST: "0"
       # A push runs four tests at a time, because the next push waits for it. The
