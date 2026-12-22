@@ -17,7 +17,7 @@ and dependencies, malformed assertions, known-key signature failures and
 profile mismatches raise fixed `AssertionRefused`. Configuration is checked
 first, then token bounds, dependencies, configured keys and token verification;
 a bad token does not override an earlier unavailable configuration/key result.
-A future consumer must make any refresh conditional on its own trusted key
+A consumer must make any refresh conditional on its own trusted key
 state and bounded cooldown, never blindly refresh/retry every unavailable
 assertion. This module performs no fetch, cache, environment read, persistence
 or retry. Exact dependency bumps require the same refusal/compatibility checks
@@ -57,8 +57,9 @@ Later consumers must independently join a real outstanding challenge, trusted
 native principal, current source/owner revision and explicit local approval,
 then consume the nonce once atomically. Re-signing the same nonce is not new
 permission. Network bounds, key freshness/rotation, replay protection,
-revocation, connected credentials and actual browser transport remain separate
-work. Ephemeral Python signing tests prove this verifier; they are not proof of
+revocation, connected credentials and browser transport belong to their own
+owners: [local workspace approval](owner-workspace.md) and
+[connected reads](owner-connected-read.md). Ephemeral Python signing tests prove this verifier; they are not proof of
 an installed website signer or real host/browser access.
 
 Dependency references: [published package metadata](https://pypi.org/project/PyJWT/2.15.1/),
