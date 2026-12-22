@@ -117,7 +117,7 @@ def test_diagnostic_doors_refuse_pending_schema_without_advancing_it(tmp_path, m
     assert "explicit migration apply" in status_error.value.error.message
     assert path.read_bytes() == before
     assert plane.cmd_plane_doctor(SimpleNamespace(root=tmp_path, fleet=None, seed=False)) == 7
-    assert "explicit Plane migration is required" in capsys.readouterr().err
+    assert "no command migrates an existing database" in capsys.readouterr().err
     with pytest.raises(CommandFailure) as registry_error:
         plane_registry.dispatch(SimpleNamespace(root=tmp_path, fleet=None, seed=False))
     assert registry_error.value.error.code == "migration_required"

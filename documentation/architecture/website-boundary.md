@@ -184,6 +184,36 @@ begins the sign-in only when that read offers one. Core's answers mean:
 - An attempt read as `unknown` after a restart is over. A read that names no attempt, or
   another one, says nothing about the earlier one.
 
+### An answer to a waiting request
+
+The computer run's `answer` intent answers one permission request on a started
+computer: the start carries `{"permission_id", "decision"}`, the decision
+`approve` or `decline`. It is refused `not_here` (not Linux, or over SSH) or
+`not_started`, and then before any card `no_team`, `request_gone`,
+`not_waiting`, `no_alias`, `request_unreadable`, `branch_moved` or `busy`. An
+approval shows one `answer_request` card built from this computer's records; on
+its yes the answer is recorded under the person's name and the team's lead is
+told. A decline shows no card and is recorded the same way. The result is
+`state: "answered"` with `decision` and `notified`. The run never does the
+approved work, and neither reads nor writes a standing grant.
+
+### A project change
+
+The `project` intent makes one change to one team's projects: the start carries
+`{"intent", "fleet", "name"}`, the intent `add_project`, `new_project` or
+`remove_project`. It is refused `not_here` or `not_started` as above, then by the
+change's plan, before any card (`plan_change` in `plane/team_projects.py` lists
+those refusals in order). The one card, named after the intent, shows the team,
+the project and its origin, the team's projects after the change and every bot
+that restarts. On its yes the computer checks that the change still stands,
+makes or guards the repository for a new or added project, and dispatches the
+reviewed update, answering `projects_changing` with its request ID without
+waiting for the restart. Once a repository was made or guarded, a later refusal
+is prefixed `ready_` (`change_unconfirmed` is not).
+
+Either intent may be the first guide a page sends to a started computer
+([intent-first](owner-ssh-carrier.md#the-computer-run)).
+
 ## Setup, availability and current limits
 
 [Getting started](../getting-started.md) owns the installed-release path.
