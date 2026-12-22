@@ -1,8 +1,8 @@
 """bin/test-local.py: the one-command local test run (dev-loop).
 
-These cases build no export and no venv: they check what it selects, that its
-run directory goes away when a setup step fails, and that nothing to run is
-not reported as a pass.
+These cases make no venv: they check what it selects, that its run directory goes
+away when a setup step fails or the run is stopped, and that nothing to run is not
+reported as a pass.
 """
 
 from __future__ import annotations
@@ -10,13 +10,16 @@ from __future__ import annotations
 import ast
 import importlib.util
 import os
+import signal
 import subprocess
+import sys
+import tempfile
+import time
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from tests.conftest import git_isolation_env
+from tests.conftest import constructed_env, git_isolation_env
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "bin" / "test-local.py"
@@ -107,7 +110,11 @@ def test_pins_runs_the_files_that_hold_a_marked_test_and_nothing_else(tl, tmp_pa
         "tests/test_marked.py": 'import pytest\n@pytest.mark.pin("a list", steps="here")\ndef test_a(): ...\n',
         "tests/deeper/test_method.py": 'class TestB:\n    @pytest.mark.pin("b", steps="here")\n    def test_b(self): ...\n',
         "tests/test_plain.py": '"""Says @pytest.mark.pin( in words."""\ndef test_c(): ...\n',
+        "tests/test_gone.py": "",
     })
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "tests/test_marked.py", "tests/test_gone.py")
+    (tmp_path / "tests/test_gone.py").unlink()  # listed, then removed before it is read
     monkeypatch.setattr(tl, "REPO", tmp_path)
     assert tl.pinned_test_files() == ["tests/deeper/test_method.py", "tests/test_marked.py"]
 
@@ -132,23 +139,80 @@ def test_pins_says_what_it_leaves_out_and_keeps_every_file_in_its_own_directory(
 
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
     monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
-    monkeypatch.setattr(tl, "subprocess", SimpleNamespace(run=run, CalledProcessError=subprocess.CalledProcessError))
+    monkeypatch.setattr(tl, "_run_whole_group", run)
     monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
     monkeypatch.setattr(tl.signal, "signal", lambda *_args: None)
     assert tl.main(["--pins"]) == rc
     argv, env = ran[-1]
     assert argv[1:6] == ["-m", "pytest", "-q", "-m", "pin"] and argv[6:] == tl.pinned_test_files()
-    assert Path(env["CLAUDLOBBY_TEST_TMPDIR"]).parent == tmp_path  # its own tl-* directory, not the shared root
+    own = Path(env["CLAUDLOBBY_TEST_TMPDIR"])
+    assert own.parent == tmp_path  # its own tl-* directory, not the shared root
+    assert {step_env["TMPDIR"] for _cmd, step_env in ran} == {str(own / "scratch/tmp")}  # the build's files too
     out = capsys.readouterr().out
-    assert "Not covered: tests/test_front_end_contract.py" in out and ("lists hold." in out) is (rc == 0)
+    assert "Not covered: tests/test_front_end_contract.py" in out and ("list that ran holds." in out) is (rc == 0)
     assert list(tmp_path.glob("tl-*")) == []
 
 
 def test_the_file_pins_leaves_out_exists_and_every_pin_names_its_list_and_steps(tl):
     assert (REPO / tl.PINS_LEFT_OUT[0]).is_file()
-    marks = [node for path in tl.pinned_test_files()
-             for node in ast.walk(ast.parse((REPO / path).read_text(encoding="utf-8")))
-             if isinstance(node, ast.Call) and ast.unparse(node.func) == "pytest.mark.pin"]
+    marks = []
+    for path in tl._git("grep", "-l", "mark.pin", "--", "tests/*.py").splitlines():
+        text = (REPO / path).read_text(encoding="utf-8")
+        nodes = list(ast.walk(ast.parse(text)))
+        found = [n for n in nodes if isinstance(n, ast.Call) and ast.unparse(n.func) == "pytest.mark.pin"]
+        # Any other form (no brackets, or `pytestmark = ...`) would be passed over by --pins.
+        uses = sum(isinstance(n, ast.Attribute) and ast.unparse(n) == "pytest.mark.pin" for n in nodes)
+        assert uses == len(found) == len(tl.PIN.findall(text)), path
+        marks += found
     assert marks
     for mark in marks:
         assert len(mark.args) == 1 and [word.arg for word in mark.keywords] == ["steps"], ast.unparse(mark)
+
+
+@pytest.mark.parametrize("stop", ["INT", "TERM"])
+def test_a_stopped_pins_run_leaves_no_files_and_no_process(tmp_path, stop):
+    """Stops the command while a setup step's own child is still writing files. `uv` is a
+    stand-in, so nothing is installed."""
+    stand_in = tmp_path / "bin/uv"
+    stand_in.parent.mkdir()
+    stand_in.write_text(
+        "#!/bin/bash\n"
+        '( i=0; while :; do i=$((i+1)); mkdir -p "$TMPDIR/build"; : > "$TMPDIR/build/$i"; sleep 0.01; done ) &\n'
+        "wait\n", encoding="utf-8")
+    stand_in.chmod(0o755)
+    roots, outside = tmp_path / "roots", tmp_path / "outside"
+    roots.mkdir()
+    outside.mkdir()
+    env = constructed_env(PATH=f"{stand_in.parent}{os.pathsep}{os.environ['PATH']}", CLAUDLOBBY_TEST_TMPDIR=roots,
+                          TMPDIR=outside)
+    process = subprocess.Popen([sys.executable, REPO / "bin/test-local.py", "--pins"], env=env, cwd=REPO,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        while not list(roots.glob("tl-*/scratch/tmp/build/*")):
+            assert process.poll() is None, process.communicate()[0]
+            time.sleep(0.05)
+        process.send_signal(getattr(signal, f"SIG{stop}"))
+        output, _ = process.communicate(timeout=60)  # ends only when every process holding its output has
+    finally:
+        process.kill()
+    assert process.returncode != 0, output
+    assert list(roots.iterdir()) == [] and list(outside.iterdir()) == [], output
+
+
+@pytest.mark.parametrize("workers", ["0", "2"])
+def test_a_failed_pin_names_its_list_and_steps_and_still_fails(workers):
+    # Not named test_*, so a scan for pinned tests running beside this one never reads it.
+    with tempfile.TemporaryDirectory(prefix="pin-", dir=REPO / "tests") as directory:
+        probe = Path(directory) / "probe_pin.py"
+        probe.write_text(
+            "import pytest\n\n\n"
+            '@pytest.mark.pin("the probe list", steps="the probe steps")\n'
+            "def test_changed():\n    assert [1] == [2]\n\n\n"
+            '@pytest.mark.pin("a list that holds", steps="nowhere")\n'
+            "def test_holds():\n    pass\n", encoding="utf-8")
+        result = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-n", workers, str(probe)],
+                                cwd=REPO, env=constructed_env(PYTHONPATH=REPO), capture_output=True, text=True)
+    output = result.stdout + result.stderr
+    assert result.returncode == 1 and "1 failed, 1 passed" in output, output
+    assert "the probe list. If the change is meant, refresh it: the probe steps." in output
+    assert "a list that holds" not in output

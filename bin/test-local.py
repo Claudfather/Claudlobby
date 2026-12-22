@@ -17,7 +17,7 @@ the shared temp root, bounded by tests/conftest.py (#3102). CI runs the full sui
 
 --pins runs only the tests marked `pin`: exact lists and counts that ordinary changes
 have to refresh. Run it before a push. It never refreshes one, and finding none is a
-failure. Its files, kept test directories included, all go when it ends.
+failure. Its files, kept test directories included, all go when it ends or is stopped.
 
 Exit codes: pytest's own code is passed through; 2 means uv is missing, 3 a setup
 step failed, 5 there was nothing to run. Only 0 and 1 are test results.
@@ -25,6 +25,7 @@ step failed, 5 there was nothing to run. Only 0 and 1 are test results.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -79,15 +80,33 @@ PINS_LEFT_OUT = ("tests/test_front_end_contract.py", "the front-end samples, whi
 
 def pinned_test_files():
     """Test files holding a test marked ``pin``: collecting only these is what keeps --pins quick."""
-    return sorted(
-        path.relative_to(REPO).as_posix()
-        for path in (REPO / "tests").rglob("test_*.py")
-        if PIN.search(path.read_text(encoding="utf-8"))
-    )
+    pinned = set()
+    for name in _git("ls-files", "--cached", "--others", "--exclude-standard", "tests").splitlines():
+        if Path(name).name.startswith("test_") and name.endswith(".py"):
+            # Tests running beside this one make and remove files of their own here.
+            with contextlib.suppress(FileNotFoundError):
+                if PIN.search((REPO / name).read_text(encoding="utf-8")):
+                    pinned.add(name)
+    return sorted(pinned)
 
 
 def _terminate(signum, _frame):
     raise SystemExit(128 + signum)  # so the finally below still removes the export
+
+
+def _run_whole_group(cmd, check=False, **options):
+    """subprocess.run for --pins. Stopped, it also stops what the command started, which
+    would otherwise go on writing into the directory being removed."""
+    with subprocess.Popen(cmd, start_new_session=True, **options) as child:
+        try:
+            code = child.wait()
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError, PermissionError):  # already gone
+                os.killpg(child.pid, signal.SIGKILL)
+            raise
+    if check and code:
+        raise subprocess.CalledProcessError(code, cmd)
+    return subprocess.CompletedProcess(cmd, code)
 
 
 def _names_tests(arg):
@@ -121,10 +140,15 @@ def main(argv):
     run = Path(tempfile.mkdtemp(prefix="tl-", dir=shared))
     print(f"test-local: working in {run} (removed when done)", flush=True)
     try:
+        for _key, name in _SCRATCH:
+            (run / "scratch" / name).mkdir(parents=True)
+        execute, step_env = subprocess.run, None
+        if pins:  # the build writes to TMPDIR too, and a stopped build leaves its files
+            execute, step_env = _run_whole_group, dict(os.environ, TMPDIR=str(run / "scratch" / "tmp"))
         export = export_working_tree(REPO, run / "export")
 
         def step(*cmd):
-            subprocess.run(cmd, cwd=export, check=True)
+            execute(cmd, cwd=export, check=True, env=step_env)
 
         step("git", "init", "--quiet")
         step("git", "add", "--all")
@@ -138,15 +162,17 @@ def main(argv):
             PATH=f"{export / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}",
         )
         for key, name in _SCRATCH:
-            (run / "scratch" / name).mkdir(parents=True)
             env[key] = str(run / "scratch" / name)
-        rc = subprocess.run(
+        rc = execute(
             [".venv/bin/python", "-m", "pytest", *args], cwd=export, env=env
         ).returncode
         if pins:
+            result = {
+                0: "every pinned list that ran holds",
+                1: "a pinned list did not hold; the failed-test files named above are removed",
+            }.get(rc, f"the check did not finish (exit {rc})")
             print(
-                f"test-local: pinned lists {'hold' if rc == 0 else f'did not all hold (exit {rc})'}. "
-                f"Not covered: {PINS_LEFT_OUT[0]} ({PINS_LEFT_OUT[1]}). CI runs the full suite."
+                f"test-local: {result}. Not covered: {PINS_LEFT_OUT[0]} ({PINS_LEFT_OUT[1]}). CI runs the full suite."
             )
             return rc
         ran = f"{len(changed)} changed file(s)" if changed else f"{len(argv)} argument(s)"
@@ -159,7 +185,11 @@ def main(argv):
         print(f"test-local: setup step failed (exit {exc.returncode}): {exc.cmd}", file=sys.stderr)
         return 3
     finally:
+        for stop in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(stop, signal.SIG_IGN)  # a second Ctrl-C must not stop the removal
         shutil.rmtree(run, ignore_errors=True)
+        if run.exists():
+            print(f"test-local: could not remove all of {run}", file=sys.stderr)
 
 
 if __name__ == "__main__":

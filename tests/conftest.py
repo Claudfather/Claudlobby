@@ -247,8 +247,8 @@ def pytest_runtest_makereport(item, call):
     report = (yield).get_result()
     mark = item.get_closest_marker("pin")
     if mark is not None and report.failed:
-        report.sections.append(("Pinned list", f"{mark.args[0]}. If the change is meant, refresh it: "
-                                               f"{mark.kwargs['steps']}."))
+        name, steps = "".join(mark.args[:1]), mark.kwargs.get("steps")
+        report.sections.append(("Pinned list", f"{name}. If the change is meant, refresh it: {steps}."))
 
 
 # Captures chat id, the (expanded) state dir the caller resolved, and the
