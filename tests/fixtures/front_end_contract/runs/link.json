@@ -1,0 +1,151 @@
+{
+  "door": "The website's `link` run: the computer guide with `link_claude: true`",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer; here a stand-in for the page took the cards and answered. A yes makes the approval that setup/signin then uses.",
+  "command_line": "None.",
+  "guesses": {},
+  "cases": {
+    "said-no-to-installing": {
+      "about": "Claude is not on the computer yet, so its install is asked first. Nothing changed. The test makes up the install card's `scope` in the real one's shape.",
+      "world": "link",
+      "request": {
+        "link_claude": true
+      },
+      "cards": [
+        {
+          "action": "install_provider",
+          "scope": {
+            "version": "2.1.325",
+            "platform": "linux-x64"
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "said-no-after-installing": {
+      "about": "Claude was installed and then linking was turned down. `installed_` in front of a reason means that: say the install stays.",
+      "world": "link",
+      "request": {
+        "link_claude": true
+      },
+      "cards": [
+        {
+          "action": "install_provider",
+          "scope": {
+            "version": "2.1.325",
+            "platform": "linux-x64"
+          }
+        },
+        {
+          "action": "link_provider",
+          "scope": {
+            "provider_signin": {
+              "binary": "/home/claudlobby/.local/share/claudlobby-browser/provider-bin/claude",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+              "version": "2.1.325",
+              "home": "/home/claudlobby",
+              "account_directory": "/home/claudlobby/.local/share/claudlobby-browser/provider-profile",
+              "environment": "/home/claudlobby/.local/share/claudlobby-browser/data/.env"
+            },
+            "source_revision": "0000000000000000000000000000000000000001",
+            "unused_seconds": 900,
+            "seconds": 1500
+          }
+        }
+      ],
+      "refused": {
+        "code": "installed_declined",
+        "data": {}
+      }
+    },
+    "said-yes": {
+      "about": "Go on with setup/signin, using `generation`.",
+      "world": "link",
+      "request": {
+        "link_claude": true
+      },
+      "cards": [
+        {
+          "action": "link_provider",
+          "scope": {
+            "provider_signin": {
+              "binary": "/home/claudlobby/.local/share/claudlobby-browser/provider-bin/claude",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+              "version": "2.1.325",
+              "home": "/home/claudlobby",
+              "account_directory": "/home/claudlobby/.local/share/claudlobby-browser/provider-profile",
+              "environment": "/home/claudlobby/.local/share/claudlobby-browser/data/.env"
+            },
+            "source_revision": "0000000000000000000000000000000000000001",
+            "unused_seconds": 900,
+            "seconds": 1500
+          }
+        }
+      ],
+      "answer": {
+        "state": "link_ready",
+        "generation": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    "linked-already": {
+      "about": "Refused with no card.",
+      "world": "link",
+      "request": {
+        "link_claude": true
+      },
+      "cards": [],
+      "refused": {
+        "code": "already_linked",
+        "data": {}
+      }
+    },
+    "what-the-page-is-asked-and-says": {
+      "about": "How the website's page and the view inside it do this today; a screen in the website itself needs only the same fields and endings. The view sends `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`.",
+      "by_hand": "Written from the website's lib/workspace-runs.ts, lib/connected-workspace.ts and lib/workspace-update.ts at 07966110; no computer answers this.",
+      "ask": {
+        "type": "claudfather.workspace.request-run",
+        "version": 1,
+        "run": "link"
+      },
+      "ended": [
+        {
+          "type": "claudfather.workspace.run-ended",
+          "version": 1,
+          "run": "link",
+          "outcome": "approved",
+          "reason": null
+        },
+        {
+          "type": "claudfather.workspace.run-ended",
+          "version": 1,
+          "run": "link",
+          "outcome": "refused",
+          "reason": "busy"
+        }
+      ],
+      "outcomes": [
+        "approved",
+        "declined",
+        "timed_out",
+        "refused",
+        "stopped"
+      ],
+      "reasons": [
+        "revision_differs",
+        "installation_changed",
+        "not_started",
+        "already_linked",
+        "signin_live",
+        "signin_unconfirmed",
+        "busy",
+        "credential_present",
+        "environment_format",
+        "install_failed",
+        "use_full_guide",
+        "other"
+      ]
+    }
+  }
+}

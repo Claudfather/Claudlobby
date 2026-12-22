@@ -1,0 +1,840 @@
+{
+  "door": "The website's `team` run: the computer guide with `start_team`",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer; here a stand-in for the page took the cards and answered. It starts the first team. With no goal it also finishes a start the computer did not finish by itself.",
+  "command_line": "`claudlobby fleet setup` starts a team on the computer.",
+  "guesses": {},
+  "cases": {
+    "claude-is-not-linked": {
+      "about": "Refused with no card. Link Claude first.",
+      "world": "team",
+      "request": {
+        "start_team": {
+          "goal": "Build a small website for the shop."
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "not_linked",
+        "data": {}
+      }
+    },
+    "a-goal-it-cannot-carry": {
+      "about": "A goal is one paragraph of 1 to 2,000 characters: no line breaks, no tabs.",
+      "world": "team",
+      "request": {
+        "start_team": {
+          "goal": "One line,\tthen a tab"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "goal_format",
+        "data": {}
+      }
+    },
+    "said-no": {
+      "about": "The card: the whole team, the project and the goal. `scope.expires_at` is the plan's, 10 minutes; the question itself lapses after 5. Nothing changed.",
+      "world": "team",
+      "request": {
+        "start_team": {
+          "goal": "Build a small website for the shop."
+        }
+      },
+      "cards": [
+        {
+          "action": "start_team",
+          "scope": {
+            "goal": "Build a small website for the shop.",
+            "fleet": "web-app",
+            "project": "~/claudfather-projects/first-project.git",
+            "team": {
+              "owner": "You",
+              "can": [
+                "Install what the project needs, and run its tests and build.",
+                "Each bot works in its own copy of the project.",
+                "Shares unfinished work with the reviewer.",
+                "Saves each change separately.",
+                "Look things up on the web."
+              ],
+              "asks_first": [
+                "adding work to your project",
+                "deploying",
+                "spending money",
+                "deleting data",
+                "sending a message to anyone outside the team"
+              ],
+              "members": [
+                {
+                  "id": "lead",
+                  "title": "Lead",
+                  "line": "Takes your requests, plans the work, hands it out and reports back to you.",
+                  "reports_to": null,
+                  "model": "Claude Opus",
+                  "shown": [
+                    {
+                      "group": "can",
+                      "name": "dispatch",
+                      "line": "Hands work to the engineer and the reviewer, and follows it up."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "task-scoped-effects",
+                      "line": "Gets your recorded OK before merging, deploying, spending or deleting data."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-push-main",
+                      "line": "Works on its own branch and never pushes straight to main."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-destructive-git",
+                      "line": "Never throws away git history or work without asking you."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "confirm-before-send",
+                      "line": "Drafts any message for people outside the team and waits for your OK."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "pii-protection",
+                      "line": "Keeps personal details and secrets out of shared files, chat and logs."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-fabrication",
+                      "line": "Reports what really happened, and never makes up results."
+                    }
+                  ],
+                  "routines": 15
+                },
+                {
+                  "id": "engineer",
+                  "title": "Engineer",
+                  "line": "Does the work in your project: changes files, installs what's needed, runs the tests.",
+                  "reports_to": "lead",
+                  "model": "Claude Sonnet",
+                  "shown": [
+                    {
+                      "group": "rules",
+                      "name": "task-scoped-effects",
+                      "line": "Gets your recorded OK before merging, deploying, spending or deleting data."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-push-main",
+                      "line": "Works on its own branch and never pushes straight to main."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-destructive-git",
+                      "line": "Never throws away git history or work without asking you."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "confirm-before-send",
+                      "line": "Drafts any message for people outside the team and waits for your OK."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "pii-protection",
+                      "line": "Keeps personal details and secrets out of shared files, chat and logs."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-fabrication",
+                      "line": "Reports what really happened, and never makes up results."
+                    }
+                  ],
+                  "routines": 7
+                },
+                {
+                  "id": "reviewer",
+                  "title": "Reviewer",
+                  "line": "Checks each piece of work on its own before the lead calls it done.",
+                  "reports_to": "lead",
+                  "model": "Claude Sonnet",
+                  "shown": [
+                    {
+                      "group": "rules",
+                      "name": "task-scoped-effects",
+                      "line": "Gets your recorded OK before merging, deploying, spending or deleting data."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-push-main",
+                      "line": "Works on its own branch and never pushes straight to main."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-destructive-git",
+                      "line": "Never throws away git history or work without asking you."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "confirm-before-send",
+                      "line": "Drafts any message for people outside the team and waits for your OK."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "pii-protection",
+                      "line": "Keeps personal details and secrets out of shared files, chat and logs."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-fabrication",
+                      "line": "Reports what really happened, and never makes up results."
+                    }
+                  ],
+                  "routines": 7
+                }
+              ]
+            },
+            "plan_id": "00000000-0000-4000-8000-000000000001",
+            "expires_at": 1800000600.0
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "said-no-with-no-goal": {
+      "about": "The card of a start with no goal, and a no. The lead would ask what to work on, which is one more line in `can`.",
+      "world": "team",
+      "request": {
+        "start_team": {}
+      },
+      "cards": [
+        {
+          "action": "start_team",
+          "scope": {
+            "goal": null,
+            "fleet": "web-app",
+            "project": "~/claudfather-projects/first-project.git",
+            "team": {
+              "owner": "You",
+              "can": [
+                "Your lead sends you one first message, asking what to work on.",
+                "Install what the project needs, and run its tests and build.",
+                "Each bot works in its own copy of the project.",
+                "Shares unfinished work with the reviewer.",
+                "Saves each change separately.",
+                "Look things up on the web."
+              ],
+              "asks_first": [
+                "adding work to your project",
+                "deploying",
+                "spending money",
+                "deleting data",
+                "sending a message to anyone outside the team"
+              ],
+              "members": [
+                {
+                  "id": "lead",
+                  "title": "Lead",
+                  "line": "Takes your requests, plans the work, hands it out and reports back to you.",
+                  "reports_to": null,
+                  "model": "Claude Opus",
+                  "shown": [
+                    {
+                      "group": "can",
+                      "name": "dispatch",
+                      "line": "Hands work to the engineer and the reviewer, and follows it up."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "task-scoped-effects",
+                      "line": "Gets your recorded OK before merging, deploying, spending or deleting data."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-push-main",
+                      "line": "Works on its own branch and never pushes straight to main."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-destructive-git",
+                      "line": "Never throws away git history or work without asking you."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "confirm-before-send",
+                      "line": "Drafts any message for people outside the team and waits for your OK."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "pii-protection",
+                      "line": "Keeps personal details and secrets out of shared files, chat and logs."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-fabrication",
+                      "line": "Reports what really happened, and never makes up results."
+                    }
+                  ],
+                  "routines": 15
+                },
+                {
+                  "id": "engineer",
+                  "title": "Engineer",
+                  "line": "Does the work in your project: changes files, installs what's needed, runs the tests.",
+                  "reports_to": "lead",
+                  "model": "Claude Sonnet",
+                  "shown": [
+                    {
+                      "group": "rules",
+                      "name": "task-scoped-effects",
+                      "line": "Gets your recorded OK before merging, deploying, spending or deleting data."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-push-main",
+                      "line": "Works on its own branch and never pushes straight to main."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-destructive-git",
+                      "line": "Never throws away git history or work without asking you."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "confirm-before-send",
+                      "line": "Drafts any message for people outside the team and waits for your OK."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "pii-protection",
+                      "line": "Keeps personal details and secrets out of shared files, chat and logs."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-fabrication",
+                      "line": "Reports what really happened, and never makes up results."
+                    }
+                  ],
+                  "routines": 7
+                },
+                {
+                  "id": "reviewer",
+                  "title": "Reviewer",
+                  "line": "Checks each piece of work on its own before the lead calls it done.",
+                  "reports_to": "lead",
+                  "model": "Claude Sonnet",
+                  "shown": [
+                    {
+                      "group": "rules",
+                      "name": "task-scoped-effects",
+                      "line": "Gets your recorded OK before merging, deploying, spending or deleting data."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-push-main",
+                      "line": "Works on its own branch and never pushes straight to main."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-destructive-git",
+                      "line": "Never throws away git history or work without asking you."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "confirm-before-send",
+                      "line": "Drafts any message for people outside the team and waits for your OK."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "pii-protection",
+                      "line": "Keeps personal details and secrets out of shared files, chat and logs."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-fabrication",
+                      "line": "Reports what really happened, and never makes up results."
+                    }
+                  ],
+                  "routines": 7
+                }
+              ]
+            },
+            "plan_id": "00000000-0000-4000-8000-000000000002",
+            "expires_at": 1800000600.0
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "said-yes": {
+      "about": "Starting. Follow it in setup/state: `launching`, then `running`. `goal_unsent` there means one more run is needed.",
+      "world": "team",
+      "request": {
+        "start_team": {
+          "goal": "Build a small website for the shop."
+        }
+      },
+      "cards": [
+        {
+          "action": "start_team",
+          "scope": {
+            "goal": "Build a small website for the shop.",
+            "fleet": "web-app",
+            "project": "~/claudfather-projects/first-project.git",
+            "team": {
+              "owner": "You",
+              "can": [
+                "Install what the project needs, and run its tests and build.",
+                "Each bot works in its own copy of the project.",
+                "Shares unfinished work with the reviewer.",
+                "Saves each change separately.",
+                "Look things up on the web."
+              ],
+              "asks_first": [
+                "adding work to your project",
+                "deploying",
+                "spending money",
+                "deleting data",
+                "sending a message to anyone outside the team"
+              ],
+              "members": [
+                {
+                  "id": "lead",
+                  "title": "Lead",
+                  "line": "Takes your requests, plans the work, hands it out and reports back to you.",
+                  "reports_to": null,
+                  "model": "Claude Opus",
+                  "shown": [
+                    {
+                      "group": "can",
+                      "name": "dispatch",
+                      "line": "Hands work to the engineer and the reviewer, and follows it up."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "task-scoped-effects",
+                      "line": "Gets your recorded OK before merging, deploying, spending or deleting data."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-push-main",
+                      "line": "Works on its own branch and never pushes straight to main."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-destructive-git",
+                      "line": "Never throws away git history or work without asking you."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "confirm-before-send",
+                      "line": "Drafts any message for people outside the team and waits for your OK."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "pii-protection",
+                      "line": "Keeps personal details and secrets out of shared files, chat and logs."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-fabrication",
+                      "line": "Reports what really happened, and never makes up results."
+                    }
+                  ],
+                  "routines": 15
+                },
+                {
+                  "id": "engineer",
+                  "title": "Engineer",
+                  "line": "Does the work in your project: changes files, installs what's needed, runs the tests.",
+                  "reports_to": "lead",
+                  "model": "Claude Sonnet",
+                  "shown": [
+                    {
+                      "group": "rules",
+                      "name": "task-scoped-effects",
+                      "line": "Gets your recorded OK before merging, deploying, spending or deleting data."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-push-main",
+                      "line": "Works on its own branch and never pushes straight to main."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-destructive-git",
+                      "line": "Never throws away git history or work without asking you."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "confirm-before-send",
+                      "line": "Drafts any message for people outside the team and waits for your OK."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "pii-protection",
+                      "line": "Keeps personal details and secrets out of shared files, chat and logs."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-fabrication",
+                      "line": "Reports what really happened, and never makes up results."
+                    }
+                  ],
+                  "routines": 7
+                },
+                {
+                  "id": "reviewer",
+                  "title": "Reviewer",
+                  "line": "Checks each piece of work on its own before the lead calls it done.",
+                  "reports_to": "lead",
+                  "model": "Claude Sonnet",
+                  "shown": [
+                    {
+                      "group": "rules",
+                      "name": "task-scoped-effects",
+                      "line": "Gets your recorded OK before merging, deploying, spending or deleting data."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-push-main",
+                      "line": "Works on its own branch and never pushes straight to main."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-destructive-git",
+                      "line": "Never throws away git history or work without asking you."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "confirm-before-send",
+                      "line": "Drafts any message for people outside the team and waits for your OK."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "pii-protection",
+                      "line": "Keeps personal details and secrets out of shared files, chat and logs."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-fabrication",
+                      "line": "Reports what really happened, and never makes up results."
+                    }
+                  ],
+                  "routines": 7
+                }
+              ]
+            },
+            "plan_id": "00000000-0000-4000-8000-000000000004",
+            "expires_at": 1800000600.0
+          }
+        }
+      ],
+      "answer": {
+        "state": "team_starting",
+        "request_id": "00000000-0000-4000-8000-000000000003"
+      }
+    },
+    "sends-the-goal": {
+      "about": "Only for a start that reads `goal_unsent`: a run with no goal. Its card shows the kept goal, and a yes tries to send it: `team.start.goal.state` then says whether it went. A run with a goal is refused here, as `team_exists`.",
+      "world": "team",
+      "request": {
+        "start_team": {}
+      },
+      "cards": [
+        {
+          "action": "finish_team",
+          "scope": {
+            "request_id": "00000000-0000-4000-8000-000000000003",
+            "fleet": "web-app",
+            "goal": "Build a small website for the shop.",
+            "alias": "human:sam"
+          }
+        }
+      ],
+      "answer": {
+        "state": "team_running",
+        "request_id": "00000000-0000-4000-8000-000000000003"
+      }
+    },
+    "there-is-a-team-already": {
+      "about": "The website starts a first team only.",
+      "world": "team",
+      "request": {
+        "start_team": {
+          "goal": "Build a small website for the shop."
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "team_exists",
+        "data": {}
+      }
+    },
+    "the-last-start-failed": {
+      "about": "The last start failed. `claudlobby host update continue`, on the computer, goes on with it. No run from the website does today: its update run ends as `said`, `finishing`.",
+      "world": "team",
+      "request": {
+        "start_team": {
+          "goal": "Build a small website for the shop."
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "team_start_failed",
+        "data": {}
+      }
+    },
+    "said-yes-with-no-goal": {
+      "about": "Started without a goal: `goal` is null on the card. Follow setup/state; run once more only if it says `unfinished`.",
+      "world": "team",
+      "request": {
+        "start_team": {}
+      },
+      "cards": [
+        {
+          "action": "start_team",
+          "scope": {
+            "goal": null,
+            "fleet": "web-app",
+            "project": "~/claudfather-projects/first-project.git",
+            "team": {
+              "owner": "You",
+              "can": [
+                "Your lead sends you one first message, asking what to work on.",
+                "Install what the project needs, and run its tests and build.",
+                "Each bot works in its own copy of the project.",
+                "Shares unfinished work with the reviewer.",
+                "Saves each change separately.",
+                "Look things up on the web."
+              ],
+              "asks_first": [
+                "adding work to your project",
+                "deploying",
+                "spending money",
+                "deleting data",
+                "sending a message to anyone outside the team"
+              ],
+              "members": [
+                {
+                  "id": "lead",
+                  "title": "Lead",
+                  "line": "Takes your requests, plans the work, hands it out and reports back to you.",
+                  "reports_to": null,
+                  "model": "Claude Opus",
+                  "shown": [
+                    {
+                      "group": "can",
+                      "name": "dispatch",
+                      "line": "Hands work to the engineer and the reviewer, and follows it up."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "task-scoped-effects",
+                      "line": "Gets your recorded OK before merging, deploying, spending or deleting data."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-push-main",
+                      "line": "Works on its own branch and never pushes straight to main."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-destructive-git",
+                      "line": "Never throws away git history or work without asking you."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "confirm-before-send",
+                      "line": "Drafts any message for people outside the team and waits for your OK."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "pii-protection",
+                      "line": "Keeps personal details and secrets out of shared files, chat and logs."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-fabrication",
+                      "line": "Reports what really happened, and never makes up results."
+                    }
+                  ],
+                  "routines": 15
+                },
+                {
+                  "id": "engineer",
+                  "title": "Engineer",
+                  "line": "Does the work in your project: changes files, installs what's needed, runs the tests.",
+                  "reports_to": "lead",
+                  "model": "Claude Sonnet",
+                  "shown": [
+                    {
+                      "group": "rules",
+                      "name": "task-scoped-effects",
+                      "line": "Gets your recorded OK before merging, deploying, spending or deleting data."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-push-main",
+                      "line": "Works on its own branch and never pushes straight to main."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-destructive-git",
+                      "line": "Never throws away git history or work without asking you."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "confirm-before-send",
+                      "line": "Drafts any message for people outside the team and waits for your OK."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "pii-protection",
+                      "line": "Keeps personal details and secrets out of shared files, chat and logs."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-fabrication",
+                      "line": "Reports what really happened, and never makes up results."
+                    }
+                  ],
+                  "routines": 7
+                },
+                {
+                  "id": "reviewer",
+                  "title": "Reviewer",
+                  "line": "Checks each piece of work on its own before the lead calls it done.",
+                  "reports_to": "lead",
+                  "model": "Claude Sonnet",
+                  "shown": [
+                    {
+                      "group": "rules",
+                      "name": "task-scoped-effects",
+                      "line": "Gets your recorded OK before merging, deploying, spending or deleting data."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-push-main",
+                      "line": "Works on its own branch and never pushes straight to main."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-destructive-git",
+                      "line": "Never throws away git history or work without asking you."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "confirm-before-send",
+                      "line": "Drafts any message for people outside the team and waits for your OK."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "pii-protection",
+                      "line": "Keeps personal details and secrets out of shared files, chat and logs."
+                    },
+                    {
+                      "group": "rules",
+                      "name": "no-fabrication",
+                      "line": "Reports what really happened, and never makes up results."
+                    }
+                  ],
+                  "routines": 7
+                }
+              ]
+            },
+            "plan_id": "00000000-0000-4000-8000-000000000006",
+            "expires_at": 1800000600.0
+          }
+        }
+      ],
+      "answer": {
+        "state": "team_starting",
+        "request_id": "00000000-0000-4000-8000-000000000007"
+      }
+    },
+    "finishes-a-start-with-no-goal": {
+      "about": "That second run. Its card also has `goal` null; the yes lets the person and the team message each other, and sends nothing.",
+      "world": "team",
+      "request": {
+        "start_team": {}
+      },
+      "cards": [
+        {
+          "action": "finish_team",
+          "scope": {
+            "request_id": "00000000-0000-4000-8000-000000000007",
+            "fleet": "web-app",
+            "goal": null,
+            "alias": "human:sam"
+          }
+        }
+      ],
+      "answer": {
+        "state": "team_running",
+        "request_id": "00000000-0000-4000-8000-000000000007"
+      }
+    },
+    "what-the-page-is-asked-and-says": {
+      "about": "How the website's page and the view inside it do this today; a screen in the website itself needs only the same fields and endings. The view sends `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`. `ask_with_no_goal` starts a team without one, and finishes a start that reads `unfinished` or `goal_unsent`, where a goal would be refused.",
+      "by_hand": "Written from the website's lib/workspace-runs.ts, lib/connected-workspace.ts and lib/workspace-update.ts at 07966110; no computer answers this.",
+      "ask": {
+        "type": "claudfather.workspace.request-run",
+        "version": 1,
+        "run": "team",
+        "goal": "Build a small website for the shop."
+      },
+      "ask_with_no_goal": {
+        "type": "claudfather.workspace.request-run",
+        "version": 1,
+        "run": "team"
+      },
+      "ended": [
+        {
+          "type": "claudfather.workspace.run-ended",
+          "version": 1,
+          "run": "team",
+          "outcome": "approved",
+          "reason": null
+        },
+        {
+          "type": "claudfather.workspace.run-ended",
+          "version": 1,
+          "run": "team",
+          "outcome": "refused",
+          "reason": "team_exists"
+        }
+      ],
+      "outcomes": [
+        "approved",
+        "declined",
+        "timed_out",
+        "refused",
+        "stopped"
+      ],
+      "reasons": [
+        "not_linked",
+        "team_exists",
+        "busy",
+        "use_full_guide",
+        "setup_denied",
+        "preview_lapsed",
+        "project_exists",
+        "project_unavailable",
+        "not_here",
+        "not_started",
+        "goal_format",
+        "sender_name_refused",
+        "revision_differs",
+        "installation_changed",
+        "goal_unsendable",
+        "other",
+        "team_start_failed",
+        "no_team"
+      ]
+    }
+  }
+}

@@ -1,0 +1,67 @@
+{
+  "door": "GET /api/owner/connected/read/org?fleet=NAME",
+  "about": "Who reports to whom in one team, as last recorded. `last_seen` is when that was, not when anybody was last active.",
+  "command_line": "None. `claudlobby fleet show` comes nearest: it reads the saved configuration, not the record.",
+  "guesses": {},
+  "cases": {
+    "no-team-yet": {
+      "about": "`idle` here means \"nothing recorded\". The advice is for an operator and describes an old way of working: write your own words.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/org",
+      "status": 200,
+      "answer": {
+        "state": "idle",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": null,
+          "last_ingest_at": null
+        },
+        "remediation": "no fleet keyframe yet — stage a config plan for a sealed release and activate the returned plan"
+      }
+    },
+    "a-team-at-work": {
+      "about": "The web-app team on an ordinary morning. The same records are behind every read's case of this name. The lines are labels from the team file; they grant nothing.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/org?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "fleet": "web-app",
+          "manager": "lead",
+          "groups": [],
+          "roots": [
+            {
+              "bot": "lead",
+              "reports": [
+                {
+                  "bot": "engineer",
+                  "reports": []
+                },
+                {
+                  "bot": "reviewer",
+                  "reports": []
+                }
+              ]
+            }
+          ],
+          "bots": 3,
+          "cycles": [],
+          "malformed_edges": 0,
+          "malformed_bots": [],
+          "available": [
+            "web-app"
+          ],
+          "last_seen": "2027-01-12T08:00:03+00:00"
+        }
+      }
+    }
+  }
+}
