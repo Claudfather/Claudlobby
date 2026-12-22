@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..paths import _iter_fleet_dirs, tmux_socket_for_bot
+from ..turn_marks import shows_no_turn
 
 THUMB_LINES = 10          # grid: a calm glance, not a wall of terminal
 FOCUS_LINES = 2000        # focus: deep SCROLLBACK, so the overlay can be read
@@ -107,6 +108,7 @@ class PaneSample:
     alive: bool = False
     lines: str = ""
     captured_at: float = 0.0
+    no_turn: bool = False     # the whole screen showed an empty box and no turn
 
 
 @dataclass
@@ -173,6 +175,7 @@ class PaneSampler:
         panes = []
         for p in self._panes:
             s = self._samples.get((p["fleet"], p["bot"]))
+            ago = time.monotonic() - s.captured_at if s and s.captured_at else None
             panes.append({
                 "fleet": p["fleet"], "bot": p["bot"],
                 # tri-state (source_state #1216): a pane the sampler has not
@@ -185,8 +188,9 @@ class PaneSampler:
                 "lines": s.lines if s else "",
                 # age of the last SUCCESSFUL frame — a down pane keeps showing
                 # its last good frame with an honestly growing age (§16).
-                "captured_ago_s": round(time.monotonic() - s.captured_at, 1)
-                                  if s and s.captured_at else None,
+                "captured_ago_s": round(ago, 1) if ago is not None else None,
+                # only while the sweeps keep coming: a stalled loop's last frame says nothing about now
+                "no_turn": bool(s and s.alive and s.no_turn and ago <= 3 * THUMB_INTERVAL),
                 "focused": (p["fleet"], p["bot"]) == focused,
             })
         running = self._task is not None and not self._task.done()
@@ -235,7 +239,7 @@ class PaneSampler:
         if alive:
             self._samples[key] = PaneSample(
                 True, "\n".join(text.splitlines()[-lines:]),
-                time.monotonic())
+                time.monotonic(), shows_no_turn(text))
         else:
             # A FAILED capture must not overwrite the last good frame or its
             # timestamp — §16's last-successful-observation. Keep the frame;

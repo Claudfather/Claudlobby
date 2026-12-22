@@ -2287,6 +2287,9 @@ def create_app(
             # twin-named bots (gauntlet round 2, probed).
             snap = {**snap, "panes": [p for p in snap["panes"]
                                       if p["focused"]]}
+        # `no_turn` is for `step` in the presence read, which weighs it with the bot's marks
+        snap = {**snap, "panes": [{key: value for key, value in p.items() if key != "no_turn"}
+                                  for p in snap["panes"]]}
         return JSONResponse({
             "state": SOURCE_OK,
             "provenance": {"source": "tmux capture-pane", "pid": os.getpid(),

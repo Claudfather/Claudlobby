@@ -8,7 +8,7 @@ as it happens, where a heartbeat is up to minutes behind.
 The marks alone cannot show that nothing runs. A message queued behind a turn may start its own
 without a new mark, another Stop hook can send a turn on after it was marked ended, and a second
 Claude run in the bot's folder leaves the same marks. So "nothing runs" also takes a screen, seen
-after the last turn ended, that shows a prompt and no turn.
+after the last turn ended, that shows an empty box and no turn.
 """
 from __future__ import annotations
 
@@ -18,9 +18,10 @@ import re
 RUNNING, NONE, CANT_TELL = "running", "none", "cant_tell"
 
 _COLOUR = re.compile(r"\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-_PROMPT = re.compile(r"^\s*[❯>]", re.M)
-#: The signs of a turn that lib-common.sh's pane_is_busy knows, and a message waiting behind one.
-_TURN = re.compile(r"[Ee]sc to interrupt|Press up to edit queued messages|^[^\x00-\x7f] +[A-Z][^ (\n]*…(?: \(|\s*$)", re.M)
+#: The signs of a turn lib-common.sh's pane_is_busy has built in, taken wider: any words before the ellipsis.
+_TURN = re.compile(r"[Ee]sc to int|^[^\x00-\x7f] +[A-Z][^(\n]*…(?: \(|\s*$)", re.M)
+_PROMPT = re.compile(r"\s*[❯>](?:\s+(.*))?$")
+_HINT = re.compile(r'Try ".*"$|(?:Resend your|Send a) message to try again$')
 
 
 def turn_marks(bot_dir: Path) -> tuple[str, float]:
@@ -46,16 +47,23 @@ def turn_marks(bot_dir: Path) -> tuple[str, float]:
 
 
 def shows_no_turn(screen: str) -> bool:
-    """Does the bot's screen show its prompt, and no turn? One that shows neither is no answer."""
-    text = _COLOUR.sub("", screen)
-    return bool(_PROMPT.search(text)) and not _TURN.search(text)
+    """Does a bot's whole screen show an empty box, and no turn? The box is the last prompt on it,
+    with its rule right under it, holding nothing or one of Claude Code's own hints. A menu, typed
+    text and a screen this cannot read are all False."""
+    lines = _COLOUR.sub("", screen).splitlines()
+    prompts = [(at, found[1] or "") for at, line in enumerate(lines) if (found := _PROMPT.match(line))]
+    if not prompts or _TURN.search("\n".join(lines)):
+        return False
+    at, held = prompts[-1]
+    return lines[at + 1:at + 2] != [] and lines[at + 1].lstrip().startswith("─") and (
+        not held.strip() or bool(_HINT.match(held.strip())))
 
 
 def step(marks: tuple[str, float], pane: dict, now: float) -> str:
     """``running``, ``none`` or ``cant_tell`` for a bot, from its marks and the live poll's pane."""
     said, ended = marks
+    if pane.get("status") == "down":  # crashed in a step, or a look that failed
+        return CANT_TELL
     if said != NONE:
         return said
-    seen = pane.get("captured_ago_s")
-    after = pane.get("status") == "up" and seen is not None and now - seen > ended
-    return NONE if after and shows_no_turn(pane.get("lines") or "") else CANT_TELL
+    return NONE if pane.get("no_turn") and now - pane["captured_ago_s"] > ended else CANT_TELL

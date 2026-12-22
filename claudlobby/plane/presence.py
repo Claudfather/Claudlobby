@@ -95,7 +95,7 @@ def derive_presence(heartbeats, live_panes, *, now, stops=None, signed_out=None,
     marks: ``{alias: turn_marks.turn_marks(...)}`` for the bots whose folder was
       found. ``step`` comes from them and the pane, beside the verdict, and never
       changes it. ``down`` is no proof that nothing runs, since a look that timed
-      out reads the same: only a recorded stop is.
+      out reads the same: only a recorded stop is, and any other is ``cant_tell``.
     now: a timezone-aware datetime (the caller's clock — injected, never
       read here, so the function stays pure and testable).
 

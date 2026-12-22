@@ -3,9 +3,11 @@
 import os
 from pathlib import Path
 import subprocess
+import time
 
 import pytest
 
+from claudlobby.plane.sampler import PaneSample, PaneSampler
 from claudlobby.turn_marks import shows_no_turn, step, turn_marks
 
 REPO = Path(__file__).resolve().parents[1]
@@ -49,33 +51,58 @@ def test_the_bots_own_hooks_leave_the_marks(tmp_path):
         assert turn_marks(tmp_path)[0] == says, event
 
 
-CALM = {"status": "up", "lines": "> ", "captured_ago_s": 1.0}
+CALM = {"status": "up", "captured_ago_s": 1.0, "no_turn": True}
 
 
 @pytest.mark.parametrize("marks, pane, says", [
     (("none", 90), CALM, "none"),
-    (("none", 99), CALM, "cant_tell"),                                       # seen before the step ended
-    (("none", 90), {**CALM, "lines": "✽ Thinking…\n> "}, "cant_tell"),        # a turn the marks missed
-    (("none", 90), {**CALM, "lines": "starting"}, "cant_tell"),
-    (("none", 90), {**CALM, "status": "down"}, "cant_tell"),                 # also how a failed look reads
-    (("none", 90), {**CALM, "status": "sampling", "captured_ago_s": None}, "cant_tell"),
+    (("none", 99), CALM, "cant_tell"),                                   # seen before the step ended
+    (("none", 90), {**CALM, "no_turn": False}, "cant_tell"),              # a turn the marks missed
+    (("none", 90), {**CALM, "status": "down"}, "cant_tell"),
+    (("none", 90), {"status": "sampling", "captured_ago_s": None, "no_turn": False}, "cant_tell"),
     (("none", 90), {}, "cant_tell"),
     (("running", 0), CALM, "running"),
+    (("running", 0), {**CALM, "status": "down"}, "cant_tell"),           # crashed in a step
     (("cant_tell", 0), CALM, "cant_tell"),
 ])
 def test_none_needs_the_marks_and_a_later_screen(marks, pane, says):
     assert step(marks, pane, now=100) == says
 
 
-def test_no_screen_the_scripts_call_busy_shows_no_turn():
-    """lib-common.sh's pane_is_busy is the home of the busy signs: this reader may miss none of them."""
+def test_only_an_empty_box_shows_no_turn():
+    """Every real screen we hold: the calm ones by name, and none that lib-common.sh's pane_is_busy calls busy."""
+    calm = {path.stem for path in SCREENS.glob("*.txt") if shows_no_turn(path.read_text())}
+    assert calm == {
+        "compact-compacted-idle", "compact-delivery-a-idle", "compact-idle-before-turn",
+        "compact-turn-end-b-idle", "idle-placeholder", "idle-resend-placeholder", "input-clean-submit",
+        "input-placeholder-hint", "signed-out-idle", "usage-limit-held", "usage-limit-menu-closed",
+        "usage-limit-native-armed", "usage-limit-press-to-continue", "usage-limit-resumed"}
     asked = subprocess.run(["bash", "-c", f'. "{SCRIPTS}/lib-common.sh"; for f in "$@"; do '
                             'if pane_is_busy "$(cat "$f")"; then echo "$f"; fi; done', "-",
                             *map(str, sorted(SCREENS.glob("*.txt")))], capture_output=True, text=True, check=True)
-    busy = {Path(line).name for line in asked.stdout.splitlines()}
-    assert {"thinking-turn.txt", "hooks-running-turn.txt", "compact-compacting.txt"} <= busy
-    calm = {path.name for path in SCREENS.glob("*.txt") if shows_no_turn(path.read_text())}
+    busy = {Path(line).stem for line in asked.stdout.splitlines()}
+    assert {"thinking-turn", "hooks-running-turn", "compact-compacting"} <= busy
     assert not busy & calm
-    assert {"idle-prompt.txt", "idle-chevron.txt", "signed-out-idle.txt"} <= calm
-    assert not {"verb-no-esc.txt", "unknown-blank.txt", "input-queued-hint.txt"} & calm
-    assert not shows_no_turn("\x1b[2mesc \x1b[1mto interrupt\x1b[0m\n❯ ")     # the live poll keeps the colours
+
+
+@pytest.mark.parametrize("above, box, calm", [
+    ("", "❯ ", True),
+    ("\x1b[2m● Done.\x1b[0m\n", "\x1b[1m❯\x1b[0m\xa0", True),               # the live poll keeps the colours
+    ("❯ an older message\n● Done.\n", "❯ ", True),
+    ("✻ Working…\n" + "  ☐ a task\n" * 12, "❯ ", False),                    # above the last ten lines
+    ("● Compacting conversation… (0s)\n", "❯ ", False),
+    ("", "❯ half a mess", False),
+    ("", "❯ Press up to edit queued messages", False),
+    ("❯ \n────\n", "❯ 1. Yes\n  2. No", False),
+])
+def test_the_box_is_the_last_prompt_and_the_whole_screen_counts(above, box, calm):
+    assert shows_no_turn(f"{above}────\n{box}\n────\n  ? for shortcuts\n") is calm
+
+
+def test_a_stalled_poll_shows_nothing_about_now(tmp_path):
+    poll = PaneSampler(tmp_path, tmux="tmux")
+    poll._panes = [{"fleet": "f", "bot": bot, "socket": bot} for bot in ("fresh", "old", "gone", "busy")]
+    now = time.monotonic()
+    poll._samples = {("f", "fresh"): PaneSample(True, "", now, True), ("f", "old"): PaneSample(True, "", now - 60, True),
+                     ("f", "gone"): PaneSample(False, "", now, True), ("f", "busy"): PaneSample(True, "", now, False)}
+    assert [pane["bot"] for pane in poll.snapshot()["panes"] if pane["no_turn"]] == ["fresh"]

@@ -246,7 +246,8 @@ class Team:
 
 
 #: The computer's live look at each bot's terminal. ``down`` is a bot that is not running; its stop record says which kind.
-PANES = [{"fleet": FLEET, "bot": "lead", "status": "up", "lines": "> ", "captured_ago_s": 1.0, "focused": False},
+PANES = [{"fleet": FLEET, "bot": "lead", "status": "up", "lines": "> ", "captured_ago_s": 1.0, "focused": False,
+          "no_turn": True},
          {"fleet": FLEET, "bot": "engineer", "status": "up", "lines": "Editing contact.html", "captured_ago_s": 1.0,
           "focused": False},
          {"fleet": FLEET, "bot": "reviewer", "status": "down", "lines": "", "captured_ago_s": 1.0, "focused": False}]
