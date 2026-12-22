@@ -1686,6 +1686,27 @@ def test_a_stage_without_units_keeps_a_plain_limit(update, monkeypatch):
         "interrupted: no unit finished within 1 s; the stage process was stopped"
 
 
+@pytest.mark.parametrize("call, said", [
+    ("read_update(installation)", "UpdateError: current update record cannot be read"),
+    ("_check_maintenance(installation)", "InstallationError: maintenance record cannot be verified"),
+])
+def test_an_update_record_that_is_no_plain_file_is_refused_at_once(update, call, said):
+    """The record is read as a plain file: a named pipe with no writer never makes its reader wait."""
+    from claudlobby.installation import _check_maintenance
+    installation = update[0]
+    assert read_update(installation) is None and _check_maintenance(installation) is None  # no record yet
+    record = installation.data_root / "state/update.json"
+    record.parent.mkdir(exist_ok=True)
+    os.mkfifo(record)
+    answer = subprocess.run([sys.executable, "-c", "import sys\nfrom pathlib import Path\n"
+        "from claudlobby.git_update import read_update\n"
+        "from claudlobby.installation import _check_maintenance, read_installation\n"
+        "installation = read_installation(Path(sys.argv[1]))\n"
+        f"try: {call}\nexcept ValueError as exc: print(f'{{type(exc).__name__}}: {{exc}}')", str(installation.directory)],
+        capture_output=True, text=True, timeout=30)
+    assert answer.stdout.strip() == said, answer.stderr
+
+
 def test_an_unreadable_record_counts_no_units_and_stops_nothing(update, monkeypatch, tmp_path):
     """#2734: no news is not bad news; the stage runs on while the record cannot be read."""
     from claudlobby import git_update as updater

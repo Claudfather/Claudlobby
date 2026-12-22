@@ -624,7 +624,13 @@ def read_update(installation, *, reader=None):
     path = state / "update.json"
     try:
         _plain(path)
-        raw = path.read_bytes() if reader is None else reader(path)
+        if reader is None:
+            with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise ValueError("not a plain file")
+                raw = stream.read()
+        else:
+            raw = reader(path)
         return _validate(installation, json.loads(raw, object_pairs_hook=_unique_update_fields))
     except FileNotFoundError:
         return None

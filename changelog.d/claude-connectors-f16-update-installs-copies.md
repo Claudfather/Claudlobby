@@ -6,4 +6,6 @@ The daily download is now a fleet job of its own, `connector-copies` (03:45, one
 
 An `.npmrc` is found through a variable only when that variable is npm's own `NPM_CONFIG_USERCONFIG`, in any letter case.
 
+The update record, `state/update.json`, is read as a plain file. Anything else in its place is refused at once, with the error an unreadable record already gives.
+
 **What to do:** the update that brings this change installs no copies by itself, because the version already on the computer runs it and does not know the new stage. After it, run `claudlobby --fleet <fleet> host cache warm` for each fleet, or wait for the job at 03:45; a bot uses a new copy from its next start. Every later update does this itself. To go back to a version without the new job, keep `connector-copies` in that version's `system.yaml` with `enroll: false`: an update refuses a target that removes a job it has installed.
