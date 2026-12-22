@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -15,6 +16,19 @@ def daily_download(root: Path, fleet: str) -> Path:
     when it began, and the package it is installing. fleet-pulse reports one
     that a day later is still at the same package, and `host doctor` names it."""
     return root / "state/connector-copies.inflight" / fleet
+
+
+def running_download(root: Path, fleet: str) -> dict[str, str]:
+    """`daily_download`'s record while the job that wrote it runs, else {}. A killed
+    job leaves its record, and its pid can be another program's since, so that
+    process's command line must name the job, as fleet-pulse asks too."""
+    try:
+        record = dict(line.split("=", 1) for line in daily_download(root, fleet).read_text().splitlines())
+        command = subprocess.run(["ps", "-ww", "-o", "args=", "-p", record["pid"]],
+                                 capture_output=True, text=True, errors="replace").stdout
+    except (OSError, ValueError, KeyError):
+        return {}
+    return record if "_connector-copies-tick" in command else {}
 
 
 @contextlib.contextmanager

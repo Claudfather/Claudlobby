@@ -300,6 +300,8 @@ def check_npx_cache(paths: Paths, report: DoctorReport) -> None:
     pinned copies, and the npx or uvx cache for a server with none. The rung
     keeps its `npx-cache` key so an operator's muscle memory and any log grep
     still work."""
+    from .composer import _scheduler_tool_path
+
     script = paths.lib / "check-npx-cache.sh"
     if not script.is_file():
         report.add("npx-cache", "warn", "check-npx-cache.sh not found")
@@ -314,6 +316,8 @@ def check_npx_cache(paths: Paths, report: DoctorReport) -> None:
             env={
                 **os.environ,
                 **native_environment(paths),
+                # The jobs' PATH, where npm and uv are: the managed tools' own holds neither.
+                "PATH": _scheduler_tool_path(paths),
                 "FLEET_NAME": paths.fleet_name or "",
                 "BOT_DIR": "",
             },
@@ -337,7 +341,7 @@ def _copy_attempts(fleet: FleetConfig, paths: Paths) -> dict[str, str]:
     """What the last try at a pinned copy came to, by its label: the managed
     update's own record of each copy it could not install (``step`` when it got
     to none), and the daily job's while it is at one."""
-    from .commands.host_env_cache import daily_download
+    from .commands.host_env_cache import running_download
 
     tried: dict[str, str] = {}
     if paths.package.installation is not None:
@@ -349,14 +353,10 @@ def _copy_attempts(fleet: FleetConfig, paths: Paths) -> dict[str, str]:
             rows = {}  # `host update status` says what is wrong with it
         tried = {label: f"the last update: {' '.join(said.split())}" for label, said in rows.items()
                  if said not in ("present", "installed", "waiting", "installing")}
-    try:
-        running = dict(line.split("=", 1) for line in
-                       daily_download(paths.root, fleet.name).read_text().splitlines())
-        os.kill(int(running["pid"]), 0)
+    running = running_download(paths.root, fleet.name)
+    if "step" in running:
         tried[running["step"]] = (f"the daily job has been installing it since {running['started']}"
                                   f" (pid {running['pid']})")
-    except (OSError, ValueError, KeyError):
-        pass  # none is running
     return tried
 
 

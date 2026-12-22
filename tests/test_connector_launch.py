@@ -1537,7 +1537,8 @@ class TestDoctorNamesWhatWouldStartThroughNpx:
 
     def test_a_missing_copy_says_what_its_last_install_came_to(self, fleet_dir: Path, monkeypatch):
         """The update's own reason for that copy, or for its whole stage; a daily job
-        that is at it now says so instead, while that job runs."""
+        that is at it now says so instead, while that job runs. Another program
+        with that job's pid is not it."""
         from claudlobby import git_update
         from claudlobby.commands.host_env_cache import daily_download
         from claudlobby.doctor import DoctorReport, check_mcp_launch
@@ -1565,10 +1566,15 @@ class TestDoctorNamesWhatWouldStartThroughNpx:
         assert f"; {label}: the last update: application stage connectors refused (exit 2) — run" in said()
         record = daily_download(fleet_dir, load_test_fleet(fleet_dir).name)
         record.parent.mkdir(parents=True)
-        record.write_text(f"pid={os.getpid()}\nstarted=2026-12-22T03:45:00Z\nstep={label}\n")
-        assert f"{label}: the daily job has been installing it since 2026-12-22T03:45:00Z (pid {os.getpid()})" in said()
-        record.write_text(f"pid=999999\nstarted=2026-12-22T03:45:00Z\nstep={label}\n")
-        assert "the daily job has been" not in said()
+        job = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "_connector-copies-tick", "x"])
+        try:
+            for pid in (job.pid, os.getpid(), 999999):
+                record.write_text(f"pid={pid}\nstarted=2026-12-22T03:45:00Z\nstep={label}\n")
+                assert (f"{label}: the daily job has been installing it since 2026-12-22T03:45:00Z (pid {pid})"
+                        in said()) == (pid == job.pid)
+        finally:
+            job.kill()
+            job.wait()
 
     def test_a_uv_copy_whose_python_is_gone_warns_with_the_fix(self, fleet_dir: Path, tmp_path: Path):
         _equip_dated(fleet_dir, {"uvdemo": UVX})
