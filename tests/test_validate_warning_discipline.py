@@ -139,6 +139,28 @@ class TestSharedCauseIsOneLine:
             "bot 'w3': runtime has no reader — the key is agent_cli: (#2145); rename or remove it"]
         assert not report.has_errors, report.errors
 
+    def test_the_retired_direct_launch_key_loads_and_is_said_to_do_nothing(self, fleet_dir, monkeypatch):
+        """#3399, 1d: every bot starts its npx servers from the pinned copy, so
+        `mcp_direct_launch` has no job. An old fleet.yaml still loads, and the
+        key is named with what replaced it rather than ignored."""
+        _env(monkeypatch)
+        _grow(fleet_dir, bots={"w3": "      mcp_direct_launch: true\n"})
+        report = _validate(fleet_dir)
+        [hit] = _of(report, "retired-key")
+        assert hit.startswith("bot 'w3': mcp_direct_launch does nothing: every bot's local servers"
+                              " start through the connector launcher"), hit
+        assert hit.endswith("; remove it"), hit
+        assert not report.has_errors, report.errors
+
+    def test_the_retired_direct_launch_key_in_defaults_warns_once(self, fleet_dir, monkeypatch):
+        _env(monkeypatch)
+        _grow(fleet_dir, defaults="    mcp_direct_launch: true\n")
+        report = _validate(fleet_dir)
+        [hit] = _of(report, "retired-key")
+        assert hit.startswith("defaults.mcp_direct_launch does nothing:"), hit
+        assert "affects 6 bot(s)" in hit, hit
+        assert not report.has_errors, report.errors
+
     def test_an_env_var_set_empty_above_the_bot_tier_warns_once_and_a_bot_tier_one_stays_its_own(
         self, fleet_dir, monkeypatch
     ):

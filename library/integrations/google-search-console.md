@@ -52,8 +52,9 @@ four required surfaces read-only, authenticates with a **service-account key fil
 (so it reuses the same Google SA as `google-analytics`), and runs first-class via
 `uvx`. Its five mutating tools are disabled by default. Trade-off: it is Python
 (needs `uv`/`uvx`, same as `google-analytics`), and its property is passed per call
-rather than pinned by env (see gotchas). We pin `mcp-search-console==0.3.2` (latest
-on PyPI; the 15 granted tool names were verified against that release's source).
+rather than pinned by env (see gotchas). We pin `mcp-search-console==0.6.0`. The 15
+granted tool names were checked against that release's tool list, which also offers
+`diagnose_traffic_drop` and `get_ai_performance`; no bot is granted those two.
 
 ## Read-only by construction (two layers)
 
@@ -85,7 +86,7 @@ Never set `GSC_ALLOW_DESTRUCTIVE=true`, and never add a write tool to a bot's
   JSON key. Keep it **outside git** (e.g. `local/<fleet>/.secrets/<name>.json`,
   `chmod 600`). **Never commit the key or print its contents.** To reuse the GA4
   service account, point `GSC_SA_KEY_PATH` at the *same* file as `GA4_SA_KEY_PATH`.
-- **No property env var.** Unlike GA4, the property is not pinned by env — each tool
+- **No property env var.** As with GA4, the property is not pinned by env — each tool
   call takes a `site_url` argument (`https://example.com/` for a URL-prefix property,
   or `sc-domain:example.com` for a domain property). The SA only sees properties it
   was added to, which is the natural guardrail on which sites a bot can read.
@@ -155,7 +156,7 @@ Never set `GSC_ALLOW_DESTRUCTIVE=true`, and never add a write tool to a bot's
 6. **Attach the MCP** — add `google-search-console` to a bot's `mcp:` list, then
    the operator applies the reviewed change with `claudlobby host update apply FULL_COMMIT`
    (see *Equipping a bot*). The first `uvx` run downloads the
-   package into the uv cache — warm it once (`uvx --from mcp-search-console==0.3.2
+   package into the uv cache — warm it once (`uvx --from mcp-search-console==0.6.0
    mcp-search-console --help`, or `claudlobby host cache warm`) so first bot use isn't slow.
 7. **Verify the connection.** On first live use, run `list_properties` to confirm the
    SA sees the property, then a small `get_search_analytics` for the last 7 days on
@@ -220,7 +221,12 @@ low-CTR queries → `get_advanced_search_analytics` to see which page ranks for 
 
 - **Install `mcp-search-console`, NOT `mcp-gsc`.** A separate, unmaintained PyPI
   package named `mcp-gsc` exists and is **not** this project. The fragment pins
-  `mcp-search-console==0.3.2` — keep it that way.
+  `mcp-search-console==0.6.0` — keep it that way.
+- **The pin fixes this package, not what it pulls in.** 0.3.2 set no upper bound on
+  `mcp`, so once `mcp` 2.0 was published every fresh install got a release it could
+  not import, and the server stopped starting with nothing changed here (#3494).
+  0.6.0 requires `mcp[cli]>=1.27.2,<2`. On a bump, start the new pin from an empty uv
+  cache and list its tools before moving the fragment.
 - **Verification: the "Google Analytics" method fails on a consent-gated site.**
   Google's ownership verifier reads the **raw** server HTML. A GA tag that injects
   only *after* cookie consent isn't in that HTML, so the GA verification method
@@ -257,7 +263,7 @@ low-CTR queries → `get_advanced_search_analytics` to see which page ranks for 
   Console backfills a new property over a day or two. An authenticated `200` proves
   *access*; rows prove *data*, and the data lags. Access-proven ≠ data-yet — say so,
   rather than reporting the integration broken.
-- **Verify tool names on a version bump.** The 15 grants match `0.3.2`. If you bump
+- **Verify tool names on a version bump.** The 15 grants match `0.6.0`. If you bump
   the pin, re-confirm the tool list — a rename must update both `read_only_tools`
   (fragment) and `tool_grants` (this doc) together, or generation fails with a
   directional error.

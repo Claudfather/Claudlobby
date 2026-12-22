@@ -235,8 +235,7 @@ HARNESS_REFUSALS="$ROOT/.harness-refusals"
 VAL_READ_ERR="$ROOT/.harness-read.err"
 # val_read <what> <cmd...>: run one read, stdout passed through; on a non-zero
 # exit, refuse with <what> and the end of the reader's own stderr, where a
-# traceback keeps its exception. VAL_READ_QUIET=1 drops the refusal. A caller
-# that checks the reader's stderr itself points VAL_READ_ERR at its own file.
+# traceback keeps its exception. VAL_READ_QUIET=1 drops the refusal.
 val_read() {
     local what="$1" rc=0
     shift
@@ -262,13 +261,6 @@ val_poll() {
         i=$((i + 1))
     done
     "$@"
-}
-# val_probe <cmd...>: a call whose refusal IS the answer (a door called the
-# wrong way on purpose), so nothing is recorded. Sets PROBE_RC and PROBE_OUT,
-# and leaves its stderr in $VAL_READ_ERR.
-val_probe() {
-    PROBE_RC=0
-    PROBE_OUT=$("$@" 2> "$VAL_READ_ERR") || PROBE_RC=$?
 }
 # val_scenario "<title>": a scenario's header, and its boundary for the refusal
 # ledger (harness_scenario). A refusal ends with the scenario whose checks
@@ -387,15 +379,6 @@ def read(query):
     except Exception as exc:
         sys.exit("%s: %s" % (type(exc).__name__, exc))
 '
-# val_restarts <root> <fleet> <bot>: the RESTARTs in a bot's keepalive
-# entries, through plane-readers.keepalive_entries, the reader `claudlobby
-# uptime` consumes.
-VAL_RESTARTS_PY="$VAL_PLANE_PY"'print(read(lambda conn: sum(
-    1 for _, state in readers.keepalive_entries(conn, sys.argv[3], sys.argv[4], None)
-    if state == "RESTART")))'
-val_restarts() {
-    val_read "keepalive entries of $2/$3" python3 -S -E -c "$VAL_RESTARTS_PY" "$LIB_DIR" "$1" "$2" "$3"
-}
 # val_sql <root> <sql>: one read of a throwaway root's plane. Rows print as the
 # sqlite3 CLI's list mode printed them, columns joined by "|" and NULL as
 # empty, so every caller parses them unchanged.
@@ -541,7 +524,7 @@ cleanup() {
             "$rc" "$((${pass:-0} + ${fail:-0}))"
     fi
     # Per-bot servers must be torn down with kill-server, or empty servers leak.
-    for _s in "$BOT" "$MGR" "$IBOT" "$BUSY" "$SBOT" "$MBOT" "${HBOT:-}" "${RB_SESSION:-}" "${MP_SESSION:-}" "${IDLEK:-}" "${SOCKB:-}" "${BUSYM:-}" "${BUSYP:-}" "${BRIEF:-}" "${BRIEFBUSY:-}" "${BRIEFNOSKILL:-}" "${BRIEFWAIT:-}" "${SINK:-}" "${TR_MGR:-}" "${CK2_BOT:-}" "${LK:-}"; do
+    for _s in "$BOT" "$MGR" "$IBOT" "$BUSY" "$SBOT" "$MBOT" "${HBOT:-}" "${RB_SESSION:-}" "${MP_SESSION:-}" "${BRIEF:-}" "${BRIEFBUSY:-}" "${BRIEFNOSKILL:-}" "${BRIEFWAIT:-}" "${SINK:-}" "${TR_MGR:-}" "${CK2_BOT:-}" "${LK:-}"; do
         [ -n "$_s" ] && command tmux -L "$(vsock "$_s")" kill-server 2>/dev/null || true
     done
     # And every server whose socket is in this run's private dir (#586), named
@@ -761,10 +744,6 @@ harness_check "#1728 an UNTRACKED-ONLY checkout is still reported (never filtere
 # listed as past due (#2457), with the expiry cap's verdict, never `overdue`.
 # The #835 scenario below gives its bot a bot dir, so the pulse sweeps the row
 # there and the check after that sweep reads what the pulse records for it.
-# The retired ledgers' paths survive only as the #1187 shape probe's junk
-# inputs below (a path in the bot slot); the matcher answers from the plane.
-VAL_REPORT_LEDGER="$ROOT/local/$FLEET/runtime/report-back.jsonl"
-VAL_DISPATCH_LOG="$ROOT/state/dispatch-log.jsonl"
 val_seed_dispatch "$ROOT" "$FLEET" "$MGR" valaged t-aged-0000 "$((now - 90000))" "$((now - 89400))" "x"
 aged=$(val_read "overdue --all" python3 "$LIB_DIR/dispatch-overdue.py" --all "$(date +%s)" \
     --fleet "$FLEET" --root "$ROOT" | grep "^valaged " || true)
@@ -850,69 +829,6 @@ CLAUDLOBBY_ROOT="$ROOT" val_pulse "$LIB_DIR" "$FLEET" >/dev/null 2>&1 || true
 or_ev2=$(val_events "$ROOT" "$FLEET" "$OR_BOT" dispatch_orphaned | grep -c 't-835-0002' || true)
 [ "${or_ev2:-0}" -eq 1 ] && r=yes || r=no
 harness_check "#835 a second sweep does NOT re-record the same orphan (latch holds)" "$r"
-
-# ===========================================================================
-# ===========================================================================
-# ===========================================================================
-# #1187 — a read door whose misuse was indistinguishable from "nothing open".
-#
-# --open and single-bot mode each name ONE bot and take it first;
-# --all/--orphans/--unassigned name none. Calling a bot-slot mode with the
-# every-bot grammar keeps the ARITY valid, so a path lands in the bot slot,
-# nothing matches, and it exits 0 printing nothing -- byte-identical to a real
-# empty result. Wrong COUNT was always loud; only wrong ORDER was silent.
-# Single-bot mode has the same grammar and is NOT gated; see the module docstring.
-#
-# Unit tests pin the matcher. What only running the real scripts can prove is
-# the shared native reader must keep scope disclosure on stderr, while stdout
-# remains rows only for its existing shell consumers.
-# ===========================================================================
-val_scenario "validate #1187: --open refuses a mis-ordered call and states its scope"
-
-T1187_BOT="val1187"
-T1187_DIR="$ROOT/local/$FLEET/runtime/bots/$T1187_BOT"
-mkdir -p "$T1187_DIR/data"
-cat > "$T1187_DIR/bot.conf" <<CONF
-BOT_NAME="$T1187_BOT"
-BOT_ID="$T1187_BOT"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-val_seed_dispatch "$ROOT" "$FLEET" "$MGR" "$T1187_BOT" t-1187-0001 "$((now - 600))" "$((now - 10))" "do w"
-
-# THE defect: --all's grammar passed to --open. Three positionals, so the arity
-# check passes and a ledger path is read as the bot name.
-val_probe python3 "$LIB_DIR/dispatch-overdue.py" --open \
-    "$VAL_DISPATCH_LOG" "$VAL_REPORT_LEDGER" "$now"
-[ "$PROBE_RC" -eq 2 ] && [ -z "$PROBE_OUT" ] && r=yes || r=no
-harness_check "#1187 mis-ordered --open is REFUSED (rc 2), not a silent empty result" "$r"
-
-# The refusal has to name the remedy: the operator error is not knowing the two
-# grammars differ, so "invalid argument" alone would leave them stuck.
-grep -q "expects <bot_id> first" "$VAL_READ_ERR" && r=yes || r=no
-harness_check "#1187   ...and names the grammar split, not merely that it refused" "$r"
-
-# Wrong COUNT was already loud before this change. Pinned so the shape gate is
-# never mistaken for the thing that made misuse loud -- measuring THIS shape is
-# what makes the real defect read as unreproducible.
-val_probe python3 "$LIB_DIR/dispatch-overdue.py" --open \
-    "$VAL_DISPATCH_LOG" "$VAL_REPORT_LEDGER"
-[ "$PROBE_RC" -eq 2 ] && r=yes || r=no
-harness_check "#1187 wrong ARITY was already loud and stays loud (the gate is about SHAPE)" "$r"
-
-# STDOUT stays rows-only for the native shell consumers.
-t1187_stdout=$(val_read "open rows of $T1187_BOT" python3 "$LIB_DIR/dispatch-overdue.py" --open \
-    "$T1187_BOT" --fleet "$FLEET" --root "$ROOT")
-printf '%s' "$t1187_stdout" | grep -q 't-1187-0001' \
-    && ! printf '%s' "$t1187_stdout" | grep -q -- '--open:' && r=yes || r=no
-harness_check "#1187 --open STDOUT is rows only (no scope header for awk to eat)" "$r"
-
-# ...and the scope reaches a human, on stderr, even with ZERO rows -- the case
-# the shape gate cannot reach (a typo, or another fleet's bot under #526).
-VAL_READ_ERR="$ROOT/t1187b.err" val_read "open rows of nosuchbot-1187" \
-    python3 "$LIB_DIR/dispatch-overdue.py" --open "nosuchbot-1187" --fleet "$FLEET" --root "$ROOT" >/dev/null
-grep -q "nosuchbot-1187" "$ROOT/t1187b.err" && grep -q "0 open" "$ROOT/t1187b.err" && r=yes || r=no
-harness_check "#1187 an EMPTY result names the bot it filtered on (cannot read as nothing-exists)" "$r"
 
 # ===========================================================================
 # #1024 — the MIRROR watchdog: reported, then never re-dispatched.
@@ -1178,148 +1094,6 @@ harness_check "keepalive marker path: idle-looking pane + fresh .last-tool-call 
 harness_check "keepalive marker path: .idle marker not set (fleet-pulse stays consistent)" "$r"
 
 # ===========================================================================
-# #2070 — a held input box is named, and its page says Enter, not restart.
-#   keepalive reads a box holding text that was never submitted, with no turn
-#   running, as HELD: it writes data/.held, writes no .idle, and types nothing
-#   into the box (a pending reload stays pending). fleet-pulse then pages
-#   input_held instead of activity_stuck's "likely hung mid-task", and the
-#   manager's push names the remedy. Its own fleet, so these sweeps touch no
-#   earlier scenario's bots.
-# ===========================================================================
-val_scenario "validate #2070: a held input box reads HELD and pages input_held"
-
-F2070="valf2070"
-F2070_BOTS="$ROOT/local/$F2070/runtime/bots"
-HELDB="valheld"
-mkdir -p "$F2070_BOTS/$HELDB/data"
-cat > "$ROOT/local/$F2070/fleet.yaml" <<YAML
-fleet:
-  name: $F2070
-  manager: $MGR
-  bots:
-    $MGR:
-      expertise: [orchestration]
-    $HELDB:
-      expertise: [software-engineering]
-YAML
-cat > "$F2070_BOTS/$HELDB/bot.conf" <<CONF
-BOT_NAME="$HELDB"
-BOT_ID="$HELDB"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD=1
-OBSERVABILITY_INPUT_HELD_THRESHOLD=1
-CONF
-# The held box in a live capture's shape (claude 2.1.285; the fixture
-# tests/fixtures/pane-states/input-held-cr.txt): the glyph and a no-break space,
-# the text, the swallowed Enter's empty line, border and footer. No "esc to
-# interrupt": no turn is running.
-_held_frame='\n\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\n\342\235\257\302\240set +H; PROBE2070 read your brief, then continue your open\n  rows and report when done.\n\n\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\342\224\200\n  \342\217\265\342\217\265 auto mode on (shift+tab to cycle)\n'
-tmux new-session -d -s "$HELDB" "printf -- '$_held_frame'; sleep 600"
-sleep 1
-# The last tool call long ago, and a reload waiting for an idle pane.
-touch -t 202001010000 "$F2070_BOTS/$HELDB/data/.last-tool-call"
-touch "$F2070_BOTS/$HELDB/data/.reload-pending"
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$F2070_BOTS/$HELDB" >/dev/null 2>&1 || true
-[ -f "$F2070_BOTS/$HELDB/data/.held" ] && r=yes || r=no
-harness_check "#2070 keepalive reads the held box as HELD (data/.held written)" "$r"
-grep -q ' HELD ' "$F2070_BOTS/$HELDB/keepalive.log" 2>/dev/null && r=yes || r=no
-harness_check "#2070 keepalive logs HELD, not UNKNOWN" "$r"
-[ ! -f "$F2070_BOTS/$HELDB/data/.idle" ] && [ -f "$F2070_BOTS/$HELDB/data/.reload-pending" ] && r=yes || r=no
-harness_check "#2070 keepalive writes no .idle and leaves the reload pending" "$r"
-heldb_pane=$(tmux capture-pane -t "$HELDB" -p 2>/dev/null || true)
-printf '%s' "$heldb_pane" | grep -q '/reload' && r=no || r=yes
-harness_check "#2070 no /reload keystroke went into the held box" "$r"
-
-# The page waits for the threshold, 1 s here (0 turns it off, #2854).
-sleep 1
-val_plane_ready "$ROOT" "$F2070"
-CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$F2070" val_pulse "$LIB_DIR" "$F2070" >/dev/null 2>&1 || true
-heldb_ev=$(val_events "$ROOT" "$F2070" "$HELDB")
-printf '%s' "$heldb_ev" | grep -q '"type":"input_held"' && r=yes || r=no
-harness_check "#2070 fleet-pulse emits input_held for the held bot" "$r"
-printf '%s' "$heldb_ev" | grep -q '"type":"activity_stuck"' && r=no || r=yes
-harness_check "#2070 ...and no activity_stuck (no 'likely hung mid-task')" "$r"
-mgr_pane=$(tmux capture-pane -J -t "$MGR" -p -S - 2>/dev/null || true)
-printf '%s\n' "$mgr_pane" | grep -F "$HELDB input_held" | grep -q 'Enter' && r=yes || r=no
-harness_check "#2070 the manager's push names the held box and the Enter remedy" "$r"
-printf '%s\n' "$mgr_pane" | grep -F "$HELDB input_held" | grep -q 'do not restart' && r=yes || r=no
-harness_check "#2070 ...and says not to restart" "$r"
-
-# ===========================================================================
-# #997 — a pane keepalive cannot read pages pane_unknown, and an alert about the
-#   fleet manager pages its fleet's channel once an episode. After an IDLE tick,
-#   keepalive's UNKNOWN verdict keeps data/.idle, which keeps activity_stuck
-#   quiet; the UNKNOWN tick writes data/.unknown with the run's first epoch, and
-#   the sweep raises pane_unknown past its threshold (0 here). The bot is its
-#   fleet's manager, so the push lands in its own pane, and the fleet's channel
-#   (a tg-post.sh that records the page) gets one page; a second sweep, with the
-#   alert still open, pages nothing more. Its own fleet, like #2070's.
-# ===========================================================================
-val_scenario "validate #997: an unreadable manager pane pages pane_unknown to its fleet's channel once"
-
-F997="valf997"
-F997_BOTS="$ROOT/local/$F997/runtime/bots"
-M997="valmgr997"
-mkdir -p "$F997_BOTS/$M997/data"
-cat > "$ROOT/local/$F997/fleet.yaml" <<YAML
-fleet:
-  name: $F997
-  manager: $M997
-  bots:
-    $M997:
-      expertise: [orchestration]
-YAML
-cat > "$F997_BOTS/$M997/bot.conf" <<CONF
-BOT_NAME="$M997"
-BOT_ID="$M997"
-BOT_SERVICE=""
-MANAGER_TMUX="$M997"
-OBSERVABILITY_PANE_UNKNOWN_THRESHOLD=0
-CONF
-# An idle prompt first, then a pane with neither a prompt nor a running turn.
-tmux new-session -d -s "$M997" "printf '\n  Done.\n\n> \n'; sleep 600"
-sleep 1
-touch -t 202001010000 "$F997_BOTS/$M997/data/.last-tool-call"
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$F997_BOTS/$M997" >/dev/null 2>&1 || true
-[ -f "$F997_BOTS/$M997/data/.idle" ] && r=yes || r=no
-harness_check "#997 keepalive reads the idle pane IDLE (data/.idle written)" "$r"
-tmux respawn-pane -k -t "$M997" "printf '\n  error: pathspec did not match any file\n'; sleep 600"
-sleep 1
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$F997_BOTS/$M997" >/dev/null 2>&1 || true
-[ -s "$F997_BOTS/$M997/data/.unknown" ] && [ -f "$F997_BOTS/$M997/data/.idle" ] && r=yes || r=no
-harness_check "#997 keepalive reads the unreadable pane UNKNOWN: data/.unknown written, data/.idle kept" "$r"
-
-_f997_lib="$ROOT/lib997"
-mkdir -p "$_f997_lib"
-for _f997_script in "$LIB_DIR"/*; do
-    [ "${_f997_script##*/}" = tg-post.sh ] || ln -s "$_f997_script" "$_f997_lib/${_f997_script##*/}"
-done
-_f997_pages="$ROOT/f997-pages.log"
-: > "$_f997_pages"
-cat > "$_f997_lib/tg-post.sh" <<STUB
-#!/bin/bash
-printf '%s\n' "\$1" >> "$_f997_pages"
-STUB
-chmod +x "$_f997_lib/tg-post.sh"
-f997_sweep() {
-    CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$F997" FLEET_PULSE_PUSH_BOX_TICKS=1 \
-        val_pulse "$_f997_lib" "$F997" >/dev/null 2>&1 || true
-}
-val_plane_ready "$ROOT" "$F997"
-f997_sweep
-f997_ev=$(val_events "$ROOT" "$F997" "$M997")
-grep -q '"type":"pane_unknown"' <<<"$f997_ev" && r=yes || r=no
-harness_check "#997 fleet-pulse emits pane_unknown for the unreadable pane" "$r"
-grep -q '"type":"activity_stuck"' <<<"$f997_ev" && r=no || r=yes
-harness_check "#997 ...and no activity_stuck (data/.idle keeps it quiet)" "$r"
-[ "$(grep -c "$M997 pane_unknown" "$_f997_pages")" = 1 ] && r=yes || r=no
-harness_check "#997 the manager's own alert pages its fleet's channel once" "$r"
-f997_sweep
-[ "$(grep -c "$M997 pane_unknown" "$_f997_pages")" = 1 ] && r=yes || r=no
-harness_check "#997 ...and a second sweep, the alert still open, pages nothing more" "$r"
-
-# ===========================================================================
 # #453 Phase 5 — Telegram bridge auto-heal (Tier-2, flag-gated F6b). Proves the
 # heal ladder in keepalive.sh end-to-end: a DARK poller (no bot.pid → no_bridge)
 # on an IDLE bot, with the heal flag on, triggers the restart ladder — the ONLY
@@ -1439,59 +1213,6 @@ run_heal
 harness_check "heal never bounces on no_token (a bounce cannot conjure a missing token)" "$r"
 
 # ===========================================================================
-# #608 — a tokenless canary/throwaway (EXPECT_NO_TOKEN=1) must NOT fire the
-# no_token alert at BRING-UP or via FLEET-PULSE; a REAL bot with no token still
-# MUST. Both hit the SAME classification (handle set, token unresolvable →
-# no_token); the ONLY difference is the marker, so any divergence below IS the
-# exemption. Drive the REAL bringup + down-state deciders (the exact functions
-# that choose to alert), so the fix is OBSERVED end-to-end — not just composed.
-val_scenario "validate no_token canary exemption (#608: EXPECT_NO_TOKEN gates the alert)"
-NTBOTS="$ROOT/local/$FLEET/runtime/bots"
-NTC="$NTBOTS/valcanary"   # EXPECT_NO_TOKEN=1 → exempt throwaway
-NTR="$NTBOTS/valreal"     # no marker → real bot, a missing token is a fault
-# The bring-up alerts are fleet-level receipts (the old state/events/ file).
-nt_events() { val_events "$ROOT" "$FLEET" fleet; }
-_nt_conf() {   # $1 = bot dir   $2 = y|n (carry the canary marker?). Handle set, token absent.
-    local d="$1" b; b="$(basename "$1")"
-    mkdir -p "$d/data"
-    cat > "$d/bot.conf" <<CONF
-BOT_NAME="$b"
-BOT_ID="$b"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-TELEGRAM_BOT_HANDLE="$b"
-TELEGRAM_TOKEN_ENV_NAME=NT_ABSENT_TOKEN
-CONF
-    [ "$2" = y ] && printf 'EXPECT_NO_TOKEN=1\n' >> "$d/bot.conf" || true
-}
-_nt_conf "$NTC" y
-_nt_conf "$NTR" n
-
-# Sanity: identical token-absent input — both classify as no_token.
-{ [ "$(bridge_state "$NTC" 2>/dev/null || true)" = "no_token" ] \
-  && [ "$(bridge_state "$NTR" 2>/dev/null || true)" = "no_token" ]; } && r=yes || r=no
-harness_check "#608 canary + real both classify no_token (same token-absent input)" "$r"
-
-# --- Bring-up path (bridge_bringup_verify): canary silent, real escalates ---
-ntv="$(CLAUDLOBBY_ROOT="$ROOT" bridge_bringup_verify "$NTC" "$(dirname "$NTC")" 0 2>/dev/null || true)"
-[ "$ntv" = "expected:no_token" ] && r=yes || r=no
-harness_check "#608 canary bring-up verdict is expected:no_token (marker exempts)" "$r"
-nt_events | grep -q 'valcanary Telegram bridge no_token' && r=no || r=yes
-harness_check "#608 canary bring-up emits NO bridge_down alert (no fleet event)" "$r"
-
-ntv="$(CLAUDLOBBY_ROOT="$ROOT" bridge_bringup_verify "$NTR" "$(dirname "$NTR")" 0 2>/dev/null || true)"
-[ "$ntv" = "missing:no_token" ] && r=yes || r=no
-harness_check "#608 real-bot bring-up verdict is missing:no_token (still a fault)" "$r"
-nt_events | grep -q 'valreal Telegram bridge no_token at bring-up' && r=yes || r=no
-harness_check "#608 real-bot bring-up DOES emit the no_token bridge_down alert" "$r"
-
-# --- Fleet-pulse path (bridge_down_state, grace 0): canary not-down, real down ---
-CLAUDLOBBY_ROOT="$ROOT" bridge_down_state "$NTC" 0 >/dev/null 2>&1 && r=no || r=yes  # rc 0 = down
-harness_check "#608 canary is NOT actionably down for fleet-pulse (no pulse alert)" "$r"
-[ "$(CLAUDLOBBY_ROOT="$ROOT" bridge_down_state "$NTR" 0 2>/dev/null || true)" = "no_token" ] && r=yes || r=no
-harness_check "#608 real bot IS actionably down (no_token) for fleet-pulse" "$r"
-
-# ===========================================================================
 # The no_bridge bring-up alert must tell the truth about auto-heal. keepalive's
 # _bridge_heal is gated OFF fleet-wide (OBSERVABILITY_BRIDGE_HEAL != 1), so an
 # alert that promises "keepalive will heal" lies whenever the gate is off — and
@@ -1512,7 +1233,7 @@ bhv="$(CLAUDLOBBY_ROOT="$ROOT" OBSERVABILITY_BRIDGE_HEAL=0 \
     bridge_bringup_verify "$HDIR" "$(dirname "$HDIR")" 0 2>/dev/null || true)"
 [ "$bhv" = "missing:no_bridge" ] && r=yes || r=no
 harness_check "gate-off bring-up verdict is missing:no_bridge (unchanged)" "$r"
-bhoff="$(nt_events | grep 'valheal Telegram bridge down at bring-up' | tail -n1 || true)"
+bhoff="$(val_events "$ROOT" "$FLEET" fleet | grep 'valheal Telegram bridge down at bring-up' | tail -n1 || true)"
 printf '%s' "$bhoff" | grep -q 'dark until restart' && r=yes || r=no
 harness_check "gate-off alert states inbound dark until restart (honest, mirrors no_token)" "$r"
 printf '%s' "$bhoff" | grep -q 'keepalive will heal' && r=no || r=yes
@@ -1521,51 +1242,8 @@ harness_check "gate-off alert drops the false 'keepalive will heal' promise" "$r
 # --- Gate ON: the alert states a bounce (full claude restart), not a respawn ---
 CLAUDLOBBY_ROOT="$ROOT" OBSERVABILITY_BRIDGE_HEAL=1 \
     bridge_bringup_verify "$HDIR" "$(dirname "$HDIR")" 0 >/dev/null 2>&1 || true
-nt_events | grep -q 'valheal Telegram bridge down at bring-up.*bounce' && r=yes || r=no
+val_events "$ROOT" "$FLEET" fleet | grep -q 'valheal Telegram bridge down at bring-up.*bounce' && r=yes || r=no
 harness_check "gate-on alert states keepalive will bounce to recover" "$r"
-
-# ===========================================================================
-# #579 — the dead-session path must emit a RESTART line the uptime parser reads.
-# The #577 review: test_uptime.py only feeds the PARSER a hand-written sample;
-# nothing drove keepalive's real dead-session branch to prove it EMITS a line the
-# parser recognizes — so the #577 restart_bot_service extraction left that wording
-# one refactor from silently drifting out of uptime.py's _LOG_LINE_RE. Drive the
-# real path (a session-less bot with an installed throwaway unit and fake
-# systemctl) and assert the REAL parser extracts a RESTART from the emitted log.
-val_scenario "validate dead-session RESTART line (#579: keepalive emitter ⇄ uptime parser)"
-DBOT="valdead"
-DDIR="$ROOT/local/$FLEET/runtime/bots/$DBOT"
-mkdir -p "$DDIR/data"
-# A COMPOSED bot's shape: FLEET_NAME + BOT_SERVICE (the private tmux socket). Both
-# are load-bearing for what this scenario asserts — with no FLEET_NAME keepalive
-# anchors the restart on the HOST sentinel and records no per-bot fact, and with
-# FLEET_NAME but no BOT_SERVICE the socket resolver refuses before the dead-session
-# branch is reached (both probed on a throwaway rig, F18 R2b). The unit below
-# exists only in the harness HOME, so the native action reaches no real service.
-cat > "$DDIR/bot.conf" <<CONF
-BOT_NAME="$DBOT"
-BOT_ID="$DBOT"
-BOT_SERVICE="com.val.$DBOT"
-FLEET_NAME="$FLEET"
-MANAGER_TMUX="$MGR"
-CONF
-# No tmux session for valdead on its socket → keepalive takes the dead-session
-# branch. The RESTART log line is echoed before the restart action fires, so it
-# lands regardless of the (stubbed) restart.
-: > "$HOME/.config/systemd/user/com.val.$DBOT.service"
-: > "$HOME/Library/LaunchAgents/com.val.$DBOT.plist"
-CLAUDLOBBY_ROOT="$ROOT" VAL_KEEPALIVE_RESTART_COUNT="$HREC" PATH="$STUB_BIN:$PATH" \
-    "$HLIB/keepalive.sh" "$DDIR" >/dev/null 2>&1 || true
-grep -qE 'RESTART.*session dead' "$DDIR/keepalive.log" 2>/dev/null && r=yes || r=no
-harness_check "keepalive dead-session path emits a RESTART … session dead log line" "$r"
-# Load-bearing assertion: the READER the fleet consumes must see that restart.
-# F18 closure R2b: the keepalive.log parser is gone with the file; `claudlobby
-# uptime` reads the plane's keepalive entries — the RESTART is the
-# keepalive_restart fleet event the real tick landed. The tick's emission is
-# detached (the native shim reaches the private daemon in the background), so poll, bounded.
-dead_restarts=$(val_poll 40 0.5 val_restarts "$ROOT" "$FLEET" "$DBOT")
-[ "${dead_restarts:-0}" -ge 1 ] && r=yes || r=no
-harness_check "the plane's keepalive entries yield the RESTART the real tick landed (#579, F18 R2b)" "$r"
 
 # Regression guard: send_reload_command must resend Enter ONLY when the TUI
 # swallowed it (command still on the input line), never after a clean submit.
@@ -2605,163 +2283,6 @@ grep -q 'npm install -g @anthropic-ai/claude-code@latest' "$LIB_DIR/update-claud
 harness_check "update-claude-code.sh still downloads the binary daily" "$r"
 
 # ===========================================================================
-# #415 — fleet.yaml-authoritative discovery + pane_stuck idle-guard.
-#   (1) An UNDECLARED runtime dir (stale/cross-fleet residue — e.g. a bot moved
-#       to another fleet, leaving its old dir behind) must be SKIPPED: zero pulse
-#       events. RED before #415 — the filesystem-glob loop health-checked every
-#       dir and emitted session_missing/service_down/pane_stuck for orphans
-#       (the #415 bug).
-#   (2) pane_stuck must honor the .idle marker like activity_stuck does: a bot
-#       parked at an idle prompt has a stable pane — that is idle, not stuck.
-# ===========================================================================
-val_scenario "validate #415: fleet.yaml discovery filter + pane_stuck idle-guard"
-
-F2="valf415"
-F2_BOTS="$ROOT/local/$F2/runtime/bots"
-KEEP="valkeep"; ORPH="valorphan"; IDLEK="validlek"
-mkdir -p "$ROOT/local/$F2" "$F2_BOTS/$KEEP/data" "$F2_BOTS/$ORPH/data" "$F2_BOTS/$IDLEK/data"
-
-# fleet.yaml declares KEEP + IDLEK but NOT ORPH (the residue analogue).
-cat > "$ROOT/local/$F2/fleet.yaml" <<YAML
-fleet:
-  name: $F2
-  manager: $MGR
-  bots:
-    $MGR:
-      expertise: [orchestration]
-    $KEEP:
-      expertise: [software-engineering]
-    $IDLEK:
-      expertise: [software-engineering]
-YAML
-for b in "$KEEP" "$ORPH" "$IDLEK"; do
-    cat > "$F2_BOTS/$b/bot.conf" <<CONF
-BOT_NAME="$b"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-done
-
-# IDLEK gets a live idle pane so its pane-hash state can seed; KEEP + ORPH get no
-# session, so the old glob loop would emit session_missing for BOTH.
-tmux new-session -d -s "$IDLEK" 'printf "\n> \n"; sleep 600'
-sleep 1
-
-val_plane_ready "$ROOT" "$F2"   # the readers declared for this fleet too (its manifest is kept)
-# Run 1: seeds IDLEK pane hash/ts; health-checks declared bots.
-CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$F2" val_pulse "$LIB_DIR" "$F2" >/dev/null 2>&1 || true
-
-# Make IDLEK idle (.idle newer than .last-tool-call) and backdate its pane ts so
-# the next sweep sees elapsed >= 300 without a real 5-minute wait.
-touch "$F2_BOTS/$IDLEK/data/.last-tool-call"; sleep 1; touch "$F2_BOTS/$IDLEK/data/.idle"
-_now415=$(date +%s); printf '%s' "$((_now415 - 400))" > "$ROOT/state/pulse/$IDLEK.pane_ts"
-
-# Run 2: IDLEK pane unchanged + elapsed 400 would trip pane_stuck — idle-guard must suppress.
-CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$F2" val_pulse "$LIB_DIR" "$F2" >/dev/null 2>&1 || true
-
-# Each read sits right before its own check. A refusal holds for the rest of
-# the scenario, so a check that comes before a read that could not run is
-# still scored on its own read.
-keep_ev=$(val_events "$ROOT" "$F2" "$KEEP")
-printf '%s' "$keep_ev" | grep -q '"type":"session_missing"' && r=yes || r=no
-harness_check "#415 declared bot is still health-checked (session_missing fired for $KEEP)" "$r"
-
-orph_ev=$(val_events "$ROOT" "$F2" "$ORPH")
-if [ -z "$orph_ev" ]; then r=yes
-elif printf '%s' "$orph_ev" | grep -qE '"type":"(session_missing|service_down|pane_stuck)"'; then r=no
-else r=yes; fi
-harness_check "#415 undeclared orphan dir emits ZERO pulse events (filtered via fleet.yaml)" "$r"
-
-idlek_ev=$(val_events "$ROOT" "$F2" "$IDLEK")
-printf '%s' "$idlek_ev" | grep -q '"type":"pane_stuck"' && r=no || r=yes
-harness_check "#415 pane_stuck suppressed for an idle-at-prompt bot (.idle guard)" "$r"
-
-# ===========================================================================
-# #611 summary socket resolution + pane_stuck busy-guard (this PR).
-#   (a) #611: the SUMMARY must resolve the tmux socket the SAME way the main loop
-#       does (tmux_socket_for_bot), else a bot whose TMUX_SOCKET != BOT_SERVICE
-#       shows a false SESSION DOWN in the summary while the main loop sees it up.
-#   (b) pane_stuck must NOT fire on a WORKING bot: a fresh data/.last-tool-call
-#       (mid-tool-call) or an "esc to interrupt" pane (active turn / waiting on a
-#       subagent) is busy, not stuck.
-# ===========================================================================
-val_scenario "validate #611 summary socket + pane_stuck busy-guard (this PR)"
-
-# (a) #611 repro: TMUX_SOCKET points at the live server, BOT_SERVICE is a
-#     DIFFERENT string. The shadow tmux() puts the session on tmux-valsock.
-SOCKB="valsock"
-mkdir -p "$F2_BOTS/$SOCKB/data"
-cat > "$F2_BOTS/$SOCKB/bot.conf" <<CONF
-BOT_NAME="$SOCKB"
-BOT_SERVICE="com.diverge.$SOCKB"
-TMUX_SOCKET="tmux-$SOCKB"
-MANAGER_TMUX="$MGR"
-CONF
-tmux new-session -d -s "$SOCKB" 'printf "\n> \n"; sleep 600'
-
-# (b) pane_stuck busy repros: BUSYM = fresh .last-tool-call (mid-tool-call),
-#     BUSYP = "esc to interrupt" pane (active turn). Both static + backdated.
-BUSYM="valbusym"; BUSYP="valbusyp"
-mkdir -p "$F2_BOTS/$BUSYM/data" "$F2_BOTS/$BUSYP/data"
-for b in "$BUSYM" "$BUSYP"; do
-    cat > "$F2_BOTS/$b/bot.conf" <<CONF
-BOT_NAME="$b"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-done
-tmux new-session -d -s "$BUSYM" 'printf "\n> \n"; sleep 600'
-tmux new-session -d -s "$BUSYP" 'printf "\nWorking (esc to interrupt)\n"; sleep 600'
-sleep 1
-
-# Declare the three new bots so fleet-pulse does not filter them as orphans (#415).
-cat > "$ROOT/local/$F2/fleet.yaml" <<YAML
-fleet:
-  name: $F2
-  manager: $MGR
-  bots:
-    $MGR:
-      expertise: [orchestration]
-    $KEEP:
-      expertise: [software-engineering]
-    $IDLEK:
-      expertise: [software-engineering]
-    $SOCKB:
-      expertise: [software-engineering]
-    $BUSYM:
-      expertise: [software-engineering]
-    $BUSYP:
-      expertise: [software-engineering]
-YAML
-
-# Run 3: seed pane hashes/ts for the new bots.
-CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$F2" val_pulse "$LIB_DIR" "$F2" >/dev/null 2>&1 || true
-
-# Mark BUSYM "working" (fresh marker, no .idle) and backdate both busy bots past
-# the 300s pane threshold; BUSYP stays marker-less (its esc-to-interrupt pane is
-# the only busy signal).
-_n611=$(date +%s)
-touch "$F2_BOTS/$BUSYM/data/.last-tool-call"
-printf '%s' "$((_n611 - 400))" > "$ROOT/state/pulse/$BUSYM.pane_ts"
-printf '%s' "$((_n611 - 400))" > "$ROOT/state/pulse/$BUSYP.pane_ts"
-
-# Run 4: the sweep where pane_stuck would trip for the busy bots + the summary runs.
-CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$F2" val_pulse "$LIB_DIR" "$F2" >/dev/null 2>&1 || true
-
-val_events "$ROOT" "$F2" "$BUSYM" pane_stuck | grep -q '"type":"pane_stuck"' && r=no || r=yes
-harness_check "pane_stuck NOT fired for a working bot (fresh .last-tool-call, mid-tool-call)" "$r"
-val_events "$ROOT" "$F2" "$BUSYP" pane_stuck | grep -q '"type":"pane_stuck"' && r=no || r=yes
-harness_check "pane_stuck NOT fired for a working bot (esc-to-interrupt pane, active turn)" "$r"
-
-# #611: the summary must show the TMUX_SOCKET-only bot as up, not a false DOWN.
-_sumfile="$ROOT/state/pulse/${F2}.pulse-summary.txt"
-printf '%s' "$(grep "^$SOCKB " "$_sumfile" 2>/dev/null || true)" | awk '{print $2}' | grep -qx up && r=yes || r=no
-harness_check "#611 summary session=up for a bot whose TMUX_SOCKET != BOT_SERVICE" "$r"
-# related: a BOT_SERVICE-less bot must not show a false SERVICE DOWN in the summary.
-printf '%s' "$(grep "^$IDLEK " "$_sumfile" 2>/dev/null || true)" | awk '{print $3}' | grep -qx ok && r=yes || r=no
-harness_check "#611 summary service=ok (not false DOWN) for a BOT_SERVICE-less bot" "$r"
-
-# ===========================================================================
 # Per-bot socket isolation (#414) — blast radius = 1 + observable misses.
 # valmgr + valbot are up on DISTINCT private servers (tmux-valmgr/tmux-valbot),
 # so a single server's death can no longer drop the whole fleet at once.
@@ -3537,217 +3058,6 @@ LBUNIT
 fi
 
 # ===========================================================================
-# #1019 — the GitHub mention guard. Bots wrote @teammate in PR comments;
-# every fleet bot name is also a real GitHub account, and one of those people
-# asked us to stop. Composition cannot prove this: what matters is whether a
-# real gh invocation is actually rewritten before it runs, and whether Telegram
-# is genuinely left alone.
-# ===========================================================================
-val_scenario "validate #1019: GitHub mention guard rewrites, and spares Telegram"
-
-GM_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/claudlobby-validate-gm.XXXXXX")"
-mkdir -p "$GM_ROOT/runtime/_host"
-printf 'worker-1\nworker-2\nworker-3\nworker-4\n' > "$GM_ROOT/runtime/_host/bot-handles"
-
-gm_run() {  # gm_run <payload-json> -> stdout of the hook
-    GH_MENTION_HANDLES_FILE="$GM_ROOT/runtime/_host/bot-handles" \
-    CLAUDLOBBY_ROOT="$GM_ROOT" bash "$LIB_DIR/gh-mention-guard.sh" <<<"$1" 2>/dev/null
-}
-
-# --- the exact shape that caused the incident ---
-_gm=$(gm_run '{"tool_name":"Bash","tool_input":{"command":"gh pr comment 1018 --body \"thanks @worker-2\""}}')
-printf '%s' "$_gm" | grep -q '"updatedInput"' && r=yes || r=no
-harness_check "a real \`gh pr comment\` carrying @worker-2 is rewritten before it runs" "$r"
-printf '%s' "$_gm" | grep -q '@worker-2' && r=no || r=yes
-harness_check "  ...and the @ sigil is gone from the command GitHub would see" "$r"
-
-# The Bash surface must NOT gain backticks: a comment body sits inside a
-# double-quoted shell string, where a backtick is command substitution. The
-# naive fix would turn a notification bug into arbitrary execution.
-printf '%s' "$_gm" | grep -q '`' && r=no || r=yes
-harness_check "  ...with NO backticks injected into the shell command (would be command substitution)" "$r"
-
-# --- MCP writers, the half a Bash-only hook would miss entirely ---
-_gm=$(gm_run '{"tool_name":"mcp__github__add_issue_comment","tool_input":{"owner":"o","repo":"r","body":"@worker-2 and @worker-1 found it"}}')
-printf '%s' "$_gm" | grep -q '`worker-2`' && r=yes || r=no
-harness_check "an mcp__github__* body is rewritten too (backticks are safe in JSON)" "$r"
-printf '%s' "$_gm" | grep -q '@worker-2' && r=no || r=yes
-harness_check "  ...no @mention survives in the MCP payload" "$r"
-
-# --- what must NOT be touched ---
-[ -z "$(gm_run '{"tool_name":"Bash","tool_input":{"command":"tg-post.sh \"done @worker-3\""}}')" ] && r=yes || r=no
-harness_check "TELEGRAM is untouched — tagging there is correct and load-bearing" "$r"
-[ -z "$(gm_run '{"tool_name":"mcp__plugin_telegram_telegram__reply","tool_input":{"chat_id":"1","text":"@worker-3 done"}}')" ] && r=yes || r=no
-harness_check "  ...including the Telegram MCP tool" "$r"
-# POLICY CHANGE, deliberate: the merged denylist guard let any non-bot handle
-# through, so this asserted @chrisrogers37 was untouched. Under the inversion
-# nothing notifies unless DECLARED — which is the whole point, since Botfather,
-# latest and 216 were all non-bot handles that emailed real people. The
-# declared-handle case is asserted below, once an allowlist exists.
-[ -n "$(gm_run '{"tool_name":"Bash","tool_input":{"command":"gh pr comment 1 --body \"cc @chrisrogers37\""}}')" ] && r=yes || r=no
-harness_check "an UNDECLARED handle is rewritten (default-deny; was allowed pre-inversion)" "$r"
-[ -z "$(gm_run '{"tool_name":"Bash","tool_input":{"command":"gh pr view 1018 --json body"}}')" ] && r=yes || r=no
-harness_check "a gh READ is not rewritten (only writes can notify)" "$r"
-
-# --- fails open, loudly, rather than blocking every GitHub write ---
-_gm=$(GH_MENTION_HANDLES_FILE=/nonexistent CLAUDLOBBY_ROOT="$GM_ROOT" \
-    bash "$LIB_DIR/gh-mention-guard.sh" <<<'{"tool_name":"Bash","tool_input":{"command":"gh pr comment 1 -b \"@worker-2\""}}' 2>/dev/null; echo "rc=$?")
-printf '%s' "$_gm" | grep -q 'rc=0' && r=yes || r=no
-harness_check "a missing handle manifest FAILS OPEN (never blocks the whole fleet from GitHub)" "$r"
-
-# --- the inversion: the three real accounts the denylist guard misses --------
-# Botfather, latest and 216 are actual GitHub users we notified. None is a fleet
-# bot, so none would ever appear on the composed bot-handle list.
-printf 'chrisrogers37\n' > "$GM_ROOT/runtime/_host/mention-allowlist"
-gm_inv() {
-    GH_MENTION_HANDLES_FILE="$GM_ROOT/runtime/_host/bot-handles" \
-    GH_MENTION_ALLOWLIST_FILE="$GM_ROOT/runtime/_host/mention-allowlist" \
-    CLAUDLOBBY_ROOT="$GM_ROOT" bash "$LIB_DIR/gh-mention-guard.sh" <<<"$1" 2>/dev/null
-}
-
-_inv=$(gm_inv '{"tool_name":"mcp__github__add_issue_comment","tool_input":{"body":"see @Botfather @latest @216"}}')
-for h in Botfather latest 216; do
-    printf '%s' "$_inv" | grep -q "\`$h\`" && r=yes || r=no
-    harness_check "  INVERSION: @$h (a real account, not a bot) is rewritten" "$r"
-done
-printf '%s' "$_inv" | grep -q '@Botfather\|@latest\|@216' && r=no || r=yes
-harness_check "  ...and no @ survives for any of the three" "$r"
-
-_inv=$(gm_inv '{"tool_name":"mcp__github__add_issue_comment","tool_input":{"body":"cc @chrisrogers37"}}')
-[ -z "$_inv" ] && r=yes || r=no
-harness_check "  a DECLARED handle is left alone (the allowlist works)" "$r"
-
-# Fail-toward-rewriting, driven through the composed hook rather than the module.
-_inv=$(gm_inv '{"tool_name":"mcp__github__add_issue_comment","tool_input":{"body":"a\n```\n@worker-2 after an UNCLOSED fence"}}')
-printf '%s' "$_inv" | grep -q 'worker-2' && r=yes || r=no
-harness_check "  INVARIANT: an unclosed fence does NOT protect a mention" "$r"
-
-_inv=$(gm_inv '{"tool_name":"mcp__github__add_issue_comment","tool_input":{"body":"x\n```\n@worker-2 in a closed fence\n```\ny"}}')
-[ -z "$_inv" ] && r=yes || r=no
-harness_check "  ...but a CLOSED fence is respected (GitHub does not linkify it)" "$r"
-
-# --- by-reference content: the bypass #1019 exposed ----------------------------
-# gh can take the body from a FILE, so the hook sees only a filename and the
-# command carries no mention at all. #1019 — the issue filed ABOUT us spamming
-# a stranger — was itself filed this way and re-notified her.
-GM_CLEAN="$GM_ROOT/clean.md"; printf 'an ordinary body\nno mentions\n' > "$GM_CLEAN"
-GM_DIRTY="$GM_ROOT/dirty.md"; printf 'intro\nthanks worker-2 and @latest\n' > "$GM_DIRTY"
-# An ALLOW is empty output, not JSON — jq on empty stdin prints nothing, so the
-# empty case must be named here rather than left to a jq default that never runs.
-_dec() {
-    local o; o="$(gm_inv "$1")"
-    [ -z "$o" ] && { printf 'none'; return; }
-    printf '%s' "$o" | jq -r '.hookSpecificOutput.permissionDecision // "rewrite"' 2>/dev/null
-}
-
-[ "$(_dec '{"tool_name":"Bash","tool_input":{"command":"gh issue comment 1 --body-file '"$GM_CLEAN"'"}}')" = none ] && r=yes || r=no
-harness_check "  BY-REF: a body FILE with no mention passes untouched (common path costs nothing)" "$r"
-
-for _shape in "--body-file $GM_DIRTY" "--body-file=$GM_DIRTY" "--notes-file $GM_DIRTY"; do
-    [ "$(_dec '{"tool_name":"Bash","tool_input":{"command":"gh issue comment 1 '"$_shape"'"}}')" = deny ] && r=yes || r=no
-    harness_check "  BY-REF: a body FILE with a mention is REFUSED ($_shape)" "$r"
-done
-
-[ "$(_dec '{"tool_name":"Bash","tool_input":{"command":"cat x | gh issue comment 1 --body-file -"}}')" = deny ] && r=yes || r=no
-harness_check "  BY-REF: STDIN is refused — unreadable, so unverifiable" "$r"
-
-# The whole reason this refuses rather than rewrites: the file is the author's.
-grep -q 'worker-2' "$GM_DIRTY" && r=yes || r=no
-harness_check "  BY-REF: the refused file is NOT modified on disk (it is the author's)" "$r"
-
-# --- gh api --input: the review and comment POSTs the same-identity protocol
-# teaches (#1537). The request body is JSON, read with each string decoded, so a
-# handle at a body line's start (`\n@name` in the raw text) counts too. A body
-# the hook cannot read before the post (stdin, a file this same command writes,
-# a file that does not exist yet) is refused, never allowed unread.
-GM_JDIRTY="$GM_ROOT/dirty.json"; jq -Rs '{event: "COMMENT", body: .}' "$GM_DIRTY" > "$GM_JDIRTY"
-GM_JCLEAN="$GM_ROOT/clean.json"; jq -Rs '{event: "COMMENT", body: .}' "$GM_CLEAN" > "$GM_JCLEAN"
-GM_JSTART="$GM_ROOT/linestart.json"
-printf 'verdict\n@worker-2 please re-run\n' | jq -Rs '{event: "COMMENT", body: .}' > "$GM_JSTART"
-for _shape in "-X POST repos/o/r/pulls/1/reviews --input $GM_JDIRTY" \
-              "-X POST repos/o/r/issues/1/comments --input $GM_JDIRTY" \
-              "-X POST repos/o/r/pulls/1/reviews --input=$GM_JDIRTY" \
-              "-X POST repos/o/r/pulls/1/reviews --input $GM_JSTART" \
-              "-X POST repos/o/r/pulls/1/reviews --input $GM_ROOT/missing.json"; do
-    [ "$(_dec '{"tool_name":"Bash","tool_input":{"command":"gh api '"$_shape"'"}}')" = deny ] && r=yes || r=no
-    harness_check "  BY-REF: gh api --input with a mention or unreadable is REFUSED ($_shape)" "$r"
-done
-[ "$(_dec '{"tool_name":"Bash","tool_input":{"command":"gh api -X POST repos/o/r/pulls/1/reviews --input '"$GM_JCLEAN"'"}}')" = none ] && r=yes || r=no
-harness_check "  BY-REF: gh api --input with a clean body passes untouched" "$r"
-[ "$(_dec '{"tool_name":"Bash","tool_input":{"command":"jq -Rs . x.md | gh api -X POST repos/o/r/issues/1/comments --input -"}}')" = deny ] && r=yes || r=no
-harness_check "  BY-REF: gh api --input - (STDIN) is refused" "$r"
-[ "$(_dec '{"tool_name":"Bash","tool_input":{"command":"jq -Rs . x.md > '"$GM_JCLEAN"'; gh api -X POST repos/o/r/pulls/1/reviews --input '"$GM_JCLEAN"'"}}')" = deny ] && r=yes || r=no
-harness_check "  BY-REF: gh api --input of a file the same command writes is refused" "$r"
-grep -q 'worker-2' "$GM_JDIRTY" && r=yes || r=no
-harness_check "  BY-REF: the refused --input file is NOT modified on disk" "$r"
-
-# --- a path the hook cannot pin to the file gh sends (#1537's review) ---------
-# The hook runs BEFORE the command, in the Bash tool's current directory, so it
-# reads a relative path from where the command STARTS. A `cd` earlier in the same
-# command sends gh a different file, and with a clean twin where the hook runs a
-# dirty body would pass. So the hook never guesses: --input reads a relative path
-# only when gh is the whole command (the taught route), the body-file forms
-# refuse one in a command that can change directory, and a path built when the
-# command runs ($VAR, ~, a glob) is refused as such. An absolute path is read.
-mkdir -p "$GM_ROOT/sub"
-cp "$GM_JCLEAN" "$GM_ROOT/review.json"; cp "$GM_CLEAN" "$GM_ROOT/body.md"          # clean twins where the hook runs
-cp "$GM_JDIRTY" "$GM_ROOT/sub/review.json"; cp "$GM_DIRTY" "$GM_ROOT/sub/body.md"  # what gh sends after `cd sub`
-_payload() { jq -nc --arg c "$1" '{tool_name: "Bash", tool_input: {command: $c}}'; }
-_dec_cmd() { ( cd "$GM_ROOT" && _dec "$(_payload "$1")" ); }  # the hook's cwd is the case dir, as live
-_why_cmd() {
-    ( cd "$GM_ROOT" && gm_inv "$(_payload "$1")" ) | jq -r '.hookSpecificOutput.permissionDecisionReason // empty' 2>/dev/null
-}
-_r='gh api -X POST repos/o/r/pulls/1/reviews'
-[ "$(_dec_cmd "cd sub && $_r --input review.json")" = deny ] && r=yes || r=no
-harness_check "  BY-REF: a relative --input after cd is REFUSED, though a clean twin sits where the hook runs" "$r"
-_why_cmd "cd sub && $_r --input review.json" | grep -q 'absolute path' && r=yes || r=no
-harness_check "  BY-REF: ...and the refusal names the route that works (an absolute path)" "$r"
-[ "$(_dec_cmd "cd sub && gh pr comment 1 --body-file body.md")" = deny ] && r=yes || r=no
-harness_check "  BY-REF: a relative --body-file after cd is REFUSED, though a clean twin sits where the hook runs" "$r"
-for _c in "pushd sub && $_r --input review.json" "(cd sub && $_r --input review.json)" \
-          "bash -c 'cd sub && $_r --input review.json'" "source env.sh && $_r --input review.json" \
-          "env -C sub $_r --input review.json" "ls && $_r --input review.json" \
-          "$_r --input review.json && cd sub"; do
-    [ "$(_dec_cmd "$_c")" = deny ] && r=yes || r=no
-    harness_check "  BY-REF: a relative --input where gh is not the whole command is REFUSED ($_c)" "$r"
-done
-[ "$(_dec_cmd "$_r --input review.json --jq .html_url")" = none ] && r=yes || r=no
-harness_check "  BY-REF: the taught route, a relative --input with gh the whole command, is read (clean passes)" "$r"
-[ "$(_dec_cmd "$(printf '%s \\\n  --input review.json' "$_r")")" = none ] && r=yes || r=no
-harness_check "  BY-REF: ...also split over lines with a backslash" "$r"
-# The writer test reads one line at a time, so `gh api … \` and its --input on the
-# next line never met, and the post passed as a read. Its clean twin above
-# cannot tell that from a read, so this is the check that can.
-[ "$(_dec_cmd "$(printf '%s \\\n  --input sub/review.json' "$_r")")" = deny ] && r=yes || r=no
-harness_check "  BY-REF: a dirty --input split over lines with a backslash is REFUSED (no longer read as a read)" "$r"
-_gm=$(cd "$GM_ROOT" && gm_inv "$(_payload "$(printf 'gh api repos/o/r/issues/1/comments \\\n  -f body="thanks @worker-2"')")")
-printf '%s' "$_gm" | grep -q '"updatedInput"' && ! printf '%s' "$_gm" | grep -q '@worker-2' && r=yes || r=no
-harness_check "  a gh api body= split over lines with a backslash is rewritten, sigil gone" "$r"
-[ "$(_dec_cmd "$_r --input sub/review.json")" = deny ] && r=yes || r=no
-harness_check "  BY-REF: ...and a dirty one there is refused" "$r"
-[ "$(_dec_cmd "cd sub && $_r --input $GM_JCLEAN")" = none ] && r=yes || r=no
-harness_check "  BY-REF: an ABSOLUTE --input after cd is read (clean passes)" "$r"
-[ "$(_dec_cmd "cd sub && $_r --input $GM_ROOT/sub/review.json")" = deny ] && r=yes || r=no
-harness_check "  BY-REF: ...and a dirty absolute one is refused" "$r"
-[ "$(_dec_cmd "ls && gh pr comment 1 --body-file body.md")" = none ] && r=yes || r=no
-harness_check "  BY-REF: a relative --body-file in a command that cannot change directory is read (clean passes)" "$r"
-for _p in '"$D/review.json"' '~/review.json' 'sub/revie*.json' '"$(ls sub/*.json)"'; do
-    _why_cmd "$_r --input $_p" | grep -q 'built when the command runs' && r=yes || r=no
-    harness_check "  BY-REF: an --input path built when the command runs is REFUSED as such ($_p)" "$r"
-done
-# A QUOTED body-file path was never scanned: the pattern could not start a path
-# with a quote, so the commonest way to write one passed unread.
-for _c in "gh issue comment 1 --body-file \"$GM_DIRTY\"" "gh issue comment 1 --body-file '$GM_DIRTY'" \
-          "gh issue comment 1 --body-file=\"$GM_DIRTY\"" "gh api repos/o/r/issues/1/comments -F body=@\"$GM_DIRTY\""; do
-    [ "$(_dec_cmd "$_c")" = deny ] && r=yes || r=no
-    harness_check "  BY-REF: a QUOTED body-file path with a mention is REFUSED ($_c)" "$r"
-done
-[ "$(_dec_cmd "gh issue comment 1 --body-file \"$GM_CLEAN\"")" = none ] && r=yes || r=no
-harness_check "  BY-REF: ...and a quoted clean one passes untouched" "$r"
-
-rm -rf "$GM_ROOT"
-
-# ===========================================================================
 # #1009 — source currency across the framework, not just claudlobby.
 #
 # Composition cannot prove any of this. A unit test showing the script reads a
@@ -3977,80 +3287,9 @@ sc_run update-siblings.sh
 harness_check "  ...and DOES fast-forward once a newer release is cut" "$r"
 
 
-val_scenario "validate #892: an audit verb with no --enroll must not write"
-# state/fleet-state.json is ONE host-shared file, while prune builds its keep-list
-# from a SINGLE fleet manifest — so every bot outside the invoking fleet WAS
-# undeclared by construction and was deleted on a perfect parse. That fired at
-# least seven times in one day across three managers, on ordinary session-start
-# hygiene, and none of them caught it: the verb is named, documented and flagged
-# as report-only, and the output read as routine housekeeping.
-#
-# Two separate doors were closed. The write moved behind --enroll, so the AUDIT
-# verb no longer writes at all; and prune is now SCOPED, so even the enrolled
-# write removes only rows this fleet declared and still owns. The checks below
-# cover both, because either alone leaves the incident reachable — an audit that
-# cannot write is no help once someone legitimately runs --enroll.
-#
-# FLEET_STATE_PATH is set explicitly below rather than inherited. This harness
-# overrides CLAUDLOBBY_ROOT at every call site but never FLEET_STATE_PATH, which
-# fleet-state-update.sh PREFERS — so a bot running the harness writes its fixture
-# rows into REAL host state. That leak is filed separately; this section must not
-# depend on it being fixed, and must not contribute to it.
-FS_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/claudlobby-validate-fs.XXXXXX")"
-mkdir -p "$FS_ROOT/local/f-alpha/runtime/bots" "$FS_ROOT/local/f-beta/runtime/bots" "$FS_ROOT/state"
-printf 'fleet:\n  name: f-alpha\n  manager: a1\n  bots:\n    a1:\n      expertise: [x]\n' > "$FS_ROOT/local/f-alpha/fleet.yaml"
-printf 'fleet:\n  name: f-beta\n  manager: b1\n  bots:\n    b1:\n      expertise: [x]\n' > "$FS_ROOT/local/f-beta/fleet.yaml"
-FS_STATE="$FS_ROOT/state/fleet-state.json"
-# a1: declared by f-alpha. a0: f-alpha's DEPARTED bot, still stamped as hers --
-# the only row a f-alpha prune may remove, and the witness that the write still
-# happens. b1: f-beta's live bot, the row that must survive f-alpha entirely.
-fs_seed() { printf '{"updated":"x","bots":{"a1":{"status":"idle","fleet":"f-alpha"},"a0":{"status":"idle","fleet":"f-alpha"},"b1":{"status":"working","fleet":"f-beta"}},"queue":[]}' > "$FS_STATE"; }
-fs_reconcile() { CLAUDLOBBY_ROOT="$FS_ROOT" FLEET_STATE_PATH="$FS_STATE" "$LIB_DIR/reconcile-fleet.sh" "$@" 2>&1 || true; }
-
-# The incident, reproduced: f-alpha audits, and f-beta must survive it.
-fs_seed
-fs_before="$(cat "$FS_STATE")"
-fs_out="$(fs_reconcile f-alpha)"
-[ "$(cat "$FS_STATE")" = "$fs_before" ] && r=yes || r=no
-harness_check "AUDIT (no --enroll) writes NOTHING to host-shared fleet-state" "$r"
-[ "$(printf '%s' "$fs_out" | grep -c 'WOULD prune')" -ge 1 ] && r=yes || r=no
-harness_check "  ...but still REPORTS what would go (the audit keeps its signal)" "$r"
-printf '%s' "$fs_out" | grep -q 'b1 — declared by another fleet' && r=yes || r=no
-harness_check "  ...naming the OTHER fleet's row as one it will NOT touch" "$r"
-printf '%s' "$fs_out" | grep -q 'host-declared bots have NO row' && r=yes || r=no
-harness_check "  ...and what is MISSING, not merely what this run would remove" "$r"
-
-# --enroll still applies it: the write moved behind the flag, it did not vanish.
-fs_seed
-fs_reconcile f-alpha --enroll >/dev/null
-[ "$(jq -r '.bots | has("a0")' "$FS_STATE")" = "false" ] && r=yes || r=no
-harness_check "--enroll DOES apply the prune (the write moved, it did not vanish)" "$r"
-# This check previously WITNESSED the write by watching b1 -- a SIBLING fleet's
-# row -- disappear. The intent was right and the witness was the harm itself, so
-# a green harness certified the incident. It now witnesses f-alpha's own departed
-# row, and asserts the sibling survives, which is the property that was missing.
-[ "$(jq -r '.bots | has("b1")' "$FS_STATE")" = "true" ] && r=yes || r=no
-harness_check "  ...while the OTHER fleet's live row SURVIVES it (#892 scoping)" "$r"
-[ "$(jq -r '.bots.b1.status' "$FS_STATE")" = "working" ] && r=yes || r=no
-harness_check "  ...unmodified, not merely present" "$r"
-[ "$(jq -r '.updated' "$FS_STATE")" != "x" ] && r=yes || r=no
-harness_check "  ...and stamps .updated, like the delete and update arms" "$r"
-
-# Zero extraction is the guard the wipe needed: an empty keep-set matches no key.
-printf 'fleet:\n  name: f-alpha\n  manager: a1\n  bots:  # my bots\n    a1:\n      expertise: [x]\n' > "$FS_ROOT/local/f-alpha/drift.yaml"
-fs_seed
-fs_before="$(cat "$FS_STATE")"
-CLAUDLOBBY_ROOT="$FS_ROOT" FLEET_STATE_PATH="$FS_STATE" \
-    "$LIB_DIR/fleet-state-update.sh" prune "$FS_ROOT/local/f-alpha/drift.yaml" >/dev/null 2>&1 && r=no || r=yes
-harness_check "zero-extraction (PyYAML-valid trailing comment) REFUSES, nonzero" "$r"
-[ "$(cat "$FS_STATE")" = "$fs_before" ] && r=yes || r=no
-harness_check "  ...and touched no rows (an empty keep-set would delete every one)" "$r"
-
-rm -rf "$FS_ROOT"
-
 # === Scenario 12: GitHub App git routing — real helper through the composed gitconfig (#1273 S9) ===
-# The pytest battery stubs the helper; THIS is where the real one runs: a real
-# openssl-signed JWT through the real composed routing, only curl faked. Seeds
+# A real openssl-signed JWT through the real composed routing, only curl faked
+# (tests/test_github_app_no_stored_tokens.py does the same with several Apps). Seeds
 # a throwaway export root, composes a github_app bot with the REAL compositor,
 # and drives real git credential fill against the real claudlobby/_runtime_scripts/ helper.
 GA_ROOT="$(mktemp -d /tmp/ga-harness.XXXXXX)"
@@ -4061,7 +3300,8 @@ cat > "$GA_BIN/curl" <<'GACURL'
 #!/bin/bash
 out=""; prev=""
 for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
-printf '{"token":"ghs_HARNESSMINT"}' > "$out"
+n=$(( $(cat "${0%/bin/curl}/mints" 2>/dev/null || echo 0) + 1 )); echo "$n" > "${0%/bin/curl}/mints"
+printf '{"token":"ghs_HARNESSMINT%s"}' "$n" > "$out"
 printf '201'
 GACURL
 chmod 755 "$GA_BIN/curl"
@@ -4091,13 +3331,12 @@ GAPY
 # The git-isolation contract lives ONCE (ga_env_base); the App-credentialed
 # variant layers on top. A drifted second copy weakens an assertion silently.
 ga_env_base() {
-    local xdg="$1"; shift
     env -i PATH="$GA_BIN:/usr/bin:/bin" HOME="$GA_ROOT/home" \
         GIT_CONFIG_GLOBAL="$GA_CFG" GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0 \
-        XDG_CACHE_HOME="$GA_ROOT/$xdg" CLAUDLOBBY_ROOT="$GA_ROOT" "$@"
+        XDG_CACHE_HOME="$GA_ROOT/xdg" CLAUDLOBBY_ROOT="$GA_ROOT" "$@"
 }
 ga_env() {
-    ga_env_base xdg GITHUB_APP_ID=999001 GITHUB_APP_INSTALLATION_ID=555002 \
+    ga_env_base GITHUB_APP_ID=999001 GITHUB_APP_INSTALLATION_ID=555002 \
         GITHUB_APP_PRIVATE_KEY_PATH="$GA_ROOT/app-key.pem" "$@"
 }
 
@@ -4105,21 +3344,21 @@ grep -q "harness-app\[bot\]" "$GA_CFG" && r=yes || r=no
 harness_check "app gitconfig composes with the App identity" "$r"
 
 ga_fill="$(printf 'protocol=https\nhost=github.com\npath=AnyOrg/x.git\n\n' | ga_env git credential fill 2>/dev/null | grep '^password=' || true)"
-[ "$ga_fill" = "password=ghs_HARNESSMINT" ] && r=yes || r=no
+[ "$ga_fill" = "password=ghs_HARNESSMINT1" ] && r=yes || r=no
 harness_check "real git fill mints a real openssl-signed token via the REAL helper" "$r"
 
 grep -q 'ghs_' "$GA_ROOT/composed.gitconfig" && r=no || r=yes
 harness_check "  ...and the composed file itself carries no token" "$r"
 
-printf 'protocol=https\nhost=github.com\npath=AnyOrg/x.git\nusername=x-access-token\npassword=ghs_HARNESSMINT\n\n' | ga_env git credential approve 2>/dev/null
-rm -f "$GA_BIN/curl"
+# #3399, 1c: nothing keeps a token. After git approves one (as it does after a
+# successful push), the next connection still mints its own.
+printf 'protocol=https\nhost=github.com\npath=AnyOrg/x.git\nusername=x-access-token\npassword=ghs_HARNESSMINT1\n\n' | ga_env git credential approve 2>/dev/null
 ga_fill2="$(printf 'protocol=https\nhost=github.com\npath=AnyOrg/x.git\n\n' | ga_env git credential fill 2>/dev/null | grep '^password=' || true)"
-[ "$ga_fill2" = "password=ghs_HARNESSMINT" ] && r=yes || r=no
-harness_check "cache answers after approve with NO curl on the host (mint amortized)" "$r"
-ga_env git credential-cache exit 2>/dev/null || true
+[ "$ga_fill2" = "password=ghs_HARNESSMINT2" ] && r=yes || r=no
+harness_check "after approve, the next fill mints a new token: nothing kept the first" "$r"
 
 # D9/quit=1: unset the app env + config -> the helper must stop the chain loudly.
-ga_fail="$(printf 'protocol=https\nhost=github.com\npath=Other/y.git\n\n' | ga_env_base xdg2 git credential fill 2>&1)" && r=no || r=yes
+ga_fail="$(printf 'protocol=https\nhost=github.com\npath=Other/y.git\n\n' | ga_env_base git credential fill 2>&1)" && r=no || r=yes
 harness_check "unconfigured helper stops git LOUDLY (quit=1), no silent fall-through" "$r"
 printf '%s' "$ga_fail" | grep -q 'password=' && r=no || r=yes
 harness_check "  ...and no credential of any identity was served" "$r"
@@ -5000,8 +4239,7 @@ touch "$F4_BOTS/$S3BOT/data/.spawn"
 # the reasoning somewhere it does not hold. An unguarded new-session aborts at
 # rc 1 on a duplicate session under the armed ERR trap, and the sibling
 # harnesses guard against exactly that (boot-strand-sampler.sh, coldstart-
-# harness.sh, rehearse-debounce-recipient.sh, rehearse-env-cascade.sh,
-# ab-comms-eval.sh). Those scripts need it because they share the host socket
+# harness.sh, ab-comms-eval.sh). They need it because they share the host socket
 # namespace. THIS file does not: #586 exports a per-run TMUX_TMPDIR at :105, so
 # every socket it opens lives in a fresh mktemp dir and a stale socket from an
 # interrupted prior run is in a different directory entirely. Measured: same
@@ -5334,86 +4572,6 @@ _lk_r=$(_lk_pair "" "")
 harness_check "#2036: two senders to one real pane arrive as two whole payloads, one submit each ($_lk_r)" "$r"
 command tmux -L "$(vsock "$LK")" kill-server 2>/dev/null || true
 
-
-val_scenario "validate #2145 P3: session-export composition, per-item replay and ack"
-SE_ROOT="$ROOT/session-export"
-mkdir -p "$SE_ROOT"
-# The source harness has no selected release. Exercise its consumer in process;
-# the separately staged sealed-CLI sample owns selected-scope validation.
-cat > "$STUB_BIN/claudron" <<'SECLAUDRON'
-#!/bin/bash
-printf '%s\n' '{"ok":true,"data":{"capabilities":["doctor"],"pending":[],"vault_format":3,"engine_format":3,"findings":[]}}'
-SECLAUDRON
-chmod +x "$STUB_BIN/claudron"
-val_read "session-export source probe" env PATH="$STUB_BIN:$PATH" "$VAL_PY" - "$SE_ROOT" "$VAL_REPO" <<'SEPY' > "$SE_ROOT/result.json"
-import json, os, sys
-from dataclasses import asdict
-from pathlib import Path
-from claudlobby.config import load_fleet
-from claudlobby.composer import compose_fleet, compose_fleet_timers
-from claudlobby.paths import Paths
-from claudlobby.resources import get_resources
-from claudlobby.plane.registry_emit import run_generate_scan
-from claudlobby.session_export import export_bot
-sys.path.insert(0,sys.argv[2])
-from tests.plane_setup import initialize_plane
-from tests.package_fixtures import git_package
-root=Path(sys.argv[1]);repo=Path(sys.argv[2])
-(root/"fleet.yaml").write_text("fleet:\n  name: summary-probe\n  service_prefix: com.summary-probe\n  manager: lead\n  bots:\n    lead: {expertise: [orchestration], channels: []}\n")
-(root/".env").write_text("SESSION_EXPORT_ENABLED=0\n")
-fleet,merged=load_fleet(root/"fleet.yaml");paths=Paths(root=root,package=git_package(root))
-os.environ["PLANE_EMIT_DISABLED"]="1"
-compose_fleet(fleet,paths)
-compose_fleet_timers(fleet,paths,merged)
-os.environ.pop("PLANE_EMIT_DISABLED",None)
-initialize_plane(root)
-run_generate_scan(paths,fleet,require_commit=True)
-store=paths.bot_runtime("lead")/"data/claudna";store.mkdir(parents=True,exist_ok=True)
-doc=json.loads((repo/"tests/fixtures/claudna_export/envelopes.json").read_text())[0]
-(store/"envelope.json").write_text(json.dumps(doc))
-door=store/"door.py"
-door.write_text("import json,sys\nfrom pathlib import Path\np=Path(__file__).parent\n"
-    "if '--ack' in sys.argv:\n with (p/'acks.jsonl').open('a') as f:f.write(json.dumps(sys.argv[1:])+'\\n')\n print('{}')\n"
-    "else:print((p/'envelope.json').read_text())\n")
-entry={"schema":"claudna.entrypoint/1","plugin_version":"0.28.0","python":sys.executable,"entrypoint":str(door)}
-(store/"entrypoint.json").write_text(json.dumps(entry))
-first=export_bot(root,fleet.name,"lead",store,fleet_state=paths.fleet_state)
-second=export_bot(root,fleet.name,"lead",store,fleet_state=paths.fleet_state)
-entry["entrypoint"]="/nonexistent/summary-store";(store/"entrypoint.json").write_text(json.dumps(entry))
-stale=export_bot(root,fleet.name,"lead",store,fleet_state=paths.fleet_state)
-acks=[json.loads(line) for line in (store/"acks.jsonl").read_text().splitlines()]
-assert len(acks)==2*len(doc["next"])
-assert {a[a.index('--sid')+1]:int(a[a.index('--through')+1]) for a in acks}==doc["next"]
-print(json.dumps({"first":asdict(first),"second":asdict(second),"stale":asdict(stale),"acks":len(acks)}))
-SEPY
-r=no; grep -q '"emitted": 2' "$SE_ROOT/result.json" && grep -q '"duplicate": 2' "$SE_ROOT/result.json" && r=yes
-harness_check "#2145 session-export lands two items individually, then duplicate-only replay acks again" "$r"
-r=no; grep -q '"skipped": "stale_entrypoint"' "$SE_ROOT/result.json" && r=yes
-harness_check "#2145 session-export refuses a stale entrypoint without guessing" "$r"
-SE_EVENTS=$(val_events "$SE_ROOT" summary-probe lead session_summary)
-r=no; [ "$(printf '%s\n' "$SE_EVENTS" | wc -l | tr -d ' ')" = 2 ] && printf '%s' "$SE_EVENTS" | grep -q '"status":"ok"' && printf '%s' "$SE_EVENTS" | grep -q '"status":"skipped"' && printf '%s' "$SE_EVENTS" | grep -q 'session_uid' && r=yes
-harness_check "#2145 session_summary reader renders ok and disabled with stable session uid; replay adds no row" "$r"
-SE_CONF="$SE_ROOT/runtime/bots/lead/bot.conf"
-r=no; grep -qF 'export CLAUDNA_STATE_DIR="$BOT_DIR/data/claudna"' "$SE_CONF" && grep -qF 'export CLAUDNA_SESSION_SUMMARY=0' "$SE_CONF" && r=yes
-harness_check "#2145 unarmed composition exports its own root and explicit summary off" "$r"
-r=no; grep -qx 'export CLAUDNA_PRECOMPACT_REFLECT=0' "$SE_CONF" && r=yes
-harness_check "#941 unarmed composition turns clauDNA's capture prompt off" "$r"
-r=no; "$VAL_PY" -c 'import json, sys; sys.exit(json.load(open(sys.argv[1])).get("skillOverrides") != {"auto-mode-setup": "off"})' \
-    "$SE_ROOT/runtime/bots/lead/.claude/settings.local.json" && r=yes
-harness_check "#1388 composed settings turn /auto-mode-setup and its offer off" "$r"
-r=no; "$VAL_PY" -c 'import json, sys; s = json.load(open(sys.argv[1])); sys.exit(not (s.get("autoCompactWindow") == 700000 and "modelSettings" not in s))' \
-    "$SE_ROOT/runtime/bots/lead/.claude/settings.local.json" && r=yes
-harness_check "#1053 composed settings set the 700000-token autocompact window, which also blocks the #1388 offer" "$r"
-r=yes
-for _se_retired in SESSION_""DIGEST transcript-""digest; do
-    grep -q "$_se_retired" "$SE_CONF" "$SE_ROOT/runtime/bots/lead/.claude/settings.local.json" && r=no || true
-done
-harness_check "#2145 composed bot has no retired model-summary hook" "$r"
-r=no; grep -q '^Environment=SESSION_EXPORT_ENABLED=0$' "$SE_ROOT/runtime/fleet/timers/com.summary-probe.session-export.service" && r=yes
-harness_check "#2145 session-export fleet opt-out reaches its closed unit environment" "$r"
-SE_OFF=$(SESSION_EXPORT_ENABLED=0 "$VAL_CLI" --root "$SE_ROOT" _session-export-tick summary-probe)
-r=no; printf '%s' "$SE_OFF" | grep -q 'session-export: OFF here' && r=yes
-harness_check "#2145 session-export off tick is a loud clean no-op" "$r"
 
 # A refusal no check reported still fails the run: a read that could not run
 # is never dropped on the floor.

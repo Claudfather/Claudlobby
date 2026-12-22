@@ -438,9 +438,10 @@ SHELL_CALLS = {("subprocess", "getoutput"), ("subprocess", "getstatusoutput"), (
 SPAWN_CALLS = {("os", "spawn" + suffix) for suffix in EXEC_SUFFIXES}
 # Other callables that take a command first: counted when given an argv literal.
 LIKELY = {"run", "Popen", "check_output", "check_call", "call", "which", "_sh", "_run", "create_subprocess_exec"}
-# Tools that run the command after their options (and, for some, one argument).
-WRAPPERS = {"timeout": 1, "flock": 1, "with_timeout": 1, "setsid": 0, "nice": 0, "env": 0, "stdbuf": 0,
-            "nohup": 0, "command": 0, "exec": 0, "xargs": 0}
+# Tools that run the command after their options (and, for some, one or more arguments).
+# supervisor.sh's _svc_noted_start takes a bot directory and a cause before the start call.
+WRAPPERS = {"timeout": 1, "flock": 1, "with_timeout": 1, "_svc_noted_start": 2, "setsid": 0, "nice": 0, "env": 0,
+            "stdbuf": 0, "nohup": 0, "command": 0, "exec": 0, "xargs": 0}
 TOOL = re.compile(r"/?[A-Za-z_][\w.+/-]*")
 
 
@@ -852,6 +853,7 @@ WITHOUT = {"gh": {
     "claudlobby/_runtime_scripts/public-write-guard.py": "tests/test_linux_root_contract.py::test_the_public_write_guard_without_gh_reads_visibility_unknown",
     "claudlobby/composer.py": "tests/test_linux_root_contract.py::test_composition_without_gh_leaves_out_its_credential_helper",
     "claudlobby/delivery.py": "tests/test_linux_root_contract.py::test_the_delivery_check_without_gh_says_it_could_not_list",
+    "claudlobby/key_checks.py": "tests/test_key_checks.py::test_without_gh_no_sign_in_is_checked_and_the_keys_still_are",
     "claudlobby/review_queries.py": "tests/test_linux_root_contract.py::test_pr_outcomes_without_gh_read_unknown",
 }}
 # Each "operator" tool and the files that run it: the client side of an operator's
@@ -867,6 +869,8 @@ CONSUMERS = {"python3-venv": ("claudlobby/git_update.py", '"-m", "venv"'),
 # the tool it runs classified above.
 UNRESOLVED = {
     "claudlobby/_runtime_scripts/bot-subreaper.py": 1, "claudlobby/_runtime_scripts/compact-guard.py": 2,
+    # the server's own command, from the composed entry: npx, node or its global binary
+    "claudlobby/_runtime_scripts/connector-launch.py": 1,
     "claudlobby/_runtime_scripts/github-app-mcp-wrapper.py": 2,
     "claudlobby/_runtime_scripts/heavy-slot-managed.py": 4, "claudlobby/_runtime_scripts/heavy-slot.py": 3,
     "claudlobby/bootstrap.py": 1,
@@ -874,10 +878,14 @@ UNRESOLVED = {
     "claudlobby/commands/core.py": 1, "claudlobby/commands/host_github_app.py": 2,
     "claudlobby/commands/host_owner.py": 1, "claudlobby/commands/host_owner_setup.py": 5,
     "claudlobby/commands/lessons_migrate.py": 1, "claudlobby/commands/plane.py": 2,
-    "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1, "claudlobby/composer.py": 2,
-    "claudlobby/conformance.py": 1, "claudlobby/credential_check.py": 1, "claudlobby/doctor.py": 1,
-    "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1, "claudlobby/git_update.py": 3,
-    "claudlobby/host_update_operations.py": 1, "claudlobby/infra/spec.py": 2, "claudlobby/installation.py": 7,
+    "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1, "claudlobby/composer.py": 1,
+    "claudlobby/conformance.py": 1, "claudlobby/doctor.py": 1,
+    "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1,
+    "claudlobby/git_update.py": 4,  # plan also runs the installed environment's Python for inspection
+    "claudlobby/host_update_operations.py": 1, "claudlobby/infra/spec.py": 2,
+    "claudlobby/installation.py": 8,  # inspection reads through the same Git supplied by the card
+    # openssl, found on a fixed search path, and gh, as check_fleet is handed it
+    "claudlobby/key_checks.py": 2,
     "claudlobby/mcp_packages.py": 1, "claudlobby/plane/owner_connector_observation.py": 1,
     "claudlobby/plane/owner_ingress.py": 1, "claudlobby/plane/provider_signin.py": 1,
     "claudlobby/plane/sampler.py": 1, "claudlobby/repo_pull_operations.py": 1,
@@ -887,14 +895,14 @@ UNRESOLVED = {
 # a tool, or set elsewhere: the caller's, or $@ in a wrapper), by script. Exact, as
 # above. A quoted word that is not one variable alone is not read at all.
 SHELL_VARIABLES = {
-    "claudlobby/_runtime_scripts/creds-check.sh": ["$CLAUDLOBBY_CLI", "$TG_POST", "$fn"],
     "claudlobby/_runtime_scripts/fleet-pulse.sh": ["$_summary_tmp", "$limit_marker"],
     "claudlobby/_runtime_scripts/git-credential-github-app": ["$dep"],
     "claudlobby/_runtime_scripts/keepalive-all.sh": ["$KEEPALIVE"],
     "claudlobby/_runtime_scripts/keepalive.sh": ["$pidf"],
     "claudlobby/_runtime_scripts/lib-common.sh": [
-        "$@", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON", "$_TMUX_BIN", "$bin", "$claude_bin", "$notify_fn",
-        "$p", "$profile", "$py", "$python"],
+        "$@", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON", "$_TMUX_BIN", "$bin", "$claude_bin",
+        "$fd",  # job_observation redirects printf to this numeric file descriptor.
+        "$notify_fn", "$p", "$profile", "$py", "$python"],
     "claudlobby/_runtime_scripts/log-rotate-fleet.sh": ["$ROTATE"],
     "claudlobby/_runtime_scripts/mint-github-token.sh": ["$HELPER"],
     "claudlobby/_runtime_scripts/notify-behind.sh": ["$CLAUDLOBBY_CLI"],
@@ -909,7 +917,8 @@ SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/selfstart-snapshot.sh": ["$r_cmp"],
     "claudlobby/_runtime_scripts/setup-github-app.sh": ["$MINT", "$dep"],
     "claudlobby/_runtime_scripts/start-bot.sh": ["$CLAUDE", "$CLAUDLOBBY_CLI", "$_NATIVE_ADMISSION_PYTHON"],
-    "claudlobby/_runtime_scripts/supervisor.sh": ["$before_action", "$cli", "$launchctl_command", "$logger"],
+    # $@: _svc_noted_start runs its caller's start call; WRAPPERS reads that call where it is made.
+    "claudlobby/_runtime_scripts/supervisor.sh": ["$@", "$before_action", "$cli", "$launchctl_command", "$logger"],
     "claudlobby/_runtime_scripts/update-claude-code.sh": ["$CLAUDLOBBY_CLI", "$_npm"],
     "claudlobby/_runtime_scripts/update-siblings.sh": ["$CLAUDLOBBY_CLI"],
 }

@@ -123,7 +123,12 @@ def test_a_team_is_added_to_a_started_computer(tmp_path, monkeypatch):
     assert card["project"] == "~/claudfather-projects/first-project.git" and plan["project"] == "first-project"
     package = case.package(computer.computer.revision)
     starter = starter_team(computer.root, package)
-    assert card["team"] == {key: starter[key] for key in ("owner", "can", "asks_first", "members")}
+    # The starter team shown before a start is the workspace's, with no goal; a team started with a goal
+    # differs only in the line about its lead's first message.
+    first = "Your lead sends you one first message, asking what to work on."
+    assert starter["can"][0] == first
+    assert card["team"] == {**{key: starter[key] for key in ("owner", "asks_first", "members")},
+                            "can": starter["can"][1:]}
     # A plan writes nothing under local/ and records no update.
     assert not (computer.root / "local/web-app").exists() and read_update(case.installation)["phase"] == "done"
     assert computer.team() == {"state": "planned"} and computer.state() == "started"

@@ -256,11 +256,9 @@ class TestAgainstTheShippedLibrary:
         # own predicate, over the whole shipped library.
         rows = g.declared_packages([str(REPO_ROOT / "library" / "mcp")])
         unpinned = {f.fragment for f in mp.pinning_findings(rows) if f.runtime == "npx"}
-        # One allowance: spotify.json names a package npm does not have
-        # (@modelcontextprotocol/server-spotify, E404), so there is no version
-        # to pin, and the scope is npm-owned, so the name cannot be claimed.
-        # A SUBSET, so removing or replacing it passes.
-        assert unpinned <= {"spotify.json"}, sorted(unpinned)
+        # No allowance: the one exception, spotify.json, named a package npm
+        # does not have and was removed under fork F15 (#3495).
+        assert unpinned == set(), sorted(unpinned)
 
     def test_every_shipped_fragment_is_readable_by_the_grammar(self):
         rows = g.declared_packages([str(REPO_ROOT / "library" / "mcp")])

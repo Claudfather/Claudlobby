@@ -1,6 +1,6 @@
 """App-auth P1 (#1271): claudlobby/_runtime_scripts/git-credential-github-app + mint + setup.
 
-Lane-A wrappers (model: tests/test_creds_check_telegram.py): the real scripts
+Lane-A wrappers: the real scripts
 run under subprocess with the network stubbed on a private PATH. Real openssl
 signs a real throwaway RSA key — only curl is faked, so the JWT the stub
 captures is the JWT production would send.
@@ -231,6 +231,10 @@ class TestHelperGet:
         events = read_fleet_events(app_env["root"])
         assert '"type":"auth_mint_failed"' in events
         assert "ghs_" not in events, "event must never carry a token"
+        # #3399, 1a: the alert names the second step for a bot whose GitHub
+        # tools gave up waiting; plain git asks again on its own.
+        assert "restart any bot whose GitHub tools did not start" in events
+        assert "restart any bot" not in r.stderr
 
     def test_missing_config_is_loud(self, app_env):
         env = _without_app_vars(app_env["env"])

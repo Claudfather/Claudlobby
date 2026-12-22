@@ -72,7 +72,8 @@ UPDATE_ACTIONS = {"update-status": "host-update-status-v1", "update": "host-upda
                   "update-continue": "host-update-continue-v1"}
 # Required, then optional, request keys of each update action.
 UPDATE_KEYS = {"update-status": ({"schema_version", "expected_uid"},
-                                 {"compare_revision", "ingress_node_key", "system_leaf_sha256"}),
+                                 {"compare_revision", "ingress_node_key", "system_leaf_sha256",
+                                  "browser_status_version", "expected_update"}),
                "update": ({"schema_version", "expected_uid", "expected_installed_revision", "target_revision"}, set()),
                "update-continue": ({"schema_version", "expected_uid", "request_id"}, set())}
 # The updater's exit, before any dispatch, for an undispatched team preparation:
@@ -89,6 +90,7 @@ UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 DIGEST = re.compile(r"[0-9a-f]{64}")
 NODE_KEY = re.compile(r"nodekey:[0-9a-f]{64}")
 MAX_CHILD_OUTPUT = 2 * 1024 * 1024
+MAX_BROWSER_STATUS = 32 * 1024
 PREPARING = re.compile(r"prepare-[a-z0-9_]{8}")  # the names tempfile.mkdtemp gives a prepare's folder
 # The fixed directories this product's own setup guide adds beside a completed
 # preparation (commands/owner_setup_consent.py: policy, provider, account).
@@ -155,9 +157,33 @@ def request(fd, deadline, action=None):
         raise Refusal("invalid_request", exit_code=2) from None
 
 
+def count(value):
+    return type(value) is int and 0 <= value < 2**63
+
+
+def update_binding(value):
+    return (isinstance(value, dict) and isinstance(value.get("request_id"), str)
+            and UUID.fullmatch(value["request_id"]) is not None and isinstance(value.get("target"), str)
+            and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value["target"]) is not None)
+
+
+def browser_request(value):
+    if "browser_status_version" not in value:
+        return "expected_update" not in value
+    if type(value["browser_status_version"]) is not int or value["browser_status_version"] != 2:
+        return False
+    if "expected_update" not in value:
+        return True
+    pin = value["expected_update"]
+    return update_binding(pin) and (set(pin) == {"request_id", "target"} or (
+        set(pin) == {"request_id", "target", "attempt", "entry_seq"}
+        and count(pin["attempt"]) and pin["attempt"] > 0 and count(pin["entry_seq"])))
+
+
 def update_request(action, value):
     required, optional = UPDATE_KEYS[action]
     return (isinstance(value, dict) and required <= set(value) <= required | optional
+            and browser_request(value)
             and type(value["schema_version"]) is int and value["schema_version"] == 1
             and type(value["expected_uid"]) is int and 0 < value["expected_uid"] < 2**32 - 1
             and all(isinstance(value[key], str) and SHA.fullmatch(value[key]) for key in value
@@ -664,7 +690,7 @@ class Runner:
         else:
             self.drained = False
 
-    def __call__(self, arguments, *, env, timeout=300):
+    def __call__(self, arguments, *, env, timeout=300, stdout_limit=None):
         end = time.monotonic() + min(timeout, self.remaining())
         # A prepare's children keep their temporary files inside its own folder.
         env = env if self.tmpdir is None else {**env, "TMPDIR": self.tmpdir}
@@ -689,7 +715,8 @@ class Runner:
                         selector.unregister(key.fileobj)
                     else:
                         output = buffers[key.data]
-                        if len(output) + len(block) > MAX_CHILD_OUTPUT:
+                        limit = stdout_limit if key.data == "stdout" and stdout_limit is not None else MAX_CHILD_OUTPUT
+                        if len(output) + len(block) > limit:
                             raise unavailable()
                         output.extend(block)
             result = subprocess.CompletedProcess(arguments, process.returncode,
@@ -1388,9 +1415,7 @@ def summary(record, now=None):
     # The update record as `host update status --full --json` prints it, in the names a client reads.
     if record is None:
         return None
-    if (not isinstance(record, dict) or not isinstance(record.get("request_id"), str)
-            or not UUID.fullmatch(record["request_id"]) or record.get("phase") not in PHASES
-            or not isinstance(record.get("target"), str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", record["target"])
+    if (not update_binding(record) or record.get("phase") not in PHASES
             or type(record.get("maintenance")) is not bool or not isinstance(record.get("health_errors") or {}, dict)):
         raise Refusal("unavailable", "unavailable", "inspect", 6)
     scope, dispatch = record.get("initialization_scope"), record.get("job_dispatch")
@@ -1403,9 +1428,12 @@ def summary(record, now=None):
     failed = bool(record.get("stage_error") or record["phase"] == "done" and errors
                   or isinstance(dispatch, dict) and dispatch.get("state") == "finished" and record["phase"] != "done"
                   or found["outcome"] in {"unfinished", "refused"} and record["phase"] != "done")
+    # refused_edit: a reviewed configuration edit the updater refused before it
+    # changed anything (its record rules: done, nothing committed, no consent), so
+    # the installation stays on its last good install.
     return {"request_id": record["request_id"], "kind": kind, "phase": record["phase"], "target": record["target"],
             "maintenance": record["maintenance"], "dispatched": dispatch is not None, "failed": failed,
-            "health_errors": sorted(errors), **found}
+            "health_errors": sorted(errors), **found, "refused_edit": record.get("mission_refused") is True}
 
 
 def unfinished(update):
@@ -1439,23 +1467,35 @@ def continue_refusal(update, request_id):
 
 def launch(runner, env, python, found, *arguments, timeout=15):
     # The stable launcher, as the guide script starts it; host update goes round maintenance.
+    projected = arguments[:2] in (("status", "--browser-status"), ("status", "--browser-status-v2"))
     return runner([python, "-I", "-S", "-B", found["install"] / "bin/claudlobby", "--root", found["data"],
-                   "host", "update", *arguments], env=env, timeout=timeout)
+                   "host", "update", *arguments], env=env, timeout=timeout,
+                  stdout_limit=MAX_BROWSER_STATUS if projected else None)
 
 
-def read_record(runner, env, python, found):
-    # Probe only read-only status. Argparse exit 2 means the installed updater
-    # predates the requested option. A refused or malformed read stays refused.
+def unsupported_status_option(result, option):
+    # argparse also exits 2 for other errors. Only its rejection of the exact
+    # status option permits an older read. Never return the diagnostic.
+    diagnostic = b"claudlobby-update: error: unrecognized arguments: " + option.encode("ascii")
+    return (result.returncode == 2 and not result.stdout
+            and (result.stderr or b"").startswith(b"usage: claudlobby-update ")
+            and result.stderr.splitlines()[-1] == diagnostic)
+
+
+def read_record(runner, env, python, found, confirm=False):
+    # The original record contract, also used by update and update-continue.
     for option in (("--browser-status",), ("--full",), ()):
         result = launch(runner, env, python, found, "status", *option, "--json")
-        if result.returncode != 2:
+        if not option or not unsupported_status_option(result, option[0]):
             break
     try:
+        projected = option == ("--browser-status",)
+        if result.returncode or projected and len(result.stdout) > MAX_BROWSER_STATUS:
+            raise ValueError()
         value = json.loads(result.stdout, object_pairs_hook=unique)
-        if result.returncode or not isinstance(value, dict) or value.get("read_only") is not True:
+        if not isinstance(value, dict) or value.get("read_only") is not True:
             raise ValueError()
         record = value["update"]
-        projected = option == ("--browser-status",)
         if (isinstance(record, dict) and (projected or "health_errors" in record or record.get("phase") == "done")
                 and not isinstance(record.get("health_errors"), dict)):
             raise ValueError()
@@ -1469,9 +1509,172 @@ def read_record(runner, env, python, found):
                 raise ValueError()
             if update is not None:
                 update["units"] = units
-        return update
     except (ValueError, KeyError, TypeError, UnicodeError):
         raise Refusal("unavailable", "unavailable", "inspect", 6) from None
+    if (confirm and projected and update is not None and update["phase"] == "done" and update["failed"]
+            and not update["dispatched"] and not update["health_errors"] and runner.remaining() > 8):
+        # A refused edit ends so, and the projection leaves mission_refused out: the
+        # whole record, read briefly, says; a read that cannot say leaves it false.
+        # At least 4 s stay for the rest of the answer.
+        try:
+            result = launch(runner, env, python, found, "status", "--full", "--json", timeout=4)
+            whole = summary(json.loads(result.stdout, object_pairs_hook=unique)["update"])
+            update["refused_edit"] = (not result.returncode and whole["request_id"] == update["request_id"]
+                                      and whole["refused_edit"])
+        except (ValueError, KeyError, TypeError, UnicodeError, Refusal):
+            pass
+    return update
+
+
+# The updater owns the verdict. Admit only its display vocabulary and related
+# evidence, never raw record fields or a new source of permission to act.
+PROGRESS_KEYS = {
+    "observed_at", "record_written_at", "attempt", "entry_seq", "phase", "maintenance", "kind",
+    "state", "worker", "automatic", "next", "sustained", "prior_error", "entry_elapsed_s",
+    "since_unit_s", "stage_inactive_s", "last_progress_at", "unhealthy_units", "wait", "units", "schedules",
+}
+
+
+def check_totals(view):
+    units, schedules = view["units"], view["schedules"]
+    if units is None and schedules is None:
+        return
+    if (not isinstance(units, dict) or set(units) != {"done", "total", "bots_done", "bots_total",
+                                                      "other_done", "other_total"}
+            or not isinstance(schedules, dict) or set(schedules) != {"held", "restored", "success_after_restore"}
+            or schedules["success_after_restore"] is not None):
+        raise ValueError()
+    counted = view["phase"] in {"quiesce", "restore", "done"}
+    for prefix in ("", "bots_", "other_"):
+        done, total = units[prefix + "done"], units[prefix + "total"]
+        if (not count(total) or counted != (done is not None)
+                or counted and (not count(done) or done > total)):
+            raise ValueError()
+    if (units["total"] != units["bots_total"] + units["other_total"]
+            or counted and units["done"] != units["bots_done"] + units["other_done"]
+            or not count(schedules["held"]) or not count(schedules["restored"])
+            or schedules["held"] + schedules["restored"] > (
+                units["done"] if view["phase"] == "quiesce" else units["total"])):
+        raise ValueError()
+    if view["phase"] in {"restore", "done"} and (
+            schedules["held"] > units["total"] - units["done"] or schedules["restored"] > units["done"]):
+        raise ValueError()
+
+
+def check_progress(view):
+    if not isinstance(view, dict) or set(view) != PROGRESS_KEYS:
+        raise ValueError()
+    attempt, entry = view["attempt"], view["entry_seq"]
+    phase, wait = view["phase"], view["wait"]
+    if (phase not in PHASES or view["kind"] not in {"start", "first_team", "addition", "update"}
+            or any(type(view[key]) is not bool for key in ("maintenance", "automatic", "sustained"))
+            or phase != "commit" and view["maintenance"] != (phase in {"git", "environment", "publish", "migrate"})
+            or view["prior_error"] is not None and type(view["prior_error"]) is not bool
+            or attempt is not None and (not count(attempt) or attempt < 1)
+            or entry is not None and (not count(entry) or attempt is None)
+            or any(view[key] is not None and not count(view[key]) for key in (
+                "entry_elapsed_s", "stage_inactive_s", "since_unit_s", "unhealthy_units"))):
+        raise ValueError()
+    for key in ("observed_at", "record_written_at", "last_progress_at"):
+        stamp = view[key]
+        if stamp is not None or key == "observed_at":
+            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", stamp):
+                raise ValueError()
+            time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ")
+    check_totals(view)
+    elapsed, inactive = view["entry_elapsed_s"], view["stage_inactive_s"]
+    if ((elapsed is None) != (inactive is None)
+            or elapsed is not None and inactive > elapsed
+            or view["since_unit_s"] not in (None, inactive)
+            or view["state"] in {"healthy", "interrupted"} and elapsed is None):
+        raise ValueError()
+    if (view["state"] == "waiting") != (wait is not None):
+        raise ValueError()
+    if wait is not None:
+        phases = {"native_idle": {"quiesce"}, "drain": {"quiesce"},
+                  "cutover": {"quiesce", "git", "environment", "publish", "commit"}}
+        if (not isinstance(wait, dict) or set(wait) != {"reason", "seconds", "limit_s"}
+                or phase not in phases[wait["reason"]] or not count(wait["seconds"])
+                or inactive is None or wait["seconds"] > inactive
+                or not count(wait["limit_s"]) or not wait["limit_s"]
+                or view["automatic"] and wait["seconds"] >= wait["limit_s"]):
+            raise ValueError()
+    if not valid_advice(view):
+        raise ValueError()
+
+
+def valid_advice(view):
+    state, worker, action = view["state"], view["worker"], view["next"]
+    phase, entry = view["phase"], view["entry_seq"]
+    if (worker != "unknown" and (phase == "prepare" or entry is None or view["units"] is None
+                                 or view["prior_error"] is None)
+            or state not in {"running", "waiting"} and (view["automatic"] or view["sustained"])
+            or state not in {"healthy", "health_issues"} and view["unhealthy_units"] is not None):
+        return False
+    if state in {"running", "waiting"}:
+        return (worker == "running" and entry and view["entry_elapsed_s"] is not None
+                and view["stage_inactive_s"] is not None and (view["automatic"] or view["sustained"])
+                and action == ("investigate" if view["sustained"] else "wait"))
+    if state in {"starting", "resolving"}:
+        return worker in {"starting", "running"} and action == "wait"
+    if state == "unknown":
+        return worker in {"unknown", "inactive", "failed"} and action == "inspect"
+    if state == "healthy":
+        return (worker == "inactive" and entry and phase == "done" and action == "verify_schedules"
+                and view["unhealthy_units"] == 0 and view["units"]["done"] == view["units"]["total"])
+    if state == "health_issues":
+        errors = view["unhealthy_units"]
+        return (worker in {"inactive", "failed"} and phase == "done" and action == "repair"
+                and (entry != 0 or view["entry_elapsed_s"] is None)
+                and view["units"]["done"] < view["units"]["total"]
+                and (errors is None or 0 < errors <= view["units"]["total"] - view["units"]["done"]))
+    if state in {"interrupted", "refused"} and action == "continue":
+        return worker in {"inactive", "failed"} and phase != "done" and (entry or state == "refused")
+    return (worker == "unknown" and view["attempt"] is None and (
+        state == "setup" and view["kind"] != "update" and action == "return_to_setup"
+        or state == "preparing" and phase == "prepare" and action == "inspect"
+        or state == "awaiting_review" and phase == "quiesce" and action == "review"
+        or state == "refused" and phase == "done" and action == "review"))
+
+
+def read_browser_status(runner, env, python, found, expected):
+    pin = ("--expected-request", expected["request_id"]) if expected else ()
+    result = launch(runner, env, python, found, "status", "--browser-status-v2", *pin, "--json")
+    try:
+        # An updater predating both flags can parse the UUID as its optional
+        # target or include it with the unknown options, depending on Python.
+        option = "--browser-status-v2"
+        if (unsupported_status_option(result, option)
+                or pin and (unsupported_status_option(result, option + " --expected-request")
+                            or unsupported_status_option(result, " ".join((option, *pin))))):
+            if expected and "attempt" in expected:
+                raise ValueError()  # No legacy read can confirm an entry.
+            record = read_record(runner, env, python, found)
+            binding = None if record is None else {key: record[key] for key in ("request_id", "target")}
+            progress = None if record is None else {
+                **{key: record[key] for key in ("kind", "phase", "maintenance", "units")},
+                "state": "unknown", "worker": "unknown", "automatic": False, "next": "inspect"}
+            value = {"browser_status_version": 1, "read_only": True, "binding": binding, "progress": progress}
+        else:
+            line = result.stdout
+            if result.returncode or len(line) > MAX_BROWSER_STATUS or line.count(b"\n") != 1 or not line.endswith(b"\n"):
+                raise ValueError()
+            value = json.loads(line.decode("ascii"), object_pairs_hook=unique)
+            if (not isinstance(value, dict) or set(value) != {"browser_status_version", "read_only", "binding", "progress"}
+                    or type(value["browser_status_version"]) is not int or value["browser_status_version"] != 2
+                    or value["read_only"] is not True):
+                raise ValueError()
+            binding, progress = value["binding"], value["progress"]
+            if binding is not None or progress is not None:
+                if not update_binding(binding) or set(binding) != {"request_id", "target"}:
+                    raise ValueError()
+                check_progress(progress)
+        if expected and (binding is None or any(expected[key] != binding[key] for key in binding)
+                         or "attempt" in expected and any(expected[key] != progress[key] for key in ("attempt", "entry_seq"))):
+            raise ValueError()
+        return value
+    except (ValueError, KeyError, TypeError, RecursionError):
+        raise unavailable("unavailable") from None
 
 
 def ancestor(runner, env, source, older, newer):
@@ -1862,12 +2065,16 @@ def update_execute(action, value, deadline):
             raise Refusal("foreign_cli")
         reads, env = fixed_environment(home), update_environment(home)
         found = installed(home, python, runner, reads)
+        modern = action == "update-status" and "browser_status_version" in value
+        status_key = "browser_status" if modern else "update"
         if found is None:
             if action != "update-status":
                 raise Refusal("not_prepared")
+            if "expected_update" in value:
+                raise unavailable("unavailable")
             answer = {"state": "absent", "recorded_revision": None, "installed_revision": None,
                       "receipt_is_ancestor": None, "binding_sha256": None, "setup": None, "interpreter": None,
-                      "update": None, **({"relation": None} if "compare_revision" in value else {})}
+                      status_key: None, **({"relation": None} if "compare_revision" in value else {})}
             if "system_leaf_sha256" in value:
                 answer["system"] = system_settled(value["system_leaf_sha256"], value["ingress_node_key"], home,
                                                   value["expected_uid"])
@@ -1875,12 +2082,13 @@ def update_execute(action, value, deadline):
                 answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline)
             return answer
         head, source = found["head"], found["source"]
-        update = read_record(runner, env, python, found)
         if action == "update-status":
+            status = (read_browser_status(runner, env, python, found, value.get("expected_update"))
+                      if modern else read_record(runner, env, python, found, confirm=True))
             answer = {"state": "recorded", "recorded_revision": found["receipt"]["ref"], "installed_revision": head,
                       "receipt_is_ancestor": ancestor(runner, reads, source, found["receipt"]["ref"], head),
                       "binding_sha256": found["binding"], "setup": found["setup"],
-                      "interpreter": found["interpreter"], "update": update}
+                      "interpreter": found["interpreter"], status_key: status}
             if "compare_revision" in value:
                 compare = value["compare_revision"]
                 answer["relation"] = ("same" if compare == head else "ahead"
@@ -1895,6 +2103,7 @@ def update_execute(action, value, deadline):
                 # within 41 bytes of 8192 (with system) answers unavailable, as any longer one does.
                 answer["ingress"] = ingress(value["ingress_node_key"], home, value["expected_uid"], deadline)
             return answer
+        update = read_record(runner, env, python, found)
         if action == "update":
             target = value["target_revision"]
             code = update_refusal(update, head, value["expected_installed_revision"], target,

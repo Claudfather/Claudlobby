@@ -236,3 +236,26 @@ def test_offline_operator_checks_both_fleets_in_one_publication(two_fleet, monke
     assert not matches_retained_operator_route(route.selected, replace(stamp, config_fingerprint="0" * 64), view)
     view.recipient_uid = fleets["origin"]["bots"]["worker"]
     assert not matches_retained_operator_route(route.selected, stamp, view)
+
+
+def test_a_held_message_route_resolves_again_from_its_recorded_sender_only(selected, monkeypatch):
+    from dataclasses import replace
+    from claudlobby.message_context import resolve_held_route
+    root, package = selected
+    original = resolve_message_route("worker", package=package)
+    frozen = original.receipt_binding()
+    # The update's own process has no bot environment: the request's sender stands in for it.
+    for key in ("FLEET_NAME", "BOT_ID", "BOT_NAME", "BOT_DIR", "FLEET_ROOT"):
+        monkeypatch.delenv(key, raising=False)
+    again = resolve_held_route(frozen, root=root, package=package, selected_fleet="example",
+                               sender_fleet="example", sender_bot="manager", human_alias=None)
+    assert (again.caller, again.peer, again.peer_destination) == (
+        original.caller, original.peer, original.peer_destination)
+    # A different recorded sender, or a frozen route naming another target, refuses.
+    with pytest.raises(MessageContextError, match="differs from its frozen request"):
+        resolve_held_route(frozen, root=root, package=package, selected_fleet="example",
+                           sender_fleet="example", sender_bot="worker", human_alias=None)
+    with pytest.raises(MessageContextError):
+        resolve_held_route(replace(frozen, recipient_alias="bot:example/manager"), root=root,
+                           package=package, selected_fleet="example", sender_fleet="example",
+                           sender_bot="manager", human_alias=None)

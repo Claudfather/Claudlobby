@@ -1282,7 +1282,7 @@ m.trusted_python=lambda path: None
 pwd.getpwuid=lambda uid: types.SimpleNamespace(pw_dir=str(home))
 original=m.Runner
 class LocalRunner(original):
- def __call__(self,args,*,env,timeout=300):
+ def __call__(self,args,*,env,timeout=300,stdout_limit=None):
   args=[str(a) for a in args]
   launcher=args[:2]==[str(python),"-I"]
   with log.open("a") as stream: stream.write(json.dumps({"args":args,"launcher":launcher,
@@ -1292,10 +1292,14 @@ class LocalRunner(original):
    # The stand-in for host update apply|continue, or for one exact status read: an
    # exit, its output and optionally the record the updater left.
    code,out,*left=updater[key]
+   if key.startswith("status ") and left:
+    return m.subprocess.CompletedProcess(args,code,out.encode(),left[0].encode())
    if left: Path(left[0][0]).write_text(left[0][1])
    return m.subprocess.CompletedProcess(args,code,out.encode(),b"")
-  assert not launcher or args[9:]==["status","--browser-status","--json"], args
-  return super().__call__(args,env=env,timeout=timeout)
+  if launcher and args[9:11]==["status","--browser-status-v2"]:
+   return super().__call__(args,env=env,timeout=timeout,stdout_limit=stdout_limit)
+  assert not launcher or args[9:] in (["status","--browser-status","--json"],["status","--full","--json"]), args
+  return super().__call__(args,env=env,timeout=timeout,stdout_limit=stdout_limit)
 m.Runner=LocalRunner
 raise SystemExit(m.update_main(action))
 '''
@@ -1308,7 +1312,7 @@ def update_frame(**value):
 
 def invoke_update(tmp_path, home, action, request, updater=None, *, path="/nonexistent", source=UPDATE_DRIVER):
     """One update action against the fixture preparation. The real launcher answers
-    `host update status --browser-status --json`; `updater` stands in for `host update apply|continue`,
+    `host update status --browser-status --json` and `--full --json`; `updater` stands in for `host update apply|continue`,
     or for one status read named by its whole arguments."""
     driver, log = tmp_path / "update-driver.py", tmp_path / "children.jsonl"
     driver.write_text(source)
@@ -1618,7 +1622,7 @@ RECORDS = {
 
 @pytest.mark.parametrize("supports_full", [False, True])
 def test_update_status_negotiates_older_updaters(tmp_path, local_install_source, supports_full):
-    """Only exit 2 advances to the next older read-only spelling."""
+    """Only an unknown status option advances to the next older read-only spelling."""
     _remote, _wheels, revision = local_install_source
     home, _family = _prepared(tmp_path, local_install_source, setup="started")
     record = _record(home, revision, "start", phase="done", job_dispatch={"state": "finished", "attempt": 1},
@@ -1627,7 +1631,9 @@ def test_update_status_negotiates_older_updaters(tmp_path, local_install_source,
     reads = [["status", "--browser-status", "--json"], ["status", "--full", "--json"]]
     if not supports_full:
         reads.append(["status", "--json"])
-    responses = {" ".join(args): [2, ""] for args in reads[:-1]}
+    responses = {" ".join(args): [2, "", "usage: claudlobby-update ...\n"
+                                  f"claudlobby-update: error: unrecognized arguments: {args[1]}\n"]
+                 for args in reads[:-1]}
     responses[" ".join(reads[-1])] = [0, whole]
     result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame(), updater=responses)
     assert result.returncode == 0, answer
@@ -1711,18 +1717,39 @@ def test_update_status_reports_the_record_and_its_kind(tmp_path, local_install_s
     assert {key: update[key] for key in expected} == expected
 
 
+def test_update_status_confirms_a_refused_projects_change(tmp_path, local_install_source):
+    """A projects change the updater refused before it changed anything stays an
+    `update` that failed and was never dispatched; the whole record says it was a
+    refused edit, so a client can update from the revision still installed."""
+    from tests.test_git_update import _PROJECTS_EDIT
+    _remote, _wheels, revision = local_install_source
+    home, _family = _prepared(tmp_path, local_install_source, setup="started")
+    record = _record(home, revision, phase="done", mission_edit=_PROJECTS_EDIT, mission_refused=True,
+                     config_committed=False, finalized=False, config_fingerprint=None, scope={}, quiet={},
+                     stage_error={"stage": "prepare", "detail": "configuration inputs changed"})
+    result, answer, children = invoke_update(tmp_path, home, "update-status", update_frame())
+    assert result.returncode == 0, answer
+    update = answer["update"]
+    assert set(update) == UPDATE_KEYS and update["request_id"] == record["request_id"]
+    assert {key: update[key] for key in ("kind", "phase", "target", "dispatched", "failed", "stage", "refused_edit")} == {
+        "kind": "update", "phase": "done", "target": revision, "dispatched": False, "failed": True,
+        "stage": "prepare", "refused_edit": True}
+    assert _launched(children, "status") == [["status", "--browser-status", "--json"], ["status", "--full", "--json"]]
+    assert "second-project" not in result.stdout.decode()
+
+
 # The whole of `update` in a status answer: #3079's fields, then where the update
 # is, each read from the record alone.
 UPDATE_KEYS = {"request_id", "kind", "phase", "target", "maintenance", "dispatched", "failed", "health_errors",
                "stage", "units", "runner", "pending_seconds", "entered_seconds", "outcome", "waiting",
-               "runtime_busy", "unhealthy_units"}
+               "runtime_busy", "unhealthy_units", "refused_edit"}
 NOW = 1_800_000_000
 SUMMARY_BASE = {"request_id": REQUEST_ID, "phase": "quiesce", "target": "a" * 40, "maintenance": False}
 UNITS = {"a.service": {"stop": "done"}, "b.service": {"stop": "done", "restore_error": "x"}, "c.service": {}}
 PROGRESS = {
     "prepared": ({}, {"stage": None, "units": None, "runner": "none", "pending_seconds": None,
                       "entered_seconds": None, "outcome": None, "waiting": False, "runtime_busy": False,
-                      "unhealthy_units": 0, "failed": False}),
+                      "unhealthy_units": 0, "failed": False, "refused_edit": False}),
     "pending": ({"job_dispatch": {"state": "pending", "attempt": 1}, "job_clock": {"pending_at": NOW - 130}},
                 {"runner": "pending", "pending_seconds": 130, "entered_seconds": None, "failed": False}),
     # A job that entered and has said nothing since is running, however long ago.
@@ -1772,6 +1799,12 @@ PROGRESS = {
                    {"stage": "other", "runner": "none", "outcome": None}),
     "unhealthy": ({"phase": "done", "health_errors": {"b.service": "x", "a.timer": "y"}},
                   {"unhealthy_units": 2, "failed": True}),
+    # A reviewed edit the updater refused before it changed anything: the projection
+    # leaves mission_refused out, and the whole record read again says it.
+    "refused_edit": ({"phase": "done", "health_errors": {}, "mission_refused": True,
+                      "stage_error": {"stage": "prepare", "detail": "inputs changed"}},
+                     {"refused_edit": True, "failed": True, "dispatched": False, "stage": "prepare"}),
+    "done_undispatched": ({"phase": "done", "health_errors": {}}, {"refused_edit": False, "failed": False}),
     # Keys in a shape this script does not know read as nothing, and refuse nothing.
     "malformed": ({"job_clock": {"pending_at": "soon", "entered_at": True}, "job_outcome": "finished",
                    "runtime_waits": {"outcome": "refused"}, "runtime_wait": "yes",
@@ -1806,11 +1839,66 @@ def test_projected_and_full_records_report_the_same_progress(name, monkeypatch):
     module = payload()
     record = {**SUMMARY_BASE, **PROGRESS[name][0]}
     monkeypatch.setattr(module.time, "time", lambda: NOW)
+    reads = []
     def read(*args, **kwargs):
+        reads.append(args[-3:])
+        if args[-3:] == ("status", "--full", "--json"):
+            return subprocess.CompletedProcess(args, 0, json.dumps({"read_only": True, "update": record}).encode())
         assert args[-3:] == ("status", "--browser-status", "--json")
         return subprocess.CompletedProcess(args, 0, browser_status(record).encode())
     monkeypatch.setattr(module, "launch", read)
-    assert module.read_record(None, None, None, None) == module.summary(record, now=NOW)
+    runner = types.SimpleNamespace(remaining=lambda: 11)
+    assert module.read_record(runner, None, None, None, confirm=True) == module.summary(record, now=NOW)
+    # Only a refused edit's shape is read again, whole.
+    assert reads[1:] == ([("status", "--full", "--json")] if name == "refused_edit" else [])
+
+
+REFUSED = {**SUMMARY_BASE, "phase": "done", "health_errors": {}, "mission_refused": True,
+           "stage_error": {"stage": "prepare", "detail": "inputs changed"}}
+
+
+@pytest.mark.parametrize("code,whole,expected", [
+    (0, REFUSED, True),
+    # Another request by the time it is read again, or no record at all: not this one's.
+    (0, {**REFUSED, "request_id": "00000000-0000-4000-8000-000000000002"}, False),
+    (0, None, False),
+    # A whole read that fails or cannot be read leaves it unconfirmed, as before; the status still answers.
+    (6, REFUSED, False),
+    (0, {**REFUSED, "phase": "nowhere"}, False),
+    # A whole read that runs out of its time loses only this.
+    (None, REFUSED, False),
+])
+def test_a_refused_edit_is_confirmed_from_the_whole_record(code, whole, expected, monkeypatch):
+    from claudlobby.git_update import browser_status
+    module = payload()
+    def read(*args, **kwargs):
+        if args[-3:] == ("status", "--full", "--json"):
+            if code is None:
+                raise module.unavailable()
+            return subprocess.CompletedProcess(args, code, json.dumps({"read_only": True, "update": whole}).encode())
+        return subprocess.CompletedProcess(args, 0, browser_status(REFUSED).encode())
+    monkeypatch.setattr(module, "launch", read)
+    update = module.read_record(types.SimpleNamespace(remaining=lambda: 11), None, None, None, confirm=True)
+    assert update["refused_edit"] is expected
+    assert update["kind"] == "update" and update["failed"] and not update["dispatched"]
+    # Nothing is left to continue, and an update to another revision is admitted.
+    assert not module.unfinished(update) and module.continue_refusal(update, REQUEST_ID) == "nothing_to_continue"
+    assert module.update_refusal(update, "a" * 40, "a" * 40, "c" * 40, True) is None
+
+
+def test_a_refused_edit_is_not_read_again_when_time_is_short(monkeypatch):
+    from claudlobby.git_update import browser_status
+    module = payload()
+    reads = []
+    def read(*args, **kwargs):
+        reads.append(args[-3:])
+        return subprocess.CompletedProcess(args, 0, browser_status(REFUSED).encode())
+    monkeypatch.setattr(module, "launch", read)
+    update = module.read_record(types.SimpleNamespace(remaining=lambda: 8), None, None, None, confirm=True)
+    assert update["refused_edit"] is False and reads == [("status", "--browser-status", "--json")]
+    # Only update-status asks: update and continue read once.
+    reads.clear()
+    assert module.read_record(None, None, None, None)["refused_edit"] is False and len(reads) == 1
 
 
 @pytest.mark.parametrize("code,reply", [(6, b""), (0, b"{}"), (0, b'{"read_only":true,"update":null}'),

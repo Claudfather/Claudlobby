@@ -14,7 +14,9 @@ long-lived `${GITHUB_PAT}`. Reference via `mcp: [github-app]`; tools are
 `mcp__github-app__*`. The token refresh wrapper (`claudlobby/_runtime_scripts/github-app-mcp-wrapper.py`)
 re-mints and respawns the server every ~50 minutes — token expiry never requires a bot
 restart, and in-flight MCP requests fail for ~2s during a respawn (retry on transient
-MCP errors).
+MCP errors). When the App's login fails, these tools wait for it: they never run as
+`${GITHUB_PAT}` or any other login. If your `mcp__github-app__*` tools did not start, say
+so; the fix is the App's key, then a restart of this bot.
 
 Setup: run `claudlobby host github-app setup` once per host (validates the App credentials end
 to end and prints the fleet `.env` names), then set `GITHUB_APP_ID`,
@@ -65,13 +67,6 @@ decoupling bot actions from a human account, suspend/rotate ergonomics (overlapp
 no human-account churn), short-lived tokens in transit, and branch protection that
 actually binds the bot. Freshbox FAILs a private key that is group/other-readable; keep it
 `0600`. Rotation: [`../../documentation/runbooks/github-app-setup.md`](../../documentation/runbooks/github-app-setup.md).
-
-#### Token lifetime caveat (cache)
-
-The composed gitconfig layers `cache --timeout=3000` in front of the helper, and git
-re-stores the token with a fresh TTL on every successful auth — so under continuous pushing
-a cached token can outlive its ~1h `ghs_` lifetime. This is self-healing: the next 401
-erases the cache and re-mints, at the cost of one failed round trip. Nothing to configure.
 
 #### MCP respawn caveat
 

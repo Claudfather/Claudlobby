@@ -162,65 +162,59 @@ class TestTheShippedFragmentsAreAllReadable:
 
 
 class TestTheBinarySwapStaysNpxOnly:
-    """The boundary. Consolidating the shared GRAMMAR is this PR's job; making
-    the npx->node swap uvx-aware is not, and would be wrong — the swap exists
-    because a global `node` can stand in for `npx`, and uvx has no equivalent
-    shape."""
+    """The boundary. The global binary stands in for `npx` only: a global
+    `node` script can replace `npx`'s own run of the same package, and uvx has
+    no equivalent shape. The composer passes the binary only for an npx server,
+    and the launcher swaps only an npx one (#3399, 1d)."""
 
-    def test_a_uvx_server_is_never_rewritten_to_node(self, fleet_dir: Path, monkeypatch):
-        import shutil as _shutil
-
+    @staticmethod
+    def _composed(fleet_dir: Path, name: str) -> dict:
         from claudlobby.composer import compose_mcp_json
         from tests.conftest import load_test_fleet, make_paths
 
-        # The swap's precondition is TWO facts, not one: a fragment that
-        # DECLARES a global binary, and that binary resolving on the host.
-        # Without the declaration `resolved_binary` is None and compose
-        # short-circuits before the `== "npx"` check — the comparison under
-        # test here — so the monkeypatch below is inert and this test passes
-        # whatever the gate says.
+        fleet = load_test_fleet(fleet_dir)
+        return compose_mcp_json(fleet.bots["lead"], make_paths(fleet_dir))["mcpServers"][name]
+
+    def test_a_uvx_server_is_never_given_the_binary(self, fleet_dir: Path):
+        # The swap's precondition is a fragment that DECLARES a global binary:
+        # without it there is nothing to pass, and this passes whatever the
+        # gate says.
         _equip(
             fleet_dir,
             {"uvxdemo": {"command": "uvx", "args": ["workspace-mcp", "--tools", "gmail"]}},
             contracts={"_global_binary": "node"},
         )
+        args = self._composed(fleet_dir, "uvxdemo")["args"]
+        assert "--binary" not in args, "the global binary reached a uvx server"
+        assert args[args.index("--") + 1:] == ["uvx", "workspace-mcp", "--tools", "gmail"]
 
-        monkeypatch.setattr(_shutil, "which", lambda _n: "/usr/bin/node")
-        fleet = load_test_fleet(fleet_dir)
-        out = compose_mcp_json(fleet.bots["lead"], make_paths(fleet_dir))
-        server = out["mcpServers"]["uvxdemo"]
-        assert server["command"] == "uvx", "the npx->node swap reached a uvx server"
-        assert server["args"] == ["workspace-mcp", "--tools", "gmail"]
+    def test_the_launcher_starts_a_uvx_server_as_composed_even_with_a_binary(self):
+        from tests.conftest import connector_launcher
 
-    def test_an_npx_server_under_the_same_fixture_is_rewritten(
-        self, fleet_dir: Path, monkeypatch
-    ):
-        """The control the boundary test cannot stand without.
+        launch = connector_launcher()
+        g = launch._load_grammar()
+        how = launch.resolve("uvx", ["workspace-mcp"], None, g, "node", which=lambda _n: "/usr/bin/node")
+        assert (how.argv, how.how) == (["uvx", "workspace-mcp"], "as-composed")
 
-        `command == "uvx"` is satisfied both by a swap that ran and held, and
-        by a swap that never ran at all — so alone it cannot tell an intact
-        boundary from a disarmed fixture. This drives the identical fixture
-        with the one command the swap IS keyed on and requires the rewrite,
-        so a fixture that stops arming the swap fails here instead of going
-        quietly green next door.
-        """
-        import shutil as _shutil
-
-        from claudlobby.composer import compose_mcp_json
-        from tests.conftest import load_test_fleet, make_paths
+    def test_an_npx_server_under_the_same_fixture_is_swapped(self, fleet_dir: Path):
+        """The control the boundary test cannot stand without: the identical
+        fixture with the one command the swap IS keyed on gets the binary, and
+        the launcher runs it, so a fixture that stops arming the swap fails here
+        instead of going quietly green next door."""
+        from tests.conftest import connector_launcher
 
         _equip(
             fleet_dir,
             {"npxdemo": {"command": "npx", "args": ["-y", "demo@1.0", "--flag"]}},
             contracts={"_global_binary": "node"},
         )
-
-        monkeypatch.setattr(_shutil, "which", lambda _n: "/usr/bin/node")
-        fleet = load_test_fleet(fleet_dir)
-        out = compose_mcp_json(fleet.bots["lead"], make_paths(fleet_dir))
-        server = out["mcpServers"]["npxdemo"]
-        assert server["command"] == "node", "the swap did not fire — the fixture is disarmed"
-        assert server["args"] == ["/usr/bin/node", "--flag"]
+        args = self._composed(fleet_dir, "npxdemo")["args"]
+        assert args[args.index("--binary") + 1] == "node", "the fixture is disarmed"
+        launch = connector_launcher()
+        entry = launch.parse(args)
+        how = launch.resolve(entry.command, entry.args, None, launch._load_grammar(),
+                             entry.binary, which=lambda _n: "/usr/bin/node")
+        assert (how.argv, how.how) == (["node", "/usr/bin/node", "--flag"], "global")
 
 
 class TestTheProbeSeesUvPackages:

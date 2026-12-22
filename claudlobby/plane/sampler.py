@@ -37,6 +37,7 @@ THUMB_INTERVAL = 5.0
 FOCUS_INTERVAL = 1.0
 FOCUS_TTL = 30.0          # focus decays back to thumbnail cadence untouched
 DISCOVER_INTERVAL = 60.0  # roster changes are generate-time events
+REDISCOVER_MIN = 2.0      # a team's liveness asked for before its bots were found: look again, at most this often
 THUMB_CONCURRENCY = 4     # Pi-right: bound the fork burst per sweep
 
 
@@ -85,7 +86,8 @@ def discover_panes(root: Path) -> list[dict]:
 def team_live(sampler, fleet: str) -> str | None:
     """The parts read's ``team.start.live``, from the live poll's cache (no tmux call): ``up`` when one of the
     team's panes is up, ``down`` when the poll found every one down, ``sampling`` until it has reached them
-    (discovery looks again every DISCOVER_INTERVAL), None when no live poll runs here."""
+    (discovery looks again every DISCOVER_INTERVAL, and at once when asked for a team it has not found),
+    None when no live poll runs here."""
     try:
         snap = sampler.snapshot() if sampler.available else {}
     except Exception:  # noqa: BLE001 - liveness is a fact or nothing, never a failed read
@@ -93,6 +95,8 @@ def team_live(sampler, fleet: str) -> str | None:
     if not snap.get("sampler_running"):
         return None
     states = [pane.get("status") for pane in snap.get("panes", []) if pane.get("fleet") == fleet]
+    if not states:  # a team just started has bots the last discovery never saw: look again now, not at the minute
+        getattr(sampler, "rediscover", lambda: None)()
     if "up" in states:
         return "up"
     return "down" if states and all(state == "down" for state in states) else "sampling"
@@ -117,6 +121,7 @@ class PaneSampler:
     _focus: tuple[str, float] | None = None
     _task: asyncio.Task | None = None
     _discovered_at: float = 0.0
+    _rediscover: bool = False
 
     def __post_init__(self):
         self.tmux = self.tmux or shutil.which("tmux") or next(
@@ -143,6 +148,11 @@ class PaneSampler:
             except asyncio.CancelledError:
                 pass
             self._task = None
+
+    def rediscover(self) -> None:
+        """Ask the loop to look for bot directories on its next tick (at most every REDISCOVER_MIN)."""
+        if time.monotonic() - self._discovered_at >= REDISCOVER_MIN:
+            self._rediscover = True
 
     def focus(self, bot: str, fleet: str | None = None) -> None:
         # Resolve to a (fleet, bot) key: a bare bot name is ambiguous under a
@@ -249,9 +259,13 @@ class PaneSampler:
         last_thumb = 0.0
         while True:
             now = time.monotonic()
-            if now - self._discovered_at > DISCOVER_INTERVAL:
+            if self._rediscover or now - self._discovered_at > DISCOVER_INTERVAL:
+                self._rediscover = False
+                known = {(p["fleet"], p["bot"]) for p in self._panes}
                 self._panes = await asyncio.to_thread(discover_panes, self.root)
                 self._discovered_at = now
+                if {(p["fleet"], p["bot"]) for p in self._panes} - known:
+                    last_thumb = 0.0  # new bots are sampled now, not at the next thumbnail sweep
             focused = self._focused()
             if focused:
                 pane = next((p for p in self._panes

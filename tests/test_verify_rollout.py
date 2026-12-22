@@ -611,7 +611,7 @@ def test_a_body_with_no_harness_section_fails(tmp_path):
 
 @pytest.mark.parametrize("answer", [
     "- **CI:** the harness job's validate-bot-change scenarios, which source the changed script",
-    "- **Live:** `harness/rehearse-held-push.sh` in a scratch root: PASS, 3 of 3 checks",
+    "- **Live:** `claudlobby --json canary list` confirmed removal of the test installation",
     "N/A: a typo in a comment, which no scenario, instrument or live test reads",
 ], ids=["a-what-ci-ran", "b-a-live-run-and-its-result", "c-why-none-applies"])
 def test_each_harness_answer_alone_passes(tmp_path, answer):
@@ -650,12 +650,12 @@ def test_the_harness_section_ends_at_the_next_heading_and_may_follow_the_rollout
     run = run_check(tmp_path / "split", split, harness=None)
     assert run.rc == 1
     assert any('"## Harness" names nothing' in e for e in run.errors), run.out
-    after = FILLED + "\n## Harness\n- **Live:** the held-push rehearsal: PASS\n"
+    after = FILLED + "\n## Harness\n- **Live:** the held-input scenario passed\n"
     assert run_check(tmp_path / "after", after, harness=None).rc == 0
 
 
 def test_a_live_run_given_as_a_fenced_command_passes(tmp_path):
-    harness = "## Harness\n- **Live:**\n  ```bash\n  harness/rehearse-held-push.sh\n  ```\n\n"
+    harness = "## Harness\n- **Live:**\n  ```bash\n  claudlobby --json canary list\n  ```\n\n"
     assert run_check(tmp_path, FILLED, harness=harness).rc == 0
 
 

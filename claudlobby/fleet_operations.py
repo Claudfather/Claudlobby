@@ -15,6 +15,7 @@ from .bot_operations import (BotLifecycleError, BotLifecycleResult,
                              _current_bot_binding, _stop_recorded, set_bot_running)
 from .operation_context import resolve_operation_scope
 from .runtime_admission import GitCurrentRuntime, runtime_provenance
+from . import planned_restart
 from .stop_record import read_stop
 from .supervision_inventory import Adapter, InventoryError, collect_enrollment, private_socket_path
 
@@ -241,7 +242,10 @@ def reconcile_fleet(*, root: Path, fleet: str | None, bot: str | None = None,
             # session is a deliberate stop, whatever the probe could tell (absent,
             # or unknown where the quiet proof fails); the session field says which.
             stopped = not enrolled and session != "ready" and read_stop(spec.bot_dir) is not None
-            state = ("stopped" if stopped else
+            # An update stopping this bot to bring it back is neither a fault nor a stop.
+            restarting = not stopped and session != "ready" and planned_restart.active(
+                spec.bot_dir, destination.paths.root) is not None
+            state = ("stopped" if stopped else "restarting" if restarting else
                      "indeterminate" if session == "unknown" or active == "unknown" else
                      "healthy" if enrolled and session == "ready" else
                      "orphan" if session == "ready" else

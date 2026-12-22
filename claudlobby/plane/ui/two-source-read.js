@@ -76,8 +76,8 @@ export function createWorkspaceReadTransport({ sources }) {
   function sourceFailure(e) {
     const note = e.connectionRemediation?.() || e.reader.snapshot().remediation;
     return failed(e.state, note || (e.state === 'not_connected'
-      ? 'Not connected. Rooms and Tasks need this computer’s connection. Open Computers & status and choose Connect; for first-time owner pairing, use Set up computer access. Teams have not been checked.'
-      : 'Open Computers & status and check this computer’s connection.'));
+      ? 'Not connected. Rooms and Tasks need this computer’s connection. Open Hosts and choose Connect; for first-time owner pairing, use Set up computer access. Teams have not been checked.'
+      : 'Open Hosts and check this computer’s connection.'));
   }
   const blockers = (sources, values) => sources.map((e,i) =>
     `${e.label}: ${values[i].remediation || sourceFailure(e).remediation}`).join(' ');

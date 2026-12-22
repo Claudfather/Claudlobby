@@ -294,18 +294,20 @@ def test_action_queue_cancellation_and_shutdown_retain_started_work(connected_ac
     import threading
     import httpx
     f=connected_actions;allow(f,"message");handler=f[0].connected_actions
-    entered=threading.Event();release=threading.Event();original=handler.actions.context
+    entered=[];release=threading.Event();original=handler.actions.context
     def held(*args):
-        result=original(*args);entered.set();assert release.wait(5);return result
+        result=original(*args);entered.append(True);assert release.wait(5);return result
     monkeypatch.setattr(handler.actions,"context",held)
     async def run():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=f[0]),base_url=HOST) as client:
             headers={"Origin":ORIGIN,"Authorization":"Bearer "+f[8],"Content-Type":"application/json","X-Claudlobby-Owner":"1"}
             jobs=[asyncio.create_task(client.post(PREFIX+"context",json={"room":"example"},headers=headers)) for _ in range(8)]
-            for _ in range(200):
-                if len(handler._workers)==8 and entered.is_set():break
+            # All eight must be in their action: shutdown ends a job that has not started one.
+            # Eight take longer than one: 600 polls of 5 ms, under the 5 s a held action waits.
+            for _ in range(600):
+                if len(handler._workers)==8 and len(entered)==8:break
                 await asyncio.sleep(.005)
-            assert len(handler._workers)==8 and entered.is_set()
+            assert len(handler._workers)==8 and len(entered)==8
             jobs[0].cancel()
             with pytest.raises(asyncio.CancelledError):await jobs[0]
             assert len(handler._workers)==8
@@ -444,3 +446,50 @@ def test_connected_send_records_the_bound_account_and_revision(connected_actions
     assert read_request(adapter.root, ctx.fleet_uid, r["request_id"]).provenance == expected
     assert post(f, "send", {**r, "body": "Connected example"}).json() == sent.json()
     assert json.loads(stored.read_bytes())["provenance"] == expected and len(calls) == 1
+
+
+def test_an_unexpected_failure_logs_its_class_and_a_refusal_its_code_with_no_identifiers(connected_actions, monkeypatch, capfd):
+    f = connected_actions
+    allow(f, "message")
+    action = f[0].connected_actions.actions
+
+    class PrivateFault(RuntimeError):
+        pass
+
+    secret = f[3].caller.uid
+
+    def explode(*args):
+        raise PrivateFault("fleet " + secret + " body text")
+    monkeypatch.setattr(action, "dispatch", explode)
+    response = post(f, "context", {"room": "example"})
+    assert (response.status_code, response.json()) == (503, {"state": "unavailable"})
+    monkeypatch.undo()
+    refused = post(f, "context", {"room": "example", "kind": "nudge"})
+    assert refused.status_code == 403
+    logged = capfd.readouterr().err
+    assert "owner-actions: context answered 503 (PrivateFault)" in logged
+    assert "owner-actions: context answered 403 (" in logged and ", code " in logged
+    # Never a message text, an identifier, a token or a room name.
+    for private in (secret, "body text", f[8], "example"):
+        assert private not in logged
+
+
+def test_a_send_logs_where_its_time_went_by_step_names_and_milliseconds_only(
+        connected_actions, monkeypatch, capfd):
+    import re
+    f = connected_actions
+    allow(f, "message")
+    receiver(monkeypatch)
+    r = row(f, "message")
+    capfd.readouterr()
+    sent = post(f, "send", {**r, "body": "Timing example text"})
+    assert sent.status_code == 200, sent.text
+    lines = [line for line in capfd.readouterr().err.splitlines() if line.startswith("owner-actions: send")]
+    assert len(lines) == 1
+    match = re.fullmatch(r"owner-actions: send answered 200 in \d+ ms \((.*)\)", lines[0])
+    assert match, lines[0]
+    steps = [part.rsplit(" ", 2)[0] for part in match.group(1).split(", ")]
+    for step in ("admit", "checks", "route", "box read", "record and submit", "receipt wait", "closing admit"):
+        assert step in steps, steps
+    for private in (r["request_id"], "Timing example text", f[3].caller.uid, f[8]):
+        assert private not in lines[0]

@@ -45,8 +45,11 @@ def signed(fixture, config, **changes):
 
 
 @pytest.fixture
-def entry(connected_http):
-    app, access, identity, _, profile = connected_http
+def entry(connected_http, monkeypatch):
+    from claudlobby.plane import owner_read_entry
+
+    app, access, identity, clock, profile = connected_http
+    monkeypatch.setattr(owner_read_entry, "time", SimpleNamespace(time=lambda: clock[0]))
     binding = access.workspace().active_binding(OWNER)
     peer = ConnectorPeer(SERVICE)
     access.connected().connector.replace(None, peer=peer, expected_binding=binding)
@@ -371,30 +374,60 @@ def test_stream_expiry_filters_late_frames_and_fresh_ticket_resumes(entry, conne
 
 def test_ticket_deadline_cancels_stalled_upstream_before_private_response(entry, connected_http, monkeypatch):
     import asyncio
-    from claudlobby.plane import owner_read_entry
 
     calls = []
     cancelled = []
+    sent = []
     wall = connected_http[3][0]
 
     async def relay(request):
         calls.append(request)
-        try:
-            await asyncio.sleep(2)
-        finally:
-            cancelled.append(True)
-        return httpx.Response(200, json={"state": "private"})
+        loop = asyncio.get_running_loop()
+        stalled = loop.create_future()
 
-    gateway, _ = _clocked_gateway(entry, connected_http, monkeypatch, relay)
-    from time import monotonic
-    start = monotonic()
-    monkeypatch.setattr(owner_read_entry, "monotonic", monotonic)
-    monkeypatch.setattr(owner_read_entry, "time", SimpleNamespace(time=lambda: wall + .75 + (monotonic() - start)))
-    with TestClient(gateway, base_url=ENTRY) as client:
-        response = client.get(PREFIX + "read/summary", headers=headers(
-            entry, connected_http, token="A" * 43, exp=int(wall) + 1))
-        assert response.status_code == 403 and response.json() == {"state": "denied"}
-        assert len(calls) == len(cancelled) == 1
+        def release_if_pending():
+            if not stalled.done():
+                stalled.set_result(None)
+
+        # The upstream stalls past the ticket's exp. Give the deadline timer
+        # a loop turn before releasing a broken relay so the regression
+        # fails instead of hanging.
+        clock.wall += 1
+        clock.monotonic += 1
+        loop.call_soon(loop.call_soon, release_if_pending)
+        try:
+            await stalled
+        except asyncio.CancelledError:
+            cancelled.append(request)
+            raise
+        pytest.fail("expired upstream relay was not cancelled")
+
+    gateway, clock = _clocked_gateway(entry, connected_http, monkeypatch, relay)
+    clock.wall += .75
+    request_headers = headers(entry, connected_http, token="A" * 43, exp=int(wall) + 1)
+    request_headers["Host"] = "entry.example.test"
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    async def run():
+        with monkeypatch.context() as loop_clock:
+            loop_clock.setattr(asyncio.get_running_loop(), "time", lambda: clock.monotonic)
+            try:
+                await gateway({"type": "http", "method": "GET", "path": PREFIX + "read/summary",
+                               "headers": [(key.lower().encode(), value.encode())
+                                           for key, value in request_headers.items()]}, receive, send)
+            finally:
+                await gateway.client.aclose()
+
+    asyncio.run(run())
+    starts = [message for message in sent if message["type"] == "http.response.start"]
+    body = b"".join(message.get("body", b"") for message in sent if message["type"] == "http.response.body")
+    assert len(starts) == 1 and starts[0]["status"] == 403 and json.loads(body) == {"state": "denied"}
+    assert len(calls) == len(cancelled) == 1
 
 
 def test_issue_uses_ticket_budget_and_rejects_duplicate_input(entry, connected_http, monkeypatch):
