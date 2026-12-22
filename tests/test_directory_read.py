@@ -12,6 +12,7 @@ import pytest
 
 from claudlobby import directory_observations as directory
 from claudlobby.active_config import load_active_context
+from claudlobby.paths import Paths
 from claudlobby.plane.db import db_file
 from claudlobby.supervision_inventory import Adapter
 from tests.fixtures.current_runtime import current_runtime, tmp_path  # noqa: F401
@@ -235,7 +236,7 @@ def test_latest_activity_is_scoped_by_fleet_and_does_not_prove_a_session(tmp_pat
     _land_heartbeats(tmp_path, "alpha", "lead", ["BUSY"])
     _land_heartbeats(tmp_path, "beta", "LEAD", ["IDLE"])
     selected = SimpleNamespace(contexts=tuple(SimpleNamespace(
-        paths=SimpleNamespace(root=tmp_path),
+        paths=Paths(root=tmp_path, package=None, fleet_dir=tmp_path / "local" / fleet),
         fleet=SimpleNamespace(name=fleet, manager="lead", bots={"lead": SimpleNamespace(name="Lead")}))
         for fleet in ("alpha", "beta")), check=Mock())
     monkeypatch.setattr(directory, "_sessions", lambda *a: {
