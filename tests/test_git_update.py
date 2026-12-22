@@ -792,7 +792,7 @@ def test_runner_reobserves_quiet_after_git_effect_before_environment_resume(upda
 
 
 @pytest.mark.parametrize("occupied", [False, True])
-def test_independent_quiet_rechecks_added_consumer_absence(update, occupied):
+def test_independent_quiet_rechecks_added_consumer_absence(update, monkeypatch, occupied):
     """Uninstalled additions must still be absent after an interrupted cutover."""
     import shlex
     from claudlobby.git_update import _prepare_quiet_support, _independent_quiet
@@ -822,8 +822,12 @@ def test_independent_quiet_rechecks_added_consumer_absence(update, occupied):
                 _independent_quiet(store)
             assert store.load()["quiet"] == {}
         else:
+            run, seen = subprocess.run, []
+            monkeypatch.setattr(subprocess, "run", lambda *args, **options: seen.append(options) or run(*args, **options))
             _independent_quiet(store)
             assert store.load()["quiet"]["example.service"]["identity"] == record["scope"]["example.service"]
+            # The bots are down here: a slow native read must not end the run (#3529).
+            assert seen and not any(options.get("timeout") for options in seen)
 
 
 def test_runner_waits_for_previously_admitted_start_before_quiescing(update, monkeypatch):

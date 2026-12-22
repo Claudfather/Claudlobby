@@ -1678,7 +1678,7 @@ def _independent_quiet(store):
     sys.modules[specification.name] = module
     specification.loader.exec_module(module)
     class QuietAdapter:
-        def call(self, function, *args, timeout=30):
+        def call(self, function, *args, timeout=None):
             if function not in {"svc_activation_quiet", "svc_inventory_catalog", "svc_inventory_state"}:
                 raise UpdateError("retained native adapter only observes quiet or absence")
             environment = {key: value for key, value in os.environ.items()
@@ -1687,7 +1687,7 @@ def _independent_quiet(store):
             return subprocess.run(["/bin/bash", "-c",
                 '_SUPERVISOR_LIB_DIR="$1"; shift; _OS=$(uname -s) || exit 3; . "$_SUPERVISOR_LIB_DIR/supervisor.sh" || exit 3; "$@"',
                 "update-quiet", str(directory), function, *(str(arg) for arg in args)],
-                env=environment, capture_output=True, text=True, timeout=timeout)
+                env=environment, capture_output=True, text=True)  # reads only: `timeout` is left out (#3529)
     for key, progress in consumers.items():
         row = progress["intent"]
         binding = row["bot_binding"]
