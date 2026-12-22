@@ -8,7 +8,7 @@
 # resolves github.com through whatever helper answers first (commonly gh via
 # the OS keychain), so a fill-based mint SUCCEEDS with the operator identity
 # mislabeled as an App token. Helper-direct is the only shape that survives
-# every context (bot, operator shell, cron); the helper's own config-file
+# every context (bot, operator shell); the helper's own config-file
 # fallback (~/.config/claudlobby/github-app.conf) covers hosts with no env.
 #
 # Usage:

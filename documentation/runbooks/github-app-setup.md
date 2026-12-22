@@ -79,7 +79,7 @@ and adjust:
 
 Copy the `.pem` to the host, tighten it, and run the setup command. Its packaged script writes NO git
 config and installs nothing on your PATH (the compositor owns per-bot git routing) — it
-**validates the credentials end to end through the real mint path**, writes the operator/cron
+**validates the credentials end to end through the real mint path**, writes the operator
 config file, and prints the exact fleet values to wire.
 
 ```bash
@@ -200,8 +200,8 @@ git push origin HEAD:main
 # Expected: GH013: Repository rule violations found — Cannot push to this protected branch
 
 # 4. The bot cannot merge its own unreviewed PR.
-GH_TOKEN=$(claudlobby host github-app token) gh pr create --fill --head app-auth-smoke --base main
-GH_TOKEN=$(claudlobby host github-app token) gh pr merge --squash <PR#>
+token=$(claudlobby host github-app token) && GH_TOKEN=$token gh pr create --fill --head app-auth-smoke --base main
+token=$(claudlobby host github-app token) && GH_TOKEN=$token gh pr merge --squash <PR#>
 # Expected: HTTP 405 — the PR is not mergeable (lacks a required approval from a non-author)
 ```
 
@@ -219,12 +219,17 @@ composed per-bot `.gitconfig` resets the credential-helper list inside bot conte
 composed `tools/gh` shim (on the bot's PATH ahead of system `gh`) mints an App token per call.
 So `gh` works normally on an App bot and runs as the App identity.
 
-Outside a bot session (your own shell, cron), mint per call and never export at boot — the
-token dies in about an hour:
+In your own shell, mint per call and never export at boot — the token dies in about an hour.
+The `&&` stops the line when no token comes back, so `gh` never runs under another login:
 
 ```bash
-GH_TOKEN=$(claudlobby host github-app token) gh pr list
+token=$(claudlobby host github-app token) && GH_TOKEN=$token gh pr list
 ```
+
+`host github-app setup` and `token` use the same operator check as the other owner commands:
+they are for an operator's own shell, not for a bot or a scheduled job, including your own
+cron. A scheduled job has no supported way to get an App token. Give that work to an App bot
+instead: `gh` in its session already runs as the App.
 
 ## Rotation and revocation
 

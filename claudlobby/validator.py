@@ -1256,7 +1256,7 @@ def _validate_bots(
                         f"not set in any tier of .env — the composed helper will "
                         f"fail loudly (quit=1) at the first git auth; set it, or "
                         f"run claudlobby host github-app setup (its config-file fallback "
-                        f"covers operator/cron shells only, never bot sessions)"
+                        f"covers operator shells only, never bot sessions)"
                     )
             if bool(app.slug) != bool(app.bot_user_id):
                 have, need = (

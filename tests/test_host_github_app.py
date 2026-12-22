@@ -9,6 +9,35 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby.__main__ import main
+from claudlobby.caller_markers import BOT_OR_TIMER
+from tests.test_operator_context import _gate_stand_ins
+
+COMMANDS = {
+    "setup": ["setup", "--app-id", "123", "--installation-id", "456", "--private-key", "key.pem",
+              "--slug", "fleet-app"],
+    "token": ["token"],
+}
+
+
+@pytest.fixture(autouse=True)
+def operator_shell(monkeypatch):
+    for name in BOT_OR_TIMER:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def invoked(monkeypatch):
+    """The packaged scripts a command ran, by file name; each one succeeds."""
+    from claudlobby.commands import host_github_app
+
+    scripts = []
+
+    def invoke(script, argv, root, *, timeout):
+        scripts.append(script.name)
+        return subprocess.CompletedProcess(argv, 0, "ghs_private-test-token", "")
+
+    monkeypatch.setattr(host_github_app, "_invoke", invoke)
+    return scripts
 
 
 def test_setup_uses_packaged_native_owner_and_does_not_echo_secret(tmp_path, monkeypatch, capsys):
@@ -16,6 +45,7 @@ def test_setup_uses_packaged_native_owner_and_does_not_echo_secret(tmp_path, mon
     from claudlobby.commands import host_github_app
 
     root = tmp_path / "root"
+    root.mkdir()
     native = tmp_path / "packaged" / "lib"
     monkeypatch.setattr(context, "resolve_paths", lambda **kwargs: SimpleNamespace(root=root, lib=native))
     calls = []
@@ -45,6 +75,7 @@ def test_token_is_explicit_and_failed_mint_does_not_disclose_native_output(
     from claudlobby.commands import host_github_app
 
     root = tmp_path / "root"
+    root.mkdir()
     native = tmp_path / "packaged" / "lib"
     monkeypatch.setattr(context, "resolve_paths", lambda **kwargs: SimpleNamespace(root=root, lib=native))
     calls = []
@@ -67,16 +98,82 @@ def test_token_is_explicit_and_failed_mint_does_not_disclose_native_output(
     assert json.loads(output.out)["data"] == {}
 
 
-def test_setup_refuses_generated_bot_before_native_effect(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("value", ["", "worker"])
+@pytest.mark.parametrize("name", BOT_OR_TIMER)
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_bot_or_a_scheduled_job_is_refused_before_any_native_effect(
+    tmp_path, monkeypatch, capsys, invoked, command, name, value
+):
+    monkeypatch.setenv(name, value)
+    assert main(["--root", str(tmp_path), "host", "github-app", *COMMANDS[command]]) == 4
+    assert "GitHub App host commands require an operator shell" in capsys.readouterr().err
+    assert invoked == []
+
+
+@pytest.mark.parametrize("status, code, message", [
+    ("0", 0, ""),
+    ("1", 4, "operation requires an operator shell outside a managed unit"),
+    ("3", 6, "operator ancestry could not be verified"),
+])
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_launched_computer_asks_which_unit_runs_the_caller(
+    tmp_path, monkeypatch, capsys, invoked, command, status, code, message
+):
+    """0: no unit does, an operator shell. 1: a bot's or a job's unit does. 3: nobody can say."""
+    from claudlobby import context, supervision_inventory
+
+    _gate_stand_ins(monkeypatch, tmp_path, [None])
+    package = context.resolve_paths().package
+    monkeypatch.setattr(context, "resolve_paths", lambda **_: SimpleNamespace(
+        root=tmp_path, lib=tmp_path / "lib", package=package))
+    monkeypatch.setattr(supervision_inventory.Adapter, "call", lambda *_a, **_k: SimpleNamespace(
+        returncode=0, stdout=f"{status}\n"))
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state/config.json").write_text("{}")
+    assert main(["--root", str(tmp_path), "host", "github-app", *COMMANDS[command]]) == code
+    assert message in capsys.readouterr().err
+    assert len(invoked) == (1 if code == 0 else 0)
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_computer_with_earlier_state_and_no_configuration_is_refused(tmp_path, capsys, invoked, command):
+    (tmp_path / "state/migrations").mkdir(parents=True)
+    assert main(["--root", str(tmp_path), "host", "github-app", *COMMANDS[command]]) == 6
+    assert "operator ancestry could not be verified" in capsys.readouterr().err
+    assert invoked == []
+
+
+def test_a_failed_run_before_the_first_launch_leaves_the_computer_fresh(
+    tmp_path, monkeypatch, capsys, scratch_plane_env
+):
+    """The packaged script runs for real, with no key: it stops before the network. Its failure event
+    would otherwise wait in state/plane, and setup and the first launch both refuse that."""
+    from claudlobby.plane.owner_source import fresh_owner_setup
+
+    root = tmp_path / "root"
+    (root / "state").mkdir(parents=True)
+    for name, value in scratch_plane_env(root).items():
+        monkeypatch.setenv(name, value)
+    for name in ("GITHUB_APP_ID", "GITHUB_APP_INSTALLATION_ID", "GITHUB_APP_PRIVATE_KEY_PATH",
+                 "CLAUDLOBBY_GITHUB_APP_CONF"):
+        monkeypatch.delenv(name, raising=False)
+    assert main(["--root", str(root), "host", "github-app", "token"]) == 6
+    assert "GitHub App mint failed" in capsys.readouterr().err
+    fresh_owner_setup(root, allow_absent=True)
+
+
+def test_a_launched_computer_keeps_recording(tmp_path, monkeypatch):
     from claudlobby.commands import host_github_app
 
-    monkeypatch.setenv("BOT_ID", "worker")
-    monkeypatch.setattr(host_github_app, "_invoke", lambda *a, **k: (_ for _ in ()).throw(
-        AssertionError("native setup was invoked")))
-    assert main(["--root", str(tmp_path), "host", "github-app", "setup",
-                 "--app-id", "123", "--installation-id", "456",
-                 "--private-key", "key.pem", "--slug", "fleet-app"]) == 4
-    assert "operator shell" in capsys.readouterr().err
+    monkeypatch.setenv("PLANE_EMIT_DISABLED", "0")
+    seen = []
+    monkeypatch.setattr(host_github_app.subprocess, "run", lambda _argv, *, env, **_: seen.append(
+        env["PLANE_EMIT_DISABLED"]))
+    host_github_app._invoke(tmp_path / "script", [], tmp_path, timeout=1)
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state/config.json").write_text("{}")
+    host_github_app._invoke(tmp_path / "script", [], tmp_path, timeout=1)
+    assert seen == ["1", "0"]
 
 
 def test_setup_redacts_provider_body_but_keeps_jwt_diagnostic(tmp_path, monkeypatch, capsys):

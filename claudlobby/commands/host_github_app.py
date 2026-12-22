@@ -6,13 +6,37 @@ import os
 from pathlib import Path
 import subprocess
 
-from ..caller_markers import BOT_SESSION, carries
+from ..caller_markers import BOT_OR_TIMER, carries
 from ..command_result import CommandFailure, CommandOutput
 
 
 def _operator_shell() -> None:
-    if carries(BOT_SESSION):
+    if carries(BOT_OR_TIMER):
         raise CommandFailure("conflict", "GitHub App host commands require an operator shell")
+
+
+def _launched(root: Path) -> bool:
+    return os.path.lexists(root / "state/config.json")
+
+
+def _require_operator(root: Path) -> None:
+    """The other owner commands' check. Setup may come before the first launch, when no unit exists
+    to ask about: as in ``host_owner._terminal``, the computer must then prove it is fresh."""
+    from .operator_context import require_operator_context
+
+    if _launched(root):
+        require_operator_context(root)
+        return
+    from ..plane.owner_access import AccessUnavailable
+    from ..plane.owner_source import fresh_owner_setup
+    try:
+        fresh_owner_setup(root, allow_absent=True)
+    except AccessUnavailable as exc:
+        raise CommandFailure(
+            "unavailable", f"operator ancestry could not be verified: {exc}",
+            hint="the data root holds earlier state but no active configuration; inspect claudlobby host status",
+        ) from exc
+    require_operator_context()
 
 
 def dispatch(args) -> CommandOutput:
@@ -26,6 +50,7 @@ def dispatch(args) -> CommandOutput:
         paths = resolve_paths(root=args.root)
     except InvalidPathSelector as exc:
         raise CommandFailure("invalid_argument", "invalid host root selector") from exc
+    _require_operator(paths.root)
     if args.public_command == "host.github-app.setup":
         return _setup(args, paths.root, paths.lib)
     if args.public_command == "host.github-app.token":
@@ -37,6 +62,10 @@ def _invoke(script: Path, argv: list[str], root: Path, *, timeout: int) -> subpr
     # The script owns env/config precedence. In particular, never ask ambient
     # git credential helpers to fill a host token.
     env = {**os.environ, "CLAUDLOBBY_ROOT": str(root)}
+    if not _launched(root):
+        # No recorder runs yet, and a stored event would end the computer's fresh
+        # state: neither a second setup nor the first launch would be admitted.
+        env["PLANE_EMIT_DISABLED"] = "1"
     try:
         return subprocess.run([str(script), *argv], env=env, text=True,
                               capture_output=True, check=False, timeout=timeout)
