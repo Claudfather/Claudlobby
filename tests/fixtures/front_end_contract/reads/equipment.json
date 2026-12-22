@@ -99,7 +99,7 @@
       }
     },
     "no-record-of-that-bot": {
-      "about": "`idle` here means \"nothing recorded\", not a resting bot. The advice is for an operator and names old commands: write your own words.",
+      "about": "`idle` here means \"nothing recorded\", not a resting bot. The advice is for an operator: write your own words.",
       "world": "reads",
       "request": "GET /api/owner/connected/read/equipment?alias=bot:web-app/designer",
       "status": 200,
@@ -111,7 +111,7 @@
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
         },
-        "remediation": "no current keyframe for bot:web-app/designer — stage `claudlobby --root <data-root> config plan --release <sealed-release-id>` and activate the returned plan with `claudlobby --root <data-root> host activate <plan-id> --install-directory <native-user-unit-dir>`"
+        "remediation": "no current keyframe for bot:web-app/designer — a keyframe is recorded when the host's first team is set up; check the recorded rows against the authored fleet with `claudlobby --root <data-root> --fleet <fleet> plane registry --verify`"
       }
     }
   }

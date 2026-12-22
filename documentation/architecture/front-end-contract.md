@@ -131,7 +131,7 @@ Look at the HTTP status, then at `state`. A `state` other than `ok` can come wit
 | 403 | `denied` | No session, or another website. Connect again. |
 | 405 | `denied` | Not a GET or a HEAD. The OPTIONS a browser sends first is answered, here and for the POSTs below. |
 
-`remediation` is written for an operator, and some of it is out of date. Write your own words.
+`remediation` is written for an operator. Write your own words.
 
 ## Actions
 
@@ -344,12 +344,11 @@ Nothing here was changed. Each is worth a decision before a screen depends on it
 8. **A thread's `delivered` is true for a message that arrived cut short or changed.** It only means a send was recorded.
 9. **Approvals are uneven on task cards.** On a card in `tasks`, `permission_pending` is missing, not 0, when there was never a request (`tasks/ID` always has it), and `attention_since` is null when only an approval waits.
 10. **Raw JSON in text fields.** A report's `body`, an event's `detail` and a search `snip` of a report. `body_words` is the readable one.
-11. **Old advice.** The `remediation` in `equipment` names commands that are gone, and in `org` it describes a way of working that is.
-12. **A team that is starting looks broken, then refused.** `context` answers 503 and then 403 `denied` until the start allows messages. The 409 `messages_pending`, made for this moment, is only given after the older guided setup.
-13. **`projects` leaves out a team it can't read without a word,** and a change it can't read is `none` there, though `setup/state` says `unknown`.
-14. **`message` differs from the other two.** Its `context` refuses a `kind`, and its times may lack a time zone.
-15. **A `stream` opened with no cursor while the records can't be read** starts from the first record ever written, not from now.
-16. **A failed start gives advice the website can't follow.** Its `line` says "finish it with Update this computer". The website's update run goes on with updates only, and answers `finishing`. `host update continue` on the computer works.
+11. **A team that is starting looks broken, then refused.** `context` answers 503 and then 403 `denied` until the start allows messages. The 409 `messages_pending`, made for this moment, is only given after the older guided setup.
+12. **`projects` leaves out a team it can't read without a word,** and a change it can't read is `none` there, though `setup/state` says `unknown`.
+13. **`message` differs from the other two.** Its `context` refuses a `kind`, and its times may lack a time zone.
+14. **A `stream` opened with no cursor while the records can't be read** starts from the first record ever written, not from now.
+15. **A failed start gives advice the website can't follow.** Its `line` says "finish it with Update this computer". The website's update run goes on with updates only, and answers `finishing`. `host update continue` on the computer works.
 
 ### Out of date in Connected read sessions
 

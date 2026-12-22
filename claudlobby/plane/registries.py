@@ -358,10 +358,12 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # critical: the bot runs without that service until someone sets the key,
     # so it shows in `claudlobby event list --critical` and the bot's brief. It
     # does not page. A server started with an empty key it may not need, and
-    # one that fell back to npx, are the record.
+    # one that fell back to npx, are the record. 1e: so is a dated uvx server
+    # that started through uvx because its copy is missing or its Python gone.
     "connector_not_started": "critical",
     "connector_key_empty": "notice",
     "connector_npx_fallback": "notice",
+    "connector_uvx_fallback": "notice",
     # FLEET ALERTs (emit_failure_alert): each records its caller's own type and
     # pages the manager and Telegram. Where each row lands is in the
     # fleet-observability protocol's table. From the host jobs: disk-monitor,
