@@ -2457,13 +2457,15 @@ def _hold_native_read(installation, directory):
 
 
 def _started(top):
-    """Every process that process `top` has started, and theirs, as pid: program."""
+    """Every process that process `top` has started, and theirs, as pid: parent.
+
+    No names: `ps` calls a script by its file name on Linux and by its shell on macOS."""
     from claudlobby import git_update as updater
     rows, found = updater._process_rows(), {}
     below = {top}
     while below:
         below = {pid for pid, row in rows.items() if row[0] in below}
-        found.update({pid: rows[pid][2] for pid in below})
+        found.update({pid: rows[pid][0] for pid in below})
     return found
 
 
@@ -2557,7 +2559,9 @@ def test_a_held_command_is_told_once_and_ending_it_lets_the_update_go_on_later(
         with pytest.raises(SystemExit) as ended:
             updater._run_native_update(installation)
         assert ended.value.code == 143
-        assert {name.split()[0], "sh"} <= set(ran.values()) and _all_gone(ran)
+        # The held command ran as a child of the job, with something started under it. All of it is gone.
+        assert [pid for pid, parent in ran.items() if parent == os.getpid() and pid in ran.values()]
+        assert _all_gone(ran)
     finally:
         release.touch()
         asked.join()
