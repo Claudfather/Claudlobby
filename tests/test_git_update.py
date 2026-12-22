@@ -1403,7 +1403,8 @@ def _notice_job(update, monkeypatch, restore, *, real_carrier=False, python=None
         jobs, _ = _bound_native_job(store)
     jobs.verify_update_job_runner = lambda *_args, **_kwargs: {"native_member": True}
     monkeypatch.setattr(updater, "_retained_job", lambda _: (jobs, installation, object()))
-    monkeypatch.setattr(updater, "_STAGE_TIMEOUT", 3)
+    # A short limit only for a stage that hangs: a busy computer can take seconds to start one.
+    monkeypatch.setattr(updater, "_STAGE_TIMEOUT", 3 if HANG in restore else 60)
     monkeypatch.setattr(updater, "_STAGE_POLL", 0.05)
     monkeypatch.setenv("PLANE_EMIT_DISABLED", "0")  # no daemon: this root's own queue keeps its events
     (installation.source / ".git/info").mkdir(exist_ok=True)
@@ -1670,6 +1671,22 @@ def test_a_restore_failing_every_unit_is_stopped_at_the_limit(update, monkeypatc
     assert not reached.exists()
 
 
+def _limit_starts_at(monkeypatch, ready):
+    """A stage's limit counts from the moment its process has made `ready`, however slowly this computer started it.
+    Returns that moment, in a list."""
+    from claudlobby import git_update as updater
+    at = []
+    def units(*_args):
+        until = time.monotonic() + 60
+        while not at:
+            if ready.exists() or time.monotonic() > until:
+                at.append(time.monotonic())
+            time.sleep(0.01)
+        return 0
+    monkeypatch.setattr(updater, "_finished_units", units)
+    return at
+
+
 def test_a_hanging_stage_is_stopped_at_the_limit_with_what_it_wrote(update, monkeypatch, tmp_path):
     """#2734: the timeout carries the stage limit, not the poll, and the process is gone."""
     from claudlobby import git_update as updater
@@ -1678,14 +1695,15 @@ def test_a_hanging_stage_is_stopped_at_the_limit_with_what_it_wrote(update, monk
     pidfile = tmp_path / "pid"
     script = ("import os,sys,time\n"
               "sys.stderr.write('restoring example.service\\n'); sys.stderr.flush()\n"
-              f"open({str(pidfile)!r},'w').write(str(os.getpid()))\n"
+              f"with open({str(tmp_path / 'pid.new')!r},'w') as new: new.write(str(os.getpid()))\n"
+              f"os.rename(new.name, {str(pidfile)!r})\n"
               "time.sleep(30)\n")
     installation = update[0]
-    started = time.monotonic()
+    started = _limit_starts_at(monkeypatch, pidfile)
     with UpdateStore(installation) as store:
         with pytest.raises(subprocess.TimeoutExpired) as raised:
             updater._run_stage(store, "restore", [sys.executable, "-c", script])
-    assert time.monotonic() - started < 10
+    assert time.monotonic() - started[0] < 10
     assert raised.value.timeout == updater._STAGE_TIMEOUT
     errors = raised.value.stderr
     assert "restoring example.service" in (errors.decode() if isinstance(errors, bytes) else errors)
@@ -2111,14 +2129,15 @@ def test_the_notice_is_sent_when_the_outcome_cannot_be_saved(update, monkeypatch
 
 @pytest.mark.parametrize("lost", ['sys.exit("lost")', "time.sleep(300)"], ids=["exited", "stopped"])
 def test_a_restore_that_finished_the_update_leaves_no_error_when_its_reply_is_lost(
-        update, monkeypatch, capsys, lost):
+        update, monkeypatch, capsys, tmp_path, lost):
     """#3529: kept, that error stayed for good, for `continue` then finds nothing pending."""
     from claudlobby import git_update as updater
     installation, _ = _notice_job(update, monkeypatch, _lines(
         'for row in record["consumers"].values(): row["restore"]="done"',
-        'record.update(phase="done", health_errors={})', "store.save(record)", lost))
-    monkeypatch.setattr(updater, "_STAGE_TIMEOUT", 3)
-    monkeypatch.setattr(updater, "_STAGE_POLL", 0.2)
+        'record.update(phase="done", health_errors={})', "store.save(record)",
+        f"pathlib.Path({str(tmp_path / 'saved')!r}).touch()", lost))
+    monkeypatch.setattr(updater, "_STAGE_TIMEOUT", 1)
+    _limit_starts_at(monkeypatch, tmp_path / "saved")
     assert updater._run_native_update(installation)["phase"] == "done"
     record = read_update(installation)
     assert updater.healthy_done(record) and record["job_outcome"]["result"] == "finished"
