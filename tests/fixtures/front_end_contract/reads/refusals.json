@@ -145,7 +145,7 @@
       }
     },
     "the-records-are-slow-presence": {
-      "about": "The same, from presence, which still answers: `recorded_unavailable` is true, and only the look at the terminals counts. A bot reads `unknown`, `down` or `sampling`, never working or idle.",
+      "about": "The same, from presence, which still answers: `recorded_unavailable` is true, and only the look at the terminals counts. A bot reads `unknown`, `stopped`, `down` or `sampling`, never working or idle.",
       "world": "reads",
       "request": "GET /api/owner/connected/read/presence?fleet=web-app",
       "status": 200,

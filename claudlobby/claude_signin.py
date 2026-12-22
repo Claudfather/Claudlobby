@@ -44,16 +44,18 @@ def _settings(bot_dir: Path) -> set[Path]:
 def signed_out(bot_dir: Path) -> dict | None:
     """None when no record says Claude refuses this bot's sign-in now; else ``since``, in UTC,
     which is None when the record is there and its time cannot be read."""
+    from .supervision_inventory import InventoryError, read_bounded_regular
+
     bot_dir = Path(bot_dir).absolute()
     record = bot_dir / "data" / RECORD_NAME
     refused = _time(record)
     if not refused or _outdated(bot_dir, refused):
         return None
     try:
-        text = record.read_bytes()[:32].decode("ascii").strip()
+        text = read_bounded_regular(record, 32)[1].decode("ascii").strip()
         since = datetime.fromtimestamp(int(text), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     except FileNotFoundError:  # a turn succeeded meanwhile
         return None
-    except (ValueError, OverflowError, OSError):
+    except (InventoryError, ValueError, OverflowError, OSError):
         since = None
     return {"since": since}

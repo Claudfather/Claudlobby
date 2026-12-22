@@ -193,13 +193,19 @@ def clear_stop(bot_dir: Path) -> bool:
 
 def unit_installed(label: str, *, home: Path | None = None, system: str | None = None) -> bool:
     """Whether the bot's unit file is installed: supervisor.sh's `svc_is_registered`,
-    for Python readers (parity-pinned by tests/test_stop_record.py)."""
+    for Python readers (parity-pinned by tests/test_stop_record.py). Raises OSError when nobody
+    can tell, on every Python: ``Path.is_file`` answers False for that from 3.14."""
     if not label:
         return False
     home = Path.home() if home is None else Path(home)
     system = platform.system() if system is None else system
     if system == "Linux":
-        return (home / ".config/systemd/user" / f"{label}.service").is_file()
-    if system == "Darwin":
-        return (home / "Library/LaunchAgents" / f"{label}.plist").is_file()
-    return False
+        unit = home / ".config/systemd/user" / f"{label}.service"
+    elif system == "Darwin":
+        unit = home / "Library/LaunchAgents" / f"{label}.plist"
+    else:
+        return False
+    try:
+        return stat.S_ISREG(unit.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
