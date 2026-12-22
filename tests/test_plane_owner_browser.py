@@ -137,7 +137,7 @@ def test_pairing_requires_separate_local_approval_then_cookie_login(browser):
     _, client, store, _, _ = browser
     assert client.get("/api/owner/status").json() == {"state": "needs_pairing"}
     assert client.get("/api/tasks").status_code == 403
-    assert client.get("/style.css").status_code == 403
+    assert client.get("/healthz").status_code == 403
     assert _post(client, "login").status_code == 403
 
     requested = _post(client, "pair")
@@ -169,7 +169,7 @@ def test_pairing_requires_separate_local_approval_then_cookie_login(browser):
         "work for engineering", "work for data",
     }
     assert tasks.headers["cache-control"] == "no-store"
-    assert client.get("/style.css").status_code == 200
+    assert client.get("/healthz").status_code == 200
     assert client.get("/api/stream?once=1&cursor=0").status_code == 200
     assert grant.active
     with sqlite3.connect(store.path) as conn:
@@ -637,17 +637,16 @@ def test_split_cookie_fields_accept_one_session_but_refuse_duplicates(browser, d
     assert b"set-cookie" not in _raw_headers(messages)
 
 
-@pytest.mark.parametrize('path,media_type', [
-    ('/owner', 'text/html'), ('/owner-entry.js', 'text/javascript'),
-    ('/owner-entry.css', 'text/css'),
-])
-def test_exact_owner_entry_assets_are_public_without_private_authority(browser, path, media_type):
+def test_owner_answers_one_plain_line_without_private_authority(browser):
+    # A setup command of any version asks this to see whether the service is up (host_owner_setup._ready).
     _, client, store, identity, _ = browser
-    identity[0] = None  # Public shell does not request or invent an identity.
-    store.path.unlink()  # Authority unavailable must not hide the entry page.
-    response = client.get(path)
+    identity[0] = None  # The line does not request or invent an identity.
+    store.path.unlink()  # Unavailable authority must not make a running service look down.
+    response = client.get('/owner', follow_redirects=False)
     assert response.status_code == 200
-    assert response.headers['content-type'].startswith(media_type)
+    assert response.text == "This computer's private Claudlobby service is running.\n"
+    assert response.headers['content-type'].startswith('text/plain')
+    assert '<' not in response.text
     assert response.headers['cache-control'] == 'no-store'
     assert response.headers['referrer-policy'] == 'no-referrer'
     assert response.headers['x-content-type-options'] == 'nosniff'
@@ -655,31 +654,29 @@ def test_exact_owner_entry_assets_are_public_without_private_authority(browser, 
     assert "default-src 'none'" in policy and "frame-ancestors 'none'" in policy
     assert 'unsafe-inline' not in policy and 'unsafe-eval' not in policy
     assert 'set-cookie' not in response.headers
-    assert 'human-001' not in response.text and 'work for engineering' not in response.text
-    head = client.head(path)
+    head = client.head('/owner')
     assert head.status_code == 200 and head.content == b''
     assert head.headers['content-length'] == response.headers['content-length']
 
 
-@pytest.mark.parametrize('path', ['/owner', '/owner-entry.js', '/owner-entry.css'])
-def test_owner_entry_rejects_query_method_and_foreign_boundary(browser, path):
+def test_owner_line_rejects_query_method_and_foreign_boundary(browser):
     _, client, _, _, _ = browser
-    assert client.get(path + '?next=/').status_code == 403
-    assert client.get(path, headers={'Host': 'other.example.test'}).status_code == 403
-    assert client.get(path, headers={'Origin': 'https://other.example.test'}).status_code == 403
+    for method in ['GET', 'HEAD']:
+        assert client.request(method, '/owner?next=/').status_code == 403
+    assert client.get('/owner', headers={'Host': 'other.example.test'}).status_code == 403
+    assert client.get('/owner', headers={'Origin': 'https://other.example.test'}).status_code == 403
     for method in ['POST', 'PUT', 'DELETE', 'OPTIONS']:
-        response = client.request(method, path)
+        response = client.request(method, '/owner')
         assert response.status_code == 405
         assert response.headers['allow'] == 'GET, HEAD'
         assert 'access-control-allow-origin' not in response.headers
 
 
-def test_owner_entry_does_not_open_other_static_or_private_routes(browser):
+def test_owner_line_opens_no_private_route(browser):
     _, client, store, _, _ = browser
-    assert client.get('/', follow_redirects=False).status_code == 303
-    for path in ['/style.css', '/api/tasks', '/owner-other.js', '/owner-entry.html']:
-        assert client.get(path).status_code == 403
     assert client.get('/owner').status_code == 200
+    for path in ['/', '/api/tasks', '/owner/', '/owner.html']:
+        assert client.get(path, follow_redirects=False).status_code == 403
     _pair_locally(client, store)
     assert _post(client, 'login').status_code == 200
     assert _post(client, 'logout').status_code == 200
