@@ -5,8 +5,9 @@ import math
 import re
 from uuid import uuid4
 
+from . import retired_workspace_connector as retired
 from .owner_access import AccessDenied, AccessUnavailable
-from .workspace_assertion import _canonical_32_bytes, _canonical_uuid
+from .workspace_assertion import _canonical_32_bytes
 
 from .workspace_entry_assertion import ENROLLMENT_LIFETIME, SHA256
 
@@ -17,15 +18,6 @@ def valid_enrollment(ticket_sha256, response, expires_at, *, now):
             and type(expires_at) is int and now < expires_at <= now + ENROLLMENT_LIFETIME)
 
 
-def _enrollment_table_exists(conn):
-    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='connector_enrollment'").fetchone() is not None
-
-
-def clear_enrollment(conn):
-    if _enrollment_table_exists(conn):
-        conn.execute("DELETE FROM connector_enrollment")
-
-
 @dataclass(frozen=True)
 class ConnectorPeer:
     """Stable node ID from the official native WhoIs realm, never an owner."""
@@ -33,7 +25,7 @@ class ConnectorPeer:
     node_id: str
 
     def __post_init__(self):
-        if type(self.node_id) is not str or not re.fullmatch(r"n[A-Za-z0-9_-]{1,63}", self.node_id):
+        if type(self.node_id) is not str or not retired.NODE_ID.fullmatch(self.node_id):
             raise ValueError("an exact Tailscale stable node ID is required")
 
 
@@ -76,57 +68,19 @@ class OwnerConnector:
         self.access = connected.access
         self.workspace = connected.workspace
 
-    @staticmethod
-    def _present(conn):
-        expected = {"workspace_connector_grant", "connector_challenges", "connector_sessions"}
-        found = {r[0] for r in conn.execute(
-            "SELECT name FROM sqlite_master WHERE name IN (?,?,?) AND type='table'", sorted(expected))}
-        if found and found != expected:
-            raise AccessUnavailable()
-        if not found:
-            return False
-        OwnerConnector._schema(conn)
-        return True
-
-    @staticmethod
-    def _schema(conn):
-        expected_grant = [("singleton", "INTEGER", 0, 1), ("node_id", "TEXT", 1, 0),
-                          ("binding_revision", "INTEGER", 1, 0), ("binding_generation", "TEXT", 1, 0),
-                          ("generation", "TEXT", 1, 0)]
-        expected_credentials = [("digest", "TEXT", 0, 1), ("owner_revision", "INTEGER", 1, 0),
-                                ("binding_revision", "INTEGER", 1, 0), ("binding_generation", "TEXT", 1, 0),
-                                ("binding_snapshot", "TEXT", 1, 0), ("created_at", "REAL", 1, 0),
-                                ("expires_at", "REAL", 1, 0)]
-        for table, expected in (("workspace_connector_grant", expected_grant),
-                                ("connector_challenges", expected_credentials),
-                                ("connector_sessions", expected_credentials)):
-            columns = [(r["name"], r["type"], r["notnull"], r["pk"])
-                       for r in conn.execute(f"PRAGMA table_info({table})")]
-            if columns != expected:
-                raise AccessUnavailable()
+    _present = staticmethod(retired.present)
 
     @staticmethod
     def _grant(conn):
-        row = conn.execute("SELECT singleton,node_id,binding_revision,binding_generation,generation "
-                           "FROM workspace_connector_grant").fetchone()
+        row = retired.stored(conn)
         if row is None:
             return None
-        if (row["singleton"] != 1 or type(row["binding_revision"]) is not int
-                or row["binding_revision"] <= 0
-                or not all(_canonical_uuid(row[key]) for key in ("binding_generation", "generation"))):
-            raise AccessUnavailable()
-        try:
-            stored = row["node_id"]
-            if not isinstance(stored, str):
-                raise ValueError
-            if stored.startswith("member:"):
-                _, subject, node = stored.split(":")
-                peer = WorkspaceMemberPeer(subject, node)
-            else:
-                peer = ConnectorPeer(stored)
-            return ConnectorGrant(peer, row["binding_revision"], row["binding_generation"], row["generation"])
-        except ValueError:
-            raise AccessUnavailable() from None
+        if row.node_id.startswith("member:"):
+            _, subject, node = row.node_id.split(":")
+            peer = WorkspaceMemberPeer(subject, node)
+        else:
+            peer = ConnectorPeer(row.node_id)
+        return ConnectorGrant(peer, row.binding_revision, row.binding_generation, row.generation)
 
     def active_binding(self, conn, peer):
         return self._active_context(conn, peer)[0]
@@ -158,7 +112,7 @@ class OwnerConnector:
             if (grant != expected_grant or binding != expected_binding
                     or not valid_enrollment(ticket_sha256, response, expires_at, now=now)):
                 raise AccessDenied("connector_enrollment_denied")
-            if not _enrollment_table_exists(conn):
+            if not retired.enrollment_present(conn):
                 conn.execute("""CREATE TABLE connector_enrollment(
                     singleton INTEGER PRIMARY KEY CHECK(singleton=1),grant_generation TEXT NOT NULL,
                     ticket_sha256 TEXT NOT NULL,response TEXT NOT NULL,created_at REAL NOT NULL,
@@ -180,7 +134,7 @@ class OwnerConnector:
         with self.access._connection() as conn:
             binding, grant = self._active_context(conn, peer)
             if (binding != expected_binding or binding.owner.host_uid != host_uid
-                    or binding.operational_origin != operational_origin or not _enrollment_table_exists(conn)):
+                    or binding.operational_origin != operational_origin or not retired.enrollment_present(conn)):
                 raise AccessDenied("connector_enrollment_denied")
             row = conn.execute("SELECT grant_generation,ticket_sha256,response,created_at,expires_at "
                                "FROM connector_enrollment WHERE singleton=1").fetchone()
@@ -255,13 +209,10 @@ class OwnerConnector:
                     binding_revision INTEGER NOT NULL,binding_generation TEXT NOT NULL,
                     generation TEXT NOT NULL)""")
                 self.connected._initialize_connector_credentials(conn)
-                self._schema(conn)
+                self._present(conn)
         elif expected_grant is None:
             raise AccessDenied("connected_connector_denied")
-        clear_enrollment(conn)
-        conn.execute("DELETE FROM workspace_connector_grant")
-        conn.execute("DELETE FROM connector_challenges")
-        conn.execute("DELETE FROM connector_sessions")
+        retired.clear(conn)
         if peer is not None:
             conn.execute("INSERT INTO workspace_connector_grant VALUES(1,?,?,?,?)",
                          (peer.node_id, binding.revision, binding.generation, str(uuid4())))

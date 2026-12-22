@@ -277,7 +277,7 @@ class OwnerWorkspace:
 
     def confirm(self, *, expected_proposal: WorkspaceProposal):
         from uuid import uuid4
-        from .owner_connector import clear_enrollment
+        from .retired_workspace_connector import clear_enrollment
         if not isinstance(expected_proposal, WorkspaceProposal):
             raise AccessDenied("workspace_proposal_changed")
         with self.access._connection(write=True) as conn:
@@ -299,7 +299,7 @@ class OwnerWorkspace:
             return self._binding(conn)
 
     def revoke(self, *, expected_binding: WorkspaceBinding, expected_owner: OwnerGrant):
-        from .owner_connector import clear_enrollment
+        from .retired_workspace_connector import clear_enrollment
 
         with self.access._connection(write=True) as conn:
             self._schema(conn)

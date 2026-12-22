@@ -662,6 +662,20 @@ def _confirm_owner(paths, store, terminal, *, consent=None):
                          lines=("Owner paired. Return to your browser and sign in.",))
 
 
+def _revoke_workspace_connector(store, terminal):
+    from ..plane.retired_workspace_connector import RetiredWorkspaceConnector
+
+    connector = RetiredWorkspaceConnector(store)
+    previous = connector.status()
+    if previous is None:
+        raise CommandFailure("conflict", "no retained workspace connector grant")
+    _say(terminal, f"Retained connector: {previous.node_id} "
+         f"(workspace binding revision {previous.binding_revision}).\n")
+    _approve(terminal, "REVOKE-WORKSPACE-CONNECTOR")
+    connector.revoke(previous)
+    return CommandOutput({"state": "revoked"}, lines=("Workspace connector access revoked.",))
+
+
 def _workspace_connector(args, store, terminal):
     from ..plane.owner_connector import ConnectorPeer
 
@@ -670,12 +684,6 @@ def _workspace_connector(args, store, terminal):
     if previous is not None:
         _say(terminal, f"Retained connector: {previous.peer.node_id} "
              f"(workspace binding revision {previous.binding_revision}).\n")
-    if args.owner_action == "revoke-workspace-connector":
-        if previous is None:
-            raise CommandFailure("conflict", "no retained workspace connector grant")
-        _approve(terminal, "REVOKE-WORKSPACE-CONNECTOR")
-        connector.replace(previous)
-        return CommandOutput({"state": "revoked"}, lines=("Workspace connector access revoked.",))
     member = args.peer_address is not None
     if not member:
         try:
@@ -814,7 +822,9 @@ def dispatch(args):
                                   "mission_grants": [asdict(g) for g in status.mission_grants]},
                                  lines=tuple(lines))
         with _terminal(paths.root) as terminal:
-            if args.owner_action in {"allow-workspace-connector", "revoke-workspace-connector"}:
+            if args.owner_action == "revoke-workspace-connector":
+                return _revoke_workspace_connector(store, terminal)
+            if args.owner_action == "allow-workspace-connector":
                 return _workspace_connector(args, store, terminal)
             if args.owner_action in {"allow-setup", "revoke-setup"}:
                 from ..plane.owner_setup import OwnerSetup
