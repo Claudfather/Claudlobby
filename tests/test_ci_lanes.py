@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -683,6 +684,44 @@ def test_a_run_needs_no_more_macos_jobs_than_the_account_runs_at_once():
         if str(spec.get("runs-on", "")).startswith("macos")
     )
     assert macos <= 5, macos
+
+
+def _concurrency_group(name, number, run_id):
+    """The group GitHub gives a run of workflow ``name``: ``number`` is its pull
+    request's, or None for a push or a scheduled run."""
+    doc = _workflow(name)
+    context = {
+        "github.workflow": doc["name"],
+        "github.event.pull_request.number": number,
+        "github.run_id": run_id,
+    }
+
+    def value(match):
+        # A key this does not know fails here, so a new expression is read, not guessed.
+        choices = [context[key.strip()] for key in match[1].split("||")]
+        return str(next((choice for choice in choices if choice), ""))
+
+    return re.sub(r"\$\{\{(.*?)\}\}", value, doc["concurrency"]["group"])
+
+
+def test_closing_a_pull_request_stops_its_tests_run_and_no_other():
+    """The stop works only while both workflows name one group: were either
+    renamed alone, nothing would be cancelled and nothing would say so."""
+    stop = "stop-tests-on-close.yml"
+    for number in (7, 8):
+        assert _concurrency_group(stop, number, 100) == _concurrency_group("test.yml", number, 200)
+    # Each pull request, and each run of main or the nightly, has a group of its own.
+    others = [_concurrency_group("test.yml", *run) for run in ((7, 200), (8, 300), (None, 400), (None, 401))]
+    assert len(set(others)) == len(others), others
+    doc = _workflow(stop)
+    assert doc["concurrency"]["cancel-in-progress"] is True
+    assert doc[True] == {"pull_request": {"types": ["closed"]}}  # YAML reads `on` as true
+    # It holds no permission and runs nothing from the pull request.
+    assert doc["permissions"] == {}
+    (job,) = doc["jobs"].values()
+    assert "permissions" not in job and "if" not in job
+    (step,) = job["steps"]
+    assert set(step) == {"run"} and step["run"].startswith("echo ") and "${{" not in step["run"]
 
 
 @pytest.mark.parametrize("lane", GATES, ids=lambda lane: lane[1])
