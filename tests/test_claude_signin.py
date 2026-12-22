@@ -1,4 +1,6 @@
 """The reader of the record usage-limit-hook.sh keeps when Claude refuses a bot's sign-in."""
+import os
+
 import pytest
 
 from claudlobby.claude_signin import signed_out
@@ -13,3 +15,31 @@ def test_the_record_says_signed_out_and_since_when(tmp_path, text, answer):
     if text is not None:
         (tmp_path / "data/.signed-out").write_bytes(text)
     assert signed_out(tmp_path) == answer
+
+
+@pytest.mark.parametrize("later, refused", [
+    ((), True),
+    (("bot/data/.last-tool-call",), False),  # Claude answered since
+    (("bot/data/.spawn",), True),  # started again with the same sign-in
+    (("root/.env",), True),  # saved, and this session started before it
+    (("root/.env", "bot/data/.spawn"), False), (("bot/.env", "bot/data/.spawn"), False),
+    (("bot/data/.spawn", "root/.env"), True)])
+def test_a_record_older_than_what_ended_the_refusal_says_nothing(tmp_path, later, refused):
+    bot = tmp_path / "local/f/runtime/bots/b"
+    (bot / "data").mkdir(parents=True)
+    paths = {"bot": bot, "root": tmp_path}
+    names = ("bot/data/.last-tool-call", "bot/data/.spawn", "root/.env", "bot/.env")
+    for name in (*names, "bot/data/.signed-out"):
+        where, _, rest = name.partition("/")
+        file = paths[where] / rest
+        file.write_text("1791578400\n")
+        os.utime(file, (200, 200) if rest == "data/.signed-out" else (100, 100))
+    for order, name in enumerate(later):
+        where, _, rest = name.partition("/")
+        os.utime(paths[where] / rest, (300 + order, 300 + order))
+    assert (signed_out(bot) is not None) is refused
+
+
+def test_a_folder_that_cannot_be_looked_at_is_not_a_refusal(tmp_path):
+    (tmp_path / "data").write_text("a file where the folder should be")
+    assert signed_out(tmp_path) is None

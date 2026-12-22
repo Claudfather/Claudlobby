@@ -592,7 +592,7 @@ def collect_fleet_status(
 
 
 def _health_indicator(bs: BotStatus) -> str:
-    """Single-char health: o healthy, ~ stale, ! blocked, x down, ? not known,
+    """Single-char health: o healthy, ~ stale, ! blocked or signed out of Claude, x down, ? not known,
     - stopped on purpose (#2243)."""
     if bs.state == "stopped":
         return _dim("-")

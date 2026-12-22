@@ -14,18 +14,41 @@ from pathlib import Path
 RECORD_NAME = ".signed-out"
 
 
+def _time(path: Path) -> int:
+    """When the file last changed; 0 for one that is not there or cannot be looked at."""
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def _outdated(bot_dir: Path, refused: int) -> bool:
+    """Does something newer than the refusal say it no longer holds?
+
+    A tool call does: Claude answered. So does a session started after a settings file it reads
+    was saved, both after the refusal: that session's sign-in has not been refused. A restart
+    alone does not, since it starts with the sign-in Claude refused.
+    """
+    if _time(bot_dir / "data/.last-tool-call") > refused:
+        return True
+    started = _time(bot_dir / "data/.spawn")
+    return started > refused and any(
+        refused < _time(folder / ".env") <= started for folder in (bot_dir, *bot_dir.parents))
+
+
 def signed_out(bot_dir: Path) -> dict | None:
-    """None when Claude has not refused this bot's sign-in; else ``since``, in UTC, which is
-    None when the record is there and its time cannot be read."""
-    try:
-        with open(Path(bot_dir) / "data" / RECORD_NAME, encoding="ascii") as stream:
-            text = stream.read(32).strip()
-    except FileNotFoundError:
+    """None when no record says Claude refuses this bot's sign-in now; else ``since``, in UTC,
+    which is None when the record is there and its time cannot be read."""
+    bot_dir = Path(bot_dir).absolute()
+    record = bot_dir / "data" / RECORD_NAME
+    refused = _time(record)
+    if not refused or _outdated(bot_dir, refused):
         return None
-    except (OSError, ValueError):
-        return {"since": None}
     try:
+        text = record.read_bytes()[:32].decode("ascii").strip()
         since = datetime.fromtimestamp(int(text), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except FileNotFoundError:  # a turn succeeded meanwhile
+        return None
     except (ValueError, OverflowError, OSError):
         since = None
     return {"since": since}
