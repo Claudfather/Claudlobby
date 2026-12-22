@@ -2,6 +2,7 @@
 """test-local: run a few core tests the way documentation/test-suite.md asks.
 
     python3 bin/test-local.py [PYTEST ARGS...]
+    python3 bin/test-local.py --pins
 
 When ARGS name a test path or node id, runs `pytest ARGS`. Otherwise (no ARGS, or
 flags only, such as -q or -x) it adds the test files (tests/**/test_*.py) changed
@@ -14,6 +15,10 @@ HOME/TMPDIR/XDG tree, the venv first on PATH and CLAUDLOBBY_TEST_TMPDIR outside 
 export, then remove the export and venv, whatever happened. Kept ct-* roots of failed sessions stay in
 the shared temp root, bounded by tests/conftest.py (#3102). CI runs the full suite.
 
+--pins runs only the tests marked `pin`: exact lists and counts that ordinary changes
+have to refresh. Run it before a push. It never refreshes one, and finding none is a
+failure. Its files, kept test directories included, all go when it ends.
+
 Exit codes: pytest's own code is passed through; 2 means uv is missing, 3 a setup
 step failed, 5 there was nothing to run. Only 0 and 1 are test results.
 """
@@ -21,6 +26,7 @@ step failed, 5 there was nothing to run. Only 0 and 1 are test results.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -67,6 +73,19 @@ def changed_test_files():
     )
 
 
+PIN = re.compile(r"^\s*@pytest\.mark\.pin\(", re.M)
+PINS_LEFT_OUT = ("tests/test_front_end_contract.py", "the front-end samples, which take minutes")
+
+
+def pinned_test_files():
+    """Test files holding a test marked ``pin``: collecting only these is what keeps --pins quick."""
+    return sorted(
+        path.relative_to(REPO).as_posix()
+        for path in (REPO / "tests").rglob("test_*.py")
+        if PIN.search(path.read_text(encoding="utf-8"))
+    )
+
+
 def _terminate(signum, _frame):
     raise SystemExit(128 + signum)  # so the finally below still removes the export
 
@@ -77,9 +96,18 @@ def _names_tests(arg):
 
 
 def main(argv):
+    pins = "--pins" in argv
+    if pins and argv != ["--pins"]:
+        print("test-local: --pins takes no other argument", file=sys.stderr)
+        return 4  # pytest's usage error
     named = any(_names_tests(a) for a in argv)
-    changed = [] if named else changed_test_files()
-    if not named and not changed:
+    changed = [] if named or pins else changed_test_files()
+    if pins:
+        argv = ["-q", "-m", "pin", *pinned_test_files()]
+        if len(argv) == 3:
+            print("test-local: found no test marked `pin`, so nothing was checked.", file=sys.stderr)
+            return 5
+    elif not named and not changed:
         print("test-local: no changed test files; name the tests to run. CI runs the full suite.")
         return 5  # pytest's "nothing collected": not evidence (test-suite.md)
     args = [*argv, *changed]
@@ -106,7 +134,7 @@ def main(argv):
         env = dict(
             os.environ,
             PLANE_EMIT_DISABLED="1",
-            CLAUDLOBBY_TEST_TMPDIR=shared,
+            CLAUDLOBBY_TEST_TMPDIR=str(run) if pins else shared,
             PATH=f"{export / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}",
         )
         for key, name in _SCRATCH:
@@ -115,6 +143,12 @@ def main(argv):
         rc = subprocess.run(
             [".venv/bin/python", "-m", "pytest", *args], cwd=export, env=env
         ).returncode
+        if pins:
+            print(
+                f"test-local: pinned lists {'hold' if rc == 0 else f'did not all hold (exit {rc})'}. "
+                f"Not covered: {PINS_LEFT_OUT[0]} ({PINS_LEFT_OUT[1]}). CI runs the full suite."
+            )
+            return rc
         ran = f"{len(changed)} changed file(s)" if changed else f"{len(argv)} argument(s)"
         print(
             f"test-local: ran {ran}: {' '.join(args)}; exit {rc}. "

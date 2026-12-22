@@ -348,6 +348,7 @@ def _tracked_files() -> list[str]:
 
 
 class TestNoOperatorHomePath:
+    @pytest.mark.pin("home directories named in tracked files", steps="PLACEHOLDER_HOMES in tests/test_boundary_invariants.py")
     def test_no_tracked_file_names_a_real_home_dir(self):
         offenders = {}
         for rel in _tracked_files():

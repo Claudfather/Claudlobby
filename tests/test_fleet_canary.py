@@ -68,6 +68,7 @@ def test_installed_tool_digest_detects_change_that_preserves_role_marker(managed
     assert inventory(runtime, expected, install)["mismatches"] == []
 
 
+@pytest.mark.pin("the canary bots' expected files", steps="harness/fleet-canary/README.md (Set up the control)")
 def test_fixture_matches_managed_render_and_detects_regressions(tmp_path, managed_canary):
     import os
     from installed import inventory

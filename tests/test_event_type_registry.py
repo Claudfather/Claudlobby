@@ -248,6 +248,7 @@ def test_a_call_after_each_command_start_word_is_read():
         assert got == ["after_word"], (word, got)
 
 
+@pytest.mark.pin("the registered event types", steps="SYSTEM_EVENT_SEVERITY in claudlobby/plane/registries.py")
 def test_every_literal_type_a_shell_writer_records_is_registered():
     missing = [f"{where}:{line} {name} {word[1]}" for where, line, name, word in _shell_sites()
                if word and word[1] is not None and word[1] not in SYSTEM_EVENT_SEVERITY]

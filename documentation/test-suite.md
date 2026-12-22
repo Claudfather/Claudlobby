@@ -17,6 +17,13 @@ for recording, standalone-shell, and census conventions.
 
 **`python3 bin/test-local.py [pytest args]` does all of the above for a few tests.** It exports this working tree, makes a Python 3.11 venv with uv, prepares resources, runs the named tests (or, when no argument names a test path, the test files changed against `origin/main`) with a scratch HOME/TMPDIR and the venv on `PATH`, and removes the export and venv afterwards. Run it unsandboxed. It runs only what you name. CI runs the full suite. For a before/after comparison, run it once at each commit.
 
+**Run `python3 bin/test-local.py --pins` before you push.** It runs only the tests marked `pin`:
+exact lists and counts that an ordinary change has to refresh, such as the canary bots' expected
+files. A failure names the list and where its refresh steps are; the command never refreshes one.
+When a list that is not marked breaks a branch on CI, mark its test too, beside the test:
+`@pytest.mark.pin("<the list>", steps="<where>")`. The front-end samples are left out, because they
+take minutes.
+
 **Three things about the test suite that will otherwise cost you an hour.**
 
 *Run it unsandboxed — and do not diff sandboxed runs either.* `claudlobby/_runtime_scripts/` scripts call `mktemp -d`
