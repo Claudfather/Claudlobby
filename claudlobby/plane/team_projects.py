@@ -147,7 +147,8 @@ def _in_use(access, package, fleet, name, *, deadline):
     """The title of open work in project *name* on *fleet*, else None: an open task in it, a workstream
     in it that is open and holds a task (an empty one never counts), or a request waiting on a merge
     into it. Waiting requests are read as the workspace's request list reads them. ``unreadable`` when
-    the team's tasks or requests cannot be read before *deadline*: never a "no" on work it could not see."""
+    the team's tasks or requests cannot all be read before *deadline*: never a "no" on work it could not
+    see."""
     from ..git_projects import parse_merge_target
     from ..task_operations import workstream_closed
     from ..task_permissions import list_waiting_permissions
@@ -179,13 +180,15 @@ def _in_use(access, package, fleet, name, *, deadline):
                     if task.terminal_event is None:
                         return task.title
             _left(deadline)
-            waiting, _more = list_waiting_permissions(conn, root=access.root, host_uid=host_uid,
-                                                      fleet_uid=fleet_uid, limit=1000)
+            waiting, more, unread = list_waiting_permissions(conn, root=access.root, host_uid=host_uid,
+                                                             fleet_uid=fleet_uid, limit=1000)
             for permission, _asked_at in waiting:
                 _left(deadline)
                 parsed = parse_merge_target(permission.scope.target) if permission.scope.action == "merge" else None
                 if parsed is not None and parsed[0] == name:
                     return show_task(conn, permission.task_id, fleet_uid=fleet_uid).title
+            if more or unread:
+                raise AccessDenied("unreadable")
     except AccessDenied:
         raise
     except Exception:
