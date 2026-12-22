@@ -596,7 +596,8 @@ source, `claudlobby/plane/native_versions.py`: the root card
 (`linux-system-v1.sh`, which seals the file as its own module), the ingress read
 above (`host-install-v1.sh`, which embeds the file byte for byte between fixed
 markers, written by `pack_linux_system.py` and held to the file by a test), and
-the installed workspace entry preflight. A release is admitted when the status
+the socket reader sealed beside it (`plane/workspace_entry_preflight.py`, which
+no command runs; the canary below does). A release is admitted when the status
 `Version` is a well-formed official build stamp,
 `<major>.<minor>.<patch>-t<hash>-g<hash>` (lowercase hex, 9 to 40 digits each),
 at or above the minimum, `1.104.7`. Unstable-track builds (an odd minor) at or
@@ -624,7 +625,7 @@ show is "update Tailscale" (`sudo tailscale update`), never a downgrade; for
 `unrecognized` it is "install Tailscale from tailscale.com's packages". A
 client must accept the two extra keys on this refusal only (the website's
 transport decoder needs that change in the same pin bump as this leaf). The ingress read answers
-`differs` and the preflight refuses `native_version_unqualified` (code only)
+`differs` and the sealed socket reader refuses `native_version_unqualified` (code only)
 for the same releases. After a Tailscale update to a release at or above the
 minimum, with `tailscaled` restarted from a new binary, the card's status still
 reports `context_continuity_observed` as true and the reconcile of an uncertain
@@ -636,8 +637,8 @@ digest still count.
 A weekly canary, `.github/workflows/tailscale-canary.yml`, installs the newest
 stable Tailscale with its own installer on a fresh Ubuntu 24.04 runner and runs
 `harness/tailscale-canary.py` against the real daemon, as root through the
-sealed card's own LocalAPI door and as an ordinary account through the installed
-preflight: the release is admitted, `status` keeps its `BackendState` and `TUN`,
+sealed card's own LocalAPI door and as an ordinary account through the sealed
+socket reader: the release is admitted, `status` keeps its `BackendState` and `TUN`,
 `profiles/current` is an object, and `serve-config` answers with an ETag and a
 config the reader's schema accepts. The runner is not signed in, so what needs a
 signed-in node (`Running`, `Self`, `CertDomains`, `CapMap`, a serve-config POST)

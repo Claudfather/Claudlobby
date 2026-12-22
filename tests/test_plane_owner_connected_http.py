@@ -11,11 +11,11 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable, VerifiedReader
+from claudlobby.plane.owner_access import AccessUnavailable, VerifiedReader
 from claudlobby.plane.owner_browser import COOKIE_NAME
 from claudlobby.plane.session_assertion import PURPOSE
 from claudlobby.plane.workspace_assertion import verify_workspace_assertion
-from tests.test_plane_owner_workspace_http import http, post as bootstrap_post, token as enrollment_token, OWNER, HOST, PLANE
+from tests.test_plane_owner_workspace_http import http, token as enrollment_token, OWNER, HOST, PLANE
 from tests.test_plane_workspace_assertion import profile
 
 PREFIX = "/api/owner/connected/"
