@@ -3,7 +3,7 @@
   "about": "The teams this computer has a record of, for a team picker.",
   "command_line": "claudlobby fleet list",
   "guesses": {
-    "answer.data.default": "The team that was active most recently. Nobody chose it.",
+    "answer.data.default": "The team with the newest message. Nobody chose it.",
     "answer.data.fleets[].bots": "Counts names seen in messages that no team file declares (`provisional`)."
   },
   "cases": {
@@ -15,7 +15,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": null,
           "last_ingest_at": null
@@ -34,7 +34,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"

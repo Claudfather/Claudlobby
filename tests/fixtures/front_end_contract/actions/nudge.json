@@ -211,7 +211,7 @@
       }
     },
     "no-such-task": {
-      "about": "The task is not this team's, or is closed, or moved to another bot. One word for all of them.",
+      "about": "The task is not this team's, or moved to another bot, or is closed. One word for all of them.",
       "world": "actions",
       "request": {
         "post": "/api/owner/connected/actions/prepare",

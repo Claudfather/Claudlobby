@@ -43,16 +43,16 @@
         "changes": [],
         "effects": {
           "fleet_manifests": {
-            "web-app": "/home/sam/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml"
+            "web-app": "/home/claudlobby/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml"
           },
           "fleet_sources": {
             "web-app": {
               "fleet": {
-                "path": "/home/sam/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml",
+                "path": "/home/claudlobby/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml",
                 "sha256": "0000000000000000000000000000000000000000000000000000000000000003"
               },
               "projects": {
-                "path": "/home/sam/.local/share/claudlobby-browser/data/local/web-app/projects.yaml",
+                "path": "/home/claudlobby/.local/share/claudlobby-browser/data/local/web-app/projects.yaml",
                 "sha256": null
               }
             }

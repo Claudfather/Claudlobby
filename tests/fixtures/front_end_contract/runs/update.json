@@ -66,7 +66,7 @@
       }
     },
     "one-is-running": {
-      "about": "One update at a time.",
+      "about": "An update to another version is under way. Asking for the version that is already under way joins it instead.",
       "world": "updates",
       "request": {
         "action": "update",
@@ -74,7 +74,7 @@
           "schema_version": 1,
           "expected_uid": 1000,
           "expected_installed_revision": "0000000000000000000000000000000000000003",
-          "target_revision": "0000000000000000000000000000000000000004"
+          "target_revision": "0000000000000000000000000000000000000005"
         }
       },
       "exit": 4,

@@ -386,6 +386,136 @@
         }
       }
     },
+    "a-plan-is-being-made": {
+      "about": "A team run is working out its plan. No card has been shown yet.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000001",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available"
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "planning"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "a-plan-waits-for-a-yes": {
+      "about": "The plan is ready and its card waits for the person, 10 minutes at most. A no takes it back to `none`.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000001",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available"
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "planned"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "started-with-no-goal-and-not-finished": {
+      "about": "The same moment for a team started with no goal. `unfinished` is not an ending: a second team run finishes it.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000003",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available"
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "unfinished",
+            "request_id": "00000000-0000-4000-8000-000000000007"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 1,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "a-team-with-no-goal-is-running": {
+      "about": "Finished. `goal.state` is `none`, and the lead asks what to work on.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000003",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available"
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "running",
+            "request_id": "00000000-0000-4000-8000-000000000007",
+            "goal": {
+              "state": "none"
+            },
+            "live": "up"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 1,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
     "the-computer-does-not-answer": {
       "about": "There is no status and no body. Nothing is known about the computer; it is not \"not started\".",
       "by_hand": "No handler runs when a computer is off, asleep or out of reach, so no test can take this answer.",

@@ -5,7 +5,7 @@
   "guesses": {
     "answer.data.task.attention": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval).",
     "answer.data.task.attention_reason": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval).",
-    "answer.data.task.workstream_id": "Made from the task's own id. It groups nothing."
+    "answer.data.task.workstream_id": "Usually made from the task's own id, and then it groups nothing. Tasks can share one when they were made that way in the terminal."
   },
   "cases": {
     "completed": {
@@ -16,7 +16,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
@@ -250,7 +250,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
@@ -508,7 +508,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
@@ -716,7 +716,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
@@ -976,7 +976,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
@@ -1141,7 +1141,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
@@ -1244,7 +1244,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
@@ -1321,7 +1321,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
@@ -1486,7 +1486,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
@@ -1609,7 +1609,7 @@
       "answer": {
         "state": "not_found",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
@@ -1625,7 +1625,7 @@
       "answer": {
         "state": "unknown",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"

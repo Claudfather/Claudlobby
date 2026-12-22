@@ -12,7 +12,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": null,
           "last_ingest_at": null
@@ -38,7 +38,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"

@@ -7,7 +7,7 @@
   },
   "cases": {
     "not-allowed": {
-      "about": "Nobody has allowed messages to this team on the computer yet.",
+      "about": "Messages to this team are not allowed. A team that is starting says this too, until its start finishes. Look at `team.start.state` in setup/state: `launching` means wait, and `goal_unsent` or `unfinished` means one more team run.",
       "world": "actions",
       "request": {
         "post": "/api/owner/connected/actions/context",
@@ -21,7 +21,7 @@
       }
     },
     "the-team-is-still-starting": {
-      "about": "The team's start has not finished allowing messages. Ask again in a few seconds.",
+      "about": "Only on a computer set up with the older guided setup, while its launch finishes: ask again in a few seconds. A team run never gives this answer (see `not-allowed`). The test makes the computer say so; the setup behind it is not run.",
       "world": "actions",
       "request": {
         "post": "/api/owner/connected/actions/context",

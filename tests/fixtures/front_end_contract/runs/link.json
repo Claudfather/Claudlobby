@@ -42,12 +42,12 @@
           "action": "link_provider",
           "scope": {
             "provider_signin": {
-              "binary": "/home/sam/.local/share/claudlobby-browser/provider-bin/claude",
+              "binary": "/home/claudlobby/.local/share/claudlobby-browser/provider-bin/claude",
               "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
               "version": "2.1.325",
-              "home": "/home/sam",
-              "account_directory": "/home/sam/.local/share/claudlobby-browser/provider-profile",
-              "environment": "/home/sam/.local/share/claudlobby-browser/data/.env"
+              "home": "/home/claudlobby",
+              "account_directory": "/home/claudlobby/.local/share/claudlobby-browser/provider-profile",
+              "environment": "/home/claudlobby/.local/share/claudlobby-browser/data/.env"
             },
             "source_revision": "0000000000000000000000000000000000000001",
             "unused_seconds": 900,
@@ -71,12 +71,12 @@
           "action": "link_provider",
           "scope": {
             "provider_signin": {
-              "binary": "/home/sam/.local/share/claudlobby-browser/provider-bin/claude",
+              "binary": "/home/claudlobby/.local/share/claudlobby-browser/provider-bin/claude",
               "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
               "version": "2.1.325",
-              "home": "/home/sam",
-              "account_directory": "/home/sam/.local/share/claudlobby-browser/provider-profile",
-              "environment": "/home/sam/.local/share/claudlobby-browser/data/.env"
+              "home": "/home/claudlobby",
+              "account_directory": "/home/claudlobby/.local/share/claudlobby-browser/provider-profile",
+              "environment": "/home/claudlobby/.local/share/claudlobby-browser/data/.env"
             },
             "source_revision": "0000000000000000000000000000000000000001",
             "unused_seconds": 900,

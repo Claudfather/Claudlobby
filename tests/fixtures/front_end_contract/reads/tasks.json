@@ -7,8 +7,8 @@
     "answer.data.tasks[].attention_reason": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval). `escalated` is a question to you, `permission_pending` an approval; the rest are not waiting on you.",
     "answer.data.tasks[].attention_since": "Null when only an approval waits; the time is in setup/requests.",
     "answer.data.tasks[].stale_tier": "Thresholds: `amber` after 6 hours with no word, `red` after 3 days.",
-    "answer.data.tasks[].current_assignment.expected_by": "24 hours after hand-out when nobody set a time, and nothing says which it was.",
-    "answer.data.tasks[].workstream_id": "Made from the task's own id. It groups nothing.",
+    "answer.data.tasks[].current_assignment.expected_by": "When nobody set a time, the team's own setting after hand-out: 24 hours unless its file says otherwise, or null for no due time. Nothing says which it was.",
+    "answer.data.tasks[].workstream_id": "Usually made from the task's own id, and then it groups nothing. Tasks can share one when they were made that way in the terminal.",
     "answer.data.attention_count": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval)."
   },
   "cases": {
@@ -20,7 +20,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": null,
           "last_ingest_at": null
@@ -51,7 +51,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 7,
           "last_ingest_at": "2027-01-15T07:55:00.123456+00:00"
@@ -82,7 +82,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 409,
           "last_ingest_at": "2027-01-15T08:00:00.123456+00:00"
@@ -175,7 +175,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 409,
           "last_ingest_at": "2027-01-15T08:00:00.123456+00:00"
@@ -237,7 +237,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
@@ -791,7 +791,7 @@
       "answer": {
         "state": "invalid",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"

@@ -49,7 +49,7 @@
         "version": 3,
         "template": "local-project",
         "fleet": "web-app",
-        "project_directory": "/home/sam/website",
+        "project_directory": "/home/claudlobby/website",
         "source_revision": "0000000000000000000000000000000000000001",
         "generation": "00000000-0000-4000-8000-000000000002",
         "expires_at": 1800086400.0,
@@ -70,7 +70,7 @@
         "version": 3,
         "template": "local-project",
         "fleet": "web-app",
-        "project_directory": "/home/sam/website",
+        "project_directory": "/home/claudlobby/website",
         "source_revision": "0000000000000000000000000000000000000001",
         "generation": "00000000-0000-4000-8000-000000000002",
         "expires_at": 1800086400.0,
@@ -95,16 +95,16 @@
           "changes": [],
           "effects": {
             "fleet_manifests": {
-              "web-app": "/home/sam/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml"
+              "web-app": "/home/claudlobby/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml"
             },
             "fleet_sources": {
               "web-app": {
                 "fleet": {
-                  "path": "/home/sam/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml",
+                  "path": "/home/claudlobby/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml",
                   "sha256": "0000000000000000000000000000000000000000000000000000000000000003"
                 },
                 "projects": {
-                  "path": "/home/sam/.local/share/claudlobby-browser/data/local/web-app/projects.yaml",
+                  "path": "/home/claudlobby/.local/share/claudlobby-browser/data/local/web-app/projects.yaml",
                   "sha256": null
                 }
               }
@@ -114,7 +114,7 @@
           "phase": "quiesce",
           "goal": "Build a small website."
         },
-        "continuation": "/home/sam/.local/share/claudlobby-browser/install/bin/claudlobby --root /home/sam/.local/share/claudlobby-browser/data host update continue"
+        "continuation": "/home/claudlobby/.local/share/claudlobby-browser/install/bin/claudlobby --root /home/claudlobby/.local/share/claudlobby-browser/data host update continue"
       }
     },
     "launched": {
@@ -129,7 +129,7 @@
         "version": 3,
         "template": "local-project",
         "fleet": "web-app",
-        "project_directory": "/home/sam/website",
+        "project_directory": "/home/claudlobby/website",
         "source_revision": "0000000000000000000000000000000000000001",
         "generation": "00000000-0000-4000-8000-000000000002",
         "expires_at": 1800086400.0,

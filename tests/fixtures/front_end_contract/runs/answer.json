@@ -1,7 +1,7 @@
 {
   "door": "The website's `answer` run: the computer guide with `answer_request`",
   "about": "`cards` are the questions the computer put to the person, in order, with everything each one says. It answers one waiting approval. \"Not yet\" needs no card. Linux only.",
-  "command_line": "None from a browser. `claudlobby task permission list` shows what waits.",
+  "command_line": "In the computer's terminal: `claudlobby task permission show PERMISSION_ID`, then `claudlobby task permission approve` or `decline`.",
   "guesses": {
     "cards[].scope.review.verdict": "Read off the first line of the report by the bot named `reviewer`. A report without APPROVE or CHANGES there is `unclear`.",
     "cards[].scope.lead_words": "What the lead wrote. Show it as the lead's words, never as a fact.",

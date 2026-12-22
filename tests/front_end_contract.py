@@ -18,7 +18,7 @@ SAMPLES = Path(__file__).resolve().parent / "fixtures" / "front_end_contract"
 NOW = 1800000000
 #: Set, the test writes the samples instead of comparing them.
 WRITE = "FRONT_END_CONTRACT_WRITE"
-#: Compared by kind only: an operator's sentence, a library's, or a count of the computer's own records.
+#: Compared by kind only, all through: an operator's sentence, a library's, or a count of the computer's own records.
 LOOSE = {"remediation", "msg", "query_diagnostic", "pid", "ingest_seq", "latest_seq", "last_ingest_seq"}
 
 _ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
@@ -179,8 +179,8 @@ def write(world, answered):
         path.write_text(json.dumps({**sample, "cases": cases}, indent=2, ensure_ascii=False) + "\n")
 
 
-def difference(sample, answer, path="") -> list[str]:
-    """Where a handler's answer and its sample part, one line each."""
+def difference(sample, answer, path="", loose=False) -> list[str]:
+    """Where a handler's answer and its sample part, one line each; ``loose``, only where a value's kind does."""
     if isinstance(sample, dict) and isinstance(answer, dict):
         lines = []
         for key in dict.fromkeys([*sample, *answer]):
@@ -189,12 +189,13 @@ def difference(sample, answer, path="") -> list[str]:
                 lines.append(f"{here}: the handler no longer answers it")
             elif key not in sample:
                 lines.append(f"{here}: new, {json.dumps(answer[key])[:200]}")
-            elif key not in LOOSE or type(sample[key]) is not type(answer[key]):
-                lines += difference(sample[key], answer[key], here)
+            else:
+                lines += difference(sample[key], answer[key], here, loose or key in LOOSE)
         return lines
     if isinstance(sample, list) and isinstance(answer, list) and len(sample) == len(answer):
-        return [line for index, pair in enumerate(zip(sample, answer)) for line in difference(*pair, f"{path}[{index}]")]
-    same = type(sample) is type(answer) and sample == answer
+        return [line for index, pair in enumerate(zip(sample, answer))
+                for line in difference(*pair, f"{path}[{index}]", loose)]
+    same = type(sample) is type(answer) and (loose or sample == answer)
     return [] if same else [f"{path}: sample {json.dumps(sample)[:200]}, handler {json.dumps(answer)[:200]}"]
 
 

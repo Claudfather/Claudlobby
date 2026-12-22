@@ -1,6 +1,6 @@
 {
   "door": "GET /api/owner/connected/read/search?q=WORDS&fleet=NAME&limit=1..200",
-  "about": "Finds messages by their words, 50 unless `limit` says otherwise.",
+  "about": "Finds messages by their words, 50 unless `limit` says otherwise; a number out of range becomes the nearest one allowed.",
   "command_line": "None.",
   "guesses": {
     "answer.data.results[].snip": "A cut piece of the message. For a report it is a cut piece of JSON."
@@ -14,7 +14,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": null,
           "last_ingest_at": null
@@ -37,7 +37,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
@@ -81,7 +81,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"

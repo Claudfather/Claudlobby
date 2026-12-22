@@ -36,7 +36,6 @@ from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.identity import resolve, resolve_party
 from claudlobby.plane.ids import ensure_host_uid, mint, mint_msg_id
 from claudlobby.plane.owner_access import OwnerAccess
-from claudlobby.plane.owner_setup import OwnerSetup, SetupEngine
 from claudlobby.plane.owner_source import bind_source
 from claudlobby.report_payload import ReportPayload
 from tests import (test_host_install as host, test_owner_computer_run as link_run,
@@ -61,8 +60,8 @@ from tests.test_team_projects import running  # noqa: F401
 
 READS, ACTIONS, SETUP = reads_door.PREFIX + "read/", actions_door.PREFIX, setup_door.PREFIX
 FLEET, PERSON, BOTS = "web-app", "human:sam", ("lead", "engineer", "reviewer")
-DATA = "/home/sam/.local/share/claudlobby-browser/data"
-INSTALLED = "/home/sam/.local/share/claudlobby-browser/install"
+DATA = "/home/claudlobby/.local/share/claudlobby-browser/data"
+INSTALLED = "/home/claudlobby/.local/share/claudlobby-browser/install"
 
 
 @pytest.fixture
@@ -358,6 +357,7 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
             slow.setattr(view, "_QUERY_SECONDS", -1.0)
             refuse("the-records-are-slow", "tasks" + here)
             refuse("the-records-are-slow-overview", "overview")
+            refuse("the-records-are-slow-presence", "presence" + here)
         db_file(busy).rename(busy / "moved.db")
         refuse("the-records-cannot-be-read", "tasks" + here)
     team.conn.close()
@@ -382,7 +382,7 @@ def actions(connected_actions, monkeypatch):  # noqa: F811
 
     room, words = {"room": "example"}, "Please do the contact form first."
     ask("message", "not-allowed", "context", room)
-    with monkeypatch.context() as launching:
+    with monkeypatch.context() as launching:  # an older guided setup's own finish, which is not run here
         launching.setattr(OwnerAccess, "messages_pending", lambda self, fleet: True)
         ask("message", "the-team-is-still-starting", "context", room)
     actions_door.allow(door, "message")
@@ -467,7 +467,7 @@ def setup(setup_authority, full_package, profile, tmp_path, monkeypatch):  # noq
     home = (tmp_path / "home").resolve()
     (home / "website").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
-    for real, shown in ((home, "/home/sam"), (access.root.resolve(), DATA), (repository.installation, INSTALLED),
+    for real, shown in ((home, "/home/claudlobby"), (access.root.resolve(), DATA), (repository.installation, INSTALLED),
                         ("example-org/shop", "example-org/website"), ("x" * 2001, "(a goal of 2,001 characters)")):
         samples.say(real, shown)
     samples.name("shop", FLEET)
@@ -524,7 +524,7 @@ def projects(setup_authority, full_package, profile, tmp_path, monkeypatch):  # 
     samples = Samples()
     _, access, grant, _, clock, _ = setup_authority
     computer = setup_door._computer(tmp_path, monkeypatch, access)
-    samples.say(computer.home, "/home/sam")
+    samples.say(computer.home, "/home/claudlobby")
     first, notes = (projects_read.shared(computer.home, name) for name in ("first-project", "notes"))
     computer.team(FLEET, [projects_read.local_entry(first, "first-project"),
                           {"name": "website", "origin": {"github": "example-org/website"}}])
@@ -620,21 +620,19 @@ def ran(samples, file, case, asked, seen, run):
                 cards=[{"action": action, "scope": scope} for action, scope in zip(channel.cards, channel.scopes)], **ending)
 
 
-def engine_reads(samples, monkeypatch, access, live="up"):
-    """The parts reads of a computer the run fixtures set up, asked of the engine behind the setup door."""
-    monkeypatch.setattr(OwnerSetup, "session", lambda self, reader: None)
-    engine = SetupEngine(access, live=lambda fleet: live)
-
-    def ask(case, operation="state"):
-        samples.add("setup/" + operation, case, request={"post": SETUP + operation, "body": {}}, status=200,
-                    answer=getattr(engine, operation)(object()))
-    return ask
+def setup_reads(samples, access, profile):  # noqa: F811
+    """The setup door of a computer the run fixtures set up, asked by its paired owner; ``live`` is the look at terminals."""
+    def read(case, operation="state", live="up"):
+        with setup_session(samples, access, [float(NOW)], profile, None) as (ask, app):
+            app.connected_setup.engine.live = lambda fleet: live
+            ask(operation, case, operation)
+    return read
 
 
 @pytest.fixture
-def team(owner_clock, tmp_path, monkeypatch):  # noqa: F811
+def team(owner_clock, profile, tmp_path, monkeypatch):  # noqa: F811
     samples = Samples()
-    samples.say(tmp_path.resolve() / "home", "/home/sam")
+    samples.say(tmp_path.resolve() / "home", "/home/claudlobby")
 
     def run(computer, case, intent, channel=None):
         channel = channel or team_run.Channel()
@@ -643,14 +641,18 @@ def team(owner_clock, tmp_path, monkeypatch):  # noqa: F811
     goal = {"goal": "Build a small website for the shop."}
     computer = team_start.Started(tmp_path, monkeypatch)
     team_run._linux(monkeypatch)
-    state = engine_reads(samples, monkeypatch, computer.access)
+    state = setup_reads(samples, computer.access, profile)
     env = computer.root / ".env"
     linked = env.read_text()
     env.write_text("# nothing saved\n")
     run(computer, "claude-is-not-linked", goal)
     env.write_text(linked)
     run(computer, "a-goal-it-cannot-carry", {"goal": "One line,\tthen a tab"})
+    with team_start.team_start._planning(computer.root):
+        state("a-plan-is-being-made")
     run(computer, "said-no", goal, team_run.Channel(decline=True))
+    computer.plan()
+    state("a-plan-waits-for-a-yes")
     run(computer, "said-no-with-no-goal", {}, team_run.Channel(decline=True))
     run(computer, "said-yes", goal)
     state("a-team-is-starting")
@@ -658,14 +660,24 @@ def team(owner_clock, tmp_path, monkeypatch):  # noqa: F811
     state("its-goal-is-not-sent-yet")
     run(computer, "sends-the-goal", {})
     state("a-team-is-running")
-    engine_reads(samples, monkeypatch, computer.access, live="down")("a-team-that-stopped")
+    state("a-team-that-stopped", live="down")
     run(computer, "there-is-a-team-already", goal)
-    other = tmp_path / "other"
-    other.mkdir()
-    failed = team_start.Started(other, monkeypatch)
-    samples.say(other.resolve() / "home", "/home/sam")
+
+    def another(name):
+        (tmp_path / name).mkdir()
+        samples.say((tmp_path / name).resolve() / "home", "/home/claudlobby")
+        return team_start.Started(tmp_path / name, monkeypatch)
+
+    quiet = another("quiet")
+    run(quiet, "said-yes-with-no-goal", {})
+    quiet.case.run_job()
+    state = setup_reads(samples, quiet.access, profile)
+    state("started-with-no-goal-and-not-finished")
+    run(quiet, "finishes-a-start-with-no-goal", {})
+    state("a-team-with-no-goal-is-running")
+    failed = another("failed")
     team_start._stopped(failed, monkeypatch, "after finalizing")
-    engine_reads(samples, monkeypatch, failed.access)("a-start-that-failed")
+    setup_reads(samples, failed.access, profile)("a-start-that-failed")
     run(failed, "the-last-start-failed", goal)
     return samples
 
@@ -675,8 +687,8 @@ def link(tmp_path, monkeypatch):  # noqa: F811
     samples = Samples()
     computer = link_run.LinkComputer(tmp_path, monkeypatch, installed=False)
     samples.say(computer.computer.case.root.resolve(), DATA)
-    samples.say(tmp_path.resolve() / "home", "/home/sam")
-    samples.say(Path.home(), "/home/sam")
+    samples.say(tmp_path.resolve() / "home", "/home/claudlobby")
+    samples.say(Path.home(), "/home/claudlobby")
 
     def run(case, **ending):
         ran(samples, "link", case, {"link_claude": True}, lambda: computer.computer.channel, lambda: computer.run(**ending).data)
@@ -692,10 +704,10 @@ def link(tmp_path, monkeypatch):  # noqa: F811
 
 
 @pytest.fixture
-def project(owner_clock, running, tmp_path, monkeypatch):  # noqa: F811
+def project(owner_clock, running, profile, tmp_path, monkeypatch):  # noqa: F811
     samples = Samples()
-    samples.say(tmp_path.resolve() / "home", "/home/sam")
-    state = engine_reads(samples, monkeypatch, running.access)
+    samples.say(tmp_path.resolve() / "home", "/home/claudlobby")
+    state = setup_reads(samples, running.access, profile)
 
     def run(case, intent, name, channel=None):
         channel = channel or project_run.Channel()
@@ -718,7 +730,7 @@ def project(owner_clock, running, tmp_path, monkeypatch):  # noqa: F811
 
 
 @pytest.fixture
-def answers(moment, estate, tmp_path, monkeypatch):  # noqa: F811
+def answers(moment, setup_authority, profile, estate, tmp_path, monkeypatch):  # noqa: F811
     samples = Samples()
     records = answer_run.Team(estate, tmp_path, monkeypatch)
     records.access._now = lambda: float(NOW)
@@ -726,9 +738,14 @@ def answers(moment, estate, tmp_path, monkeypatch):  # noqa: F811
     for real, shown in (("example", FLEET), ("manager", "lead"), ("human:owner", PERSON), ("shop", "first-project")):
         samples.name(real, shown)
 
+    _, access, repository, _, clock, _ = setup_authority
+    requests = team_answer.waiting
+
     def waiting(case):
-        samples.add("setup/requests", case, request={"post": SETUP + "requests", "body": {}}, status=200,
-                    answer=team_answer.waiting(records.access, records.package))
+        """A real door, in front of these records: the fixture that makes them has no owner to sign in."""
+        with monkeypatch.context() as behind, setup_session(samples, access, clock, profile, repository) as (ask, _):
+            behind.setattr(team_answer, "waiting", lambda *_: requests(records.access, records.package))
+            ask("requests", case, "requests")
 
     def run(case, permission_id, decision="approve", channel=None):
         channel, asked = channel or team_run.Channel(answer=answer_run.ALIAS), {"permission_id": permission_id, "decision": decision}
@@ -776,9 +793,10 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     record = {**host._record_shape(home, revision), "target": later}
     run("update", "already-current", tmp_path, home, "update", **{**pair, "target_revision": revision})
     run("update", "started", tmp_path, home, "update", {"apply": [0, host._outcome(record)]}, **pair)
-    host._record(home, revision, phase="environment", job_dispatch={"state": "entered", "attempt": 1})
+    host._record(home, later, phase="environment", job_dispatch={"state": "entered", "attempt": 1})
     run("check", "an-update-is-running", tmp_path, home, "update-status", compare_revision=revision)
-    run("update", "one-is-running", tmp_path, home, "update", **pair)
+    run("update", "one-is-running", tmp_path, home, "update", **{**pair, "target_revision": "e" * 40})
+    (host._installation(home).data_root / "state/update.json").unlink()
     stopped = host._record(home, revision, phase="done", job_dispatch={"state": "finished", "attempt": 1},
                            health_errors={"web-app.lead.service": "x"})
     run("check", "an-update-left-a-bot-down", tmp_path, home, "update-status", compare_revision=revision)

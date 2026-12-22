@@ -3,10 +3,10 @@
   "about": "One row for each team, and one for the computer. The read for a home screen.",
   "command_line": "None gives all of it. `claudlobby fleet list`, then `claudlobby fleet status` for each team.",
   "guesses": {
-    "answer.data.default": "The team that was active most recently. Nobody chose it.",
+    "answer.data.default": "The team with the newest message. Nobody chose it.",
     "answer.data.fleets[].presence": "Worked out when asked, from the bot's last heartbeat and a look at its terminal. `down` is the same word for a bot somebody stopped and one that crashed; a heartbeat older than 180 seconds reads `stale`.",
     "answer.data.fleets[].attention": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval). It counts late and blocked work too, so it is not \"waiting for you\".",
-    "answer.data.fleets[].overdue": "Worked out from the due time, which is 24 hours after hand-out when nobody set one.",
+    "answer.data.fleets[].overdue": "Worked out from the due time, which is the team's own setting (24 hours unless changed) when nobody set one.",
     "answer.data.fleets[].bots": "Counts names seen in messages that no team file declares (`provisional`).",
     "answer.data.totals.working": "Worked out when asked, from the bot's last heartbeat and a look at its terminal. `down` is the same word for a bot somebody stopped and one that crashed; a heartbeat older than 180 seconds reads `stale`.",
     "answer.data.host.ingest_lag_state": "A threshold: over 120 seconds since the last record reads `warn`.",
@@ -21,7 +21,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": null,
           "last_ingest_at": null
@@ -67,7 +67,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 7,
           "last_ingest_at": "2027-01-15T07:55:00.123456+00:00"
@@ -148,7 +148,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"

@@ -1,6 +1,6 @@
 {
   "door": "GET /api/owner/connected/read/channel?fleet=NAME&limit=1..500",
-  "about": "A team's conversation in threads, newest thread first; inside a thread the oldest message is first. 120 messages unless `limit` says otherwise.",
+  "about": "A team's conversation in threads, newest thread first; inside a thread the oldest message is first. 120 messages unless `limit` says otherwise; a number out of range becomes the nearest one allowed. `checkins` holds the last 10.",
   "command_line": "`claudlobby message list --since TIME`, `claudlobby message show ID`, `claudlobby checkin list` for `checkins`.",
   "guesses": {
     "answer.data.threads[].messages[].delivery": "Compares what the bot's terminal received with what was sent. `unconfirmed` means no proof came back, not that it was lost.",
@@ -18,7 +18,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": null,
           "last_ingest_at": null
@@ -40,7 +40,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 7,
           "last_ingest_at": "2027-01-15T07:55:00.123456+00:00"
@@ -62,7 +62,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
@@ -661,7 +661,7 @@
       "answer": {
         "state": "ok",
         "provenance": {
-          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
           "checked_at": "2027-01-15T08:00:00.123456+00:00",
           "last_ingest_seq": 123,
           "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
