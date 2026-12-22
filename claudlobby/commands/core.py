@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json as _json
 import logging
+import os
 from pathlib import Path
 
 from .. import mcp_direct
@@ -160,40 +161,14 @@ def cmd_generate(args) -> int:
     return 0
 
 
-def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
-    """Download what the fleet's MCP servers start from, before a bot starts them.
+def connector_packages(paths, fleet, g, launch):
+    """What the fleet's local MCP servers start from, and the servers that name
+    no package: ``(copies, downloads, unreadable)``.
 
-    A cold npx or uvx start can exceed Claude Code's 30s MCP connect budget on
-    its own, so a server whose package is not downloaded yet loses on an idle
-    host too, not only under a boot storm.
-
-    This only downloads: it starts no server. One that starts from a copy (the
-    connector launcher's `copy_pin`: an exact npx pin, or a dated exact uvx
-    one) gets that copy installed under ``state/mcp/``, as of its fragment's
-    ``_resolve_as_of`` date, and nothing else. Any other npx or uvx server, and
-    one whose copy installs but cannot run, starts through npx or uvx, so its
-    package is downloaded into that cache.
-
-    Which package a server's args name is the shared grammar's answer
-    (`mcp-package-grammar.py`) and which servers have a copy is the launcher's,
-    so this downloads what a start looks for and what `check-npx-cache.sh`
-    counts.
+    Both kinds of package are keyed on ``(runtime, spec, as_of)``, so one that
+    several bots use is handled once. A copy's value is the ``(bare, version)``
+    it is installed as.
     """
-    paths = paths if paths is not None else _resolve_paths(args)
-    # npm and uv read their own settings from the environment, and a fleet may
-    # keep them in its `.env`; `mcp_direct.installer_env` passes on only those.
-    _load_env(paths)
-    if fleet is None:
-        fleet, _md = _load_fleet_or_exit(paths)
-    try:
-        g = grammar(paths)
-        launch = mcp_direct.launcher(paths)
-    except (GrammarUnavailable, mcp_direct.LauncherUnavailable) as e:
-        log.error("%s", e)
-        return 1
-
-    # Both keyed on (runtime, spec, as_of), so a package several bots use is
-    # handled once. A copy's value is the (bare, version) it is installed as.
     copies: dict[tuple[str, str, str], tuple[str, str]] = {}
     downloads: set[tuple[str, str, str]] = set()
     unreadable: set[str] = set()
@@ -220,7 +195,125 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
                     downloads.add((runtime, spec, as_of))
                 else:
                     copies[(runtime, spec, as_of)] = pin[1:]
+    return copies, downloads, unreadable
 
+
+def _fetch(g, absent, runtime, step, *step_args) -> tuple[str, str]:
+    """``step``'s ``(outcome, detail)``. An installer this computer lacks is
+    tried once and explained once, and fails only the packages that need it: a
+    fleet mixing npx and uvx still gets the half it can. Every reason, of a warm,
+    the daily job and an update alike, goes through the updater's redaction here."""
+    from ..git_update import _redacted
+
+    if runtime in absent:
+        return "failed", f"{absent[runtime]} not found"
+    try:
+        outcome, detail = step(*step_args)
+    except mcp_direct.InstallerMissing as e:
+        absent[runtime] = str(e)
+        return "failed", f"{e} not found — {g.WARM_RUNTIMES[runtime]}"
+    except OSError as e:  # such as a full disk
+        outcome, detail = "failed", str(e)
+    return outcome, _redacted(detail)
+
+
+def install_copies(paths, g, launch, copies, told, absent) -> dict:
+    """Install each pinned copy that is missing. A copy that fails is told, and
+    the rest install: the one installer of `host cache warm`, the daily
+    `connector-copies` job and a managed update.
+
+    ``told(label, said)`` hears ``installing`` before each copy, then
+    ``present``, ``installed``, or why its servers keep npx or uvx. Returns each
+    copy's outcome, `mcp_direct.install_copy`'s. A copy for another date is left
+    as it is (a running server may have it open); this date's is installed
+    beside it.
+    """
+    outcomes = {}
+    for (runtime, spec, as_of), (bare, version) in sorted(copies.items()):
+        label = launch.copy_label(spec, as_of)
+        told(label, "installing")
+        outcome, detail = _fetch(g, absent, runtime, mcp_direct.install_copy, launch,
+                                 runtime, paths.root, spec, bare, version, as_of)
+        if outcome == "unusable":
+            detail = f"cannot run from a pinned copy ({detail}); its servers keep {runtime}"
+        told(label, outcome if outcome in ("present", "installed") else detail)
+        outcomes[(runtime, spec, as_of)] = outcome
+    return outcomes
+
+
+def install_for_update(teams, rows, save) -> None:
+    """A managed update's part: the copies of every team, ``(paths, fleet)`` each.
+
+    ``rows`` keeps each copy by its label, and ``save()`` persists it. Every
+    copy has a row before any is installed, ``present`` or ``waiting``, so one
+    this never reaches is still named. A row an earlier pass left with a reason
+    is not tried again, but the disk decides: an installer can finish and be
+    stopped before that was saved. Each team's `.env` is read for npm's and
+    uv's own settings, and never reaches the next team's.
+    """
+    own, todo, taken = dict(os.environ), [], set()
+    for paths, fleet in teams:
+        g, launch = grammar(paths), mcp_direct.launcher(paths)
+        copies = {}
+        for (runtime, spec, as_of), pin in connector_packages(paths, fleet, g, launch)[0].items():
+            label = launch.copy_label(spec, as_of)
+            if label in taken:
+                continue  # another team's too
+            taken.add(label)
+            if launch.copy_state(paths.root, runtime, *pin, as_of) is None:
+                rows[label] = "installed" if rows.get(label, "present") != "present" else "present"
+            elif rows.setdefault(label, "waiting") == "waiting":
+                copies[(runtime, spec, as_of)] = pin
+        todo.append((paths, g, launch, copies))
+    save()
+
+    def told(label: str, said: str) -> None:
+        rows[label] = said
+        save()
+
+    for paths, g, launch, copies in todo:
+        _load_env(paths)
+        try:
+            install_copies(paths, g, launch, copies, told, {})
+        finally:
+            os.environ.clear()
+            os.environ.update(own)
+
+
+def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None, step=None) -> int:
+    """Download what the fleet's MCP servers start from, before a bot starts them.
+
+    A cold npx or uvx start can exceed Claude Code's 30s MCP connect budget on
+    its own, so a server whose package is not downloaded yet loses on an idle
+    host too, not only under a boot storm.
+
+    This only downloads: it starts no server. One that starts from a copy (the
+    connector launcher's `copy_pin`: an exact npx pin, or a dated exact uvx
+    one) gets that copy installed under ``state/mcp/``, as of its fragment's
+    ``_resolve_as_of`` date, and nothing else. Any other npx or uvx server, and
+    one whose copy installs but cannot run, starts through npx or uvx, so its
+    package is downloaded into that cache.
+
+    Which package a server's args name is the shared grammar's answer
+    (`mcp-package-grammar.py`) and which servers have a copy is the launcher's,
+    so this downloads what a start looks for and what `check-npx-cache.sh`
+    counts. ``step`` is the daily job's: it hears each package before its
+    download starts.
+    """
+    paths = paths if paths is not None else _resolve_paths(args)
+    # npm and uv read their own settings from the environment, and a fleet may
+    # keep them in its `.env`; `mcp_direct.installer_env` passes on only those.
+    _load_env(paths)
+    if fleet is None:
+        fleet, _md = _load_fleet_or_exit(paths)
+    try:
+        g = grammar(paths)
+        launch = mcp_direct.launcher(paths)
+    except (GrammarUnavailable, mcp_direct.LauncherUnavailable) as e:
+        log.error("%s", e)
+        return 1
+
+    copies, downloads, unreadable = connector_packages(paths, fleet, g, launch)
     if unreadable:
         # Coverage honesty: these servers are NOT warmed and will pay the cold
         # cost at boot. Named rather than dropped -- the remedy is a fragment
@@ -243,47 +336,36 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
         return 0
 
     failed: set[str] = set()
-    absent: set[str] = set()
+    absent: dict[str, str] = {}
 
-    def fetch(runtime: str, label: str, step, *step_args) -> tuple[str, str]:
-        """``step``'s outcome, its failure said and kept. An absent toolchain is
-        said once, and fails only the packages that need it: a fleet mixing npx
-        and uvx still warms the half it can."""
-        outcome, detail = "failed", ""
-        if runtime not in absent:
-            try:
-                outcome, detail = step(*step_args)
-            except mcp_direct.InstallerMissing as e:
-                log.error("%s not found — %s", e, g.WARM_RUNTIMES[runtime])
-                absent.add(runtime)
-        if outcome == "failed":
-            failed.add(label)
-            if detail:
-                log.warning("  %s failed: %s", label, detail)
-        return outcome, detail
+    def told(label: str, said: str) -> None:
+        if said == "installing":
+            if step is not None:
+                step(label)
+        elif said in ("present", "installed", "would install"):
+            log.info("  %s: %s", label, said)
+        else:
+            log.warning("  %s: %s", label, said)
 
-    # A copy for another date is left as it is (a running server may have it
-    # open); this date's is installed beside it.
     if copies:
         log.info("pinned copies for %d package(s):", len(copies))
-    for (runtime, spec, as_of), (bare, version) in sorted(copies.items()):
-        label = launch.copy_label(spec, as_of)
-        if args.dry_run:
+    if args.dry_run:
+        for (runtime, spec, as_of), (bare, version) in sorted(copies.items()):
             why = launch.copy_state(paths.root, runtime, bare, version, as_of)
-            outcome, detail = (("present", "") if why is None else
-                               ("would install", "") if why in launch.WARM_FIXES else
-                               ("unusable", why))
-        else:
-            outcome, detail = fetch(runtime, label, mcp_direct.install_copy, launch,
-                                    runtime, paths.root, spec, bare, version, as_of)
-        if outcome == "unusable":
-            # Not a failed warm: the start still works, it only keeps its
-            # package manager. Said, so the forgone saving is visible.
-            log.warning("  %s cannot run from a pinned copy (%s); its servers keep %s",
-                        label, detail, runtime)
-            downloads.add((runtime, spec, as_of))
-        elif outcome != "failed":
-            log.info("  %s: %s", label, outcome)
+            told(launch.copy_label(spec, as_of), "present" if why is None else
+                 "would install" if why in launch.WARM_FIXES else
+                 f"cannot run from a pinned copy ({why}); its servers keep {runtime}")
+            if why is not None and why not in launch.WARM_FIXES:
+                downloads.add((runtime, spec, as_of))
+    else:
+        for (runtime, spec, as_of), outcome in install_copies(
+                paths, g, launch, copies, told, absent).items():
+            if outcome == "failed":
+                failed.add(launch.copy_label(spec, as_of))
+            elif outcome == "unusable":
+                # Not a failed warm: the start still works, it only keeps its
+                # package manager, so that cache is filled instead.
+                downloads.add((runtime, spec, as_of))
 
     if downloads:
         log.info("npx or uvx cache for %d package(s):", len(downloads))
@@ -296,10 +378,15 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
                 continue
             if not alone:
                 log.warning("  %s not downloaded: another host cache warm is filling that cache", label)
-                failed.add(label)
+                if step is None:  # the daily job tries again tomorrow: no failure to alert on
+                    failed.add(label)
                 continue
-            fetch(runtime, label, mcp_direct.download,
-                  g.download_argv(runtime, spec, launch.dated(runtime, as_of)))
+            told(label, "installing")
+            outcome, detail = _fetch(g, absent, runtime, mcp_direct.download,
+                                     g.download_argv(runtime, spec, launch.dated(runtime, as_of)))
+            if outcome == "failed":
+                told(label, detail)
+                failed.add(label)
 
     if args.dry_run:
         log.info("(dry run — no downloads)")

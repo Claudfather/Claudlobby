@@ -386,7 +386,8 @@ reports opaque fingerprints for the socket and its live pane process.
 Wait for the worker to report `null` (endpoint absent or refusing connections).
 After one watchdog sweep expect a new worker pane and the original manager
 socket and pane at all three observations. A refused read leaves the observation unknown.
-The legacy harness still checks caller-side `send_miss` recording.
+The nested fleet test in `tests/test_fleet_pulse_manager_page.py` checks
+that a failed send records `send_miss` for the caller.
 
 With `canary crash ID --repeat`, the current worker exits on request. Each
 replacement exits 15 seconds after launch.
