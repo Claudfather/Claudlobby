@@ -134,10 +134,10 @@ five slots (two shards and `harness-macos`). When macOS ran on every PR push, th
 
 **CI's shards.** Linux's suite runs in `TEST_SPLITS` (four) shard jobs (`test.yml`),
 `supported (ubuntu-latest, py3.10) shard 1` to `shard 4`, and macOS's in `MACOS_TEST_SPLITS` (two),
-`supported (macos-latest, py3.11) shard 1` and `shard 2`. A macOS shard runs three tests at a time
-(pytest-xdist, `-n 3`, with a short `--basetemp` because xdist's nested worker directories push
-Unix socket paths past macOS's 104-byte limit); nothing else passes `-n`, so local runs and
-Linux stay serial. pytest-split
+`supported (macos-latest, py3.11) shard 1` and `shard 2`. A shard runs one test per core of its
+runner at a time (pytest-xdist: `-n 4` on Linux, `-n 3` on macOS, with a short `--basetemp` because
+xdist's nested worker directories push Unix socket paths past macOS's 104-byte limit); nothing
+else passes `-n`, so local runs stay serial. pytest-split
 hands each shard a share by the recorded times in `.test_durations`. Each shard first lists the
 whole suite it collected, in the step and environment it runs it in. The platform's gate job
 carries its check name, `supported (ubuntu-latest, py3.10)` or `supported (macos-latest,
@@ -152,8 +152,8 @@ harness" --splits 4 --group 3 --splitting-algorithm least_duration`.
 
 **Refreshing `.test_durations`.** A test missing from it gets the average time, so stale times
 make the shards uneven but never skip a test. The file's times are macOS's, from before
-the macOS shards ran under xdist (which cannot store times). The artifact now holds the Linux
-shards' times, which put tests that are quick on Linux but slow on macOS into one macOS shard,
+the macOS shards ran under xdist (which cannot store times). The artifact now holds the times in the
+Linux shards' JUnit reports, which put tests that are quick on Linux but slow on macOS into one macOS shard,
 so refresh only when a shard is a long way behind. Judge drift over several green runs, not one:
 runner speed alone moves a shard a long way (with the same tests, one macOS shard took 10
 minutes in one run and 16 in the next). When the macOS shards stay more than about a quarter

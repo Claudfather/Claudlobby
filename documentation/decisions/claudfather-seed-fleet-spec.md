@@ -9,6 +9,8 @@ tags: [claudfather, seed-fleet, bootstrap, onboarding, setup-assistant]
 
 # Claudfather Bot — Consolidated Implementation Spec
 
+> **Since replaced in part:** `lib/` is gone (scripts are in `claudlobby/_runtime_scripts/`, and the `lib/setup-*` scripts gave way to `claudlobby host setup` and `fleet setup`), and `/setup` now follows [Getting started](../getting-started.md) instead of the Telegram walkthrough below; `fleet.yaml.seed` still ships as an optional Telegram template.
+
 Synthesizes Mason's original plan, Greg's engineer plan, Branden's operator plan, and Rajan's adversarial review, filtered through Chris's final design direction.
 
 ---

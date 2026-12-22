@@ -1624,7 +1624,7 @@ claude_cwd_slug() {
 # (2026-10-21T16-05-25-798Z.jsonl), so the greatest name is the newest session; a
 # name of any other shape is not read, and neither is a session that started
 # before the bot's spawn marker (data/.spawn, stamped as start-bot.sh starts the
-# session), which is a previous session's.
+# session; the two are compared by milliseconds), which is a previous session's.
 channel_mcp_log() {
     local bot_dir="${1:?Usage: channel_mcp_log <bot_dir>}"
     local slug dir newest spawn floor LC_ALL=C
@@ -1641,14 +1641,15 @@ channel_mcp_log() {
     newest="${logs[${#logs[@]}-1]}"
     if [ ! -e "$newest" ]; then printf 'no channel MCP log in %s' "$dir"; return 1; fi
     newest="${newest##*/}"
-    spawn="$(stat_mtime "$bot_dir/data/.spawn" 2>/dev/null || true)"
+    spawn="$(stat_mtime_ms "$bot_dir/data/.spawn" 2>/dev/null || true)"
     if [ -n "$spawn" ]; then
-        floor="$(epoch_to_iso_utc "$spawn" 2>/dev/null || true)"
+        floor="$(epoch_to_iso_utc "${spawn%.*}" 2>/dev/null || true)"
         if [ -z "$floor" ]; then printf 'cannot read the session start %s' "$spawn"; return 1; fi
         floor="${floor//:/-}"
-        if [[ "${newest:0:19}" < "${floor:0:19}" ]]; then
+        floor="${floor%Z}-${spawn#*.}"
+        if [[ "${newest:0:23}" < "$floor" ]]; then
             printf 'no channel MCP log in %s from the session started at %s (newest %s)' \
-                "$dir" "${floor:0:19}" "$newest"
+                "$dir" "$floor" "$newest"
             return 1
         fi
     fi
@@ -1741,7 +1742,8 @@ channel_refused_clear() {
 # (alerted once per session through channel_refused_report), and
 # `unknown:channel<TAB>why` when no decision can be read, which is not ready.
 # bridge_state cannot see a skip: the poller it proves is alive, ours and under a
-# live claude either way. A log with no decision yet is re-read for up to
+# live claude either way. The session's log can come after the poller, and the
+# decision after the log: one wait covers both, a look each second for up to
 # CHANNEL_DECISION_WAIT_S seconds (default 10).
 bridge_bringup_verify() {
     local bot_dir="${1:?Usage: bridge_bringup_verify <bot_dir> <bots_dir> [timeout]}"
@@ -1788,12 +1790,16 @@ bridge_bringup_verify() {
             rm -f "$marker" 2>/dev/null || true
             local log kind detail cwait="${CHANNEL_DECISION_WAIT_S:-10}" cwaited=0
             case "$cwait" in ''|*[!0-9]*) cwait=10 ;; esac
-            kind=unknown
-            detail="$(channel_mcp_log "$bot_dir" || true)"
-            case "$detail" in /*) log="$detail" ;; *) log="" ;; esac
-            while [ -n "$log" ]; do
-                IFS=$'\t' read -r kind detail <<<"$(channel_decision "$log")"
-                if [ "$kind" != pending ] || [ "$cwaited" -ge "$cwait" ]; then break; fi
+            while :; do
+                detail="$(channel_mcp_log "$bot_dir" || true)"
+                case "$detail" in
+                    /*)
+                        log="$detail"
+                        IFS=$'\t' read -r kind detail <<<"$(channel_decision "$log")"
+                        [ "$kind" = pending ] || break ;;
+                    *) kind=unknown ;; # no log of this session yet
+                esac
+                if [ "$cwaited" -ge "$cwait" ]; then break; fi
                 sleep 1
                 cwaited=$((cwaited + 1))
             done
@@ -4887,6 +4893,18 @@ stat_mtime() {
         stat -f %m "$file"
     else
         stat -c %Y "$file"
+    fi
+}
+
+stat_mtime_ms() {
+    # Print file modification time as epoch seconds with three decimals, cut to
+    # the millisecond as a JavaScript timestamp is (1766402700.625). A Rust stat
+    # can print the last nanoseconds of a millisecond as the next one.
+    local file="${1:?Usage: stat_mtime_ms <file>}"
+    if [ "$_OS" = "Darwin" ]; then
+        stat -f %.3Fm "$file"
+    else
+        LC_ALL=C stat -c %.3Y "$file" # GNU stat prints the locale's decimal point
     fi
 }
 

@@ -1,12 +1,15 @@
 ---
 title: GitHub App installation-token auth — port from a private org fork, then cut the fork over
 type: plan
-status: completed
+status: active
 owner: fleet owner
 created: 2026-08-19
+updated: 2026-12-22
 ---
 
 # GitHub App installation-token auth — port from a private org fork, then cut the fork over
+
+> **Status, audited 2026-12-22: IN PROGRESS.** Act 1 shipped. P8, retiring the private fork, is still open ([#1278](https://github.com/Claudfather/Claudlobby/issues/1278)).
 
 **Status:** completed 2026-08-20 — Act 1 shipped in full; Act 2 partially, with P8 parked. Outcomes recorded in §Outcome below; the plan body beneath it is preserved AS RATIFIED and is not retro-edited, so the record shows what was planned next to what happened.
 **Owned by:** fleet owner
