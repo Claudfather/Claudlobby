@@ -214,7 +214,7 @@ def test_successfully_armed_query_keeps_original_probe_result(private_fleet, mon
     monkeypatch.setattr(mcp_packages, "_probe", synthetic_probe)
     result = validator.validate(fleet, paths)
     assert query_warning(result) == []
-    assert probes == [["npx", "-y", "@example/fixture-mcp@1.2.3", "--help"]]
+    assert probes == [["npx", "--yes", "--package", "@example/fixture-mcp@1.2.3", "-c", "true"]]
     assert any("synthetic package absence" in w for w in result.warnings)
     assert not result.has_errors
 

@@ -21,9 +21,10 @@ registry to make.
 been hand-rolled twice independently, and the second time it had a bug — a
 scoped name carrying no version stripped to the empty string, the registry root
 answered 200, and a dead fragment read healthy. That is why nothing here
-composes a registry URL: the probe runs the EXACT argv the fragment would run,
-which `mcp-package-grammar.declared_packages` puts in each row, and lets npm do
-its own name encoding. npm's own URL for the github fragment's package is
+composes a registry URL: the probe has the package manager download the spec the
+fragment declares, with the argv `mcp-package-grammar.declared_packages` puts in
+each row (`host cache warm` downloads with the same one), and lets npm do its
+own name encoding. npm's own URL for the github fragment's package is
 `registry.npmjs.org/@modelcontextprotocol%2fserver-github`; the percent-encoded
 slash is precisely what a hand-composed URL gets wrong.
 
@@ -37,11 +38,9 @@ because npm is unreachable, slow, or having an outage.
 **Unreachable is not "resolves"** — `source_state.py`'s rule. A probe that could
 not answer yields an UNCHECKED finding carrying its reason, which is disclosed
 exactly like the others. It is never rounded into a pass, and a nonzero exit is
-never by itself read as "missing": a real package whose `--help` is unsupported
-would exit nonzero too, so only an unambiguous registry not-found signature
-condemns a declaration. That distinction is not theoretical — the first live run
-of this probe had `uvx workspace-mcp --help` exceed 120s on a real host, which a
-rc-only rule would have reported as a dead package.
+never by itself read as "missing": a download also fails when the network or the
+registry does, so only an unambiguous registry not-found signature condemns a
+declaration.
 """
 
 from __future__ import annotations
@@ -51,6 +50,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
+
+from .mcp_direct import installer_env
 
 if TYPE_CHECKING:  # pragma: no cover — typing only
     from .config import FleetConfig
@@ -63,10 +64,9 @@ MISSING = "missing"
 UNCHECKED = "unchecked"
 
 #: Per-package bound on the network probe. A probe that cannot answer inside it
-#: yields UNCHECKED, never MISSING. Generous rather than tight: the argv is the
-#: warm command, so a first probe of a real package pays a real download, and a
-#: timeout that routinely fired would fill the report with UNCHECKED noise and
-#: teach operators to ignore it.
+#: yields UNCHECKED, never MISSING. Generous rather than tight: the first probe
+#: of a real package pays a real download, and a timeout that routinely fired
+#: would fill the report with UNCHECKED noise and teach operators to ignore it.
 PROBE_TIMEOUT_S = int(os.environ.get("CLAUDLOBBY_MCP_PROBE_TIMEOUT_S") or 60)
 
 #: The flag that arms the network signal. Registered in `switches.py`; a
@@ -169,10 +169,12 @@ def _probe(argv: list[str]) -> tuple[str, str]:
     try:
         proc = subprocess.run(
             argv,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=PROBE_TIMEOUT_S,
             check=False,
+            env=installer_env(runtime),
         )
     except FileNotFoundError:
         return UNCHECKED, f"{runtime} is not installed on this host"

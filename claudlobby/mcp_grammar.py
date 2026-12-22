@@ -1,16 +1,17 @@
 """The package-side door onto the native MCP package grammar (#1577).
 
 **This module owns no grammar.** It asks the selected package's native copy —
-the same file `check-npx-cache.sh` execs — so the compositor and the health probe
-cannot disagree about which token of an MCP server's args names its package.
+the same file the connector launcher loads, for a server's start and for
+`check-npx-cache.sh` — so the package and the launcher cannot disagree about
+which token of an MCP server's args names its package.
 That disagreement is not hypothetical: the grammar was forked three ways and
 exactly one copy knew `uvx` existed, which is how a uvx MCP server came to be
 invisible to both the warm and the probe that gates it.
 
 It **refuses rather than falling back** (`env_tiers.py`'s rule). A local
 fallback grammar would BE the fourth copy, and it would be consulted exactly
-when the two had diverged — a compositor quietly writing a different answer
-from the one the probe reads is the failure mode, not a missing file.
+when the two had diverged — `host cache warm` quietly downloading a different
+package from the one a bot starts is the failure mode, not a missing file.
 """
 
 from __future__ import annotations
@@ -22,8 +23,8 @@ from .paths import load_lib_module
 if TYPE_CHECKING:
     from .paths import Paths
 
-#: The stdlib door. Standalone by design: bash execs the same file on hosts
-#: where the package may not be importable by whatever `python3` is on PATH.
+#: The stdlib door. Standalone by design: the launcher loads the same file on
+#: hosts where the package may not be importable by whatever `python3` is on PATH.
 GRAMMAR_FILENAME = "mcp-package-grammar.py"
 
 

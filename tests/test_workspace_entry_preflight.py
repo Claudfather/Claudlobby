@@ -90,6 +90,7 @@ def test_disabled_public_route_does_not_occupy_port(native):
 @pytest.mark.parametrize("version, expected", [
     ("1.104.7-tfb3b9b296-g0651cc45e", "ready"),
     ("1.106.4-t1a2b3c4d5-g6e7f8a9b0", "ready"),
+    ("1.106.6-1-t30c547a20-g232ccd588", "ready"),
     ("1.104.6-tfb3b9b296-g0651cc45e", "native_version_unqualified"),
     ("1.106.4-t1a2b3c4d5", "native_version_unqualified"),
     (None, "native_version_unqualified"),

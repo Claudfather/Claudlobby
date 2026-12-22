@@ -50,7 +50,6 @@
       "get_events",
       "manage_event",
       "list_calendars",
-      "create_calendar",
       "query_freebusy",
       "manage_focus_time",
       "manage_out_of_office",
@@ -59,7 +58,7 @@
   },
   "gws": {
     "command": "uvx",
-    "args": ["workspace-mcp", "--tools", "gmail", "calendar"],
+    "args": ["--from", "workspace-mcp==2.10.2", "workspace-mcp", "--tools", "gmail", "calendar"],
     "env": {
       "GOOGLE_OAUTH_CLIENT_ID": "${GOOGLE_OAUTH_CLIENT_ID}",
       "GOOGLE_OAUTH_CLIENT_SECRET": "${GOOGLE_OAUTH_CLIENT_SECRET}",
@@ -67,5 +66,6 @@
       "USER_GOOGLE_EMAIL": "${EMAIL}",
       "WORKSPACE_MCP_PORT": "${PORT}"
     }
-  }
+  },
+  "_resolve_as_of": "2026-12-19"
 }
