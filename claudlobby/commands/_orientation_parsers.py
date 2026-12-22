@@ -7,7 +7,7 @@ from ..command_result import execute
 
 
 # Accepted before a plain stop learns to let a step finish; until then the two do the same.
-_STOP_NOW = "Stop at once, even in the middle of a step"
+_STOP_NOW = "Stop at once, even in the middle of a step (a plain stop does the same today)"
 
 
 def _dispatch(args):

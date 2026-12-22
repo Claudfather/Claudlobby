@@ -132,11 +132,11 @@ the private check's policy, not flags to pass to `host job run`.
 
 1. Check selected supervision and session state with `claudlobby --fleet FLEET
    fleet reconcile` and `claudlobby --fleet FLEET fleet status`.
-2. Check the candidate bot for uncommitted WIP in its `projects/` checkouts,
+2. Pick an idle bot, check it for uncommitted WIP in its `projects/` checkouts,
    then run `claudlobby --fleet FLEET bot stop BOT --now`. This de-enrolls and
    stops the declared bot at once, even in the middle of a step, while retaining
-   its identity and directory; keepalive cannot restart it. Use `bot start BOT`
-   when ready to bring it back.
+   its identity and directory, so its memory is free when the command returns;
+   keepalive cannot restart it. Use `bot start BOT` when ready to bring it back.
    Permanent retirement is not yet supported: `bot remove` refuses, and the
    updater does not apply roster removals. Do not use a raw
    `systemctl --user stop` as a substitute for de-enrollment.
