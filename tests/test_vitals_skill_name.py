@@ -23,7 +23,8 @@ import pytest
 
 from claudlobby.plane.db import connect, db_path
 from tests.plane_fixtures import _stdlib_readers
-from tests.test_plane_keepalive_door import LIB, _replay_pending, _rig
+from tests.conftest import replay_staged
+from tests.test_plane_keepalive_door import LIB, _rig
 
 FLEET = "kfleet"
 SESSION = "s-3156"
@@ -66,7 +67,7 @@ def _rows(root: Path) -> list[dict]:
     tool_call row is committed within the wait."""
     deadline = time.monotonic() + 30
     while True:
-        _replay_pending(root)
+        replay_staged(root)
         n = 0
         if db_path(root).exists():
             try:
