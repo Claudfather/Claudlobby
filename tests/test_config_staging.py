@@ -961,7 +961,7 @@ def test_each_skill_link_beside_its_directory_resolves_in_a_bot_copy(staging_cas
             assert str(library / key) in plan.inputs
             checked.append(key)
     assert checked, "no skill links a file beside its own directory, so this checked nothing"
-    assert outside == [("bootstrap/SKILL.md", "../../../documentation/getting-started.md")] * 2, (
+    assert outside == [], (
         f"a link out of library/skills/ names nothing in a bot's copy (#2633): {outside}")
 
 
