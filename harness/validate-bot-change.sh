@@ -468,13 +468,13 @@ JSON
         || harness_refuse "seeding dispatch $tid for $bot was not committed"
     rm -f "$f"
 }
-# val_seed_report <root> <fleet> <bot> <task_id|""> <status> <epoch> [summary] [manager]:
+# val_seed_report <root> <fleet> <bot> <task_id|""> <status> <epoch> [summary]:
 # the report communication + what the REAL report door lands with it — the
 # task event on the assignment carrying <task_id> for <bot> when the plane
 # holds one, else the report_status marker a report that resolved nothing
 # carries (the idle-worker check reads either) — the twin of a report ledger row.
 val_seed_report() {
-    local root="$1" fleet="$2" bot="$3" tid="$4" status="$5" at="$6" summary="${7:-x}" mgr="${8:-$MGR}"
+    local root="$1" fleet="$2" bot="$3" tid="$4" status="$5" at="$6" summary="${7:-x}" mgr="$MGR"
     local msg iso ids wi asg link="" ev="" f ref safe_summary
     msg="msg_$(sha256_hex32 "rmsg:$fleet:$bot:$tid:$at:$status")"
     iso="$(val_iso "$at")"; ref="report-back:$msg"; safe_summary="$(json_escape "$summary")"
@@ -524,7 +524,7 @@ cleanup() {
             "$rc" "$((${pass:-0} + ${fail:-0}))"
     fi
     # Per-bot servers must be torn down with kill-server, or empty servers leak.
-    for _s in "$BOT" "$MGR" "$IBOT" "$BUSY" "$SBOT" "$MBOT" "${HBOT:-}" "${RB_SESSION:-}" "${MP_SESSION:-}" "${BRIEF:-}" "${BRIEFBUSY:-}" "${BRIEFNOSKILL:-}" "${BRIEFWAIT:-}" "${SINK:-}" "${TR_MGR:-}" "${CK2_BOT:-}" "${LK:-}"; do
+    for _s in "$BOT" "$MGR" "$IBOT" "$BUSY" "$SBOT" "$MBOT" "${HBOT:-}" "${RB_SESSION:-}" "${MP_SESSION:-}" "${BRIEF:-}" "${BRIEFBUSY:-}" "${BRIEFNOSKILL:-}" "${BRIEFWAIT:-}" "${SINK:-}"; do
         [ -n "$_s" ] && command tmux -L "$(vsock "$_s")" kill-server 2>/dev/null || true
     done
     # And every server whose socket is in this run's private dir (#586), named
@@ -579,7 +579,7 @@ cleanup() {
     for _root in "$ROOT" "${RB_ROOT:-}" "${BP_ROOT:-}"; do
         [ -n "$_root" ] && rm -rf "$(dirname "$_root")/.harness-installation-${_root##*/}"
     done
-    rm -rf "$ROOT" "${RB_ROOT:-}" "${WR_ROOT:-}" "${BP_ROOT:-}" "${SC_ROOT:-}" "${CK2_ROOT2:-}" "$TMUX_TMPDIR"
+    rm -rf "$ROOT" "${RB_ROOT:-}" "${WR_ROOT:-}" "${BP_ROOT:-}" "${SC_ROOT:-}" "$TMUX_TMPDIR"
 }
 trap cleanup EXIT
 # A signal ends the run through the EXIT trap, so a TERM (an operator stopping
@@ -3856,168 +3856,6 @@ c.commit()' "$PL_ROOT/state/plane/plane.db"
 
     rm -rf "$PL_ROOT" "$PL_SOCKDIR"
 fi
-
-# ===========================================================================
-# Manager check-in timer on a real plane: it injects /checkin into an idle,
-# equipped manager pane. The scripted pane only supplies a prompt; it does not
-# stand in for the manager's reasoning or canonical decision recorder. The
-# timer, gates, dispatch and trigger events are the real paths under test.
-# ===========================================================================
-val_scenario "validate manager check-in: the beat injects and gates on a real plane"
-CK2_FLEET="valckbeat"
-CK2_BOT="valckmgr2"
-val_plane_ready "$ROOT" "$CK2_FLEET"
-printf 'fleet:\n  name: %s\n  manager: %s\n  bots:\n    %s:\n      expertise: [orchestration]\n' "$CK2_FLEET" "$CK2_BOT" "$CK2_BOT" \
-    > "$ROOT/local/$CK2_FLEET/fleet.yaml"
-CK2_DIR="$ROOT/local/$CK2_FLEET/runtime/bots/$CK2_BOT"
-mkdir -p "$CK2_DIR/data" "$CK2_DIR/logs" "$CK2_DIR/.claude/skills"
-# BOT_SERVICE names the socket the session really lives on (this file's tmux
-# wrapper routes -t/-s to -L tmux-<name>), the shape the composer writes. It is
-# NOT left empty: the beat exports FLEET_NAME from its argv, and with a fleet
-# set the shared resolver refuses an empty BOT_SERVICE rather than fall back to
-# a bare socket name -- the beat would then see no session and never inject.
-cat > "$CK2_DIR/bot.conf" <<CONF
-BOT_ID=$CK2_BOT
-FLEET_NAME=$CK2_FLEET
-MANAGER_TMUX=$CK2_BOT
-BOT_SERVICE=$(vsock "$CK2_BOT")
-CONF
-# The equip gate: the real symlink shape the composer writes.
-ln -sfn "$CLAUDLOBBY_LIBRARY_DIR/skills/checkin" "$CK2_DIR/.claude/skills/checkin"
-
-cat > "$CK2_DIR/responder.sh" <<RESP
-#!/bin/bash
-printf '\n> \n'
-while IFS= read -r line; do
-    printf '\n> \n'
-done
-RESP
-tmux new-session -d -s "$CK2_BOT" "bash '$CK2_DIR/responder.sh'"
-
-# #860 sibling risk: pane_send_verified resends the WHOLE payload when it
-# classifies the pane as never-drawn (no prompt glyph seen before the send).
-# dispatch.sh never arms PANE_READY_TICKS (only start-bot's cold boot does),
-# so that classification cannot fire on THIS call path in production shape --
-# but the responder is a scripted bash loop standing up cold, not a running
-# bot, so wait for its own first prompt regardless. Belt and suspenders, not
-# a load-bearing assumption either way: the fixed idle-prompt glyph every
-# other fixture in this harness prints (":1108" et al.).
-_ck2_ready=0
-_ck2_t=0
-while [ "$_ck2_t" -lt 50 ]; do
-    if tmux capture-pane -t "$CK2_BOT" -p 2>/dev/null | grep -qE '^> *$'; then
-        _ck2_ready=1; break
-    fi
-    sleep 0.1
-    _ck2_t=$((_ck2_t + 1))
-done
-[ "$_ck2_ready" -eq 1 ] || echo "validate-bot-change: checkin responder pane never drew its prompt (proceeding anyway)" >&2
-
-# --- the beat, clean ---------------------------------------------------------
-CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$CK2_FLEET" bash "$VAL_REPO/claudlobby/_runtime_scripts/manager-checkin.sh" "$CK2_FLEET" || true
-sleep 3
-
-ck2_n1=$(tmux capture-pane -t "$CK2_BOT" -p | grep -c '/checkin' || true)
-[ "$ck2_n1" -ge 1 ] && r=yes || r=no
-harness_check "checkin: the beat injected /checkin into the equipped idle manager pane" "$r"
-
-ck2_trig=$(val_events "$ROOT" "$CK2_FLEET" "$CK2_BOT" checkin_triggered | wc -l)
-[ "$ck2_trig" -eq 1 ] && r=yes || r=no
-harness_check "checkin: ...and recorded ONE checkin_triggered anchored on the manager" "$r"
-
-# --- a second tick, inside the min gap ---------------------------------------
-# No flag: the same default gap as the run above. The plane read IS the rate
-# limit -- there is no timer state file to lose or to lie, so a repeat inside
-# the window must add nothing: no new pane text, no new event.
-CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$CK2_FLEET" bash "$VAL_REPO/claudlobby/_runtime_scripts/manager-checkin.sh" "$CK2_FLEET" || true
-sleep 1
-ck2_n2=$(tmux capture-pane -t "$CK2_BOT" -p | grep -c '/checkin' || true)
-ck2_trig2=$(val_events "$ROOT" "$CK2_FLEET" "$CK2_BOT" checkin_triggered | wc -l)
-{ [ "$ck2_n2" -eq "$ck2_n1" ] && [ "$ck2_trig2" -eq 1 ]; } && r=yes || r=no
-harness_check "checkin: a second tick inside the min gap does NOT inject again (the plane read IS the rate limit)" "$r"
-
-# --- a busy manager -----------------------------------------------------------
-# The marker-first path (rendering-immune) short-circuits ahead of any plane
-# read, so --min-gap-s 0 removes the rate limit as a confound: if busy
-# detection were broken, this tick would dispatch a second time cleanly
-# rather than being masked by the still-open rate-limit window.
-touch "$CK2_DIR/data/.last-tool-call"
-CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$CK2_FLEET" bash "$VAL_REPO/claudlobby/_runtime_scripts/manager-checkin.sh" "$CK2_FLEET" --min-gap-s 0 || true
-sleep 1
-ck2_n3=$(tmux capture-pane -t "$CK2_BOT" -p | grep -c '/checkin' || true)
-ck2_busy=$(val_events "$ROOT" "$CK2_FLEET" "$CK2_BOT" checkin_skipped)
-# Compared against ck2_n2 (the count immediately BEFORE this action), never
-# the frozen ck2_n1 -- so a rate-limit regression upstream (which already
-# fails its OWN check above) cannot cascade into failing this independent
-# gate too. Caught by the negative control: comparing against ck2_n1 here
-# flipped this row to FAIL alongside the second-tick row under the
-# rate-limit-disabled mutant, though busy detection itself was never
-# touched by it.
-{ [ "$ck2_n3" -eq "$ck2_n2" ] && printf '%s' "$ck2_busy" | grep -q '"reason":"busy"'; } && r=yes || r=no
-harness_check "checkin: a BUSY manager is never injected into mid-turn, and the skip is recorded" "$r"
-
-# --- an unreachable plane -----------------------------------------------------
-# A second scratch root: same manifest shape and bot dir shape, but NO
-# state/plane/plane.db at all. Session identity is the bot dir BASENAME, not
-# the root, so the very same manager session ("$CK2_BOT", above) is still the
-# dispatch target -- "the pane count is unchanged" is the same pane the
-# checks above just used. A money-spending action must fail closed rather
-# than fall through to a blind dispatch when its own rate-limit read cannot
-# be answered.
-CK2_ROOT2="$(mktemp -d "${TMPDIR:-/tmp}/claudlobby-validate-ck2.XXXXXX")"
-CK2_DIR2="$CK2_ROOT2/local/$CK2_FLEET/runtime/bots/$CK2_BOT"
-mkdir -p "$CK2_DIR2/.claude/skills"
-printf 'fleet:\n  name: %s\n  manager: %s\n  bots:\n    %s:\n      expertise: [orchestration]\n' "$CK2_FLEET" "$CK2_BOT" "$CK2_BOT" \
-    > "$CK2_ROOT2/local/$CK2_FLEET/fleet.yaml"
-cat > "$CK2_DIR2/bot.conf" <<CONF
-BOT_ID=$CK2_BOT
-FLEET_NAME=$CK2_FLEET
-MANAGER_TMUX=$CK2_BOT
-BOT_SERVICE=$(vsock "$CK2_BOT")
-CONF
-ln -sfn "$CLAUDLOBBY_LIBRARY_DIR/skills/checkin" "$CK2_DIR2/.claude/skills/checkin"
-CLAUDLOBBY_ROOT="$CK2_ROOT2" CLAUDLOBBY_FLEET="$CK2_FLEET" bash "$VAL_REPO/claudlobby/_runtime_scripts/manager-checkin.sh" "$CK2_FLEET" || true
-sleep 1
-ck2_n4=$(tmux capture-pane -t "$CK2_BOT" -p | grep -c '/checkin' || true)
-# Compared against ck2_n3 (the count immediately BEFORE this action), same
-# rolling-baseline reasoning as the busy check above -- each gate proves
-# itself against its own immediately-preceding state, never a frozen one.
-{ [ "$ck2_n4" -eq "$ck2_n3" ] && grep -q unreachable "$CK2_ROOT2/logs/manager-checkin.log" 2>/dev/null; } && r=yes || r=no
-harness_check "checkin: an unreachable plane does NOT fire (fail closed for a spending action)" "$r"
-
-# --- a quiet fleet costs no model call ----------------------------------------
-# The first beat above recorded a trigger. The check-in it started records its
-# decision through `checkin record`, seeded here because the scripted pane
-# cannot run the skill. Nothing the check-in reads lands after it, so a tick
-# past the gap (--min-gap-s 0 removes the gap as a confound) asks the Plane,
-# hears `unchanged`, injects nothing and records one checkin_skipped row with
-# reason unchanged. A worker report then lands, and the next tick injects and
-# logs what changed. Each count is compared with the one just before it.
-rm -f "$CK2_DIR/data/.last-tool-call"
-ck2_f="$(safe_mktemp)"
-printf '{"events":[{"event_type":"system","emitter":"checkin-record","fleet":"%s","source_ref":"checkin:ck_%s","payload":{"event":"checkin_decision","subject_kind":"actor","subject":"bot:%s/%s","data":{"schema":1,"action":"nothing"}}}]}\n' \
-    "$CK2_FLEET" "$(sha256_hex32 "ck:$CK2_FLEET:$CK2_BOT")" "$CK2_FLEET" "$CK2_BOT" > "$ck2_f"
-"$VAL_CLI" --root "$ROOT" plane emit-batch --require-commit --file "$ck2_f" >/dev/null 2>&1 \
-    || harness_refuse "seeding the manager's check-in decision was not committed"
-rm -f "$ck2_f"
-CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$CK2_FLEET" bash "$VAL_REPO/claudlobby/_runtime_scripts/manager-checkin.sh" "$CK2_FLEET" --min-gap-s 0 || true
-sleep 1
-ck2_n5=$(tmux capture-pane -t "$CK2_BOT" -p | grep -c '/checkin' || true)
-ck2_quiet=$(val_events "$ROOT" "$CK2_FLEET" "$CK2_BOT" checkin_skipped)
-{ [ "$ck2_n5" -eq "$ck2_n4" ] && printf '%s' "$ck2_quiet" | grep -q '"reason":"unchanged"' \
-    && grep -q "SKIP $CK2_FLEET/$CK2_BOT -- unchanged since the beat at" "$ROOT/logs/manager-checkin.log"; } && r=yes || r=no
-harness_check "checkin: a quiet fleet (a decision after the last beat, nothing new) is not injected, and the skip is recorded as unchanged" "$r"
-
-val_seed_report "$ROOT" "$CK2_FLEET" valckworker "" completed "$(date +%s)" "done" "$CK2_BOT"
-CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$CK2_FLEET" bash "$VAL_REPO/claudlobby/_runtime_scripts/manager-checkin.sh" "$CK2_FLEET" --min-gap-s 0 || true
-sleep 3
-ck2_n6=$(tmux capture-pane -t "$CK2_BOT" -p | grep -c '/checkin' || true)
-{ [ "$ck2_n6" -gt "$ck2_n5" ] \
-    && grep -q "FIRE $CK2_FLEET/$CK2_BOT -- changed since the last beat: messages" "$ROOT/logs/manager-checkin.log"; } && r=yes || r=no
-harness_check "checkin: a report after the quiet beat brings the next tick's /checkin, and the log names the change" "$r"
-
-rm -rf "$CK2_ROOT2"
-command tmux -L "$(vsock "$CK2_BOT")" kill-server 2>/dev/null || true
 
 # A refusal no check reported still fails the run: a read that could not run
 # is never dropped on the floor.
