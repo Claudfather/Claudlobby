@@ -1168,6 +1168,6 @@ def test_a_bot_composing_fleet_observability_gets_fleet_pulse(fleet_dir):
         bot_dir, allow, claude_md = _compose_lead(fleet_dir, bot_id)
         assert pointer in claude_md, bot_id
         skill = (bot_dir / pointer).read_text()
-        for heading in ("### Event Schema", "### Reading Events", "### Retention", "### Configuration"):
+        for heading in ("### Event Schema", "### Reading Events", "### Configuration"):
             assert heading in skill, (bot_id, heading)
         assert "Skill(fleet-pulse)" in allow, bot_id

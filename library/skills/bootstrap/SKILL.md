@@ -36,7 +36,7 @@ Ask the user:
 
 Use separate absolute paths for the managed installation and data root. Keep
 the initial authoring file private and outside the data root. Follow
-[Getting started](../../../documentation/getting-started.md) for the managed
+`documentation/getting-started.md` in the Claudlobby source checkout for the managed
 installation and first-fleet options. Use the packaged `fleet.yaml.seed` if the
 operator chooses Telegram and complete its placeholders. Use
 `fleet.yaml.example` as a field reference.
@@ -103,7 +103,7 @@ Patch `fleet.yaml` with the group chat ID, human Telegram ID, and timezone (if c
 ## Step 4: Prepare the first update and hand off to the operator
 
 Have the operator prepare the managed installation from their local shell
-using [Getting started](../../../documentation/getting-started.md). Ask for the
+using `documentation/getting-started.md` in the Claudlobby source checkout. Ask for the
 stable CLI path, prepared revision, exact data root and observed native
 installation directory. Keep the native domain on macOS with the setup
 evidence. Existing sealed hosts need the reviewed conversion described in the

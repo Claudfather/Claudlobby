@@ -12,13 +12,13 @@ Professional network management — ties together /emails, /contacts, and Linked
 
 | Tool | Purpose |
 |------|---------|
-| `mcp__claude_ai_Gmail__gmail_search_messages` | Scan emails |
-| `mcp__claude_ai_Gmail__gmail_read_message` | Read email content |
+| `mcp__claude_ai_Gmail__search_threads` | Scan emails |
+| `mcp__claude_ai_Gmail__get_message` | Read email content |
 | `mcp__notion__API-query-data-source` | Query contacts |
 | `mcp__notion__API-patch-page` | Update contacts |
 | `mcp__notion__API-post-page` | Add contacts |
 | `mcp__notion__API-retrieve-a-page` | Get contact details |
-| `mcp__notion__API-API-create-a-comment` | Post comment on contact page |
+| `mcp__notion__API-create-a-comment` | Post comment on contact page |
 
 ## Notion Database
 
@@ -32,19 +32,19 @@ Professional network management — ties together /emails, /contacts, and Linked
 Scan recent emails for network-relevant activity:
 
 ```
-mcp__claude_ai_Gmail__gmail_search_messages
-q: "label:LinkedIn OR label:LinkedIn-Jobs OR from:linkedin.com newer_than:3d"
+mcp__claude_ai_Gmail__search_threads
+query: "label:LinkedIn OR label:LinkedIn-Jobs OR from:linkedin.com newer_than:3d"
 maxResults: 30
 ```
 
 Also scan tagged/important inbound:
 ```
-q: "is:important newer_than:3d -from:github.com -from:vercel.com -category:promotions"
+query: "is:important newer_than:3d -from:github.com -from:vercel.com -category:promotions"
 ```
 
 Then run the **targeted LinkedIn recruiter pass** (Operation 7) — recruiter and InMail threads that a plain `from:linkedin.com` search buries under job-alert noise, and whose `from:` is a LinkedIn relay rather than the actual person:
 ```
-q: "(from:inmail-hit-reply@linkedin.com OR from:hit-reply@linkedin.com) newer_than:3d"
+query: "(from:inmail-hit-reply@linkedin.com OR from:hit-reply@linkedin.com) newer_than:3d"
 ```
 **Route this pass's results through Operation 7** (extract-by-name) — not the sender-match steps below — because the relay `from:` won't match a contact, so sender-matching silently fails on these.
 
@@ -111,8 +111,8 @@ Batch audit of Notion contacts against email history. Notion-first: starts from 
 
 2. **For each contact**, search BOTH email accounts in parallel:
    ```
-   Personal: mcp__claude_ai_Gmail__gmail_search_messages
-   q: "from:<email> OR to:<email>"
+   Personal: mcp__claude_ai_Gmail__search_threads
+   query: "from:<email> OR to:<email>"
 
    Work: mcp__gws-work__search_gmail_messages
    query: "from:<email> OR to:<email>"
@@ -169,8 +169,8 @@ Batch audit of Notion contacts against email history. Notion-first: starts from 
 
 When LinkedIn job alerts come in:
 ```
-mcp__claude_ai_Gmail__gmail_search_messages
-q: "from:jobalerts-noreply@linkedin.com newer_than:7d"
+mcp__claude_ai_Gmail__search_threads
+query: "from:jobalerts-noreply@linkedin.com newer_than:7d"
 ```
 
 For each job posting:
@@ -184,8 +184,8 @@ For each job posting:
 Recruiter and hiring-manager conversations that happen **on LinkedIn** still land in Gmail as relay notifications — but they slip past a naive scan for two reasons: the automated job-alert blasts drown them out, and the `from:` header is a LinkedIn relay, not the actual person. Give them a dedicated pass:
 
 ```
-mcp__claude_ai_Gmail__gmail_search_messages
-q: "(from:inmail-hit-reply@linkedin.com OR from:hit-reply@linkedin.com) newer_than:3d"
+mcp__claude_ai_Gmail__search_threads
+query: "(from:inmail-hit-reply@linkedin.com OR from:hit-reply@linkedin.com) newer_than:3d"
 maxResults: 25
 ```
 
