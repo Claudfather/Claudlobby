@@ -35,9 +35,12 @@ visible rather than merely documented.
 
 **Backout limitation:** the current Git updater refuses removal of an already declared native unit. Setting `enroll: false` alone does not stop an installed timer. Keep its original configuration and use an explicitly reviewed operator stop until unit removal is supported; do not treat a refused update as a completed backout.
 
-When you arm the job, compare the first few `vault.state` samples with
-`claudron sync --check --vault <path>` on the installed engine. The
-[offline rehearsal](#rehearsing-it) supplies the engine responses itself.
+When you arm the job, inspect the first few `vault.state` samples. If the
+installed engine has no `sync --check` flag, expect `unknown`. Otherwise
+the sample describes the vault **before** that sync. A later manual
+`claudron sync --check --vault <path>` can show a different state because
+the sync may have changed the vault. The [offline rehearsal](#rehearsing-it)
+supplies its own engine responses.
 
 ## Cadence
 
