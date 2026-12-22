@@ -88,7 +88,7 @@ claudlobby workstream list  # the fleet's workstream registry
 claudlobby workstream show ID  # one workstream
 claudlobby workstream <open|progress|renew|block|unblock|close|prune> ...  # change it; each takes --request-id
 claudlobby brief --bot <name> [--json] # one read door over fleet state for a bot
-claudlobby host cache warm  # pre-download npx + uvx MCP packages
+claudlobby host cache warm  # download what the MCP servers start from now; an update and a daily job also do
 claudlobby bot move <bot> --to <fleet> # refuses today: Git roster changes are not yet supported
 
 # A manager's acts on one open task (#1481), and the check-in
