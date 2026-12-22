@@ -1,6 +1,6 @@
 # Index: plans
 
-- [Boot admission and supervision consolidation](2026-09-20-boot-admission-and-supervision-consolidation-design.md) — IN PROGRESS: Supervision was consolidated, but the boot admission gate is not built. (status: approved)
+- [Boot admission and supervision consolidation](2026-09-20-boot-admission-and-supervision-consolidation-design.md) — IN PROGRESS: The supervisor adapter shipped, but the boot admission gate is not built. (status: approved)
 - [Boot admission and supervision consolidation — plan (epic)](2026-09-20-boot-admission-plan.md) — IN PROGRESS: The first PR shipped, the gate was parked and the third was superseded. (status: partially-completed)
 - [Codify the Rolling Code-Audit Sweep as a First-Class claudlobby Feature](2026-06-12-codify-rolling-code-audit-sweep.md) — IN PROGRESS: The sweep shipped, but the old sweep skills have not been removed. (status: partially-completed)
 - [Duplicate-preview pre-push guard — measurement, mechanism, and design proposal](2026-08-23-duplicate-preview-pre-push-guard.md) — PENDING: Only the spec is merged; no guard code exists.
