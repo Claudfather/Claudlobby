@@ -284,6 +284,36 @@ preflight() {
 
 # --------------------------------------------------------------------- prepare
 
+# prepare empties its tree directory before exporting into it, so it takes only
+# a path that does not exist yet, an empty directory, or a tree an earlier
+# prepare made. Those are listed in $STATE_DIR/trees by inode and resolved path,
+# so something else later put at the same path is not taken for the tree. A run
+# recorded before that list existed is known by run.env's tree_real.
+real_dir() { (CDPATH='' cd -P -- "$1" >/dev/null && pwd -P); }
+
+tree_id() { printf '%s %s\n' "$(ls -di "$1" | awk '{print $1}')" "$1"; }
+
+check_tree_dir() {
+    local dir="$1" real home_real
+    [ -n "$dir" ] || die "refusing an empty tree directory"
+    # `missing/../x` does not exist until mkdir -p runs, and then names x.
+    case "/$dir/" in */../*) die "refusing $dir: give the path without '..'" ;; esac
+    [ ! -L "${dir%/}" ] || die "refusing $dir: it is a symbolic link"
+    [ -e "$dir" ] || return 0
+    [ -d "$dir" ] || die "refusing $dir: it is not a directory"
+    real="$(real_dir "$dir")" || die "cannot read $dir"
+    home_real="$(real_dir "$HOME")" || die "cannot read the home directory"
+    [ "$real" != "/" ] || die "refusing $dir: it is the filesystem root"
+    [ "$real" != "$home_real" ] || die "refusing $dir: it is the home directory"
+    [ -n "$(ls -A "$dir")" ] || return 0
+    if [ -f "$STATE_DIR/trees" ]; then
+        grep -qxF -- "$(tree_id "$real")" "$STATE_DIR/trees" && return 0
+    elif grep -qxF -- "tree_real=$real" "$STATE_DIR/run.env" 2>/dev/null; then
+        return 0
+    fi
+    die "refusing $dir: it is not empty and this harness did not make it. Name a new or empty directory, or remove it yourself."
+}
+
 cmd_prepare() {
     local ref="HEAD" dir=""
     while [ $# -gt 0 ]; do
@@ -299,6 +329,7 @@ cmd_prepare() {
         local base="${TMPDIR:-/tmp}"
         dir="${base%/}/claudlobby-coldstart/tree"
     fi
+    check_tree_dir "$dir"
 
     git -C "$CLAUDLOBBY_SRC" rev-parse --verify "$ref" >/dev/null 2>&1 \
         || die "not a valid ref: $ref"
@@ -306,6 +337,11 @@ cmd_prepare() {
     preflight
 
     rm -rf "$dir"; mkdir -p "$dir"
+    # From here on the tree goes by its resolved path, which reap can delete
+    # from any working directory.
+    dir="$(real_dir "$dir")"
+    mkdir -p "$STATE_DIR"
+    tree_id "$dir" >> "$STATE_DIR/trees"
     # Export, never clone: a .git carries the commit messages that describe the
     # very defects the run is supposed to rediscover.
     git -C "$CLAUDLOBBY_SRC" archive "$ref" | tar -x -C "$dir"
@@ -320,12 +356,12 @@ cmd_prepare() {
     mkdir -p "$STATE_DIR"
     {
         printf 'ref=%s\n' "$(git -C "$CLAUDLOBBY_SRC" rev-parse "$ref")"
-        printf 'tree=%s\n' "$dir"
+        printf 'tree=%q\n' "$dir"
         # Recorded now, while the tree still exists: Claude Code keys its project
         # dir by the REALPATH, and transcript lookup has to keep working after
         # reap has deleted the tree — at which point pwd -P can no longer resolve.
-        printf 'tree_real=%s\n' "$(cd "$dir" && pwd -P)"
-        printf 'src=%s\n'  "$CLAUDLOBBY_SRC"
+        printf 'tree_real=%q\n' "$dir"
+        printf 'src=%q\n'  "$CLAUDLOBBY_SRC"
     } > "$STATE_DIR/run.env"
 
     say "exported $ref -> $dir ($(find "$dir" -type f | wc -l | tr -d ' ') files, no history)"

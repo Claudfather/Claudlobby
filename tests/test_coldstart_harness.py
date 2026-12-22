@@ -301,3 +301,95 @@ class TestStatusDoesNotTripTheErrorTrap:
         (host["state"] / "run.env").write_text(f"tree={tmp_path / 'gone-tree'}\n")
         r = _call(host, "cmd_status")
         assert "processes referencing the tree: 2" in r.stdout, r.stdout + r.stderr
+
+
+class TestPrepareOnlyEmptiesItsOwnTree:
+    """prepare deletes its tree directory before the export. Every path here is
+    under the test's own tmp_path, the stand-in home included, and git and sudo
+    are stand-ins."""
+
+    @pytest.fixture(autouse=True)
+    def stand_ins(self, tmp_path, host):
+        payload = tmp_path / "payload"
+        payload.mkdir()
+        (payload / "exported").write_text("x")
+        git = tmp_path / "bin" / "git"
+        git.write_text(
+            "#!/bin/bash\n"
+            'case "$3" in\n'
+            "    rev-parse) echo 0000000 ;;\n"
+            f'    archive) tar -cf - -C "{payload}" exported ;;\n'
+            "esac\n"
+        )
+        git.chmod(0o755)
+        sudo = tmp_path / "bin" / "sudo"
+        sudo.write_text("#!/bin/bash\nexit 1\n")
+        sudo.chmod(0o755)
+
+    @staticmethod
+    def _filled(path):
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "keep").write_text("kept")
+        return path
+
+    def _prepare(self, host, path):
+        return _call(host, 'cmd_prepare --dir "$1"', str(path))
+
+    def test_prepare_refuses_a_directory_it_did_not_make(self, host, tmp_path):
+        other = self._filled(tmp_path / "other")
+        for path in (other, f"{tmp_path}/missing/../other"):
+            r = self._prepare(host, path)
+            assert r.returncode != 0 and "refusing" in r.stderr, r.stderr
+            assert (other / "keep").read_text() == "kept"
+
+    def test_prepare_takes_its_own_tree_again_and_nothing_put_in_its_place(
+        self, host, tmp_path
+    ):
+        tree = tmp_path / "a tree"
+        for _ in range(2):
+            r = self._prepare(host, tree)
+            assert r.returncode == 0, r.stderr
+            assert (tree / "exported").is_file()
+        tree.rename(tmp_path / "moved")
+        self._filled(tree)
+        r = self._prepare(host, tree)
+        assert r.returncode != 0 and "did not make it" in r.stderr, r.stderr
+        assert (tree / "keep").is_file()
+
+    @pytest.mark.parametrize(
+        "which,reason",
+        [
+            ("empty", "empty tree directory"),
+            ("root", "filesystem root"),
+            ("home", "home directory"),
+            ("file", "not a directory"),
+            ("link", "symbolic link"),
+            ("dotdot", "without '..'"),
+        ],
+    )
+    def test_refused_paths(self, host, tmp_path, which, reason):
+        self._filled(host["home"])
+        (tmp_path / "file").write_text("x")
+        (tmp_path / "link").symlink_to(self._filled(tmp_path / "target"))
+        path = {
+            "empty": "",
+            "root": "/",
+            "home": f"{host['home']}/",
+            "file": str(tmp_path / "file"),
+            "link": str(tmp_path / "link"),
+            "dotdot": f"{tmp_path}/missing/../target",
+        }[which]
+        r = _call(host, 'check_tree_dir "$1"', path)
+        assert r.returncode != 0 and reason in r.stderr, r.stderr
+
+    def test_a_new_an_empty_and_an_earlier_runs_directory_are_accepted(
+        self, host, tmp_path
+    ):
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        last = self._filled(tmp_path / "last")
+        host["state"].mkdir()
+        (host["state"] / "run.env").write_text(f"tree_real={last.resolve()}\n")
+        for path in (tmp_path / "new", empty, last):
+            r = _call(host, 'check_tree_dir "$1"', str(path))
+            assert r.returncode == 0, (path, r.stderr)
