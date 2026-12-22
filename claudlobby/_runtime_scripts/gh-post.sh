@@ -11,12 +11,12 @@
 #
 # claudlobby/github_signature.py does the work: it applies the mention rule, signs
 # a post, records it on the Plane and runs gh. It works in a private folder made
-# here, named with this process's ID: it removes the folder's file `pending` once
-# gh has started, or once it has said why nothing can be sent. When it ends with
-# `pending` still there it failed first (a bug, a missing identity file, no
-# python3), and this file sends `argv` from the folder, with the same login, and
-# reports the failure once: one line for the bot and one script_error on the
-# Plane. The signer writes `argv` with its copy of each text it has read, and
+# here, named with this process's ID: it renames the folder's file `pending`
+# just before gh starts (back, if gh cannot start), or removes it once it has
+# said why nothing can be sent. When it ends with `pending` still there it never
+# started gh (a bug, a missing identity file, no python3), and this file sends
+# `argv` from the folder, with the same login, and reports the failure once: one
+# line for the bot and one script_error on the Plane. The signer writes `argv` with its copy of each text it has read, and
 # removes it while a text that can be read only once (standard input, a pipe,
 # <(…), a FIFO) has no whole copy; then nothing is sent, and this says why.
 #
@@ -43,7 +43,8 @@ _report() { # <exit code> <message>: one script_error, in the background, holdin
 for _old in "$_tmp"/gh-post.*.*; do
     _pid="${_old##*/gh-post.}" && _pid="${_pid%%.*}"
     case "$_pid" in "" | *[!0-9]*) continue ;; esac
-    kill -0 "$_pid" 2>/dev/null || rm -rf "$_old" 2>/dev/null
+    # Only a process that is gone: one this shell may not signal is still running.
+    case "$(LC_ALL=C kill -0 "$_pid" 2>&1)" in *"No such process"*) rm -rf "$_old" 2>/dev/null ;; esac
 done
 
 if ! { _dir="$(mktemp -d "$_tmp/gh-post.$$.XXXXXX")" && : >"$_dir/pending" &&

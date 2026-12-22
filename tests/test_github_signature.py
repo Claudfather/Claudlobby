@@ -453,6 +453,22 @@ def test_when_the_signer_crashes_the_post_goes_out_as_given_and_is_reported_once
     assert len([c for c in bot.calls() if "create" in c["args"]]) == 1
 
 
+GH_STARTS = "                             stdout=subprocess.PIPE if link else None, close_fds=False)\n"
+
+
+@pytest.mark.parametrize("old, new, code, said", [
+    (GH_STARTS, GH_STARTS + "    p.wait()\n    os.kill(os.getpid(), 9)\n", 137, ""),
+    ("        p = subprocess.Popen([gh, *args]", "        p = subprocess.Popen(['/no/gh', *args]", 0,
+     "gh: the signer failed"),
+], ids=["killed once gh has started", "gh cannot start"])
+def test_a_post_goes_out_once_whenever_the_signer_ends(tmp_path, plane, old, new, code, said):
+    """Killed after gh started, the command is not sent again; when gh cannot start, it is."""
+    bot = Bot(tmp_path, plane.env, native=broken_native(tmp_path, old, new))
+    p = bot.gh("issue", "create", "-t", "T", "-b", "x")
+    assert p.returncode == code and said in p.stderr, p.stderr
+    assert len(bot.posts()) == 1 and len([c for c in bot.calls() if "create" in c["args"]]) == 1
+
+
 def test_without_its_identity_file_the_post_still_goes_out(bot):
     (bot.dir / "tools" / comp.GITHUB_SIGNATURE_FILENAME).unlink()
     assert bot.gh("issue", "create", "-t", "T", "-b", "x").returncode == 0
@@ -768,6 +784,22 @@ def test_a_files_path_and_contents_in_a_mutation_are_never_rewritten(bot):
     assert (typed["path"], typed["headline"]) == ("src/@types/z.d.ts", "for `w1`")
 
 
+def test_a_path_or_a_branch_in_a_mutation_is_never_rewritten(bot):
+    """Outside the text fields, a string with a ``/`` and no space is a path or a branch."""
+    query = ('mutation($p: String!, $input: CreateCommitOnBranchInput!) { a: x(input: {path: $p, note: "@w1"}) '
+             '{ y } b: createCommitOnBranch(input: {branch: {branchName: "feature/@w1-fix"}}) { commit { url } } }')
+    variables = {"input": {"branch": {"branchName": "feature/@w1"}, "message": {"headline": "for @w1"}}}
+    (bot.work / "c.json").write_text(json.dumps({"query": query, "variables": variables}))
+    assert bot.sh("gh api graphql --input c.json").returncode == 0
+    p = bot.sh('gh api graphql -f query="$Q" -f p=src/@types/x.d.ts -f body="see src/@w1"', Q=query)
+    assert p.returncode == 0, p.stderr
+    whole, typed = bot.received()[-2:]
+    for got in (whole["query"], typed["query"]):
+        assert 'branchName: "feature/@w1-fix"' in got and 'note: "`w1`"' in got, got
+    assert whole["variables"]["input"] == {"branch": {"branchName": "feature/@w1"}, "message": {"headline": "for `w1`"}}
+    assert (typed["p"], typed["body"]) == ("src/@types/x.d.ts", "see src/`w1`")
+
+
 # --- a copy that cannot be written ------------------------------------------------------------------
 # With a file-size limit the signer's copy of a long text fails. It still holds the text, so gh
 # gets the file again when it can be read again, or the text on standard input from memory.
@@ -821,9 +853,11 @@ def test_a_folder_left_by_a_run_that_was_killed_is_removed(bot, tmp_path):
     gone.wait()
     (spare / f"gh-post.{gone.pid}.abcdef").mkdir()
     (spare / f"gh-post.{gone.pid}.abcdef" / "copy").write_text("a text it read")
-    (spare / f"gh-post.{os.getpid()}.ghijkl").mkdir()
+    alive = [f"gh-post.{os.getpid()}.ghijkl", "gh-post.1.mnopqr"]  # this test's, and one it may not signal
+    for name in alive:
+        (spare / name).mkdir()
     assert bot.gh("issue", "create", "-t", "T", "-b", "x", TMPDIR=spare).returncode == 0
-    assert sorted(f.name for f in spare.iterdir()) == [f"gh-post.{os.getpid()}.ghijkl"]
+    assert sorted(f.name for f in spare.iterdir()) == sorted(alive)
 
 
 @pytest.mark.parametrize("fd", [3, 5])

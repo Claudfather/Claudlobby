@@ -142,6 +142,14 @@ def with_signature(text: str, signature: str) -> str:
 # --- the mention rule ---------------------------------------------------------------------
 
 
+def _kept(key: str | None, text: str) -> bool:
+    """What a GraphQL mutation sends that the mention rule leaves alone: a file's path or
+    contents, and outside the text fields a string with a ``/`` and no space (a path
+    given in a variable, a branch)."""
+    name = (re.findall(r"[A-Za-z_]+", key or "") or [""])[-1].lower()
+    return name in _KEEP or name not in _RULES.FIELDS and "/" in text and not re.search(r"\s", text)
+
+
 class Mentions:
     """The mention rule, with the lists its hook reads. Without the list of bot names
     every handle off the allowlist is still rewritten, and the missing list is
@@ -171,14 +179,14 @@ class Mentions:
         """A GraphQL document with the rule applied inside its strings when it is a
         mutation: what a mutation posts is in them, and a directive such as
         ``@include`` is outside them. A string is read with its escapes, as GitHub
-        reads it; one given to ``path`` or ``contents`` stays as it is."""
+        reads it; one it keeps (``_kept``) stays as it is."""
         if not self.is_mutation(query):
             return query
 
         def one(m: re.Match) -> str:
             given = m.group(2)
-            if given is None or m.group(1) in _KEEP:
-                return m.group(0)  # a comment, or a file's path or contents
+            if given is None or _kept(m.group(1), given):
+                return m.group(0)  # a comment, a path, a branch, or a file's contents
             if given.startswith('"""'):
                 new = f'"""{self(given[3:-3])}"""'
             else:
@@ -193,12 +201,10 @@ class Mentions:
         return _GRAPHQL_TEXT.sub(one, query)
 
     def strings(self, value, key: str = ""):
-        """A decoded JSON value with the rule applied to every string in it, but under
-        ``path`` or ``contents``."""
-        if key in _KEEP:
-            return value
+        """A decoded JSON value with the rule applied to every string in it that it does
+        not keep."""
         if isinstance(value, str):
-            return self(value)
+            return value if _kept(key, value) else self(value)
         if isinstance(value, list):
             return [self.strings(v, key) for v in value]
         return {k: self.strings(v, k) for k, v in value.items()} if isinstance(value, dict) else value
@@ -260,14 +266,11 @@ class Sources:
         """A new file in the folder that holds ``data`` whole."""
         fd, path = tempfile.mkstemp(dir=self.folder)
         try:
-            view = memoryview(data)
-            while view:
-                view = view[os.write(fd, view) :]
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
         except OSError:
             os.unlink(path)
             raise
-        finally:
-            os.close(fd)
         return path
 
     def _publish(self) -> None:
@@ -284,10 +287,7 @@ class Sources:
             pass
 
     def _forget(self) -> None:
-        try:
-            os.unlink(os.path.join(self.folder, "argv"))
-        except FileNotFoundError:
-            pass
+        _remove(os.path.join(self.folder, "argv"))
 
     def args(self, changes: dict | None = None, add: list[str] = ()) -> list[str]:
         """The command with what gh reads in place of each source, and these values too."""
@@ -496,7 +496,10 @@ class Post:
         m, changes = self.mentions, {}
         body = self.final_body()
         for t in self.texts:
-            new = body if t is self.body else m.graphql(t.text) if t.key == "query" else m(t.text)
+            if t is self.body or t.key == "query":
+                new = body if t is self.body else m.graphql(t.text)
+            else:
+                new = t.text if t.field and _kept(t.key, t.text) else m(t.text)
             if new != t.text and t.read:
                 self.sources.put(t.flag, new.encode(), t.key if t.field else None)
             elif new != t.text:
@@ -610,10 +613,9 @@ def _say(line: str) -> None:
     print(f"gh: {line}", file=sys.stderr, flush=True)
 
 
-def _decided(folder: str) -> None:
-    """Tell gh-post.sh not to send the command itself: gh has started, or nothing can be sent."""
+def _remove(path: str) -> None:
     try:
-        os.unlink(os.path.join(folder, "pending"))
+        os.unlink(path)
     except FileNotFoundError:
         pass
 
@@ -621,10 +623,17 @@ def _decided(folder: str) -> None:
 def _run(gh: str, args: list[str], feed: bytes | None, link: bool, folder: str) -> tuple[int, bytes]:
     """Run gh, with ``feed`` on its standard input when a text comes from memory, and
     its standard output read only when the record needs the link it prints. It gets
-    every descriptor the bot's command gave it."""
-    p = subprocess.Popen([gh, *args], stdin=None if feed is None else subprocess.PIPE,
-                         stdout=subprocess.PIPE if link else None, close_fds=False)
-    _decided(folder)
+    every descriptor the bot's command gave it. gh-post.sh sends the command itself
+    only while ``pending`` is there, so it goes before gh starts, and is back if gh
+    cannot start."""
+    pending, started = os.path.join(folder, "pending"), os.path.join(folder, "started")
+    os.rename(pending, started)
+    try:
+        p = subprocess.Popen([gh, *args], stdin=None if feed is None else subprocess.PIPE,
+                             stdout=subprocess.PIPE if link else None, close_fds=False)
+    except OSError:
+        os.rename(started, pending)
+        raise
     reply = p.communicate(feed)[0] or b""
     if link:
         sys.stdout.buffer.write(reply)
@@ -653,7 +662,7 @@ def _main(gh: str, identity: str, folder: str, *args: str) -> int:
         sent, why, typed = post.sources.args(), str(exc), True
     except Lost as exc:
         _say(f"nothing was sent: {exc}")
-        _decided(folder)
+        _remove(os.path.join(folder, "pending"))  # gh-post.sh sends nothing either
         return 1
     if post.kind:
         problem = _record([_event("github_post", who, post.data(), f"ev_{post.hex}")], waits=True)

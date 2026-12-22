@@ -407,7 +407,8 @@ as "manager" (the bot `fleet.manager` names) or "worker". It changes no routing 
 on its PATH, and keeps the login it would have without it (an App bot mints its App's token
 per call). What the bot sends with `gh` gets the mention rule: a title, a body, a comment
 given to `close` or `reopen`, a merge or revert message, release notes, `gh api` fields, an
-`--input` document and the strings of a GraphQL mutation (but a file's `path` and `contents`),
+`--input` document and the strings of a GraphQL mutation (but a file's `path` and `contents`,
+and outside the text fields a string with a `/` and no space, such as a branch),
 read from the command, a file, standard input, `<(…)` or a FIFO. A source read once is not
 read again: `gh` gets the text the wrapper read, changed or not, from a private copy; the
 author's file is never changed. When the copy cannot be written (a full disk), `gh` reads a
