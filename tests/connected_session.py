@@ -121,6 +121,19 @@ async def raw_http(app, path, *, headers, method="POST", chunks=None, receive=No
     return messages
 
 
+def answered_unread(app, path, headers):
+    """The status of a request that must be answered before its body is read."""
+    asked = []
+
+    async def receive():
+        asked.append(path)
+        return {"type": "http.disconnect"}
+
+    messages = asyncio.run(raw_http(app, path, headers=headers, receive=receive))
+    assert not asked, "the body was read"
+    return next(m["status"] for m in messages if m["type"] == "http.response.start")
+
+
 def raw_action(app, action, token, body):
     """`raw_http` for one action, carrying the website's headers."""
     host = ("Host", HOST.removeprefix("https://"))
