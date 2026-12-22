@@ -25,7 +25,7 @@ from .owner_connected import OwnerConnected
 from .owner_source import source_host_uid, fresh_owner_setup
 
 PLAN_SECONDS = 600
-#: The most a browser accepts as one setup answer (the pane's own bound, ui/browser-owner-transport.js).
+#: The most a browser accepts as one setup answer; the website's transport must hold the same bound.
 SETUP_ANSWER_BYTES=131072
 #: What a unit keeps in the plan a person is shown. A unit's environment and admission are the
 #: computer's own working data: most of a plan's bytes, and nothing a person reads. With them a real
