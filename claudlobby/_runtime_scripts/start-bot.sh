@@ -689,9 +689,10 @@ fi
 # INDEPENDENT tmux-dispatch path. start-bot does NOT bounce — keepalive owns the
 # heal ladder (Fork F1=b). No second wait for the poller here: a slow host raises
 # poll 1's RC_READY_TIMEOUT_S (which owns that wait), and this verify checks it
-# once (0). The one wait it can add is for Claude Code's channel decision
-# (CHANNEL_DECISION_WAIT_S, #2423), which follows the server's connect by a
-# fraction of a second and is normally on disk long before this runs.
+# once (0). The one wait it can add is for this session's channel log and Claude
+# Code's decision in it (CHANNEL_DECISION_WAIT_S, #2423). The log can come after
+# the poller, and the decision follows the server's connect by a fraction of a
+# second; a session whose log never comes takes the whole wait.
 _bridge_out="$(bridge_bringup_verify "$BOT_DIR" "$(dirname "$BOT_DIR")" 0 "$_session_pid")"
 # The channel verdicts carry their detail after a tab (#2423).
 IFS=$'\t' read -r _bridge_verdict _bridge_detail <<<"$_bridge_out"

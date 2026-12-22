@@ -32,7 +32,8 @@ Mini's) is deferred until the Pi's SSD fix.
 
 ## The families
 
-Ten tables, one per family, all sharing the common envelope (`origin`
+Ten tables, listed below. Seven of them (all but `identity_registry`,
+`ingest_ledger` and `comms_fts`) share the common envelope (`origin`
 live|legacy, `import_batch`, `confidence`, `source_ref`, `ingest_seq` — the
 ordering authority — plus host/fleet uids, `occurred_at`/`observed_at`/
 `ingested_at`, correlation and trace ids). The vocabularies are CLOSED enums
@@ -45,12 +46,16 @@ unknown token is a `ContractViolation`, never a silently stored string.
 | `work_items` | a unit of work | created by a dispatch, linked from its assignment and communication |
 | `assignments` | work assigned to a bot with a deadline | `expected_by`; `source_ref = dispatch-log:<task_id>` (or `dispatch-log:sha:<content key>` for an id-less dispatch) is the legacy join key |
 | `workstreams` | the per-fleet workstream registry's plane twin | `claudlobby workstream` mutations record its construct and verb events |
-| `events` | everything that happens TO a construct | `kind` = task (22 tokens, `TASK_EVENTS`: progress, completed, failed, returned_blocked, cancelled, superseded, reassigned, expired …, plus the task loop's two HUMAN acts — `escalated` (a manager raises the task for human guidance; NON-terminal, so the task stays open while the human decides) and `nudged` (the operator asks the manager to act) — each carrying its text in the detail (`question` / `reason`, CONTENT-capped) and the person in `by`), transmission (send_attempted, pane_submitted, carrier_queued, carrier_accepted, recipient_acknowledged, failed, duplicate_suppressed, unknown — `ATTEMPT_STATES`), workstream, system (registry-stamped severity; a DIAGNOSTIC cap of 16 KB on `detail`, `detail_truncated` when it hit) |
-| `identity_registry` | aliases → uids | kinds host, vault, fleet, actor, bot_instance, session; provisional actors until a registry keyframe confirms them |
+| `events` | everything that happens TO a construct | `kind` = task (22 tokens, `TASK_EVENTS`: progress, completed, failed, returned_blocked, cancelled, superseded, reassigned, expired …, plus the task loop's two HUMAN acts — `escalated` (a manager raises the task for human guidance; NON-terminal, so the task stays open while the human decides) and `nudged` (the operator asks the manager to act) — each carrying its text in the detail (`question` / `reason`, CONTENT-capped) and the person in `by`), transmission (send_attempted, pane_submitted, carrier_queued, carrier_accepted, recipient_acknowledged, failed, duplicate_suppressed, unknown, received (the receiving session's own proof of what arrived) — `ATTEMPT_STATES`), declaration (`revision_seen`, `scan_completed`), workstream, system (registry-stamped severity; a DIAGNOSTIC cap of 16 KB on `detail`, `detail_truncated` when it hit) |
+| `identity_registry` | aliases → uids | kinds host, vault, fleet, actor, bot_instance, session, project, library_item; provisional actors until a registry keyframe confirms them |
 | `registry_snapshots` | entity keyframes × observed change | the SCD partition is (host, entity type, entity uid); `payload_hash` gates the write; a tombstone is the one stored operation |
 | `metric_samples` | numeric time series | names from the `METRIC_NAMES` registry (`bot.heartbeat`, `host.load`, …); retention 30 days (`plane prune`) |
 | `ingest_ledger` | one row per accepted batch | the dedupe horizon; the view's SSE cursor reads it |
 | `comms_fts` | FTS over the channel | only permitted content (capture policy) |
+
+Migration 0012 adds `prune_watermarks`, retention's bookkeeping: it records how
+far each family has been pruned, so a replay of a pruned event is not read as
+corruption.
 
 `ingest_seq` orders everything; `occurred_at` is when the fact happened.
 Derivations never write a table: status, attention, open sets, presence and
@@ -64,7 +69,8 @@ Names are aliases; uids are truth. `bot:<fleet>/<name>` resolves to an actor
 uid (and to a `bot_instance` uid per spawn); `fleet:<name>`, `host:<name>` and
 `session` uids likewise. Resolution mints lazily at ingest, so the first
 message from a bot the registry has not seen creates a PROVISIONAL actor that
-the next activation's registry scan confirms or tombstones; `plane doctor`
+a registry keyframe confirms (the scan runs at first-team set-up; an ordinary
+update records none, see the doors table below); `plane doctor`
 counts the provisional ones. Session uids are transcript-stable
 (`sess_` + sha256 of the platform session id — the bash copy retired with the SessionStart hook (#2145 P3); another agent CLI derives in Python only, through `ids.session_alias(id, agent_cli)` (#2145 F2)).
 
@@ -157,8 +163,8 @@ bot/timer environment selectors. It accepts an exact recipient UID from that
 fleet, never an alias supplied as the sender or an OS-account fallback. The
 caller must register the intended human identity separately before local approval.
 
-The send holds canonical runtime mutation admission and calls the extracted
-`commands/message_write.py:deliver_bound_message` workflow. CLI and internal
+The send holds canonical runtime mutation admission and calls the shared
+`application_messages.py:deliver_bound_message` workflow. CLI and internal
 owner sends therefore share request UUID conflict handling, recording, native
 delivery, first-attempt held-box repair and receiver byte-integrity proof. A
 strict owner replay inspects the retained outcome without native sends or Enter
@@ -463,8 +469,8 @@ uses literal arguments, not shell expansion; `script` is fixed to the sealed CLI
 Missing required configuration refuses planning. Without the `plane-ui` release
 extra no unit is composed, as reported by the switch table.
 
-Stage and inspect a normal configuration plan, stop the foreground server with
-Ctrl-C, then activate that plan through the existing operator CLI. This is an
+Stop the foreground server with Ctrl-C, then apply the setting with
+`host update apply FULL_COMMIT` through the existing operator CLI. This is an
 explicit handover after the computer is started or after first-team setup, not
 a second server during guided launch. A foreground collision refuses activation before pausing the fleet.
 Upgrades quiesce an already-managed owner service through the normal producer
@@ -631,11 +637,12 @@ it restarts. Historic mutable-install runs could require a separate bounce;
 they are not instructions to pull over the managed installation.
 
 **Where the loop shows.** Not `plane doctor`: a newer db makes every
-migrating door REFUSE at 4 through `_guarded` *before* a single rung prints,
+door that reads the schema refuses at 4 *before* a single rung prints,
 so its schema rung is unreachable in exactly this condition. What an operator
-gets is (a) the `REFUSED — plane.db user_version=N is newer than this code
-(supports <=M)` line any migrating door prints (`plane status`, `plane
-doctor`), which names both numbers, and (b) the daemon's own exit line, once
+gets is (a) the refusal such a door prints: `plane status` names both numbers
+(`Plane status refused: plane.db user_version=N is newer than this code
+(supports <=M)`), while `plane doctor` says only `Plane storage is newer than
+this release`; and (b) the daemon's own exit line, once
 per relaunch, in `<root>/state/plane-daemon.log` (launchd, appended by the
 composed plist) or the journal (systemd, `journalctl --user -u
 claudlobby-plane-daemon`). Nothing records it on the plane — a process that
@@ -755,11 +762,12 @@ bookkeeping surface to reconcile.
    watchdog and the re-check have a clock.
 2. **The manager can end a row without a report.** `claudlobby --json task
    withdraw TASK_ID --reason "…" --request-id UUID` closes canonical work
-   (`cancelled`, terminal for every reader); a
-   re-dispatch with `--supersedes` retires it and opens the replacement.
+   (`cancelled`, terminal for every reader);
+   `task reassign TASK_ID --bot NAME --reason "…" --request-id UUID` closes
+   the current assignment (`reassigned`) and routes its successor.
 3. **The manager can ask you a question about a task** — `claudlobby --json task
    escalate TASK_ID --question "…" --request-id UUID` — and the work STAYS OPEN while you decide, and is EXEMPT from the
-   re-check timer below (item 5) once assigned: it is the human's to answer, not the
+   re-check timer below (item 5): it is the human's to answer, not the
    manager's to be nagged about (the M-B fold's F5). Queued work can be escalated too. Each recorded raise is paged
    to the fleet's Telegram chat exactly ONCE, by fleet-pulse, as
    `NEEDS YOU (<fleet>): task <id> escalated by <manager>: <question>`, keyed
@@ -768,7 +776,7 @@ bookkeeping surface to reconcile.
    fleets, so a single shared marker directory let one fleet's forget-loop
    erase another's markers and re-page its whole backlog). The page is keyed
    by the raise, not by a clock: it goes quiet when a later task act clears the raise
-   (progress, a report, a withdrawal, a supersede) and speaks again if the
+   (progress, a report, a withdrawal, a reassignment) and speaks again if the
    manager raises the row afresh. A nudge does not clear it.
 4. **You can poke open work** — `claudlobby --json task nudge TASK_ID
    --reason "why" --request-id UUID` records the nudge and asks the selected
@@ -777,10 +785,11 @@ bookkeeping surface to reconcile.
 5. **The clock pokes for you.** Where a fleet arms `task-recheck`, every 6h
    each manager gets ONE message listing their rows past deadline or older
    than 48h — id, title (clipped to ~80 chars, the fold's F6: the id already
-   carries the row's full identity), assignee, age, deadline, last progress,
-   and whether anyone nudged it — with the four verbs and their exact
-   commands, and is asked to report what it did per row. An escalated row is
-   never named (item 3); a "waiting on the human: N row(s)" footer names the
+   carries the row's full identity), assignment and worker (or queued,
+   unassigned) and any deadline — and is asked to read each with `task show`
+   and record a decision or progress. A person's assignment is due only on its
+   own deadline, never on age (#2011). An escalated row is
+   never named (item 3); an "N escalated and waiting on the human" footer gives the
    count where a digest is already going out for other reasons. A row already
    named inside the repeat window (24h) is skipped, and that skip is a PLANE
    READ: the ask itself is recorded per row, stamped
@@ -792,14 +801,11 @@ bookkeeping surface to reconcile.
    window; an uncertain attempt or missing readable receipt holds them for
    inspection rather than implying delivery. Replaying the same request UUID
    never sends again.
-6. **The same list by hand.** `claudlobby brief --bot <manager>` renders, under
-   its own `dispatched` heading, the rows the manager assigned that are still
-   open, with those facts, and prints the same four verbs once under that
-   heading — the fold's F2: this used to be described here as the bot's own
-   `open`/`overdue` rows (the ASSIGNEE's axis), which is a different question
-   and read empty for a manager holding no work of its own. A bot's own
-   open/overdue rows, if it also carries work as a worker, are the separate
-   `open`/`overdue` headings in the same brief.
+6. **The open work by hand.** `claudlobby brief --bot <manager>` lists under
+   `WORK` the fleet's open tasks (`fleet intake`; the text shows the oldest 10,
+   `--json` all of them), with each assignment's ID, due time and attention
+   status; a worker's brief lists only the tasks assigned to it. The section
+   names the `task show`, `assignment show` and `fleet inbox` commands.
 
 The re-check is deliberately a COMMUNICATION and never a task: an id'd
 re-check would open a row nobody closes, which is the defect the loop exists
@@ -826,11 +832,11 @@ the walk in `documentation/plans/2026-09-02-plane-cutover-f18-design-walk.md`.
 ## Operations
 
 **Switches — what is on, what is opt-in, how to turn a door off.** Since the
-defaults flip (chunk N) **every plane door ships ON**, under the estate rule: a
+defaults flip (chunk N) **every recording and reading plane door ships ON** (the private `plane-owner` server apart), under the estate rule: a
 job or door is on by default unless it deletes data, spends money, mutates
 operator source, or sends outbound to people at scale. Nothing a plane door
-does is any of those — it records, it reads, and its one DELETE is family-scoped
-metric-sample retention.
+does is any of those — it records, it reads, and the one DELETE that ships on is
+family-scoped metric-sample retention.
 
 <!-- BEGIN GENERATED: switches -->
 <!-- Generated from claudlobby/switches.py — do not hand-edit. Regenerate: claudlobby host doctor --switches --markdown -->
@@ -852,9 +858,11 @@ metric-sample retention.
 
 <!-- END GENERATED: switches -->
 
-Every plane door itself still ships on; the one opt-in row above is a
-spending job that merely reports through the plane, not a plane door
-declining to record. `claudlobby plane doctor` prints this table
+Every plane door that records or reads still ships on, apart from the private
+`plane-owner` server. The opt-in rows above are
+not such doors declining to record: `manager-checkin` is a spending job that
+merely reports through the plane, `plane-owner` is the private owner server, and
+`plane-prune-system-events` deletes rows. `claudlobby plane doctor` prints this table
 with each row's live state and the tier that set it — for the fleet it was
 given; without a `--fleet` the fleet-scoped rows read `unknown` and say so
 rather than reporting a scope nobody read. `claudlobby host doctor --switches`
@@ -882,13 +890,15 @@ is the one definition of what a flag value means; the registry of switches is
 `claudlobby/switches.py`, and every surface above derives from it.
 
 **Migrations** — `claudlobby/plane/migrations/NNNN_*.sql`, `user_version`-gated
-(`migrations.py`); `migration apply` owns initialization and schema changes.
+(`migrations.py`). The managed set-up initializes a new database; a Git update
+refuses a target that needs a different SQL schema, and no public command
+migrates an existing one (`update_operation.py`).
 The daemon, normal writers and Plane diagnostics require a prepared schema;
 they do not migrate as a side effect. The early migration history is:
 0001 kernel · 0002 task-status index · 0003/0004
 the fleet room · 0005 FTS · 0006 the registry lane · 0007 `assignments(source_ref)`
 (the legacy join) · 0008 `events(actor_uid, occurred_at)` (progress grace, the
-resolver's guard) · 0009 `events(fleet_uid, occurred_at) WHERE kind='system'` (Phase B: the fleet-events readers and the escalation window) · 0010 the task vocabulary widened for `escalated` and `nudged` (chunk M-A). A newer db refuses older code (rc 4), never downgrades — and a refusing *daemon* exits so its supervisor relaunches it on the current install (#1485, the write-spine section above). **0010 is the estate's first table REBUILD** — SQLite cannot ALTER a CHECK, so widening the task-event list means the documented 12-step copy of `events`, paid by explicit migration before activating the upgraded writers (it needs the table's size again in free space while it runs — and on a WAL database that means the WAL's copy TOO: an 80 MB plane whose `events` is 67 MB needs ~67 MB of WAL on top of the new table's ~67 MB, so a host at 90% full passes the naive check and fails the real one). It also holds the write lock for SECONDS rather than the milliseconds every earlier migration took, which is long enough for a second migrator's `BEGIN IMMEDIATE` to exceed `busy_timeout` and raise on a benign race — `migrate()` therefore re-reads `user_version` after WAITING for the write lock, so the loser no-ops on the winner's result. The O(1) alternative, a `PRAGMA writable_schema` edit of `sqlite_master`, corrupts the schema outright when the SQL is wrong, which is a worse failure than a slow start on the one database the estate keeps its history in.
+resolver's guard) · 0009 `events(fleet_uid, occurred_at) WHERE kind='system'` (Phase B: the fleet-events readers and the escalation window) · 0010 the task vocabulary widened for `escalated` and `nudged` (chunk M-A). Later ones: 0011 the `received` transmission · 0012 `prune_watermarks` · 0013 a direct-reply index · 0014 overview event indexes. A newer db refuses older code (rc 4), never downgrades — and a refusing *daemon* exits so its supervisor relaunches it on the current install (#1485, the write-spine section above). **0010 is the estate's first table REBUILD** — SQLite cannot ALTER a CHECK, so widening the task-event list means the documented 12-step copy of `events`, paid by explicit migration before activating the upgraded writers (it needs the table's size again in free space while it runs — and on a WAL database that means the WAL's copy TOO: an 80 MB plane whose `events` is 67 MB needs ~67 MB of WAL on top of the new table's ~67 MB, so a host at 90% full passes the naive check and fails the real one). It also holds the write lock for SECONDS rather than the milliseconds every earlier migration took, which is long enough for a second migrator's `BEGIN IMMEDIATE` to exceed `busy_timeout` and raise on a benign race — `migrate()` therefore re-reads `user_version` after WAITING for the write lock, so the loser no-ops on the winner's result. The O(1) alternative, a `PRAGMA writable_schema` edit of `sqlite_master`, corrupts the schema outright when the SQL is wrong, which is a worse failure than a slow start on the one database the estate keeps its history in.
 
 **Retention** — `plane prune` ages `metric_samples` past 30 days by
 `ingested_at` (the incident-join window). The separately armed system-event
@@ -901,7 +911,7 @@ sweep (7-day horizon), idempotent by construction.
 unopenable db, a fleet the plane has never seen, or a plane that holds no bot
 of the fleet is REFUSED with a reason on stderr and a nonzero rc; an existing
 source with zero rows is an answer. The refusal never rides stdout, because
-`report-back.sh` and `fleet-pulse.sh` parse it.
+shell doors such as `fleet-pulse.sh` parse it.
 
 ### Explicit owner task nudges (internal adapter)
 
@@ -936,7 +946,7 @@ or an outcome-bearing command failure. Revocation prevents subsequent admission;
 an already admitted action may finish. It grants no provenance override, arbitrary
 bot recipient, reply, restart, permission decision or uncertain retry.
 
-`commands/task_write.py:nudge_bound_task` is shared by this adapter and the CLI.
+`application_tasks.py:nudge_bound_task` is shared by this adapter and the CLI.
 `task_operations.nudge` checks the optional expected assignment under its task
 lock and binds it into request semantics. Omission preserves the CLI's existing
 current-assignment behavior; it differs from explicit null. Canonical source
@@ -1008,7 +1018,7 @@ it cannot recall an already executing effect. Feedback grant changes do not
 change message/nudge grants or their pending receipt authority.
 
 `task_operations.feedback` commits the one linked fact before
-`commands/task_write.feedback_bound_task` invokes strict durable reservation and
+`application_tasks.feedback_bound_task` invokes strict durable reservation and
 native transport. No lock/prepare/recording/reservation failure authorizes a
 native effect. A commit followed by failed outcome persistence remains committed
 but has no notification from that invocation. Post-native persistence loss stays
@@ -1262,8 +1272,10 @@ of 400, with the existing short-label helper. Current attention questions use
 the full selected canonical snapshot and shared attention queries in the same
 read transaction, so later nudges and display caps cannot hide an unanswered raise.
 Presentation keeps the latest 500 task events, 100 assignments and 100 events per
-assignment, plus up to 100 issues/display IDs. Each bounded collection discloses
-its total, shown count and truncation. Lifecycle is reduced from the complete
+assignment, plus up to 100 issues/display IDs. Each of these bounded collections
+discloses its total, shown count and truncation. The latest 8 linked reports
+(`report_threads`) disclose only their limit and whether they were truncated
+(`reports_window`), and are left out when they would not fit the size limit. Lifecycle is reduced from the complete
 selected canonical history before presentation limits; a window is never used
 to certify task state. Bodies are not silently shortened: a detail payload above
 2 MiB is unavailable with the canonical `task show` remedy. These are response
