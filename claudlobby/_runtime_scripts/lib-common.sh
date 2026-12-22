@@ -4629,6 +4629,32 @@ marker_age_within() {
     [ "$(( now_epoch - m_epoch ))" -le "$max_age" ]
 }
 
+# keepalive re-stamps data/.held and data/.limit on every tick (one a minute)
+# that still sees that state, so a marker older than five ticks means it stopped
+# seeing it (#2070, #2854).
+_HELD_FRESH_S=300
+
+# bot_is_usage_limited <bot_dir> -- rc 0 while a usage limit holds this bot, with
+# USAGE_LIMIT_UNTIL set to the epoch the hold ends (#1598). THE check for a
+# script that types into a pane on a timer: a prompt sent now only meets the
+# limit again. Its count is the `due` of keepalive's usage_limit_tick: the
+# recorded reset, 60 s (the print drops the seconds), then the bot's own
+# KEEPALIVE_LIMIT_RESUME_GRACE_S. The hold ends there, never when data/.limit
+# goes: keepalive stamps that file until a newer prompt is drawn. No record, a
+# stale one, or one with no readable reset is no hold. rc 1 is the normal answer,
+# so call it in an `if`, never in a substitution, where it would fire an ERR trap.
+bot_is_usage_limited() {
+    local reset="" grace
+    USAGE_LIMIT_UNTIL=""
+    marker_age_within "$1/data/.limit" "$_HELD_FRESH_S" || return 1
+    { read -r _ reset _; } 2>/dev/null < "$1/data/.limit" || true
+    case "$reset" in ''|*[!0-9]*) return 1 ;; esac
+    grace=$(bot_conf_get "$1" KEEPALIVE_LIMIT_RESUME_GRACE_S 120)
+    case "$grace" in ''|*[!0-9]*) grace=120 ;; esac
+    USAGE_LIMIT_UNTIL=$(( reset + 60 + grace ))
+    [ "$(date +%s)" -lt "$USAGE_LIMIT_UNTIL" ]
+}
+
 # --- Debounced notification ---------------------------------------------------
 
 # debounce_notify <state_dir> <bot_id> <marker_suffix> <notify_fn> <message>

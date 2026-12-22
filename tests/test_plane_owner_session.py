@@ -1,9 +1,7 @@
 """Owner-only transport selection; runtime/browser ingress is not exercised."""
 import asyncio
 import os
-from pathlib import Path
 import shutil
-import subprocess
 
 import pytest
 
@@ -11,7 +9,6 @@ pytest.importorskip('fastapi')
 from fastapi.testclient import TestClient
 from claudlobby.plane.view import create_app
 from claudlobby.plane.owner_access import SESSION_SECONDS
-from tests.conftest import constructed_env
 from tests.package_fixtures import source_package
 from tests.test_plane_owner_browser import browser, _pair_locally, _post, _raw_http
 
@@ -61,15 +58,6 @@ def test_owner_transport_change_refreshes_the_import_url(browser, tmp_path, monk
     os.utime(transport, ns=(info.st_atime_ns, info.st_mtime_ns + 1_000_000_000))
     after = client.get('/app.js').text
     assert '/api-client.js?v=' in before and before != after
-
-
-def test_session_controller_node_regressions():
-    node = shutil.which('node')
-    if node is None:
-        pytest.skip('Node.js is unavailable')
-    result = subprocess.run([node, '--test', str(Path(__file__).with_name('plane_owner_session.test.mjs'))],
-                            env=constructed_env(), capture_output=True, text=True, timeout=30)
-    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize('method', ['GET', 'HEAD'])

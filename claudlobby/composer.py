@@ -5398,11 +5398,25 @@ def _prune_leaf_manager_gated_units(timers_dir: Path, prefix: str) -> list[str]:
     return pruned
 
 
+def _timers_manifest_text(name: str, units: set[str] | list[str]) -> str:
+    """Format the membership record identically for composition and verification."""
+    if name == "DORMANT":
+        header = [
+            "# Composed-but-dormant units — the setup backbone does not enroll",
+            "# these. Opt in via fleet.yaml defaults.jobs.<name>.enroll: true.",
+        ]
+    elif name == "BRIEFING_EXPECTED":
+        header = ["# Config-declared briefing (bot,slot) units for composition diagnostics."]
+    else:
+        raise ValueError("unknown timer manifest")
+    return "\n".join([*header, *sorted(units)]) + "\n"
+
+
 def _write_timers_manifest(
-    timers_dir: Path, name: str, header: list[str], units: set[str] | list[str]
+    timers_dir: Path, name: str, units: set[str] | list[str]
 ) -> None:
     """Atomically write a timers-dir sidecar manifest (``DORMANT``,
-    ``BRIEFING_EXPECTED``): comment ``header`` lines followed by one unit
+    ``BRIEFING_EXPECTED``): comment lines followed by one unit
     basename per line, sorted.
 
     The private composer and drift audit read these sidecars, so the write is
@@ -5412,7 +5426,7 @@ def _write_timers_manifest(
     """
     if not timers_dir.is_dir():
         return
-    body = "\n".join([*header, *sorted(units)]) + "\n"
+    body = _timers_manifest_text(name, units)
     tmp = timers_dir / f"{name}.tmp"
     tmp.write_text(body)
     tmp.replace(timers_dir / name)
@@ -5425,14 +5439,7 @@ def _write_briefing_manifest(timers_dir: Path, expected: set[str]) -> None:
     Thin
     briefing-header wrapper over the shared atomic manifest writer.
     """
-    _write_timers_manifest(
-        timers_dir,
-        "BRIEFING_EXPECTED",
-        [
-            "# Config-declared briefing (bot,slot) units for composition diagnostics.",
-        ],
-        expected,
-    )
+    _write_timers_manifest(timers_dir, "BRIEFING_EXPECTED", expected)
 
 
 # Jobs whose SCRIPT reads a switch flag (the closed-scheduler-env class
@@ -5710,15 +5717,7 @@ def compose_fleet_timers(
         dormant = [
             f"{prefix}.{n}" for n, c in timers.items() if not c.get("enroll", True)
         ]
-        _write_timers_manifest(
-            timers_dir,
-            "DORMANT",
-            [
-                "# Composed-but-dormant units — the setup backbone does not enroll",
-                "# these. Opt in via fleet.yaml defaults.jobs.<name>.enroll: true.",
-            ],
-            dormant,
-        )
+        _write_timers_manifest(timers_dir, "DORMANT", dormant)
 
     if sweep_on:
         # Opt-in sweep timer: synthesized from fleet.sweep, not system_defaults.

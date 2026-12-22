@@ -920,8 +920,6 @@ _LIMIT_RESUME_PROMPT="Your usage limit has reset. Continue the task you were wor
 _ul_verdict=""
 _ul_note=""
 _ul_hit=""
-# fleet-pulse's _HELD_FRESH_S: a data/.limit older than this is no hold.
-_LIMIT_HOLD_FRESH_S=300
 
 # usage_limit_read <pane> <anchor>
 # usage-limit.py's one-line verdict for a whole pane capture: screen, reset
@@ -942,7 +940,7 @@ usage_limit_read() {
 # hold's first hit, a reset nearly 24 hours after the new one reads a day early.
 usage_limit_keep_anchor() {
     local a0="" name="" text="" vname="" vtext=""
-    marker_age_within "$BOT_DIR/data/.limit" "$_LIMIT_HOLD_FRESH_S" || return 0
+    marker_age_within "$BOT_DIR/data/.limit" "$_HELD_FRESH_S" || return 0
     { read -r _ _ _ _ a0 _; read -r name; read -r text; } 2>/dev/null < "$BOT_DIR/data/.limit" || return 0
     case "$a0" in ''|*[!0-9]*) return 0 ;; esac
     [ "$a0" != "$_ul_hit" ] || return 0
