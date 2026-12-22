@@ -1,5 +1,6 @@
-"""One native call, explicit targets and honest outcomes; no tmux/services."""
+"""Native submissions, explicit targets and honest outcomes on private tmux sockets."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 import io
@@ -394,11 +395,9 @@ def test_timeout_allows_shell_exit_cleanup(tmp_path):
     assert not temporary.exists()
 
 
-# #3301: a pane in tmux copy mode gives every key to the copy-mode key table, not
-# to the program in it, so a send typed into one is lost. These run a real tmux
-# server on a private socket, with the input-box stand-in as the recipient.
+# A real tmux server on a private socket, with the input-box stand-in as the recipient.
 @contextmanager
-def _copy_mode_recipient(prefix):
+def _private_recipient(prefix):
     tmux = shutil.which("tmux")
     assert tmux, "native transport requires tmux"
     with TemporaryDirectory(prefix=prefix, dir="/tmp") as scratch:
@@ -436,6 +435,8 @@ def _copy_mode_recipient(prefix):
             subprocess.run([tmux, "-L", socket, "kill-server"], env=env, capture_output=True, timeout=5)
 
 
+# #3301: a pane in tmux copy mode gives every key to the copy-mode key table, not
+# to the program in it, so a send typed into one is lost.
 def _enter_copy_mode(native):
     native("copy-mode", "-t", "worker")
     mode = native("display-message", "-p", "-t", "worker", "#{pane_in_mode} #{session_attached}").stdout
@@ -452,13 +453,49 @@ def _read_submissions(log, expected):
     return log.read_bytes() if log.exists() else b""
 
 
+def test_overlapping_chunked_sends_submit_two_intact_messages_to_one_pane():
+    """#2036. Compare actual submissions with a deliberately interleaved control."""
+    a, b = ("".join(f"{letter}{i:04d} " for i in range(1, 301)) for letter in "AB")
+    other = "msg_" + "b" * 32
+
+    # Bypass the sender lock. A refusal or a dropped chunk cannot pass this control.
+    with _private_recipient("-mixed-") as (native, _, log, _, _):
+        chunks = (a[:300], b[:300], a[300:600])
+        for chunk in chunks:
+            native("send-keys", "-t", "worker", "-l", "--", chunk)
+        native("send-keys", "-t", "worker", "Enter")
+        mixed = ("".join(chunks) + "\n").encode()
+        assert _read_submissions(log, mixed) == mixed
+
+    with _private_recipient("-pair-") as (native, wait_for, log, destination, package):
+        native("resize-window", "-t", "worker", "-x", "250", "-y", "60")
+
+        def runner(command, *, env, **kwargs):
+            if env["PLANE_MSG_ID"] == MSG:
+                env["PANE_SEND_CHUNK_SETTLE_S"] = "0.3"
+            else:
+                # Launch B once the box shows A's first chunk, before its last.
+                assert "A0300" not in wait_for("A0001")
+            return transport._run(command, env=env, **kwargs)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(transport.send, package, destination, message_id=MSG,
+                                body=a, timeout=30, runner=runner)
+            second = transport.send(package, destination, message_id=other,
+                                    body=b, timeout=30, runner=runner)
+        assert first.result().status == "submitted", first.result()
+        assert second.status == "submitted", second
+        expected = f"{a} ⟦plane:{MSG}⟧\n{b} ⟦plane:{other}⟧\n".encode()
+        assert _read_submissions(log, expected) == expected
+
+
 @pytest.mark.parametrize("body", ["a whole message typed into a pane in copy mode",
                                   "quit queue q: a first chunk that holds a q"])
 def test_real_native_send_into_a_pane_in_copy_mode_is_submitted_whole(body):
     """R1 and R2: no client is attached, so the send leaves copy mode first and
     the stand-in records the whole payload. A `q` in the first chunk would have
     left copy mode itself, one key into the text."""
-    with _copy_mode_recipient("-cm1-") as (native, wait_for, log, destination, package):
+    with _private_recipient("-cm1-") as (native, wait_for, log, destination, package):
         _enter_copy_mode(native)
         result = transport.send(package, destination, message_id=MSG, body=body, timeout=30)
         received = _read_submissions(log, f"{body} ⟦plane:{MSG}⟧\n".encode())
@@ -470,7 +507,7 @@ def test_real_native_repair_enter_reaches_a_box_whose_pane_entered_copy_mode():
     """R3: the payload was typed and left unsubmitted, then the pane went into
     copy mode. The repair's one Enter would go to the copy-mode key table; it
     leaves copy mode first, so the stand-in records the submit."""
-    with _copy_mode_recipient("-cm3-") as (native, wait_for, log, destination, package):
+    with _private_recipient("-cm3-") as (native, wait_for, log, destination, package):
         wire = f"[Claudlobby message] note ⟦plane:{MSG}⟧"
         native("send-keys", "-t", "worker", "-l", "--", wire)
         wait_for(wire)
