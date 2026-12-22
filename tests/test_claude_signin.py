@@ -23,12 +23,16 @@ def test_the_record_says_signed_out_and_since_when(tmp_path, text, answer):
     (("bot/data/.spawn",), True),  # started again with the same sign-in
     (("root/.env",), True),  # saved, and this session started before it
     (("root/.env", "bot/data/.spawn"), False), (("bot/.env", "bot/data/.spawn"), False),
+    (("home/.env", "bot/data/.spawn"), False), (("fleet/.env", "bot/data/.spawn"), False),
+    (("other/.env", "bot/data/.spawn"), True),  # no session reads that one
     (("bot/data/.spawn", "root/.env"), True)])
-def test_a_record_older_than_what_ended_the_refusal_says_nothing(tmp_path, later, refused):
+def test_a_record_older_than_what_ended_the_refusal_says_nothing(tmp_path, monkeypatch, later, refused):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     bot = tmp_path / "local/f/runtime/bots/b"
     (bot / "data").mkdir(parents=True)
-    paths = {"bot": bot, "root": tmp_path}
-    names = ("bot/data/.last-tool-call", "bot/data/.spawn", "root/.env", "bot/.env")
+    paths = {"bot": bot, "root": tmp_path, "home": tmp_path / "home", "fleet": tmp_path / "local/f", "other": tmp_path / "local"}
+    paths["home"].mkdir()
+    names = ("bot/data/.last-tool-call", "bot/data/.spawn", *(f"{where}/.env" for where in paths))
     for name in (*names, "bot/data/.signed-out"):
         where, _, rest = name.partition("/")
         file = paths[where] / rest
