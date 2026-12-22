@@ -725,6 +725,7 @@ for turn in range(15):
 
 # --- every reader takes what was written -------------------------------------
 
+LOCALES = ("C", "en_US.UTF-8", "C.UTF-8")  # bash keeps C for one the computer does not have
 DUMP = "import json, os, sys; json.dump(dict(os.environ), open(sys.argv[1], 'w'))"
 
 
@@ -750,19 +751,21 @@ def test_every_value_in_the_grammar_reads_the_same_everywhere(tmp_path):
     for name, value in saved.items():
         set_key(env, name, value)
     assert read(env) == saved
-    readers = {"parse_env_file": _environment(tmp_path, "bash", f'set -euo pipefail\n. "{LIB_COMMON}"\nparse_env_file "$1"', env)}
+    launch = f'set -euo pipefail\n. "{LIB_COMMON}"\nparse_env_file "$1"'
+    readers = {f"parse_env_file in {locale}": _environment(tmp_path, "bash", launch, env, LC_ALL=locale) for locale in LOCALES}
     readers |= {shell: _environment(tmp_path, shell, 'set -e\n. "$1"', env) for shell in SHELLS}
     for reader, found in readers.items():
         assert {name: found.get(name) for name in saved} == saved, reader
     assert not (tmp_path / "pwned").exists()
 
 
+@pytest.mark.parametrize("locale", LOCALES)
 @pytest.mark.parametrize("line", ["export KEY='a;b' # note", "export KEY=a;b", 'export KEY="a;b"', " export KEY='a;b'", "KEY='a;b'",
                                   "export key='a;b'", "export KEY='a;b' ", "export KEY='a''b;'", "export KEY='caf\u00e9;'"])
-def test_only_the_exact_form_is_taken_as_text_by_the_launch(tmp_path, line):
+def test_only_the_exact_form_is_taken_as_text_by_the_launch(tmp_path, line, locale):
     env = _env(tmp_path, line + "\n")
     done = subprocess.run(["bash", "-c", f'. "{LIB_COMMON}"; parse_env_file "$1"; printf "<%s>" "${{KEY-unset}}"', "_", str(env)],
-                          env=constructed_env(), capture_output=True, text=True, timeout=60)
+                          env=constructed_env(LC_ALL=locale), capture_output=True, text=True, timeout=60)
     assert done.stdout == "<unset>" and "disallowed shell syntax" in done.stderr
 
 
