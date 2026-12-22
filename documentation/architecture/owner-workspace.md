@@ -111,10 +111,10 @@ Signature/claims still pass the maintained pure verifier. No stale-cache
 fallback or generic discovery. Removed keys may remain trusted until expiry;
 local owner/workspace revocation supplies immediate host enforcement.
 
-The connected Plane document requests a signed host assertion from the website
+The browser requests a signed host assertion from the website
 and stages it directly on the selected host. Local owner approval precedes
 session issuance. Browser local-network consent and native Tailscale ingress
-require a check on a real device. [First-use workspace approval](owner-connected-read.md#first-use-workspace-approval-in-the-connected-document)
+require a check on a real device. [First-use workspace approval](owner-connected-read.md#first-use-workspace-approval)
 
 ## Reading through a workspace connector
 
