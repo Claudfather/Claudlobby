@@ -147,12 +147,12 @@ list` shows the fleet's but never the host's. Each FLEET ALERT still reaches a m
 Telegram when it is raised: treat a `[FLEET-ALERT]` line like a linked report.
 
 **`--critical` does not cover every actionable type in the decision table above.** `pane_stuck`,
-`wip_uncommitted`, `sweep_repo_unreachable`, `audit_failed` and `bot_subreaper_missing` are
+`wip_uncommitted`, `sweep_repo_unreachable`, `audit_failed`, `bot_subreaper_missing` and `browser_outside_render` are
 registered `notice`, and each is actionable per the table. Pair `--critical` with either a periodic
 unfiltered `--limit N` sweep, or explicit per-type calls:
 
 ```bash
-for t in pane_stuck wip_uncommitted sweep_repo_unreachable audit_failed bot_subreaper_missing; do
+for t in pane_stuck wip_uncommitted sweep_repo_unreachable audit_failed bot_subreaper_missing browser_outside_render; do
     claudlobby --json event list --type "$t" --limit 10
 done
 ```

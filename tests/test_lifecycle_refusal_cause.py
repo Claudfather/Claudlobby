@@ -33,6 +33,7 @@ from claudlobby.config_plan import PlanError
 from claudlobby.config_units import current_git_declarations
 from claudlobby.supervision_inventory import InventoryError
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
+from tests.settle_clock import settle_clock
 from tests.test_bot_operations import _worker_cli
 
 # Bound at import, before _worker_cli replaces it with the harness's own observation.
@@ -128,6 +129,40 @@ def test_each_lifecycle_command_names_the_native_failure_that_stopped_it(command
     # Without --json the same message is the first line on stderr.
     assert main(["--root", str(worker.root), *COMMANDS[command]]) == 6
     assert capsys.readouterr().err.splitlines()[0] == body["error"]["message"]
+
+
+@pytest.mark.parametrize("moves", [1, None])
+def test_a_stop_reads_again_when_the_bot_service_moves_during_its_read(moves, cold, monkeypatch, capsys):
+    """#3646: a bot's service that moved during the stop's first read refused the stop. Nothing has been
+    attempted then, so the read is taken again. A service that never holds still is still refused, with
+    nothing stopped (``moves=None``)."""
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    _native_inventory(worker, monkeypatch)
+    waits, native = settle_clock(monkeypatch), worker.native
+    serve, moved = native.call, []
+
+    def call(function, *args, timeout=30):
+        answer = serve(function, *args, timeout=timeout)
+        if (function == "svc_inventory_catalog" and "svc_inventory_properties" in native.calls
+                and (moves is None or len(moved) < moves)):
+            # The read after the units: the bot's own service has gone from the loaded list.
+            moved.append(function)
+            native.calls.clear()
+            answer.stdout = answer.stdout.replace("loaded\tcom.example.worker.service\n", "")
+        return answer
+    native.call = call
+    if moves:
+        # What the stop reads once it has stopped the bot is the harness's own observation.
+        harness, after = bot_operations._observed, SimpleNamespace(installed=(), properties=())
+        monkeypatch.setattr(bot_operations, "_observed",
+                            lambda *args: after if "stop" in native.actions else harness(*args))
+        assert worker.call("bot", "stop", "worker")["data"]["state"] == "stopped"
+        assert (len(moved), waits, native.actions) == (1, [1.0], ["stop"])
+        return
+    data = worker.call("bot", "stop", "worker", expected=6)["data"]
+    assert data["native_outcome"] == "unattempted" and native.actions == []
+    assert "selected installed/loaded catalog changed during inventory" in data["cause"]
+    assert sum(waits) == bot_operations._STOP_SETTLE_S
 
 
 def test_reconcile_reports_session_presence_with_a_stale_marker(cold, monkeypatch, capsys):

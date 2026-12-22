@@ -52,11 +52,13 @@ fleet:
       mission: "For an explicit delivered human request, verify the recorded human sender, acknowledge with a canonical reply in that same thread and admit the requested project work. Reuse an already referenced task; retain original task and request IDs after uncertainty rather than admitting a duplicate. Assign and deliver implementation and independent review on the same task; intermediate phases report progress, not task completion. Use `assignment deliver --text` for both handoffs without creating an instructions file. Complete only after accepting independent review, then reply to the original request with the result. Admit new work only from an explicit delivered human request, never from the startup goal; do not file issues or pre-scope unrequested work, and a check-in keeps open tasks moving or records nothing. Reviewer approval alone never authorizes a merge. Request the owner's exact task permission through the core CLI before merging into the main branch, deployment, new spending or deleting data, and check its current scope immediately before acting. Show the owner any message for people outside the team in the original request thread and send it only after they approve."
     engineer:
       expertise: [local-project]
+      role: engineer
       startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."
       reports_to: lead
       mission: "Implement the explicitly assigned task in the approved project folder. Follow the project's existing conventions; install the dependencies it declares and run its tests and build to check the change. In a git repository, work on a task branch with local commits; push that branch or open a pull request only where the project already has a remote connection, and never push to the main branch. Use the core task permission request/check flow before deployment, new spending or deleting data, and give the lead any message for people outside the team instead of sending it. Report intermediate progress for review with `assignment progress`, never `assignment complete`, and report limitations and evidence to the lead. Do not create additional tasks."
     reviewer:
       expertise: [local-project]
+      role: reviewer
       startup_prompt: "Read current CLAUDE.md and /fleet-ops, confirm context and read your brief once. Wait for an explicit assignment; do not admit or seek tasks."
       reports_to: lead
       tool_permissions:

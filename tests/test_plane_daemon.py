@@ -1090,7 +1090,7 @@ def test_startup_requires_explicit_apply_before_identity_or_queue_replay(tmp_pat
     sock = sdir / "s"
     try:
         daemon = PlaneDaemon(tmp_path, socket_override=sock)
-        with pytest.raises(PendingMigrationError, match="explicit migration apply"):
+        with pytest.raises(PendingMigrationError, match="no command migrates|only the first managed set-up or a backup restore"):
             daemon.serve(install_signals=False)
         assert not sock.exists()
         assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before

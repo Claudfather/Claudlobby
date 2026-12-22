@@ -530,13 +530,22 @@ def _python_files():
     return files
 
 
-def _resolver(tree):
-    """A function from a call to its (module, name) key, through this file's imports."""
+def _resolver(tree, rel):
+    """A function from a call to its (module, name) key, through this file's imports,
+    relative ones too (``from . import tool_resolve``)."""
     aliases, imported = {}, {}
+    package = rel.removesuffix(".py").replace("/", ".").rsplit(".", 1)[0].split(".")
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             aliases.update((alias.asname or alias.name, alias.name) for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+        elif isinstance(node, ast.ImportFrom) and node.level:
+            base = ".".join(package[:len(package) - node.level + 1] + ([node.module] if node.module else []))
+            for alias in node.names:
+                if node.module:
+                    imported[alias.asname or alias.name] = (base, alias.name)
+                else:
+                    aliases[alias.asname or alias.name] = f"{base}.{alias.name}"
+        elif isinstance(node, ast.ImportFrom) and node.module:
             imported.update((alias.asname or alias.name, (node.module, alias.name)) for alias in node.names)
 
     def resolve(call, here):
@@ -563,8 +572,8 @@ def _wrappers(files):
     """{(module, function): argument position}: functions that run a command one of
     their own arguments holds, through any number of such functions."""
     candidates = []  # (key, parameters, [(called key, its first two arguments' heads)])
-    for (here, _), tree in files.items():
-        resolve = _resolver(tree)
+    for (here, rel), tree in files.items():
+        resolve = _resolver(tree, rel)
         for function in ast.walk(tree):
             if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)) and _parameters(function):
                 calls = [(resolve(call, here), [_argv_head(argument) for argument in call.args[:2]])
@@ -591,7 +600,7 @@ def python_tools():
     wrappers = _wrappers(files)
     tools, unresolved = collections.defaultdict(set), collections.Counter()
     for (here, rel), tree in files.items():
-        resolve = _resolver(tree)
+        resolve = _resolver(tree, rel)
         module = _assignments(ast.Module(body=[node for node in tree.body if not isinstance(
             node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))], type_ignores=[]))
         enclosing, owners = {}, {}
@@ -885,6 +894,8 @@ UNRESOLVED = {
     "claudlobby/conformance.py": 1, "claudlobby/doctor.py": 1,
     "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1,
     "claudlobby/git_update.py": 4,  # plan also runs the installed environment's Python for inspection
+    # gh, as the bot's wrapper found it, and the installed plane-emit.sh and public-write-guard.sh
+    "claudlobby/github_signature.py": 4,
     "claudlobby/host_update_operations.py": 1, "claudlobby/infra/spec.py": 2,
     "claudlobby/installation.py": 8,  # inspection reads through the same Git supplied by the card
     # openssl, found on a fixed search path, and gh, as check_fleet is handed it
@@ -893,12 +904,15 @@ UNRESOLVED = {
     "claudlobby/plane/owner_ingress.py": 1, "claudlobby/plane/provider_signin.py": 1,
     "claudlobby/plane/sampler.py": 1, "claudlobby/repo_pull_operations.py": 1,
     "claudlobby/setup_observations.py": 1,
+    "claudlobby/validator.py": 1,  # a declared tool's name, looked up on this computer and never run
 }
 # Shell commands held in a variable the scan cannot read (one assigned anything but
 # a tool, or set elsewhere: the caller's, or $@ in a wrapper), by script. Exact, as
 # above. A quoted word that is not one variable alone is not read at all.
 SHELL_VARIABLES = {
     "claudlobby/_runtime_scripts/fleet-pulse.sh": ["$_summary_tmp", "$limit_marker"],
+    # $_gh: the gh the bot's wrapper found, run when the signer fails.
+    "claudlobby/_runtime_scripts/gh-post.sh": ["$_gh"],
     "claudlobby/_runtime_scripts/git-credential-github-app": ["$dep"],
     "claudlobby/_runtime_scripts/keepalive-all.sh": ["$KEEPALIVE"],
     "claudlobby/_runtime_scripts/keepalive.sh": ["$pidf"],
@@ -996,7 +1010,7 @@ def test_the_commands_the_scan_cannot_read_are_exactly_these(runtime_tools):
 def test_the_scan_reads_constants_wrappers_and_shell_defaults():
     """What the scan sees through: a module constant, a local list, list + list, a
     command wrapper, a for loop over argvs, a function that runs its argument, command
-    -v, ${NAME:-tool}, a variable it names, and a heredoc it skips."""
+    -v, ${NAME:-tool}, a variable it names, a relative import, and a heredoc it skips."""
     tree = ast.parse('SQLITE = "/usr/bin/sqlite3"\n'
                      'def f(extra):\n    argv = ["curl", "-s"] + extra\n    subprocess.run(argv)\n'
                      '    subprocess.run([SQLITE, "x"])\n    subprocess.run(["timeout", "60", "gh", "api"])\n'
@@ -1013,6 +1027,10 @@ def test_the_scan_reads_constants_wrappers_and_shell_defaults():
         'def _go(command):\n    return _sh(command)\n'
         'def f(name):\n    _go(["rsync", name])\n')}  # f runs rsync, not its argument
     assert _wrappers(sources) == {("m", "_sh"): 0, ("m", "_go"): 0}
+    # A call through a relative import reaches the function in the module it names.
+    resolve = _resolver(ast.parse("from . import tool_resolve\nfrom .shells import run\n"), "claudlobby/plane/x.py")
+    assert [resolve(ast.parse(call).body[0].value, "claudlobby.plane.x") for call in ("tool_resolve.f()", "run()")] == [
+        ("claudlobby.plane.tool_resolve", "f"), ("claudlobby.plane.shells", "run")]
     text = ('CURL="$(command -v curl 2>/dev/null)"\n${TMUX_BIN:-tmux} ls\npython3 - <<\'EOF\'\nimport os\nEOF\n'
             'x=$(printf "%s" "$y" | with_timeout 5 jq -r .a)\n"$CLI" run\n')
     assert set(_shell_commands(text)) - {"@"} == {"curl", "tmux", "python3", "printf", "jq", "$CLI"}
@@ -1022,9 +1040,12 @@ def test_the_scan_reads_constants_wrappers_and_shell_defaults():
 
 @pytest.fixture
 def no_gh(tmp_path, monkeypatch):
+    from claudlobby import tool_resolve
+
     empty = tmp_path / "empty-path"
     empty.mkdir()
     monkeypatch.setenv("PATH", str(empty))
+    monkeypatch.setattr(tool_resolve, "PROGRAM_FOLDERS", str(empty))
     return empty
 
 
