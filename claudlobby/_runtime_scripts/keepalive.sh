@@ -774,7 +774,7 @@ held_press_tick() {
 # start-bot.sh writes data/.interrupted when it resumes a conversation whose
 # last turn was still open (data/.turn-open; see turn-marker.sh), or was refused
 # for its sign-in: the marker then holds "signed-out", and the prompt is dropped
-# when the refusal is over, because a turn has succeeded since. Claude Code
+# when the refusal is over, because Claude has taken the sign-in since. Claude Code
 # closes such a turn itself when it resumes, and does not carry on. On the
 # first IDLE tick that tried nothing else (no reload, no later press),
 # work_resume_tick removes the marker with a plain rm, and only the run whose
@@ -797,7 +797,7 @@ work_resume_tick() {
         return 0
     fi
     if [ "$owed" = signed-out ] && ! svc_refused "$BOT_DIR"; then
-        echo "$(ts_iso) RESUME-PROMPT — not needed: a turn has succeeded since Claude refused the sign-in" >> "$LOG"
+        echo "$(ts_iso) RESUME-PROMPT — not needed: Claude has taken the sign-in since it refused it" >> "$LOG"
         return 0
     fi
     _work_resume_tried=1
@@ -909,7 +909,7 @@ signin_tick() {
                 "$BOT_NAME: a new Claude sign-in is saved, and the restart that would use it failed. Nothing retries: restart the bot." || true
             return 0 ;;
     esac
-    echo "$(ts_iso) SIGN-IN — a new Claude sign-in is saved; the restart waits, because the bot is not known to be idle" >> "$LOG"
+    echo "$(ts_iso) SIGN-IN — a new Claude sign-in is saved; the restart waits, because the bot is compacting, is being stopped, or is not known to be idle" >> "$LOG"
     return 1
 }
 

@@ -277,8 +277,10 @@ bot_tmux "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
 # resumed start, the last turn was cut off: data/.interrupted asks keepalive for
 # one recovery prompt once the bot is idle (work_resume_tick). A last turn that
 # Claude refused for its sign-in (svc_refused, supervisor.sh) did nothing, so it
-# is owed the same prompt; the marker then says "signed-out", and keepalive drops
-# it if a turn succeeds first. A prompt already owed stays as it is. A fresh
+# is owed the same prompt, but only when it was the session that just ended
+# (data/.spawn is still its start): an older refusal was answered by the start
+# after it. The marker then says "signed-out", and keepalive drops it if Claude
+# takes the sign-in first. A prompt already owed stays as it is. A fresh
 # conversation gets its startup prompt instead, so a fresh start drops any
 # prompt still owed. Every start then removes the flag: the old turn is over
 # either way, and a stale flag must not hold compaction.
@@ -286,7 +288,8 @@ if [ "$_native_mode" != resume ]; then
     rm -f "$BOT_DIR/data/.interrupted" 2>/dev/null || true
 elif [ -e "$BOT_DIR/data/.turn-open" ]; then
     { : >"$BOT_DIR/data/.interrupted"; } 2>/dev/null || true
-elif [ ! -e "$BOT_DIR/data/.interrupted" ] && svc_refused "$BOT_DIR"; then
+elif [ ! -e "$BOT_DIR/data/.interrupted" ] && svc_refused "$BOT_DIR" \
+    && [ ! "$BOT_DIR/data/.spawn" -nt "$BOT_DIR/data/.signed-out" ]; then
     { printf 'signed-out\n' >"$BOT_DIR/data/.interrupted"; } 2>/dev/null || true
 fi
 rm -f "$BOT_DIR/data/.turn-open" 2>/dev/null || true

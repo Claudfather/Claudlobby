@@ -193,11 +193,19 @@ def test_a_turn_cut_off_and_refused_is_owed_as_cut_off(bot, before):
     assert _owed(bot) == ""
 
 
-def test_a_fresh_start_drops_what_a_refusal_owed(bot):
+def test_a_fresh_start_drops_what_a_refusal_owed_for_good(bot):
+    """The next resumed start resumes the new conversation, which was refused nothing."""
     _refuse(bot)
     _start(bot, "resume")
     _start(bot, "fresh")
     assert _owed(bot) is None
+    os.utime(bot / "data/.signed-out", (1, 1))
+    (bot / "data/.spawn").touch()
+    _start(bot, "resume")
+    assert _owed(bot) is None
+    _refuse(bot)  # and now it was
+    _start(bot, "resume")
+    assert _owed(bot) == "signed-out\n"
 
 
 @pytest.mark.parametrize("mode", ["resume", "fresh"])
