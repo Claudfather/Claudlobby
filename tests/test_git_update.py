@@ -3367,6 +3367,18 @@ def test_a_refresh_never_hides_a_change_nor_another_gits_index(update, monkeypat
     updater._fresh_index(installation, installation.source)
     assert "templates/other.txt" in _run(["git", "-C", installation.source, "diff", "--cached", "--name-only"], tmp_path)
     assert _index_files(installation) == ["index"] and index.is_file()
+    # So does the index of a Git that ends just as the refresh looks for its lock.
+    monkeypatch.setattr(updater, "_git", git)
+    theirs, exists = index.with_name("theirs"), os.path.lexists
+    shutil.copy2(index, theirs)
+    inode = theirs.stat().st_ino
+    def ending(path):
+        if Path(path).name == "index.lock" and theirs.exists():
+            os.replace(theirs, index)
+        return exists(path)
+    monkeypatch.setattr(os.path, "lexists", ending)
+    updater._fresh_index(installation, installation.source)
+    assert index.stat().st_ino == inode and _index_files(installation) == ["index"]
 
 
 @pytest.mark.parametrize("phase", ["quiesce", "git", "environment", "publish", "restore"])

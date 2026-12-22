@@ -322,9 +322,10 @@ def _fresh_index(installation, checkout):
         copy = Path(name)
         shutil.copy2(index, copy)
         _git(installation, "-C", checkout, "update-index", "--refresh", "--force-write-index", index=copy)
-        now = index.stat()
-        if os.path.lexists(lock) or any(getattr(now, key) != getattr(before, key)
-                                        for key in ("st_ino", "st_size", "st_mtime_ns")):
+        # The lock first: a Git that ends between the two looks has then changed the index. Only the moment up to the
+        # replace is left open.
+        locked, now = os.path.lexists(lock), index.stat()
+        if locked or any(getattr(now, key) != getattr(before, key) for key in ("st_ino", "st_size", "st_mtime_ns")):
             raise UpdateError(f"another Git changes it, or was cut off: {lock}")
         os.replace(copy, index)
     except (OSError, UpdateError) as exc:
