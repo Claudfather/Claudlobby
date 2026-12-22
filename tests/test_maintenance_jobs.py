@@ -1,7 +1,7 @@
 """Behavioral tests for the Phase 7 value-completeness maintenance jobs:
 data-sweep (per-fleet weekly purge), disk-monitor + fleet-memory-check
 (daily host jobs alerting via the fleet signal path), and reload-fleet's
-npx-cache preflight fold.
+connector downloads.
 
 Real scripts run against throwaway CLAUDLOBBY_ROOTs; tg-post.sh is stubbed
 to capture signal delivery (the notify-behind harness pattern)."""
@@ -201,10 +201,10 @@ class TestFleetMemoryCheck:
         assert "memory_high" not in _events(root)
 
 
-class TestReloadFleetNpxPreflight:
-    """check-npx-cache runs BEFORE plugin updates, inside the reload lock; a
-    degraded cache warms best-effort (once per episode) and never aborts the
-    reload."""
+class TestReloadFleetDownloads:
+    """After the refresh and the marks, outside the reload lock: what the bots'
+    MCP servers start from is checked, and what is missing is downloaded, every
+    day and best effort."""
 
     def _harness(self, tmp_path, npx_rc, plugins=("somepkg@Somewhere",)):
         root = tmp_path / "root"
@@ -222,11 +222,18 @@ class TestReloadFleetNpxPreflight:
         )
         bindir = tmp_path / "bin"
         bindir.mkdir()
-        for tool in ("claude", "claudlobby"):
-            _write_exec(
-                str(bindir / tool),
-                f'#!/bin/bash\necho "{tool} $*" >> "$CALL_LOG"\nexit 0\n',
-            )
+        _write_exec(str(bindir / "claude"), '#!/bin/bash\necho "claude $*" >> "$CALL_LOG"\nexit 0\n')
+        # The warm says whether it could take the reload lock itself.
+        _write_exec(
+            str(bindir / "claudlobby"),
+            '#!/bin/bash\necho "claudlobby $*" >> "$CALL_LOG"\n'
+            'case "$*" in *"cache warm"*) python3 - "$CLAUDLOBBY_ROOT/state/reload-fleet.lock" >> "$CALL_LOG" <<\'PY\'\n'
+            'import fcntl, sys\n'
+            'try: fcntl.flock(open(sys.argv[1], "a"), fcntl.LOCK_EX | fcntl.LOCK_NB); print("reload lock free")\n'
+            'except BlockingIOError: print("reload lock held")\n'
+            'PY\n'
+            'exit "${WARM_RC:-0}" ;; esac\nexit 0\n',
+        )
         # Plugin scope is supplied by the selected plan, not bot.conf.
         bot = root / "runtime" / "bots" / "tbot"
         bot.mkdir(parents=True)
@@ -259,29 +266,28 @@ class TestReloadFleetNpxPreflight:
         log = tmp_path / "calls.log"
         return log.read_text() if log.exists() else ""
 
-    def test_preflight_runs_before_plugin_update(self, tmp_path):
+    def test_the_check_comes_after_the_refresh_and_downloads_nothing_when_it_passes(self, tmp_path):
         root, env, plugins = self._harness(tmp_path, npx_rc=0)
         self._run_reload(root, env, plugins)
         calls = self._calls(tmp_path)
-        assert calls.index("check-npx-cache") < calls.index("claude plugin update")
+        assert calls.index("claude plugin update") < calls.index("check-npx-cache --fleet test")
         assert "host cache warm" not in calls
 
-    def test_degraded_cache_warms_and_reload_continues(self, tmp_path):
+    def test_what_is_missing_is_downloaded_every_day_outside_the_lock(self, tmp_path):
         root, env, plugins = self._harness(tmp_path, npx_rc=1)
+        self._run_reload(root, env, plugins)
         self._run_reload(root, env, plugins)
         calls = self._calls(tmp_path)
-        assert "host cache warm" in calls
-        assert calls.index("check-npx-cache") < calls.index("host cache warm")
-        assert calls.index("host cache warm") < calls.index("claude plugin update")
+        assert calls.count("--fleet test host cache warm\n") == 2
+        assert calls.count("reload lock free") == 2 and "reload lock held" not in calls
 
-    def test_warm_is_debounced_within_a_degradation_episode(self, tmp_path):
-        # A permanently-missing package (e.g. a stale MCP fragment) must not
-        # become a daily warm loop: one warm attempt per episode, re-armed
-        # only after the check passes again.
+    def test_a_warm_that_fails_leaves_the_refresh_done(self, tmp_path):
         root, env, plugins = self._harness(tmp_path, npx_rc=1)
-        self._run_reload(root, env, plugins)
-        self._run_reload(root, env, plugins)
-        assert self._calls(tmp_path).count("host cache warm") == 1
+        self._run_reload(root, {**env, "WARM_RC": "1"}, plugins)
+        log = (root / "state/reload-fleet.log").read_text()
+        assert "plugin refresh OK" in log and "host cache warm did not finish" in log
+        assert "reload_failed" not in log
+        assert not list((root / "state/reload-fleet.inflight").iterdir())
 
     def test_selected_plugin_arguments_stay_separate(self, tmp_path):
         root, env, plugins = self._harness(tmp_path, npx_rc=0,

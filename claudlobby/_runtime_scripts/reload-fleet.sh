@@ -8,6 +8,9 @@
 #   2. drop data/.reload-pending on every selected RUNNING bot. keepalive.sh performs the
 #      actual /reload-plugins + /reload-skills at each bot's next idle tick — a
 #      single, idle-gated activation path (fork F2(b) in the update-lifecycle plan).
+# Then, outside the lock:
+#   3. `host cache warm`, when check-npx-cache.sh finds something the bots' MCP
+#      servers start from is missing. Best effort, tried again every day.
 #
 # The public fleet reload command supplies the roster and plugin scope from
 # the active sealed plan. Authored config and native enrollment are never changed.
@@ -150,11 +153,6 @@ _reason_file=$(safe_mktemp)
 _step_out=$(safe_mktemp)    # reused by every _run_step; one temp, not one per step
 _step_rc=$(safe_mktemp)
 
-_warm_npx() {
-    printf '%s npx cache degraded — warming (best-effort, once per episode)\n' "$(ts_iso)" >> "$LOG"
-    claudlobby_cli ${FLEET:+--fleet "$FLEET"} host cache warm >> "$LOG" 2>&1 || true
-}
-
 # _run_step <label> <command...>
 # Run one critical step, appending its output to $LOG, and on failure record a
 # reason that says what ACTUALLY went wrong — exit status plus the command's own
@@ -203,18 +201,6 @@ _reload_critical() {
             return 1
         fi
     done
-    # step 0: npx cache preflight. A cold cache turns MCP startup into an IO
-    # storm on SD-card hardware, so verify before touching plugins — inside
-    # the lock, because warm-cache mutates the host-shared ~/.npm/_npx.
-    # Cache health never aborts the reload, and a degraded cache warms at
-    # most once per episode (debounced): a permanently-missing package must
-    # not become a daily warm loop.
-    _rf_step "npx cache preflight"
-    if "$LIB_DIR/check-npx-cache.sh" ${FLEET:+--fleet "$FLEET"} >> "$LOG" 2>&1; then
-        debounce_clear "${CLAUDLOBBY_ROOT}/state" "npx" "warm-attempted"
-    else
-        debounce_notify "${CLAUDLOBBY_ROOT}/state" "npx" "warm-attempted" _warm_npx ""
-    fi
     # Tool preflight: fail on the MISSING TOOL rather than on whichever command
     # happened to run first. A timer env resolves neither by default, and an
     # unresolvable tool is an install/PATH fault — naming it is the whole
@@ -267,4 +253,15 @@ done
 for _p in ${PLUGINS[@]+"${PLUGINS[@]}"}; do printf 'refreshed\t%s\n' "$_p"; done
 printf '%s reload-fleet: plugin refresh OK, marked %d running bot(s) for idle reload\n' \
     "$(ts_iso)" "$marked" >> "$LOG"
+# --- what the bots' MCP servers start from, last and outside the lock ---------
+# The refresh is done, so nothing from here on makes this run read as unfinished.
+# A download can take long, or never end: it must hold up no other fleet, and not
+# this one's refresh. fleet-pulse reports a run still in one step a day later,
+# since a timer starts no second copy of a job that is running.
 _RF_FINISHED=1
+_rf_step "download what the MCP servers start from"
+if ! "$LIB_DIR/check-npx-cache.sh" ${FLEET:+--fleet "$FLEET"} >> "$LOG" 2>&1 \
+        && ! claudlobby_cli ${FLEET:+--fleet "$FLEET"} host cache warm >> "$LOG" 2>&1; then
+    printf '%s reload-fleet: host cache warm did not finish; the next daily run tries again\n' \
+        "$(ts_iso)" >> "$LOG"
+fi

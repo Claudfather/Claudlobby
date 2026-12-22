@@ -12,6 +12,8 @@ import json
 import os
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -43,13 +45,15 @@ SERVERS = {
 }
 
 STAND_IN = '''\
-import json, os, re, sys
+import json, os, re, sys, time
 from pathlib import Path
 
 name, args = sys.argv[1], sys.argv[2:]
 base = Path(__file__).parent
 (base / "seen" / f"{name}-{os.getpid()}.json").write_text(json.dumps(
     {"argv": [name, *args], "env": dict(os.environ)}))
+while (base / "hold").exists():
+    time.sleep(0.05)
 
 def package(where, spec, first="#!/usr/bin/env node"):
     bare = re.sub(r"(?<!^)@.*", "", spec)
@@ -65,7 +69,7 @@ elif name == "npx":
     package(base / "_npx" / str(os.getpid()), spec)
 elif name == "uvx":
     spec = args[args.index("--from") + 1]
-    (Path(os.environ["UV_CACHE_DIR"]) / "wheels-v6" / "pypi" / spec.lower().replace("_", "-")).mkdir(parents=True)
+    (Path(os.environ["UV_CACHE_DIR"]) / "wheels-v6" / "pypi" / spec.lower().replace("_", "-")).mkdir(parents=True, exist_ok=True)
 elif args[0] == "venv":
     (Path(args[-1]) / "bin").mkdir(parents=True)
     (Path(args[-1]) / "pyvenv.cfg").write_text("")
@@ -86,8 +90,11 @@ class StandIns:
             script.chmod(0o755)
         self.path = f"{self.bin}:{os.environ['PATH']}"
 
+    def seen_files(self) -> list[Path]:
+        return sorted((self.base / "seen").iterdir())
+
     def seen(self) -> list[dict]:
-        return [json.loads(f.read_text()) for f in sorted((self.base / "seen").iterdir())]
+        return [json.loads(f.read_text()) for f in self.seen_files()]
 
 
 @pytest.fixture
@@ -158,7 +165,7 @@ def test_npm_gets_the_variables_its_own_settings_file_names(fleet: Path, install
     corp = {"CORP_TOKEN": "corp-token", "CORP_CA": "/corp/ca.pem"}
     with mock.patch.dict(os.environ, {**SHELL_KEYS, **corp, "PATH": installers.path,
                                       "UV_CACHE_DIR": str(installers.base / "uvcache"),
-                                      "npm_config_userconfig": str(npmrc)}):
+                                      "NPM_CONFIG_USERCONFIG": str(npmrc)}):
         assert cmd_warm_cache(warm_cache_args(fleet)) == 0
     for call in installers.seen():
         reads_npmrc = call["argv"][0] in ("npm", "npx")
@@ -202,6 +209,26 @@ def test_a_warm_downloads_what_the_cache_check_counts(fleet: Path, installers: S
     # shell-mcp's copy installed but cannot run, so it is counted in npx's cache.
     assert warm.stdout == ("check-npx-cache: no pinned copy missing; all 3 npx or uvx packages "
                            "resolvable (3 cached, 0 preinstalled) ✓\n")
+
+
+def test_a_second_warm_says_one_is_running_and_downloads_nothing(fleet: Path, installers: StandIns):
+    """Two fleets' daily runs, or one by hand beside one: npx's cache is shared."""
+    hold = installers.base / "hold"
+    hold.touch()
+    summary: dict = {}
+    with mock.patch.dict(os.environ, {"PATH": installers.path,
+                                      "UV_CACHE_DIR": str(installers.base / "uvcache")}):
+        with ThreadPoolExecutor(1) as pool:
+            first = pool.submit(cmd_warm_cache, warm_cache_args(fleet))
+            while not installers.seen_files():
+                assert not first.done(), first.result()
+                time.sleep(0.05)
+            assert cmd_warm_cache(warm_cache_args(fleet), summary=summary) == 1
+            assert "another host cache warm is running" in summary["refused"]
+            assert len(installers.seen_files()) == 1, "the second warm started an installer"
+            hold.unlink()
+            assert first.result() == 0
+        assert cmd_warm_cache(warm_cache_args(fleet)) == 0, "the lock ends with its warm"
 
 
 @pytest.mark.parametrize(("printed", "said"), [

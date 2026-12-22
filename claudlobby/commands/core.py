@@ -179,6 +179,20 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
     counts.
     """
     paths = paths if paths is not None else _resolve_paths(args)
+    if args.dry_run:
+        return _warm(args, paths, fleet, summary)
+    with mcp_direct.only_warm(paths.root) as alone:
+        if alone:
+            return _warm(args, paths, fleet, summary)
+    why = "another host cache warm is running in this installation, so this one downloaded nothing"
+    log.error("%s; run it again when that one ends", why)
+    if summary is not None:
+        summary["refused"] = why
+    return 1
+
+
+def _warm(args, paths, fleet, summary) -> int:
+    """`cmd_warm_cache`, by the one warm that runs."""
     # npm and uv read their own settings from the environment, and a fleet may
     # keep them in its `.env`; `mcp_direct.installer_env` passes on only those.
     _load_env(paths)

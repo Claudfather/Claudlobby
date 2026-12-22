@@ -22,6 +22,8 @@ keyed by an npm-internal hash (the Pi holds one package under two of them).
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import logging
 import os
 import re
@@ -142,7 +144,8 @@ class InstallerMissing(RuntimeError):
 def _npmrc_vars() -> set[str]:
     """The variables the user's own ``.npmrc`` names as ``${NAME}``, such as a
     private registry's token: npm reads them itself, so they are its settings."""
-    path = os.environ.get("npm_config_userconfig") or Path.home() / ".npmrc"
+    npm = {k.lower().removeprefix("npm_config_"): v for k, v in os.environ.items()}
+    path = npm.get("userconfig") or Path.home() / ".npmrc"
     try:
         return set(re.findall(r"\$\{(\w+)\??\}", Path(path).read_text()))
     except (OSError, UnicodeDecodeError):
@@ -160,6 +163,22 @@ def installer_env(program: str) -> dict[str, str]:
         if name in names or name.startswith(_INSTALLER_VAR_PREFIXES)
     }
     return {**kept, "UV_NO_WRAP": "1"}  # uv then gives its reason on one line
+
+
+@contextlib.contextmanager
+def only_warm(root: Path):
+    """True for the one warm that may run in this installation, False while
+    another does. Copies are safe to install twice at once; npx's shared cache is
+    not. Taken without waiting, so a warm that never ends holds up no other."""
+    path = root / "state" / "mcp" / ".warm.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
 
 
 def _run(argv: list[str], what: str, cwd: Path | None = None) -> str:
