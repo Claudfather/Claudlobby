@@ -220,13 +220,14 @@ def test_preflight_requires_active_current_owner(http, state):
         assert response.status_code == 403 and response.json() == {"state": "denied"}
 
 
-def test_challenge_capacity_is_unavailable_not_policy_denial(http):
+def test_a_challenge_is_answered_however_many_wait(http):
     from claudlobby.plane.owner_workspace import MAX_PENDING
     for _ in range(MAX_PENDING):
         http[1].workspace().begin(OWNER, issuer=ISSUER, operational_origin=PLANE)
     with TestClient(http[0], base_url=HOST) as client:
-        result = post(client, "challenge")
-        assert result.status_code == 503 and result.json() == {"state": "unavailable"}
+        c = post(client, "challenge")
+        assert c.status_code == 202
+        assert post(client, "stage", {"nonce": c.json()["nonce"], "assertion": token(http, c.json())}).status_code == 202
 
 
 async def _raw_challenge(consumer, responses):

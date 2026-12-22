@@ -332,6 +332,18 @@ def test_real_private_terminal_initialization_and_refusal(local):
     assert access.path.read_bytes() == before
 
 
+def test_a_new_ask_replaces_the_oldest_one_and_no_session(connected):
+    store, _, _, binding, clock = connected
+    session = store.issue(evidence(store, clock), OWNER)
+    asks = [store.begin(OWNER) for _ in range(33)]
+    with pytest.raises(AccessDenied):
+        store.expected(asks[0].expected.nonce, OWNER)
+    for ask in asks[1:]:
+        assert store.expected(ask.expected.nonce, OWNER) == ask.expected
+    store.issue(evidence(store, clock, asks[1]), OWNER)
+    admit(store, session.token, binding)
+
+
 def test_capacity_refusal_keeps_challenge_and_full_retained_binding_is_checked(connected, monkeypatch):
     import claudlobby.plane.owner_connected as module
     store, access, _, binding, clock = connected
