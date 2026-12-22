@@ -5,7 +5,7 @@
   "guesses": {},
   "cases": {
     "nothing-approved": {
-      "about": "The ordinary answer on a computer set up the new way. It is a 503, and nothing is wrong.",
+      "about": "The ordinary answer on a computer set up the new way: there is no older approval to read. It is a 503, and nothing is wrong.",
       "world": "setup",
       "request": {
         "post": "/api/owner/connected/setup/context",
@@ -29,7 +29,7 @@
         "template": "revenue-web-app",
         "fleet": "web-app",
         "repository": "example-org/website",
-        "source_revision": "0000000000000000000000000000000000000001",
+        "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "generation": "00000000-0000-4000-8000-000000000001",
         "expires_at": 1800086400.0,
         "request": null,
@@ -50,7 +50,7 @@
         "template": "local-project",
         "fleet": "web-app",
         "project_directory": "/home/claudlobby/website",
-        "source_revision": "0000000000000000000000000000000000000001",
+        "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "generation": "00000000-0000-4000-8000-000000000002",
         "expires_at": 1800086400.0,
         "request": null,
@@ -71,14 +71,14 @@
         "template": "local-project",
         "fleet": "web-app",
         "project_directory": "/home/claudlobby/website",
-        "source_revision": "0000000000000000000000000000000000000001",
+        "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "generation": "00000000-0000-4000-8000-000000000002",
         "expires_at": 1800086400.0,
         "request": {
           "generation": "00000000-0000-4000-8000-000000000002",
           "request_id": "00000000-0000-4000-8000-000000000003",
           "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
-          "source_revision": "0000000000000000000000000000000000000001"
+          "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         },
         "launch_reserved": false,
         "preview_state": "ready",
@@ -87,7 +87,7 @@
           "generation": "00000000-0000-4000-8000-000000000002",
           "request_id": "00000000-0000-4000-8000-000000000003",
           "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
-          "source_revision": "0000000000000000000000000000000000000001",
+          "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
           "expires_at": 1800000600.0,
           "fleets": [
             "web-app"
@@ -130,16 +130,28 @@
         "template": "local-project",
         "fleet": "web-app",
         "project_directory": "/home/claudlobby/website",
-        "source_revision": "0000000000000000000000000000000000000001",
+        "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "generation": "00000000-0000-4000-8000-000000000002",
         "expires_at": 1800086400.0,
         "request": {
           "generation": "00000000-0000-4000-8000-000000000002",
           "request_id": "00000000-0000-4000-8000-000000000003",
           "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
-          "source_revision": "0000000000000000000000000000000000000001"
+          "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         },
         "launch_reserved": true
+      }
+    },
+    "an-approval-taken-back": {
+      "about": "403: there was an approval, and it was taken back, ran out or is not valid yet. The 503 above means there is nothing to read.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/context",
+        "body": {}
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
       }
     }
   }

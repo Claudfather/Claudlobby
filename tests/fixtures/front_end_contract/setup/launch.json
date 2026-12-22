@@ -1,7 +1,7 @@
 {
   "door": "POST /api/owner/connected/setup/launch",
   "about": "The older guided setup: start what was planned. Up to 45 seconds. Needs an approval given on the computer first; see setup/context.",
-  "command_line": "claudlobby host update status",
+  "command_line": "None starts the kept plan. `claudlobby host update status` shows the update it became.",
   "guesses": {},
   "cases": {
     "launched": {
@@ -13,7 +13,7 @@
           "generation": "00000000-0000-4000-8000-000000000002",
           "request_id": "00000000-0000-4000-8000-000000000003",
           "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
-          "source_revision": "0000000000000000000000000000000000000001"
+          "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         }
       },
       "status": 200,
@@ -22,11 +22,46 @@
         "generation": "00000000-0000-4000-8000-000000000002",
         "request_id": "00000000-0000-4000-8000-000000000003",
         "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
-        "source_revision": "0000000000000000000000000000000000000001",
+        "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "state": "quiesce",
         "launch_reserved": true,
         "config_committed": false,
         "health_errors": {}
+      }
+    },
+    "a-field-that-is-wrong": {
+      "about": "A `request_id` that isn't one. 403 with no `effect`: the answer doesn't say whether anything started, so ask for the receipt.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/launch",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000002",
+          "request_id": "the-first-one",
+          "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
+          "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    },
+    "eight-jobs-already-run": {
+      "about": "`effect: not_started` is the proof that nothing started. It comes when 8 jobs already run, when the computer is stopping, and when the time ran out before the launch began.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/launch",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000002",
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
+          "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      },
+      "status": 503,
+      "answer": {
+        "state": "unavailable",
+        "effect": "not_started"
       }
     }
   }

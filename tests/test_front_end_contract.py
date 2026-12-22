@@ -11,10 +11,12 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import replace
+import json
 import os
 from pathlib import Path
 import select
 import threading
+import time
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -25,19 +27,23 @@ from claudlobby import application_messages, git_projects, message_operations, t
 from claudlobby import task_permissions as permissions
 from claudlobby.checkin_contract import DELTA_COUNTS
 from claudlobby.checkin_operations import validate_content
-from claudlobby.commands import host_owner_setup as guide
-from claudlobby.commands.owner_stdio import StdioRefused
+from claudlobby.commands import host_owner_setup as guide, owner_stdio
+from claudlobby.commands.owner_setup_consent import StdioGuideConsent
+from claudlobby.commands.owner_stdio import OwnerStdio, StdioRefused
 from claudlobby.config import BotConfig, FleetConfig, ProjectConfig, SystemDefaultsConfig
 from claudlobby.context import Context
 from claudlobby.paths import Paths
-from claudlobby.plane import owner_source, provider_signin, registry_emit, team_answer, team_projects, view
+from claudlobby.plane import (owner_source, provider_signin, registry_emit, starter_team, team_answer, team_projects,
+                              view)
 from claudlobby.plane.db import connect, db_file
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.identity import resolve, resolve_party
 from claudlobby.plane.ids import ensure_host_uid, mint, mint_msg_id
 from claudlobby.plane.owner_access import OwnerAccess
+from claudlobby.plane.owner_setup import managed_setup
 from claudlobby.plane.owner_source import bind_source
 from claudlobby.report_payload import ReportPayload
+from claudlobby.stdio_json import wire as frame_bytes
 from tests import (test_host_install as host, test_owner_computer_run as link_run,
                    test_plane_owner_connected_actions_http as actions_door,
                    test_plane_owner_connected_http as reads_door, test_plane_owner_setup_http as setup_door,
@@ -276,7 +282,8 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
             for mark, shown in (("marker_open", "\x01aaaaaaaa\x01"), ("marker_close", "\x02bbbbbbbb\x02")):
                 if name == "search" and mark in answer.json()["data"]:  # random for each answer
                     samples.say(answer.json()["data"][mark], shown)
-            samples.http(file, case, answer, "GET " + READS + suffix)
+            sent = "".join(f", with {key}: {value}" for key, value in headers.items())
+            samples.http(file, case, answer, "GET " + READS + suffix + sent)
 
     def computer(name):
         root = tmp_path / name
@@ -315,8 +322,12 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         samples.say(after, "the-next-cursor-of-the-page-before")
 
         def short(answer):
-            del answer["data"]["tasks"][1:-1]
-            return "The 198 tasks between these two are left out of data.tasks."
+            cards = answer["data"]["tasks"]
+            assert [card["title"] for card in cards] == [f"Task {number}" for number in range(201, 1, -1)]
+            alike = [numbered({}, {**card, "title": ""}) for card in cards]
+            assert not [line for card in alike for line in difference(alike[0], card)], "a card between is not like these"
+            del cards[1:-1]
+            return "The 198 tasks between these two are left out of data.tasks. They differ in title and ids only."
 
         samples.http("reads/tasks", "the-first-of-two-pages", first, "GET " + READS + "tasks" + here, short)
         ask(read, "the-second-page", f"tasks{here}&cursor={after}")
@@ -341,6 +352,7 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         ask(read, "no-team-named", f"tasks/{team.ids['active']}")
         ask(read, "a-page-that-lapsed", "tasks?fleet=web-app&cursor=an-old-cursor")
         ask(read, "no-words", "search?q=")
+        ask(read, "coming-back", f"stream?cursor={last - 3}&once=1", **{"Last-Event-ID": str(last - 1)})
 
         def refuse(case, suffix, **more):
             samples.http("reads/refusals", case, read(suffix, **more), f"{more.get('method', 'GET')} {READS}{suffix}")
@@ -355,6 +367,7 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         refuse("no-such-team", "tasks?fleet=shop")
         with monkeypatch.context() as slow:
             slow.setattr(view, "_QUERY_SECONDS", -1.0)
+            ask(read, "the-records-are-slow", f"stream?cursor={last}&once=1")
             refuse("the-records-are-slow", "tasks" + here)
             refuse("the-records-are-slow-overview", "overview")
             refuse("the-records-are-slow-presence", "presence" + here)
@@ -384,7 +397,7 @@ def actions(connected_actions, monkeypatch):  # noqa: F811
     ask("message", "not-allowed", "context", room)
     with monkeypatch.context() as launching:  # an older guided setup's own finish, which is not run here
         launching.setattr(OwnerAccess, "messages_pending", lambda self, fleet: True)
-        ask("message", "the-team-is-still-starting", "context", room)
+        ask("message", "an-older-guided-launch-is-finishing", "context", room)
     actions_door.allow(door, "message")
     ask("message", "who-can-get-one", "context", room)
     row = fresh(actions_door.row(door, "message"))
@@ -472,7 +485,11 @@ def setup(setup_authority, full_package, profile, tmp_path, monkeypatch):  # noq
         samples.say(real, shown)
     samples.name("shop", FLEET)
 
+    composed, compose = [], starter_team.starter_instructions
+    monkeypatch.setattr(starter_team, "starter_instructions", lambda *args: composed.append(compose(*args)) or composed[-1])
+
     def first_words(answer):  # a better sentence in the library is not a new answer
+        assert answer == composed[-1] and len(answer["text"]) > 10_000, "not the text the computer composed, whole"
         answer["text"] = answer["text"].split("\n", 1)[0] + "\n"
         return "text is the bot's whole instructions, tens of thousands of characters; only its first line is here."
 
@@ -496,6 +513,7 @@ def setup(setup_authority, full_package, profile, tmp_path, monkeypatch):  # noq
         app.connected_setup.engine.store.allow(repository)
         ask("context", "approved-for-a-repository", "context")
         store.revoke(repository)
+        ask("context", "an-approval-taken-back", "context")
         local = store.candidate(OWNER, template="local-project", fleet="shop", repository=None,
                                 project_directory=str(home / "website"), install_directory=repository.install_directory)
         app.connected_setup.engine.store.allow(local)
@@ -508,6 +526,10 @@ def setup(setup_authority, full_package, profile, tmp_path, monkeypatch):  # noq
         request = setup_door.binding(plan)
         monkeypatch.setattr(git_update, "apply_or_continue", lambda installation, *, expected_request_id: {
             "update": git_update.read_update(installation), "dispatch": "submitted"})
+        ask("launch", "a-field-that-is-wrong", "launch", {**request, "request_id": "the-first-one"})
+        with monkeypatch.context() as busy:
+            busy.setattr(app.connected_setup, "_workers", set(range(8)))
+            ask("launch", "eight-jobs-already-run", "launch", request)
         ask("launch", "launched", "launch", request)
         ask("receipt", "the-same-launch", "receipt", request)
         ask("receipt", "another-request", "receipt", {**request, "request_id": str(uuid4())})
@@ -620,6 +642,51 @@ def ran(samples, file, case, asked, seen, run):
                 cards=[{"action": action, "scope": scope} for action, scope in zip(channel.cards, channel.scopes)], **ending)
 
 
+class Guide(OwnerStdio):
+    """The computer guide's real channel, with a page at the other end that asks for ``intent`` and says yes.
+
+    ``frames`` is every line of it in order, by who sent it.
+    """
+
+    def __init__(self, **intent):
+        (incoming, self._page), (heard, outgoing) = os.pipe(), os.pipe()
+        super().__init__(incoming, outgoing)
+        self._heard, self._intent, self.frames = os.fdopen(heard), intent, []
+
+    def emit(self, kind, **body):
+        super().emit(kind, **body)
+        frame = json.loads(self._heard.readline())
+        self.frames.append({"computer": frame})
+        if kind == "hello":
+            says = {"type": "start", "profile": frame["profile"], "expected_uid": 1000, "source_revision": "a" * 40,
+                    "binding_sha256": None, "finish_setup": None, "update_record": None, **self._intent}
+        elif kind == "proposal":
+            says = {"type": "decide", "proposal_id": frame["proposal_id"], "digest": frame["digest"], "approve": True,
+                    "actor_alias": frame["proposal"]["scope"]["alias"]}
+        else:
+            return
+        says.update(version=1, seq=len(self.frames) // 2 + 1, session_id=frame["session_id"])
+        self.frames.append({"page": says})
+        os.write(self._page, frame_bytes(says))
+
+    def close(self):
+        self._heard.close()
+        for end in (self.incoming, self.outgoing, self._page):
+            os.close(end)
+
+
+def message_context(samples, computer, profile):  # noqa: F811
+    """What message ``context`` answers on a computer the run fixtures set up, asked by its paired owner."""
+    def read(case):
+        app, fixture = setup_door._link_app(SimpleNamespace(access=computer.access, clock=[float(NOW)], approval=None), profile)
+        app.connected_actions.actions.package = managed_setup(computer.root)  # the run fixture's own installation
+        with TestClient(app, base_url=HOST) as client:
+            sent, body = setup_door.headers(setup_door.session(client, fixture)["token"]), {"room": FLEET}
+            answer = client.post(ACTIONS + "context", json=body, headers={**sent, "X-Claudlobby-Owner": "1"})
+            samples.http("actions/message", case, answer, {"post": ACTIONS + "context", "body": body})
+    return read
+
+
 def setup_reads(samples, access, profile):  # noqa: F811
     """The setup door of a computer the run fixtures set up, asked by its paired owner; ``live`` is the look at terminals."""
     def read(case, operation="state", live="up"):
@@ -641,7 +708,8 @@ def team(owner_clock, profile, tmp_path, monkeypatch):  # noqa: F811
     goal = {"goal": "Build a small website for the shop."}
     computer = team_start.Started(tmp_path, monkeypatch)
     team_run._linux(monkeypatch)
-    state = setup_reads(samples, computer.access, profile)
+    state, messages = setup_reads(samples, computer.access, profile), message_context(samples, computer, profile)
+    state("started-and-no-team-yet", "projects")
     env = computer.root / ".env"
     linked = env.read_text()
     env.write_text("# nothing saved\n")
@@ -656,8 +724,10 @@ def team(owner_clock, profile, tmp_path, monkeypatch):  # noqa: F811
     run(computer, "said-no-with-no-goal", {}, team_run.Channel(decline=True))
     run(computer, "said-yes", goal)
     state("a-team-is-starting")
+    messages("the-team-is-being-made")
     computer.case.run_job()
     state("its-goal-is-not-sent-yet")
+    messages("the-team-is-up-and-its-start-is-not-finished")
     run(computer, "sends-the-goal", {})
     state("a-team-is-running")
     state("a-team-that-stopped", live="down")
@@ -747,11 +817,13 @@ def answers(moment, setup_authority, profile, estate, tmp_path, monkeypatch):  #
             behind.setattr(team_answer, "waiting", lambda *_: requests(records.access, records.package))
             ask("requests", case, "requests")
 
+    def answered(asked, consent):
+        return guide._answer_run(SimpleNamespace(root=records.access.root), records.access, records.package, "started",
+                                 asked, consent=consent, ssh=None).data
+
     def run(case, permission_id, decision="approve", channel=None):
         channel, asked = channel or team_run.Channel(answer=answer_run.ALIAS), {"permission_id": permission_id, "decision": decision}
-        ran(samples, "answer", case, {"answer_request": asked}, lambda: channel, lambda: guide._answer_run(
-            SimpleNamespace(root=records.access.root), records.access, records.package, "started", asked,
-            consent=channel, ssh=None).data)
+        ran(samples, "answer", case, {"answer": asked}, lambda: channel, lambda: answered(asked, channel))
 
     waiting("nothing-waits")
     moment.ago(minutes=20)
@@ -767,6 +839,15 @@ def answers(moment, setup_authority, profile, estate, tmp_path, monkeypatch):  #
     run("not-yet", spend.permission_id, "decline")
     run("answered-already", spend.permission_id)
     run("no-such-request", "perm_" + "0" * 32)
+    old = records.ask(records.task("Remove last year's photos"), "delete", "the folder photos/last-year", "Only that folder")
+    channel = Guide(answer={"permission_id": old.permission_id, "decision": "approve"})
+    with monkeypatch.context() as clock:
+        clock.setattr(owner_stdio, "time", SimpleNamespace(time=lambda: float(NOW), monotonic=time.monotonic))
+        channel.hello()
+        asked = channel.start(computer=True)["answer"]
+        channel.emit("result", **answered(asked, StdioGuideConsent(channel)))  # as owner_stdio.dispatch sends it
+    channel.close()
+    samples.add("runs/answer", "every-frame-of-a-yes", request={"answer": asked}, frames=channel.frames)
     return samples
 
 

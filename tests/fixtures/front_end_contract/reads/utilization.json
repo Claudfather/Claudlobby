@@ -5,7 +5,7 @@
   "guesses": {
     "answer.data[].busy_pct_24h": "Added up from heartbeats every few minutes; a gap counts for 10 minutes at most.",
     "answer.data[].busy_pct_7d": "Added up from heartbeats every few minutes; a gap counts for 10 minutes at most.",
-    "answer.data[].idle_since": "The first idle heartbeat of the last idle stretch.",
+    "answer.data[].idle_since": "The first idle heartbeat of the last idle stretch. Null unless the last heartbeat is IDLE.",
     "answer.data[].last_state": "The last heartbeat's word. The reviewer here is down and still reads IDLE: use presence for now."
   },
   "cases": {

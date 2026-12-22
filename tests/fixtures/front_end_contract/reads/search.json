@@ -1,9 +1,9 @@
 {
   "door": "GET /api/owner/connected/read/search?q=WORDS&fleet=NAME&limit=1..200",
-  "about": "Finds messages by their words, 50 unless `limit` says otherwise; a number out of range becomes the nearest one allowed.",
+  "about": "Finds messages by their words, 50 unless `limit` says otherwise; a number out of range becomes the nearest one allowed. There is no next page.",
   "command_line": "None.",
   "guesses": {
-    "answer.data.results[].snip": "A cut piece of the message. For a report it is a cut piece of JSON."
+    "answer.data.results[].snip": "A cut piece of the message, 12 words or so. For a report it is a cut piece of JSON."
   },
   "cases": {
     "no-team-yet": {

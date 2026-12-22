@@ -17,7 +17,7 @@
         "team": {
           "state": "not_started",
           "template": "project-team",
-          "revision": "0000000000000000000000000000000000000001:0000000000000000000000000000000000000000000000000000000000000001",
+          "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:0000000000000000000000000000000000000000000000000000000000000001",
           "owner": "You",
           "can": [
             "Your lead sends you one first message, asking what to work on.",
@@ -165,7 +165,7 @@
       }
     },
     "once-something-is-planned": {
-      "about": "Null as soon as anything is planned, starting or set up. For a team that exists use the reads.",
+      "about": "Null as soon as anything is planned, starting or set up, an older guided plan or launch included. For a team that exists use the reads.",
       "world": "setup",
       "request": {
         "post": "/api/owner/connected/setup/team",

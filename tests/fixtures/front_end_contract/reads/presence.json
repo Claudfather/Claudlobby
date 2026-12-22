@@ -3,8 +3,8 @@
   "about": "What each bot is doing now.",
   "command_line": "`claudlobby fleet status`, `claudlobby bot status BOT`.",
   "guesses": {
-    "answer.data.bots[].presence": "Worked out when asked, from the bot's last heartbeat and a look at its terminal. `down` is the same word for a bot somebody stopped and one that crashed; a heartbeat older than 180 seconds reads `stale`.",
-    "answer.data.counts": "Worked out when asked, from the bot's last heartbeat and a look at its terminal. `down` is the same word for a bot somebody stopped and one that crashed; a heartbeat older than 180 seconds reads `stale`.",
+    "answer.data.bots[].presence": "Worked out when asked, from the bot's last heartbeat and a look at its terminal. `down` is the same word for a bot somebody stopped and one that crashed; a heartbeat older than 180 seconds, unless the computer is set otherwise, reads `stale`.",
+    "answer.data.counts": "Worked out when asked, from the bot's last heartbeat and a look at its terminal. `down` is the same word for a bot somebody stopped and one that crashed; a heartbeat older than 180 seconds, unless the computer is set otherwise, reads `stale`.",
     "answer.data.bots[].live": "One look at the bot's terminal, a few seconds old."
   },
   "cases": {

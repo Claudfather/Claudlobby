@@ -1,7 +1,7 @@
 {
   "door": "The website's `team` run: the computer guide with `start_team`",
-  "about": "`cards` are the questions the computer put to the person, in order, with everything each one says. It starts the first team, and later sends its goal. Linux only.",
-  "command_line": "`claudlobby fleet setup` on the computer.",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer. It starts the first team, and later sends its goal.",
+  "command_line": "`claudlobby fleet setup` starts a team on the computer.",
   "guesses": {},
   "cases": {
     "claude-is-not-linked": {
@@ -19,7 +19,7 @@
       }
     },
     "a-goal-it-cannot-carry": {
-      "about": "A goal is one line of plain words, without tabs.",
+      "about": "A goal is one paragraph of 1 to 2,000 characters: no line breaks, no tabs.",
       "world": "team",
       "request": {
         "start_team": {
@@ -33,7 +33,7 @@
       }
     },
     "said-no": {
-      "about": "The card: the whole team, the project and the goal, good for 10 minutes. Nothing changed.",
+      "about": "The card: the whole team, the project and the goal. `scope.expires_at` is the plan's, 10 minutes; the question itself lapses after 5. Nothing changed.",
       "world": "team",
       "request": {
         "start_team": {
@@ -779,13 +779,18 @@
       }
     },
     "what-the-page-is-asked-and-says": {
-      "about": "The view asks the page with `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`.",
-      "by_hand": "Written from the website's lib/workspace-runs.ts and lib/connected-workspace.ts at 07966110; no computer answers this.",
+      "about": "How the website's page and the view inside it do this today; a screen in the website itself needs only the same fields and endings. The view sends `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`. `ask_with_no_goal` starts a team without one, and later finishes the start or sends the goal that waits.",
+      "by_hand": "Written from the website's lib/workspace-runs.ts, lib/connected-workspace.ts and lib/workspace-update.ts at 07966110; no computer answers this.",
       "ask": {
         "type": "claudfather.workspace.request-run",
         "version": 1,
         "run": "team",
         "goal": "Build a small website for the shop."
+      },
+      "ask_with_no_goal": {
+        "type": "claudfather.workspace.request-run",
+        "version": 1,
+        "run": "team"
       },
       "ended": [
         {

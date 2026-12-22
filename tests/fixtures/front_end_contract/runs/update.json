@@ -1,6 +1,6 @@
 {
   "door": "The website's `update` run: the installer script's `update` and `update-continue`",
-  "about": "Start an update, or go on with one that stopped. The answer comes at once; follow it with a check.",
+  "about": "Start an update, or go on with one that stopped. The answer comes at once; follow it with a check. The installer's records, and its start of the work, are staged by the test.",
   "command_line": "claudlobby host update apply COMMIT, claudlobby host update continue",
   "guesses": {},
   "cases": {
@@ -12,8 +12,8 @@
         "input": {
           "schema_version": 1,
           "expected_uid": 1000,
-          "expected_installed_revision": "0000000000000000000000000000000000000001",
-          "target_revision": "0000000000000000000000000000000000000002"
+          "expected_installed_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "target_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
         }
       },
       "exit": 4,
@@ -66,7 +66,7 @@
       }
     },
     "one-is-running": {
-      "about": "An update to another version is under way. Asking for the version that is already under way joins it instead.",
+      "about": "An update to another version is under way. Asking for the version that is already under way joins it instead, unless that one was only prepared for a team and never sent.",
       "world": "updates",
       "request": {
         "action": "update",
@@ -74,7 +74,7 @@
           "schema_version": 1,
           "expected_uid": 1000,
           "expected_installed_revision": "0000000000000000000000000000000000000003",
-          "target_revision": "0000000000000000000000000000000000000005"
+          "target_revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
         }
       },
       "exit": 4,
@@ -125,8 +125,8 @@
       }
     },
     "what-the-page-is-asked-and-says": {
-      "about": "The view asks the page with `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`. An update only ever ends `stopped`, or `refused` with `other`: the page shows its own update screen.",
-      "by_hand": "Written from the website's lib/workspace-runs.ts and lib/connected-workspace.ts at 07966110; no computer answers this.",
+      "about": "How the website's page and the view inside it do this today; a screen in the website itself needs only the same fields and endings. The view sends `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`. Asking for an update starts nothing: `stopped` means the page brought its own Update offer into view, `refused` with `other` that it has none to show.",
+      "by_hand": "Written from the website's lib/workspace-runs.ts, lib/connected-workspace.ts and lib/workspace-update.ts at 07966110; no computer answers this.",
       "ask": {
         "type": "claudfather.workspace.request-run",
         "version": 1,
@@ -155,6 +155,23 @@
       "reasons": [
         "other"
       ]
+    },
+    "what-the-page-shows": {
+      "about": "What an update or a check comes to on the website's page today, which looks at the computer again by itself while an update runs. A screen needs words for each.",
+      "by_hand": "Written from the website's lib/workspace-runs.ts, lib/connected-workspace.ts and lib/workspace-update.ts at 07966110; no computer answers this.",
+      "screens": {
+        "reading": "Looking at how the update stands.",
+        "unanswered": "The first look gave nothing usable. Offer another.",
+        "wait": "Following the update. `reassure` after 3 minutes; `slow` when the page stops looking by itself: offer another look.",
+        "failed": "It stopped. `reason` is `busy`, `stopped`, `unhealthy` or `needsLook`; `tryAgain` says whether going on can be offered, once a visit.",
+        "unconfirmed": "The page can't tell how it ended. Never \"failed\": offer another look.",
+        "said": "One sentence, by `says`: `newer`, `notStarted`, `cantUpdateFrom`, `changed`, `didntStart`, `existingInstallation` or `finishing`. `again` offers another look.",
+        "needsSetup": "Setup has a step left on the computer. Nothing was changed.",
+        "absent": "Claudlobby isn't set up there.",
+        "behind": "A check found an older version. The check never updates: offer the update.",
+        "current": "It has this version already. Nothing was changed.",
+        "updated": "It has this version, by this update."
+      }
     }
   }
 }

@@ -1,13 +1,11 @@
 {
   "door": "GET /api/owner/connected/read/org?fleet=NAME",
-  "about": "Who reports to whom in one team.",
-  "command_line": "claudlobby fleet show",
-  "guesses": {
-    "answer.data.last_seen": "When the team's configuration last changed, not when anybody was last active."
-  },
+  "about": "Who reports to whom in one team, as last recorded. `last_seen` is when that was, not when anybody was last active.",
+  "command_line": "None. `claudlobby fleet show` comes nearest: it reads the saved configuration, not the record.",
+  "guesses": {},
   "cases": {
     "no-team-yet": {
-      "about": "`idle` here means \"nothing recorded\". The advice is for an operator and names old commands: write your own words.",
+      "about": "`idle` here means \"nothing recorded\". The advice is for an operator and describes an old way of working: write your own words.",
       "world": "reads",
       "request": "GET /api/owner/connected/read/org",
       "status": 200,

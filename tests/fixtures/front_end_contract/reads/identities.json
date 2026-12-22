@@ -23,7 +23,7 @@
       }
     },
     "a-team-at-work": {
-      "about": "The web-app team on an ordinary morning. The same records are behind every read's case of this name. `provisional` is a name used in a message before any team file declared it, as every person's is.",
+      "about": "The web-app team on an ordinary morning. The same records are behind every read's case of this name. `provisional` is 1 for a name used in a message that no team file declares. A person's is always 0.",
       "world": "reads",
       "request": "GET /api/owner/connected/read/identities?fleet=web-app",
       "status": 200,

@@ -1,11 +1,10 @@
 {
   "door": "GET /api/owner/connected/read/tasks/TASK_ID?fleet=NAME",
-  "about": "One task with its whole history. The team is required.",
+  "about": "One task with its history, up to the limits in the sheet: a very long one is cut, oldest first, and over 2 MiB it can lose its reports or read `unavailable`. The team is required.",
   "command_line": "claudlobby task show TASK_ID",
   "guesses": {
     "answer.data.task.attention": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval).",
-    "answer.data.task.attention_reason": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval).",
-    "answer.data.task.workstream_id": "Usually made from the task's own id, and then it groups nothing. Tasks can share one when they were made that way in the terminal."
+    "answer.data.task.attention_reason": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval)."
   },
   "cases": {
     "completed": {
@@ -1604,7 +1603,7 @@
     "no-such-task": {
       "about": "No task by that id in this team. The HTTP status is still 200.",
       "world": "reads",
-      "request": "GET /api/owner/connected/read/tasks/wi_00000000000000000000000000000051?fleet=web-app",
+      "request": "GET /api/owner/connected/read/tasks/wi_ffffffffffffffffffffffffffffffff?fleet=web-app",
       "status": 200,
       "answer": {
         "state": "not_found",

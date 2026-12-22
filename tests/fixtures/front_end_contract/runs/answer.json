@@ -1,6 +1,6 @@
 {
-  "door": "The website's `answer` run: the computer guide with `answer_request`",
-  "about": "`cards` are the questions the computer put to the person, in order, with everything each one says. It answers one waiting approval. \"Not yet\" needs no card. Linux only.",
+  "door": "The website's `answer` run: the computer guide with `answer`",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer. It answers one waiting approval. \"Not yet\" needs no card.",
   "command_line": "In the computer's terminal: `claudlobby task permission show PERMISSION_ID`, then `claudlobby task permission approve` or `decline`.",
   "guesses": {
     "cards[].scope.review.verdict": "Read off the first line of the report by the bot named `reviewer`. A report without APPROVE or CHANGES there is `unclear`.",
@@ -12,7 +12,7 @@
       "about": "The card was closed. The request still waits.",
       "world": "answers",
       "request": {
-        "answer_request": {
+        "answer": {
           "permission_id": "perm_00000000000000000000000000000002",
           "decision": "approve"
         }
@@ -56,7 +56,7 @@
       "about": "The yes is recorded. Nothing is merged yet: the lead does that next, and it is a third fact.",
       "world": "answers",
       "request": {
-        "answer_request": {
+        "answer": {
           "permission_id": "perm_00000000000000000000000000000002",
           "decision": "approve"
         }
@@ -101,7 +101,7 @@
       "about": "Every kind but a merge says what it is about in `target`, and has no review.",
       "world": "answers",
       "request": {
-        "answer_request": {
+        "answer": {
           "permission_id": "perm_00000000000000000000000000000001",
           "decision": "approve"
         }
@@ -136,7 +136,7 @@
       "about": "Recorded at once, with no card.",
       "world": "answers",
       "request": {
-        "answer_request": {
+        "answer": {
           "permission_id": "perm_00000000000000000000000000000005",
           "decision": "decline"
         }
@@ -152,7 +152,7 @@
       "about": "Somebody answered it before.",
       "world": "answers",
       "request": {
-        "answer_request": {
+        "answer": {
           "permission_id": "perm_00000000000000000000000000000005",
           "decision": "approve"
         }
@@ -167,8 +167,8 @@
       "about": "No request by that id.",
       "world": "answers",
       "request": {
-        "answer_request": {
-          "permission_id": "perm_00000000000000000000000000000006",
+        "answer": {
+          "permission_id": "perm_00000000000000000000000000000000",
           "decision": "approve"
         }
       },
@@ -178,9 +178,100 @@
         "data": {}
       }
     },
+    "every-frame-of-a-yes": {
+      "about": "THE WHOLE EXCHANGE, line by line, as the website's page has it with the computer. The page's `decide` must carry the card's `proposal_id` and `digest`, and for this card, a team start and a team finish `actor_alias` too. The card's own `expires_at` is 5 minutes away, or sooner when what it asks about ends sooner.",
+      "world": "answers",
+      "request": {
+        "answer": {
+          "decision": "approve",
+          "permission_id": "perm_00000000000000000000000000000006"
+        }
+      },
+      "frames": [
+        {
+          "computer": {
+            "profile": "owner-setup-v1",
+            "seq": 1,
+            "session_id": "00000000000000000000000000000007",
+            "type": "hello",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "start",
+            "profile": "owner-setup-v1",
+            "expected_uid": 1000,
+            "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "binding_sha256": null,
+            "finish_setup": null,
+            "update_record": null,
+            "answer": {
+              "permission_id": "perm_00000000000000000000000000000006",
+              "decision": "approve"
+            },
+            "version": 1,
+            "seq": 1,
+            "session_id": "00000000000000000000000000000007"
+          }
+        },
+        {
+          "computer": {
+            "digest": "0000000000000000000000000000000000000000000000000000000000000001",
+            "proposal": {
+              "action": "answer_request",
+              "expires_at": 1800000300.0,
+              "scope": {
+                "alias": "human:sam",
+                "asked_by": "lead",
+                "expires_at": 1800000600.0,
+                "fleet": "web-app",
+                "kind": "delete",
+                "lead_words": "Needed for the release",
+                "limits": "Only that folder",
+                "permission_id": "perm_00000000000000000000000000000006",
+                "target": "the folder photos/last-year",
+                "task": {
+                  "id": "wi_00000000000000000000000000000008",
+                  "title": "Remove last year's photos"
+                }
+              }
+            },
+            "proposal_id": "00000000000000000000000000000009",
+            "seq": 2,
+            "session_id": "00000000000000000000000000000007",
+            "type": "proposal",
+            "version": 1
+          }
+        },
+        {
+          "page": {
+            "type": "decide",
+            "proposal_id": "00000000000000000000000000000009",
+            "digest": "0000000000000000000000000000000000000000000000000000000000000001",
+            "approve": true,
+            "actor_alias": "human:sam",
+            "version": 1,
+            "seq": 2,
+            "session_id": "00000000000000000000000000000007"
+          }
+        },
+        {
+          "computer": {
+            "decision": "approve",
+            "notified": false,
+            "seq": 3,
+            "session_id": "00000000000000000000000000000007",
+            "state": "answered",
+            "type": "result",
+            "version": 1
+          }
+        }
+      ]
+    },
     "what-the-page-is-asked-and-says": {
-      "about": "The view asks the page with `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`.",
-      "by_hand": "Written from the website's lib/workspace-runs.ts and lib/connected-workspace.ts at 07966110; no computer answers this.",
+      "about": "How the website's page and the view inside it do this today; a screen in the website itself needs only the same fields and endings. The view sends `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`.",
+      "by_hand": "Written from the website's lib/workspace-runs.ts, lib/connected-workspace.ts and lib/workspace-update.ts at 07966110; no computer answers this.",
       "ask": {
         "type": "claudfather.workspace.request-run",
         "version": 1,

@@ -22,7 +22,7 @@
       "status": 200,
       "answer": {
         "version": 1,
-        "revision": "0000000000000000000000000000000000000001",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "computer": "not_started",
         "provider": {
           "state": "not_linked",
@@ -53,7 +53,7 @@
       "status": 200,
       "answer": {
         "version": 1,
-        "revision": "0000000000000000000000000000000000000001",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "computer": "started",
         "provider": {
           "state": "not_linked",
@@ -84,7 +84,7 @@
       "status": 200,
       "answer": {
         "version": 1,
-        "revision": "0000000000000000000000000000000000000001",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "computer": "started",
         "provider": {
           "state": "linked",
@@ -115,7 +115,7 @@
       "status": 200,
       "answer": {
         "version": 1,
-        "revision": "0000000000000000000000000000000000000001",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "computer": "started",
         "provider": {
           "state": "not_linked",

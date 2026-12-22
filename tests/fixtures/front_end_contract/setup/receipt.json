@@ -1,7 +1,7 @@
 {
   "door": "POST /api/owner/connected/setup/receipt",
   "about": "The older guided setup: how a launch stands. Safe to ask again and again. Needs an approval given on the computer first; see setup/context.",
-  "command_line": "claudlobby host update status",
+  "command_line": "`claudlobby host update status` shows the same update, in another shape.",
   "guesses": {},
   "cases": {
     "the-same-launch": {
@@ -13,7 +13,7 @@
           "generation": "00000000-0000-4000-8000-000000000002",
           "request_id": "00000000-0000-4000-8000-000000000003",
           "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
-          "source_revision": "0000000000000000000000000000000000000001"
+          "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         }
       },
       "status": 200,
@@ -22,7 +22,7 @@
         "generation": "00000000-0000-4000-8000-000000000002",
         "request_id": "00000000-0000-4000-8000-000000000003",
         "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
-        "source_revision": "0000000000000000000000000000000000000001",
+        "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "state": "quiesce",
         "launch_reserved": true,
         "config_committed": false,
@@ -38,7 +38,7 @@
           "generation": "00000000-0000-4000-8000-000000000002",
           "request_id": "00000000-0000-4000-8000-000000000004",
           "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
-          "source_revision": "0000000000000000000000000000000000000001"
+          "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         }
       },
       "status": 403,

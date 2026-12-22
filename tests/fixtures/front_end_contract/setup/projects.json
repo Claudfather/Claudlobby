@@ -1,13 +1,13 @@
 {
   "door": "POST /api/owner/connected/setup/projects",
-  "about": "Each team's projects, each bot's copy of them, and the computer's own repositories. 20 projects for a team, 50 repositories. `more` is about the repositories only: a team's 21st project is left out without a word. Needs only the connected session.",
-  "command_line": "claudlobby project list",
+  "about": "Each team's projects, each bot's copy of them, and the computer's own repositories. 20 projects for a team, 50 repositories. `more` is about the repositories only: there are others, or the look stopped early. A team's 21st project is left out without a word. Needs only the connected session.",
+  "command_line": "None. `claudlobby project list` comes nearest: the projects one team declares, without the bots' copies or the computer's repositories.",
   "guesses": {
-    "answer.teams[].projects[].copies": "A look at each bot's folder, which the bot can change. `other` is something else in its place; `unknown` means there was no time to look."
+    "answer.teams[].projects[].copies": "A look at each bot's folder, which the bot can change. `other` is something else in its place; `unknown` means it could not be looked at in time."
   },
   "cases": {
     "no-team-yet": {
-      "about": "No configuration yet. A 503 here is ordinary: ask state first.",
+      "about": "No configuration yet, so it can't be read: 503. Ordinary on a computer that was never started: ask state first.",
       "world": "setup",
       "request": {
         "post": "/api/owner/connected/setup/projects",
@@ -227,6 +227,21 @@
             ]
           }
         ],
+        "more": false
+      }
+    },
+    "started-and-no-team-yet": {
+      "about": "Started, and no team yet: an empty list, not a refusal.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/projects",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "teams": [],
+        "local": [],
         "more": false
       }
     }

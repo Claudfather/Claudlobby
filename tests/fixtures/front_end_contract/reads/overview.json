@@ -1,14 +1,14 @@
 {
   "door": "GET /api/owner/connected/read/overview",
   "about": "One row for each team, and one for the computer. The read for a home screen.",
-  "command_line": "None gives all of it. `claudlobby fleet list`, then `claudlobby fleet status` for each team.",
+  "command_line": "None gives all of it. The nearest are `claudlobby fleet list` (the teams in the saved configuration), then `claudlobby fleet status` for each team.",
   "guesses": {
-    "answer.data.default": "The team with the newest message. Nobody chose it.",
-    "answer.data.fleets[].presence": "Worked out when asked, from the bot's last heartbeat and a look at its terminal. `down` is the same word for a bot somebody stopped and one that crashed; a heartbeat older than 180 seconds reads `stale`.",
+    "answer.data.default": "A choice for display: the team whose last message, sent or received, is newest. A tie, or no messages at all, goes by the alphabet. Nobody chose it.",
+    "answer.data.fleets[].presence": "Worked out when asked, from the bot's last heartbeat and a look at its terminal. `down` is the same word for a bot somebody stopped and one that crashed; a heartbeat older than 180 seconds, unless the computer is set otherwise, reads `stale`.",
     "answer.data.fleets[].attention": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval). It counts late and blocked work too, so it is not \"waiting for you\".",
-    "answer.data.fleets[].overdue": "Worked out from the due time, which is the team's own setting (24 hours unless changed) when nobody set one.",
+    "answer.data.fleets[].overdue": "Worked out when asked, from each open task's recorded due time.",
     "answer.data.fleets[].bots": "Counts names seen in messages that no team file declares (`provisional`).",
-    "answer.data.totals.working": "Worked out when asked, from the bot's last heartbeat and a look at its terminal. `down` is the same word for a bot somebody stopped and one that crashed; a heartbeat older than 180 seconds reads `stale`.",
+    "answer.data.totals.working": "Worked out when asked, from the bot's last heartbeat and a look at its terminal. `down` is the same word for a bot somebody stopped and one that crashed; a heartbeat older than 180 seconds, unless the computer is set otherwise, reads `stale`.",
     "answer.data.host.ingest_lag_state": "A threshold: over 120 seconds since the last record reads `warn`.",
     "answer.data.host.wal_state": "A threshold: over 4 MiB reads `over`."
   },

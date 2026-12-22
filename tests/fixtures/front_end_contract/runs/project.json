@@ -1,6 +1,6 @@
 {
   "door": "The website's `project` run: the computer guide with `project`",
-  "about": "`cards` are the questions the computer put to the person, in order, with everything each one says. Add, start or take off one project. Every bot on the computer restarts. Linux only.",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer. Add, start or take off one project. Every bot on the computer restarts.",
   "command_line": "None makes a change. `claudlobby project list` reads them.",
   "guesses": {},
   "cases": {
@@ -168,8 +168,8 @@
       }
     },
     "what-the-page-is-asked-and-says": {
-      "about": "The view asks the page with `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`.",
-      "by_hand": "Written from the website's lib/workspace-runs.ts and lib/connected-workspace.ts at 07966110; no computer answers this.",
+      "about": "How the website's page and the view inside it do this today; a screen in the website itself needs only the same fields and endings. The view sends `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`.",
+      "by_hand": "Written from the website's lib/workspace-runs.ts, lib/connected-workspace.ts and lib/workspace-update.ts at 07966110; no computer answers this.",
       "ask": {
         "type": "claudfather.workspace.request-run",
         "version": 1,

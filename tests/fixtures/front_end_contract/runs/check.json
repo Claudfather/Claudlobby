@@ -1,6 +1,6 @@
 {
   "door": "The website's `check` run: the installer script's `update-status`",
-  "about": "Is there an update, and how is it going? Reads only. `exit` is the command's exit code. The page itself runs it; a view cannot ask for it.",
+  "about": "Is there an update, and how is it going? Reads only. The installer's records here are staged by the test. `exit` is the command's exit code. The page itself runs it; a view cannot ask for it.",
   "command_line": "claudlobby host update status",
   "guesses": {},
   "cases": {
@@ -147,8 +147,8 @@
       }
     },
     "the-page-stops-the-run": {
-      "about": "The same seven for every kind of run, and nothing is tried again by itself. After `offline`, `older` and `unapproved` nothing changed on the computer. The others can also come once the run has begun: read setup/state before offering it again.",
-      "by_hand": "Written from the website's lib/workspace-runs.ts and lib/connected-workspace.ts at 07966110; no computer answers this.",
+      "about": "Why the website's page stops a run before its question, today. The same seven for every kind, and none of them is tried again by itself. After `offline`, `older` and `unapproved` nothing changed on the computer. The others can also come once the run has begun: read setup/state before offering it again.",
+      "by_hand": "Written from the website's lib/workspace-runs.ts, lib/connected-workspace.ts and lib/workspace-update.ts at 07966110; no computer answers this.",
       "issues": {
         "approval": "Tailscale wants a new sign-in, or this browser was never approved.",
         "otherTab": "Another tab of the website holds the connection.",
@@ -156,7 +156,7 @@
         "offline": "THE COMPUTER DOES NOT ANSWER: Tailscale says it is not online.",
         "older": "The computer's version is older than the page needs: update first.",
         "unapproved": "Tailscale asked for an approval of its own, and it was not given.",
-        "failed": "Everything else, and THE COMPUTER DOES NOT ANSWER within 60 seconds though Tailscale says it is online."
+        "failed": "Everything else: a computer that isn't Linux, an answer the page can't use, a step that ran out of time, and THE COMPUTER DOES NOT ANSWER: no connection within 60 seconds though Tailscale says it is online."
       }
     }
   }

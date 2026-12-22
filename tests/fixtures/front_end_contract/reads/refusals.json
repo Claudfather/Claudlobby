@@ -80,7 +80,7 @@
       }
     },
     "a-write": {
-      "about": "A read asked with POST.",
+      "about": "A read asked with POST. GET and HEAD are the only two allowed.",
       "world": "reads",
       "request": "POST /api/owner/connected/read/tasks",
       "status": 405,

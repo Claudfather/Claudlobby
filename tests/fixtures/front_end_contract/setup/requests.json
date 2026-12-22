@@ -1,6 +1,6 @@
 {
   "door": "POST /api/owner/connected/setup/requests",
-  "about": "The approvals that wait for the person, newest first, 20 at most. Needs only the connected session. To answer one, start an answer run.",
+  "about": "The approvals that wait for the person, newest first, 20 at most. Needs only the connected session. To answer one, start an answer run. In the test the waiting ones are read from another test computer than the one that is asked.",
   "command_line": "claudlobby task permission list",
   "guesses": {
     "answer.requests[].answerable": "Checked when asked. The answer run checks again and can still refuse.",

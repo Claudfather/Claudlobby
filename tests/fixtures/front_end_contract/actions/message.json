@@ -7,7 +7,7 @@
   },
   "cases": {
     "not-allowed": {
-      "about": "Messages to this team are not allowed. A team that is starting says this too, until its start finishes. Look at `team.start.state` in setup/state: `launching` means wait, and `goal_unsent` or `unfinished` means one more team run.",
+      "about": "Messages to this team are not allowed. A new team says the same until its start allows them (see `the-team-is-up-and-its-start-is-not-finished`).",
       "world": "actions",
       "request": {
         "post": "/api/owner/connected/actions/context",
@@ -20,23 +20,8 @@
         "state": "denied"
       }
     },
-    "the-team-is-still-starting": {
-      "about": "Only on a computer set up with the older guided setup, while its launch finishes: ask again in a few seconds. A team run never gives this answer (see `not-allowed`). The test makes the computer say so; the setup behind it is not run.",
-      "world": "actions",
-      "request": {
-        "post": "/api/owner/connected/actions/context",
-        "body": {
-          "room": "web-app"
-        }
-      },
-      "status": 409,
-      "answer": {
-        "state": "pending",
-        "code": "messages_pending"
-      }
-    },
     "who-can-get-one": {
-      "about": "The bots that can get a message. Send `scope` back exactly as it came.",
+      "about": "The bots that can get a message. Send `scope` back exactly as it came. A team can answer this while its start still reads `launching`.",
       "world": "actions",
       "request": {
         "post": "/api/owner/connected/actions/context",
@@ -559,6 +544,49 @@
       "answer": {
         "state": "denied",
         "effect": "not_started"
+      }
+    },
+    "an-older-guided-launch-is-finishing": {
+      "about": "Only `context` says this, and only on a computer set up with the older guided setup, while its launch finishes: ask again in a few seconds. A team run never gives it. The test makes the computer say so; the setup behind it is not run.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/context",
+        "body": {
+          "room": "web-app"
+        }
+      },
+      "status": 409,
+      "answer": {
+        "state": "pending",
+        "code": "messages_pending"
+      }
+    },
+    "the-team-is-being-made": {
+      "about": "The bots are still being made: 503, and nothing is wrong. `team.start.state` in setup/state is `launching`. Wait.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/actions/context",
+        "body": {
+          "room": "web-app"
+        }
+      },
+      "status": 503,
+      "answer": {
+        "state": "unavailable"
+      }
+    },
+    "the-team-is-up-and-its-start-is-not-finished": {
+      "about": "The bots are up and messages are not allowed yet: 403, the same as a team nobody allowed. `team.start.state` tells them apart: `goal_unsent` or `unfinished` means one more team run, which allows messages and then sends the goal.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/actions/context",
+        "body": {
+          "room": "web-app"
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
       }
     },
     "the-computer-does-not-answer": {

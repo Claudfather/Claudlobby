@@ -18,11 +18,18 @@ SAMPLES = Path(__file__).resolve().parent / "fixtures" / "front_end_contract"
 NOW = 1800000000
 #: Set, the test writes the samples instead of comparing them.
 WRITE = "FRONT_END_CONTRACT_WRITE"
-#: Compared by kind only, all through: an operator's sentence, a library's, or a count of the computer's own records.
-LOOSE = {"remediation", "msg", "query_diagnostic", "pid", "ingest_seq", "latest_seq", "last_ingest_seq"}
+#: Not compared by value, all through: by ``kind`` only, an operator's sentence, a library's, or a count of the
+#: computer's own records; by all but its ``number``s, how long a read took.
+LOOSE = {**dict.fromkeys(("remediation", "msg", "pid", "ingest_seq", "latest_seq", "last_ingest_seq"), "kind"),
+         "query_diagnostic": "number"}
 
 _ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
                  r"|(?<![0-9a-f])(?:[0-9a-f]{64}|[0-9a-f]{40}|[0-9a-f]{32})(?![0-9a-f])")
+
+
+def _fixed(found):
+    """An id somebody wrote, one digit all through (``bbbb…``): shown as it is, so a change to it is a difference."""
+    return len(set(found.replace("-", ""))) == 1
 
 
 class Moment:
@@ -84,11 +91,13 @@ class Samples:
         cases[case] = self._tidy(answer)
 
     def http(self, file, case, response, request, short=None):
-        """One answer of an HTTP door, as its status and body (``text`` for one that is not JSON).
+        """One answer of an HTTP door, as its status and body (``text`` and its ``type`` for one that is not JSON).
 
-        ``short`` shortens a long answer in place and says what it left out, which the case keeps as ``cut``.
+        ``short`` checks what it is about to leave out of a long answer, shortens it in place and says what is
+        gone, which the case keeps as ``cut``.
         """
-        body = {"answer": response.json()} if "json" in response.headers.get("content-type", "") else {"text": response.text}
+        kind = response.headers.get("content-type", "")
+        body = {"answer": response.json()} if kind == "application/json" else {"type": kind, "text": response.text}
         if short:
             body["cut"] = short(body["answer"])
         self.add(file, case, request=request, status=response.status_code, **body)
@@ -124,7 +133,8 @@ def taken(world):
 def numbered(sample, answered):
     """``answered`` with counted ids for its random ones, and the sample's number for an id in the same place.
 
-    So one more id in an answer is one difference, not a new number for every id after it.
+    So one more id in an answer is one difference, not a new number for every id after it. An id that stands
+    alone can only be checked for its form: it is new for each run.
     """
     numbers, last = {}, {}
 
@@ -138,13 +148,15 @@ def numbered(sample, answered):
                 bind(*pair)
         elif isinstance(old, str) and isinstance(new, str):
             for number, found in zip(_ID.findall(old), _ID.findall(new)):
-                if len(number) == len(found) and number not in used:
+                if len(number) == len(found) and number not in used and not _fixed(number) and not _fixed(found):
                     if numbers.setdefault(found, number) == number:
                         used.add(number)
                         last[len(number)] = max(last.get(len(number), 0), int(number[-12:]))
 
     def number(match):
         found = match.group()
+        if _fixed(found):
+            return found
         if found not in numbers:
             size = len(found)
             last[size] = last.get(size, 0) + 1
@@ -164,7 +176,10 @@ def numbered(sample, answered):
 
 
 def write(world, answered):
-    """Put one world's cases into their files; a case that still matches stays as it is, words included."""
+    """Put one world's cases into their files; a case that still matches stays as it is, words included.
+
+    Every world writes the same files, so the tests that write run one after another, never side by side.
+    """
     for file in sorted({*sample_files(), *answered}):
         sample, new, cases = load(file), dict(answered.get(file, {})), {}
         for name, case in sample["cases"].items():
@@ -179,8 +194,8 @@ def write(world, answered):
         path.write_text(json.dumps({**sample, "cases": cases}, indent=2, ensure_ascii=False) + "\n")
 
 
-def difference(sample, answer, path="", loose=False) -> list[str]:
-    """Where a handler's answer and its sample part, one line each; ``loose``, only where a value's kind does."""
+def difference(sample, answer, path="", loose=None) -> list[str]:
+    """Where a handler's answer and its sample part, one line each; ``loose`` is what ``LOOSE`` says of a value."""
     if isinstance(sample, dict) and isinstance(answer, dict):
         lines = []
         for key in dict.fromkeys([*sample, *answer]):
@@ -190,12 +205,13 @@ def difference(sample, answer, path="", loose=False) -> list[str]:
             elif key not in sample:
                 lines.append(f"{here}: new, {json.dumps(answer[key])[:200]}")
             else:
-                lines += difference(sample[key], answer[key], here, loose or key in LOOSE)
+                lines += difference(sample[key], answer[key], here, loose or LOOSE.get(key))
         return lines
     if isinstance(sample, list) and isinstance(answer, list) and len(sample) == len(answer):
         return [line for index, pair in enumerate(zip(sample, answer))
                 for line in difference(*pair, f"{path}[{index}]", loose)]
-    same = type(sample) is type(answer) and (loose or sample == answer)
+    same = type(sample) is type(answer) and (
+        sample == answer or loose == "kind" or loose == "number" and type(sample) in (int, float))
     return [] if same else [f"{path}: sample {json.dumps(sample)[:200]}, handler {json.dumps(answer)[:200]}"]
 
 

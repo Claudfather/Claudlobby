@@ -227,7 +227,7 @@
           },
           "target": {
             "recipient": "actor_00000000000000000000000000000001",
-            "task_id": "wi_00000000000000000000000000000006",
+            "task_id": "wi_ffffffffffffffffffffffffffffffff",
             "assignment_id": null,
             "release_id": null,
             "source_revision": "0000000000000000000000000000000000000001",
