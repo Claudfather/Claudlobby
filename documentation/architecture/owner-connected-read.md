@@ -176,13 +176,15 @@ SSH route). It is admitted by the
 connected session alone, checked before and after, and it writes nothing. It
 answers
 
-`{"version":1,"revision":<installed source revision>,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked","link":"available"|"not_here"},"team":{"state":"none","start":{"state":"none"}},"teams":<count>,"bots":[],"helper":{"state":"asleep"|"later"}}`
+`{"version":1,"revision":<installed source revision>,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked","link":"available"|"not_here"},"team":{"state":"none","start":{"state":"none"}},"teams":<count>|null,"bots":[],"helper":{"state":"asleep"|"later"}}`
 
 `revision` is the installed source revision, so a view can tell when the
 computer is behind the website. `computer` is `started` for a computer started with
 no team, or one a team start added its first team to (`start_state`'s `started`
 and `team_added`), or one whose committed configuration lists a team. `teams`
-counts those teams. It is a count, not a running state: it is also true mid-Launch, after a failed
+counts those teams: 0 where no configuration was committed yet, and null where
+one is there and cannot be read, so `not_started` beside that null means "can't
+tell". It is a count, not a running state: it is also true mid-Launch, after a failed
 Launch and after a stop, so a screen never says "running" from it.
 `provider` is `linked` exactly when a Claude sign-in line with a value is saved
 in this computer's `.env` (`environment_linked`), under the same file checks every
@@ -221,8 +223,8 @@ not yet valid or bound to a changed setup), and the committed configuration was
 read and does not list that approval's team: the setup guide
 holds an approval that nothing it set up runs from, so a view continues with the
 guide (`provider.link` is `not_here` there, and Connect would not get anywhere).
-A `teams` of 0 alone never says this, because an unreadable or absent
-configuration also reads 0; nor does a computer whose team tables cannot be
+A `teams` of 0 alone never says this, because an absent configuration also
+reads 0; nor does a computer whose team tables cannot be
 read. Otherwise it is `none`: so a computer with no committed configuration yet
 reads `none` even with a valid approval, and so does an approval that is no
 longer valid. A view that never sees `approved` is talking to an older core.
@@ -239,8 +241,9 @@ settled (the computer run's team intent with no goal sends it:
 nothing is sent);
 `failed` with `request_id` and core's `line` (an update that stopped, a
 start that stopped after it was finalized, or a team file kept aside, whose line
-names where); and `running` once the finish settled, with its `goal`
-(`state` and `reason` only; `state` is `none` for a start with no goal). A start cleared before dispatch reads as nothing
+names where); `running` once the finish settled, with its `goal`
+(`state` and `reason` only; `state` is `none` for a start with no goal); and
+`unknown` when it cannot be read. A start cleared before dispatch reads as nothing
 started. A view that finds no `start` key is talking to an older core. `helper` is
 `asleep` until Claude is linked, then `later`. Later versions add keys and states
 inside a part and entries in `bots`; `version` stays 1 while nothing is removed

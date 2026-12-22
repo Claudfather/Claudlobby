@@ -22,7 +22,7 @@ ceiling or deletion selection that the human needs to assess. Never include
 credentials. These fields and the reason are retained in the host's Plane.
 The scope digest covers all three fields; it is not a bearer credential.
 
-`task permission list` lists the requests still waiting for a decision in the selected fleet (permission id, kind, who asked, task, target, when, and for a merge its project and branch; `--json` for the full rows). It reads the same records as the workspace's request list and, like `show`, may be run by a bot or an operator; it has no expiry column because requests do not expire. `task permission show PERMISSION_ID` reads the original scope, requester, task,
+`task permission list` lists the requests still waiting for a decision in the selected fleet (permission id, kind, who asked, task, target, when, and for a merge its project and branch; `--json` for the full rows). When some requests could not be read, it says that more may be waiting than are listed (`unread` in `--json`). It reads the same records as the workspace's request list and, like `show`, may be run by a bot or an operator; it has no expiry column because requests do not expire. `task permission show PERMISSION_ID` reads the original scope, requester, task,
 assignment and latest decision. A local operator uses
 `task permission approve|decline|revoke PERMISSION_ID --scope-sha256 DIGEST
 --reason TEXT --request-id UUID`. The CLI previews the complete record and

@@ -1,6 +1,8 @@
 """Permission decisions over the existing real task and Plane fixtures."""
 
 from dataclasses import replace
+import json
+import os
 from uuid import uuid4
 
 import pytest
@@ -468,21 +470,21 @@ def test_permission_show_refuses_uninitialized_current_identities(cold, capsys):
 def test_list_waiting_permissions_keeps_pending_requests_newest_first_and_bounded(estate):
     ctx, conn, worker, human, task = _setup(estate)
     options = dict(root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
-    assert permissions.list_waiting_permissions(conn, limit=20, **options) == ((), False)
+    assert permissions.list_waiting_permissions(conn, limit=20, **options) == ((), False, False)
     first, second, third, fourth = (_request(worker, task) for _ in range(4))
     _decision(human, second)
     _decision(human, third, "decline")
-    items, more = permissions.list_waiting_permissions(conn, limit=20, **options)
-    assert [item[0] for item in items] == [fourth, first] and more is False
+    items, more, unread = permissions.list_waiting_permissions(conn, limit=20, **options)
+    assert [item[0] for item in items] == [fourth, first] and more is False and unread is False
     assert all(item[0].state == "pending" and isinstance(item[1], str) for item in items)
-    items, more = permissions.list_waiting_permissions(conn, limit=1, **options)
+    items, more, unread = permissions.list_waiting_permissions(conn, limit=1, **options)
     assert [item[0] for item in items] == [fourth] and more is True
     # Another fleet's requests are not listed.
-    assert permissions.list_waiting_permissions(conn, limit=20, **{**options, "fleet_uid": "fleet_" + "0" * 32}) == ((), False)
+    assert permissions.list_waiting_permissions(conn, limit=20, **{**options, "fleet_uid": "fleet_" + "0" * 32}) == ((), False, False)
     # An answered request leaves the list, whichever way it was answered; nothing is a standing grant.
     _decision(human, fourth)
     _decision(human, first, "decline")
-    assert permissions.list_waiting_permissions(conn, limit=20, **options) == ((), False)
+    assert permissions.list_waiting_permissions(conn, limit=20, **options) == ((), False, False)
     assert conn.execute("SELECT name FROM sqlite_master WHERE name LIKE '%grant%'").fetchall() == []
 
 
@@ -492,8 +494,28 @@ def test_list_waiting_permissions_skips_a_request_it_cannot_prove(estate):
     proven, forged = _request(worker, task), _request(worker, task)
     conn.execute("UPDATE events SET detail_truncated=1 WHERE source_ref=? AND event='permission_requested'",
                  ("permission:" + forged.permission_id,))
-    items, more = permissions.list_waiting_permissions(conn, limit=20, **options)
-    assert [item[0] for item in items] == [proven] and more is False
+    items, more, unread = permissions.list_waiting_permissions(conn, limit=20, **options)
+    assert [item[0] for item in items] == [proven] and more is False and unread is False
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_list_waiting_permissions_says_when_it_could_not_read_one(estate):
+    """The rest of the list still comes, whether the proof is damaged or cannot be opened."""
+    ctx, conn, worker, human, task = _setup(estate)
+    options = dict(root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid, limit=20)
+    damaged, proven = _request(worker, task), _request(worker, task)
+
+    def listed():
+        items, more, unread = permissions.list_waiting_permissions(conn, **options)
+        return [item[0] for item in items], more, unread
+    assert listed() == ([proven, damaged], False, False)
+    folder = ctx.root / "state/requests" / ctx.fleet_uid
+    detail = json.loads(conn.execute("SELECT detail FROM events WHERE event_id=?", (damaged.request_event_id,)).fetchone()[0])
+    receipt = folder / (detail["operation_request_id"] + ".json")
+    receipt.write_text("{")
+    assert listed() == ([proven], False, True)
+    receipt.chmod(0)
+    assert listed() == ([proven], False, True)
 
 
 def test_the_scan_is_bounded_like_the_task_list(estate, monkeypatch):
@@ -511,6 +533,43 @@ def test_the_scan_is_bounded_like_the_task_list(estate, monkeypatch):
             return real(sql, params)
     permissions.list_waiting_permissions(Spy(), limit=20, root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
     assert any("LIMIT 1001" in sql for sql in seen)
+
+
+def test_older_requests_are_looked_at_once_and_only_for_one_with_no_answer(estate, monkeypatch):
+    """``more`` on the command line follows the same rule, and the query seeks the older requests by index
+    and walks the recorded answers once, never once for each request."""
+    ctx, conn, worker, human, task = _setup(estate)
+    monkeypatch.setattr(permissions, "WAITING_SCAN", 1)
+    asked = []
+
+    class Spy:
+        def __getattr__(self, name):
+            return getattr(conn, name)
+
+        def execute(self, sql, params=()):
+            asked.append((sql, params))
+            return conn.execute(sql, params)
+    listed = lambda: permissions.list_waiting_permissions(  # noqa: E731
+        Spy(), limit=20, root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
+    first, second, third = (_request(worker, task) for _ in range(3))
+    _decision(human, second)
+    items, more, unread = listed()
+    assert [item[0] for item in items] == [third] and more is unread is True
+    _decision(human, first, "decline")
+    asked.clear()
+    items, more, unread = listed()
+    assert [item[0] for item in items] == [third] and more is unread is False
+    (query, params), = [(sql, params) for sql, params in asked if "MAX(ingest_seq)" in sql]
+    plan = [row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + query, params)]
+    assert any("idx_events_permission_requests" in step and "ingest_seq<?" in step for step in plan), plan
+    assert not any("CORRELATED" in step or step.startswith("SCAN r") for step in plan), plan
+    assert not any(step.startswith("SCAN events") for step in plan), plan
+    _decision(human, second, "revoke")  # answered twice, and still not waiting
+    assert listed()[1:] == (False, False)
+    # A decision no history could hold decides nothing, so nobody can say that the request is answered.
+    conn.execute("UPDATE events SET detail_truncated=1 WHERE source_ref=? AND event='permission_declined'",
+                 ("permission:" + first.permission_id,))
+    assert listed()[1:] == (True, True)
 
 
 def test_cli_list_shows_waiting_requests_the_same_as_the_workspace_list(active, monkeypatch, capsys, tmp_path):
@@ -544,7 +603,7 @@ def test_cli_list_text_and_empty_line(active, monkeypatch, capsys):
     from types import SimpleNamespace
     from claudlobby.plane import team_answer
     root, release = active
-    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([], False))
+    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([], False, False))
     args = SimpleNamespace(permission_action="list", seed=False, root=str(root), fleet=None, json=False)
     for key, value in {"FLEET_NAME": "example", "BOT_ID": "manager", "CLAUDLOBBY_ROOT": str(root),
                        "FLEET_ROOT": str(root), "BOT_DIR": str(root / "runtime/bots/manager"),
@@ -553,6 +612,12 @@ def test_cli_list_text_and_empty_line(active, monkeypatch, capsys):
     assert dispatch(args).lines == ("No requests waiting.",)
     row = {"permission_id": "perm_" + "0" * 32, "kind": "merge", "asked_by": "lead", "task_id": "wi_x",
            "task_title": "T", "target": "shop: branch b at " + "a" * 40, "asked_at": "t", "project": "shop", "branch": "b"}
-    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([row], True))
+    unread = "Some requests could not be read, so more may be waiting than are listed."
+    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([], False, True))
+    told = dispatch(args)
+    assert told.lines == (unread,) and told.data["unread"] is True
+    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([row], True, True))
+    assert dispatch(args).lines[1:] == (unread,)
+    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([row], True, False))
     lines = dispatch(args).lines
     assert lines[0].split("\t")[:3] == ["perm_" + "0" * 32, "merge", "lead"] and len(lines) == 2

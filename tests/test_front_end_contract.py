@@ -514,6 +514,9 @@ def setup(setup_authority, full_package, profile, tmp_path, monkeypatch):  # noq
     env.chmod(0o600)
     with setup_session(samples, access, clock, profile, repository) as (ask, app):
         ask("state", "a-new-computer", "state")
+        (access.root / "state/config.json").write_text("{")
+        ask("state", "the-team-list-cannot-be-read", "state")
+        (access.root / "state/config.json").unlink()
         ask("team", "before-anything-starts", "team")
         ask("instructions", "a-bot-s-instructions", "instructions", {"bot": "lead"}, short=first_words)
         ask("instructions", "no-such-bot", "instructions", {"bot": "designer"})
@@ -753,6 +756,8 @@ def team(owner_clock, profile, tmp_path, monkeypatch):  # noqa: F811
     run(computer, "sends-the-goal", {})
     state("a-team-is-running")
     state("a-team-that-stopped", live="down")
+    with team_start._broken(computer.root / "state/update.json"):
+        state("the-last-start-cannot-be-read")
     run(computer, "there-is-a-team-already", goal)
 
     def another(name):
@@ -856,6 +861,8 @@ def answers(moment, setup_authority, profile, estate, tmp_path, monkeypatch):  #
     deploy = records.ask(records.task("Put the site online"), "deploy", "the site to the public address", "Only this version")
     moment.at = NOW
     waiting("two-wait")
+    with team_start._broken(answer_run._receipt(records, deploy)):
+        waiting("a-team-it-cannot-read-in-full")
     run("said-no-to-the-card", merge.permission_id, channel=team_run.Channel(decline=True))
     run("yes-to-a-merge", merge.permission_id)
     run("yes-to-something-else", deploy.permission_id)
