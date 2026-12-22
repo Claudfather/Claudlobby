@@ -28,6 +28,12 @@
 # Claudron are read only by the check-in itself. A read that cannot answer
 # fires. An early beat (above) never asks: its unseen report is the change.
 # 0 turns the skip off. See ck_unchanged.
+#
+# A USAGE LIMIT HOLDS THE BEAT (#1598): a /checkin sent while one is up only meets
+# it again, so the beat waits for the reset keepalive recorded, plus keepalive's
+# own margin (bot_is_usage_limited). A limit can end before the reset it printed,
+# so one beat still goes out each time the newest is --max-quiet-s old; at 0 the
+# hold runs to the printed reset.
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -82,6 +88,13 @@ ck_skip() {   # <bot_dir> <bot_id> <reason> <log note>
     echo "$TS SKIP $FLEET/$2 -- $4" >> "$LOG"
     emit_fleet_event checkin_skipped manager-checkin \
         "$(printf '{"bot":"%s","reason":"%s"}' "$(json_escape "$2")" "$3")" "$1" "$2"
+}
+
+# ck_rows <bot_id> <type> <since> -- this manager's events of one type since a
+# time, into $HITS. rc is plane-lookup.py's: on any but 0, $HITS says nothing.
+ck_rows() {
+    python3 -S -E "$LIB_DIR/plane-lookup.py" --root "$ROOT" --events \
+        --fleet "$FLEET" --bot "$1" --type "$2" --since "$3" > "$HITS" 2>> "$LOG"
 }
 
 # ck_trigger_pending <bot_id> -- rc 0 when this manager's checkin_triggered may
@@ -210,18 +223,41 @@ ck_unchanged() {
     return 1
 }
 
+# ck_skipped_in_gap <bot_id> <reason> -- rc 0 when the window already holds a
+# checkin_skipped row with this reason. A skip that can repeat for hours records
+# its row at most once a gap: one row a window says the beat is alive and why it
+# is quiet, where a row every tick would say it 96 times a day. A window read
+# that fails records the row.
+ck_skipped_in_gap() {
+    ck_rows "$1" checkin_skipped "$SINCE" && grep -qF "\"reason\":\"$2\"" "$HITS"
+}
+
+# ck_skip_limited <bot_dir> <bot_id> -- a beat a usage limit holds: the log line
+# every tick, its row once a gap.
+ck_skip_limited() {
+    local note
+    note="held by a usage limit until $(epoch_to_iso_utc "$USAGE_LIMIT_UNTIL"), not firing"
+    if ck_skipped_in_gap "$2" usage_limit; then
+        echo "$TS SKIP $FLEET/$2 -- $note" >> "$LOG"
+    else
+        ck_skip "$1" "$2" usage_limit "$note"
+    fi
+}
+
+# ck_past_ceiling <bot_id> -- rc 0 when no check-in went out in the last
+# MAX_QUIET_S. At 0 the answer is always no, so a hold runs to the printed reset;
+# a read that cannot answer is no too.
+ck_past_ceiling() {
+    [ "$MAX_QUIET_S" -gt 0 ] || return 1
+    ck_rows "$1" checkin_triggered "$(epoch_to_iso_utc "$(( $(date +%s) - MAX_QUIET_S ))")" \
+        && [ ! -s "$HITS" ]
+}
+
 # ck_skip_unchanged <bot_dir> <bot_id> -- the log line every quiet beat writes,
-# and its checkin_skipped row at most once a gap: one row a window says the
-# beat is alive and why it is quiet, where a row every tick would say it 96
-# times a day. A window read that fails records the row.
+# and its row once a gap.
 ck_skip_unchanged() {
     echo "$TS SKIP $FLEET/$2 -- unchanged since the beat at $CK_QUIET_AT (check-in $CK_QUIET_CK): no new or changed tasks, assignments, reports, requests or messages; a full check-in still runs once that beat is ${MAX_QUIET_S}s old" >> "$LOG"
-    if python3 -S -E "$LIB_DIR/plane-lookup.py" --root "$ROOT" --events \
-            --fleet "$FLEET" --bot "$2" --type checkin_skipped \
-            --since "$SINCE" > "$QUIET" 2>> "$LOG" \
-            && grep -qF '"reason":"unchanged"' "$QUIET"; then
-        return 0
-    fi
+    if ck_skipped_in_gap "$2" unchanged; then return 0; fi
     emit_fleet_event checkin_skipped manager-checkin \
         "$(printf '{"bot":"%s","reason":"unchanged","since":"%s","checkin_id":"%s","max_quiet_s":%s}' \
             "$(json_escape "$2")" "$(json_escape "$CK_QUIET_AT")" "$(json_escape "$CK_QUIET_CK")" \
@@ -256,6 +292,9 @@ while IFS="$(printf '\t')" read -r bot bot_fleet bot_dir; do
     if bot_is_busy "$socket" "$bot" "$bot_dir"; then
         ck_skip "$bot_dir" "$bot_id" busy "mid-turn"; continue
     fi
+    if bot_is_usage_limited "$bot_dir" && ! ck_past_ceiling "$bot_id"; then
+        ck_skip_limited "$bot_dir" "$bot_id"; continue
+    fi
     # Queues FIRST, committed read second: ingest commits a queued trigger and
     # only then deletes its entry, so a trigger that leaves the queue after this
     # scan is already committed when the plane read below runs. The reverse
@@ -285,9 +324,7 @@ while IFS="$(printf '\t')" read -r bot bot_fleet bot_dir; do
     # is the thing that could not be reached. Inside the gap, ck_early decides
     # whether an unseen report brings this beat early (#2842).
     CK_EARLY="" CK_EARLY_N=0 CK_EARLY_NOTE=""
-    if python3 -S -E "$LIB_DIR/plane-lookup.py" --root "$ROOT" --events \
-            --fleet "$FLEET" --bot "$bot_id" --type checkin_triggered \
-            --since "$SINCE" > "$HITS" 2>> "$LOG"; then
+    if ck_rows "$bot_id" checkin_triggered "$SINCE"; then
         if [ -s "$HITS" ] && ! ck_early "$bot_id"; then
             echo "$TS SKIP $FLEET/$bot_id -- checked in within ${MIN_GAP_S}s$CK_EARLY_NOTE" >> "$LOG"; continue
         fi
