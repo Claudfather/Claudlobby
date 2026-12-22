@@ -109,6 +109,10 @@ class TestSixResults:
         answer = one(found, "TOKEN")
         assert answer.checked and answer.result in {"unknown", "no_answer"}
 
+    def test_a_row_names_its_address_even_when_its_status_page_has_none(self):
+        assert kc._row_hosts({"request": "GET http://api.example/x", "status_page": {"component": "API"}},
+                             {}) == ("api.example",)
+
     def test_a_request_that_outlasts_its_timeout_is_no_answer(self, estate, fake, monkeypatch):
         monkeypatch.setattr(kc, "TIMEOUT_S", 0.3)
 

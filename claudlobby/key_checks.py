@@ -404,9 +404,9 @@ def _row_hosts(check: dict, values: dict[str, str]) -> tuple[str, ...]:
     """The addresses a check row contacts, its status page included. A row that
     cannot be read names none here, and its own test then says what is wrong."""
     try:
-        page = check.get("status_page")
-        return (_host(_request_url(check, values)[1]), *([_host(str(page["url"]))] if page else []))
-    except (KeyError, TypeError, ValueError):
+        page = (check.get("status_page") or {}).get("url")
+        return (_host(_request_url(check, values)[1]), *([_host(str(page))] if page else []))
+    except (AttributeError, KeyError, TypeError, ValueError):
         return ()
 
 
