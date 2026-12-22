@@ -1,5 +1,6 @@
-"""One native call, explicit targets and honest outcomes; no tmux/services."""
+"""Native submissions, explicit targets and honest outcomes on private tmux sockets."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 import io
@@ -450,6 +451,42 @@ def _read_submissions(log, expected):
             return received
         time.sleep(0.02)
     return log.read_bytes() if log.exists() else b""
+
+
+def test_overlapping_chunked_sends_submit_two_intact_messages_to_one_pane():
+    """#2036. Compare actual submissions with a deliberately interleaved control."""
+    a, b = ("".join(f"{letter}{i:04d} " for i in range(1, 301)) for letter in "AB")
+    other = "msg_" + "b" * 32
+
+    # Bypass the sender lock. A refusal or a dropped chunk cannot pass this control.
+    with _copy_mode_recipient("-mixed-") as (native, _, log, _, _):
+        chunks = (a[:300], b[:300], a[300:600])
+        for chunk in chunks:
+            native("send-keys", "-t", "worker", "-l", "--", chunk)
+        native("send-keys", "-t", "worker", "Enter")
+        mixed = ("".join(chunks) + "\n").encode()
+        assert _read_submissions(log, mixed) == mixed
+
+    with _copy_mode_recipient("-pair-") as (native, wait_for, log, destination, package):
+        native("resize-window", "-t", "worker", "-x", "250", "-y", "60")
+
+        def runner(command, *, env, **kwargs):
+            if env["PLANE_MSG_ID"] == MSG:
+                env["PANE_SEND_CHUNK_SETTLE_S"] = "0.3"
+            else:
+                # Launch B once the box shows A's first chunk, before its last.
+                assert "A0300" not in wait_for("A0001")
+            return transport._run(command, env=env, **kwargs)
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(transport.send, package, destination, message_id=MSG,
+                                body=a, timeout=30, runner=runner)
+            second = transport.send(package, destination, message_id=other,
+                                    body=b, timeout=30, runner=runner)
+        assert first.result().status == "submitted", first.result()
+        assert second.status == "submitted", second
+        expected = f"{a} ⟦plane:{MSG}⟧\n{b} ⟦plane:{other}⟧\n".encode()
+        assert _read_submissions(log, expected) == expected
 
 
 @pytest.mark.parametrize("body", ["a whole message typed into a pane in copy mode",
