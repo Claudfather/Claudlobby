@@ -403,9 +403,15 @@ What the bot does, in a word or a few: `role: reviewer`. One line of text, set p
 signs the bot's GitHub posts, and is public wherever the bot posts. Without it the bot signs
 as "manager" (the bot `fleet.manager` names) or "worker". It changes no routing or permission.
 
-**The signature.** A bot that has GitHub (the `github` or `github-app` server, a `github_app`
-block, or a project with a `github:` origin) gets a composed `tools/gh` wrapper, ahead of the
-system `gh` on its PATH. A pull request, issue, comment or review it writes with `gh` ends in:
+**The gh wrapper.** Every bot gets a composed `tools/gh` wrapper, ahead of the system `gh`
+on its PATH, and keeps the login it would have without it (an App bot mints its App's token
+per call). What the bot sends with `gh` gets the mention rule: a title, a body, release notes,
+`gh api` fields and an `--input` document, read from the command, a file or standard input. A
+declared tool named `gh` or `github-signature.json` gives way to the composer's file, and
+`config validate` warns about it (`tool-shadowed`).
+
+**The signature.** A pull request, issue, comment or review the bot writes with `gh`, with
+`--body`, `--body-file` or the matching `gh api` endpoints, ends in:
 
 ```text
 — Laura, reviewer
@@ -413,14 +419,16 @@ system `gh` on its PATH. A pull request, issue, comment or review it writes with
 ```
 
 The second line is hidden on GitHub. Its ID is random, and the Plane holds a record under it:
-the bot, its open tasks, the repository, the kind of post, the time and the link, never the
-text. With the same digits, `claudlobby --fleet <fleet> event show ev_3f9c...` reads it. An
+the bot, its open tasks, the repository, the kind of post, the time and the link `gh`
+printed (`gh pr review` prints none; the hidden ID finds that review), never the text. With the same digits, `claudlobby --fleet <fleet> event show ev_3f9c...` reads it. An
 edit keeps the first author's signature, and the record says who made the edit. It is a label,
-not cryptographic proof: anyone can type one. Each call keeps the login it has today, and a
-post is never lost to signing: what cannot be signed goes out as typed, with one line for the
-bot and one event on the Plane (`github_post_unsigned`, or `script_error` for a bug). Not
-signed yet: posts made with the GitHub server's tools, a comment given to `close` or `reopen`,
-merge messages, and releases.
+not cryptographic proof: anyone can type one. The wrapper never stops a post. What it cannot
+read goes out as typed (`gh pr create --fill`, an editor, `--edit-last`, a GraphQL post) and
+what it cannot sign goes out unsigned; either is one line for the bot, and `github_post_sent`
+carries the reason (`script_error` for a bug). For a bot with `public_write_guard`, a
+signature line that holds a word of the host's list is left off. Not signed: posts made with
+the GitHub server's tools, a comment given to `close` or `reopen`, merge messages, and
+releases.
 
 ### `bots.<name>.voice`
 

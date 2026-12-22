@@ -1,12 +1,15 @@
 ### Added — a bot's GitHub posts say which bot wrote them (#3405)
 
-Every pull request, issue, comment and review a bot writes with `gh` now ends in its name and role (`— Laura, reviewer`) and a hidden random ID. The Plane records each post under that ID before it is sent (the bot, its open tasks, the repository, the kind and the time, never the text) and its link afterwards, also when GitHub's answer was lost; `claudlobby event show ev_…` with the ID's digits reads the record. An edit keeps the first author's signature. It is a label, not cryptographic proof.
+A pull request, issue, comment or review a bot writes with `gh`, with `--body`, `--body-file` or the matching `gh api` endpoints, now ends in its name and role (`— Laura, reviewer`) and a hidden random ID. The Plane records each post under that ID before it is sent (the bot, its open tasks, the repository, the kind and the time, never the text) and its link afterwards; `claudlobby event show ev_…` with the ID's digits reads the record. An edit keeps the first author's signature. It is a label, not cryptographic proof.
 
 - A new optional line on a bot, `role: reviewer`, sets the role. Without it a bot signs as "manager" or "worker".
-- Every bot that has GitHub gets the composed `tools/gh` wrapper, not only App bots. Each call keeps the login it used before.
-- Signing never costs a post. What cannot be signed goes out as typed, with one line for the bot and one event on the Plane.
-- `gh pr create --fill` is read from the commits first, so the mention rule and the public-write guard see its text too (#1037).
+- Every bot gets the composed `tools/gh` wrapper, with `tools/` first on its PATH, not only App bots. Each call keeps the login it used before. A declared tool named `gh` or `github-signature.json` gives way to the composer's file, and `config validate` warns about it (`tool-shadowed`).
+- The wrapper never stops a post. What it cannot read (`--fill`, an editor, `--edit-last`, a GraphQL post) goes out as typed, and what it cannot sign goes out unsigned, with one line for the bot and the reason in `github_post_sent`.
 - Posts made with the GitHub server's tools are not signed yet: the attribution guardrail asks for the `[name]` prefix only there.
+
+### Changed — the mention rule for `gh` lives in the bot's `tools/gh` (#1019)
+
+The wrapper applies the mention rule to the text `gh` sends, read from the command, a file or standard input: `issue` and `pr` create, comment, edit and review, `release create`, and `gh api` fields and `--input` documents. A mention goes out as `` `name` `` on every surface. `gh-mention-guard.sh` now serves only the GitHub server's tools, and its matcher in `system.yaml` says so. A mention is never a reason to refuse a command: a body file written in the same command, `--input -` and a path the shell builds are read as `gh` reads them.
 
 ### Changed — commits through a GitHub App carry the bot's name (#3405)
 

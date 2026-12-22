@@ -137,8 +137,8 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `mint-github-token.sh` — private helper printing a fresh App token for hot-path scripts; never export it at boot
 - `github-app-mcp-wrapper.py` — runs the GitHub MCP server with auto-refreshed App tokens
 - `setup-github-app.sh` — one-time App validation and config write
-- `gh-mention-guard.sh` — PreToolUse hook: rewrites `@<botname>` out of GitHub-bound text
-- `mention-rewrite.py` — the rewriter behind `gh-mention-guard.sh`
+- `gh-mention-guard.sh` — PreToolUse hook: rewrites `@handle` out of the GitHub server tools' text; `gh` gets the same rule in each bot's `tools/gh`
+- `mention-rewrite.py` — the mention rule, for `gh-mention-guard.sh` and the `gh` signer
 - `vault-git-guard.sh` — PreToolUse hook: stops bots rewriting git state inside the vault
 - `vault-git-decide.py` — the decision half of `vault-git-guard.sh`
 - `credential-echo-guard.sh` — PreToolUse hook: refuses a CLI form that prints an env-held credential unless the variable is removed in the same command (#2090)
@@ -148,7 +148,7 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `heavy-slot-guard.sh` — PreToolUse hook: queues heavy Bash commands (suites, installs, builds) on the host's heavy-job slot (opt-in)
 - `heavy-slot.py` — the heavy-job slot: `hook` finds heavy commands, `run` holds a slot or queues a ticket, `run --profile render` gates and watches a render, `status` names holders and the queue
 - `heavy-slot-managed.py` — private Chromium and script execution for a declared render page
-- `gh-post.sh` — runs a bot's GitHub post through the signer (`claudlobby/github_signature.py`), or as typed when signing fails
+- `gh-post.sh` — runs a `gh` command that may send text through the signer (`claudlobby/github_signature.py`): mention rule, signature, record; as typed if the signer fails
 - `gh-command.py` — how a `gh` command names what it writes, read once for the signer and the public-write guard
 - `public-write-guard.sh` — PreToolUse hook: refuses a GitHub-bound write that would put a term from the host's list into a public repository (opt-in)
 - `public-write-guard.py` — the decision half of `public-write-guard.sh`
