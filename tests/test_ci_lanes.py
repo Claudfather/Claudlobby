@@ -386,7 +386,8 @@ MACOS_LANE = {
     GATES[MACOS_SHARDS][0]: f"${{{{ !cancelled() && ({MACOS_RUNS}) }}}}",
 }
 # The matrix key that gives the macOS gate job its name. GitHub shows a job its
-# `if` skips under its unexpanded name, so this is what a skipped gate is called.
+# `if` skips under its unexpanded name, so this is what a skipped gate is called,
+# and one whose run is cancelled before its shards finish.
 MACOS_GATE_NAME_KEY = "macos-ci-not-selected"
 
 

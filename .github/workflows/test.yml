@@ -468,7 +468,8 @@ jobs:
   # GitHub does not expand the matrix of a job its `if` skips, so a skipped gate
   # shows as the matrix key below, never as the check name: no result called
   # `supported (macos-latest, py3.11)` exists on a commit until a run that ran
-  # the lane has judged it.
+  # the lane has judged it. A run cancelled before its shards finish should show
+  # the gate under the key too, as cancelled: its shards show that way.
   supported-macos:
     name: ${{ matrix.macos-ci-not-selected }}
     needs: [macos-scope, supported-macos-shard]
