@@ -79,7 +79,7 @@ jobs:
           fi
           set +e
           PLANE_EMIT_DISABLED=1 .venv/bin/python -m pytest -q -n 4 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
-            tests/test_measure_slot_record.py --tb=no -rf
+            tests/test_measure_slot_record.py --tb=no -rfE
           rc=$?
           kill $(jobs -p)
           exit $rc

@@ -2,7 +2,7 @@
 import pytest
 
 from tests import test_heavy_slot_render as t
-from tests.test_heavy_slot_render import rs, user_scope  # noqa: F401
+from tests.test_heavy_slot_render import rs, stub_chromium, user_scope  # noqa: F401
 
 
 def _told(rs, run):
