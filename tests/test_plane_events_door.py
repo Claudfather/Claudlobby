@@ -92,6 +92,16 @@ def _serving(root, scratch_plane_env):
     finally:
         daemon.stop()
         thread.join(timeout=10)
+        # A client that waited out its one-second deadline staged its batch for
+        # the daemon's next replay, and so did the ones in the cooldown it armed.
+        # Stopping here would beat that replay, so make it once, as a daemon's
+        # next start does. A batch it cannot replay stays staged.
+        if any((Path(root) / "state/plane/staged").glob("*.batch")):
+            after = PlaneDaemon(root, socket_override=sock)
+            try:
+                after._replay_staged()
+            finally:
+                after.writer.close()
 
 
 def _door(root, args, *, scratch_plane_env, serve=True, **extra):
@@ -208,6 +218,36 @@ def test_a_timer_run_door_names_its_fleet_from_the_units_carrier(tmp_path, *, sc
     assert _await(root, "SELECT COUNT(*) FROM events WHERE event = 'pane_stuck'", 1) == 1
     with _ro(root) as conn:
         assert conn.execute("SELECT subject_alias FROM events WHERE event = 'pane_stuck'").fetchone()[0] == f"bot:{F}/w1"
+
+
+def test_events_staged_behind_a_slow_daemon_are_readable_once_it_stops(tmp_path, monkeypatch, *, scratch_plane_env):
+    """The daemon holds its first reply until both doors have given up, as a
+    slow runner's commit can: the first door misses its deadline and stages, the
+    second stages in the cooldown. The fixture's readers see each event once."""
+    root, paths, _, _ = _scene(tmp_path)
+    bot_dir = _bot_dir(paths, "w1")
+    left = threading.Event()
+    handle = PlaneDaemon._handle
+
+    def held(self, conn):
+        assert left.wait(60)
+        self.stop()  # No tick of its own replays them first.
+        return handle(self, conn)
+
+    monkeypatch.setattr(PlaneDaemon, "_handle", held)
+    with _serving(root, scratch_plane_env) as sock:
+        try:
+            for event in ("pane_stuck", "disk_high"):
+                _door(root, f"{event} pulse '{{}}' \"{bot_dir}\" w1", serve=False,
+                      scratch_plane_env=scratch_plane_env, PLANE_SOCKET=str(sock))
+            staged = list((root / "state/plane/staged").glob("*.batch"))
+            assert len(staged) == 2, staged
+        finally:
+            left.set()
+    assert not list((root / "state/plane/staged").glob("*.batch"))
+    with _ro(root) as conn:
+        assert dict(conn.execute("SELECT event, COUNT(*) FROM events WHERE event IN ('pane_stuck', 'disk_high')"
+                                 " GROUP BY event").fetchall()) == {"pane_stuck": 1, "disk_high": 1}
 
 
 def test_a_nested_fleet_event_never_clobbers_the_callers_own_emission_verdict(tmp_path, *, scratch_plane_env):
