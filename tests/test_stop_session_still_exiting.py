@@ -208,7 +208,7 @@ def test_a_stop_sweep_names_a_session_that_outlasted_its_wait(cold, monkeypatch,
     _plane_rows(monkeypatch)
     monkeypatch.setattr(bot_operations, "assert_quiescent", _quiet_refuses)
     worker.native.cgroup_members = 3
-    rc = main(["--root", str(worker.root), "--json", "fleet", "stop", "--workers"])
+    rc = main(["--root", str(worker.root), "--json", "fleet", "stop", "--workers", "--now"])
     body = json.loads(capsys.readouterr().out)
     error, data = body["error"], body["data"]
     assert (rc, error["code"], error["retryable"]) == (6, "unavailable", True)

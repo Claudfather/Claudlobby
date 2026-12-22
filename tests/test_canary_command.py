@@ -537,7 +537,7 @@ def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypat
     settles = case in {"settled", "paired"}
 
     def stop(args, **kw):
-        calls.append(args[-3:])
+        calls.append(args[-4:])
         if settles and len(calls) == 2:
             file.unlink()
             return subprocess.CompletedProcess(args, 0, json.dumps({"ok": True, "data": {}}), "")
@@ -591,7 +591,7 @@ def test_unverified_bot_stop_needs_positive_absence_and_drain(private, monkeypat
         with pytest.raises(RuntimeError, match="unknown stop result|loaded|not drained|changed|cannot be established"):
             canary._teardown(private, object())
         assert private.marker.exists()
-    assert calls == [["bot", "stop", "manager"]] * (2 if settles or case == "unresolved" else 1)
+    assert calls == [["bot", "stop", "manager", "--now"]] * (2 if settles or case == "unresolved" else 1)
 
 
 @pytest.mark.parametrize("case", [
