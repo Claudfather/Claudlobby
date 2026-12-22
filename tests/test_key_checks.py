@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -477,6 +478,26 @@ class TestGhSignIn:
                    github_app=GithubAppConfig())
         assert not [r for r in estate.check(gh=gh_stub(tmp_path, out=PAT)).results
                     if r.key == kc.SIGN_IN]
+
+    def test_only_the_computers_sign_in_is_sent(self, estate, fake, tmp_path, monkeypatch):
+        """#1377, for `host credentials check` and `host doctor --live` alike: a token
+        only in the caller's shell, and a bot's own tools/gh first on PATH, are not
+        the computer's sign-in, and neither reaches GitHub."""
+        installed, tools = tmp_path / "installed", tmp_path / "tools"
+        for folder, said in ((installed, '${GH_TOKEN:-${GITHUB_TOKEN:-' + PAT + '}}'),
+                             (tools, "ghs_the_bots_own_login")):
+            folder.mkdir()
+            (folder / "gh").write_text(f'#!/bin/sh\nprintf "%s" "{said}"\n')
+            (folder / "gh").chmod(0o755)
+        monkeypatch.setattr(kc, "_SEARCH_PATH", str(installed))
+        monkeypatch.setenv("PATH", os.pathsep.join([str(tools), os.environ["PATH"]]))
+        monkeypatch.setenv("GH_TOKEN", "ghp_only_in_the_shell")
+        monkeypatch.setenv("GITHUB_TOKEN", "ghp_also_only_in_the_shell")
+        fake.on("GET", r"/gh/user/repos\?per_page=1", body=[{"id": 1}])
+        self.project_bot(estate)
+        assert one(estate.check(gh=kc._FIND), kc.SIGN_IN).result == "works"
+        assert [r.headers["authorization"] for r in fake.seen if r.path.startswith("/gh/")] == [
+            f"Bearer {PAT}"]
 
 
 def test_without_gh_no_sign_in_is_checked_and_the_keys_still_are(estate, fake, tmp_path, monkeypatch):

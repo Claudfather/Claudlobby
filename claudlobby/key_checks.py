@@ -85,6 +85,11 @@ _DEGRADED = frozenset({"degraded_performance", "partial_outage", "major_outage",
 _SEARCH_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 #: ``check_fleet``'s default for ``gh``: look for it on the search path.
 _FIND = object()
+#: What ``gh`` reads before its own sign-in. The check tests the computer's
+#: sign-in, so none of these reaches it: a token that is only in the caller's
+#: shell is never sent (#1377).
+_GH_TOKEN_VARS = frozenset({"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+                            "GITHUB_ENTERPRISE_TOKEN"})
 
 
 @dataclass(frozen=True)
@@ -566,7 +571,9 @@ def _telegram_chat(session: _Session, token: str, chat: str) -> Answer:
 
 
 def _gh_executable() -> str | None:
-    return shutil.which("gh", path=os.pathsep.join([os.environ.get("PATH", ""), _SEARCH_PATH]))
+    # The usual folders first: a bot's shell puts its own tools/gh first on PATH,
+    # and that one answers with the bot's login, not the computer's.
+    return shutil.which("gh", path=os.pathsep.join([_SEARCH_PATH, os.environ.get("PATH", "")]))
 
 
 def _gh_sign_in(session: _Session) -> Answer:
@@ -575,7 +582,8 @@ def _gh_sign_in(session: _Session) -> Answer:
     locked Mac keychain, is ``unknown`` and says so."""
     try:
         proc = subprocess.run([session.gh, "auth", "token", "--hostname", "github.com"],
-                              capture_output=True, text=True, timeout=TIMEOUT_S, check=False)
+                              capture_output=True, text=True, timeout=TIMEOUT_S, check=False,
+                              env={k: v for k, v in os.environ.items() if k not in _GH_TOKEN_VARS})
     except (OSError, subprocess.SubprocessError) as exc:
         return Answer("unknown", f"gh could not be run ({type(exc).__name__})")
     token = proc.stdout.strip()
