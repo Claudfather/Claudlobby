@@ -225,12 +225,19 @@ def test_pairing_timeout_retains_and_drains_started_challenge_without_grant(fres
         return challenge
 
     monkeypatch.setattr(handler.access, "begin_pairing", held)
-    monkeypatch.setattr(handler, "response_seconds", lambda scope: 0.05)
 
     async def scenario():
+        # The time limit starts before the caller is checked. Move the loop's clock past it
+        # once the pairing has begun, so a slow machine cannot run out of time before that.
+        loop = asyncio.get_running_loop()
+        clock, late = loop.time, 0
+        monkeypatch.setattr(loop, "time", lambda: clock() + late)
         request = asyncio.create_task(raw_http(app, PATH, headers=RAW))
         try:
-            assert await asyncio.to_thread(entered.wait, 2)
+            while not entered.is_set() and not request.done():
+                await asyncio.sleep(0.005)
+            assert entered.is_set()
+            late = handler.response_seconds(None)
             messages = await asyncio.wait_for(request, 2)
             assert next(x for x in messages if x["type"] == "http.response.start")["status"] == 503
             stopping = asyncio.create_task(handler.shutdown())
