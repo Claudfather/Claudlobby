@@ -63,10 +63,10 @@ ODD = b"# KEY=not this one\n\n  indented words\nKEY_TWO=2\nMY_KEY=3\n# export KE
 
 @pytest.mark.parametrize("old", [
     b"export KEY='fake-old-key'\n", b"KEY=fake-old-key\n", b'  export  KEY = "fake old key"\n', b"KEY=fake$old\\`key;\n",
-    b'KEY = "FAKEBASE64=="\n', b"KEY= 'FAKEPART=fake'\n",
+    b'KEY = "FAKEBASE64=="\n', b"KEY= 'FAKEPART=fake'\n", b"KEY=https://h/?a=1&b=2 # x && y\n",
     b"KEY=\n", b"KEY=fake-old-key # rotated in March\n", b"KEY=fake-old-key\r\n", b"KEY=<your-token>\n",
     b"KEY=https://h/db?a=1&b=2&orgId=3\n", b"KEY= fake-old-key\n",
-], ids=["written", "no-export", "spaced", "shell-characters", "quoted-base64", "quoted-name", "empty", "comment", "carriage-return", "placeholder", "address",
+], ids=["written", "no-export", "spaced", "shell-characters", "quoted-base64", "quoted-name", "address-and-comment", "empty", "comment", "carriage-return", "placeholder", "address",
         "space"])
 def test_a_key_is_replaced_in_place_and_no_other_byte_changes(tmp_path, old):
     env = _env(tmp_path, b"FIRST=1\n" + old + ODD + b"LAST=no newline")
@@ -236,7 +236,7 @@ def test_a_row_that_is_not_the_keys_own_line_is_named_and_left_alone(tmp_path, c
 @pytest.mark.parametrize("line, names", [
     ("KEY=fake&&OTHER=b", "OTHER"), ("KEY=fake||OTHER=b", "OTHER"), ("KEY=fake;OTHER=b", "OTHER"), ("KEY=fake&OTHER=b", "OTHER"),
     ("KEY=fake|OTHER=b", "OTHER"), ("export KEY='fake'&&export OTHER=b # both", "OTHER"), ("KEY= OTHER=b", "OTHER"),
-    ("OTHER=(b)KEY=fake", "OTHER"), ("export OTHER=b KEY=fake", "OTHER"), ("OTHER=b&&KEY=fake", "OTHER"), ("KEY=fake&&OTHER=b&&THIRD+=c", "OTHER and THIRD"),
+    ("OTHER=(b)KEY=fake", "OTHER"), ("OTHER=(it\\'s)KEY='fake'", "OTHER"), ("export OTHER=b KEY=fake", "OTHER"), ("OTHER=b&&KEY=fake", "OTHER"), ("KEY=fake&&OTHER=b&&THIRD+=c", "OTHER and THIRD"),
     ("KEY=https://h/db?a=1&OTHER=b", "OTHER"), ("KEY=fake&&other=b", "another name"), ("KEY=fake&other=b", "another name"),
     ("KEY=https://h/?a=1&b=2&&other=b", "another name"), ("KEY=fake&&OTHER[0]=b", "OTHER"), ("KEY= FAKEBASE32==", "another name"),
     ("KEY=fake?&&other=b", "another name"), ("KEY=\"fake?\"&other=b", "another name"), ("KEY= FAKEBASE32=", "another name"),
@@ -290,7 +290,8 @@ def test_a_result_that_still_sets_the_key_elsewhere_is_never_written(tmp_path, m
 
 
 @pytest.mark.parametrize("strange", ["for reference see the wiki", "it is = strange", "fi", "}", ")", "{", "if", "<<<", "export",
-                                     "!", "1=2", "\\", "=", "a'b'c\\'", "case x in", "\x0c", "OTHER=b &", "OTHER=(a", "it's", "export OTHER='f(x)KEY=1'"])
+                                     "!", "1=2", "\\", "=", "a'b'c\\'", "case x in", "\x0c", "OTHER=b &", "OTHER=(a", "it's", "export OTHER='f(x)KEY=1'",
+                                     'OTHER="a\\"b)KEY=x"'])
 def test_a_strange_line_never_stops_the_replacement_of_a_key_above_it(tmp_path, strange):
     env = _env(tmp_path, f"KEY=old\n{strange}\n")
     set_key(env, "KEY", NEW)

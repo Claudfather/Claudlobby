@@ -504,7 +504,7 @@ def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
         for number, one in enumerate(text.split("\n"), row):
             if several and holds.search(one) or any(map(begins.match, one.splitlines())):
                 raise tangled(number, row, others)
-        unquoted = [re.sub(r"'[^']*'|\"[^\"]*\"", "", word) for word in words]
+        unquoted = [re.sub(r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"", "", word) for word in words]
         if (any(map(sets.search, plain)) or any(map(after_list.search, unquoted))
                 or name in plain and {"for", "printf", "read", "unset"} & set(plain)):
             raise tangled(row, row, others)
