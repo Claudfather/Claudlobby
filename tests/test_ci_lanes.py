@@ -793,7 +793,7 @@ def test_a_shard_step_lists_and_runs_its_suite_in_one_environment(
             assert listed["env"] == ran["env"]
             assert (tmp_path / "collected.txt").read_text() == listing.split("\n\n")[0] + "\n"
     finally:
-        if ran is not None and lane == MACOS_SHARDS:
+        if ran is not None:
             base = Path(ran["argv"][ran["argv"].index("--basetemp") + 1])
             if base.parent == Path("/tmp") and base.name.startswith("pt."):
                 shutil.rmtree(base, ignore_errors=True)
@@ -804,20 +804,23 @@ def test_a_shard_step_lists_and_runs_its_suite_in_one_environment(
             shutil.rmtree(scratch)
 
 
-def test_only_the_macos_shards_run_tests_in_parallel_under_a_short_base():
-    """macOS shards run three tests at a time (pytest-xdist). Its worker temp
-    dirs nest one level deeper, past macOS's 104-byte Unix socket path limit
-    unless --basetemp is short. pytest-split cannot store durations then, so
-    the Linux shards, which stay serial, measure the times that refresh
-    .test_durations."""
-    macos = _run_argvs(_shard_step(MACOS_SHARDS)["run"])[1]
-    assert macos[macos.index("-n") + 1] == "3", macos
-    assert "/tmp/pt." in macos[macos.index("--basetemp") + 1], macos
-    assert "--store-durations" not in macos, macos
-    linux = _run_argvs(_shard_step(UBUNTU_SHARDS)["run"])[1]
-    assert "-n" not in linux and "--store-durations" in linux, linux
+def test_only_the_shards_run_tests_in_parallel_under_a_short_base():
+    """A shard runs one test per core of its runner (pytest-xdist): four on
+    Linux, three on macOS. Its worker temp dirs nest one level deeper, past the
+    Unix socket path limit (104 bytes on macOS, 108 on Linux) unless --basetemp
+    is short. pytest-split cannot store durations then, so the Linux gate reads
+    the times that refresh .test_durations from its shards' JUnit reports. Every
+    other job is serial: the harness's canaries share one service manager."""
+    for lane, workers in ((MACOS_SHARDS, "3"), (UBUNTU_SHARDS, "4")):
+        run = _run_argvs(_shard_step(lane)["run"])[1]
+        assert run[run.index("-n") + 1] == workers, run
+        assert "/tmp/pt." in run[run.index("--basetemp") + 1], run
+        assert "--store-durations" not in run, run
     addopts = [line for line in CONFIG.read_text().splitlines() if line.startswith("addopts")]
     assert not any(" -n" in line for line in addopts), addopts  # local runs stay serial
+    for lane in set(_jobs_running_pytest()) - {MACOS_SHARDS, UBUNTU_SHARDS}:
+        for argv in _pytest_argvs(lane):
+            assert not any(arg.startswith(("-n", "--numprocesses")) for arg in argv), (lane, argv)
     for lane, gate in ((MACOS_SHARDS, "supported-macos"), (UBUNTU_SHARDS, "supported-ubuntu")):
         runs = " ".join(s.get("run", "") for s in _workflow("test.yml")["jobs"][gate]["steps"])
         assert ("ci_shards.py durations" in runs) is (lane == UBUNTU_SHARDS), gate
@@ -878,7 +881,7 @@ def test_each_gate_checks_its_own_shards_against_its_own_ceiling(lane):
     # is in the workspace: one in the runner's temp directory would root the
     # artifact at the two directories' common parent.
     paths = upload["with"]["path"].split()
-    assert {"collected.txt", "pytest-results.xml", "pytest.rc", "durations.json"} <= set(paths)
+    assert {"collected.txt", "pytest-results.xml", "pytest.rc"} <= set(paths)
     assert all("/" not in path and "$" not in path for path in paths), paths
     runs = " ".join(s.get("run", "") for s in jobs[gate_id]["steps"])
     check = shlex.split(runs.replace("\\\n", " "))

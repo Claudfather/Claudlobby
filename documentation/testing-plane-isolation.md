@@ -47,7 +47,7 @@ specific registered directory, keeping macOS paths short without trusting all
 of `/tmp`. To test production's default-on behavior, first build a validated
 scratch environment and then remove its silencer for that scenario.
 
-Session subprocess fixtures depend explicitly on `_isolate_plane_session`.
+Session subprocess fixtures run under the autouse `_isolate_plane_session` guard.
 Function tests can override the guard with `monkeypatch`; each following test
 starts silent again. Collection-time execution is outside fixture protection.
 Direct `emit_batch`, `PlaneDaemon`, SQLite connection, and migration tests remain
@@ -58,6 +58,11 @@ explicit-root writers; no production flag has been added to those APIs.
 The initial census used parent `6927824750abeeb7aa295e5d6e9a1a81437be81f`,
 then was repeated after rebasing onto `991cbfe` (including the newly added
 dispatch-receipt and daemon cooldown tests):
+
+The census describes the tree at that time. Since then `setup_system_dry_run`
+and the standalone session-export shell suite have been removed, and the session
+fixtures that run subprocesses include `test_cli`, `built_test_cli` and
+`rsa_key`.
 
 - Ambient inherited environments: guarded at session and function scope.
   `setup_system_dry_run` is the emission-capable session subprocess fixture;

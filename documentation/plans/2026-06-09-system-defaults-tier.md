@@ -11,6 +11,8 @@ shipped: Core engineering (three-layer merge, SystemDefaultsConfig opt-out, hook
 
 # System Defaults Tier
 
+> **Status, audited 2026-12-22: IN PROGRESS.** The system defaults layer shipped in [#392](https://github.com/Claudfather/Claudlobby/pull/392). Not built: the four `host doctor` checks, and the `[info]` output from `config validate`. `claudlobby/diff.py`, which this plan names, was deleted on 2026-12-22.
+
 Compositor-hardcoded infrastructure that every fleet gets automatically. Adds a system defaults layer below fleet.yaml so new fleets start with working observability, keepalive, and log rotation without manual configuration.
 
 ## Post-Ship Evolution

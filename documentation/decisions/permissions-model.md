@@ -384,6 +384,8 @@ For OS-level isolation, `sandbox.filesystem.denyRead`/`denyWrite` paths (merged 
 
 `ask` is written only when a rule survives, so a bot with none keeps the same file. It holds the `ask_grants` of the bot's skills and integrations, less any rule the fleet names in exact text under `tool_permissions.allow`; the same skills' and integrations' `deny_grants` are appended to `deny`.
 
+> **Fixed since** (#481): see [Implementation Status](#implementation-status), item 2. The paragraph below records the old behaviour.
+
 **Issue with current pattern format:** The compositor appends `(**)` to tool names from `bot.tools.allow/deny`:
 
 ```python

@@ -1,4 +1,14 @@
+---
+title: "Unified CLI finalization after main integration"
+type: plan
+status: completed
+created: 2026-09-30
+updated: 2026-12-22
+---
+
 # Unified CLI finalization after main integration
+
+> **Status, audited 2026-12-22: ✅ COMPLETE.** Historical record. The batch landed in [#1989](https://github.com/Claudfather/Claudlobby/pull/1989). The open gates it lists for sealed activation ended when that was retired.
 
 This batch follows `cc63d665` in #1989. #1985 remains unchanged review history;
 #1980 and #1985 are ancestors of #1989, which is the sole landing vehicle. The
@@ -11,7 +21,7 @@ merge readiness or approval to deploy.
 This is a historical review record. The sealed activation implementation it
 discusses was later retired in commit `ec7cea595ac0561191e3dde0b165846eee758f14`;
 the links below are pinned to the landing commit and are not current operating
-instructions. See [fleet update lifecycle](../fleet-update-lifecycle.md) for
+instructions. See [fleet update lifecycle](../../fleet-update-lifecycle.md) for
 the current update path.
 
 ## Review corrections
@@ -25,11 +35,11 @@ the implementation and focused private-fixture evidence, not native acceptance.
 | [S1-08](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137291841) | Corrected in code. Independently confirmed empty backlogs pass; failed or missing observations still refuse. Existing selection and CLI cases cover both. |
 | [S1-09](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137291853) | Corrected in code. Proven-unrecorded check-ins rebuild and compare the exact frozen fact before same-ID retry. Release selection is checked before effects but excluded from semantic identity. The existing outage/retry/replay case passes; replay through a real release switch remains unmeasured. Pre-change unreleased receipts use the older semantic digest. |
 | [S1-11](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137291860), [S1-12](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137291877) | Scoped corrections. Busy requests, selection races, empty selectors and retained-request inspection get actionable results. Existing tests add worker refusal, same-ID outage recovery and content-conflict checks. This is not the review's proposed exhaustive test matrix; persistence-after-commit, unavailable-database listing and `--limit 0` cases were not added. |
-| [S5b-02](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137356484) | Brief remedies and the selection-race behavior are corrected. All eleven reader commands raise the shared retryable [`selection_read_conflict`](../../claudlobby/command_result.py) result; no resend is performed. Substring classification of older activation errors and a fully typed generated-selector exception remain follow-ups. |
-| [S5b-01](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137356478), [S5b-03](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137356492) | Partial. Context reports YAML position without echoing source lines. Actual source-backed root-mode fleets refuse before their library can override a sealed release ([`paths.py`](../../claudlobby/paths.py) `_refuse_checkout_root`). Host data roots with local/vault fleets remain supported, including pinned old checkouts. Other config diagnostics and host-level library authoring remain outside this correction. |
+| [S5b-02](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137356484) | Brief remedies and the selection-race behavior are corrected. All eleven reader commands raise the shared retryable [`selection_read_conflict`](../../../claudlobby/command_result.py) result; no resend is performed. Substring classification of older activation errors and a fully typed generated-selector exception remain follow-ups. |
+| [S5b-01](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137356478), [S5b-03](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137356492) | Partial. Context reports YAML position without echoing source lines. Actual source-backed root-mode fleets refuse before their library can override a sealed release ([`paths.py`](../../../claudlobby/paths.py) `_refuse_checkout_root`). Host data roots with local/vault fleets remain supported, including pinned old checkouts. Other config diagnostics and host-level library authoring remain outside this correction. |
 | [S5a-01](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137346479) | Partial. Staging checks 2,000-batch/32-MiB bounds and reports refusal; serving replay limits each tick to 200 batches/0.5 seconds. Concurrent producers can exceed the check by simultaneous writes. Disarmed-daemon activation policy and pending-schema supervision (S5a-08) remain separate findings. |
-| [S5a-02](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137346491) | Corrected in code. Doctor, status and trust expose staged depth, withheld unreadable counts, and pending rather than committed state through the shared [`plane/health.py`](../../claudlobby/plane/health.py). A never-armed daemon on an initialized plane is attention. Existing daemon and trust cases cover these observations. |
-| [S5a-04](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137346498) | Corrected in code. The client and recorder share stdlib [capture policy](../../claudlobby/plane/capture_policy.py) and body-proof calculation before durable storage. Missing policy refuses instead of falling back. A broken policy or a typed `IdentityConflict` (identity parent conflict) keeps pending batches for a later tick rather than quarantining them. Shell and daemon tests cover the refusal and replay paths, including an identity-conflict pause with nothing quarantined. |
+| [S5a-02](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137346491) | Corrected in code. Doctor, status and trust expose staged depth, withheld unreadable counts, and pending rather than committed state through the shared [`plane/health.py`](../../../claudlobby/plane/health.py). A never-armed daemon on an initialized plane is attention. Existing daemon and trust cases cover these observations. |
+| [S5a-04](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137346498) | Corrected in code. The client and recorder share stdlib [capture policy](../../../claudlobby/plane/capture_policy.py) and body-proof calculation before durable storage. Missing policy refuses instead of falling back. A broken policy or a typed `IdentityConflict` (identity parent conflict) keeps pending batches for a later tick rather than quarantining them. Shell and daemon tests cover the refusal and replay paths, including an identity-conflict pause with nothing quarantined. |
 | [S2-04/S6-08](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137294121), [S2-05/S6-09](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137294141) | Corrected active dispatch/delegate/lifecycle recipes and orchestration grants. Task admission, assignment and delivery remain separate; manager coaching uses public lifecycle owners and honors holds. Bare Bash and native supervisor grants are removed from orchestration. The existing composition test now includes the real orchestration role. No broad command-extraction harness was added. |
 | [S2-17](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137294276), [S6-16](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137368324) | Corrected named recipes, literal own-fleet command forms, skill/deadline flags, report vocabulary and restart coaching. Telegram guidance uses the equipped reply tool and discloses failures. |
 | [S5b-14](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137356566), [S6-13](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137368295) | Existing composition tests now reject representative operator-only grants. A standalone `uuidgen` grant supplies request IDs; coaching requires retaining each ID and lowercase spelling. Mac availability was checked; Pi availability remains part of native acceptance. |
@@ -109,7 +119,7 @@ Hosted run [36722345010](https://github.com/Claudfather/Claudlobby/actions/runs/
 failed on `cc63d665`: all three test lanes found the system example out of sync;
 Python 3.10 also rejected a fractional-second boundary in `plane samples`.
 `system.yaml.example` now copies the package tier exactly. The shared read-window parser
-([`commands/checkins.py`](../../claudlobby/commands/checkins.py), also used by
+([`commands/checkins.py`](../../../claudlobby/commands/checkins.py), also used by
 `plane samples`) normalizes fractional seconds before Python 3.10's narrower ISO
 parser. The existing sample-boundary assertion now checks exit status as well as
 rows. These are local fixes; a fresh hosted run after the next push is required.
@@ -160,7 +170,7 @@ issues, and all three were addressed before the final run:
 
 | Finding | Disposition |
 |---|---|
-| [S4b-06](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137332649) purge WIP | Corrected in code. The one shared `move_bot.source_wip` owner refuses before any deletion on a dirty tree, detached or unreadable HEAD, missing upstream, unpushed commits on any local branch, a stash, or any Git error or timeout. It strips inherited `GIT_*` variables. `bot remove --purge` reads WIP only after a quiet precondition, under the lifecycle lock ([`bot_remove.py`](../../claudlobby/commands/bot_remove.py) `_purge_quiet`): preflight must prove the native unit retired, and both the retained private socket and `.tmux-env` must be absent. Otherwise purge refuses, with `native_outcome: unattempted`, before WIP or teardown. `bot move` also refuses unpushed source work. **Limits:** detached processes outside tmux and the retired unit are not covered, matching `assert_quiescent`. Non-Git `projects/` directories and ignored files are not guarded. A socket file left by a clean tmux exit blocks purge until it is removed by hand. |
+| [S4b-06](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137332649) purge WIP | Corrected in code. The one shared `move_bot.source_wip` owner refuses before any deletion on a dirty tree, detached or unreadable HEAD, missing upstream, unpushed commits on any local branch, a stash, or any Git error or timeout. It strips inherited `GIT_*` variables. `bot remove --purge` reads WIP only after a quiet precondition, under the lifecycle lock ([`bot_remove.py`](../../../claudlobby/commands/bot_remove.py) `_purge_quiet`): preflight must prove the native unit retired, and both the retained private socket and `.tmux-env` must be absent. Otherwise purge refuses, with `native_outcome: unattempted`, before WIP or teardown. `bot move` also refuses unpushed source work. **Limits:** detached processes outside tmux and the retired unit are not covered, matching `assert_quiescent`. Non-Git `projects/` directories and ignored files are not guarded. A socket file left by a clean tmux exit blocks purge until it is removed by hand. |
 | [S4a-03](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137319942) stale socket after stop | Corrected for `bot stop`. After the exact unit is disabled or booted out, `svc_bot_disenroll_exact` retires a stale private server only when tmux reports no server for that exact socket. A live server holding another session, or any other tmux failure, still refuses. `assert_quiescent` keeps its own socket probe. |
 | [S4b-02](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137332630) move from a stopped source | Corrected in code. Move observes the source through the frozen installed path and native target. `absent` needs no `--force`, and `--force` accepts only `ready`. When the adapter reports `unknown` after a clean stop that left a stale socket, move runs the existing `assert_quiescent` kernel proof. Only if that proof passes is the source treated as absent; nothing is cleaned up. Every other unknown result refuses, even with `--force`. The adapter classification was deliberately not changed. This is existing proof reused, **not** new native evidence, and the connect probe's behavior under a full listen backlog on macOS is unmeasured. |
 | [S4b-10](https://github.com/Claudfather/Claudlobby/pull/1989#discussion_r4137332673) fleet restart | Corrected in code. `fleet restart` records a de-enrolled bot as `skipped` (`reason: de_enrolled`) and continues. Every other refusal, effect or unavailable result still stops the sweep, and `start`/`stop` are unchanged. The skip reason appears only in JSON. |
@@ -319,7 +329,7 @@ signed off on that revision after the extensive reviews recorded here. The main 
 their own hosted checks; an earlier green head does not certify them. New focused changes need their own tests and the repository's
 existing required GitHub approval rule; no fresh broad review panel is required.
 
-The [conversion runbook](../existing-host-release-conversion.md) still requires
+The [conversion runbook](../../existing-host-release-conversion.md) still requires
 old source-puller holds, a same-OS isolated canary and a host-wide adoption
 window through `host activate --adopt-existing`. No shim converts a host.
 
@@ -353,7 +363,7 @@ The remaining gates and their dispositions are:
   migration plan/apply and host commands. These use native adapter fixtures;
   they are not successful populated Pi adoption evidence.
 - **Runbook coverage.** The
-  [conversion runbook](../existing-host-release-conversion.md) now covers
+  [conversion runbook](../../existing-host-release-conversion.md) now covers
   `fleet.manager`, run intent and runner markers, open legacy work, staged, spool
   and inflight drain by the old ingest, and quarantine kept as evidence rather
   than deleted or replayed.
