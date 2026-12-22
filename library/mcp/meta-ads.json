@@ -89,5 +89,6 @@
       "META_ADS_ACCESS_TOKEN": "${META_ACCESS_TOKEN}",
       "META_ADS_ENABLE_WRITE_TOOLS": "false"
     }
-  }
+  },
+  "_resolve_as_of": "2026-07-22"
 }

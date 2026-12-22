@@ -235,9 +235,9 @@ package so the first session start does not download it.
 # 2. HA must be accessible from Pi (usually http://localhost:8123) → HA_URL
 ```
 
-### NPX Cache — Critical Infrastructure
+### MCP package downloads — Critical Infrastructure
 
-The `~/.npm/_npx/` directory caches downloaded MCP server packages. **Do not clear this cache** unless you understand the consequences:
+Pinned MCP servers start from the copies `host cache warm` installs under `$CLAUDLOBBY_ROOT/state/mcp/`; a server with no copy starts from npx's cache (`~/.npm/_npx/`) or uv's. **Do not clear any of them** unless you understand the consequences:
 
 - With warm cache: MCP servers start in ~1.5s (local resolution, no network)
 - With cold cache: each package takes 30-60s to download on Pi hardware
@@ -247,7 +247,8 @@ The `~/.npm/_npx/` directory caches downloaded MCP server packages. **Do not cle
 
 ```bash
 npm cache clean --force    # clears ~/.npm/_npx/ among other things
-rm -rf ~/.npm/_npx/        # instant fleet-wide cold start regression
+rm -rf ~/.npm/_npx/        # cold start for every server with no copy
+rm -rf "$CLAUDLOBBY_ROOT/state/mcp/"  # instant fleet-wide cold start regression
 ```
 
 **Health check:**

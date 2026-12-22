@@ -21,6 +21,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.types import Receive, Scope, Send
 
 from ..activation_state import ActivationError
+from ..stdio_json import unique_object
 from ..operation_context import OperationContextError, OperationContextUnavailableError
 from .owner_actions import ActionNotStarted, OwnerActions
 from .ids import read_host_uid
@@ -157,15 +158,8 @@ async def _empty_json(receive: Receive) -> None:
 
 async def _action_json(receive: Receive) -> dict:
     body = await _read_body(receive, _MAX_ACTION_BODY)
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("duplicate key")
-            result[key] = value
-        return result
     try:
-        value = json.loads(body, object_pairs_hook=unique,
+        value = json.loads(body, object_pairs_hook=unique_object,
             parse_constant=lambda value: (_ for _ in ()).throw(ValueError()))
         if type(value) is not dict:
             raise ValueError

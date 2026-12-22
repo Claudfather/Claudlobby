@@ -5,7 +5,7 @@
   "guesses": {},
   "cases": {
     "no-team-yet": {
-      "about": "`idle` here means \"nothing recorded\". The advice is for an operator and describes an old way of working: write your own words.",
+      "about": "`idle` here means \"nothing recorded\". The advice is for an operator: write your own words.",
       "world": "reads",
       "request": "GET /api/owner/connected/read/org",
       "status": 200,
@@ -17,7 +17,7 @@
           "last_ingest_seq": null,
           "last_ingest_at": null
         },
-        "remediation": "no fleet keyframe yet — stage a config plan for a sealed release and activate the returned plan"
+        "remediation": "no fleet keyframe yet — a keyframe is recorded when the host's first team is set up; check the recorded rows against the authored fleet with `claudlobby --root <data-root> --fleet <fleet> plane registry --verify`"
       }
     },
     "a-team-at-work": {

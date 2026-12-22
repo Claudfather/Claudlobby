@@ -266,12 +266,12 @@ def check_mcp_packages(fleet: FleetConfig, paths: Paths, report: DoctorReport) -
 def _npx_cache_detail(result: subprocess.CompletedProcess) -> str:
     """What the probe actually SAID, never a default standing in for it.
 
-    `check-npx-cache.sh` writes its missing-package list to stdout, but both of
-    its refusals — no MCP library, and the shared grammar unreachable — exit 2
-    and write the reason to STDERR ONLY. A stdout-only reader therefore renders
-    an incomplete install as the routine "packages missing", sending an operator
-    to `warm-cache` for a condition `warm-cache` cannot fix: the estate's
-    unreachable-is-not-empty rule (`source_state.py`) inverted inside the rung
+    `check-npx-cache.sh` writes its missing-package list to stdout, but its
+    refusal — the connector launcher or the grammar beside it unreachable —
+    exits 2 and writes the reason to STDERR ONLY. A stdout-only reader
+    therefore renders an incomplete install as the routine "packages missing",
+    sending an operator to `host cache warm` for a condition it cannot fix: the
+    estate's unreachable-is-not-empty rule (`source_state.py`) inverted inside the rung
     that reports it.
 
     The refusal's own words are the detail, because they name the path that is
@@ -296,9 +296,10 @@ def _npx_cache_detail(result: subprocess.CompletedProcess) -> str:
 
 
 def check_npx_cache(paths: Paths, report: DoctorReport) -> None:
-    """Check that the MCP servers' packages are cached — npx AND uvx, since
-    #1577 taught the probe both runtimes. The rung keeps its `npx-cache` key
-    so an operator's muscle memory and any log grep still work."""
+    """Check that what the bots' MCP servers start from is downloaded: the
+    pinned copies, and the npx or uvx cache for a server with none. The rung
+    keeps its `npx-cache` key so an operator's muscle memory and any log grep
+    still work."""
     script = paths.lib / "check-npx-cache.sh"
     if not script.is_file():
         report.add("npx-cache", "warn", "check-npx-cache.sh not found")
@@ -318,7 +319,7 @@ def check_npx_cache(paths: Paths, report: DoctorReport) -> None:
             },
         )
         if result.returncode == 0:
-            report.add("npx-cache", "pass", "all MCP packages cached (npx + uvx)")
+            report.add("npx-cache", "pass", "every MCP server's package is downloaded (npx + uvx)")
         else:
             # Missing packages land on stdout; a refusal (exit 2) lands on
             # stderr, so the detail cannot be read from one stream alone.
@@ -333,12 +334,15 @@ def check_npx_cache(paths: Paths, report: DoctorReport) -> None:
 
 
 def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
-    """How each bot's local servers will start (#3399, 1d).
+    """How each bot's local servers will start (#3399, 1d and 1e).
 
     It reads each bot's composed `.mcp.json`, because that is what the bot
     launches, and asks the connector launcher itself, through `mcp_direct`, how
-    each server would start on this computer now: one that would keep npx is
-    named with the reason, and one composed before the launcher is named too."""
+    each server would start on this computer now: one that would keep npx or
+    uvx is named with the reason, one composed before the launcher is named
+    too, and so is an npx or uvx server with no date (a fleet's own fragment
+    with no `_resolve_as_of`, or a file composed before 1e), whose
+    dependencies resolve as of whatever day they install."""
     from . import mcp_direct
     from .mcp_grammar import GrammarUnavailable, grammar
 
@@ -351,6 +355,7 @@ def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> 
     local = 0
     npx: list[str] = []
     before: list[str] = []
+    undated: list[str] = []
     fixable = False
     for bot in fleet.bots.values():
         try:
@@ -369,10 +374,14 @@ def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> 
                 report.add("mcp-launch", "warn", f"{bot.bot_id}/{name}: {why}")
                 continue
             local += 1
-            how = launch.resolve(entry.command, entry.args, paths.root, g, entry.binary)
-            if how.how == "npx":
-                npx.append(f"{bot.bot_id}/{name} ({how.spec or 'no package'}: {how.reason})")
-                fixable = fixable or how.reason == launch.NOT_INSTALLED
+            how = launch.resolve(entry.command, entry.args, paths.root, g, entry.binary,
+                                 as_of=entry.as_of)
+            if how.how in g.WARM_RUNTIMES:
+                npx.append(f"{bot.bot_id}/{name} ({how.how} {how.spec or 'no package'}:"
+                           f" {how.reason})")
+                fixable = fixable or how.reason in launch.WARM_FIXES
+            if entry.command in g.WARM_RUNTIMES and not entry.as_of:
+                undated.append(f"{bot.bot_id}/{name}")
 
     if before:
         report.add("mcp-launch", "warn",
@@ -382,11 +391,18 @@ def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> 
         fix = (" — run `claudlobby --fleet <fleet> host cache warm` (the daily reload also"
                " runs it when a copy is missing)" if fixable else "")
         report.add("mcp-launch", "warn",
-                   f"{len(npx)} server(s) will start through npx, which keeps an npm process"
-                   f" resident beside each: {_shown(npx, 6)}{fix}")
-    elif local:
+                   f"{len(npx)} server(s) will start through npx or uvx, which keeps an npm or"
+                   f" uv process resident beside each: {_shown(npx, 6)}{fix}")
+    if undated:
+        report.add("mcp-launch", "warn",
+                   f"{len(undated)} npx or uvx server(s) have no date, so a new install"
+                   f" resolves their dependencies as of that day: {_shown(undated, 6)} — give"
+                   " the fragment a `_resolve_as_of` (library/mcp/README.md), or for a shipped"
+                   " one apply the update that dates it")
+    if local and not npx and not undated:
         report.add("mcp-launch", "pass",
-                   f"{local} local server(s) start through the connector launcher, none through npx")
+                   f"{local} local server(s) start through the connector launcher, none through"
+                   " npx or uvx")
 
 
 def check_services(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:

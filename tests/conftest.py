@@ -481,13 +481,20 @@ def write_npm_package(
     return path
 
 
-def install_pinned_copy(root: Path, spec: str, **kw) -> Path:
-    """A runnable copy of the exact pin ``spec`` where the connector launcher
-    looks under the data ``root``: its own `package_dir`, so the layout is
-    written down once. Returns the copy's entry script."""
-    bare, _, version = spec.rpartition("@")
-    pkg_dir = connector_launcher().package_dir(root, bare, version)
-    return write_npm_package(pkg_dir, name=bare, version=version, **kw)
+def launched(name: str, *command: str, as_of: str = "") -> dict:
+    """A composed `.mcp.json` entry: ``command`` started through the connector
+    launcher, in the shape the composer writes."""
+    dated = ["--as-of", as_of] if as_of else []
+    return {"command": "/install/claudlobby/_runtime_scripts/connector-launch.py",
+            "args": [name, *dated, "--", *command]}
+
+
+def write_bot_mcp(root: Path, servers: dict[str, dict], bot: str = "lead") -> Path:
+    """The composed `.mcp.json` of ``bot`` under the data ``root``."""
+    path = root / "runtime" / "bots" / bot / ".mcp.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"mcpServers": servers}))
+    return path
 
 
 def constructed_env(**overrides):
@@ -957,12 +964,14 @@ class SubprocessRecorder:
         self, returncode: int = 0, stderr: str = "", missing: str | None = None
     ):
         self.calls: list[list[str]] = []
+        self.kwargs: list[dict] = []
         self.returncode = returncode
         self.stderr = stderr
         self.missing = missing
 
     def __call__(self, argv, *a, **kw):
         self.calls.append(list(argv))
+        self.kwargs.append(kw)
         if self.missing is not None and argv[0] == self.missing:
             raise FileNotFoundError(2, "No such file or directory", self.missing)
         return subprocess.CompletedProcess(

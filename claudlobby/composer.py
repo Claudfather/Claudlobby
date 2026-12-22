@@ -258,6 +258,8 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
     what the arguments written here carry and what it does with them. A server
     reached by address (``url``) is written as it is.
     """
+    from .mcp_grammar import grammar
+
     launcher = str(paths.package.runtime_native / mcp_direct.LAUNCHER_FILENAME)
     merged: dict = {"mcpServers": {}}
     identities = _mcp_identities_by_fragment(bot)
@@ -271,6 +273,10 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
             continue
         contract = frag.pop("_env_contract", {})
         global_binary = frag.pop("_global_binary", None)
+        as_of = mcp_direct.fragment_as_of(frag, paths, frag_path)
+        # The commands that resolve a package, so only they carry a date.
+        dated_runtimes = grammar(paths).WARM_RUNTIMES if as_of else {}
+        wrapper = mcp_direct.fragment_wrapper(frag, paths, frag_path)
         # Operator-supplied variables, by canonical name: composer-provided ones
         # (the install's own paths) are not the operator's to fill in.
         required = {
@@ -315,8 +321,18 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
                     launch += ["--needs", ",".join(needs)]
                 if must := [name for name in needs if required[name]]:
                     launch += ["--required", ",".join(must)]
-                if global_binary and command == "npx":
+                # A dated server never runs a global binary (whatever version
+                # someone installed), so only an undated one names it.
+                if global_binary and command == "npx" and not as_of:
                     launch += ["--binary", global_binary]
+                # The day the pin was last checked (#3399, 1e): the launcher
+                # runs the copy installed as of that day.
+                if command in dated_runtimes:
+                    launch += ["--as-of", as_of]
+                # A script the launcher starts in place of the server, with the
+                # server's resolved command as its arguments (github-app).
+                if wrapper:
+                    launch += ["--wrapper", wrapper]
                 instance_config["command"] = launcher
                 instance_config["args"] = [*launch, "--", command, *instance_config.get("args", [])]
 
