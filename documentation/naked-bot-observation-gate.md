@@ -30,6 +30,11 @@ Diff a new PR against the **current** file; a PR that diffed against the anchor
 would re-report every previously-argued admission as its own delta, and the
 reviewer would have to subtract history by hand to find the change under review.
 
+**The current file predates the later guardrail, universal protocol and
+`timezone` defaults**, so a run against it reports those too. Until it is
+replaced, record your PR's base with `--ref <base> --json > base.json` and diff
+with `--baseline base.json`.
+
 **A schema bump is the one thing that adds a file instead of replacing the
 current one in place.** `diff_reports` refuses to compare across schema
 versions rather than half-comparing (a SCHEMA 3 record carries fields — e.g.
@@ -140,9 +145,9 @@ catch, and reading `defaults.py` alone would never have shown it.
 > clearing the INSTRUCT bar — it half-fails it.
 >
 > **FIXED in #1172, which is what keeps the grandfathering defensible.**
-> `protocols` now carries two mutually exclusive entries — `shared-documentation`
-> (hand-scan, byte-for-byte unchanged) and `shared-documentation-vault` — and
-> `defaults.Facts.vault_wired` picks one. Measured: the vault arm's composed
+> `protocols` now carries two mutually exclusive shared-documentation entries —
+> `shared-documentation` (hand-scan, byte-for-byte unchanged) and
+> `shared-documentation-vault` — and `defaults.Facts.vault_wired` picks one. Measured: the vault arm's composed
 > `CLAUDE.md` moves (`2801aa9fb25b` → `c6fe12210fcc`) and the no-vault arm does
 > not (`322e074b9a17` unchanged).
 >
@@ -160,8 +165,8 @@ catch, and reading `defaults.py` alone would never have shown it.
 ### 2. The per-entity-type opt-out surface does not exist for 11 of 12 types
 
 > **PARTLY RESOLVED — now 8 of 12.** `system_defaults.protocols` exists and is
-> measured working (`optout:protocols` and `control:kill-switch` are the only two
-> arms whose composed instructions move). `system_defaults.skills` exists too
+> measured working (the `optout:protocols`
+> arm's composed instructions move). `system_defaults.skills` exists too
 > (#2010), but its only default is the manager role's `status`, and the
 > `optout:skills` arm composes a single non-manager bot, so the gate cannot see
 > that opt-out move; `tests/test_manager_status_default.py` pins it instead.
@@ -211,7 +216,7 @@ land fleet-wide with freshbox green throughout.
 
 ### 4. Populating a registry constant would change nothing — the wiring is absent for 11 of 12
 
-> **PARTLY RESOLVED — now 10 of 12, and the second wiring is NOT the first one's
+> **PARTLY RESOLVED — now 8 of 12, and the second wiring is NOT the first one's
 > shape.** `protocols` resolves through `defaults.resolve()` in `composer.py`,
 > deliberately **not** through `load_fleet`'s `_merge_lists`: its entry is
 > availability-gated on `Paths.shared_docs`, and `load_fleet` takes a bare path
@@ -225,9 +230,11 @@ land fleet-wide with freshbox green throughout.
 > not visibility to a reader — it is validator coverage.** A `load_fleet`
 > default lands in `bot.<type>`, so `validator.py` checks that every named entry
 > exists in the library, and every `FleetConfig` consumer can see it. A composer
-> default never enters `BotConfig`: **`config validate` cannot see it**, so a
-> registry entry naming a missing library file passes validation and fails at
-> composition, on real fleets, only for the fleets that did not opt out.
+> default never enters `BotConfig`: **`config validate` sees it only where it
+> asks the composer for the effective set** (it does for skills), so a
+> protocol entry naming a missing library file passes validation and is left
+> out of the composed `CLAUDE.md` without an error, on real fleets, only for
+> the fleets that did not opt out.
 >
 > `tests/test_defaults_registry.py::test_every_registered_entry_resolves_to_a_library_file`
 > covers the shared `library/` for all twelve types, which is the cheap half. It
@@ -235,6 +242,8 @@ land fleet-wide with freshbox green throughout.
 > today. Choose the seam knowing that, and prefer the config seam wherever the
 > default is genuinely unconditional — otherwise the estate ends up split into
 > validated and unvalidated halves for reasons nobody chose.
+>
+> The text below is the finding as first measured, before those types were wired.
 
 `config.py` imports the registry and consumes exactly one thing from it:
 
@@ -298,7 +307,7 @@ until the probe was added.
 
 ## What the gate does NOT cover
 
-- **Overlay mode only — every arm passes `--fleet`.** Root mode (`generate` with
+- **Overlay mode only — every arm passes `--fleet`.** Root mode (composing
   a repo-root `fleet.yaml`, no `--fleet`) is never composed, so any default whose
   presence differs between the two modes is invisible here. That is not
   hypothetical: `shared-documentation` composes in overlay mode and **not** in
@@ -312,10 +321,9 @@ until the probe was added.
   name: `REGISTRY["protocols"].roles = {"leaf-manager": ("checkin",)}`
   (chunk 3) is visible to `--baseline` because of it. `nakedmgr` resolves
   BOTH the `manager` and `leaf-manager` role predicates
-  (`FleetConfig.manager_bots()` and `.leaf_manager_bots()` both name it), but
-  no `Disposition` in the registry defines a `roles={"manager": (...)}` entry
-  yet, so there is nothing for the plain `manager` role to show even though
-  the predicate fires correctly. **A pure coordinator — a manager whose every
+  (`FleetConfig.manager_bots()` and `.leaf_manager_bots()` both name it),
+  and `REGISTRY["skills"].roles = {"manager": ("status",)}` (#2010) is visible
+  in the same arm. **A pure coordinator — a manager whose every
   in-fleet report is itself a manager — stays unexercised**: this arm's
   manager always has one non-manager report by construction, so a default
   scoped to distinguish a coordinator from a leaf manager needs its own arm
@@ -352,7 +360,7 @@ until the probe was added.
   and attributable to a SHA. Two independent reasons force this: a checkout under
   a bot's `projects/` dir sits inside `…/runtime/bots/…`, which
   `path_audit._fleet_layout_needles` matches as fleet-owned by *shape*, so
-  `CLAUDLOBBY_ROOT` reads as a cross-fleet leak and `generate` fails on a
+  `CLAUDLOBBY_ROOT` reads as a cross-fleet leak and composition fails on a
   well-formed bot; and a gate must observe a named ref rather than whatever was
   uncommitted that afternoon. Same mechanism as `coldstart-harness.sh prepare`,
   without its host snapshot — no bot is spun up here, so there is nothing to reap.
@@ -371,10 +379,9 @@ until the probe was added.
 harness/naked-bot-observe.py --baseline documentation/baselines/naked-bot-<date>.json
 ```
 
-When a Phase 2 PR lands a default, the gate exits 1 and names the type. Record
-the new inventory as a **new dated baseline** alongside the old one rather than
-overwriting it — the point of the pre-change baseline is that it stays readable
-after the change.
+When a Phase 2 PR lands a default, the gate exits 1 and names the type. Replace
+the current file with the new inventory rather than adding one alongside it
+(see "The baselines" above).
 
 Bump `SCHEMA` in the harness whenever the record's shape changes. Baselines
 across schema versions refuse to compare rather than half-comparing; adding a
@@ -395,4 +402,5 @@ baselines" above).
 `status` skill default (#2010).** Against an observation of `main` just before
 it, the drift is two lines, both in the `shape:leaf-manager` arm: the manager
 gains `.claude/skills/status` and the skill's grants. Every other arm composes
-one non-manager bot and is unchanged. Diff later admissions against this file.
+one non-manager bot and is unchanged. Diff later admissions against this file
+(until it is replaced, see the note under "The baselines").
