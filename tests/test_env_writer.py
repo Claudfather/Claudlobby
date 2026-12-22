@@ -63,7 +63,7 @@ ODD = b"# KEY=not this one\n\n  indented words\nKEY_TWO=2\nMY_KEY=3\n# export KE
 @pytest.mark.parametrize("old", [
     b"export KEY='fake-old-key'\n", b"KEY=fake-old-key\n", b'  export  KEY = "fake old key"\n', b"KEY=fake$old\\`key;\n",
     b"KEY=\n", b"KEY=fake-old-key # rotated in March\n", b"KEY=fake-old-key\r\n", b"KEY=<your-token>\n",
-    b"KEY=https://h/db?a=1&b=2\n", b"KEY= fake-old-key\n",
+    b"KEY=https://h/db?a=1&b=2&orgId=3\n", b"KEY= fake-old-key\n",
 ], ids=["written", "no-export", "spaced", "shell-characters", "empty", "comment", "carriage-return", "placeholder", "address",
         "space"])
 def test_a_key_is_replaced_in_place_and_no_other_byte_changes(tmp_path, old):
@@ -192,13 +192,13 @@ def test_every_line_the_guides_tell_people_to_write_is_accepted(tmp_path):
         assert read(env) == dict.fromkeys(names, NEW)
 
 
-def _is_refused(env: Path, call, row: int, says: str) -> None:
+def _is_refused(env: Path, call, row: int, *says: str) -> None:
     before = env.read_bytes()
     for only in (True, False):
         message = _refusal(call, check_only=only)
-        assert f"line {row} of {env} " in message and says in message
-        assert "or delete the line, then run the command again" in message
-        assert not re.search("OTHER|THIRD|fake", message.replace(str(env), ""))
+        assert f"line {row} of {env} " in message and "then run the command again" in message
+        assert not [part for part in says if part not in message]
+        assert "fake" not in message.replace(str(env), "")
     assert env.read_bytes() == before
 
 
@@ -206,13 +206,14 @@ def _is_refused(env: Path, call, row: int, says: str) -> None:
     # something else on its row
     ("A=1\nKEY=fake;OTHER=b\n", 2), ("export KEY=fake; . ./other.env\n", 1), ("KEY=fake;;\n", 1), ("KEY=fake fake\n", 1),
     ("A=1\nexport KEY=fake OTHER=b\n", 2), ("KEY=fake | cat\n", 1), ("KEY=`echo fake`\n", 1), ("KEY=$(echo fake)\n", 1),
-    ("KEY=$(fake)\n", 1), ("KEY= OTHER=b\n", 1), ("export KEY = OTHER=b\n", 1),
+    ("KEY=$(fake)\n", 1), ("KEY=(fake)OTHER=b\n", 1),
     # more than one row
     ("A=1\nKEY='fake\nfake'\n", 2), ("KEY=fake\\\nfake\n", 1), ("A=1\nKEY='fake\nOTHER=b\n", 2),
     # a row of another statement, or one that some shells take so
     ("OTHER='fake\nKEY=fake\n'\nKEY=fake\n", 2), ("OTHER=b\\\nKEY=fake\n", 2), ("OTHER=b &&\nKEY=fake\n", 2),
     ("OTHER=$(echo fake\nKEY=fake)\n", 2), ("export OTHER=\"${A:-it's}\"\nexport KEY=fake\n", 2),
-    ("export OTHER=\"${A:-it's}\"\n\nexport \"KEY\"=fake\n", 3), ("A=1\ncat <<E\nKEY=fake\nE\n", 3), ("OTHER=b\fKEY=fake\n", 1),
+    ("export OTHER=\"${A:-it's}\"\n\nexport \"KEY\"=fake\n", 3), ("A=1\ncat <<E\nKEY=fake\nE\n", 3),
+    ("cat <<E\nfake < fake\nKEY=fake\nE\n", 3), ("OTHER=b\fKEY=fake\n", 1),
     # another way to change it
     ("export KEY=fake\nexport OTHER=b KEY=fake\n", 2), ("OTHER=b KEY=fake\nKEY=fake\n", 1), ("OTHER=b;KEY=fake\n", 1),
     ("KEY=fake\nKEY+=x\n", 2), ("export KEY=fake\n\nexport KEY+=x\n", 3), ("KEY=fake\nKEY[0]=x\n", 2),
@@ -230,6 +231,30 @@ def test_a_row_that_is_not_the_keys_own_line_is_named_and_left_alone(tmp_path, c
         _is_refused(env, call, row, "is not a plain KEY=VALUE line of its own")
 
 
+@pytest.mark.parametrize("line, names", [
+    ("KEY=fake&&OTHER=b", "OTHER"), ("KEY=fake||OTHER=b", "OTHER"), ("KEY=fake;OTHER=b", "OTHER"), ("KEY=fake&OTHER=b", "OTHER"),
+    ("KEY=fake|OTHER=b", "OTHER"), ("export KEY='fake'&&export OTHER=b # both", "OTHER"), ("KEY= OTHER=b", "OTHER"),
+    ("OTHER=(b)KEY=fake", "OTHER"), ("export OTHER=b KEY=fake", "OTHER"), ("OTHER=b&&KEY=fake", "OTHER"), ("KEY=fake&&OTHER=b&&THIRD+=c", "OTHER and THIRD"),
+    ("KEY=https://h/db?a=1&OTHER=b", "OTHER"), ("KEY=fake&&other=b", "another name"), ("KEY=fake&other=b", "another name"),
+    ("KEY=fake?&&other=b", "another name"), ("KEY=\"fake?\"&other=b", "another name"), ("KEY= FAKEBASE32=", "another name"),
+])
+def test_a_line_that_sets_another_name_too_is_kept_and_names_it(tmp_path, line, names):
+    env = _env(tmp_path, f"A=1\n{line}\n")
+    for call in (lambda **only: set_key(env, "KEY", NEW, **only), lambda **only: remove_key(env, "KEY", **only)):
+        _is_refused(env, call, 2, f"it sets {names} too; nothing was changed", "give each name a line of its own")
+        assert not re.search("delete|FAKE", _refusal(call))
+
+
+@pytest.mark.parametrize("line", ["KEY=a&&OTHER=b", "KEY=a;OTHER=b", "KEY=a&OTHER=b", "KEY=a|OTHER=b", "KEY= OTHER=b", "KEY=(a)OTHER=b"])
+def test_a_shell_does_read_another_name_from_such_a_line(tmp_path, line):
+    """So a change that took the whole line would lose that name."""
+    folder = tmp_path / "files"
+    folder.mkdir()
+    (folder / "0.line").write_text(line + "\n")
+    found = {shell: _read_by(shell, folder).get("0.line", ["", ""])[1] for shell in SHELLS}
+    assert "b" in found.values() or "zsh" not in SHELLS, found
+
+
 def test_a_row_below_a_statement_that_goes_on_is_told_where_that_one_starts(tmp_path):
     env = _env(tmp_path, "A=1\nOTHER=\"${A:-it's}\"\nKEY=fake\n")
     assert f"line 3 of {env} has KEY in it" in (message := _refusal(remove_key, env, "KEY"))
@@ -241,10 +266,11 @@ def test_a_row_below_a_statement_that_goes_on_is_told_where_that_one_starts(tmp_
     ("OTHER=b ||\n", 1, "a backslash or an operator"), ("A=1\nOTHER='fake\nTHIRD=c\n", 2, "an open quote"),
     ("OTHER=\"fake\n", 1, "an open quote"), ("OTHER=\"${A:-it's}\"\n", 1, "an open quote"), ("OTHER=$(fake\n", 1, "an open bracket"),
     ("OTHER=${fake\n", 1, "an open bracket"), ("OTHER=(fake\n", 1, "an open bracket"), ("A=1\ncat <<E\nfake\nE\n", 2, "a here-document"),
+    ("cat <<E\nfake < fake\nE\n", 1, "a here-document"),
 ])
 def test_a_new_key_never_follows_a_line_that_is_not_finished(tmp_path, content, row, left):
     env = _env(tmp_path, content)
-    _is_refused(env, lambda **only: set_key(env, "KEY", NEW, **only), row, f"is not finished: it has {left}")
+    _is_refused(env, lambda **only: set_key(env, "KEY", NEW, **only), row, f"is not finished: it has {left}", "or delete the line")
     remove_key(env, "KEY")  # nothing to add, so nothing to refuse
     assert env.read_text() == content
 
@@ -286,8 +312,9 @@ case x in|x) KEY=c ;;|x) A=1 ;;|esac|KEY='v|'|THIRD="|"|KEY=a\ b|THIRD=a\|OTHER=
 KEY=v>/dev/null|A=1 KEY=2 export OTHER=q|A=1 export KEY=2|export OTHER="${A:-it's}"|THIRD=${A:-it's}|OTHER="${A:-'x y'}"
 KEY=<tok>|KEY=h?a=1&b=2|KEY= old|KEY= THIRD=c|f(){|f () {|function g {|f|g|cat <<E^KEY=h^E|cat <<E^it's^E|OTHER=$(cat <<E^KEY=h it's^E^)
 read KEY|for KEY in q; do|printf -v KEY q|: "${KEY:=d}"|: ${KEY=d}|OTHER=$(echo b # it's^)|OTHER="$(echo 'x y')"|THIRD=a<<b
+cat <<E^a < b^E|cat <<E^<^KEY=h^E|cat <<E^<<^E|KEY=(a)OTHER=b|KEY=v&&OTHER=b|KEY=v&&OTHER=b|THIRD=(c)KEY=v|KEY="v"|THIRD=c
 """.strip().replace("\n", "|").split("|")
-JOINS = ["\n"] * 14 + ["; ", " ", " && ", " || ", "\\\n", "\n\n", " | ", " & ", "\r\n", ""]
+JOINS = ["\n"] * 14 + ["; ", " ", " && ", " || ", "\\\n", "\n\n", " | ", " & ", "\r\n", "", ";", "&&", "||", "|", "&"]
 
 
 def test_random_files_read_the_same_but_for_the_key(tmp_path):
@@ -344,6 +371,19 @@ def test_a_name_outside_the_grammar_is_refused_without_being_repeated(tmp_path, 
         message = _refusal(*call)
         assert "capital letters" in message and (not name.strip() or name.strip() not in message)
     assert _names(tmp_path) == [".env"]
+
+
+TAKEN_BY_A_SHELL = {"bash": "DIRSTACK RANDOM", "zsh": "COLUMNS ERRNO FUNCNEST HISTSIZE KEYTIMEOUT LINES LISTMAX MAILCHECK RANDOM "
+                                                   "SAVEHIST SHLVL TRY_BLOCK_ERROR USERNAME WATCH"}
+
+
+@pytest.mark.parametrize("shell", [shell for shell in TAKEN_BY_A_SHELL if shutil.which(shell)])
+def test_a_name_that_a_shell_keeps_for_itself_is_reserved(tmp_path, shell):
+    """A session would not find the saved value under it."""
+    for name in TAKEN_BY_A_SHELL[shell].split():
+        found = subprocess.run([shell, "-c", f"export {name}='{NEW}'; env"], env=constructed_env(), capture_output=True, text=True)
+        assert f"{name}={NEW}" not in found.stdout.splitlines(), name
+        assert name in _refusal(set_key, tmp_path / ".env", name, NEW, check_only=True)
 
 
 def test_a_reserved_name_is_refused_and_can_be_removed(tmp_path):
@@ -761,12 +801,22 @@ def test_every_value_in_the_grammar_reads_the_same_everywhere(tmp_path):
 
 @pytest.mark.parametrize("locale", LOCALES)
 @pytest.mark.parametrize("line", ["export KEY='a;b' # note", "export KEY=a;b", 'export KEY="a;b"', " export KEY='a;b'", "KEY='a;b'",
-                                  "export key='a;b'", "export KEY='a;b' ", "export KEY='a''b;'", "export KEY='caf\u00e9;'"])
+                                  "export key='a;b'", "export KEY='a;b' ", "export KEY='a''b;'", "export KEY='caf\u00e9;'",
+                                  b"export KEY='caf\xe9;'", b"KEY=caf\xe9;touch pwned", b"KEY=caf\xe9`touch pwned`",
+                                  b"KEY=caf\xe9$(touch pwned)", b"KEY=\xe9|tee pwned"])
 def test_only_the_exact_form_is_taken_as_text_by_the_launch(tmp_path, line, locale):
-    env = _env(tmp_path, line + "\n")
+    env = _env(tmp_path, line if isinstance(line, bytes) else line + "\n")
     done = subprocess.run(["bash", "-c", f'. "{LIB_COMMON}"; parse_env_file "$1"; printf "<%s>" "${{KEY-unset}}"', "_", str(env)],
                           env=constructed_env(LC_ALL=locale), capture_output=True, text=True, timeout=60)
     assert done.stdout == "<unset>" and "disallowed shell syntax" in done.stderr
+
+
+@pytest.mark.parametrize("locale", LOCALES)
+def test_a_value_with_a_byte_that_is_not_utf8_reaches_the_launch(tmp_path, locale):
+    env = _env(tmp_path, b"KEY=\xe9a\xe9\n")
+    done = subprocess.run(["bash", "-c", f'. "{LIB_COMMON}"; parse_env_file "$1"; printf "<%s>" "${{KEY-unset}}"', "_", str(env)],
+                          env=constructed_env(LC_ALL=locale), capture_output=True, timeout=60)
+    assert done.stdout == b"<\xe9a\xe9>" and b"parse_env_file" not in done.stderr
 
 
 # --- the environment a bot gets ----------------------------------------------
