@@ -64,7 +64,7 @@ def _typed(mission):
     ends. A text this computer already had is not held to it: it was accepted once."""
     from .plane.team_start import _one_paragraph
 
-    if not isinstance(mission, str) or len(mission) > 2000 or not _one_paragraph(mission.strip()):
+    if not isinstance(mission, str) or len(mission) > 2000 or not _one_paragraph(mission.strip(" ")):
         raise MissionError("Enter a single paragraph of up to 2000 printable characters.")
     return mission
 
@@ -163,8 +163,15 @@ def mission_history(package, fleet, target=None):
     ``changed_in_file``: the current text is not the last one a kept change wrote, so somebody wrote it in
     the team file; when is not known."""
     current = read_mission(package, fleet, target)
-    earlier = mission_texts.texts(package.installation, fleet, current["target"])
+    earlier = _earlier(package, fleet, current["target"])
     return {**current, "changed_in_file": bool(earlier) and earlier[0]["mission"] != current["mission"], "texts": earlier}
+
+
+def _earlier(package, fleet, target):
+    try:
+        return mission_texts.texts(package.installation, fleet, target)
+    except mission_texts.DamagedText as exc:
+        raise MissionError(str(exc)) from exc
 
 
 def _wanted(package, fleet, mission, earlier, target):
@@ -172,7 +179,7 @@ def _wanted(package, fleet, mission, earlier, target):
     if earlier is None:
         return _typed(mission)
     _member(target)
-    for kept in mission_texts.texts(package.installation, fleet, target):
+    for kept in _earlier(package, fleet, target):
         if kept["id"] == earlier:
             return kept["mission"]
     raise MissionError("This computer has no earlier mission with that identifier for this team or member.")
@@ -227,6 +234,14 @@ def _renders_mission(proposed, mission, probe, name, paths):
     return True
 
 
+def _shown(mission):
+    """A mission as instructions carry it: no space around it, and at most two blank lines in a row."""
+    shown = mission.strip()
+    while "\n\n\n\n" in shown:
+        shown = shown.replace("\n\n\n\n", "\n\n\n")
+    return shown
+
+
 #: The recorded authority of a mission edit: the operator's own command.
 _OPERATOR = "operator"
 
@@ -243,6 +258,11 @@ def _review(package, fleet, mission, request_id, authority, target):
     new = _load(path, updated, item["projects"])
     if new.name != fleet:
         raise MissionError("The selected team declaration changed.")
+    if new.mission_file and not new.mission:
+        raise MissionError("This team also has a longer mission file, which needs a mission. "
+                           "Take mission_file out of the team file first.")
+    if _mission(new, member) != mission:
+        raise MissionError("This team's defaults give every member a mission. Change that in the team file first.")
     root = package.installation.data_root
     paths = Paths(root, package=package, fleet_dir=None if path.parent == root else path.parent)
     published = {row["target"]: row["state"] for row in snapshot["owned_outputs"]}
@@ -252,12 +272,13 @@ def _review(package, fleet, mission, request_id, authority, target):
     # A custom template can show the proposed words without reading this field.
     # Verify its substitution with a distinct in-memory value, never published.
     probe = None
-    # Instructions show a mission without the space around it.
-    shown = mission.strip()
+    shown = _shown(mission)
     if shown and (paths.overlay_templates / "claude.md.j2").is_file():
         # Same length, distinct first character, stable across case transformations.
-        marker = ("^" if shown.startswith("~") else "~") * len(shown)
-        probe = (marker, _load(path, _splice_mission(content, mission.replace(shown, marker, 1), member), item["projects"]))
+        marker = "^" if shown.startswith("~") else "~"
+        core = mission.strip()
+        marked = mission.replace(core, "".join(char if char == "\n" else marker for char in core), 1)
+        probe = (_shown(marked), _load(path, _splice_mission(content, marked, member), item["projects"]))
     for name in recipients:
         prior = compose_claude_md(current_team.bots[name], current_team, paths)
         output = str(paths.bot_runtime(name) / "CLAUDE.md")
@@ -329,7 +350,9 @@ def recompose_mission(package, fleet, mission, request_id, review, *, earlier=No
         try:
             mission_texts.keep(package.installation, request_id, fleet=fleet, target=target, before=replaced,
                                after=mission, by=_OPERATOR)
-        except (OSError, ValueError, KeyError, TypeError, UpdateError) as exc:
+        except mission_texts.DamagedText as exc:
+            raise MissionError(f"{exc} Nothing was changed.") from exc
+        except (OSError, ValueError) as exc:
             raise MissionError("The current mission could not be kept, so nothing was changed.") from exc
         yield
 

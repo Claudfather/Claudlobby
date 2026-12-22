@@ -219,7 +219,8 @@ says that the current text was written there too.
 Preview and recompose as above, with `--earlier ID` in place of `--mission TEXT`, where `ID` is the
 text's `id` in that list. Going back is a change like any other, so it can be taken back too. An earlier
 text returns whole, even one longer than the 2,000 characters a typed mission may have, and going back
-to an empty one leaves the team or member with no mission.
+to an empty one leaves the team or member with no mission. That is refused while the team file has a
+`mission_file`, which needs a mission, or a default mission for its members.
 
 The texts stay on the host, in `state/mission-texts/`, readable only by the account that runs the fleet.
 Missions replaced before this was added were not kept.

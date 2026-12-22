@@ -20,6 +20,22 @@ from .git_update import _canonical_request_id, _plain, _write, mission_receipt
 BEFORE = "/before"
 
 
+class DamagedText(ValueError):
+    """A kept file this computer cannot read. It is named, never skipped: the list would be missing one."""
+
+
+def _read(path):
+    try:
+        change = json.loads(_plain(path).read_bytes())
+    except ValueError:
+        change = None
+    if (type(change) is not dict or type(change.get("number")) is not int
+            or not all(isinstance(change.get(key), str) for key in ("fleet", "target", "before", "after", "by", "at"))
+            or change.get("request_id") != path.stem):
+        raise DamagedText(f"A kept mission cannot be read: {path}.")
+    return change
+
+
 def _folder(installation):
     return _plain(installation.data_root / "state" / "mission-texts")
 
@@ -28,7 +44,7 @@ def _changes(installation):
     """Every kept change, oldest first."""
     folder = _folder(installation)
     files = [path for path in folder.glob("*.json") if _canonical_request_id(path.stem)] if folder.is_dir() else []
-    return sorted((json.loads(_plain(path).read_bytes()) for path in files), key=lambda change: change["number"])
+    return sorted((_read(path) for path in files), key=lambda change: change["number"])
 
 
 def keep(installation, request_id, *, fleet, target, before, after, by):

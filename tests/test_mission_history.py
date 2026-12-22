@@ -9,11 +9,13 @@ import pytest
 import yaml
 
 from claudlobby import mission_edit as edit, mission_texts, resources
-from tests.no_team_start import Case
+from tests.no_team_start import REPO, Case
 
 FAMILY = "Plan trips for a family 👨‍👩‍👧 with no\u00a0rush"
 #: Longer than a person may type, and with characters YAML cannot carry as they are.
-STARTER = "Check samples.\nThen say so.\u2028\u0085\x7f " + "Keep each note short and plain. " * 70
+STARTER = "Check samples. Then say so.\u2028\u0085\x7f " + "Keep each note short and plain. " * 70
+#: A member's own mission may have several paragraphs; instructions show at most two blank lines in a row.
+PARAGRAPHS = "Lead the sample.\n\n\n\nThen say so.\n"
 
 
 @pytest.fixture
@@ -26,7 +28,8 @@ def team(tmp_path, monkeypatch, scratch_plane_env, capsys):
     package = host.package(host.target)
     paths = _fleet(host.root, host.root / "local/sample", "sample", package)
     paths.fleet_yaml.write_bytes(paths.fleet_yaml.read_bytes().replace(
-        b"fleet:\n", f"fleet:\n  mission: {json.dumps(STARTER)}\n".encode()))
+        b"fleet:\n", f"fleet:\n  mission: {json.dumps(STARTER)}\n".encode()).replace(
+        b"    sample-worker:\n", f"    sample-worker:\n      mission: {json.dumps(PARAGRAPHS)}\n".encode()))
     host.scope["manifests"] = [str(paths.fleet_yaml)]
     for key, value in scratch_plane_env(host.root).items():
         monkeypatch.setenv(key, str(value))
@@ -84,23 +87,29 @@ def test_every_earlier_mission_can_be_put_back(team):
     assert {stat.S_IMODE(path.stat().st_mode) for path in team.kept.iterdir()} == {0o600}
 
 
-def test_a_member_that_had_no_mission_can_go_back_to_none(team):
+@pytest.mark.parametrize("target,started", [("bot:sample-manager", ""), ("bot:sample-worker", PARAGRAPHS)])
+@pytest.mark.parametrize("own_template", [False, True])
+def test_a_member_can_go_back_to_none_or_to_several_paragraphs(team, target, started, own_template):
+    if own_template:
+        folder = team.paths.overlay_templates
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "claude.md.j2").write_bytes((REPO / "templates/claude.md.j2").read_bytes())
     source = team.paths.fleet_yaml
     package, preview = resources.get_resources(), edit.preview_mission
     composed = team.instructions()
-    shown = preview(package, "sample", "Lead the sample", target="bot:sample-manager")
-    assert shown["old"] == ""
+    shown = preview(package, "sample", "Lead the sample", target=target)
+    assert shown["old"] == started
     edit.recompose_mission(package, "sample", "Lead the sample", shown["request_id"], shown["review"],
-                           target="bot:sample-manager")
+                           target=target)
     team.host.run_job()
     earlier = shown["request_id"] + mission_texts.BEFORE
-    shown = preview(package, "sample", earlier=earlier, target="bot:sample-manager")
-    assert (shown["old"], shown["new"], shown["changed"]) == ("Lead the sample", "", True)
+    shown = preview(package, "sample", earlier=earlier, target=target)
+    assert (shown["old"], shown["new"], shown["changed"]) == ("Lead the sample", started, True)
     edit.recompose_mission(package, "sample", None, shown["request_id"], shown["review"], earlier=earlier,
-                           target="bot:sample-manager")
+                           target=target)
     team.host.run_job()
     assert team.instructions() == composed
-    assert yaml.safe_load(source.read_text())["fleet"]["bots"]["sample-manager"]["mission"] == ""
+    assert yaml.safe_load(source.read_text())["fleet"]["bots"][target[4:]]["mission"] == started
     # The team's own list never shows a member's.
     assert "Lead the sample" not in json.dumps(team.cli("history"))
 
@@ -130,11 +139,17 @@ def test_a_change_that_was_not_made_is_not_listed(team, monkeypatch):
         assert "nothing was changed" in team.cli("recompose", *fields, success=False)["message"]
     assert read_update(team.host.installation) == before and source.read_bytes() == declared
 
-    # Accepted, and then the team file changes before the update reaches it: refused, and not in the list.
-    team.cli("recompose", *fields)
-    source.write_bytes(declared + b"# a later edit\n")
-    team.host.run_job()
+    # Kept, and then the team file changes before the update reads it: refused, and not in the list.
+    keep = mission_texts.keep
+
+    def then_edited(*args, **kwargs):
+        keep(*args, **kwargs)
+        source.write_bytes(declared + b"# a later edit\n")
+
+    monkeypatch.setattr(mission_texts, "keep", then_edited)
+    team.cli("recompose", *fields, success=False)
     assert team.cli("status", "--request-id", preview["request_id"])["phase"] == "refused"
+    source.write_bytes(declared)
     assert list(team.kept.iterdir()) and team.cli("history")["texts"] == []
     assert "no earlier mission" in team.cli("preview", "--earlier", preview["request_id"], success=False)["message"]
 
@@ -162,7 +177,17 @@ def test_order_comes_from_the_running_number_and_each_team_sees_its_own(tmp_path
     assert mission_texts.texts(installation, "sample", "bot:sample-lead") == []
 
 
-@pytest.mark.parametrize("mission", ["", "   ", "Two\nlines", "Two\u2028lines", "Hidden \u202e turn", "x" * 2001, None])
+@pytest.mark.parametrize("content", ["{", "[]", "{}"])
+def test_a_damaged_kept_file_is_named_not_skipped(tmp_path, content):
+    root = tmp_path.resolve()
+    path = root / "state/mission-texts" / f"{_kept(root, 1, 'other', 'team', '', 'One')}.json"
+    path.write_text(content)
+    with pytest.raises(mission_texts.DamagedText, match=path.stem):
+        mission_texts.texts(SimpleNamespace(data_root=root), "sample", "team")
+
+
+@pytest.mark.parametrize("mission", ["", "   ", "Two\nlines", "Two\u2028lines", "Hidden \u202e turn", "x" * 2001, None,
+                                     "Text\n", "\tText", "Text\u2028", "\x85Text"])
 def test_a_typed_mission_keeps_the_goal_rule(mission):
     with pytest.raises(edit.MissionError, match="single paragraph"):
         edit._typed(mission)
