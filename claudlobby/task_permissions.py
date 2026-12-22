@@ -27,6 +27,8 @@ ACTIONS = ("merge", "deploy", "spend", "delete")
 _PERMISSION_ID = r"perm_[0-9a-f]{32}"
 _DECISIONS = {"approve": ("pending", "approved"), "decline": ("pending", "declined"),
               "revoke": ("approved", "revoked")}
+#: How many of a team's newest requests ``list_waiting_permissions`` reads.
+WAITING_SCAN = 1000
 
 
 def _text(value, name, cap):
@@ -105,18 +107,19 @@ def _canonical_fact(root, conn, row, data):
 
 
 def _fact_proof(root, conn, row, data):
-    """True when the fact's receipt proves it. False when the fact is not this owner's: it names no
-    receipt this owner could have written, or one of something else. None when that cannot be told: its
-    receipt is damaged, or is not there, which a lost receipt and an invented fact both look like."""
+    """True when the fact's receipt proves it. False when nothing here does: it names no receipt this
+    owner could have written, one that is not there, or one of something else. So an invented fact hides
+    no other, and a request whose receipt was lost, which nobody could answer any more, is none. None when
+    its receipt is there and damaged."""
     from .request_facts import reconcile_facts
-    from .request_queries import (_read_receipt, _scope, RequestInvalidArgumentError,
+    from .request_queries import (_read_receipt, _scope, RequestInvalidArgumentError, RequestNotFoundError,
                                   RequestQueryError, RequestUnavailableError)
 
     try:
         request_id = data.get("operation_request_id")
         _scope(root, row["fleet_uid"], request_id)
         receipt = _read_receipt(root, row["fleet_uid"], request_id)
-    except RequestInvalidArgumentError:
+    except (RequestInvalidArgumentError, RequestNotFoundError):
         return False
     except RequestUnavailableError as exc:
         raise TaskOperationUnavailableError("permission command proof is unavailable") from exc
@@ -216,17 +219,40 @@ def _row_permission(conn, row, *, root, host_uid, fleet_uid):
         raise TaskConflictError("permission history cannot be read") from exc
 
 
+def _older_waits(conn, before, *, root, host_uid, fleet_uid):
+    """Whether a request older than ``before`` may still wait: one with no later decision on record, unless
+    nothing proves it a request (``_row_permission``). One walk over the recorded decisions, not one for
+    each request."""
+    events = tuple("permission_" + state for _before, state in _DECISIONS.values())
+    rows = conn.execute(
+        "SELECT r.* FROM events r LEFT JOIN (SELECT source_ref AS ref, MAX(ingest_seq) AS last FROM events "
+        "WHERE kind='system' AND emitter=? AND host_uid=? AND fleet_uid=? "
+        "AND event IN (" + ",".join("?" * len(events)) + ") GROUP BY source_ref) ON ref=r.source_ref "
+        "WHERE r.kind='system' AND r.emitter=? AND r.host_uid=? AND r.fleet_uid=? "
+        "AND r.event='permission_requested' AND r.detail_truncated=0 AND r.ingest_seq<? "
+        "AND (last IS NULL OR last<r.ingest_seq) ORDER BY r.ingest_seq DESC LIMIT ?",
+        (EMITTER, host_uid, fleet_uid, *events, EMITTER, host_uid, fleet_uid, before, WAITING_SCAN + 1)).fetchall()
+    for row in rows[:WAITING_SCAN]:
+        try:
+            if _row_permission(conn, row, root=root, host_uid=host_uid, fleet_uid=fleet_uid) is not None:
+                return True
+        except TaskQueryError:
+            return True
+    return len(rows) > WAITING_SCAN
+
+
 def list_waiting_permissions(conn, *, root, host_uid, fleet_uid, limit, unread=None):
     """The fleet's requests still waiting for a decision, newest first, as (permission, asked_at).
 
-    Scans the newest 1000 proven requests, like ``list_task_permissions``, and keeps the ones whose
-    whole history reads ``pending``. ``more`` is true when more than ``limit`` wait or the scan was
-    cut short. A request whose history cannot be read is left out, never shown as waiting. The
-    caller owns source admission.
+    Reads the newest ``WAITING_SCAN`` requests, like ``list_task_permissions``, and keeps the ones whose
+    whole history reads ``pending``. ``more`` is true when more than ``limit`` wait, or an older request
+    may. For a request that old the recorded decision is trusted without its proof, on purpose: a team's
+    whole life is not proven again at each read. A request whose history cannot be read is left out, never
+    shown as waiting. The caller owns source admission.
 
     ``unread``, a list, is told why a waiting request may be missing here: the event id of each request
-    that could not be read, and ``"older"`` when the scan was cut before it found more than ``limit``.
-    Still empty after the call, every request was read. Without it, a proof that cannot be opened raises.
+    that could not be read, and ``"older"`` for the older ones above. Still empty after the call, nothing
+    that waits is missing. Without it, a proof that cannot be opened raises.
     A row whose detail ingest cut is never a request: this owner's own caps keep its rows under ingest's.
     """
     own_snapshot = not conn.in_transaction
@@ -236,10 +262,10 @@ def list_waiting_permissions(conn, *, root, host_uid, fleet_uid, limit, unread=N
         rows = conn.execute(
             "SELECT * FROM events WHERE kind='system' AND emitter=? "
             "AND host_uid=? AND fleet_uid=? AND event='permission_requested' "
-            "AND detail_truncated=0 ORDER BY ingest_seq DESC LIMIT 1001",
+            f"AND detail_truncated=0 ORDER BY ingest_seq DESC LIMIT {WAITING_SCAN + 1}",
             (EMITTER, host_uid, fleet_uid)).fetchall()
         waiting = []
-        for row in rows[:1000]:
+        for row in rows[:WAITING_SCAN]:
             try:
                 permission = _row_permission(conn, row, root=root, host_uid=host_uid, fleet_uid=fleet_uid)
             except TaskQueryError as exc:
@@ -252,10 +278,13 @@ def list_waiting_permissions(conn, *, root, host_uid, fleet_uid, limit, unread=N
                 waiting.append((permission, row["occurred_at"]))
                 if len(waiting) > limit:
                     break
-        cut = len(rows) > 1000
-        if cut and unread is not None and len(waiting) <= limit:
-            unread.append("older")
-        return tuple(waiting[:limit]), len(waiting) > limit or cut
+        more = len(waiting) > limit
+        if not more and len(rows) > WAITING_SCAN and _older_waits(
+                conn, rows[WAITING_SCAN - 1]["ingest_seq"], root=root, host_uid=host_uid, fleet_uid=fleet_uid):
+            more = True
+            if unread is not None:
+                unread.append("older")
+        return tuple(waiting[:limit]), more
     finally:
         if own_snapshot:
             conn.rollback()

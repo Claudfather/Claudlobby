@@ -499,6 +499,37 @@ def test_the_scan_is_bounded_like_the_task_list(estate, monkeypatch):
     assert any("LIMIT 1001" in sql for sql in seen)
 
 
+def test_older_requests_are_looked_at_once_and_only_for_one_with_no_answer(estate, monkeypatch):
+    """``more`` on the command line follows the same rule, and the query seeks the older requests by index
+    and walks the recorded answers once, never once for each request."""
+    ctx, conn, worker, human, task = _setup(estate)
+    monkeypatch.setattr(permissions, "WAITING_SCAN", 1)
+    asked = []
+
+    class Spy:
+        def __getattr__(self, name):
+            return getattr(conn, name)
+
+        def execute(self, sql, params=()):
+            asked.append((sql, params))
+            return conn.execute(sql, params)
+    listed = lambda: permissions.list_waiting_permissions(  # noqa: E731
+        Spy(), limit=20, root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
+    first, second, third = (_request(worker, task) for _ in range(3))
+    _decision(human, second)
+    items, more = listed()
+    assert [item[0] for item in items] == [third] and more is True
+    _decision(human, first, "decline")
+    asked.clear()
+    items, more = listed()
+    assert [item[0] for item in items] == [third] and more is False
+    (query, params), = [(sql, params) for sql, params in asked if "MAX(ingest_seq)" in sql]
+    plan = [row[-1] for row in conn.execute("EXPLAIN QUERY PLAN " + query, params)]
+    assert any("idx_events_permission_requests" in step and "ingest_seq<?" in step for step in plan), plan
+    assert not any("CORRELATED" in step or step.startswith("SCAN r") for step in plan), plan
+    assert not any(step.startswith("SCAN events") for step in plan), plan
+
+
 def test_cli_list_shows_waiting_requests_the_same_as_the_workspace_list(active, monkeypatch, capsys, tmp_path):
     import json
     from tests.test_task_write_cli import _call

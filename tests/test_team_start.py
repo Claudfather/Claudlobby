@@ -792,6 +792,7 @@ def test_a_start_that_cannot_be_read_is_unknown_and_nothing_acts_on_it(tmp_path,
     with _broken(record):
         said = engine.state(object())  # and ``not_started`` beside it says no more than that
         assert (said["computer"], said["teams"], said["team"]["start"]) == ("not_started", 0, {"state": "unknown"})
+        assert said["team"]["state"] == "launch_unfinished", "the pair a view goes by: stay in the workspace"
     lease.symlink_to(record)  # a lease this account did not make: nobody can say whether a plan is being made
     unknown()
     lease.unlink()

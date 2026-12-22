@@ -12,6 +12,7 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import shutil
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -472,7 +473,7 @@ ROOT_READS = pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000
 
 
 @pytest.mark.parametrize("broken", [
-    "damaged receipt", "lost receipt", "damaged row", "task gone", "lost answer",
+    "damaged receipt", "damaged row", "task gone", "lost answer",
     pytest.param("closed receipt", marks=ROOT_READS), pytest.param("closed folder", marks=ROOT_READS)])
 def test_one_team_that_cannot_be_read_is_named_and_the_others_requests_stay_listed(team, monkeypatch, broken):
     other = _second_team(team, monkeypatch)
@@ -484,8 +485,6 @@ def test_one_team_that_cannot_be_read_is_named_and_the_others_requests_stay_list
     closed = None
     if broken == "damaged receipt":
         receipt.write_text("{")
-    elif broken == "lost receipt":
-        receipt.unlink()
     elif broken == "damaged row":
         _change(team, "UPDATE events SET detail='{' WHERE source_ref=? AND event='permission_requested'", ref)
     elif broken == "lost answer":  # answered, but nothing proves the answer: neither waiting nor over
@@ -507,27 +506,47 @@ def test_one_team_that_cannot_be_read_is_named_and_the_others_requests_stay_list
 
 def test_a_row_that_is_no_request_of_this_computer_is_not_one_it_could_not_read(team):
     """Any bot can write a row that looks like a request. One that names no receipt this computer could have
-    made, or the receipt of something else, is not a request: the team was still read in full."""
+    made, one that is not there, or the receipt of something else, is not a request: the team was still read
+    in full, so one such row cannot keep a computer at "can't tell"."""
     task = team.task()
-    kept, forged, borrowed = (team.ask(task, "deploy", target) for target in ("the shop", "one thing", "another"))
+    kept, forged, borrowed, invented = (team.ask(task, "deploy", target) for target in ("the shop", "one", "two", "three"))
+    _receipt(team, invented).unlink()
     _change(team, "UPDATE events SET detail='{}' WHERE source_ref=?", "permission:" + forged.permission_id)
     other_receipt = team.conn.execute("SELECT detail FROM events WHERE source_ref=?", ("permission:" + kept.permission_id,)).fetchone()[0]
     _change(team, "UPDATE events SET detail=? WHERE source_ref=?", other_receipt, "permission:" + borrowed.permission_id)
     assert _both(team) == ([kept.permission_id], 1, [])
 
 
-def test_a_team_with_more_rows_than_a_read_looks_at_is_not_read_in_full(team):
-    """The read looks at the newest 1000. A request under them is not listed, so the count cannot be given."""
-    waits = team.ask(team.task(), "deploy", "the shop")
-    assert _both(team) == ([waits.permission_id], 1, [])
-    names = [row[1] for row in team.conn.execute("PRAGMA table_info(events)")]
-    row = dict(team.conn.execute("SELECT * FROM events WHERE event='permission_requested'").fetchone())
-    newer = [{**row, "event_id": f"event_{number:032x}", "ingest_seq": row["ingest_seq"] + 1 + number, "detail": "{}",
-              "source_ref": f"row:{number}"} for number in range(1000)]
-    team.conn.execute("PRAGMA foreign_keys=OFF")
-    team.conn.executemany(f"INSERT INTO events({','.join(names)}) VALUES({','.join('?' * len(names))})",
-                          [[item[name] for name in names] for item in newer])
-    assert _both(team) == ([], None, ["example"])
+def test_a_computer_restored_without_its_receipts_starts_from_nothing_waiting(team):
+    """A backup leaves the receipts out. Nobody can answer the old requests any more, so none of them waits,
+    and a request made after the restore is counted as on any computer."""
+    team.ask(team.task(), "deploy", "the shop")
+    shutil.rmtree(team.lead.root / "state/requests")
+    assert _both(team) == ([], 0, [])
+    fresh = team.ask(team.task(), "deploy", "the shop again")
+    assert _both(team) == ([fresh.permission_id], 1, [])
+
+
+def test_a_long_life_of_requests_is_can_t_tell_only_while_an_older_one_may_wait(team, monkeypatch):
+    """A read proves the newest ones. Of the older ones only one with no recorded answer matters."""
+    monkeypatch.setattr(permissions, "WAITING_SCAN", 2)
+    task = team.task()
+    oldest, *older = (team.ask(task, "deploy", f"release {number}") for number in range(4))
+    for permission in older:
+        answer_module.answer(team.access, team.package, team.plan(permission, "decline"))
+    newest = [team.ask(task, "deploy", target).permission_id for target in ("the shop", "the site")][::-1]
+
+    def more():
+        return answer_module.waiting(team.access, team.package)["more"]
+    assert (_both(team), more()) == ((newest, None, ["example"]), True)
+    receipt = _receipt(team, oldest)
+    kept = receipt.rename(receipt.with_suffix(".kept"))
+    assert (_both(team), more()) == ((newest, 2, []), False), "an older row that is no request does not wait either"
+    kept.rename(receipt)
+    answer_module.answer(team.access, team.package, team.plan(oldest))
+    assert (_both(team), more()) == ((newest, 2, []), False)
+    _receipt(team, older[0], "permission_declined").unlink()
+    assert (_both(team), more()) == ((newest, 2, []), False), "an answer this old is trusted without its proof"
 
 
 @pytest.mark.parametrize("broken", ["a table is missing", "the database is damaged", "the database is gone"])

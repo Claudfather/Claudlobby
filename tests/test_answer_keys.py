@@ -87,7 +87,7 @@ def test_the_result_and_request_list_keys(team):
     state = FIXTURE["requests"]["state"]
     assert team_answer.COUNT_CAP == state["max"]
     assert listed["unread"] == [] and team_answer.waiting_count(team.access, team.package) == 1
-    _receipt(team, ask).unlink()  # one request that cannot be read
+    _receipt(team, ask).write_text("{")  # one request that cannot be read
     assert team_answer.waiting(team.access, team.package)["unread"] == ["example"]
     assert team_answer.waiting_count(team.access, team.package) is state["cannotTell"] is None
     assert FIXTURE["requests"]["operation"] == "setup-requests" and FIXTURE["requests"]["input"] == []
