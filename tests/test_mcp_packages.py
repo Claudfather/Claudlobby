@@ -160,12 +160,12 @@ class TestProbeVerdicts:
         monkeypatch.setattr(mp.subprocess, "run", fake)
 
     def test_clean_exit_is_a_pass_and_yields_no_finding(self, monkeypatch):
-        self._fake_run(monkeypatch, rc=0, out="Usage: ...")
-        assert mp._probe(["npx", "-y", "real-pkg", "--help"]) == ("", "")
+        self._fake_run(monkeypatch, rc=0)
+        assert mp._probe(g.download_argv("npx", "real-pkg")) == ("", "")
 
     def test_e404_is_missing(self, monkeypatch):
         self._fake_run(monkeypatch, rc=1, err="npm error code E404\nnot in this registry")
-        kind, _detail = mp._probe(["npx", "-y", "ghost-pkg", "--help"])
+        kind, _detail = mp._probe(g.download_argv("npx", "ghost-pkg"))
         assert kind == mp.MISSING
 
     def test_nonzero_without_a_not_found_signature_is_UNCHECKED_not_missing(
@@ -173,23 +173,22 @@ class TestProbeVerdicts:
     ):
         """The false positive this rule exists to prevent.
 
-        A real package whose --help is unsupported exits nonzero. Reading that
-        as "missing" sends an operator to replace a fragment that was fine.
+        A download also fails when the network does. Reading that as "missing"
+        sends an operator to replace a fragment that was fine.
         """
-        self._fake_run(monkeypatch, rc=1, err="Error: unknown option '--help'")
-        kind, detail = mp._probe(["npx", "-y", "real-pkg", "--help"])
+        self._fake_run(monkeypatch, rc=1, err="npm error network ETIMEDOUT")
+        kind, detail = mp._probe(g.download_argv("npx", "real-pkg"))
         assert kind == mp.UNCHECKED
         assert "not evidence it is missing" in detail
 
     def test_timeout_is_UNCHECKED(self, monkeypatch):
-        """Measured for real: `uvx workspace-mcp --help` exceeded 120s on a
-        live host and the package exists. A timeout is not a verdict."""
+        """A slow download of a package that exists. A timeout is not a verdict."""
 
         def fake(argv, **kw):
             raise subprocess.TimeoutExpired(argv, mp.PROBE_TIMEOUT_S)
 
         monkeypatch.setattr(mp.subprocess, "run", fake)
-        kind, detail = mp._probe(["npx", "-y", "slow-pkg", "--help"])
+        kind, detail = mp._probe(g.download_argv("npx", "slow-pkg"))
         assert kind == mp.UNCHECKED
         assert "did not answer" in detail
 
@@ -198,7 +197,7 @@ class TestProbeVerdicts:
             raise FileNotFoundError(argv[0])
 
         monkeypatch.setattr(mp.subprocess, "run", fake)
-        kind, detail = mp._probe(["npx", "-y", "pkg", "--help"])
+        kind, detail = mp._probe(g.download_argv("npx", "pkg"))
         assert kind == mp.UNCHECKED
         assert "not installed" in detail
 
@@ -213,7 +212,7 @@ class TestProbeVerdicts:
             raise AssertionError("the probe ran for a runtime with no signature")
 
         monkeypatch.setattr(mp.subprocess, "run", explode)
-        kind, detail = mp._probe(["uvx", "workspace-mcp", "--help"])
+        kind, detail = mp._probe(g.download_argv("uvx", "workspace-mcp"))
         assert kind == mp.UNCHECKED
         assert "uvx" in detail
 
@@ -423,8 +422,8 @@ class TestTheRungIsAWarningNeverAnError:
         monkeypatch.setattr(mp, "_probe", fake_probe)
         validator._validate_mcp_packages(fleet, paths, report)
 
-        assert seen == [["npx", "-y", "ghost-pkg", "--help"]], (
-            "the probe must run the EXACT argv the fragment would run"
+        assert seen == [g.download_argv("npx", "ghost-pkg")], (
+            "the probe downloads as the warm does, and starts no server"
         )
         assert report.errors == [], "a dead package must NOT block a compose"
         assert any("DEAD server" in w for w in report.warnings)

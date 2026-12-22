@@ -21,7 +21,7 @@ checked. At each start the launcher:
 * replaces itself with the server: same process, same environment, the
   server's own exit status.
 
-`host cache warm`, `host doctor` and the cache probe ask this same file, so none
+`host cache warm`, `host doctor` and the cache check ask this same file, so none
 of them can disagree with what a bot runs. These tests drive the real file.
 """
 
@@ -1201,14 +1201,16 @@ class TestWarmCacheInstallsTheCopies:
         assert self._run(fleet_dir, monkeypatch, npm) == 0
         [call] = self._installs(npm)
         assert call[-1] == SPEC
-        assert {"--prefer-offline", "--no-audit", "--no-fund"} <= set(call)
+        assert {"--no-audit", "--no-fund"} <= set(call)
+        assert "--prefer-offline" not in call, (
+            "npm would trust its cached version list and miss a pin published since")
         prefix = Path(call[call.index("--prefix") + 1])
         final = fleet_dir / "state" / "mcp" / "npm" / SPEC
         assert prefix != final and prefix.parent == final.parent, (
             "npm must install into a sibling of the final dir, never the final dir")
         assert (_package_dir(fleet_dir) / "package.json").is_file()
         assert not prefix.exists(), "the temporary install dir was left behind"
-        assert npm.argv_for("npx"), "the npx cache still warmed first"
+        assert npm.calls == [call], "a server with a copy gets its copy and nothing else"
         # ...and the launcher now starts it from that copy.
         assert launch.resolve("npx", NPX["args"], fleet_dir, g).how == "pinned"
 
@@ -1217,17 +1219,22 @@ class TestWarmCacheInstallsTheCopies:
         _write_package(_package_dir(fleet_dir))
         npm = _FakeNpm()
         assert self._run(fleet_dir, monkeypatch, npm) == 0
-        assert self._installs(npm) == []
+        assert npm.calls == []
 
-    def test_a_copy_that_cannot_run_is_kept_and_not_asked_for_again(self, fleet_dir: Path, monkeypatch, caplog):
+    def test_a_copy_that_cannot_run_is_kept_and_its_package_goes_to_the_npx_cache(
+        self, fleet_dir: Path, monkeypatch, caplog
+    ):
         equip_bot_with_mcp(fleet_dir, {"demo": NPX})
+        npm = _FakeNpm(first_line="#!/bin/sh")
         with caplog.at_level(logging.WARNING):
-            assert self._run(fleet_dir, monkeypatch, _FakeNpm(first_line="#!/bin/sh")) == 0
+            assert self._run(fleet_dir, monkeypatch, npm) == 0
         assert "cannot run from a pinned copy" in caplog.text and SPEC in caplog.text
+        assert npm.argv_for("npx") == [["npx", "--yes", "--package", SPEC, "-c", "true"]]
         assert (_package_dir(fleet_dir) / "package.json").is_file(), "the reason lasts"
         npm = _FakeNpm()
         assert self._run(fleet_dir, monkeypatch, npm) == 0
         assert self._installs(npm) == [], "an install that ends the same way is not repeated"
+        assert npm.argv_for("npx"), "it still starts through npx"
 
     def test_an_emptied_copy_is_replaced(self, fleet_dir: Path, monkeypatch):
         equip_bot_with_mcp(fleet_dir, {"demo": NPX})
@@ -1257,9 +1264,7 @@ class TestWarmCacheInstallsTheCopies:
         assert self._installs(npm) == []
         assert "would install" in caplog.text and SPEC in caplog.text
 
-    def test_without_the_launcher_the_caches_still_warm_and_the_run_fails(
-        self, fleet_dir: Path, monkeypatch, caplog
-    ):
+    def test_without_the_launcher_it_downloads_nothing_and_fails(self, fleet_dir: Path, monkeypatch, caplog):
         from claudlobby import mcp_direct
 
         def broken(_paths):
@@ -1270,54 +1275,56 @@ class TestWarmCacheInstallsTheCopies:
         npm = _FakeNpm()
         with caplog.at_level(logging.WARNING):
             assert self._run(fleet_dir, monkeypatch, npm) == 1
-        assert npm.argv_for("npx"), "the npx cache still warmed"
-        assert self._installs(npm) == []
-        assert "no pinned copy was installed" in caplog.text
+        assert npm.calls == []
+        assert "cannot load connector-launch.py" in caplog.text
+
+    def test_no_installer_is_given_a_time_limit_or_can_wait_for_input(
+        self, fleet_dir: Path, tmp_path: Path, monkeypatch
+    ):
+        """npm and uv have their own network timeouts, and a slow host's
+        download that is still arriving is not a failed one. With no limit, a
+        question nobody can answer would hold the warm for good."""
+        equip_bot_with_mcp(fleet_dir, {"demo": NPX, "undated": UVX, "uvdemo": UVX})
+        (fleet_dir / "library" / "mcp" / "uvdemo.json").write_text(
+            json.dumps({"uvdemo": UVX, "_resolve_as_of": AS_OF}))
+        fake = _FakeUv(tmp_path / "managed" / "python3")
+        assert self._run(fleet_dir, monkeypatch, fake) == 0
+        assert {argv[0] for argv in fake.calls} == {"npm", "uv", "uvx"}
+        assert [kw["timeout"] for kw in fake.kwargs if "timeout" in kw] == []
+        assert {kw["stdin"] for kw in fake.kwargs} == {subprocess.DEVNULL}
 
 
 class _FakeUv(_FakeNpm):
     """`npm` as `_FakeNpm`, and `uv` as uv lays a copy out: `uv venv ... <dir>`
     makes the environment, its `bin/python` linked to ``python`` (outside it,
     as uv links one of its managed Pythons); `uv pip install --python <py> ...`
-    adds the command's script. `fail=True` makes `uv pip install` exit 1;
-    `help_rc` is every `npx`/`uvx --help` child's exit status. Each call's
-    working directory is kept in `cwds`."""
+    adds the command's script. `fail=True` makes `uv pip install` exit 1."""
 
-    def __init__(self, python: Path, *, fail: bool = False, help_rc: int = 0):
+    def __init__(self, python: Path, *, fail: bool = False):
         super().__init__()
         self.python = python
         self.uv_fail = fail
-        self.help_rc = help_rc
-        self.cwds: list[tuple[list[str], object]] = []
 
     def __call__(self, argv, *a, **kw):
-        self.cwds.append((list(argv), kw.get("cwd")))
-        if argv[0] in ("npx", "uvx"):
-            self.calls.append(list(argv))
-            return subprocess.CompletedProcess(argv, self.help_rc, "", "Error: no API key set")
+        result = super().__call__(argv, *a, **kw)
         if argv[:2] == ["uv", "venv"]:
-            self.calls.append(list(argv))
             if not self.python.exists():
                 self.python.parent.mkdir(parents=True, exist_ok=True)
                 self.python.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
                 self.python.chmod(0o755)
             _write_uv_copy(Path(argv[-1]), entry=None, python=self.python)
-            return subprocess.CompletedProcess(argv, 0, "", "")
         if argv[:3] == ["uv", "pip", "install"]:
-            self.calls.append(list(argv))
             if self.uv_fail:
                 return subprocess.CompletedProcess(
                     argv, 1, "", "error: No solution found when resolving dependencies")
             venv = Path(argv[argv.index("--python") + 1]).parent.parent
             _write_uv_copy(venv, python=self.python)
-            return subprocess.CompletedProcess(argv, 0, "", "")
-        return super().__call__(argv, *a, **kw)
+        return result
 
 
 class TestWarmInstallsEachCopyAsOfItsDate:
-    """1e: with the fragment's date, warm passes npm `--before` and uv
-    `--exclude-newer`, installs a copy per date, and is judged by the copies
-    it installs rather than by what a server does with `--help` (#3496)."""
+    """1e: with the fragment's date, warm passes npm and npx `--before` and uv
+    and uvx `--exclude-newer`, and installs a copy per date."""
 
     def _run(self, fleet_dir: Path, monkeypatch, fake: _FakeUv, *, dry_run=False, summary=None) -> int:
         monkeypatch.setattr(subprocess, "run", fake)
@@ -1335,13 +1342,11 @@ class TestWarmInstallsEachCopyAsOfItsDate:
         assert self._run(fleet_dir, monkeypatch, fake) == 0
         [call] = [c for c in fake.argv_for("npm") if c[1:2] == ["install"]]
         assert call[-1] == SPEC and f"--before={CUTOFF}" in call
-        assert "--prefer-offline" not in call, (
-            "a cached packument without publish times would let --before match every version")
         prefix = Path(call[call.index("--prefix") + 1])
         assert prefix.parent == launch.copy_dir(fleet_dir, "npx", BARE, VERSION, AS_OF).parent
         assert (_package_dir(fleet_dir, as_of=AS_OF) / "package.json").is_file()
         assert not _package_dir(fleet_dir).exists(), "the undated copy is another copy"
-        assert ["npx", f"--before={CUTOFF}", "-y", SPEC, "--help"] in fake.argv_for("npx")
+        assert fake.calls == [call], "a server with a copy gets its copy and nothing else"
         assert launch.resolve("npx", NPX["args"], fleet_dir, g, as_of=AS_OF).how == "pinned"
 
     def test_a_uv_copy_is_built_as_of_its_date_and_renamed_into_place(
@@ -1359,10 +1364,9 @@ class TestWarmInstallsEachCopyAsOfItsDate:
         [pip] = self._uv(fake, "pip")
         assert pip == ["uv", "pip", "install", "--python", str(built / "bin" / "python"),
                        "--exclude-newer", CUTOFF, UV_SPEC]
-        assert {str(cwd) for argv, cwd in fake.cwds if argv[0] == "uv"} == {str(final.parent)}, (
+        assert fake.calls == [venv, pip], "a server with a copy gets its copy and nothing else"
+        assert {str(kw["cwd"]) for kw in fake.kwargs} == {str(final.parent)}, (
             "uv runs from the copies' directory, so no project where warm runs changes it")
-        assert ["uvx", "--exclude-newer", CUTOFF, "--from", UV_SPEC, UV_BARE, "--help"] in (
-            fake.argv_for("uvx"))
         assert launch.uv_copy_state(final) == "" and (final / "bin" / UV_BARE).is_file()
         assert not built.parent.exists(), "the temporary build dir was left behind"
         started = launch.resolve("uvx", UVX["args"], fleet_dir, g, as_of=AS_OF)
@@ -1417,26 +1421,17 @@ class TestWarmInstallsEachCopyAsOfItsDate:
             "a torn install was left on disk")
         assert "No solution found" in caplog.text
 
-    def test_a_server_that_exits_non_zero_on_help_does_not_fail_a_warm_its_copy_passes(
+    def test_a_dated_server_with_no_copy_pin_is_downloaded_as_of_its_date(
         self, fleet_dir: Path, tmp_path: Path, monkeypatch
     ):
-        """#3496: many servers start on `--help`, find no key and exit 1 after
-        the download succeeded. With a copy, the copy's install decides."""
-        _equip_dated(fleet_dir, {"demo": NPX, "uvdemo": UVX})
-        summary = {}
-        fake = _FakeUv(tmp_path / "managed" / "python3", help_rc=1)
-        assert self._run(fleet_dir, monkeypatch, fake, summary=summary) == 0, summary
-        assert fake.argv_for("npx") and fake.argv_for("uvx"), "the --help warms still ran"
-
-    def test_without_a_copy_a_non_zero_help_still_fails_the_warm(
-        self, fleet_dir: Path, tmp_path: Path, monkeypatch
-    ):
-        ranged = {**NPX, "args": ["-y", "@scope/demo-mcp@^1.2.0"]}
-        _equip_dated(fleet_dir, {"demo": ranged})
-        summary = {}
-        fake = _FakeUv(tmp_path / "managed" / "python3", help_rc=1)
-        assert self._run(fleet_dir, monkeypatch, fake, summary=summary) == 1
-        assert summary["failed"] == ["@scope/demo-mcp@^1.2.0"]
+        ranged = f"{BARE}@^1.2.0"
+        _equip_dated(fleet_dir, {"demo": {**NPX, "args": ["-y", ranged]},
+                                 "uvdemo": {**UVX, "args": ["--from", "demo-uv>=1", UV_BARE]}})
+        fake = _FakeUv(tmp_path / "managed" / "python3")
+        assert self._run(fleet_dir, monkeypatch, fake) == 0
+        assert fake.calls == [
+            ["npx", f"--before={CUTOFF}", "--yes", "--package", ranged, "-c", "true"],
+            ["uvx", "--exclude-newer", CUTOFF, "--from", "demo-uv>=1", "python", "-c", ""]]
 
     def test_a_fleet_that_uses_only_github_app_gets_github_jsons_copy(
         self, fleet_dir: Path, tmp_path: Path, monkeypatch, launch, g
@@ -1459,8 +1454,7 @@ class TestWarmInstallsEachCopyAsOfItsDate:
         equip_bot_with_mcp(fleet_dir, {"uvdemo": UVX})
         fake = _FakeUv(tmp_path / "managed" / "python3")
         assert self._run(fleet_dir, monkeypatch, fake) == 0
-        assert fake.argv_for("uv") == []
-        assert fake.argv_for("uvx") == [["uvx", "--from", UV_SPEC, UV_BARE, "--help"]]
+        assert fake.calls == [["uvx", "--from", UV_SPEC, "python", "-c", ""]]
 
     def test_a_dry_run_names_each_dated_install_and_runs_nothing(
         self, fleet_dir: Path, tmp_path: Path, monkeypatch, caplog

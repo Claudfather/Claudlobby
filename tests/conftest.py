@@ -481,15 +481,6 @@ def write_npm_package(
     return path
 
 
-def install_pinned_copy(root: Path, spec: str, **kw) -> Path:
-    """A runnable copy of the exact pin ``spec`` where the connector launcher
-    looks under the data ``root``: its own `package_dir`, so the layout is
-    written down once. Returns the copy's entry script."""
-    bare, _, version = spec.rpartition("@")
-    pkg_dir = connector_launcher().package_dir(root, bare, version)
-    return write_npm_package(pkg_dir, name=bare, version=version, **kw)
-
-
 def constructed_env(**overrides):
     """Minimal CONSTRUCTED child env (#846): built from nothing, never from an
     os.environ copy. Inheriting ambient env makes isolation a denylist — every
@@ -957,12 +948,14 @@ class SubprocessRecorder:
         self, returncode: int = 0, stderr: str = "", missing: str | None = None
     ):
         self.calls: list[list[str]] = []
+        self.kwargs: list[dict] = []
         self.returncode = returncode
         self.stderr = stderr
         self.missing = missing
 
     def __call__(self, argv, *a, **kw):
         self.calls.append(list(argv))
+        self.kwargs.append(kw)
         if self.missing is not None and argv[0] == self.missing:
             raise FileNotFoundError(2, "No such file or directory", self.missing)
         return subprocess.CompletedProcess(

@@ -2,19 +2,20 @@
 
 Every local MCP server a bot runs starts through
 `claudlobby/_runtime_scripts/connector-launch.py`; its header says how.
-`warm-cache` and `doctor` ask that same file, loaded here, so neither can
-disagree with what a bot runs (#1604 kept this answer in the package, where a
-bot could not use it at start).
+`host cache warm` and `host doctor` ask that same file, loaded here, so neither
+can disagree with what a bot runs (#1604 kept this answer in the package, where
+a bot could not use it at start).
 
 This module **owns no start rule**. Like `mcp_grammar`, it refuses rather than
 falling back: a local copy of the rules would be consulted exactly when the two
 had diverged.
 
 What stays here is what a bot never does at start: reading a fragment's date
-(`fragment_as_of`) for the composer and warm, and installing copies
-(`install_copy`): a pinned npm package under
-``state/mcp/npm/[<date>/]<name>@<version>/``, and a dated uvx pin's virtual
-environment under ``state/mcp/uv/<date>/<name>@<version>/`` (1e). Those directories are
+(`fragment_as_of`) for the composer and warm, running an installer with only the
+environment it needs (`installer_env`), and installing copies (`install_copy`):
+a pinned npm package under ``state/mcp/npm/[<date>/]<name>@<version>/``, and a
+dated uvx pin's virtual environment under
+``state/mcp/uv/<date>/<name>@<version>/`` (1e). Those directories are
 claudlobby's own, never npm's npx cache or uv's: ``~/.npm/_npx/<hash>/`` is
 keyed by an npm-internal hash (the Pi holds one package under two of them).
 """
@@ -35,14 +36,17 @@ log = logging.getLogger(__name__)
 #: The launcher, in the install's native files.
 LAUNCHER_FILENAME = "connector-launch.py"
 
-#: `--prefer-offline` resolves from npm's cache first, which is where the npx
-#: warm left the same tarballs, so the tree matches what npx runs where it can.
-#: A dated install leaves it out: a packument cached without publish times
-#: (npm caches the abbreviated one for npx) would make `--before` match every
-#: version, silently, and the date, not npx's tree, decides what is installed.
-NPM_INSTALL_FLAGS = ("--prefer-offline", "--no-audit", "--no-fund")
-NPM_DATED_FLAGS = ("--no-audit", "--no-fund")
-INSTALL_TIMEOUT_S = 300
+#: Not `--prefer-offline`: npm would then trust its cached list of a package's
+#: versions however old it is, and never find a pin published since.
+NPM_INSTALL_FLAGS = ("--no-audit", "--no-fund")
+
+#: The variables an installer is given, by name and by prefix (`installer_env`).
+_INSTALLER_VARS = frozenset(
+    "PATH HOME USER LOGNAME SHELL TMPDIR LANG TZ "
+    "HTTP_PROXY HTTPS_PROXY ALL_PROXY NO_PROXY http_proxy https_proxy all_proxy no_proxy "
+    "SSL_CERT_FILE SSL_CERT_DIR NODE_EXTRA_CA_CERTS".split()
+)
+_INSTALLER_VAR_PREFIXES = ("LC_", "XDG_", "npm_config_", "NPM_CONFIG_", "UV_")
 
 #: The fragment key that dates its pin (1e): the day the pin was last checked.
 AS_OF_KEY = "_resolve_as_of"
@@ -125,23 +129,51 @@ def launcher(paths: Paths):
     return mod
 
 
-def _run(argv: list[str], what: str, hint: str, cwd: Path | None = None) -> str:
-    """Run one install step; "" when it exited 0, else why it failed, in a line."""
+class InstallerMissing(RuntimeError):
+    """npm, npx, uv or uvx, named by the message, is not on this computer."""
+
+
+def installer_env() -> dict[str, str]:
+    """The environment every npm, npx, uv and uvx child gets: what it needs to
+    run and reach its registry, and npm's and uv's own settings. An allow-list,
+    so any other variable, a connector's key included, stays out by default."""
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if name in _INSTALLER_VARS or name.startswith(_INSTALLER_VAR_PREFIXES)
+    }
+
+
+def _run(argv: list[str], what: str, cwd: Path | None = None) -> str:
+    """Run one installer step; "" when it exited 0, else why it failed, in a
+    line. No time limit: npm and uv each time out a network that stops
+    answering. With no input to read, a step that asks a question fails rather
+    than waits."""
     try:
         proc = subprocess.run(
-            argv, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_S, cwd=cwd
+            argv,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            cwd=cwd,
+            env=installer_env(),
         )
-    except subprocess.TimeoutExpired:
-        return f"{what} timed out after {INSTALL_TIMEOUT_S}s"
-    except FileNotFoundError:
-        return f"{argv[0]} not found — {hint}"
-    except (subprocess.SubprocessError, OSError) as exc:
+    except FileNotFoundError as exc:
+        raise InstallerMissing(argv[0]) from exc
+    except OSError as exc:
         return f"{what} could not run: {exc}"
     if proc.returncode != 0:
         out = (proc.stderr or proc.stdout or "").strip().splitlines()
         last = out[-1].strip() if out else "(no output)"
         return f"{what} exited {proc.returncode}: {last}"
     return ""
+
+
+def download(argv: list[str]) -> tuple[str, str]:
+    """Run the grammar's `download_argv`: ``("downloaded", "")``, or
+    ``("failed", why)``. Raises `InstallerMissing`."""
+    why = _run(argv, argv[0])
+    return ("failed", why) if why else ("downloaded", "")
 
 
 def install_copy(
@@ -155,7 +187,8 @@ def install_copy(
 ) -> tuple[str, str]:
     """Install the copy the launcher's `copy_pin` named, with its runtime's
     installer. ``launch`` is the loaded launcher, whose layout and runnable
-    rule the installers follow. Returns `_install_beside`'s ``(outcome, detail)``.
+    rule the installers follow. Returns `_install_beside`'s ``(outcome, detail)``,
+    or raises `InstallerMissing`.
     """
     if runtime == "npx":
         return install(launch, root, bare, version, as_of)
@@ -220,15 +253,10 @@ def install(
     has one: an npm prefix built by `_install_beside`."""
 
     def build(tmp: Path) -> str:
-        flags = (
-            [*NPM_DATED_FLAGS, *launch.dated("npx", as_of)]
-            if as_of
-            else NPM_INSTALL_FLAGS
-        )
+        flags = [*NPM_INSTALL_FLAGS, *launch.dated("npx", as_of)]
         failed = _run(
             ["npm", "install", "--prefix", str(tmp), *flags, f"{bare}@{version}"],
             "npm install",
-            "install Node.js first",
         )
         why = launch.entry_point(tmp / "node_modules" / bare, bare)[1]
         if not failed and why == launch.NOT_INSTALLED:
@@ -266,7 +294,6 @@ def install_uv(
         failed = _run(
             ["uv", "venv", "--managed-python", "--relocatable", str(venv)],
             "uv venv",
-            "install uv first",
             cwd=final.parent,
         )
         if not failed:
@@ -281,7 +308,6 @@ def install_uv(
                     spec,
                 ],
                 "uv pip install",
-                "install uv first",
                 cwd=final.parent,
             )
         if not failed and launch.uv_copy_state(venv):

@@ -1,15 +1,13 @@
 """#1577: one grammar for how an MCP server's args name its package.
 
-The grammar was forked three ways — `warm-cache`, the composer's npx->node
-binary swap, and `check-npx-cache.sh`'s embedded heredoc — and exactly one copy
-knew `uvx` existed. The consequence was not a style problem: the probe that
-GATES the warm could not see a uv package, so on a fleet whose npx packages
-were cached the daily reload passed, called `debounce_clear`, and the uvx
-servers stayed cold indefinitely. A correct warm behind a gate that never opens.
+`host cache warm`, the connector launcher (for a server's start and for
+`check-npx-cache.sh`) and the opt-in validate probe all read it, so none of them
+can disagree about which token is the package, or know only one of the runtimes.
 
-These tests pin the grammar, the uv probe's own derivation (uv does NOT lay its
-cache out like npx, so the states are derived rather than transliterated), and
-the boundary this PR must not cross: the binary swap stays npx-only.
+These tests pin the grammar, the one download command, the uv probe's own
+derivation (uv does NOT lay its cache out like npx, so the states are derived
+rather than transliterated), and the boundary the binary swap must not cross: it
+stays npx-only.
 """
 
 from __future__ import annotations
@@ -61,45 +59,48 @@ def _equip(
 
 class TestTheGrammarReadsBothRuntimes:
     def test_npx_yields_the_package_after_dash_y(self):
-        assert g.warm_prefix("npx", ["-y", "pkg@1.0", "--flag"]) == ("pkg@1.0", ["-y", "pkg@1.0"])
-
-    def test_server_flags_and_placeholders_are_not_carried_into_the_probe(self):
-        """A fragment's own args can hold unexpanded ${VAR}; the probe is the
-        package identity only, so they never reach a subprocess."""
-        assert g.warm_prefix(
-            "npx", ["-y", "mcp-remote@0.1.38", "https://x/${TOKEN}", "--port", "${P}"]
-        ) == ("mcp-remote@0.1.38", ["-y", "mcp-remote@0.1.38"])
+        assert g.package_spec("npx", ["-y", "pkg@1.0", "--flag"]) == "pkg@1.0"
 
     def test_uvx_bare_takes_the_first_token(self):
-        assert g.warm_prefix("uvx", ["workspace-mcp", "--tools", "gmail"]) == (
-            "workspace-mcp",
-            ["workspace-mcp"],
-        )
+        assert g.package_spec("uvx", ["workspace-mcp", "--tools", "gmail"]) == "workspace-mcp"
 
-    def test_uvx_from_keeps_the_spec_AND_the_entry_point(self):
-        """`uvx --from <spec> --help` prints uv's own help and fetches nothing,
-        so dropping the entry point is a warm that silently does nothing."""
-        assert g.warm_prefix("uvx", ["--from", "ga-mcp==2.8.1", "ga4-mcp-server"]) == (
-            "ga-mcp==2.8.1",
-            ["--from", "ga-mcp==2.8.1", "ga4-mcp-server"],
-        )
+    def test_uvx_from_takes_the_spec_not_the_command(self):
+        assert g.package_spec("uvx", ["--from", "ga-mcp==2.8.1", "ga4-mcp-server"]) == "ga-mcp==2.8.1"
 
-    def test_a_command_with_no_cache_is_not_warmable(self):
-        assert g.warm_prefix("/bin/sh", ["-c", "exec foo"]) is None
+    def test_a_command_with_no_cache_names_no_package(self):
+        assert g.package_spec("/bin/sh", ["-c", "exec foo"]) is None
         assert "/bin/sh" not in g.WARM_RUNTIMES
 
     def test_an_unreadable_uvx_shape_is_refused_not_guessed(self):
         """`--python 3.12` would yield `--python` or `3.12` under either
-        obvious rule; warming the wrong token still exits 0."""
-        assert g.warm_prefix("uvx", ["--python", "3.12", "foo"]) is None
-        assert g.warm_prefix("uvx", ["--from", "some-pkg==1.0"]) is None
+        obvious rule, and neither is the package."""
+        assert g.package_spec("uvx", ["--python", "3.12", "foo"]) is None
+        assert g.package_spec("uvx", ["--from", "some-pkg==1.0"]) is None
 
     def test_an_unreadable_npx_shape_is_refused_not_guessed(self):
-        assert g.warm_prefix("npx", []) is None
+        assert g.package_spec("npx", []) is None
+
+
+class TestTheDownloadCommandStartsNoServer:
+    """npx and uvx fetch a package before running a command beside it, so each
+    is given one that does nothing. The package's own command is in neither."""
+
+    def test_npx(self):
+        assert g.download_argv("npx", "@org/pkg@1.0.0") == [
+            "npx", "--yes", "--package", "@org/pkg@1.0.0", "-c", "true"]
+
+    def test_uvx(self):
+        assert g.download_argv("uvx", "ga-mcp==2.8.1") == [
+            "uvx", "--from", "ga-mcp==2.8.1", "python", "-c", ""]
+
+    def test_the_launchers_date_goes_before_the_package(self):
+        assert g.download_argv("npx", "pkg@1.0.0", ["--before=X"])[:3] == ["npx", "--before=X", "--yes"]
+        assert g.download_argv("uvx", "pkg==1", ["--exclude-newer", "X"])[:4] == [
+            "uvx", "--exclude-newer", "X", "--from"]
 
 
 class TestOneParseServesBothConsumers:
-    """The composer wants the args it must KEEP; warm-cache wants the package it
+    """The launcher wants the args it must KEEP; a download wants the package it
     DISCARDS. They are the same boundary, and the fork is what let them drift."""
 
     def test_split_returns_the_package_and_the_rest(self):
@@ -112,9 +113,9 @@ class TestOneParseServesBothConsumers:
         pkg, rest = g.split_npx_args(args)
         assert [a for a in args if a != "-y" and a != pkg] == rest
 
-    def test_warm_prefix_and_split_agree_on_which_token_is_the_package(self):
+    def test_package_spec_and_split_agree_on_which_token_is_the_package(self):
         args = ["-y", "mcp-remote@0.1.38", "https://example.invalid/mcp", "--port", "1"]
-        assert g.warm_prefix("npx", args)[0] == g.split_npx_args(args)[0]
+        assert g.package_spec("npx", args) == g.split_npx_args(args)[0]
 
 
 class TestTheUvxSplitNamesWhatACopyRuns:
@@ -137,19 +138,19 @@ class TestTheUvxSplitNamesWhatACopyRuns:
         assert g.split_uvx_args(["--from", "x==1.0", "--flag"]) is None
         assert g.split_uvx_args([]) is None
 
-    def test_it_agrees_with_the_warm_on_the_package(self):
+    def test_it_agrees_with_package_spec(self):
         for args in (["--from", "ga-mcp==2.8.1", "ga4-mcp-server"], ["workspace-mcp", "--t"]):
-            assert g.split_uvx_args(args)[0] == g.warm_prefix("uvx", args)[0]
+            assert g.split_uvx_args(args)[0] == g.package_spec("uvx", args)
 
 
-class TestTheProbeNameIsNotTheWarmName:
-    """A cache is keyed by NAME; a warm should fetch exactly what the server
+class TestTheLookupNameIsNotTheDownloadSpec:
+    """A cache is keyed by NAME; a download should fetch exactly what the server
     runs. Collapsing the two would either warm an unpinned package or probe for
     a version-suffixed key that no cache holds."""
 
     def test_npm_version_suffix_is_stripped_for_the_probe_only(self):
         assert g.bare_name("npx", "docker-mcp@1.0.0") == "docker-mcp"
-        assert g.warm_prefix("npx", ["-y", "docker-mcp@1.0.0"])[0] == "docker-mcp@1.0.0"
+        assert g.package_spec("npx", ["-y", "docker-mcp@1.0.0"]) == "docker-mcp@1.0.0"
 
     def test_a_scoped_name_keeps_its_leading_at(self):
         """`@org/name` must not lose its scope to the version-stripping rule."""
@@ -179,7 +180,7 @@ class TestTheShippedFragmentsAreAllReadable:
                 if rt not in g.WARM_RUNTIMES:
                     continue
                 seen[rt] += 1
-                assert g.warm_prefix(rt, server.get("args", [])) is not None, (
+                assert g.package_spec(rt, server.get("args", [])) is not None, (
                     f"{frag.name}:{name} — unreadable arg shape"
                 )
         # A negative that asserts nothing is not evidence.

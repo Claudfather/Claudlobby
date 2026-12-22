@@ -14,12 +14,13 @@ cause:
   of warming able to clear it.
 
 Each defect gets a test that fails against the pre-fix code, plus guards for the
-verdicts that were already correct and must stay that way.
+verdicts that were already correct and must stay that way. Their server names no
+exact version, so it has no copy pin (#3399): warm downloads it into the npx
+cache, and the probe looks for it there.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import logging
 import shutil
@@ -33,14 +34,13 @@ from tests.conftest import (
     SubprocessRecorder,
     constructed_env,
     equip_bot_with_mcp,
-    install_pinned_copy,
     warm_cache_args,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CHECKER = REPO_ROOT / "claudlobby/_runtime_scripts" / "check-npx-cache.sh"
 
-PKG = "demo-mcp@1.2.3"
+PKG = "demo-mcp@^1.2.0"
 
 
 NPX_FRAGMENT = {"npxdemo": {"command": "npx", "args": ["-y", PKG]}}
@@ -83,10 +83,6 @@ class TestWarmCacheReadsTheChildStatus:
     ):
         """Guard: the happy path must keep working."""
         equip_bot_with_mcp(fleet_dir, NPX_FRAGMENT)
-        # The exact pin's copy is already installed (#3399, 1d), so this warm
-        # is the npx child alone: a stand-in npm that exits 0 and installs
-        # nothing is a failed install, which test_connector_launch covers.
-        install_pinned_copy(fleet_dir, PKG)
         monkeypatch.setattr(subprocess, "run", SubprocessRecorder(0))
         with caplog.at_level(logging.INFO):
             assert cmd_warm_cache(warm_cache_args(fleet_dir)) == 0

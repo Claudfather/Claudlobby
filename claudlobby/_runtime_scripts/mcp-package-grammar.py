@@ -1,28 +1,25 @@
 #!/usr/bin/env python3
-"""How an MCP server's `command` + `args` name a package — in ONE place (#1577).
+"""How an MCP server's `command` + `args` name a package, in ONE place (#1577).
 
-This grammar was forked three ways, and only one copy knew uvx existed:
+Three readers ask it:
 
-  * `claudlobby/commands/core.py`   `warm-cache`, which package to fetch
-  * `claudlobby/composer.py`        the npx -> node binary swap, which args to KEEP
-  * `claudlobby/_runtime_scripts/check-npx-cache.sh`        an embedded `python3` heredoc, is it cached
+  * `claudlobby/commands/core.py`      `host cache warm`, what to download
+  * `connector-launch.py`              which copy a server starts from, and what
+                                       `check-npx-cache.sh` looks up
+  * `claudlobby/mcp_packages.py`       which declarations pin a version, and
+                                       whether the registry has them
 
-Adding the uv probe to the third meant either re-typing the grammar a FOURTH
-time or consolidating. Hence this module. It is **stdlib-only and standalone**
-(the `dispatch-overdue.py` precedent) because bash must exec it directly on a
-host where the package may not be importable by whatever `python3` is on PATH —
-a health probe that breaks when an install is half-finished is worse than the
-gap it reports.
+It is **stdlib-only and standalone** (the `dispatch-overdue.py` precedent): the
+launcher loads this file from beside itself at each server start, on a host
+where the package may not be importable by whatever `python3` is on PATH. The
+package reaches it through `claudlobby/mcp_grammar.py`, which REFUSES rather
+than falling back: a second copy would be consulted exactly when the two had
+diverged (`env_tiers.py`'s rule, same reasoning).
 
-The two Python consumers reach it through `claudlobby/mcp_grammar.py`, which
-REFUSES rather than falling back: a fallback grammar would BE the fourth copy,
-and it would be consulted exactly when the two had diverged (`env_tiers.py`'s
-rule, same reasoning).
-
-**Two runtimes, two questions, and they are not the same question.** The warm
-needs the argv that FETCHES a package; a cache probe needs the bare
-distribution NAME to look up. `--from <spec> <entry>` gives different answers to
-each, which is why they are separate functions rather than one with a flag.
+**A download and a cache lookup ask different questions.** A download needs the
+spec, its version included; a cache is keyed by the bare distribution NAME.
+Hence `package_spec` and `bare_name`, separate functions rather than one with a
+flag.
 """
 
 from __future__ import annotations
@@ -76,7 +73,7 @@ _PYPI_EXACT_VERSION = re.compile(r"(?:\[[^\]]*\])?\s*={2,3}\s*([^=<>!~,\s*]+)$")
 def split_npx_args(args: list[str]) -> tuple[str | None, list[str]]:
     """`npx [-y] <pkg> <rest...>` -> (package, rest).
 
-    Both halves are real consumers: `warm-cache` wants the package, the
+    Both halves are real consumers: `package_spec` wants the package, the
     connector launcher wants the rest. Returning both from one parse is
     what stops them disagreeing about where the boundary is.
 
@@ -108,7 +105,7 @@ def split_uvx_args(args: list[str]) -> tuple[str, str, list[str]] | None:
     the server. In the bare shape uvx runs the command named after the package,
     which is the spec without its version or extras, as written.
 
-    Stricter than `warm_prefix`: anything before `--from` is one of uv's own
+    Stricter than `package_spec`: anything before `--from` is one of uv's own
     options (`--python 3.12`, `--with x`), which changes what uvx installs and
     which a copy would not honour, so that shape has no split.
     """
@@ -122,44 +119,51 @@ def split_uvx_args(args: list[str]) -> tuple[str, str, list[str]] | None:
     return None
 
 
-def warm_prefix(command: str, args: list[str]) -> tuple[str, list[str]] | None:
-    """Reduce (command, args) to (display name, the argv that fetches it).
+def package_spec(command: str, args: list[str]) -> str | None:
+    """The package a server's (command, args) name, version included.
 
-    The warm command is `<command> <prefix> --help`, so the prefix carries
-    exactly what identifies the download and nothing else. Dropping the
-    server's own flags also keeps unexpanded `${VAR}` placeholders out of the
-    subprocess by construction rather than by a filter.
+    Only the spec, never the server's own flags, so an unexpanded `${VAR}`
+    placeholder cannot reach a download.
 
     Returns None when the args name no package this can identify. That is
-    deliberately not a guess -- warming the wrong token still exits 0, and a
-    server reported as covered while it keeps paying the cold cost is the
-    failure the warm exists to prevent.
+    deliberately not a guess: a download of the wrong token would report the
+    server as covered while it keeps paying the cold cost.
     """
     if command == "npx":
-        pkg, _rest = split_npx_args(args)
-        return (pkg, ["-y", pkg]) if pkg else None
+        return split_npx_args(args)[0] or None
 
     if command == "uvx":
-        # `uvx --from <spec> <entry>`: the package to fetch and the console
-        # script to run are different tokens and both are needed, because
-        # `uvx --from <spec> --help` prints uv's own help and fetches nothing.
-        # The entry must sit adjacent to the spec; any other arrangement is a
-        # shape this cannot read rather than one it should guess at.
+        # `uvx --from <spec> <entry>`: the package and the command uvx runs are
+        # different tokens. The entry must sit adjacent to the spec; any other
+        # arrangement is a shape this cannot read rather than one it should
+        # guess at.
         for i, a in enumerate(args):
             if a == "--from":
                 if i + 2 < len(args) and not args[i + 2].startswith("-"):
-                    spec, entry = args[i + 1], args[i + 2]
-                    return spec, ["--from", spec, entry]
+                    return args[i + 1]
                 return None
         # `uvx <pkg> [server flags...]`: only the first token is the package.
         # A leading flag means some other shape -- uv's own value-taking
         # options (--python, --with) would otherwise have their value read as
         # a package name.
         if args and not args[0].startswith("-"):
-            return args[0], [args[0]]
-        return None
+            return args[0]
 
     return None
+
+
+def download_argv(command: str, spec: str, dated=()) -> list[str]:
+    """The argv that downloads *spec* into npx's or uvx's cache without
+    starting its server.
+
+    npx and uvx fetch a package before they run any command beside it, so each
+    is given one that does nothing: the shell's `true`, and an empty Python
+    program. A non-zero exit is therefore a download that failed. *dated* is
+    the launcher's `dated` options, which resolve as of the fragment's date.
+    """
+    if command == "npx":
+        return ["npx", *dated, "--yes", "--package", spec, "-c", "true"]
+    return ["uvx", *dated, "--from", spec, "python", "-c", ""]
 
 
 def normalize_pypi_name(name: str) -> str:
@@ -174,8 +178,8 @@ def normalize_pypi_name(name: str) -> str:
 def bare_name(command: str, spec: str) -> str:
     """Strip a display spec down to the name a CACHE is keyed by.
 
-    Separate from `warm_prefix` because the warm and the probe want different
-    answers: the warm should fetch exactly what the server runs, pin included,
+    Separate from `package_spec` because a download and a lookup want different
+    answers: a download fetches exactly what the server runs, pin included,
     while a cache is keyed by name alone. Taking a spec rather than args lets
     a caller that already holds one avoid parsing twice.
     """
@@ -220,22 +224,20 @@ def pinned_version(command: str, spec: str) -> str | None:
 
 def declared_packages(
     paths: list[str],
-) -> list[tuple[str, str, str, str, str, bool, list[str] | None]]:
-    """Every warmable server declaration, KEYED BY THE FRAGMENT THAT MADE IT.
+) -> list[tuple[str, str, str, str, str, bool, list[str]]]:
+    """Every server declaration that names an npx or uvx package, KEYED BY THE
+    FRAGMENT THAT MADE IT.
 
     Rows are (fragment path, server key, runtime, display spec, bare name,
-    pinned, probe argv). `probe_targets` answers "what must the cache hold", so
-    it dedupes to a package set; a reader reporting a finding has to name the
-    FILE an operator would edit, which a deduped set cannot do — two fragments
-    sharing `mcp-remote@0.1.38` are one warm and two declarations.
-
-    Both are the same walk, so this is the walk and `probe_targets` narrows it.
+    pinned, download argv). Not deduped: a reader reporting a finding has to
+    name the FILE an operator would edit, and two fragments sharing
+    `mcp-remote@0.1.38` are two declarations.
 
     The argv rides along so a caller never re-reads the fragment to get it: the
     command a probe runs then provably comes from the same parse as the row it
     is reported against, rather than from a second read that could disagree.
     """
-    out: list[tuple[str, str, str, str, str, bool, list[str] | None]] = []
+    out: list[tuple[str, str, str, str, str, bool, list[str]]] = []
     for p in paths:
         path = Path(p)
         files = sorted(path.glob("*.json")) if path.is_dir() else [path]
@@ -250,10 +252,9 @@ def declared_packages(
                 runtime = server.get("command")
                 if runtime not in WARM_RUNTIMES or "args" not in server:
                     continue
-                target = warm_prefix(runtime, server["args"])
-                if target is None:
+                spec = package_spec(runtime, server["args"])
+                if spec is None:
                     continue
-                spec = target[0]
                 out.append(
                     (
                         str(frag_path),
@@ -262,27 +263,17 @@ def declared_packages(
                         spec,
                         bare_name(runtime, spec),
                         is_pinned(runtime, spec),
-                        _probe_argv(runtime, target),
+                        download_argv(runtime, spec),
                     )
                 )
     return sorted(out)
-
-
-def _probe_argv(command: str, target: tuple[str, list[str]]) -> list[str]:
-    """`<command> <warm prefix> --help` — the argv that FETCHES the package.
-
-    `warm-cache` runs the same argv, so the probe asks the real package
-    manager to resolve the real spec.
-    """
-    return [command, *target[1], "--help"]
 
 
 def servers_in(fragment: dict) -> list[tuple[str, dict]]:
     """The real server entries of a fragment — `_`-prefixed keys are contracts
     (`_env_contract`, `_permissions_contract`), never servers.
 
-    Consolidated from `warm-cache` and `check-npx-cache.sh`. TWO copies still
-    stand and are named rather than quietly left: `composer.py`'s
+    TWO copies still stand and are named rather than quietly left: `composer.py`'s
     `compose_mcp_json` (which `break`s at the first server where this returns
     all — latent only because every shipped fragment holds exactly one) and
     `doctor.py`'s fragment walk. Routing those through here would make ALL
