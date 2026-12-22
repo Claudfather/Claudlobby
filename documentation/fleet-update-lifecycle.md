@@ -195,10 +195,8 @@ the earlier status protocol until they opt in.
    claudlobby --fleet sample config mission status --request-id "$request_id" --json
    ```
 
-   Preview and accept through the same authorized session or CLI. If the host reports a
-   later edit or a change in approval, read again and review the current values
-   before applying. Reapproving the same paired owner and actor in that
-   workspace preserves access to its receipts. A `refused` receipt is final. Resolve the
+   If the host reports a later edit, read again and review the current values
+   before applying. A `refused` receipt is final. Resolve the
    reported edit and start a fresh preview.
    `config mission status` reads its phase and publication result, and accepts
    the same operation ID during cutover.
@@ -208,29 +206,13 @@ the earlier status protocol until they opt in.
    reaches every member on their next session. A personal mission changes only that member's
    instructions. The manager's longer charter in `mission_file` stays intact.
 
-Mission editing is available on the command line (`claudlobby config mission ...`) and
-through the computer's direct owner API, which needs a grant. The website's connections,
-both the HTTPS connection and the SSH carrier, accept messages and reads only: they refuse
-every `mission-*` operation with 403 even when a grant exists, until the workspace carries
-instruction edits as runs the person confirms one at a time.
+Mission editing is available on the command line (`claudlobby config mission ...`). The
+website's connections, both the HTTPS connection and the SSH carrier, refuse every
+`mission-*` operation with 403, until the workspace carries instruction edits as runs the
+person confirms one at a time.
 
-For the direct owner API, grant mission editing for the team at the host terminal:
-
-```sh
-claudlobby host owner allow-mission --target-fleet sample --actor human:sample
-```
-
-Use an existing human actor, or add `--register-actor` to review first-contact registration.
-`host owner status` lists the grant and fleet UID. Renew an older engineer-only grant with
-the same approval command to enable all missions. This retires earlier previews. To withdraw it, run
-`claudlobby host owner revoke-mission --fleet-uid "$fleet_uid"`.
-
-It has four operations: `mission-read`, `mission-preview`, `mission-recompose` and
-`mission-status`. Start with a read targeting `team`. A full grant returns the shared mission
-and available `targets`. Send the same `target` (`team` or `bot:MEMBER_NAME`) on read, preview
-and recompose. A member named `team` is distinct from the shared mission. A read without a
-selector keeps the original engineer response, for owners with an older grant. Never retry a
-write with a different target. Status takes only the room and original request ID.
+`claudlobby host owner allow-mission` and `revoke-mission` keep a paired person's mission
+grant, and `host owner status` lists it. No connection uses that grant yet.
 
 ### While an update runs
 
