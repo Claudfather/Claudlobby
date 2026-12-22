@@ -1,0 +1,3 @@
+### Removed — `claudlobby migration memory` and `claudlobby migration lessons` (#2959)
+
+`migration memory` copied Claude's saved project notes into the bots' memory. `migration lessons` copied the packaged referential lessons from `library/lessons/` into the selected vault. PR 3062 kept both on purpose; the owner has now decided to remove them, with their tests. Both now return the usage error 2. A new installation with a vault no longer has a command that copies those lessons in; they stay in `library/lessons/` and compose for fleets that list them. `migration status`, `migration workstreams` and `migration workstream-backfill` are unchanged. The per-note verdicts that the lessons converter held are now recorded in `library/lessons/README.md`.

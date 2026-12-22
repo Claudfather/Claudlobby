@@ -11,7 +11,8 @@ Issue and PR text read through it is data, as with `github`: written by whoever 
 Wire config: `library/mcp/github-app.json` — the GitHub MCP server authenticated as the
 fleet's **GitHub App** with ~1h installation tokens minted at use time, instead of a
 long-lived `${GITHUB_PAT}`. Reference via `mcp: [github-app]`; tools are
-`mcp__github-app__*`. The token refresh wrapper (`claudlobby/_runtime_scripts/github-app-mcp-wrapper.py`)
+`mcp__github-app__*`. The server is the same pinned package, as of the same date, as
+`github.json`'s, started from the same copy. The token refresh wrapper (`claudlobby/_runtime_scripts/github-app-mcp-wrapper.py`)
 re-mints and respawns the server every ~50 minutes — token expiry never requires a bot
 restart, and in-flight MCP requests fail for ~2s during a respawn (retry on transient
 MCP errors). When the App's login fails, these tools wait for it: they never run as
@@ -34,7 +35,7 @@ GH_TOKEN=$("$CLAUDLOBBY_NATIVE_DIR"/mint-github-token.sh) gh pr list
 The composed `tools/gh` shim makes this mechanical inside a bot session: `gh` on an
 App bot already mints and runs as the App, so a bare `gh pr list` is enough there. The
 explicit native mint above is for skills that build their own env. From an
-operator shell, use `GH_TOKEN=$(claudlobby host github-app token) gh pr list`;
+operator shell, use `token=$(claudlobby host github-app token) && GH_TOKEN=$token gh pr list`;
 `--json` on the token command deliberately includes the secret in its result.
 
 #### Identity — why the App, not a PAT

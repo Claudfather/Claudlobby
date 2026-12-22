@@ -1,0 +1,60 @@
+{
+  "door": "POST /api/owner/connected/setup/requests",
+  "about": "The approvals that wait for the person, newest first, 20 at most. Needs only the connected session. To answer one, start an answer run. In the test the waiting ones are read from another test computer than the one that is asked.",
+  "command_line": "`claudlobby task permission list`, for one team at a time.",
+  "guesses": {
+    "answer.requests[].answerable": "Checked when asked. The answer run checks again and can still refuse.",
+    "answer.requests": "A team whose records cannot be read is left out without a word."
+  },
+  "cases": {
+    "nothing-waits": {
+      "about": "No approval waits.",
+      "world": "answers",
+      "request": {
+        "post": "/api/owner/connected/setup/requests",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "requests": [],
+        "more": false
+      }
+    },
+    "two-wait": {
+      "about": "A WAITING APPROVAL, twice: one to put something online, one to merge. The scope, the reason and the review are only on the answer run's card.",
+      "world": "answers",
+      "request": {
+        "post": "/api/owner/connected/setup/requests",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "requests": [
+          {
+            "permission_id": "perm_00000000000000000000000000000001",
+            "fleet": "web-app",
+            "kind": "deploy",
+            "asked_by": "lead",
+            "task_title": "Put the site online",
+            "asked_at": "2027-01-15T07:55:00.123456+00:00",
+            "answerable": true,
+            "project": null
+          },
+          {
+            "permission_id": "perm_00000000000000000000000000000002",
+            "fleet": "web-app",
+            "kind": "merge",
+            "asked_by": "lead",
+            "task_title": "Add the shop page",
+            "asked_at": "2027-01-15T07:40:00.123456+00:00",
+            "answerable": true,
+            "project": "first-project"
+          }
+        ],
+        "more": false
+      }
+    }
+  }
+}

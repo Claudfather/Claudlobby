@@ -257,6 +257,8 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
     what the arguments written here carry and what it does with them. A server
     reached by address (``url``) is written as it is.
     """
+    from .mcp_grammar import grammar
+
     launcher = str(paths.package.runtime_native / mcp_direct.LAUNCHER_FILENAME)
     merged: dict = {"mcpServers": {}}
     identities = _mcp_identities_by_fragment(bot)
@@ -270,6 +272,10 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
             continue
         contract = frag.pop("_env_contract", {})
         global_binary = frag.pop("_global_binary", None)
+        as_of = mcp_direct.fragment_as_of(frag, paths, frag_path)
+        # The commands that resolve a package, so only they carry a date.
+        dated_runtimes = grammar(paths).WARM_RUNTIMES if as_of else {}
+        wrapper = mcp_direct.fragment_wrapper(frag, paths, frag_path)
         # Operator-supplied variables, by canonical name: composer-provided ones
         # (the install's own paths) are not the operator's to fill in.
         required = {
@@ -314,8 +320,18 @@ def compose_mcp_json(bot: BotConfig, paths: Paths) -> dict:
                     launch += ["--needs", ",".join(needs)]
                 if must := [name for name in needs if required[name]]:
                     launch += ["--required", ",".join(must)]
-                if global_binary and command == "npx":
+                # A dated server never runs a global binary (whatever version
+                # someone installed), so only an undated one names it.
+                if global_binary and command == "npx" and not as_of:
                     launch += ["--binary", global_binary]
+                # The day the pin was last checked (#3399, 1e): the launcher
+                # runs the copy installed as of that day.
+                if command in dated_runtimes:
+                    launch += ["--as-of", as_of]
+                # A script the launcher starts in place of the server, with the
+                # server's resolved command as its arguments (github-app).
+                if wrapper:
+                    launch += ["--wrapper", wrapper]
                 instance_config["command"] = launcher
                 instance_config["args"] = [*launch, "--", command, *instance_config.get("args", [])]
 
@@ -5398,11 +5414,25 @@ def _prune_leaf_manager_gated_units(timers_dir: Path, prefix: str) -> list[str]:
     return pruned
 
 
+def _timers_manifest_text(name: str, units: set[str] | list[str]) -> str:
+    """Format the membership record identically for composition and verification."""
+    if name == "DORMANT":
+        header = [
+            "# Composed-but-dormant units — the setup backbone does not enroll",
+            "# these. Opt in via fleet.yaml defaults.jobs.<name>.enroll: true.",
+        ]
+    elif name == "BRIEFING_EXPECTED":
+        header = ["# Config-declared briefing (bot,slot) units for composition diagnostics."]
+    else:
+        raise ValueError("unknown timer manifest")
+    return "\n".join([*header, *sorted(units)]) + "\n"
+
+
 def _write_timers_manifest(
-    timers_dir: Path, name: str, header: list[str], units: set[str] | list[str]
+    timers_dir: Path, name: str, units: set[str] | list[str]
 ) -> None:
     """Atomically write a timers-dir sidecar manifest (``DORMANT``,
-    ``BRIEFING_EXPECTED``): comment ``header`` lines followed by one unit
+    ``BRIEFING_EXPECTED``): comment lines followed by one unit
     basename per line, sorted.
 
     The private composer and drift audit read these sidecars, so the write is
@@ -5412,7 +5442,7 @@ def _write_timers_manifest(
     """
     if not timers_dir.is_dir():
         return
-    body = "\n".join([*header, *sorted(units)]) + "\n"
+    body = _timers_manifest_text(name, units)
     tmp = timers_dir / f"{name}.tmp"
     tmp.write_text(body)
     tmp.replace(timers_dir / name)
@@ -5425,14 +5455,7 @@ def _write_briefing_manifest(timers_dir: Path, expected: set[str]) -> None:
     Thin
     briefing-header wrapper over the shared atomic manifest writer.
     """
-    _write_timers_manifest(
-        timers_dir,
-        "BRIEFING_EXPECTED",
-        [
-            "# Config-declared briefing (bot,slot) units for composition diagnostics.",
-        ],
-        expected,
-    )
+    _write_timers_manifest(timers_dir, "BRIEFING_EXPECTED", expected)
 
 
 # Jobs whose SCRIPT reads a switch flag (the closed-scheduler-env class
@@ -5710,15 +5733,7 @@ def compose_fleet_timers(
         dormant = [
             f"{prefix}.{n}" for n, c in timers.items() if not c.get("enroll", True)
         ]
-        _write_timers_manifest(
-            timers_dir,
-            "DORMANT",
-            [
-                "# Composed-but-dormant units — the setup backbone does not enroll",
-                "# these. Opt in via fleet.yaml defaults.jobs.<name>.enroll: true.",
-            ],
-            dormant,
-        )
+        _write_timers_manifest(timers_dir, "DORMANT", dormant)
 
     if sweep_on:
         # Opt-in sweep timer: synthesized from fleet.sweep, not system_defaults.

@@ -1,0 +1,66 @@
+{
+  "door": "POST /api/owner/connected/setup/preview",
+  "about": "The older guided setup: work out a team from a goal of up to 2,000 characters. Up to 90 seconds. Needs an approval given on the computer first; see setup/context.",
+  "command_line": "None. `claudlobby fleet setup --plan-only` comes nearest, with `--install-directory` and the same template, team and goal. Without `--plan-only` it starts the team.",
+  "guesses": {},
+  "cases": {
+    "a-goal-that-is-too-long": {
+      "about": "2,001 characters. The refusal does not say why: count before sending.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/preview",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000002",
+          "goal": "(a goal of 2,001 characters)"
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    },
+    "prepared": {
+      "about": "Nothing has started. Send these four ids to launch within 10 minutes. The paths in `effects` are for an operator.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/preview",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000002",
+          "goal": "Build a small website."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 3,
+        "generation": "00000000-0000-4000-8000-000000000002",
+        "request_id": "00000000-0000-4000-8000-000000000003",
+        "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
+        "source_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expires_at": 1800000600.0,
+        "fleets": [
+          "web-app"
+        ],
+        "changes": [],
+        "effects": {
+          "fleet_manifests": {
+            "web-app": "/home/claudlobby/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml"
+          },
+          "fleet_sources": {
+            "web-app": {
+              "fleet": {
+                "path": "/home/claudlobby/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml",
+                "sha256": "0000000000000000000000000000000000000000000000000000000000000003"
+              },
+              "projects": {
+                "path": "/home/claudlobby/.local/share/claudlobby-browser/data/local/web-app/projects.yaml",
+                "sha256": null
+              }
+            }
+          }
+        },
+        "dispatch": "prepared",
+        "phase": "quiesce"
+      }
+    }
+  }
+}

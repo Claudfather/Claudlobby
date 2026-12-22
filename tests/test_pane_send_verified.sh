@@ -160,17 +160,18 @@ bot_tmux() {
             if [ "${*: -1}" = '#{pane_in_mode}' ]; then printf '%s\n' "${answer%% *}"; else printf '%s\n' "$answer"; fi
             ;;
         capture-pane)
-            local remaining fixture
+            local remaining fixture caller="${FUNCNAME[1]:-}"
+            [ "$caller" = pane_capture ] && caller="${FUNCNAME[2]:-}"
             # FAIL_LOCKED_CAPTURE=1: the capture under the send lock fails, as
             # when the pane went away after its box was drawn.
             if [ -n "${FAIL_LOCKED_CAPTURE:-}" ] &&
-                [ "${FUNCNAME[1]:-}" = _pane_send_verified_locked ]; then
+                [ "$caller" = _pane_send_verified_locked ]; then
                 return 1
             fi
             # The pre-write look observes the last readiness frame. Future
             # frames describe the authored payload after send-keys, not input
             # that existed before it. Keep this snapshot across subshells.
-            if [ "${FUNCNAME[1]:-}" = _pane_send_verified_locked ] &&
+            if [ "$caller" = _pane_send_verified_locked ] &&
                 [ ! -s "$SENT_LOG" ] && [ -s "$TMPD/last-ready" ]; then
                 fixture=$(cat "$TMPD/last-ready")
             else
@@ -187,7 +188,11 @@ bot_tmux() {
             else
                 printf 'capture:predraw:%s\n' "${fixture##*/}" >> "$ORDER_LOG"
             fi
-            cat "$fixture"
+            # A capture without -e prints a frame without its attributes.
+            case " $* " in
+                *' -e '*) cat "$fixture" ;;
+                *) LC_ALL=C sed $'s/\033\\[[0-9;]*m//g' "$fixture" ;;
+            esac
             ;;
     esac
 }
@@ -1389,6 +1394,16 @@ assert_eq "the refusal says that nothing was sent" "1" "$r"
 # not an authored input hold. The payload disappearing into that queue submits.
 r=$(run_send_rc 'ordinary queued message' $(sent_frames 'ordinary queued message' "$FIXTURES/input-queued-hint.txt" "$FIXTURES/input-queued-hint.txt"))
 assert_eq "queued hint remains writable and is not mistaken for held input" "2 0" "$r"
+# The words of a hint change from release to release, but a hint is always faint.
+# The look under the lock asks for the attributes, so a faint line no list knows
+# is an empty box, and typed text with a faint suggestion behind it is not.
+faint_hint="$TMPD/faint-hint.txt"
+sed $'s/Try ".*"/\033[2mAsk for anything\033[0m/' "$HINT" > "$faint_hint"
+r=$(run_send_rc 'NEW PAYLOAD' $(sent_frames 'NEW PAYLOAD' '' "$faint_hint"))
+assert_eq "a faint hint no list knows: typed and submitted" "2 0" "$r"
+sed $'s/Try ".*"/fix\033[2m typecheck errors\033[0m/' "$HINT" > "$TMPD/typed-then-faint.txt"
+r=$(run_send_rc 'NEW PAYLOAD' "$TMPD/typed-then-faint.txt")
+assert_eq "typed text with a faint suggestion behind it: no keystrokes and definite refusal" "0 4" "$r"
 
 echo "=== a menu on screen refuses every new payload: nothing is typed into it ==="
 # A menu reads typed keys as choices: a digit can choose an option by its number

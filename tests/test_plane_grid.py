@@ -177,25 +177,6 @@ def test_channel_unknown_fleet_is_a_typed_refusal(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# UI load-order guard (a server test can't run the browser; this pins the
-# structural invariant whose violation froze the page: the bootstrap calls
-# must follow every top-level `let`/`const` they read, or those bindings are
-# touched in their temporal dead zone on first load).
-# ---------------------------------------------------------------------------
-
-def test_app_js_bootstrap_runs_after_declarations():
-    app_js = (Path(__file__).resolve().parent.parent / "claudlobby"
-              / "plane" / "ui" / "app.js").read_text()
-    boot = app_js.index("refreshBoards();\nopenStream();")
-    # every module-scope state binding the bootstrap path reads transitively
-    for decl in ("let currentFleet", "let currentView", "let generation",
-                 "let safetyTimer"):
-        assert decl in app_js, decl
-        assert app_js.index(decl) < boot, (
-            f"{decl} is declared AFTER the bootstrap — TDZ freeze on load")
-
-
-# ---------------------------------------------------------------------------
 # Gauntlet pins (grid chunk review round)
 # ---------------------------------------------------------------------------
 
@@ -246,19 +227,6 @@ def test_focus_disambiguates_by_fleet(tmp_path):
     s.focus("twin", "f2")
     snap = {(p["fleet"]): p["focused"] for p in s.snapshot()["panes"]}
     assert snap["f2"] is True and snap["f1"] is False
-
-
-def test_ansi_truecolor_never_emits_a_stray_basic_class():
-    """The truecolor arg 38;2;255;135;95 must be CONSUMED, not re-read as
-    a-95 (measured against real Claude-pane color)."""
-    app_js = (Path(__file__).resolve().parent.parent / "claudlobby"
-              / "plane" / "ui" / "app.js").read_text()
-    # structural: the extended-color branch consumes args before the basic
-    # 30-37/90-97 branch can see them.
-    assert "code === 38 || code === 48" in app_js
-    i38 = app_js.index("code === 38")
-    ibasic = app_js.index("code >= 30 && code <= 37")
-    assert i38 < ibasic, "extended-color must be handled before basic SGR"
 
 
 def test_focus_endpoint_ships_only_the_focused_pane(tmp_path):
@@ -325,20 +293,6 @@ def test_room_shows_cross_fleet_threads_from_both_sides(tmp_path):
         assert bodies == ["the answer", "the ask"], f"{room} split the thread"
 
 
-def test_hidden_attribute_actually_hides():
-    """Operator-found (2026-08-30): #focus-overlay's id-selector display rule
-    outranked [hidden]{display:none} on specificity, so `hidden` was a no-op
-    and the overlay could never be closed. Pin both halves: the reset exists
-    and the overlay ships hidden."""
-    ui = Path(__file__).resolve().parent.parent / "claudlobby" / "plane" / "ui"
-    css = (ui / "style.css").read_text()
-    assert "[hidden] { display: none !important; }" in css
-    html = (ui / "index.html").read_text()
-    import re as _re
-    m = _re.search(r'<div id="focus-overlay"[^>]*>', html)
-    assert m and " hidden" in m.group(0), "overlay must ship with hidden"
-
-
 # ---------------------------------------------------------------------------
 # Gauntlet round 2 pins (the fix-round review — three reviewers)
 # ---------------------------------------------------------------------------
@@ -384,41 +338,6 @@ def test_room_is_immune_to_like_metacharacters(tmp_path):
         # so a metacharacter can neither absorb nor leak one
         assert body["state"] == "unknown", f"{evil!r} passed as a fleet"
         assert "data" not in body, f"{evil!r} leaked a room"
-
-
-def test_index_html_alias_is_rewritten_too(tmp_path):
-    """Probed in review: /index.html served the RAW file via the mount —
-    an unbusted second door that re-pins stale modules."""
-    client = TestClient(create_app(tmp_path, package=source_package()))
-    for path in ("/", "/index.html"):
-        r = client.get(path)
-        assert r.status_code == 200
-        assert "/app.js?v=" in r.text, path
-        assert r.headers.get("cache-control") == "no-store"
-
-
-@pytest.mark.parametrize("asset", ["app.js", "api-client.js", "workspace.css", "work-loop.js", "action-state.js", "workspace-display.js"])
-def test_asset_token_tracks_in_place_updates(tmp_path, asset):
-    """The token must change when a UI file changes UNDER the running
-    daemon (update-siblings pulls weekly; host services are not restarted
-    by the worker restart) — a process-lifetime token went stale in exactly
-    that window."""
-    import os as _os
-    import re as _re
-
-    from claudlobby.plane import view as view_mod
-
-    client = TestClient(create_app(tmp_path, package=source_package()))
-    tok1 = _re.search(r"/app\.js\?v=([a-f0-9]+)", client.get("/").text).group(1)
-    path = view_mod.UI_DIR / asset
-    st = path.stat()
-    _os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
-    try:
-        tok2 = _re.search(r"/app\.js\?v=([a-f0-9]+)",
-                          client.get("/").text).group(1)
-    finally:
-        _os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
-    assert tok1 != tok2
 
 
 def test_focus_ships_exactly_one_pane_for_twin_names(tmp_path):

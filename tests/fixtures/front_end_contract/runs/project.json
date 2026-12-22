@@ -1,0 +1,288 @@
+{
+  "door": "The website's `project` run: the computer guide with `project`",
+  "about": "`cards` are the questions the computer put to the person, in order, as `action` and `scope`; `answer` is what the run came to. The messages around them are in `every-frame-of-a-yes` in runs/answer; here a stand-in for the page took the cards and answered. Add, start or take off one project. Every bot on the computer restarts.",
+  "command_line": "None makes a change. `claudlobby project list` reads them.",
+  "guesses": {},
+  "cases": {
+    "the-last-one-stays": {
+      "about": "A team keeps at least one project.",
+      "world": "project",
+      "request": {
+        "project": {
+          "intent": "remove_project",
+          "fleet": "web-app",
+          "name": "first-project"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "last_project",
+        "data": {}
+      }
+    },
+    "said-no": {
+      "about": "The card: the projects the team would have, and every bot that would restart. Nothing changed.",
+      "world": "project",
+      "request": {
+        "project": {
+          "intent": "new_project",
+          "fleet": "web-app",
+          "name": "notes"
+        }
+      },
+      "cards": [
+        {
+          "action": "new_project",
+          "scope": {
+            "expires_at": 1800000600.0,
+            "fleet": "web-app",
+            "name": "notes",
+            "origin": {
+              "local": "~/claudfather-projects/notes.git"
+            },
+            "projects": [
+              "first-project",
+              "notes"
+            ],
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "restart": [
+              "web-app/engineer",
+              "web-app/lead",
+              "web-app/reviewer"
+            ]
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "a-new-project": {
+      "about": "Under way. Follow `team.projects_change` in setup/state.",
+      "world": "project",
+      "request": {
+        "project": {
+          "intent": "new_project",
+          "fleet": "web-app",
+          "name": "notes"
+        }
+      },
+      "cards": [
+        {
+          "action": "new_project",
+          "scope": {
+            "expires_at": 1800000600.0,
+            "fleet": "web-app",
+            "name": "notes",
+            "origin": {
+              "local": "~/claudfather-projects/notes.git"
+            },
+            "projects": [
+              "first-project",
+              "notes"
+            ],
+            "request_id": "00000000-0000-4000-8000-000000000002",
+            "restart": [
+              "web-app/engineer",
+              "web-app/lead",
+              "web-app/reviewer"
+            ]
+          }
+        }
+      ],
+      "answer": {
+        "state": "projects_changing",
+        "request_id": "00000000-0000-4000-8000-000000000002"
+      }
+    },
+    "added-already": {
+      "about": "The team has it.",
+      "world": "project",
+      "request": {
+        "project": {
+          "intent": "new_project",
+          "fleet": "web-app",
+          "name": "notes"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "already_added",
+        "data": {}
+      }
+    },
+    "work-is-open-in-it": {
+      "about": "An open task keeps the project; `task_title` names it. The test says which task is open; the check itself is not run.",
+      "world": "project",
+      "request": {
+        "project": {
+          "intent": "remove_project",
+          "fleet": "web-app",
+          "name": "notes"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "project_in_use",
+        "data": {
+          "task_title": "Add the contact form"
+        }
+      }
+    },
+    "taken-off": {
+      "about": "Under way. The bots' copies and the repository stay on the computer.",
+      "world": "project",
+      "request": {
+        "project": {
+          "intent": "remove_project",
+          "fleet": "web-app",
+          "name": "notes"
+        }
+      },
+      "cards": [
+        {
+          "action": "remove_project",
+          "scope": {
+            "expires_at": 1800000600.0,
+            "fleet": "web-app",
+            "name": "notes",
+            "origin": {
+              "local": "~/claudfather-projects/notes.git"
+            },
+            "projects": [
+              "first-project"
+            ],
+            "request_id": "00000000-0000-4000-8000-000000000004",
+            "restart": [
+              "web-app/engineer",
+              "web-app/lead",
+              "web-app/reviewer"
+            ]
+          }
+        }
+      ],
+      "answer": {
+        "state": "projects_changing",
+        "request_id": "00000000-0000-4000-8000-000000000004"
+      }
+    },
+    "added-from-this-computer": {
+      "about": "`add_project` takes the name of a repository the computer already has, as setup/projects lists it. `new_project` needs a name that is still free.",
+      "world": "project",
+      "request": {
+        "project": {
+          "intent": "add_project",
+          "fleet": "web-app",
+          "name": "notes"
+        }
+      },
+      "cards": [
+        {
+          "action": "add_project",
+          "scope": {
+            "expires_at": 1800000600.0,
+            "fleet": "web-app",
+            "name": "notes",
+            "origin": {
+              "local": "~/claudfather-projects/notes.git"
+            },
+            "projects": [
+              "first-project",
+              "notes"
+            ],
+            "request_id": "00000000-0000-4000-8000-000000000005",
+            "restart": [
+              "web-app/engineer",
+              "web-app/lead",
+              "web-app/reviewer"
+            ]
+          }
+        }
+      ],
+      "answer": {
+        "state": "projects_changing",
+        "request_id": "00000000-0000-4000-8000-000000000005"
+      }
+    },
+    "what-the-page-is-asked-and-says": {
+      "about": "How the website's page and the view inside it do this today; a screen in the website itself needs only the same fields and endings. The view sends `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`.",
+      "by_hand": "Written from the website's lib/workspace-runs.ts, lib/connected-workspace.ts and lib/workspace-update.ts at 07966110; no computer answers this.",
+      "ask": {
+        "type": "claudfather.workspace.request-run",
+        "version": 1,
+        "run": "project",
+        "intent": "new_project",
+        "fleet": "web-app",
+        "name": "notes"
+      },
+      "ended": [
+        {
+          "type": "claudfather.workspace.run-ended",
+          "version": 1,
+          "run": "project",
+          "outcome": "approved",
+          "reason": null
+        },
+        {
+          "type": "claudfather.workspace.run-ended",
+          "version": 1,
+          "run": "project",
+          "outcome": "refused",
+          "reason": "already_added"
+        }
+      ],
+      "outcomes": [
+        "approved",
+        "declined",
+        "timed_out",
+        "refused",
+        "stopped"
+      ],
+      "reasons": [
+        "not_here",
+        "not_started",
+        "setup_denied",
+        "no_team",
+        "busy",
+        "goal_unsent",
+        "team_file_edited",
+        "bot_projects",
+        "not_a_project_team",
+        "already_added",
+        "name_taken",
+        "too_many_projects",
+        "not_added",
+        "github_project",
+        "project_has_bar",
+        "last_project",
+        "too_many_bots",
+        "not_a_project",
+        "project_exists",
+        "project_unavailable",
+        "copy_differs",
+        "project_in_use",
+        "unreadable",
+        "use_full_guide",
+        "start_failed",
+        "invalid_request",
+        "expired",
+        "preview_lapsed",
+        "needs_update",
+        "change_unconfirmed",
+        "ready_invalid_request",
+        "ready_preview_lapsed",
+        "ready_unreadable",
+        "ready_project_unavailable",
+        "ready_busy",
+        "ready_goal_unsent",
+        "ready_copy_differs",
+        "ready_project_in_use",
+        "ready_needs_update",
+        "revision_differs",
+        "installation_changed",
+        "other"
+      ]
+    }
+  }
+}

@@ -1,0 +1,148 @@
+"""Measure a bot's composed CLAUDE.md and say which source each part came from.
+
+The composer renders once. Each library block it places is then looked for in
+that render as written, so the total is what activation would install and
+composition is not changed. Sizes are characters, the unit of Claude Code's
+warning line for an instruction file.
+
+``rest`` is what the template and the fleet configuration add around the
+blocks. ``unattributed`` is the size, at source, of blocks that are not in the
+render as written; it comes out of ``rest``, so parts, rest and unattributed
+always add up to the total. A template override that leaves a section out
+shows that section's sources there.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from .composer import (_bot_template_context, _expand, _expand_item, claude_md_items,
+                       compose_claude_md, compose_fleet_ops_orientation,
+                       resolve_effective_protocols, resolve_effective_skills,
+                       resolve_skill_sources)
+from .loader import load_voice, parse_expertise_file
+
+WARN_CHARS = 150_000
+LARGEST = 5
+COLUMNS = ("chars", "kind", "name", "tier", "path")
+
+
+def _blocks(bot, fleet, paths):
+    """Yield (kind, source file, text) for each library block the render takes."""
+    ctx = _bot_template_context(bot, fleet, paths)
+    is_manager = bot.bot_id in fleet.manager_bots()
+    for area in bot.expertise:
+        path = paths.find_library_file("expertise", area, ".md")
+        item = None if path is None else parse_expertise_file(path)
+        if item is not None:
+            yield "expertise", path, _expand(item.body, ctx)
+    if bot.voice:
+        path = paths.find_voice_file(bot.voice)
+        item = None if path is None else load_voice(path)
+        if item is not None:
+            yield "voice", path, _expand_item(item, ctx).body
+    protocols = resolve_effective_protocols(bot, fleet, paths, is_manager=is_manager)
+    for kind, items in claude_md_items(bot, paths, ctx, protocol_names=protocols).items():
+        for item in items:
+            yield kind, item.source_path, item.body
+    orientation = compose_fleet_ops_orientation(bot, fleet, paths)
+    skills = resolve_effective_skills(bot, fleet, paths, is_manager=is_manager)
+    source = resolve_skill_sources(paths, skills, lambda _message: None)["fleet-ops"]
+    yield "skills", source / "SKILL.md", orientation
+
+
+def _as_rendered(text):
+    """A block as the composer leaves it: trimmed, its blank runs collapsed."""
+    text = text.strip()
+    while "\n\n\n\n" in text:
+        text = text.replace("\n\n\n\n", "\n\n\n")
+    return text
+
+
+def _found(rendered, texts):
+    """Which texts the render holds, each on its own span, the longest placed first."""
+    taken = []
+    found = [False] * len(texts)
+    for index in sorted(range(len(texts)), key=lambda i: -len(texts[i])):
+        length = len(texts[index])
+        start = rendered.find(texts[index])
+        while start >= 0 and any(start < end and begin < start + length for begin, end in taken):
+            start = rendered.find(texts[index], start + 1)
+        if start >= 0:
+            taken.append((start, start + length))
+            found[index] = True
+    return found
+
+
+def _part(paths, kind, source, text):
+    """Name a block the way an operator would change it."""
+    library = paths.package.library
+    if source.is_relative_to(library):
+        tier, shown = "shipped", (Path(library.name) / source.relative_to(library)).as_posix()
+    elif source.is_relative_to(paths.source_dir):
+        tier, shown = "fleet", source.relative_to(paths.source_dir).as_posix()
+    else:
+        tier, shown = "other", str(source)
+    name = source.parent.name if source.name == "SKILL.md" else source.stem
+    return {"kind": kind, "name": name, "tier": tier, "path": shown, "chars": len(text)}
+
+
+def _by_size(parts):
+    return sorted(parts, key=lambda part: (-part["chars"], part["kind"], part["name"]))
+
+
+def _rows(parts):
+    """The parts as rows under ``COLUMNS``: a key on every value would double the record."""
+    return [[part[column] for column in COLUMNS] for part in parts]
+
+
+def _installed_matches(path, rendered):
+    try:
+        return path.read_text(encoding="utf-8") == rendered
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _measure(bot, fleet, paths, full):
+    rendered = compose_claude_md(bot, fleet, paths)
+    blocks = [(kind, source, _as_rendered(text)) for kind, source, text in _blocks(bot, fleet, paths)]
+    blocks = [block for block in blocks if block[2]]
+    held, missing = [], []
+    for block, found in zip(blocks, _found(rendered, [text for _, _, text in blocks])):
+        (held if found else missing).append(_part(paths, *block))
+    held, missing = _by_size(held), _by_size(missing)
+    attributed = sum(part["chars"] for part in held)
+    unattributed = min(sum(part["chars"] for part in missing), len(rendered) - attributed)
+    report = {"state": "measured", "chars": len(rendered), "warn_chars": WARN_CHARS,
+              "columns": list(COLUMNS), "largest": _rows(held[:LARGEST]),
+              "rest": len(rendered) - attributed - unattributed,
+              "unattributed": unattributed,
+              "installed_matches": _installed_matches(
+                  paths.bot_runtime(bot.bot_id) / "CLAUDE.md", rendered)}
+    if full:
+        report.update(parts=_rows(held), not_found=_rows(missing))
+    return report
+
+
+def size_report(bot, fleet, paths, *, full=False):
+    """The size record ``bot show`` prints. A render that fails reads unknown."""
+    try:
+        return _measure(bot, fleet, paths, full)
+    except Exception as error:  # the size is one field: the rest of bot show must answer
+        reason = f"{type(error).__name__}: {' '.join(str(error).split())}"
+        return {"state": "unknown", "reason": reason[:200]}
+
+
+def size_lines(report):
+    """The same record as lines of text."""
+    if report["state"] != "measured":
+        return [f"CLAUDE.md size: unknown ({report['reason']})."]
+    installed = {True: "installed file matches a fresh render",
+                 False: "installed file differs from a fresh render",
+                 None: "no readable installed file"}[report["installed_matches"]]
+    lines = [f"CLAUDE.md: {report['chars']} characters (warning line {report['warn_chars']}); "
+             f"rest {report['rest']}, unattributed {report['unattributed']}; {installed}."]
+    for label, key in (("", "parts" if "parts" in report else "largest"), ("not found: ", "not_found")):
+        lines.extend(f"  {label}{chars} {kind} {name} ({tier} {path})"
+                     for chars, kind, name, tier, path in report.get(key, []))
+    return lines

@@ -3,7 +3,7 @@
 Requires a trusted identity verifier and configured external HTTPS origin.
 Neither this factory nor its cookies authenticate Tailscale identity. The
 backend/proxy trust boundary and local confirmation remain caller-owned. Only
-the fixed owner entry shell and its two assets are public; Plane reads stay gated.
+the fixed line at ``/owner`` is public; Plane reads stay gated.
 """
 
 from __future__ import annotations
@@ -17,11 +17,11 @@ from typing import Awaitable, Callable
 from urllib.parse import urlsplit
 
 from starlette.concurrency import run_in_threadpool
-from starlette.responses import FileResponse, JSONResponse, RedirectResponse, Response
-from starlette.routing import Route
+from starlette.responses import JSONResponse, Response
 from starlette.types import Receive, Scope, Send
 
 from ..activation_state import ActivationError
+from ..stdio_json import unique_object
 from ..operation_context import OperationContextError, OperationContextUnavailableError
 from .owner_actions import ActionNotStarted, OwnerActions
 from .ids import read_host_uid
@@ -44,12 +44,11 @@ _METHODS = {"actions/context": "POST", "actions/prepare": "POST", "actions/send"
             "renew": "POST", "logout": "POST"}
 _METHODS.update({"actions/" + name: "POST" for name in MISSION_ACTIONS})
 PrincipalVerifier = Callable[[Scope], Awaitable[PrincipalRef]]
-_ENTRY_ASSETS = {
-    "/owner": ("owner-entry.html", "text/html"),
-    "/owner-entry.js": ("owner-entry.js", "text/javascript"),
-    "/owner-entry.css": ("owner-entry.css", "text/css"),
-}
-_ENTRY_HEADERS = {
+# The setup commands ask this address whether the service is up (host_owner_setup._ready), and a
+# command and a running service may be of different versions: it keeps answering 200 with no session.
+_ALIVE_PATH = "/owner"
+_ALIVE_LINE = b"This computer's private Claudlobby service is running.\n"
+_ALIVE_HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
@@ -59,19 +58,17 @@ _ENTRY_HEADERS = {
 }
 
 
-def _entry_response(scope: Scope) -> Response:
-    """Exact public allowlist, independent of identity and authority state."""
+def _alive_response(scope: Scope) -> Response:
+    """One fixed public line, independent of identity and authority state."""
     if scope.get("query_string"):
         return _response({"state": "denied"}, 403)
     if scope["method"] not in {"GET", "HEAD"}:
         response = _response({"state": "denied"}, 405)
         response.headers["Allow"] = "GET, HEAD"
         return response
-    filename, media_type = _ENTRY_ASSETS[scope["path"]]
-    body = (Path(__file__).with_name("ui") / filename).read_bytes()
-    response = Response(body if scope["method"] == "GET" else b"",
-                        media_type=media_type, headers=_ENTRY_HEADERS)
-    response.headers["Content-Length"] = str(len(body))
+    response = Response(_ALIVE_LINE if scope["method"] == "GET" else b"",
+                        media_type="text/plain", headers=_ALIVE_HEADERS)
+    response.headers["Content-Length"] = str(len(_ALIVE_LINE))
     return response
 
 
@@ -161,15 +158,8 @@ async def _empty_json(receive: Receive) -> None:
 
 async def _action_json(receive: Receive) -> dict:
     body = await _read_body(receive, _MAX_ACTION_BODY)
-    def unique(pairs):
-        result = {}
-        for key, value in pairs:
-            if key in result:
-                raise ValueError("duplicate key")
-            result[key] = value
-        return result
     try:
-        value = json.loads(body, object_pairs_hook=unique,
+        value = json.loads(body, object_pairs_hook=unique_object,
             parse_constant=lambda value: (_ for _ in ()).throw(ValueError()))
         if type(value) is not dict:
             raise ValueError
@@ -180,8 +170,7 @@ async def _action_json(receive: Receive) -> dict:
 
 class _OwnerBrowser:
     def __init__(self, root: Path, verify_principal: PrincipalVerifier, expected_origin: str,
-                 *, sampler=None, package=None, workspace_bootstrap=None, pairing_origin=None,
-                 verify_connected_peer=None):
+                 *, sampler=None, package=None, workspace_bootstrap=None, pairing_origin=None):
         if pairing_origin is not None and workspace_bootstrap is not None:
             raise ValueError("pairing mode cannot include workspace bootstrap")
         self.origin, self.authority = _origin(expected_origin)
@@ -190,13 +179,6 @@ class _OwnerBrowser:
         self.verify_principal = verify_principal
         self.read_app = create_owner_app(root, verify_reader=self._reader,
                                          sampler=sampler, package=package)
-        # Substitute only this protected module. The existing read gate still
-        # verifies identity/session before headers and each response body.
-        def owner_transport(request):
-            return FileResponse(Path(__file__).with_name("ui") / "owner-api-client.js",
-                media_type="text/javascript", headers={"Cache-Control": "no-store"})
-        self.read_app.app.router.routes.insert(0, Route("/api-client.js", owner_transport,
-                                                     methods=["GET", "HEAD"]))
         self.state = self.read_app.state
         self.access = self.read_app.access
         self.actions = OwnerActions(root, package=package)
@@ -218,8 +200,7 @@ class _OwnerBrowser:
                 verify_principal=self.verify_principal)
             from .owner_connected_http import ConnectedReadHTTP
             self.connected_reads = ConnectedReadHTTP(self.access, config=workspace_bootstrap,
-                authority=self.authority, verify_principal=self.verify_principal, read_app=self.read_app,
-                verify_connected_peer=verify_connected_peer)
+                authority=self.authority, verify_principal=self.verify_principal, read_app=self.read_app)
             self.connected_reads.keys = self.workspace_bootstrap.keys
             from .owner_connected_actions_http import ConnectedActionsHTTP
             self.connected_actions = ConnectedActionsHTTP(self.access, config=workspace_bootstrap,
@@ -384,37 +365,12 @@ class _OwnerBrowser:
         except AccessDenied:
             await _response({"state": "denied"}, 403)(scope, receive, send)
             return
-        if scope["path"] in _ENTRY_ASSETS:
-            try:
-                response = await run_in_threadpool(_entry_response, scope)
-            except OSError:
-                response = _response({"state": "unavailable"}, 503)
-            await response(scope, receive, send)
+        if scope["path"] == _ALIVE_PATH:
+            await _alive_response(scope)(scope, receive, send)
             return
         action = scope["path"].removeprefix(_PREFIX) if scope["path"].startswith(_PREFIX) else None
         if action not in _METHODS:
-            # The read gate remains authoritative. Only its root-page 403
-            # becomes a fixed entry redirect; API/asset errors and unavailable
-            # authority keep their existing status and response lifecycle.
-            if scope["path"] == "/" and scope["method"] in {"GET", "HEAD"}:
-                redirected = False
-
-                async def root_send(message):
-                    nonlocal redirected
-                    if redirected:
-                        return  # discard every byte of the refused response
-                    if (message["type"] == "http.response.start"
-                            and message["status"] == 403):
-                        redirected = True
-                        await RedirectResponse("/owner", status_code=303, headers={
-                            "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
-                        })(scope, receive, send)
-                    else:
-                        await send(message)
-
-                await self.read_app(scope, receive, root_send)
-            else:
-                await self.read_app(scope, receive, send)
+            await self.read_app(scope, receive, send)  # the read gate remains authoritative
             return
         action_result = None
         action_worker_started = False
@@ -548,7 +504,7 @@ class _OwnerBrowser:
 
 def create_owner_browser_app(root: Path, *, verify_principal: PrincipalVerifier,
                              expected_origin: str, sampler=None, package=None, workspace_bootstrap=None,
-                             pairing_origin=None, verify_connected_peer=None):
+                             pairing_origin=None):
     """Internal same-origin lifecycle plus protected canonical reads.
 
     Never initializes authority or exposes local pairing confirmation, grants,
@@ -558,5 +514,4 @@ def create_owner_browser_app(root: Path, *, verify_principal: PrincipalVerifier,
     HTTPS origin is explicit even when the trusted proxy forwards local HTTP.
     """
     return _OwnerBrowser(root, verify_principal, expected_origin, sampler=sampler,
-                         package=package, workspace_bootstrap=workspace_bootstrap, pairing_origin=pairing_origin,
-                         verify_connected_peer=verify_connected_peer)
+                         package=package, workspace_bootstrap=workspace_bootstrap, pairing_origin=pairing_origin)

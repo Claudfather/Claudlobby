@@ -172,23 +172,21 @@ the earlier status protocol until they opt in.
 
 ### Change a team or member mission
 
-1. In the enrolled owner Plane, select a launched team and open **Team settings**. A workspace
-   opened from the website shows no Team settings: the website's road carries no instruction
-   edit. Choose **Whole team** for the mission shared by every member, or choose any member,
+1. Choose the whole team, for the mission shared by every member, or any one member,
    including a manager. The list comes from the team's host declaration.
    On the host, `claudlobby --fleet sample config mission read --team --json` shows the shared
    mission and available targets. Use your team's name in place of `sample`. To edit one member,
    replace `--team` with `--bot MEMBER_NAME` on read, preview and recompose. Older commands
    without a selector still address the engineer when present. Otherwise a read lists the
    available targets and the shared mission. Choose the target explicitly before writing.
-2. Enter the proposed mission and choose **Preview**. Check the old and new text, the bots
+2. Preview the proposed mission. Check the old and new text, the bots
    whose instructions change on restart, and the enrolled bots the host update may pause
-   and restore. Closing the preview leaves the declaration and the running fleet alone.
-   For the same preview on the host, run
+   and restore. A preview leaves the declaration and the running fleet alone.
+   Run
    `claudlobby --fleet sample config mission preview --team --mission "Review sample results" --json`.
-3. Choose **Recompose** to accept that review. A persistent foreground `host owner serve`
+3. Recompose to accept that review. A persistent foreground `host owner serve`
    holds the runtime open. Stop that server before using the CLI to preview and recompose,
-   or use the enrolled owner service. In the CLI, pass the same text and the two values
+   or use the enrolled owner service. Pass the same text and the two values
    returned in the preview’s `data` object.
 
    ```sh
@@ -198,26 +196,25 @@ the earlier status protocol until they opt in.
    ```
 
    Preview and accept through the same authorized session or CLI. If the host reports a
-   later edit or a change in approval, reopen the field and review the current values
-   before applying. Reopen Team settings in the same browser, team, and workspace to
-   retrieve the original operation. Reapproving the same paired owner and actor in that
+   later edit or a change in approval, read again and review the current values
+   before applying. Reapproving the same paired owner and actor in that
    workspace preserves access to its receipts. A `refused` receipt is final. Resolve the
    reported edit and start a fresh preview.
-   **Check operation status** reads its phase and publication result. The CLI accepts
+   `config mission status` reads its phase and publication result, and accepts
    the same operation ID during cutover.
 4. After the host reports `done` and `config_committed` with no failed stage or health errors,
-   reopen the field. In a canary, compare the authored declaration with its pre-edit copy
+   read the mission again. In a canary, compare the authored declaration with its pre-edit copy
    and inspect the published `CLAUDE.md` for each member listed in the preview. A shared mission
    reaches every member on their next session. A personal mission changes only that member's
    instructions. The manager's longer charter in `mission_file` stays intact.
 
-Mission editing is available on the local Plane served by the computer itself and on the
-command line (`claudlobby config mission ...`). The website's connections, both the HTTPS
-connection and the SSH carrier, accept messages and reads only: they refuse every
-`mission-*` operation with 403 even when a grant exists, until the workspace carries
+Mission editing is available on the command line (`claudlobby config mission ...`) and
+through the computer's direct owner API, which needs a grant. The website's connections,
+both the HTTPS connection and the SSH carrier, accept messages and reads only: they refuse
+every `mission-*` operation with 403 even when a grant exists, until the workspace carries
 instruction edits as runs the person confirms one at a time.
 
-For the local Plane, pair the owner and grant mission editing for the team at the host terminal:
+For the direct owner API, grant mission editing for the team at the host terminal:
 
 ```sh
 claudlobby host owner allow-mission --target-fleet sample --actor human:sample
@@ -228,13 +225,12 @@ Use an existing human actor, or add `--register-actor` to review first-contact r
 the same approval command to enable all missions. This retires earlier previews. To withdraw it, run
 `claudlobby host owner revoke-mission --fleet-uid "$fleet_uid"`.
 
-The local Plane offers four operations: `mission-read`, `mission-preview`,
-`mission-recompose` and `mission-status`. Open the picker with a read targeting `team`. A full
-grant returns the shared mission and available `targets`. Send the same `target` (`team` or
-`bot:MEMBER_NAME`) on read, preview and recompose. A member named `team` is distinct from the
-shared mission. A read without a selector keeps the original engineer response. If initial
-discovery is denied, the form tries that legacy read for owners with an older grant. It never
-retries a write with a different target. Status takes only the room and original request ID.
+It has four operations: `mission-read`, `mission-preview`, `mission-recompose` and
+`mission-status`. Start with a read targeting `team`. A full grant returns the shared mission
+and available `targets`. Send the same `target` (`team` or `bot:MEMBER_NAME`) on read, preview
+and recompose. A member named `team` is distinct from the shared mission. A read without a
+selector keeps the original engineer response, for owners with an older grant. Never retry a
+write with a different target. Status takes only the room and original request ID.
 
 ### While an update runs
 
@@ -728,15 +724,12 @@ one stamp, `FLEET_MANIFEST_SHA256`, and nothing volatile, because `diff`
 compares `bot.conf` as exact text and a timestamp there would read as permanent
 drift on every bot.
 
-Two rungs read that record:
+One rung reads that record:
 
 - `claudlobby --fleet <name> host doctor` → `manifest-provenance`: **warns** when the
   manifest on disk differs from what the running fleet was composed from, and
-  names the restart step above.
-- `claudlobby --fleet <name> config diff` prints one line first: `manifest: unchanged
-  since compose (<when>)`, or `manifest: CHANGED`. Without it, a diff body
-  cannot say whether the *runtime* drifted or the *inputs* moved — they look
-  identical.
+  names the restart step above. (`config diff` does not read it: it compares
+  the owned generated outputs with the disk and says nothing about the inputs.)
 
 `generate` also warns, loudly, when it composes from a checkout that is
 mid-operation or off its default branch: those are the two states in which the
@@ -757,8 +750,8 @@ that state is still present when `generate` runs**:
 | vault wedges → `generate` runs → operator investigates | **Yes.** The compose is flagged `interrupted` / off-branch, and `doctor` says so afterwards. This is the shape of the outage this exists for — that stopped rebase persisted for twelve days, so every compose in the window is flagged. |
 | vault wedges → operator repairs it (`git rebase --abort` is the reflex) → `generate` runs | **No.** The clean compose records a clean state, overwrites the evidence, and a still-wrong manifest is indistinguishable from a legitimate edit. |
 
-**What still answers after that window** is the change attribution `doctor` and
-`diff` print when the manifest has moved, which asks the tree as it is *now*:
+**What still answers after that window** is the change attribution `doctor`
+prints when the manifest has moved, which asks the tree as it is *now*:
 
 - *"the input is modified in the working tree"* — an uncommitted local edit.
 - *"the input matches its committed state"* — the content arrived **through

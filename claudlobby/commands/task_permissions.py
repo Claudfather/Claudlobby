@@ -2,10 +2,10 @@
 
 from contextlib import closing
 import json
-import os
 import sqlite3
 
 from ..activation_state import ActivationError
+from ..caller_markers import ANY_FLEET_SETTING, carries
 from ..command_result import CommandFailure, CommandOutput
 from ..application_permissions import decide_and_notify_permission, inspect_permission_notification
 
@@ -37,7 +37,7 @@ def dispatch(args):
     from ..task_permissions import read_permission, request_permission, require_permission
     from ..task_queries import TaskQueryError
     from ..task_state import TaskStateError
-    from .host_owner import _GENERATED, _approve, _terminal
+    from .host_owner import _approve, _terminal
     from ..request_ids import canonical_request_id
 
     release_id = None
@@ -90,8 +90,8 @@ def dispatch(args):
             data = permission.as_dict()
         else:
             is_decision = verb in {"approve", "decline", "revoke"}
-            if is_decision and (origin is not None or any(key in os.environ for key in (
-                    *_GENERATED, "CLAUDLOBBY_RELEASE_ID"))):
+            if is_decision and (origin is not None
+                                or carries((*ANY_FLEET_SETTING, "CLAUDLOBBY_RELEASE_ID"))):
                 raise CommandFailure("conflict", "permission decisions require a local operator, not a generated bot or timer")
             if not is_decision and (origin is None or origin.bot_id is None):
                 raise CommandFailure("conflict", "permission request/check requires a generated bot caller")

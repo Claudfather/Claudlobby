@@ -41,7 +41,7 @@ mkdir -p "$STATE_DIR" "$(dirname "$LOG")" 2>/dev/null || true
 #: An honest budget for a SCHEDULED run. The hook's 2s is the hook's problem
 #: and is exactly why a scheduled door is needed: a replay that cannot finish
 #: in 2s is not a fault, it is a big pull.
-SYNC_TIMEOUT_S="${VAULT_SYNC_TIMEOUT_S:-300}"
+SYNC_TIMEOUT_S=300
 
 #: `claudron sync --check` is Claudron's health verdict and it may not exist on
 #: the installed engine yet. Its ABSENCE is recorded as `unknown` -- never as a

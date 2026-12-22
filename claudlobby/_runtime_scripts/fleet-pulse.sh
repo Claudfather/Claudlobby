@@ -63,10 +63,6 @@ mkdir -p "$state_dir"
 # enough that one delivery has stopped being a live signal. The 2026-07-27
 # outage ran ~360 ticks on a single delivery. Set 0 to disable.
 _RENOTIFY_AFTER_S="${FLEET_PULSE_RENOTIFY_AFTER_S:-21600}"  # 6h
-# keepalive re-stamps data/.held on every tick that sees its box hold text (one
-# a minute), so a marker older than five ticks means keepalive stopped seeing a
-# held box (#2070, #2854).
-_HELD_FRESH_S=300
 # A bot stopped on purpose gets a reminder, never a page (#2243 F5): one push to
 # its manager once it has been stopped this many days, then one every as many
 # days again. 0 turns the reminder off.
@@ -210,7 +206,7 @@ notify_manager() {
         echo "fleet-pulse: $mgr did not take a push less than ${floor}s ago; $(basename "$bot_dir")'s alert waits for the floor to lapse" >&2
         return 3
     fi
-    pane=$(bot_tmux "$mgr_socket" capture-pane -p -t "$mgr" 2>/dev/null) || pane=""
+    pane=$(pane_capture "$mgr_socket" "$mgr" 2>/dev/null) || pane=""
     if pane_is_held "$pane"; then
         echo "fleet-pulse: $mgr's box holds text; $(basename "$bot_dir")'s alert is not typed into it" >&2
         return 3
@@ -655,6 +651,26 @@ if [ -n "${_alert_refusal:-}" ]; then
         "fleet-pulse escalation for ${fleet}: ${_alert_refusal}" "" 86400 || true
 else
     debounce_clear "$state_dir" "$fleet" alert_target_refused
+fi
+
+# --- a daily reload that never ends -------------------------------------------
+# reload-fleet.sh records the step it is in. One still running and a day in the
+# same step has missed its next run: a timer starts no second copy of a job that
+# is running, so the job cannot say so itself. Raised once, then daily.
+_reload_stuck_page() { emit_failure_alert "$BOTS_DIR" "reload_failed" "$1"; }
+_reload_stuck=""
+for _rs_f in "$CLAUDLOBBY_ROOT/state/reload-fleet.inflight/$fleet".*[0-9]; do
+    [ "${_rs_f%.*}" = "$CLAUDLOBBY_ROOT/state/reload-fleet.inflight/$fleet" ] || continue  # not a longer name
+    [ -n "$(find "$_rs_f" -mtime +0 2>/dev/null || true)" ] || continue
+    case "$(ps -o args= -p "${_rs_f##*.}" 2>/dev/null || true)" in
+        *reload-fleet*) _reload_stuck="the daily reload (pid ${_rs_f##*.}) has been at one step for over a day: $(sed -n 's/^step=//p' "$_rs_f" 2>/dev/null || true). No daily reload of ${fleet} starts until it ends" ;;
+    esac
+done
+if [ -n "$_reload_stuck" ]; then
+    unset CLAUDLOBBY_JOB_FD
+    debounce_notify "$state_dir" "$fleet" reload_stuck _reload_stuck_page "$_reload_stuck" "" 86400 || true
+else
+    debounce_clear "$state_dir" "$fleet" reload_stuck
 fi
 
 # --- keepalive_silent (#2862): who keepalive has stopped watching ------------
@@ -1556,7 +1572,7 @@ IFS="$(printf '\t')" read -r _HOST_FIRST_FLEET _ < <(discover_fleet_manifests 2>
 
 # --- Browsers outside a render scope (#2332) ----------------------------------
 # A browser that a bot session opened on the host's desktop (a login CLI, an
-# Artifact preview, `claudlobby plane open`) ran on long after the command:
+# Artifact preview) ran on long after the command:
 # the worst for 4.7 h holding 867 MiB, each case found by hand. This leg
 # REPORTS such a browser and never stops one. browser-scan.py reads /proc
 # (Linux; elsewhere it finds nothing) and lists each browser older than

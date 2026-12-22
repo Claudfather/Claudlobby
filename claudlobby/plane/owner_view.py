@@ -2,8 +2,8 @@
 
 Credential adapters supply trusted verifiers. This gate owns fresh admission
 before the response and its body; it never creates identity or grants. Only
-finite API data reads reserve shared capacity; root/static authorization stays
-on this same gate without competing for data slots.
+finite API data reads reserve shared capacity; everything else stays on this
+same gate without competing for data slots.
 """
 
 from pathlib import Path
@@ -153,7 +153,7 @@ class _OwnerReadGate:
                 started = True
             await send(message)
 
-        # File responses must traverse guarded_send; no sendfile bypass.
+        # Any file response must traverse guarded_send; no sendfile bypass.
         inner_scope = {**scope, "extensions": {
             key: value for key, value in scope.get("extensions", {}).items()
             if key not in {"http.response.pathsend", "http.response.zerocopysend"}
@@ -171,7 +171,7 @@ class _OwnerReadGate:
 
 def create_owner_app(root: Path, *, verify_reader: ReaderVerifier,
                      sampler=None, package=None):
-    """Guard the canonical view, including static/health/error/stream paths.
+    """Guard the canonical view, including health/error/stream paths.
 
     This factory supplies no login/session route or default verifier. Browser
     and connected adapters provide credential handling around this same gate.

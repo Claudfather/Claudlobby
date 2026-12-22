@@ -151,26 +151,50 @@ def test_next_reload_does_not_claim_live_or_other_fleet_inflight(tmp_path):
         live.wait(timeout=5)
 
 
-def test_orphaned_reload_lock_child_cannot_start_plugin_step(tmp_path):
-    root, _bots, calls, env, args = _script_host(tmp_path)
-    marker = tmp_path / "preflight-entered"
-    preflight = tmp_path / "native/check-npx-cache.sh"
-    preflight.write_text(f'#!/bin/bash\ntouch "{marker}"\nsleep 2\n')
-    preflight.chmod(0o755)
-    process = subprocess.Popen(args, env=env, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, text=True, start_new_session=True)
+def test_a_reload_stopped_during_its_download_is_not_an_unfinished_refresh(tmp_path):
+    root, _bots, _calls, env, args = _script_host(tmp_path)
+    marker = tmp_path / "warm-entered"
+    (tmp_path / "native/check-npx-cache.sh").write_text("#!/bin/bash\nexit 1\n")
+    cli = Path(env["CLAUDLOBBY_CLI"])
+    cli.write_text(f'#!/bin/bash\ncase "$*" in *"cache warm"*) touch "{marker}"; sleep 30;; esac\nexit 2\n')
+    process = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, start_new_session=True)
     try:
         deadline = time.monotonic() + 10
         while not marker.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert marker.exists(), "selected reload never reached preflight"
+        assert marker.exists(), "the reload never reached its download"
+        process.terminate()
+        process.wait(timeout=10)
+        log = (root / "state/reload-fleet.log").read_text()
+        assert "plugin refresh OK" in log and "reload_failed" not in log
+        assert not (root / "state/reload-fleet.inflight" / f"demo.{process.pid}").exists()
+    finally:
+        _kill_session(process)
+        process.communicate(timeout=10)
+
+
+def test_an_orphaned_reload_lock_child_starts_no_further_step(tmp_path):
+    root, _bots, calls, env, args = _script_host(tmp_path)
+    marker = tmp_path / "first-plugin-entered"
+    claude = Path(env["CLAUDE_BIN"])
+    claude.write_text(claude.read_text().replace("sleep 30", "sleep 2"))
+    args = (*args, "--plugin", "second@Claudfather")
+    process = subprocess.Popen(args, env={**env, "SLOW_PLUGIN": "1", "STEP_MARKER": str(marker)},
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               start_new_session=True)
+    try:
+        deadline = time.monotonic() + 10
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert marker.exists(), "selected reload never reached its first plugin"
         os.kill(process.pid, signal.SIGKILL)
         process.wait(timeout=10)
-        time.sleep(2.2)  # the lock child finishes preflight after its parent is gone
+        time.sleep(2.2)  # the lock child finishes that plugin after its parent is gone
         log = (root / "state/reload-fleet.log").read_text()
-        assert "npx cache preflight" in log
-        assert "step: claude plugin update" not in log
-        assert not calls.exists()
+        assert "step: claude plugin update claudna@Claudfather" in log
+        assert "step: claude plugin update second@Claudfather" not in log
+        assert "second@Claudfather" not in calls.read_text()
         assert (root / "state/reload-fleet.inflight" / f"demo.{process.pid}").exists()
         resumed = subprocess.run(args, env=env, capture_output=True, text=True, timeout=20)
         assert resumed.returncode == 0, resumed.stderr
