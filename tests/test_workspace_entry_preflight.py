@@ -113,6 +113,7 @@ def test_disabled_public_route_does_not_occupy_port(native, tmp_path, capsys):
 @pytest.mark.parametrize("version, expected", [
     ("1.104.7-tfb3b9b296-g0651cc45e", {"state": "ready"}),
     ("1.106.4-t1a2b3c4d5-g6e7f8a9b0", {"state": "ready"}),
+    ("1.106.6-1-t30c547a20-g232ccd588", {"state": "ready"}),
     ("1.104.6-tfb3b9b296-g0651cc45e", {"state": "blocked", "code": "native_version_unqualified"}),
     ("1.106.4-t1a2b3c4d5", {"state": "blocked", "code": "native_version_unqualified"}),
     (None, {"state": "blocked", "code": "native_version_unqualified"}),
