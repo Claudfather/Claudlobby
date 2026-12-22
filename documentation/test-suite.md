@@ -94,13 +94,14 @@ Redirect, read `$?`, then grep the file. Same `${PIPESTATUS[0]}` trap as
 exactly one CI lane, chosen by its markers (pinned by `tests/test_ci_lanes.py`). On a pull
 request, `test.yml` runs `-m "not quarantine and not harness"` on each supported platform, Linux
 with Python 3.10 and macOS with Python 3.11, in shards (below); a `harness` job runs the
-validation harness (`@pytest.mark.harness`) beside them, on Linux with Python 3.11 and on macOS;
+validation harness (`@pytest.mark.harness`) beside them, on Linux with Python 3.11 (in two
+shards behind a gate; below) and on macOS;
 the macOS jobs follow the PR rules below;
 and `quarantine.yml` runs every test marked `@pytest.mark.quarantine(issue=<N>)`. The `pytest`
 job runs the shards' selection on Linux with Python 3.11, on push to main only. The `[vault]`
 tests skip in the shards and in `pytest`, and run in conformance's `vault-tests`. Fix a flaky
 test when its cause is clear and small. Otherwise quarantine it: it leaves the required lanes
-(the shards, both `harness` jobs, `pytest`, conformance's `vault-tests`) but still runs on every
+(the shards, both platforms' harness, `pytest`, conformance's `vault-tests`) but still runs on every
 PR and push to main, in a check nothing should require. Collection refuses a quarantine that
 names no tracking issue. Never `--deselect` or `-k` a test out of a workflow: a node id that
 stops matching deselects nothing and says so nowhere. The suite still runs everything locally,
@@ -127,8 +128,9 @@ for how the check name interacts with branch rules.
 The `macos-on-draft` label requests macOS on any PR. Use it when you want macOS coverage on a
 docs-only PR or on a long-lived draft that other PRs merge into. A fresh workflow event, such as
 a push, picks up label changes. Re-running an older run uses its original draft flag and labels
-and can cancel a newer run in the same concurrency group. When you merge a PR whose run is still
-going, cancel the PR run to free its macOS slots. A full run needs three of the account's
+and can cancel a newer run in the same concurrency group. Merging or closing a PR cancels
+what is left of its run (`stop-tests-on-close.yml`), which frees its macOS slots. GitHub starts no such
+workflow for a PR with a merge conflict, so cancel that run by hand when you close one. A full run needs three of the account's
 five slots (two shards and `harness-macos`). When macOS ran on every PR push, the median runner wait was 19 minutes across 14 runs
 (2026-11-21).
 
@@ -149,6 +151,11 @@ id must not change between runs: a parametrize value that embeds something rando
 uuid, the time) needs explicit `ids=`, or the shards' listings disagree. To run what one shard
 ran, with the `dev` extra installed: `PYTHONHASHSEED=0 pytest -m "not quarantine and not
 harness" --splits 4 --group 3 --splitting-algorithm least_duration`.
+
+The Linux harness runs the same way, in `HARNESS_SPLITS` (two) jobs, `harness shard 1` and `shard 2`,
+behind a gate named `harness`. Each runs one test at a time on a runner of its own, because the
+canaries on one computer share its systemd user manager and can disturb one another. The two share
+the tests by count: `.test_durations` holds none of them. The macOS harness is still one job.
 
 **Refreshing `.test_durations`.** A test missing from it gets the average time, so stale times
 make the shards uneven but never skip a test. The file's times are macOS's, from before

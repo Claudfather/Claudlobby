@@ -84,10 +84,11 @@ describes the account and document handoff side.
 ### The computer run's link intent
 
 The computer run (`owner-guide-computer-v1`, prelude word `computer`) can be
-asked two things more on a started computer, one per run: a link approval for
+asked one of four things more on a started computer, one per run: a team start
+([below](#a-team-start)), an answer to a waiting permission request, a project
+change ([front-end contract](front-end-contract.md)), or a link approval for
 Claude sign-ins
-([owner-connected-read](owner-connected-read.md#a-link-approval-for-claude-sign-ins)),
-or a team start ([below](#a-team-start)).
+([owner-connected-read](owner-connected-read.md#a-link-approval-for-claude-sign-ins)).
 The client asks only by sending `link_claude: true`, on the prelude's first line
 and on the start; without it both are exactly as before, and the run can ask no
 Claude card. On the first line the key is only ever `true`; on the start it is

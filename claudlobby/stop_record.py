@@ -68,17 +68,18 @@ def check_reason(reason: str | None) -> str | None:
     return reason
 
 
-def stop_evidence(bot: Path) -> tuple[str, tuple[int, int] | None]:
-    """Strict forecast evidence. Leave the pulse's lenient presence check unchanged."""
+def _strict_stop(bot: Path) -> tuple[str, dict | None, os.stat_result | None]:
+    """``absent``, ``recorded`` with what the record holds, or ``unknown`` for one that is
+    not exactly what the stop door writes."""
     from .supervision_inventory import read_bounded_regular
 
     path = record_path(bot)
     try:
         if path.resolve() != path:
-            return "unknown", None
+            return "unknown", None, None
         info, raw = read_bounded_regular(path, 16384)
         if info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_mode & 0o022:
-            return "unknown", None
+            return "unknown", None, None
         stop = json.loads(raw, object_pairs_hook=unique_object)
         if (not isinstance(stop, dict)
                 or set(stop) != {"by", "request_id", "stopped_epoch", "stopped_at", "reason"}
@@ -86,13 +87,38 @@ def stop_evidence(bot: Path) -> tuple[str, tuple[int, int] | None]:
                 or not isinstance(stop["request_id"], str) or not stop["request_id"]
                 or type(stop["stopped_epoch"]) is not int or stop["stopped_epoch"] < 0
                 or stop["stopped_at"] != time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stop["stopped_epoch"]))):
-            return "unknown", None
+            return "unknown", None, None
         check_reason(stop["reason"])
     except FileNotFoundError:
-        return "absent", None
+        return "absent", None, None
     except (ValueError, OSError, RuntimeError, OverflowError):
-        return "unknown", None
-    return "recorded", (info.st_ino, info.st_ctime_ns)
+        return "unknown", None, None
+    return "recorded", stop, info
+
+
+def stop_evidence(bot: Path) -> tuple[str, tuple[int, int] | None]:
+    """Strict forecast evidence. Leave the pulse's lenient presence check unchanged."""
+    state, _, info = _strict_stop(bot)
+    return state, None if info is None else (info.st_ino, info.st_ctime_ns)
+
+
+def deliberate_stop(bot_dir: Path, label: str) -> dict | None:
+    """What a read may say of a bot whose session is down: None when nothing says it was
+    stopped on purpose (there is no record, or its unit is installed: a stop only half done,
+    or a bot started since), else ``state`` ``recorded`` with ``since`` and ``by``, or
+    ``unknown`` when the record cannot be trusted or nobody can tell whether the unit is
+    installed. An empty ``label`` is a unit nobody can name."""
+    state, stop, _ = _strict_stop(Path(bot_dir).resolve())
+    if state == "absent":
+        return None
+    try:
+        if label and unit_installed(label):
+            return None
+    except OSError:
+        label = ""
+    if not label or stop is None:
+        return {"state": "unknown", "since": None, "by": None}
+    return {"state": state, "since": stop["stopped_at"], "by": stop["by"]}
 
 
 def write_stop(bot_dir: Path, *, by: str, reason: str | None, request_id: str,
@@ -143,7 +169,7 @@ def read_line(path: Path) -> dict | None:
         return {}
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, ValueError, RecursionError):  # RecursionError: nested past Python's limit
         return {}
     return value if isinstance(value, dict) else {}
 
@@ -167,13 +193,19 @@ def clear_stop(bot_dir: Path) -> bool:
 
 def unit_installed(label: str, *, home: Path | None = None, system: str | None = None) -> bool:
     """Whether the bot's unit file is installed: supervisor.sh's `svc_is_registered`,
-    for Python readers (parity-pinned by tests/test_stop_record.py)."""
+    for Python readers (parity-pinned by tests/test_stop_record.py). Raises OSError when nobody
+    can tell, on every Python: ``Path.is_file`` answers False for that from 3.14."""
     if not label:
         return False
     home = Path.home() if home is None else Path(home)
     system = platform.system() if system is None else system
     if system == "Linux":
-        return (home / ".config/systemd/user" / f"{label}.service").is_file()
-    if system == "Darwin":
-        return (home / "Library/LaunchAgents" / f"{label}.plist").is_file()
-    return False
+        unit = home / ".config/systemd/user" / f"{label}.service"
+    elif system == "Darwin":
+        unit = home / "Library/LaunchAgents" / f"{label}.plist"
+    else:
+        return False
+    try:
+        return stat.S_ISREG(unit.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False

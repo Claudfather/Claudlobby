@@ -97,6 +97,16 @@
           "sha256": "79be44f8d7afc89f2fe882639dcd84caf822e512171b76d54cd57c65d860463b"
         }
       },
+      "composed_tools": {
+        "gh": {
+          "mode": "0755",
+          "sha256": "2936d6367c84f4155c21d59252f1ae166f8cc4c3ff449682c4bd3ab62396c417"
+        },
+        "github-signature.json": {
+          "mode": "0644",
+          "sha256": "ec74865dbc673cdecd6c51ef913479c26a63dcfa6f426981a184b699e71f2dea"
+        }
+      },
       "servers": {
         "canary-stdio": {
           "transport": "stdio",
@@ -439,6 +449,16 @@
           "marker": "worker-indigo",
           "mode": "0755",
           "sha256": "55a12658a05eaef8b22a809748319c3ce759e8664c4f3052281c52d8cdc33eca"
+        }
+      },
+      "composed_tools": {
+        "gh": {
+          "mode": "0755",
+          "sha256": "2936d6367c84f4155c21d59252f1ae166f8cc4c3ff449682c4bd3ab62396c417"
+        },
+        "github-signature.json": {
+          "mode": "0644",
+          "sha256": "2907e14077a0906a19e09cf67faa484d4eab6ec4c0154c292293b12c806b9bb6"
         }
       },
       "servers": {
