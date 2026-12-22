@@ -18,7 +18,7 @@ Contract: the `fleet-monitoring` protocol. Read its evidence-contract and
 token-discipline sections before changing anything here.
 
 **Arguments:** `$1` = window in days (default `7`). `$2` = fleet label for the
-coverage rows (default: your own fleet's name from `claudlobby --json context
+coverage rows (required: your own fleet's name from `claudlobby --json context
 show`).
 
 ## Step 1 — Scope: your own fleet

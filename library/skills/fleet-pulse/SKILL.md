@@ -133,19 +133,13 @@ claudlobby --json event list --critical --limit 200
 
 ### Configuration
 
-Opt-in per bot via fleet.yaml. Hooks go on all bots; this protocol goes on managers only.
+The fleet defaults put the `bot-vitals.sh` hooks on every bot, so there is nothing to add for them. This protocol goes on managers only:
 
 ```yaml
 bots:
   manager-bot:
     protocols:
       - fleet-observability    # manager reads event logs
-  worker-bot:
-    hooks:
-      PreToolUse:
-        - command: "$CLAUDLOBBY_NATIVE_DIR/bot-vitals.sh"
-      PostToolUse:
-        - command: "$CLAUDLOBBY_NATIVE_DIR/bot-vitals.sh"
 ```
 
-Workers emit events but never read them. Managers read events but hooks are optional on them (useful if the manager also does tool work).
+Workers emit events but never read them.

@@ -75,13 +75,15 @@ Check via the bot's lockfile under the bot's runtime directory:
 
 ```bash
 LOCKFILE="<bot-runtime>/autonomous-runner.lock"
-if [ -f "$LOCKFILE" ]; then
+# A lock over 6 hours old was left by a dead run, so take it over.
+if [ -n "$(find "$LOCKFILE" -mmin -360 2>/dev/null)" ]; then
   echo "Previous run still active; exiting."
   exit 0
 fi
 touch "$LOCKFILE"
-trap "rm -f $LOCKFILE" EXIT
 ```
+
+The lock outlives this Bash call. Remove it with `rm -f` as your last act, on every way out of this procedure.
 
 Before picking or dispatching work, read the selected bot's canonical runner
 eligibility. Use the generated `BOT_ID`; do not guess another bot or read an
@@ -336,7 +338,7 @@ Currently `report`, `report_and_pause`, `silent`. To add (e.g., `escalate` that 
 | Mistake | Fix |
 |---|---|
 | Running the main skill subagent and then parsing prose instead of the JSON block | The JSON block is the LAST fenced ```json block. Parse only that. Reject runs that don't have one |
-| Forgetting to release the lockfile if the procedure exits early | Use `trap` (bash) or `try/finally` (Python) to ensure release |
+| Forgetting to release the lockfile if the procedure exits early | `rm -f` it on every way out; a `trap` fires when its one Bash call ends |
 | Bypassing the risk classifier for skills that don't have a work item (e.g., `/claudna:audit tech-debt`) | The classifier doesn't apply when there is no picked work item. Skip it for non-picker configs |
 | Running pre-hooks AFTER the main skill | Pre-hooks run BEFORE; post-hooks after. The names are not arbitrary |
 | Posting verbose JSON to Telegram | Post the `summary` field only. JSON is for the orchestrator, not the human |

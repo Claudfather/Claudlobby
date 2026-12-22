@@ -377,6 +377,7 @@ CLAUDNA_LIVE_SKILLS: frozenset[str] = frozenset(
         "/claudna:claudron",
         "/claudna:development-retro",
         "/claudna:index",
+        "/claudna:ironclad",
         "/claudna:modal",
         "/claudna:neon",
         "/claudna:product-enhance",
