@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import json
 import re
-import sys
 from pathlib import Path
 
 #: Package managers that fetch on demand, each with the toolchain an operator
@@ -283,32 +282,3 @@ def servers_in(fragment: dict) -> list[tuple[str, dict]]:
     return [
         (k, v) for k, v in fragment.items() if not k.startswith("_") and isinstance(v, dict)
     ]
-
-
-def probe_targets(paths: list[str]) -> list[tuple[str, str, str]]:
-    """Every warmable server across the given fragment files or directories, as
-    (runtime, display spec, bare name), deduped and sorted.
-
-    One call answers for a whole library, which is why `check-npx-cache.sh`
-    spawns this ONCE where it used to spawn `python3` per fragment.
-    """
-    out: dict[tuple[str, str], tuple[str, str, str]] = {}
-    for _frag, _key, runtime, spec, bare, _pinned, _argv in declared_packages(paths):
-        out[(runtime, spec)] = (runtime, spec, bare)
-    return sorted(out.values())
-
-
-def main(argv: list[str]) -> int:
-    """`--probe-targets <path>...` prints one TAB-separated row per server:
-    `<runtime>\\t<display spec>\\t<bare name>`. Machine-read by bash, so the
-    rows carry no prose and nothing else goes to stdout."""
-    if len(argv) < 2 or argv[1] != "--probe-targets":
-        sys.stderr.write("usage: mcp-package-grammar.py --probe-targets <path>...\n")
-        return 2
-    for runtime, spec, bare in probe_targets(argv[2:]):
-        sys.stdout.write(f"{runtime}\t{spec}\t{bare}\n")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv))

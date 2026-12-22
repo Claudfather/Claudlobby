@@ -1,6 +1,7 @@
 """`host cache warm` against stand-in installers that run as real processes.
 
-What each installer is given. The stand-ins are on PATH as `npm`, `npx`, `uv`
+What each installer is given, and that what a warm leaves on disk is what
+`check-npx-cache.sh` looks for. The stand-ins are on PATH as `npm`, `npx`, `uv`
 and `uvx`; each writes down its arguments and environment, and lays out what the
 real one would.
 """
@@ -9,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from unittest import mock
@@ -18,11 +20,16 @@ import pytest
 from claudlobby import mcp_packages
 from claudlobby.commands.core import cmd_warm_cache
 from tests.conftest import (
+    constructed_env,
     equip_bot_with_mcp,
     equip_grammar,
     load_lib_module,
+    load_test_fleet,
+    make_paths,
     warm_cache_args,
 )
+
+CHECKER = Path(__file__).resolve().parent.parent / "claudlobby/_runtime_scripts/check-npx-cache.sh"
 
 AS_OF = "2026-05-09"
 
@@ -143,3 +150,42 @@ def test_the_validate_probe_gives_npx_no_key_either(fleet: Path, installers: Sta
     [call] = installers.seen()
     assert call["argv"] == ["npx", "--yes", "--package", "@org/ranged-mcp@^1.0.0", "-c", "true"]
     _only_its_own(call, settings)
+
+
+# --- a warm satisfies the check ----------------------------------------------------
+
+
+def _compose(fleet: Path) -> None:
+    from claudlobby.composer import compose_mcp_json
+
+    paths = make_paths(fleet)
+    target = paths.bot_runtime("lead") / ".mcp.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(compose_mcp_json(load_test_fleet(fleet).bots["lead"], paths)))
+
+
+def test_a_warm_downloads_what_the_cache_check_counts(fleet: Path, installers: StandIns):
+    """Both read the same servers by the launcher's rules, so a check that fails
+    names what the next warm downloads, and passes once it has run."""
+    _compose(fleet)
+    uvcache = installers.base / "uvcache"
+    env = constructed_env(CLAUDLOBBY_ROOT=fleet, PATH=installers.path, UV_CACHE_DIR=uvcache,
+                          NPX_CACHE_DIR=installers.base / "_npx",
+                          NPM_GLOBAL_ROOT=installers.base / "global")
+
+    def check():
+        return subprocess.run(["bash", str(CHECKER)], capture_output=True, text=True, env=env)
+
+    cold = check()
+    assert cold.returncode == 1, cold.stdout + cold.stderr
+    missing = [line[4:] for line in cold.stdout.splitlines() if line.startswith("  - ")]
+    assert missing == ["npx:@org/ranged-mcp@^1.0.0", "uvx:Undated_Mcp",
+                       "copied-mcp@1.0.0", "shell-mcp@1.0.0", f"uvcopied==1.0 as of {AS_OF}"]
+
+    with mock.patch.dict(os.environ, {"PATH": installers.path, "UV_CACHE_DIR": str(uvcache)}):
+        assert cmd_warm_cache(warm_cache_args(fleet)) == 0
+    warm = check()
+    assert warm.returncode == 0, warm.stdout + warm.stderr
+    # shell-mcp's copy installed but cannot run, so it is counted in npx's cache.
+    assert warm.stdout == ("check-npx-cache: no pinned copy missing; all 3 npx or uvx packages "
+                           "resolvable (3 cached, 0 preinstalled) ✓\n")

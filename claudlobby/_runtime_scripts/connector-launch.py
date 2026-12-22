@@ -58,9 +58,10 @@ At each start it:
 Each start reports what is wrong at that start, so a problem is recorded once
 for each session that meets it.
 
-The package side asks this same file how a server would start: `warm-cache`
-and `doctor` load it through `claudlobby/mcp_direct.py`, so neither can
-disagree with what a bot runs. Stdlib only, Python 3.9.
+`host cache warm` and `host doctor` ask this same file how a server would start,
+loading it through `claudlobby/mcp_direct.py`, and `check-npx-cache.sh` runs it
+with `--cache-check`, so none of them can disagree with what a bot runs. Stdlib
+only, Python 3.9.
 """
 
 from __future__ import annotations
@@ -95,6 +96,10 @@ _RESIDENT = {"npx": "an npm process", "uvx": "a uv process"}
 NOT_INSTALLED = "not installed"
 PYTHON_GONE = "its Python is gone"
 WARM_FIXES = frozenset({NOT_INSTALLED, PYTHON_GONE})
+
+#: What a `cache_check` row names first when it names a missing copy, where any
+#: other row names its runtime.
+MISSING_COPY = "copy"
 
 #: `_resolve_as_of`: a calendar date, YYYY-MM-DD.
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -221,7 +226,7 @@ def copy_state(root: Path, runtime: str, bare: str, version: str, as_of: str = "
 
 
 def copy_label(spec: str, as_of: str = "") -> str:
-    """How warm, the probe and doctor name a copy: its pin, and its date."""
+    """How warm and the cache check name a copy: its pin, and its date."""
     return f"{spec} as of {as_of}" if as_of else spec
 
 
@@ -377,7 +382,7 @@ def copy_pin(g, command: str, args, as_of: str = "") -> tuple[str, str, str] | N
     """``(spec, bare, version)`` of the copy a server runs from, or None when it
     runs from none (`resolve` says why). An `npx` exact pin has a copy, dated
     or not; a `uvx` exact pin has one only with a date. `host cache warm` and
-    the cache probe ask this, so they install and count exactly what starts."""
+    `cache_check` ask this, so they install and count exactly what starts."""
     if command not in COPY_ROOTS or (command == "uvx" and not as_of):
         return None
     spec = _split(g, command, list(args))[0]
@@ -530,18 +535,20 @@ def local_servers(servers):
             yield name, None, str(exc)
 
 
-def missing_copies(files, root: Path, g) -> list[str]:
-    """The copies the bots' composed ``files`` start from that `host cache warm`
-    would install: an exact npx pin with no copy under ``state/mcp/npm/``, and
-    a dated exact uvx pin whose copy under ``state/mcp/uv/`` is missing or
-    whose Python is gone. A dated pin is named with its date.
+def cache_check(files, root: Path, g) -> list[tuple[str, ...]]:
+    """What the bots' composed ``files`` start from that may still have to be
+    downloaded, sorted, each row once however many servers share it:
 
-    Read from what the bots launch, not from the library: a pin no bot uses is
-    never installed, and counting it would keep the probe failing for good. A
-    copy that installed but cannot run (its entry point is a shell script, say,
-    or it has no script by the entry's name) is there: `install` keeps it so
-    its reason lasts, and asking again would never change the answer. A file
-    that cannot be read is skipped; doctor names it.
+    * ``(MISSING_COPY, label)``: a copy `host cache warm` would install,
+      because it is missing or its Python is gone. Named with its date.
+    * ``(runtime, spec, bare)``: a package that starts through npx's or uvx's
+      cache, because it has no copy pin, or because its copy installed but
+      cannot run (`install_copy` keeps such a copy, so its reason lasts).
+
+    Read from what the bots launch, not from the library: warm downloads only
+    what a declared bot uses, so counting any other package would keep the
+    check failing for good. A file that cannot be read is skipped, and so is a
+    server composed before this file; doctor names both.
     """
     out = set()
     for name in files:
@@ -550,26 +557,27 @@ def missing_copies(files, root: Path, g) -> list[str]:
         except (OSError, ValueError, AttributeError):
             continue
         for _name, entry, _why in local_servers(servers):
-            if entry is None:
+            spec = g.package_spec(entry.command, list(entry.args)) if entry else None
+            if spec is None:
                 continue
             pin = copy_pin(g, entry.command, entry.args, entry.as_of)
-            if pin is None:
-                continue
-            spec, bare, version = pin
-            if copy_state(root, entry.command, bare, version, entry.as_of) in WARM_FIXES:
-                out.add(copy_label(spec, entry.as_of))
+            why = copy_state(root, entry.command, *pin[1:], entry.as_of) if pin else "no copy pin"
+            if why in WARM_FIXES:
+                out.add((MISSING_COPY, copy_label(spec, entry.as_of)))
+            elif why is not None:
+                out.add((entry.command, spec, g.bare_name(entry.command, spec)))
     return sorted(out)
 
 
-def _missing_copies_main(files) -> int:
-    """`--missing-copies <.mcp.json>...`: one missing pin per line out.
-    `check-npx-cache.sh` asks this, so its daily run installs a missing copy."""
+def _cache_check_main(files) -> int:
+    """`--cache-check <.mcp.json>...`: `cache_check`'s rows, tab-separated, for
+    `check-npx-cache.sh`. Exit 2 when it cannot answer."""
     root, g = _data_root(), _load_grammar()
     if root is None or g is None:
-        _say("--missing-copies needs an absolute CLAUDLOBBY_ROOT and the package grammar")
+        _say("--cache-check needs an absolute CLAUDLOBBY_ROOT and the package grammar")
         return 2
-    for spec in missing_copies(files, root, g):
-        print(spec)
+    for row in cache_check(files, root, g):
+        print(*row, sep="\t")
     return 0
 
 
@@ -585,8 +593,8 @@ def is_empty(name: str, environ=None) -> bool:
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if argv[:1] == ["--missing-copies"]:
-        return _missing_copies_main(argv[1:])
+    if argv[:1] == ["--cache-check"]:
+        return _cache_check_main(argv[1:])
     try:
         entry = parse(argv)
     except UsageError as exc:

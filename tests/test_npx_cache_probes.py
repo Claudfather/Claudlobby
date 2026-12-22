@@ -21,7 +21,6 @@ cache, and the probe looks for it there.
 
 from __future__ import annotations
 
-import json
 import logging
 import shutil
 import subprocess
@@ -34,7 +33,9 @@ from tests.conftest import (
     SubprocessRecorder,
     constructed_env,
     equip_bot_with_mcp,
+    launched,
     warm_cache_args,
+    write_bot_mcp,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -102,16 +103,11 @@ class TestCheckNpxCacheSeesGlobalInstalls:
 
     def _root(self, tmp_path: Path) -> Path:
         root = tmp_path / "clroot"
-        (root / "library" / "mcp").mkdir(parents=True)
-        (root / "library" / "mcp" / "demo.json").write_text(
-            json.dumps({"demo": {"command": "npx", "args": ["-y", PKG]}})
-        )
+        write_bot_mcp(root, {"demo": launched("demo", "npx", "-y", PKG)})
         return root
 
     def _run(self, root: Path, npx_cache: Path, global_root: Path | None):
-        env = constructed_env(CLAUDLOBBY_ROOT=root,
-                              CLAUDLOBBY_LIBRARY_DIR=root / "library",
-                              NPX_CACHE_DIR=npx_cache)
+        env = constructed_env(CLAUDLOBBY_ROOT=root, NPX_CACHE_DIR=npx_cache)
         if global_root is not None:
             env["NPM_GLOBAL_ROOT"] = str(global_root)
         return subprocess.run(
@@ -179,57 +175,41 @@ class TestCheckNpxCacheSeesGlobalInstalls:
 
 
 class TestCheckNpxCacheRefusesRatherThanGuessing:
-    """#1577's most novel property — exit 2 for "cannot tell", never 0 — had no
-    test at all: reverting the whole refusal block to the old fail-open
-    (`TARGETS=""` and carry on) failed nothing in the suite.
+    """#1577: exit 2 for "cannot tell", never 0.
 
-    0 is the dangerous answer, not 1. `reload-fleet.sh` runs `warm-cache` ONLY
-    when this probe fails, so a 0 it did not earn clears the debounce and
-    leaves every package cold — #1577's original defect, rebuilt one layer up
-    in the seam built to close it.
+    0 is the dangerous answer, not 1. `reload-fleet.sh` runs the warm ONLY when
+    this probe fails, so a 0 it did not earn clears the debounce and leaves
+    every package cold.
     """
 
-    def _partial_install(self, tmp_path: Path) -> Path:
-        """A real `claudlobby/_runtime_scripts/` with exactly one file missing.
-
-        The script resolves the grammar from its OWN dirname, so the condition
-        cannot be made by pointing an env var somewhere else, and the repo's
-        own grammar must not be deleted to make it. Copying the tree and
-        removing one file is also the shape the real failure has: a partial or
-        half-updated install, not a hand-built directory holding two scripts.
-        """
-        root = tmp_path / "clroot"
-        (root / "library" / "mcp").mkdir(parents=True)
-        (root / "library" / "mcp" / "demo.json").write_text(
-            json.dumps({"demo": {"command": "npx", "args": ["-y", PKG]}})
-        )
-        shutil.copytree(REPO_ROOT / "claudlobby/_runtime_scripts", root / "lib")
-        (root / "lib" / "mcp-package-grammar.py").unlink()
-        return root
-
-    def test_an_unreachable_grammar_exits_2_rather_than_reporting_all_clear(
-        self, tmp_path: Path
+    @pytest.mark.parametrize("absent,said", [
+        ("connector-launch.py", "connector-launch.py"),
+        ("mcp-package-grammar.py", "needs an absolute CLAUDLOBBY_ROOT and the package grammar"),
+    ])
+    def test_a_partial_install_exits_2_and_says_what_it_could_not_ask(
+        self, tmp_path: Path, absent, said
     ):
-        root = self._partial_install(tmp_path)
+        """The script finds the launcher from its OWN dirname, so the condition
+        cannot be made by pointing an env var somewhere else. Copying the tree
+        and removing one file is also the shape the real failure has: a partial
+        or half-updated install."""
+        root = tmp_path / "clroot"
+        write_bot_mcp(root, {"demo": launched("demo", "npx", "-y", PKG)})
+        shutil.copytree(REPO_ROOT / "claudlobby/_runtime_scripts", root / "lib")
+        (root / "lib" / absent).unlink()
         r = subprocess.run(
             ["bash", str(root / "lib" / "check-npx-cache.sh")],
             capture_output=True,
             text=True,
-            env=constructed_env(
-                CLAUDLOBBY_ROOT=root, CLAUDLOBBY_LIBRARY_DIR=root / "library",
-                NPX_CACHE_DIR=tmp_path / "_npx"
-            ),
+            env=constructed_env(CLAUDLOBBY_ROOT=root, NPX_CACHE_DIR=tmp_path / "_npx"),
         )
         # Assert the REASON, not just the code: this fixture dies at exit 1 if
         # the sourcing chain ever grows a file the copy does not carry, and a
         # bare `!= 0` would read that fixture rot as the refusal under test.
-        assert "cannot reach the package grammar" in r.stderr, (
+        assert "cannot ask" in r.stderr and said in r.stderr, (
             f"rc={r.returncode} stdout={r.stdout!r} stderr={r.stderr!r}"
         )
-        assert r.returncode == 2, (
-            f"rc={r.returncode} — 0 would clear reload-fleet's debounce on a "
-            f"probe that could not answer; stderr={r.stderr!r}"
-        )
+        assert (r.returncode, r.stdout) == (2, "")
 
 
 @pytest.fixture(autouse=True)

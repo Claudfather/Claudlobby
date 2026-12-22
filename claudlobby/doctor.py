@@ -214,12 +214,12 @@ def check_mcp_packages(fleet: FleetConfig, paths: Paths, report: DoctorReport) -
 def _npx_cache_detail(result: subprocess.CompletedProcess) -> str:
     """What the probe actually SAID, never a default standing in for it.
 
-    `check-npx-cache.sh` writes its missing-package list to stdout, but both of
-    its refusals — no MCP library, and the shared grammar unreachable — exit 2
-    and write the reason to STDERR ONLY. A stdout-only reader therefore renders
-    an incomplete install as the routine "packages missing", sending an operator
-    to `warm-cache` for a condition `warm-cache` cannot fix: the estate's
-    unreachable-is-not-empty rule (`source_state.py`) inverted inside the rung
+    `check-npx-cache.sh` writes its missing-package list to stdout, but its
+    refusal — the connector launcher or the grammar beside it unreachable —
+    exits 2 and writes the reason to STDERR ONLY. A stdout-only reader
+    therefore renders an incomplete install as the routine "packages missing",
+    sending an operator to `host cache warm` for a condition it cannot fix: the
+    estate's unreachable-is-not-empty rule (`source_state.py`) inverted inside the rung
     that reports it.
 
     The refusal's own words are the detail, because they name the path that is
@@ -244,9 +244,10 @@ def _npx_cache_detail(result: subprocess.CompletedProcess) -> str:
 
 
 def check_npx_cache(paths: Paths, report: DoctorReport) -> None:
-    """Check that the MCP servers' packages are cached — npx AND uvx, since
-    #1577 taught the probe both runtimes. The rung keeps its `npx-cache` key
-    so an operator's muscle memory and any log grep still work."""
+    """Check that what the bots' MCP servers start from is downloaded: the
+    pinned copies, and the npx or uvx cache for a server with none. The rung
+    keeps its `npx-cache` key so an operator's muscle memory and any log grep
+    still work."""
     script = paths.lib / "check-npx-cache.sh"
     if not script.is_file():
         report.add("npx-cache", "warn", "check-npx-cache.sh not found")
@@ -266,7 +267,7 @@ def check_npx_cache(paths: Paths, report: DoctorReport) -> None:
             },
         )
         if result.returncode == 0:
-            report.add("npx-cache", "pass", "all MCP packages cached (npx + uvx)")
+            report.add("npx-cache", "pass", "every MCP server's package is downloaded (npx + uvx)")
         else:
             # Missing packages land on stdout; a refusal (exit 2) lands on
             # stderr, so the detail cannot be read from one stream alone.

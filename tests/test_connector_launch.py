@@ -43,9 +43,11 @@ from tests.conftest import (
     constructed_env,
     equip_bot_with_mcp,
     equip_grammar,
+    launched,
     load_test_fleet,
     make_paths,
     warm_cache_args,
+    write_bot_mcp,
     write_npm_package,
 )
 
@@ -976,188 +978,153 @@ class TestNoKeyReachesTheReportingProcess:
         assert "KEEP" in names, "the rest of the environment is passed"
 
 
-# --- the copies the probe asks for -------------------------------------------------
+# --- what the cache check asks for --------------------------------------------------
 
 
-class TestMissingCopies:
-    def _composed(self, tmp_path: Path, servers: dict) -> Path:
-        path = tmp_path / "bots" / "lead" / ".mcp.json"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"mcpServers": servers}))
-        return path
+class TestCacheCheck:
+    """`--cache-check` says what the bots start from that a warm may have to
+    download: a `copy` row per missing copy, and a row per package that starts
+    through the npx or uvx cache."""
 
-    def _ask(self, root: Path, *files, **env):
-        e = constructed_env(CLAUDLOBBY_ROOT=root, **env)
-        return subprocess.run([sys.executable, str(LAUNCHER), "--missing-copies", *map(str, files)],
-                              env=e, capture_output=True, text=True, timeout=60)
+    def _ask(self, root: Path, *files):
+        return subprocess.run([sys.executable, str(LAUNCHER), "--cache-check", *map(str, files)],
+                              env=constructed_env(CLAUDLOBBY_ROOT=root),
+                              capture_output=True, text=True, timeout=60)
 
-    def _wrapped(self, name: str, *command) -> dict:
-        return {"command": "/install/claudlobby/_runtime_scripts/connector-launch.py",
-                "args": [name, "--", *command]}
+    def _rows(self, root: Path, servers: dict) -> list[str]:
+        r = self._ask(root, write_bot_mcp(root, servers))
+        assert r.returncode == 0, r.stderr
+        return r.stdout.splitlines()
 
-    def test_a_pin_a_bot_starts_with_no_copy_is_named(self, tmp_path: Path):
-        f = self._composed(tmp_path, {"demo": self._wrapped("demo", "npx", "-y", SPEC)})
-        r = self._ask(tmp_path, f)
-        assert (r.returncode, r.stdout) == (0, SPEC + "\n")
+    def test_a_missing_copy_is_the_only_row_of_its_server(self, tmp_path: Path):
+        assert self._rows(tmp_path, {"demo": launched("demo", "npx", "-y", SPEC)}) == [f"copy\t{SPEC}"]
 
-    def test_a_present_copy_is_not(self, tmp_path: Path):
+    def test_a_server_whose_copy_is_there_has_no_row(self, tmp_path: Path):
         _write_package(_package_dir(tmp_path))
-        f = self._composed(tmp_path, {"demo": self._wrapped("demo", "npx", "-y", SPEC)})
-        assert self._ask(tmp_path, f).stdout == ""
+        _write_uv_copy(_uv_copy_dir(tmp_path))
+        assert self._rows(tmp_path, {
+            "demo": launched("demo", "npx", "-y", SPEC),
+            "uvdemo": launched("uvdemo", "uvx", *UVX["args"], as_of=AS_OF),
+        }) == []
 
-    def test_a_copy_that_installed_but_cannot_run_is_not(self, tmp_path: Path):
-        # install keeps it, so asking again would never change the answer.
+    def test_a_copy_that_cannot_run_starts_through_the_cache(self, tmp_path: Path):
+        # install keeps it, so asking for the copy again would never change the answer.
         _write_package(_package_dir(tmp_path), first_line="#!/bin/sh")
-        f = self._composed(tmp_path, {"demo": self._wrapped("demo", "npx", "-y", SPEC)})
-        assert self._ask(tmp_path, f).stdout == ""
+        assert self._rows(tmp_path, {"demo": launched("demo", "npx", "-y", SPEC)}) == [
+            f"npx\t{SPEC}\t{BARE}"]
 
-    def test_ranges_other_commands_unwrapped_entries_and_bad_files_are_not(self, tmp_path: Path):
-        f = self._composed(tmp_path, {
-            "ranged": self._wrapped("ranged", "npx", "-y", "@scope/demo-mcp@^1.2.0"),
-            "uv": self._wrapped("uv", "uvx", "--from", "x==1", "x"),
-            "raw": {"command": "npx", "args": ["-y", "other-mcp@1.0.0"]},
-            "remote": {"type": "http", "url": "https://example.invalid/mcp"},
-        })
+    def test_a_server_with_no_copy_pin_starts_through_the_cache(self, tmp_path: Path):
+        assert self._rows(tmp_path, {
+            "ranged": launched("ranged", "npx", "-y", f"{BARE}@^1.2.0", as_of=AS_OF),
+            "undated": launched("undated", "uvx", "--from", "Demo_Uv==1.0", "demo"),
+        }) == [f"npx\t{BARE}@^1.2.0\t{BARE}", "uvx\tDemo_Uv==1.0\tdemo-uv"]
+
+    def test_what_starts_through_neither_has_no_row(self, tmp_path: Path):
         torn = tmp_path / "torn.json"
         torn.write_text("{")
+        f = write_bot_mcp(tmp_path, {
+            "script": launched("script", "/bin/sh", "-c", "exec server"),
+            "unnamed": launched("unnamed", "uvx", "--python", "3.12", "x"),
+            "unwrapped": {"command": "npx", "args": ["-y", "other-mcp@1.0.0"]},
+            "remote": {"type": "http", "url": "https://example.invalid/mcp"},
+        })
         r = self._ask(tmp_path, f, torn, tmp_path / "absent" / ".mcp.json")
         assert (r.returncode, r.stdout) == (0, "")
 
-    def _dated(self, name: str, *command) -> dict:
-        server = self._wrapped(name, *command)
-        server["args"] = [name, "--as-of", AS_OF, *server["args"][1:]]
-        return server
-
     def test_a_dated_pin_is_named_with_its_date(self, tmp_path: Path):
         _write_package(_package_dir(tmp_path))  # 1d's undated copy is not this one
-        f = self._composed(tmp_path, {
-            "demo": self._dated("demo", "npx", "-y", SPEC),
-            "uvdemo": self._dated("uvdemo", "uvx", *UVX["args"]),
-        })
-        r = self._ask(tmp_path, f)
-        assert (r.returncode, r.stdout.splitlines()) == (
-            0, [f"{SPEC} as of {AS_OF}", f"{UV_SPEC} as of {AS_OF}"])
+        assert self._rows(tmp_path, {
+            "demo": launched("demo", "npx", "-y", SPEC, as_of=AS_OF),
+            "uvdemo": launched("uvdemo", "uvx", *UVX["args"], as_of=AS_OF),
+        }) == [f"copy\t{SPEC} as of {AS_OF}", f"copy\t{UV_SPEC} as of {AS_OF}"]
 
-    def test_a_uv_copy_whose_python_is_gone_is_named(self, tmp_path: Path):
+    def test_a_uv_copy_whose_python_is_gone_is_missing(self, tmp_path: Path):
         _write_uv_copy(_uv_copy_dir(tmp_path), python=tmp_path / "removed-python")
-        f = self._composed(tmp_path, {"uvdemo": self._dated("uvdemo", "uvx", *UVX["args"])})
-        assert self._ask(tmp_path, f).stdout == f"{UV_SPEC} as of {AS_OF}\n"
+        assert self._rows(tmp_path, {
+            "uvdemo": launched("uvdemo", "uvx", *UVX["args"], as_of=AS_OF),
+        }) == [f"copy\t{UV_SPEC} as of {AS_OF}"]
 
-    def test_present_uv_copies_and_undated_uvx_servers_are_not(self, tmp_path: Path):
-        _write_uv_copy(_uv_copy_dir(tmp_path))
-        _write_uv_copy(_uv_copy_dir(tmp_path, as_of="2026-01-01"), entry=None)  # cannot run
-        f = self._composed(tmp_path, {
-            "uvdemo": self._dated("uvdemo", "uvx", *UVX["args"]),
-            "other": {**self._dated("other", "uvx", *UVX["args"]),
-                      "args": ["other", "--as-of", "2026-01-01", "--", "uvx", *UVX["args"]]},
-            "undated": self._wrapped("undated", "uvx", "--from", "x==1.0", "x"),
-        })
-        assert self._ask(tmp_path, f).stdout == ""
+    def test_a_package_two_bots_start_has_one_row(self, tmp_path: Path):
+        servers = {"demo": launched("demo", "npx", "-y", SPEC),
+                   "undated": launched("undated", "uvx", "x-mcp")}
+        r = self._ask(tmp_path, write_bot_mcp(tmp_path, servers), write_bot_mcp(tmp_path, servers, "other"))
+        assert r.stdout.splitlines() == [f"copy\t{SPEC}", "uvx\tx-mcp\tx-mcp"]
 
     def test_without_an_absolute_data_root_it_cannot_answer(self, tmp_path: Path):
-        f = self._composed(tmp_path, {"demo": self._wrapped("demo", "npx", "-y", SPEC)})
-        e = constructed_env()
-        e.pop("CLAUDLOBBY_ROOT", None)
-        r = subprocess.run([sys.executable, str(LAUNCHER), "--missing-copies", str(f)],
-                           env=e, capture_output=True, text=True, timeout=60)
-        assert r.returncode == 2 and "CLAUDLOBBY_ROOT" in r.stderr
+        f = write_bot_mcp(tmp_path, {"demo": launched("demo", "npx", "-y", SPEC)})
+        r = self._ask(Path("relative"), f)
+        assert (r.returncode, r.stdout) == (2, "") and "CLAUDLOBBY_ROOT" in r.stderr
 
 
-class TestTheCacheProbeCountsAMissingCopy:
-    """The daily reload warms when this probe fails, so a missing copy must fail
-    it, and a pin no bot starts must not, or the probe could never pass."""
+class TestTheCacheProbeCountsWhatBotsStart:
+    """`check-npx-cache.sh` over the launcher's answer. The daily reload warms
+    when it fails, so it must fail for what a warm downloads, and for nothing
+    else, or it could never pass."""
 
-    def _root(self, tmp_path: Path) -> Path:
-        root = tmp_path / "clroot"
-        (root / "library" / "mcp").mkdir(parents=True)
-        (root / "library" / "mcp" / "demo.json").write_text(
-            json.dumps({"demo": {"command": "npx", "args": ["-y", "demo-mcp@1.2.3"]}}))
-        # Cached for npx, so only the copy can fail the probe.
-        pkg = tmp_path / "_npx" / "abc123" / "node_modules" / "demo-mcp"
-        pkg.mkdir(parents=True)
-        (pkg / "package.json").write_text('{"name":"demo-mcp"}')
-        (tmp_path / "global").mkdir()
-        return root
+    PIN = "demo-mcp@1.2.3"
 
     def _run(self, tmp_path: Path, root: Path):
-        env = constructed_env(CLAUDLOBBY_ROOT=root, CLAUDLOBBY_LIBRARY_DIR=root / "library",
-                              NPX_CACHE_DIR=tmp_path / "_npx", NPM_GLOBAL_ROOT=tmp_path / "global")
+        for d in ("_npx", "global", "uvcache"):
+            (tmp_path / d).mkdir(exist_ok=True)
+        env = constructed_env(CLAUDLOBBY_ROOT=root, NPX_CACHE_DIR=tmp_path / "_npx",
+                              NPM_GLOBAL_ROOT=tmp_path / "global", UV_CACHE_DIR=tmp_path / "uvcache")
         return subprocess.run(["bash", str(CHECKER)], capture_output=True, text=True, env=env)
 
-    def _bot_starts_it(self, root: Path) -> None:
-        f = root / "runtime" / "bots" / "lead" / ".mcp.json"
-        f.parent.mkdir(parents=True)
-        f.write_text(json.dumps({"mcpServers": {"demo": {
-            "command": str(LAUNCHER), "args": ["demo", "--", "npx", "-y", "demo-mcp@1.2.3"]}}}))
+    def _bot_starts_it(self, root: Path, **kw) -> None:
+        write_bot_mcp(root, {"demo": launched("demo", "npx", "-y", self.PIN, **kw)})
 
-    def test_a_pin_no_bot_starts_does_not_fail_it(self, tmp_path: Path):
-        root = self._root(tmp_path)
-        r = self._run(tmp_path, root)
+    def test_with_nothing_composed_nothing_is_missing(self, tmp_path: Path):
+        r = self._run(tmp_path, tmp_path / "clroot")
         assert r.returncode == 0, r.stdout + r.stderr
 
-    def test_a_bot_started_pin_with_no_copy_fails_it_with_the_fix(self, tmp_path: Path):
-        root = self._root(tmp_path)
+    def test_a_missing_copy_fails_it_with_the_fix(self, tmp_path: Path):
+        root = tmp_path / "clroot"
         self._bot_starts_it(root)
         r = self._run(tmp_path, root)
         assert r.returncode == 1, r.stdout + r.stderr
-        assert "1 pinned copy MISSING" in r.stdout and "demo-mcp@1.2.3" in r.stdout
-        assert "packages MISSING" not in r.stdout, "the npx cache itself is warm"
+        assert "1 pinned copy MISSING" in r.stdout and self.PIN in r.stdout
+        assert "packages MISSING" not in r.stdout, "its package is not wanted in the npx cache"
         assert "Fix: claudlobby host cache warm" in r.stdout
 
-    def test_the_copy_passes_it(self, tmp_path: Path):
-        root = self._root(tmp_path)
-        self._bot_starts_it(root)
+    def test_a_copy_passes_it_with_nothing_in_the_npx_or_uvx_cache(self, tmp_path: Path):
+        """A warm leaves those caches empty for a server that has a copy, so
+        counting them would report its package missing for good."""
+        root = tmp_path / "clroot"
+        write_bot_mcp(root, {
+            "demo": launched("demo", "npx", "-y", self.PIN),
+            "uvdemo": launched("uvdemo", "uvx", *UVX["args"], as_of=AS_OF)})
         _write_package(_package_dir(root, "demo-mcp"), name="demo-mcp")
+        _write_uv_copy(_uv_copy_dir(root))
         r = self._run(tmp_path, root)
         assert r.returncode == 0, r.stdout + r.stderr
+        assert r.stdout == "check-npx-cache: no pinned copy missing ✓\n"
+
+    def test_a_copy_that_cannot_run_is_looked_up_in_the_npx_cache(self, tmp_path: Path):
+        root = tmp_path / "clroot"
+        self._bot_starts_it(root)
+        _write_package(_package_dir(root, "demo-mcp"), name="demo-mcp", first_line="#!/bin/sh")
+        r = self._run(tmp_path, root)
+        assert r.returncode == 1 and f"npx:{self.PIN}" in r.stdout, r.stdout + r.stderr
+        assert "pinned copy" not in r.stdout
+        _write_package(tmp_path / "_npx" / "abc123" / "node_modules" / "demo-mcp", name="demo-mcp")
+        assert self._run(tmp_path, root).returncode == 0
 
     def test_a_leftover_bot_directory_does_not_fail_it(self, tmp_path: Path):
-        # Warm installs only for declared bots, so a directory the fleet no
+        # Warm downloads only for declared bots, so a directory the fleet no
         # longer declares would otherwise fail the probe, and warm, every day.
-        root = self._root(tmp_path)
-        (root / "fleet.yaml").write_text("fleet:\n  bots:\n    other:\n      expertise: [x]\n")
+        root = tmp_path / "clroot"
         self._bot_starts_it(root)
+        (root / "fleet.yaml").write_text("fleet:\n  bots:\n    other:\n      expertise: [x]\n")
         r = self._run(tmp_path, root)
         assert r.returncode == 0, r.stdout + r.stderr
         (root / "fleet.yaml").write_text("fleet:\n  bots:\n    lead:\n      expertise: [x]\n")
         assert self._run(tmp_path, root).returncode == 1, "a declared bot still counts"
 
-    # --- 1e: a dated uv pin counts as an npm one does ---
-
-    def _uv_root(self, tmp_path: Path) -> Path:
-        root = self._root(tmp_path)
-        (root / "library" / "mcp" / "uvdemo.json").write_text(
-            json.dumps({"uvdemo": UVX, "_resolve_as_of": AS_OF}))
-        # Cached for uvx, so only the copy can fail the probe.
-        (tmp_path / "uvcache" / "wheels-v5" / "pypi" / UV_BARE).mkdir(parents=True)
-        f = root / "runtime" / "bots" / "lead" / ".mcp.json"
-        f.parent.mkdir(parents=True)
-        f.write_text(json.dumps({"mcpServers": {"uvdemo": {
-            "command": str(LAUNCHER),
-            "args": ["uvdemo", "--as-of", AS_OF, "--", "uvx", *UVX["args"]]}}}))
-        return root
-
-    def _run_uv(self, tmp_path: Path, root: Path):
-        env = constructed_env(CLAUDLOBBY_ROOT=root, CLAUDLOBBY_LIBRARY_DIR=root / "library",
-                              NPX_CACHE_DIR=tmp_path / "_npx", NPM_GLOBAL_ROOT=tmp_path / "global",
-                              UV_CACHE_DIR=tmp_path / "uvcache")
-        return subprocess.run(["bash", str(CHECKER)], capture_output=True, text=True, env=env)
-
-    def test_a_bot_started_uv_pin_with_no_copy_fails_it(self, tmp_path: Path):
-        root = self._uv_root(tmp_path)
-        r = self._run_uv(tmp_path, root)
-        assert r.returncode == 1, r.stdout + r.stderr
-        assert f"{UV_SPEC} as of {AS_OF}" in r.stdout
-        assert "packages MISSING" not in r.stdout, "the uv cache itself is warm"
-        assert "Fix: claudlobby host cache warm" in r.stdout
-
-    def test_the_uv_copy_passes_it_and_one_whose_python_is_gone_does_not(self, tmp_path: Path):
-        root = self._uv_root(tmp_path)
-        _write_uv_copy(_uv_copy_dir(root))
-        r = self._run_uv(tmp_path, root)
-        assert r.returncode == 0, r.stdout + r.stderr
+    def test_a_uv_copy_whose_python_is_gone_fails_it(self, tmp_path: Path):
+        root = tmp_path / "clroot"
+        write_bot_mcp(root, {"uvdemo": launched("uvdemo", "uvx", *UVX["args"], as_of=AS_OF)})
         _write_uv_copy(_uv_copy_dir(root), python=tmp_path / "removed-python")
-        r = self._run_uv(tmp_path, root)
+        r = self._run(tmp_path, root)
         assert r.returncode == 1 and f"{UV_SPEC} as of {AS_OF}" in r.stdout, r.stdout + r.stderr
 
 

@@ -283,13 +283,6 @@ class TestAgainstTheShippedLibrary:
             assert spec and bare
             assert isinstance(pinned, bool)
 
-    def test_probe_targets_still_narrows_the_same_walk(self):
-        """`probe_targets` is parsed by check-npx-cache.sh; it must stay the
-        deduped projection of the shared walk."""
-        base = [str(REPO_ROOT / "library" / "mcp")]
-        expected = sorted({(r[2], r[3], r[4]) for r in g.declared_packages(base)})
-        assert g.probe_targets(base) == expected
-
 
 class TestTheRungIsAWarningNeverAnError:
     def _fleet(self, tmp_path, fragments: dict[str, dict]):

@@ -18,7 +18,7 @@ from dataclasses import replace
 from pathlib import Path
 import pytest
 
-from tests.conftest import constructed_env, load_lib_module
+from tests.conftest import constructed_env, launched, load_lib_module, write_bot_mcp
 from tests.package_fixtures import source_package
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -244,16 +244,13 @@ class TestTheBinarySwapStaysNpxOnly:
 
 
 class TestTheProbeSeesUvPackages:
-    """#1577's actual defect: the gate could not see a uv package, so on a fleet
-    whose npx packages were cached it passed and the warm never ran."""
+    """A uvx server that starts through uv's cache is looked up there: a probe
+    that saw only npx packages would pass, and the warm would never run."""
 
-    def _root(self, tmp_path: Path, servers: dict) -> Path:
-        """The probe resolves the grammar from its OWN dirname, never from
-        $CLAUDLOBBY_ROOT, so this root carries fragments and nothing else."""
+    def _root(self, tmp_path: Path, servers: dict[str, list[str]]) -> Path:
+        """A data root whose lead bot starts each server's command."""
         root = tmp_path / "clroot"
-        (root / "library" / "mcp").mkdir(parents=True)
-        for name, server in servers.items():
-            (root / "library" / "mcp" / f"{name}.json").write_text(json.dumps({name: server}))
+        write_bot_mcp(root, {name: launched(name, *command) for name, command in servers.items()})
         return root
 
     def _run(self, tmp_path: Path, root: Path, *, tools: tuple[str, ...] = ()):
@@ -276,9 +273,7 @@ class TestTheProbeSeesUvPackages:
             "exit 1\n"
         )
         stub.chmod(0o755)
-        env = constructed_env(CLAUDLOBBY_ROOT=root,
-                              CLAUDLOBBY_LIBRARY_DIR=root / "library",
-                              NPX_CACHE_DIR=npx_cache)
+        env = constructed_env(CLAUDLOBBY_ROOT=root, NPX_CACHE_DIR=npx_cache)
         env["PATH"] = f"{bindir}:{env.get('PATH', '')}"
         return subprocess.run(
             ["bash", str(CHECKER)], capture_output=True, text=True, env=env
@@ -297,15 +292,11 @@ class TestTheProbeSeesUvPackages:
     def test_a_cold_uv_package_fails_the_gate_while_every_npx_one_is_cached(
         self, tmp_path: Path
     ):
-        """THE regression. Pre-fix this exited 0 — all npx cached, uvx unseen —
-        so reload-fleet cleared the debounce and never warmed."""
-        root = self._root(
-            tmp_path,
-            {
-                "n": {"command": "npx", "args": ["-y", "demo-mcp@1.0.0"]},
-                "u": {"command": "uvx", "args": ["--from", "cold-pkg==1.0", "cold"]},
-            },
-        )
+        """An exit 0 here would have reload-fleet clear its debounce and never warm."""
+        root = self._root(tmp_path, {
+            "n": ["npx", "-y", "demo-mcp@^1.0.0"],
+            "u": ["uvx", "--from", "cold-pkg==1.0", "cold"],
+        })
         self._cache_npx(tmp_path / "npx", "demo-mcp")
         r = self._run(tmp_path, root)
         assert r.returncode == 1, r.stdout + r.stderr
@@ -313,9 +304,7 @@ class TestTheProbeSeesUvPackages:
         assert "demo-mcp" not in r.stdout.split("MISSING")[1]
 
     def test_a_cached_uv_package_passes(self, tmp_path: Path):
-        root = self._root(
-            tmp_path, {"u": {"command": "uvx", "args": ["warm-pkg", "--tools", "x"]}}
-        )
+        root = self._root(tmp_path, {"u": ["uvx", "warm-pkg", "--tools", "x"]})
         self._cache_uv(tmp_path / "uv", "warm-pkg")
         r = self._run(tmp_path, root)
         assert r.returncode == 0, r.stdout + r.stderr
@@ -323,9 +312,7 @@ class TestTheProbeSeesUvPackages:
     def test_the_wheel_dir_version_is_globbed_not_pinned(self, tmp_path: Path):
         """uv version-stamps these directories (wheels-v1 and wheels-v6 coexist
         on a real host); a pinned name silently stops matching after upgrade."""
-        root = self._root(
-            tmp_path, {"u": {"command": "uvx", "args": ["warm-pkg"]}}
-        )
+        root = self._root(tmp_path, {"u": ["uvx", "warm-pkg"]})
         (tmp_path / "uv" / "wheels-v99" / "pypi" / "warm-pkg").mkdir(parents=True)
         r = self._run(tmp_path, root)
         assert r.returncode == 0, r.stdout + r.stderr
@@ -336,17 +323,13 @@ class TestTheProbeSeesUvPackages:
         checked, because a tool installed from a path or VCS — or one whose
         cache entry was pruned — would otherwise read MISSING forever while
         `uvx` runs it happily. That is #852's shape by another route."""
-        root = self._root(
-            tmp_path, {"u": {"command": "uvx", "args": ["tooled-pkg"]}}
-        )
+        root = self._root(tmp_path, {"u": ["uvx", "tooled-pkg"]})
         r = self._run(tmp_path, root, tools=("tooled-pkg",))
         assert r.returncode == 0, r.stdout + r.stderr
         assert "uv tool install" in r.stdout
 
     def test_the_pypi_name_is_normalized_before_lookup(self, tmp_path: Path):
-        root = self._root(
-            tmp_path, {"u": {"command": "uvx", "args": ["--from", "Warm_Pkg==1.0", "w"]}}
-        )
+        root = self._root(tmp_path, {"u": ["uvx", "--from", "Warm_Pkg==1.0", "w"]})
         self._cache_uv(tmp_path / "uv", "warm-pkg")
         r = self._run(tmp_path, root)
         assert r.returncode == 0, r.stdout + r.stderr
@@ -356,12 +339,10 @@ class TestTheProbeSeesUvPackages:
     ):
         """No uv stub on PATH: the probe must still answer, and must not claim
         a uv package is fine."""
-        root = self._root(tmp_path, {"u": {"command": "uvx", "args": ["some-pkg"]}})
+        root = self._root(tmp_path, {"u": ["uvx", "some-pkg"]})
         npx_cache = tmp_path / "npx"; npx_cache.mkdir()
         bindir = tmp_path / "emptybin"; bindir.mkdir()
-        env = constructed_env(CLAUDLOBBY_ROOT=root,
-                              CLAUDLOBBY_LIBRARY_DIR=root / "library",
-                              NPX_CACHE_DIR=npx_cache)
+        env = constructed_env(CLAUDLOBBY_ROOT=root, NPX_CACHE_DIR=npx_cache)
         env["PATH"] = f"{bindir}:/usr/bin:/bin"
         r = subprocess.run(["bash", str(CHECKER)], capture_output=True, text=True, env=env)
         assert r.returncode == 1, r.stdout + r.stderr

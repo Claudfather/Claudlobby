@@ -481,6 +481,22 @@ def write_npm_package(
     return path
 
 
+def launched(name: str, *command: str, as_of: str = "") -> dict:
+    """A composed `.mcp.json` entry: ``command`` started through the connector
+    launcher, in the shape the composer writes."""
+    dated = ["--as-of", as_of] if as_of else []
+    return {"command": "/install/claudlobby/_runtime_scripts/connector-launch.py",
+            "args": [name, *dated, "--", *command]}
+
+
+def write_bot_mcp(root: Path, servers: dict[str, dict], bot: str = "lead") -> Path:
+    """The composed `.mcp.json` of ``bot`` under the data ``root``."""
+    path = root / "runtime" / "bots" / bot / ".mcp.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"mcpServers": servers}))
+    return path
+
+
 def constructed_env(**overrides):
     """Minimal CONSTRUCTED child env (#846): built from nothing, never from an
     os.environ copy. Inheriting ambient env makes isolation a denylist — every
