@@ -1320,8 +1320,10 @@ read-only one). Owner sessions rotate on the host through the existing endpoint;
 read-only session is replaced with a fresh website statement. When to renew or
 reconnect is the website client's decision, within these limits:
 
-- Only an unexpired session renews. Each reconnect is a fresh challenge and website
-  statement, never a replay.
+- Only an unexpired session renews, and only for 30 days from its sign-in. Each
+  reconnect is a fresh challenge and website statement, never a replay.
+- A refused renewal alone does not show that the person is refused. The client may
+  keep using the session until it ends, and can make a fresh connection at any time.
 - Renewal rotates the credential, so it waits for an action, a setup call or a
   Claude sign-in that is still using the old one; its answer would be lost.
 - A renewal whose answer was lost may have rotated the credential away. A computer
