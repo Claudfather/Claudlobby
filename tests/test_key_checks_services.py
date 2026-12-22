@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
 import re
+import shlex
+import shutil
 import subprocess
 from types import SimpleNamespace
 import urllib.parse
@@ -99,6 +101,11 @@ CASES = [
          {"siteEntry": [{"siteUrl": "https://example.com/"}]}, (
              (403, google_error("insufficientPermissions"), "lacks_permission"),
              (403, google_error("quotaExceeded"), "no_answer"),
+             *((403, google_error(reason), "no_answer") for reason in (
+                 "limitExceeded", "concurrentLimitExceeded", "servingLimitExceeded",
+                 "variableTermLimitExceeded", "variableTermExpiredDailyExceeded")),
+             (403, google_error("forbidden"), "unknown"),
+             (403, {"error": {"code": 403, "message": "no"}}, "unknown"),
              (200, {}, "lacks_permission"),
              (401, google_error("authError", 401), "rejected")),
          sends={"authorization": "Bearer not-a-real-access-token"}),
@@ -108,10 +115,10 @@ CASES = [
         (400, {"error": "unauthorized_client"}, "rejected"),
         (400, {"error": "invalid_request"}, "unknown")),
         method="POST", others={"GOOGLE_OAUTH_CLIENT_ID": "not-a-real-client"}),
-    Case("homeassistant", "HA_TOKEN", "/home/api/states", [{"entity_id": "sun.sun"}], (
+    Case("homeassistant", "HA_TOKEN", "/ha/api/states", [{"entity_id": "sun.sun"}], (
         (401, "401: Unauthorized", "rejected"),
         (403, "403: Forbidden", "unknown")),
-        others={"HA_URL": "{base}/home/"}, sends={"authorization": f"Bearer {TOKEN}"}),
+        others={"HA_URL": "{base}/ha/"}, sends={"authorization": f"Bearer {TOKEN}"}),
     Case("linear", "LINEAR_API_KEY", "/api.linear.app/graphql", {"data": {"issues": {"nodes": []}}}, (
         (400, typed("authentication error"), "rejected"),
         (200, typed("forbidden"), "lacks_permission"),
@@ -130,13 +137,13 @@ CASES = [
         (400, {"code": "", "message": "org_id is required, you can find it on your organization settings page"},
          "works"),
         (401, {"code": "", "message": "authentication failed"}, "rejected"),
-        (403, {"code": "", "message": "not allowed"}, "lacks_permission"),
+        (403, {"code": "", "message": "not allowed"}, "unknown"),
         (400, {"code": "", "message": "something else"}, "unknown")),
         sends={"authorization": f"Bearer {TOKEN}"}),
     Case("notion", "NOTION_TOKEN", "/api.notion.com/v1/search", {"object": "list", "results": [{"id": "1"}]}, (
         (401, {"object": "error", "code": "unauthorized"}, "rejected"),
         (403, {"object": "error", "code": "restricted_resource"}, "lacks_permission"),
-        (200, {"object": "list", "results": []}, "lacks_permission"),
+        (200, {"object": "list", "results": []}, "unknown"),
         (400, {"object": "error", "code": "validation_error"}, "unknown")),
         method="POST", sends={"authorization": f"Bearer {TOKEN}", "notion-version": "2026-12-01"}, short="TOKEN"),
     Case("posthog", "POSTHOG_API_KEY", "/us.posthog.com/api/projects/", {"results": [{"id": 7, "name": "Example"}]}, (
@@ -171,8 +178,7 @@ CASES = [
     *(Case("snowflake", key, "/example-account-1.snowflakecomputing.com/api/v2/databases?showLimit=1",
            [{"name": "EXAMPLE"}], (
                (401, {"code": "390144", "message": "JWT token is invalid."}, "rejected"),
-               (401, {"code": "394304", "message": "no"}, "rejected"),
-               (401, {"code": "394302", "message": "no"}, "unknown"),
+               (401, {"code": "394304", "message": "no"}, "unknown"),
                (401, {"code": "390186", "message": "Role not granted."}, "unknown"),
                (200, [], "lacks_permission")),
            others={"SNOWFLAKE_ACCOUNT": "example-account_1", "SNOWFLAKE_USER": "example_bot"},
@@ -195,7 +201,7 @@ def pem(tmp_path_factory) -> Path:
 def google_file(pem, tmp_path) -> Path:
     path = tmp_path / "service-account.json"
     path.write_text(json.dumps({"type": "service_account", "private_key": pem.read_text(),
-                                "client_email": "bot@example.iam.gserviceaccount.com"}))
+                                "client_email": "someone@example.iam.gserviceaccount.com"}))
     return path
 
 
@@ -372,15 +378,18 @@ def test_a_page_in_the_providers_place_is_no_answer(service, fake, case):  # noq
 
 
 ADDRESSED = [
-    *((case.key, {}) for case in CASES),
-    ("GITGUARDIAN_API_KEY", {"GITGUARDIAN_API_URL": "https://api.eu1.gitguardian.com"}),
-    ("POSTHOG_API_KEY", {"POSTHOG_BASE_URL": "https://posthog.example.com"}),
-    ("POSTHOG_API_KEY", {"POSTHOG_HOST": "mcp.example.com"}),
+    *((case.key, {}, True) for case in CASES),
+    ("GITGUARDIAN_API_KEY", {"GITGUARDIAN_API_URL": "https://api.eu1.gitguardian.com"}, True),
+    ("POSTHOG_API_KEY", {"POSTHOG_BASE_URL": "https://posthog.example.com"}, True),
+    ("POSTHOG_API_KEY", {"POSTHOG_PROJECT_ID": "7"}, True),
+    # A server pointed at another proxy is asked nothing, and nothing is named.
+    ("POSTHOG_API_KEY", {"POSTHOG_HOST": "mcp.example.com"}, False),
 ]
 
 
-@pytest.mark.parametrize("key,levels", ADDRESSED, ids=lambda v: v if isinstance(v, str) else "-".join(v))
-def test_live_names_every_address_the_run_contacts(service, estate, fake, monkeypatch, key, levels):  # noqa: F811
+@pytest.mark.parametrize("key,levels,asks", ADDRESSED,
+                         ids=lambda v: v if isinstance(v, str) else "-".join(v) if isinstance(v, dict) else "")
+def test_live_names_every_address_the_run_contacts(service, estate, fake, monkeypatch, key, levels, asks):  # noqa: F811
     """The plan's addresses, from the shipped rows, against every address the
     run then asks, each request sent on to the fake."""
     case = BY_KEY[key]
@@ -392,20 +401,21 @@ def test_live_names_every_address_the_run_contacts(service, estate, fake, monkey
 
     monkeypatch.setattr(kc._Session, "fetch", fetch)
     fake.on("POST", GOOGLE_TOKEN, body={"access_token": "not-a-real-access-token"})
-    fake.on("GET", "/[^/]*posthog[^/]*/api/projects/", status=401, body={"detail": "Invalid personal API key."})
+    fake.on("GET", "/[^/]*posthog[^/]*/api/projects/.*", status=401, body={"detail": "Invalid personal API key."})
     fake.on("GET", "/api.eu1.gitguardian.com/.*", body=[])
     status, body = (200, case.works) if case.works is not None else (400, {"error": "invalid_grant"})
     play(fake, case, status, body)
     if key == "POSTHOG_API_KEY":  # the US region refuses the key, so both are asked
-        fake.on("GET", "/us.posthog.com/api/projects/", status=401, body={"detail": "Invalid personal API key."})
-        fake.on("GET", "/eu.posthog.com/api/projects/", body=case.works)
-    service(case, run=False, **({"HA_URL": "https://home"} if key == "HA_TOKEN" else {}), **levels)
+        fake.on("GET", "/us.posthog.com/api/projects/.*", status=401, body={"detail": "Invalid personal API key."})
+        fake.on("GET", "/eu.posthog.com/api/projects/.*", body=case.works)
+    service(case, run=False, **({"HA_URL": "https://ha"} if key == "HA_TOKEN" else {}), **levels)
     fleet = FleetConfig(name="f", manager="manager", service_prefix="t", bots=estate.bots)
     plan = kc.plan_fleet(SimpleNamespace(), fleet, endpoints=endpoints(fake), table=kc.load_table(),
                          resolve=estate.resolve, gh=None)
     named = plan.hosts
     plan.run()
-    assert contacted and set(contacted) == set(named) or (contacted, named) == ([], ())
+    assert bool(contacted) == asks
+    assert set(contacted) == set(named)
     assert "" not in named
 
 
@@ -465,6 +475,22 @@ class TestPostHog:
             fake.on("GET", "/us.posthog.com/api/projects/", body=self.PROJECTS[1])
             assert one(service(self.CASE, POSTHOG_HOST=host), "POSTHOG_API_KEY").result == "works"
 
+    def test_a_key_pinned_to_one_project_is_asked_for_that_project(self, service, fake):  # noqa: F811
+        """A key limited to one project is refused the list of them all."""
+        fake.on("GET", "/us.posthog.com/api/projects/7/", body={"id": 7, "name": "Example", "api_token": "phc_x"})
+        fake.on("GET", "/us.posthog.com/api/projects/", status=403, body={"detail": "Something else."})
+        found = one(service(self.CASE, POSTHOG_PROJECT_ID="7"), "POSTHOG_API_KEY")
+        assert found.result == "works", found.detail
+        assert found.choices == ({"id": 7, "name": "Example", "region": "US"},)
+        assert [s.path for s in fake.seen] == ["/us.posthog.com/api/projects/7/"]
+
+    @pytest.mark.parametrize("project", ["7/../..", "seven"])
+    def test_a_project_id_that_is_not_a_number_is_never_sent_the_key(self, service, fake, project):  # noqa: F811
+        found = one(service(self.CASE, POSTHOG_PROJECT_ID=project), "POSTHOG_API_KEY")
+        assert (found.result, found.failing) == ("unknown", False)
+        assert "POSTHOG_PROJECT_ID is not in a form this check knows" in found.detail
+        assert fake.seen == []
+
     def test_nobody_is_asked_for_a_host_or_a_project(self, service, fake):  # noqa: F811
         found = self.ask(service, fake, self.PROJECTS, self.REFUSED)
         assert found.at_fault is None and found.result == "works"
@@ -493,6 +519,20 @@ def test_the_gitguardian_key_is_sent_to_no_other_host(service, fake):  # noqa: F
     case = BY_KEY["GITGUARDIAN_API_KEY"]
     found = one(service(case, GITGUARDIAN_API_URL=f"{fake.base}/elsewhere"), case.key)
     assert found.result == "unknown" and "GITGUARDIAN_API_URL names an address" in found.detail
+    assert fake.seen == []
+
+
+@pytest.mark.parametrize("key,name,value", [
+    ("SHOPIFY_ACCESS_TOKEN", "SHOPIFY_STORE_DOMAIN", "shop.example.com"),
+    ("SHOPIFY_ACCESS_TOKEN", "SHOPIFY_STORE_DOMAIN", "example.myshopify.com.example.net"),
+    ("SHOPIFY_ACCESS_TOKEN", "SHOPIFY_STORE_DOMAIN", "example.net/x.myshopify.com"),
+    ("SNOWFLAKE_PRIVATE_KEY_PATH", "SNOWFLAKE_ACCOUNT", "example.net/x"),
+    ("SNOWFLAKE_PRIVATE_KEY_PATH", "SNOWFLAKE_ACCOUNT", "x@example.net"),
+])
+def test_a_value_outside_the_form_of_an_address_is_never_sent_the_key(service, fake, key, name, value):  # noqa: F811
+    found = one(service(BY_KEY[key], **{name: value}), key)
+    assert (found.result, found.failing) == ("unknown", False)
+    assert f"{name} is not in a form this check knows" in found.detail
     assert fake.seen == []
 
 
@@ -547,7 +587,7 @@ class TestGoogle:
         form = urllib.parse.parse_qs(next(s for s in fake.seen if s.path == GOOGLE_TOKEN).body.decode())
         claims = unsigned(form["assertion"][0], pem, tmp_path)
         assert form["grant_type"] == ["urn:ietf:params:oauth:grant-type:jwt-bearer"]
-        assert claims["iss"] == "bot@example.iam.gserviceaccount.com"
+        assert claims["iss"] == "someone@example.iam.gserviceaccount.com"
         assert claims["scope"] == "https://www.googleapis.com/auth/analytics.readonly"
         assert claims["aud"] == f"{fake.base}{GOOGLE_TOKEN}"
         assert 0 < claims["exp"] - claims["iat"] <= 3600
@@ -628,9 +668,42 @@ class TestSnowflake:
         assert found.result == result and says in found.detail
         assert fake.seen == []
 
-    def test_a_token_that_arrives_late_names_the_clock(self, service, fake):  # noqa: F811
-        play(fake, self.PATH, 401, {"code": "394302", "message": "no"})
-        assert "this computer's clock is wrong" in one(service(self.PATH), self.PATH.key).detail
+    def test_an_inline_key_with_no_end_line_is_unknown(self, service, fake):  # noqa: F811
+        """What a level parsed line by line holds of a key written over several lines."""
+        found = one(service(self.INLINE, SNOWFLAKE_PRIVATE_KEY='"-----BEGIN PRIVATE KEY-----'), self.INLINE.key)
+        assert (found.result, found.failing) == ("unknown", False) and "not its END line" in found.detail
+        assert fake.seen == []
+
+    def test_a_key_that_is_not_rsa_is_unknown(self, service, fake, tmp_path):  # noqa: F811
+        path = tmp_path / "ec.pem"
+        subprocess.run(["openssl", "genpkey", "-algorithm", "EC", "-pkeyopt", "ec_paramgen_curve:P-256",
+                        "-out", str(path)], check=True, capture_output=True)
+        found = one(service(self.PATH, SNOWFLAKE_PRIVATE_KEY_PATH=str(path)), self.PATH.key)
+        assert (found.result, found.failing) == ("unknown", False) and "not an RSA key" in found.detail
+        assert fake.seen == []
+
+    REFUSED = {"code": "390144", "message": "JWT token is invalid."}
+
+    def test_a_refused_token_names_what_may_be_wrong(self, service, fake):  # noqa: F811
+        """The fake's Date is this computer's own clock."""
+        play(fake, self.PATH, 401, self.REFUSED)
+        found = one(service(self.PATH), self.PATH.key)
+        assert found.result == "rejected"
+        assert "the private key, SNOWFLAKE_ACCOUNT or SNOWFLAKE_USER may be wrong" in found.detail
+
+    @pytest.mark.parametrize("off", [timedelta(minutes=5), -timedelta(minutes=5)])
+    def test_a_refused_token_with_this_computers_clock_off_names_the_clock(
+            self, service, fake, monkeypatch, off):  # noqa: F811
+        class Off(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(tz) + off
+
+        monkeypatch.setattr(kc, "datetime", Off)
+        play(fake, self.PATH, 401, self.REFUSED)
+        found = one(service(self.PATH), self.PATH.key)
+        assert (found.result, found.failing) == ("unknown", False), found.detail
+        assert re.search(r"this computer's clock is (29[89]|30[0-2]) seconds off the provider's", found.detail)
 
 
 def test_no_private_key_reaches_a_command_line(service, fake, pem, monkeypatch):  # noqa: F811
@@ -648,9 +721,143 @@ def test_no_private_key_reaches_a_command_line(service, fake, pem, monkeypatch):
                                 for line in pem.read_text().splitlines())
 
 
+@pytest.mark.parametrize("returncode", [-9, 2, 127])
+def test_an_openssl_that_stops_says_nothing_of_the_key(service, fake, monkeypatch, returncode):  # noqa: F811
+    """Only exit status 1 is openssl's verdict on the key: a killed process
+    or one that cannot load its library learns nothing of it."""
+    monkeypatch.setattr(kc.subprocess, "run",
+                        lambda args, **kw: subprocess.CompletedProcess(args, returncode, b"", b""))
+    for key in ("GA4_SA_KEY_PATH", "SNOWFLAKE_PRIVATE_KEY_PATH", "SNOWFLAKE_PRIVATE_KEY"):
+        found = one(service(BY_KEY[key]), key)
+        assert (found.result, found.failing) == ("unknown", False), key
+        assert f"openssl stopped with exit status {returncode}" in found.detail
+    assert fake.seen == []
+
+
 def test_without_openssl_a_signing_key_is_unknown(service, fake, monkeypatch):  # noqa: F811
     monkeypatch.setattr(kc.shutil, "which", lambda *a, **k: None)
     for key in ("GA4_SA_KEY_PATH", "SNOWFLAKE_PRIVATE_KEY"):
         found = one(service(BY_KEY[key]), key)
         assert found.result == "unknown" and "openssl is not on this computer" in found.detail
+    assert fake.seen == []
+
+
+# ----------------------------------------------------------------------
+# A level as the bot's shell reads it
+# ----------------------------------------------------------------------
+
+
+@pytest.fixture
+def sourced(service, estate):  # noqa: F811
+    """Check one service's key with the bot's levels in a real .env file: each
+    value quoted as ``dotenv.format_file`` writes it, except those given here,
+    which are written as they stand."""
+    def check(case, **written):
+        service(case, run=False)
+        lines = {name: shlex.quote(value) for name, (value, _tier) in estate.levels["manager"].items()}
+        lines.update(written)
+        estate.sourced("manager", "".join(f"{name}={raw}\n" for name, raw in lines.items() if raw is not None))
+        return estate.check()
+
+    return check
+
+
+@each_key
+def test_a_level_the_shell_reads_as_written_is_tested(sourced, fake, case):  # noqa: F811
+    status, body = (200, case.works) if case.works is not None else next(
+        (status, body) for status, body, result in case.answers if result == "works")
+    play(fake, case, status, body)
+    found = one(sourced(case), case.key)
+    assert found.result == "works", found.detail
+
+
+#: Values a shell reads otherwise than a line-by-line reader, and what is said of each.
+SHELL_FORMS = [
+    ("$OTHER", "$OTHER"),
+    ('"${OTHER}"', "$OTHER"),
+    ("$(cat key)", "runs a command"),
+    ("`cat key`", "runs a command"),
+    ("key\\", "is carried on to the next line"),
+    ('"key', "opens a quote that its line does not close"),
+]
+
+
+@each_key
+@pytest.mark.parametrize("written,says", SHELL_FORMS, ids=[form for form, _ in SHELL_FORMS])
+def test_a_key_the_shell_would_read_otherwise_is_never_sent(sourced, fake, case, written, says):  # noqa: F811
+    """What the bot has is not known, so nothing is said of the key."""
+    found = one(sourced(case, **{case.key: written}, OTHER="not-a-real-key"), case.key)
+    assert (found.result, found.failing) == ("unknown", False), found.detail
+    assert found.detail.startswith(f"{case.key} ") and says in found.detail
+    assert fake.seen == []
+
+
+@pytest.mark.parametrize("key,name", [("SHOPIFY_ACCESS_TOKEN", "SHOPIFY_STORE_DOMAIN"),
+                                      ("SNOWFLAKE_PRIVATE_KEY_PATH", "SNOWFLAKE_ROLE"),
+                                      ("GOOGLE_OAUTH_CLIENT_SECRET", "GOOGLE_OAUTH_CLIENT_ID")])
+def test_another_value_the_shell_would_read_otherwise_is_never_sent(sourced, fake, key, name):  # noqa: F811
+    found = one(sourced(BY_KEY[key], **{name: "$(cat value)"}), key)
+    assert (found.result, found.failing) == ("unknown", False)
+    assert f"{name} runs a command, so {key} was not tested" in found.detail
+    assert fake.seen == []
+
+
+@pytest.mark.parametrize("written,sent", [
+    ("'xoxb-$notavariable'", "xoxb-$notavariable"),
+    ("'xoxb-'\"'\"'quoted'", "xoxb-'quoted"),
+    ('"xoxb-plain"', "xoxb-plain"),
+    ("xoxb-unquoted", "xoxb-unquoted"),
+])
+def test_a_secret_quoted_as_the_shell_reads_it_is_tested(sourced, fake, written, sent):  # noqa: F811
+    """A ``$`` inside single quotes is the secret's own."""
+    case = BY_KEY["SLACK_TOKEN"]
+    play(fake, case, 200, case.works)
+    assert one(sourced(case, SLACK_TOKEN=written), case.key).result == "works"
+    assert fake.seen[-1].headers["authorization"] == f"Bearer {sent}"
+
+
+def test_a_value_the_two_readers_read_apart_is_never_sent(sourced, fake):  # noqa: F811
+    """Inside double quotes the shell drops the backslash before ``$``; the
+    level's reader keeps it."""
+    case = BY_KEY["SLACK_TOKEN"]
+    found = one(sourced(case, SLACK_TOKEN='"xoxb-\\$x"'), case.key)
+    assert (found.result, found.failing) == ("unknown", False)
+    assert "the shell reads another value from it than this check" in found.detail
+    assert fake.seen == []
+
+
+def test_an_inline_key_written_over_several_lines_is_never_sent(sourced, fake, pem):  # noqa: F811
+    case = BY_KEY["SNOWFLAKE_PRIVATE_KEY"]
+    found = one(sourced(case, SNOWFLAKE_PRIVATE_KEY=f'"{pem.read_text().strip()}"'), case.key)
+    assert (found.result, found.failing) == ("unknown", False)
+    assert "opens a quote that its line does not close" in found.detail
+    assert fake.seen == []
+
+
+@pytest.mark.parametrize("key", ["GA4_SA_KEY_PATH", "GSC_SA_KEY_PATH", "SNOWFLAKE_PRIVATE_KEY_PATH"])
+@pytest.mark.parametrize("written", ["~/keys/key", '"$HOME/keys/key"', "${HOME}/keys/key", "~/'keys'/key"])
+def test_a_key_files_path_from_home_is_found_as_the_shell_finds_it(
+        sourced, estate, fake, google_file, pem, key, written):  # noqa: F811
+    case = BY_KEY[key]
+    (estate.home / "keys").mkdir()
+    shutil.copy(pem if key.startswith("SNOWFLAKE") else google_file, estate.home / "keys/key")
+    play(fake, case, 200, case.works)
+    found = one(sourced(case, **{key: written}), key)
+    assert found.result == "works", found.detail
+
+
+@pytest.mark.parametrize("written,levels,says", [
+    ("$KEYS/key", {"KEYS": "/keys"}, "names $KEYS, which this check does not follow"),
+    ("~/keys/key", {"HOME": "/elsewhere"}, "begins with ~"),
+    ("$HOME/keys/key", {"HOME": "/elsewhere"}, "names $HOME"),
+    ("~someone/key", {}, "begins with ~"),
+    ("keys/key", {}, "is a relative path"),
+    ("'~/keys/key'", {}, "is a relative path"),
+])
+def test_a_key_files_path_the_check_cannot_follow_is_unknown(sourced, fake, written, levels, says):  # noqa: F811
+    """Where the bot's shell could find another file, none is read."""
+    case = BY_KEY["GA4_SA_KEY_PATH"]
+    found = one(sourced(case, GA4_SA_KEY_PATH=written, **levels), case.key)
+    assert (found.result, found.failing) == ("unknown", False), found.detail
+    assert says in found.detail
     assert fake.seen == []

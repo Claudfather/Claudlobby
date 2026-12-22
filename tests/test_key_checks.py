@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import time
 from types import SimpleNamespace
@@ -445,6 +446,19 @@ class TestGithubApp:
         found = estate.check()
         assert one(found, "GITHUB_APP_ID").result == "missing"
         assert one(found, "GITHUB_APP_PRIVATE_KEY_PATH").at_fault == "GITHUB_APP_ID"
+        assert fake.count(r"/gh/app/.*") == 0
+
+    @pytest.mark.parametrize("returncode", [-9, 2])
+    def test_an_openssl_that_stops_says_nothing_of_the_key(self, estate, fake, app_key, monkeypatch, returncode):
+        """Only exit status 1 is openssl's verdict on the key."""
+        key, _pub = app_key
+        monkeypatch.setattr(kc.subprocess, "run",
+                            lambda args, **kw: subprocess.CompletedProcess(args, returncode, b"", b""))
+        needs, levels = app_needs(key)
+        estate.add("manager", *needs, levels=levels)
+        main = one(estate.check(), "GITHUB_APP_PRIVATE_KEY_PATH")
+        assert (main.result, main.failing) == ("unknown", False)
+        assert f"openssl stopped with exit status {returncode}" in main.detail
         assert fake.count(r"/gh/app/.*") == 0
 
     def test_the_key_never_rides_a_command_line(self, estate, fake, app_key, tmp_path, monkeypatch):
@@ -1056,3 +1070,72 @@ def test_a_projects_declared_key_is_in_the_one_walk(fake, library_paths):
         ("manager", "SHOP_BYPASS_SECRET"): ("unknown", False),
         ("worker", "SHOP_BYPASS_SECRET"): ("missing", False)}
     assert fake.seen == []
+
+
+# ----------------------------------------------------------------------
+# A level as the bot's shell reads it
+# ----------------------------------------------------------------------
+
+
+class TestAsTheShellReadsIt:
+    """A bot's session sources each level in a shell, while the check reads it
+    line by line: where the two could differ, nothing is sent."""
+
+    CHAT = "-1001234567890"
+
+    def test_a_telegram_token_that_names_another_value_is_never_sent(self, estate, fake):
+        telegram(fake, {TG: "acme_manager_bot"})
+        estate.add("manager", telegram=True, token_env="MANAGER_TG")
+        estate.sourced("manager", f"MANAGER_TG=$OTHER\nOTHER={TG}\n")
+        answer = one(estate.check(), "MANAGER_TG")
+        assert (answer.result, answer.failing) == ("unknown", False)
+        assert "MANAGER_TG names another value ($OTHER)" in answer.detail
+        assert fake.seen == []
+
+    def test_a_quoted_telegram_token_is_tested(self, estate, fake):
+        telegram(fake, {TG: "acme_manager_bot"})
+        estate.add("manager", telegram=True, handle="acme_manager_bot", token_env="MANAGER_TG")
+        estate.sourced("manager", f"export MANAGER_TG='{TG}'\n")
+        assert one(estate.check(), "MANAGER_TG").result == "works"
+
+    def test_the_alert_senders_token_that_runs_a_command_is_never_sent(self, estate, fake, tmp_path):
+        state = tmp_path / "telegram-m_bot"
+        state.mkdir()
+        (state / ".env").write_text(f"TELEGRAM_BOT_TOKEN={TG}\n")
+        telegram(fake, {TG: "m_bot"}, {TG: {self.CHAT}})
+        estate.add("manager")
+        estate.sourced("manager", f"TELEGRAM_GROUP_CHAT_ID={self.CHAT}\nTELEGRAM_STATE_DIR={state}\n"
+                                  "TELEGRAM_BOT_TOKEN=$(cat token)\n")
+        route = estate.check().route
+        assert route.answer.result == "unknown" and "runs a command" in route.answer.detail
+        assert fake.count(r"/tg/.*") == 0
+
+    def test_a_github_token_that_runs_a_command_is_never_sent(self, estate, fake):
+        estate.add("manager", GITHUB)
+        estate.sourced("manager", "GITHUB_PAT=$(gh auth token)\n")
+        found = one(estate.check(), "GITHUB_PAT")
+        assert (found.result, found.failing) == ("unknown", False) and "runs a command" in found.detail
+        assert fake.count(r"/gh/user/.*") == 0
+
+    @pytest.mark.parametrize("written", ["~/app.pem", '"$HOME/app.pem"', "${HOME}/app.pem"])
+    def test_an_apps_key_path_from_home_is_found_as_the_shell_finds_it(
+            self, estate, fake, app_key, tmp_path, written):
+        key, pub = app_key
+        github_app(fake, pub, tmp_path)
+        shutil.copy(key, estate.home / "app.pem")
+        needs, _levels = app_needs(key)
+        estate.add("manager", *needs)
+        estate.sourced("manager", f"GITHUB_APP_PRIVATE_KEY_PATH={written}\nGITHUB_APP_ID=42\n"
+                                  "GITHUB_APP_INSTALLATION_ID=777\n")
+        assert one(estate.check(), "GITHUB_APP_PRIVATE_KEY_PATH").result == "works"
+
+    def test_an_apps_id_that_names_another_value_is_never_sent(self, estate, fake, app_key):
+        key, _pub = app_key
+        needs, _levels = app_needs(key)
+        estate.add("manager", *needs)
+        estate.sourced("manager", f"GITHUB_APP_PRIVATE_KEY_PATH={key}\nGITHUB_APP_ID=$ID\nID=42\n"
+                                  "GITHUB_APP_INSTALLATION_ID=777\n")
+        main = one(estate.check(), "GITHUB_APP_PRIVATE_KEY_PATH")
+        assert (main.result, main.failing) == ("unknown", False)
+        assert "GITHUB_APP_ID names another value ($ID)" in main.detail
+        assert fake.count(r"/gh/app/.*") == 0

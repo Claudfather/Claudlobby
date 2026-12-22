@@ -36,6 +36,13 @@
 #   check.only    {NAME: [value, ...]}: the values of NAME this row knows. Any
 #                 other names an address it does not: the key is not sent, and
 #                 reads unknown.
+#   check.shape   {NAME: pattern}: the form NAME must have, a regular
+#                 expression it fully matches. Any other value: the key is not
+#                 sent, and reads unknown.
+#   check.refused what a refusal can mean, where the provider says no more.
+#   check.clock   the seconds a signed token may be off the provider's clock.
+#                 A refusal while this computer's clock is further off the
+#                 provider's Date than that reads unknown.
 #   check.means   what a works answer means, where the request alone could
 #                 be read as more.
 #   check.reads   other values the check needs that no request names.
@@ -47,7 +54,8 @@
 #                 HTTP 200. A code not listed falls to the status, and is
 #                 unknown on HTTP 200.
 #   check.reaches {what: path}: the list of what the key reaches. A key that
-#                 reaches nothing reads lacks_permission.
+#                 reaches nothing reads lacks_permission, or check.empty where
+#                 an empty list can be the provider's own delay.
 #   check.choices the fields of each item in that list to pass on, so nobody
 #                 is asked for a value the provider can list.
 #   check.rejected, check.lacks_permission
@@ -157,16 +165,20 @@ google-search-console:
       - https://developers.google.com/identity/protocols/oauth2/service-account
       - https://developers.google.com/webmaster-tools/v1/sites/list
       - https://developers.google.com/webmaster-tools/v1/errors
-    read: 2026-12-19
+    read: 2026-12-22
     check:
       kind: google
       token: POST https://oauth2.googleapis.com/token
       scope: https://www.googleapis.com/auth/webmasters.readonly
       request: GET https://www.googleapis.com/webmasters/v3/sites
-      # Google uses HTTP 403 for a spent quota too.
+      # Google answers HTTP 403 for a spent quota or a busy service too, so
+      # only the reasons that name a permission read lacks_permission.
       error: error.errors.0.reason
       codes:
-        no_answer: [quotaExceeded, rateLimitExceeded, userRateLimitExceeded, dailyLimitExceeded]
+        lacks_permission: [insufficientPermissions, accessNotConfigured]
+        no_answer: [quotaExceeded, rateLimitExceeded, userRateLimitExceeded, dailyLimitExceeded, limitExceeded,
+                    concurrentLimitExceeded, servingLimitExceeded, "variableTerm*"]
+      lacks_permission: []
       reaches: {Search Console site: siteEntry}
       needs: read the Search Console sites shared with the service account
 
@@ -273,15 +285,15 @@ modal:
     docs: &modal
       - https://modal.com/docs/reference/cli/token
       - https://github.com/modal-labs/modal-client/issues/1721
-    read: 2026-12-19
+    read: 2026-12-22
     not_checked: &modal-why >-
       Modal publishes no web API that reads a token. Its own client speaks
       gRPC, which Modal calls undocumented and Python's standard library
-      cannot speak. `modal token info` on this computer tests the pair.
+      cannot speak.
   MODAL_TOKEN_SECRET:
     per_instance: false
     docs: *modal
-    read: 2026-12-19
+    read: 2026-12-22
     not_checked: *modal-why
 
 neon:
@@ -300,6 +312,8 @@ neon:
       error: message
       codes:
         works: ["*org_id is required*"]
+      # A key limited to some projects may be refused the list.
+      lacks_permission: []
       needs: list the projects whose databases the bot works on
 
 notion:
@@ -316,6 +330,8 @@ notion:
       json: {page_size: 1}
       error: code
       reaches: {page: results}
+      # Notion's search can lag behind a page newly shared with the integration.
+      empty: unknown
       needs: read the pages shared with the integration
 
 posthog:
@@ -327,17 +343,22 @@ posthog:
       - https://posthog.com/docs/api/scopes.md
       # The words for a missing scope, from PostHog's own source.
       - https://raw.githubusercontent.com/PostHog/posthog/master/posthog/permissions.py
-    read: 2026-12-19
+      # One project by its ID ("Retrieve a project and its settings"), from the same source.
+      - https://raw.githubusercontent.com/PostHog/posthog/master/posthog/api/project.py
+    read: 2026-12-22
     check:
       kind: http
+      # The project the bot is pinned to, where POSTHOG_PROJECT_ID names it: a
+      # key limited to that project is refused the list of all of them.
       request:
-        US: GET https://us.posthog.com/api/projects/
-        EU: GET https://eu.posthog.com/api/projects/
+        US: GET https://us.posthog.com/api/projects/${POSTHOG_PROJECT_ID:-}/
+        EU: GET https://eu.posthog.com/api/projects/${POSTHOG_PROJECT_ID:-}/
+      shape: {POSTHOG_PROJECT_ID: "[0-9]+"}
       # A self-hosted PostHog is given to the bot's server as POSTHOG_BASE_URL
       # (library/integrations/posthog.md). With no such address, a server
       # pointed at another proxy than PostHog Cloud's leaves the key's home
       # unknown.
-      instead: {POSTHOG_BASE_URL: "GET ${POSTHOG_BASE_URL}/api/projects/"}
+      instead: {POSTHOG_BASE_URL: "GET ${POSTHOG_BASE_URL}/api/projects/${POSTHOG_PROJECT_ID:-}/"}
       only: {POSTHOG_HOST: [mcp.posthog.com, mcp-eu.posthog.com]}
       send: {Authorization: "Bearer ${POSTHOG_API_KEY}"}
       # PostHog also answers 403 for reasons other than a missing scope, such
@@ -374,6 +395,7 @@ shopify:
       kind: graphql
       request: POST https://${SHOPIFY_STORE_DOMAIN}/admin/api/2026-10/graphql.json
       send: {X-Shopify-Access-Token: "${SHOPIFY_ACCESS_TOKEN}"}
+      shape: {SHOPIFY_STORE_DOMAIN: '[A-Za-z0-9][A-Za-z0-9-]*\.myshopify\.com'}
       query: "query{products(first:1){nodes{id}}}"
       error: errors.0.extensions.code
       codes:
@@ -425,10 +447,14 @@ snowflake:
         Accept: application/json
         X-Snowflake-Authorization-Token-Type: KEYPAIR_JWT
         X-Snowflake-Role: ${SNOWFLAKE_ROLE:-}
+      shape: {SNOWFLAKE_ACCOUNT: "[A-Za-z0-9][A-Za-z0-9_.-]*"}
+      # Snowflake answers 390144 to every token it refuses, whatever is wrong:
+      # the key, the account, the user, or the clock that dated the token.
       error: code
       codes:
-        rejected: [390144, 394300, 394304, 394305, 394306, 394307]
-        unknown: [394301, 394302, 394303]
+        rejected: [390144]
+      refused: the private key, SNOWFLAKE_ACCOUNT or SNOWFLAKE_USER may be wrong
+      clock: 60
       # A role the user does not have can be refused with the same statuses,
       # which Snowflake's pages do not settle.
       rejected: []

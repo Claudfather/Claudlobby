@@ -21,6 +21,24 @@ a message, spends money or starts a query warehouse.
   is not, and a passing answer says so.
 - Modal's two keys still read "Not checked", now with the reason: Modal
   publishes no web API that reads a token.
+- Each value is read as the bot's shell reads its `.env` level. A value the
+  shell would read otherwise (another variable, a command, a line carried on
+  to the next, a quote its line does not close) reads "unknown", says why, and
+  is not sent. A key file's path may begin with `~` or use `$HOME`; a relative
+  path reads "unknown".
+- `SHOPIFY_STORE_DOMAIN` must be a `*.myshopify.com` host, `SNOWFLAKE_ACCOUNT`
+  letters, digits, `_`, `.` and `-`, and `POSTHOG_PROJECT_ID` a number. Any
+  other value reads "unknown", and the key is not sent. With
+  `POSTHOG_PROJECT_ID` set, PostHog is asked for that project alone.
+- Snowflake refuses every bad token with code 390144. When this computer's
+  clock is more than a minute off Snowflake's, that reads "unknown" and names
+  the clock; otherwise "rejected", naming the key, the account and the user.
+  A key that is not RSA reads "unknown".
+- An empty Notion search reads "unknown", since Notion's search can lag behind
+  a newly shared page. Search Console's quota and limit refusals read "no
+  answer".
+- Only `openssl`'s exit status 1 says a private key is wrong. Any other failure
+  reads "unknown".
 
 A key that has stopped working opens a key problem on the first run after the
 update. Every secret key a library fragment or integration declares must now

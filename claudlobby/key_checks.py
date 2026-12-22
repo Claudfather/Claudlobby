@@ -47,6 +47,8 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from fnmatch import fnmatchcase
 from functools import lru_cache
 import hashlib
@@ -283,10 +285,29 @@ class _Session:
         #: asks; each page's own lock keeps two checks from reading it at once.
         self._pages: dict[str, dict | None] = {}
         self._page_locks: dict[str, threading.Lock] = {}
+        #: Each level's values as it writes them, read once a run.
+        self._written: dict[str, dict[str, str]] = {}
 
     @property
     def github_page(self) -> dict:
         return {"url": self.endpoints.github_status, "component": "API Requests"}
+
+    def written(self, res) -> str | None:
+        """The value as its level writes it, quotes and all, or None when the
+        level's file cannot be read or is not known."""
+        path = getattr(res, "path", None)
+        if path is None:
+            return None
+        with self._lock:
+            found = self._written.get(str(path))
+        if found is None:
+            try:
+                found = dotenv.written(Path(path))
+            except (OSError, UnicodeDecodeError):
+                found = {}
+            with self._lock:
+                self._written[str(path)] = found
+        return found.get(res.name)
 
     def hold(self, *values: str | None) -> None:
         with self._lock:
@@ -444,7 +465,9 @@ def _placeholders(row: Row) -> list[str]:
 def _request_url(check: dict, values: dict[str, str]) -> tuple[str, str]:
     """A check row's method and its URL with ``values`` filled in."""
     method, _, url = str(check["request"]).partition(" ")
-    return method.upper() or "GET", _expand(url.strip(), values)
+    scheme, sep, rest = _expand(url.strip(), values).partition("://")
+    # An optional value no level sets leaves no empty step in the path.
+    return method.upper() or "GET", scheme + sep + re.sub("/{2,}", "/", rest) if sep else scheme
 
 
 def _requests(check: dict, values: dict[str, str]) -> dict[str, str] | Answer:
@@ -453,6 +476,9 @@ def _requests(check: dict, values: dict[str, str]) -> dict[str, str] | Answer:
     under ``instead``, the key lives at that address, and only it is asked. A
     value under ``only`` names an address the row knows, or the key is sent
     nowhere: no answer from the addresses it knows would say anything of it."""
+    for name, pattern in (check.get("shape") or {}).items():
+        if name in values and not re.fullmatch(pattern, values[name]):
+            return Answer("unknown", f"{name} is not in a form this check knows, so the key was not sent")
     for name, request in (check.get("instead") or {}).items():
         if values.get(name):
             return {"": request}
@@ -520,6 +546,8 @@ def _http_check(session: _Session, row: Row, values: dict[str, str]) -> Answer:
     host = _host(url) or "the provider"
     page = check.get("status_page")
     answer = _judge(session, check, reply, page)
+    if answer is not None and answer.result == "rejected":
+        answer = _refused(check, reply, answer)
     if answer is not None:
         if answer.result == "works" and check.get("means"):
             answer = replace(answer, detail=f"{check['means']} ({answer.detail})")
@@ -540,6 +568,25 @@ def _http_check(session: _Session, row: Row, values: dict[str, str]) -> Answer:
         return _reached(check, reply, host)
     return Answer("works", f"{host}: {check['means']}" if check.get("means")
                   else f"HTTP {reply.status} from {host}")
+
+
+def _refused(check: dict, reply: _Reply, answer: Answer) -> Answer:
+    """A refusal, said in the row's words. A provider that refuses a signed
+    token the same way whatever is wrong with it (``clock``: the seconds it
+    allows) is checked against its own ``Date``: this computer's clock that far
+    off is the likelier cause, and says nothing of the key."""
+    if check.get("clock"):
+        try:
+            theirs = parsedate_to_datetime(reply.headers["date"])
+            off = abs((datetime.now(timezone.utc) - theirs).total_seconds())
+        except (KeyError, TypeError, ValueError, IndexError):
+            off = None
+        if off is not None and off > check["clock"]:
+            return Answer("unknown", f"{answer.detail}, and this computer's clock is {int(off)} seconds "
+                                     "off the provider's, which alone makes it refuse a signed token")
+    if check.get("refused"):
+        return replace(answer, detail=f"{answer.detail}: {check['refused']}")
+    return answer
 
 
 def _body(check: dict, headers: dict, values: dict[str, str]) -> bytes | None:
@@ -599,11 +646,14 @@ def _reached(check: dict, reply: _Reply, host: str) -> Answer:
     (what, path), = check["reaches"].items()
     doc = reply.json()
     items = [] if doc == {} else _at(doc, path)  # Google leaves an empty list out
+    fields = check.get("choices") or ()
+    if items is None and fields and isinstance(doc, dict) and all(f in doc for f in fields):
+        items = [doc]  # asked for one by its address, the answer is that one
     if not isinstance(items, list):
         return Answer("unknown", f"HTTP {reply.status} from {host}, with no list of {what}")
     if not items:
-        return Answer("lacks_permission", f"{host} accepts the key, but it reaches no {what}")
-    fields = check.get("choices") or ()
+        # ``empty``: where an empty list can be the provider's own lag, it says nothing.
+        return Answer(check.get("empty") or "lacks_permission", f"{host} accepts the key, but it reaches no {what}")
     return Answer("works", f"HTTP {reply.status} from {host}", choices=tuple(
         {name: item.get(name) for name in fields} for item in items if fields and isinstance(item, dict)))
 
@@ -676,6 +726,10 @@ def _google(session: _Session, row: Row, values: dict[str, str]) -> Answer:
     return _bearer_check(session, row, values, token)
 
 
+#: The algorithm an RSA public key names (rsaEncryption, 1.2.840.113549.1.1.1).
+_RSA = bytes.fromhex("06092a864886f70d010101")
+
+
 def _snowflake(session: _Session, row: Row, values: dict[str, str]) -> Answer:
     """A user's private key, in a file or as the value itself: sign a token
     that names the account, the user and the key's own fingerprint."""
@@ -693,9 +747,15 @@ def _snowflake(session: _Session, row: Row, values: dict[str, str]) -> Answer:
         return Answer("unknown", f"{what} is encrypted with a passphrase, so it cannot be tested")
     if "-----BEGIN" not in pem:
         return Answer("unknown", f"{what} is not in PEM form, so it cannot be tested")
+    if "-----END" not in pem:
+        return Answer("unknown", f"{what} holds the key's first line and not its END line, so it "
+                                 "cannot be tested")
     public, failed = _openssl(["pkey", "-pubout", "-outform", "DER"], pem.encode(), what)
     if failed is not None:
         return failed
+    if _RSA not in public:
+        return Answer("unknown", f"{what} is not an RSA key, which Snowflake's key-pair sign-in takes, "
+                                 "so it cannot be tested")
     # The account without a locator's region, in capitals, as Snowflake asks.
     subject = f"{values['SNOWFLAKE_ACCOUNT'].partition('.')[0]}.{values['SNOWFLAKE_USER']}".upper()
     fingerprint = base64.b64encode(hashlib.sha256(public).digest()).decode()
@@ -705,10 +765,7 @@ def _snowflake(session: _Session, row: Row, values: dict[str, str]) -> Answer:
                        pem, what)
     if failed is not None:
         return failed
-    answer = _bearer_check(session, row, _addressed(row.check, values), jwt)
-    if "(394302)" in answer.detail:
-        return Answer("unknown", "Snowflake refused the time in the signed token: this computer's clock is wrong")
-    return answer
+    return _bearer_check(session, row, _addressed(row.check, values), jwt)
 
 
 def _github_headers(token: str) -> dict:
@@ -746,8 +803,12 @@ def _openssl(args: list[str], stdin: bytes, what: str) -> tuple[bytes, Answer | 
     except (OSError, subprocess.SubprocessError) as exc:
         return b"", Answer("unknown", f"openssl could not be run ({type(exc).__name__}), so the "
                                       "key cannot be tested")
-    if proc.returncode or not proc.stdout:
+    if proc.returncode == 1:
         return b"", Answer("rejected", f"openssl cannot sign with {what}: it is not an RSA private key")
+    if proc.returncode or not proc.stdout:
+        # Killed, or unable to start (a missing library): nothing is learned of the key.
+        return b"", Answer("unknown", f"openssl stopped with exit status {proc.returncode} and no "
+                                      "answer, so the key cannot be tested")
     return proc.stdout, None
 
 
@@ -776,7 +837,7 @@ def _github_app(session: _Session, app_id: str, installation: str, key_path: str
         if not value.isdigit():
             return Answer("unknown", f"{name} is not a number, so the App's key cannot be tested",
                           at_fault=name)
-    path = Path(key_path).expanduser()
+    path = Path(key_path)
     try:
         readable = path.is_file() and os.access(path, os.R_OK)
     except OSError:
@@ -939,6 +1000,85 @@ def _github_hosts(session: _Session) -> tuple[str, ...]:
     return (_host(session.endpoints.github), _host(session.endpoints.github_status))
 
 
+#: Characters a shell reads as the end of the value or as a command.
+_SHELL_SYNTAX = frozenset(" \t;&|<>()")
+
+
+def _shell_reads(raw: str, home: str | None, *, path: bool) -> tuple[str | None, str]:
+    """The value a shell gives ``NAME=raw`` when the bot's session sources a
+    level, or None and why it cannot be known here. Quotes and backslashes are
+    read as the shell reads them. A key file's path (``path``) may also begin
+    with ``~`` and use ``$HOME``, which become ``home``. Any other ``$`` form,
+    a command, a space or operator outside quotes, or a value carried on to the
+    next line is not followed: what the bot has is then not known."""
+    out: list[str] = []
+    quote, i = "", 0
+    while i < len(raw):
+        c = raw[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+            out.append(c if quote else "")
+        elif c == "\\":
+            if i + 1 == len(raw):
+                return None, "is carried on to the next line"
+            following = raw[i + 1]
+            if not quote or following in '$`"\\':
+                out.append(following)
+            else:
+                out.append(c + following)
+            i += 1
+        elif c == '"':
+            quote = "" if quote else '"'
+        elif c == "'" and not quote:
+            quote = "'"
+        elif c == "`" or raw.startswith("$(", i):
+            return None, "runs a command"
+        elif c == "$":
+            name = re.match(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))", raw[i:])
+            if name is None:
+                return None, "uses a shell expansion"
+            if not path:
+                return None, f"names another value (${name[1] or name[2]})"
+            if (name[1] or name[2]) != "HOME" or home is None:
+                return None, f"names ${name[1] or name[2]}, which this check does not follow"
+            out.append(home)
+            i += len(name[0]) - 1
+        elif not quote and c in _SHELL_SYNTAX:
+            return None, "holds a space or a shell operator outside quotes"
+        elif not quote and c == "~" and i == 0:
+            if not path or home is None or (len(raw) > 1 and raw[1] != "/"):
+                return None, "begins with ~, which the shell expands"
+            out.append(home)
+        else:
+            out.append(c)
+        i += 1
+    if quote:
+        return None, "opens a quote that its line does not close"
+    return "".join(out), ""
+
+
+def _bot_value(session: _Session, values: dict, name: str) -> tuple[str | None, str]:
+    """The value the bot's shell has for ``name``, or None and why it cannot be
+    known. A bot's session sources each level in a shell, while ``values`` come
+    from reading the level line by line: where the two could differ, nothing
+    is sent. A key file's path (``*_PATH``) gets ``~`` and ``$HOME`` filled in
+    as the shell fills them, unless a level sets HOME itself; a relative path
+    is read from the folder the bot runs in, which is not known here."""
+    res = values.get(name)
+    path = name.endswith("_PATH")
+    raw = session.written(res)
+    if raw is None:  # no level file to read it from
+        value, why = (os.path.expanduser(res.value) if path else res.value), ""
+    else:
+        home = None if "HOME" in values else str(Path.home())
+        value, why = _shell_reads(raw, home, path=path)
+    if value is not None and not path and value != res.value:
+        return None, "is written so that the shell reads another value from it than this check"
+    if value is not None and path and not os.path.isabs(value):
+        return None, "is a relative path, read from the folder the bot runs in"
+    return value, why
+
+
 def _level(res) -> str:
     return res.tier if res is not None else ""
 
@@ -1001,16 +1141,20 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
     if row.not_checked:
         target.answer, target.checked = Answer("unknown", f"Not checked: {row.not_checked}"), False
         return target
-    inputs = {row.short: res.value}
-    for name, short in reads:
+    inputs: dict[str, str] = {}
+    for name, short in [(decl.name, row.short), *reads,
+                        *((n, n) for n in _optional(row) if not unset(values.get(n)))]:
         other = values.get(name)
         if unset(other):
             target.answer = Answer("unknown", f"{_missing(other, name).detail}, so {decl.name} "
                                               "cannot be tested", at_fault=name)
             return target
-        inputs[short] = other.value
-    inputs.update({name: values[name].value for name in _optional(row) if not unset(values.get(name))})
-    session.hold(res.value)
+        value, why = _bot_value(session, values, name)
+        if value is None:
+            target.answer = Answer("unknown", f"{name} {why}, so {decl.name} was not tested")
+            return target
+        inputs[short] = value
+    session.hold(res.value, inputs[row.short])
     check = row.check
     if check["kind"] == "github" and check.get("login") == "app":
         target.signature = ("github-app", inputs["GITHUB_APP_PRIVATE_KEY_PATH"],
@@ -1020,8 +1164,9 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
                                          inputs["GITHUB_APP_PRIVATE_KEY_PATH"])
         target.hosts = _github_hosts(session)
     elif check["kind"] == "github":
-        target.signature = ("github-token", res.value)
-        target.run = lambda: _github_token(session, res.value)
+        token = inputs[row.short]
+        target.signature = ("github-token", token)
+        target.run = lambda: _github_token(session, token)
         target.hosts = _github_hosts(session)
     else:
         target.signature = (row.service, row.short, tuple(sorted(inputs.items())))
@@ -1054,6 +1199,12 @@ def _telegram_target(session: _Session, bot_id: str, bot, values: dict) -> tuple
     name = bot.telegram.token_env or TELEGRAM_PLUGIN_TOKEN_VAR
     res = values.get(name)
     token, level = ("", _level(res)) if unset(res) else (res.value, res.tier)
+    if token:
+        token, why = _bot_value(session, values, name)
+        if token is None:
+            target = _Target(bot_id, name, "telegram", level)
+            target.answer = Answer("unknown", f"{name} {why}, so it was not tested")
+            return "", target
     if not token:
         token = channel_token(bot)
         level = "channel" if token else level
@@ -1130,6 +1281,11 @@ def _alert_route(session: _Session, fleet, telegram: dict[str, tuple[str, Answer
         return None  # no chat anywhere: there is nothing to send to
     chat, state_dir, source = found
     token: str | None = tiers.get(TELEGRAM_PLUGIN_TOKEN_VAR, "") if source == "tiers" else ""
+    if token:
+        token, why = _bot_value(session, manager_values, TELEGRAM_PLUGIN_TOKEN_VAR)
+        if token is None:
+            return AlertRoute(chat, None, tiers, Answer(
+                "unknown", f"the alert sender's {TELEGRAM_PLUGIN_TOKEN_VAR} {why}, so it was not tested"), source)
     if source is None:
         fit, _why = alert_sender_candidates(fleet, chat)
         for bot_id, state_dir in fit:
