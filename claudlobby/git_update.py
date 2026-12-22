@@ -18,6 +18,7 @@ import types
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import runpy
 import signal
@@ -26,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import uuid
 
 
@@ -2580,10 +2582,86 @@ def _redacted(text):
                        for kind in ("[a-z]", "[A-Z]", "[0-9]")) else match.group(0), text)
 
 
+def _short_paths(record, text):
+    """`text` with this installation's own folders, and the account's home, given by name (#3529)."""
+    names = {str(Path.home()): "<home>", pwd.getpwuid(os.getuid()).pw_dir: "<home>",
+             record.get("installation"): "<installation>", record.get("data_root"): "<data root>"}
+    for path in sorted(filter(None, names), key=len, reverse=True):
+        if path != "/":
+            text = re.sub(re.escape(path) + r"(?![\w-])", lambda _: names[path], text)
+    return text
+
+
+def _said(exc):
+    """One error in a line. A command that failed or ran out of time says so, and what it wrote last."""
+    if not isinstance(exc, (subprocess.TimeoutExpired, subprocess.CalledProcessError)):
+        line = " ".join(str(exc).split()) or type(exc).__name__
+        named = type(exc).__name__
+        return line if isinstance(exc, UpdateError) or line == named else f"{named}: {line}"
+    command = [str(part) for part in exc.cmd] if isinstance(exc.cmd, (list, tuple)) else str(exc.cmd).split()
+    # Only Git's arguments are ours to quote. Another command's can hold a whole script.
+    name = " ".join(command) if Path(command[0]).name == "git" else Path(command[0]).name
+    line = (f"{name} did not end within {exc.timeout:g} s" if isinstance(exc, subprocess.TimeoutExpired)
+            else f"{name} exited {exc.returncode}")
+    output = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else exc.stderr or ""
+    return f"{line}: {output.strip().splitlines()[-1]}" if output.strip() else line
+
+
+def _reason(record, exc):
+    """Why a run stopped, for its record: the error, what caused it, and where the updater was (#3529).
+
+    Redacted as the notice is, with no home, installation or data folder in it. An
+    error that cannot be read gives its class, so the outcome saved with it is never lost.
+    """
+    try:
+        library = str(Path(os.__file__).parent)
+        where = [f"{frame.name}:{frame.lineno}" for frame in traceback.extract_tb(exc.__traceback__)
+                 if not frame.filename.startswith(library) and frame.name != "_run_native_update"]
+        causes, seen, error = [], set(), exc
+        while error is not None and id(error) not in seen:
+            seen.add(id(error))
+            line = _said(error)
+            if not any(line.endswith(said) for said in causes):
+                causes.append(line)
+            error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+        text = "; caused by ".join(causes) + (f" (at {', '.join(where[-4:])})" if where else "")
+        return _redacted(_short_paths(record, " ".join(text.split())))[:_ERROR_LIMIT]
+    except Exception:
+        return type(exc).__name__
+
+
+def _stage_reason(record, detail):
+    """The last line a stage error keeps, as a person may read it anywhere: redacted, short paths, clipped."""
+    lines = detail.strip().splitlines() if isinstance(detail, str) else []
+    return _redacted(_short_paths(record, " ".join(lines[-1].split())))[:_ERROR_LIMIT] if lines else ""
+
+
+def stopped_view(record):
+    """What `host update status` says of an update whose last run ended early: why, and the command that
+    goes on with it. None when no run did, or nothing is left to go on with (#3529)."""
+    if not _pending(record):
+        return None
+    error, outcome = record.get("stage_error"), record.get("job_outcome") or {}
+    ended = outcome.get("result") in {"unfinished", "refused"}
+    if not isinstance(error, dict) and not ended:
+        return None
+    during, reason = record["phase"], ""
+    if isinstance(error, dict):
+        during, reason = error.get("stage"), _stage_reason(record, error.get("detail"))
+    # An operator check runs before a new run: the outcome beside its refusal is an earlier run's.
+    at = f" at {_utc(outcome['at'])}" if ended and during != "authorize" else ""
+    view = {"message": f"The update stopped during {during}{at}"
+            + (f": {reason}" if reason else ". That run kept no reason.")}
+    if not (team_preparation(record) and record.get("job_dispatch") is None):
+        view["next"] = "claudlobby host update continue"
+    return view
+
+
 def _unfinished_text(root, record, failure):
     """The notice for a job run that left the update unfinished, or None when it finished.
 
-    Each cause it quotes is redacted, then clipped (#2715).
+    Each cause it quotes is redacted, then clipped (#2715). With no `failure`, as
+    when a page reads the record later, it quotes the reason the record keeps.
     """
     if record is None or record["phase"] == "done" and not record.get("health_errors"):
         return None
@@ -2600,7 +2678,9 @@ def _unfinished_text(root, record, failure):
         first = sorted(errors)[0]
         cause = f"{len(errors)} unit(s) reported a health error; {first}: {clip(errors[first])}"
     else:
-        cause = "it stopped before it finished"
+        error = record.get("stage_error")
+        cause = clip(_stage_reason(record, error.get("detail"))) if isinstance(error, dict) else ""
+        cause = cause or "it stopped before it finished"
     request = record["request_id"]
     pin = f" --expected-request {request}" if _canonical_request_id(request) else ""
     return (f"FLEET ALERT: host update {request} did not finish "
@@ -2779,23 +2859,35 @@ def _notify_unfinished(store, failure):
             print(f"claudlobby update: schedule pause notice was not recorded: {type(exc).__name__}", file=sys.stderr)
 
 
-def _record_outcome(store, *, returned, entered):
-    """Save how this job run ended, with its dispatch finished when it entered: one write.
+def _record_outcome(store, *, returned, entered, proven, failure):
+    """Save how this job run ended, with its dispatch finished when it entered, and why: one write.
 
     The outcome is decided here, by the job itself, and read from the record
     alone: `finished` when the run returned, `unfinished` when it entered the
     update and did not return (an interruption included), `refused` when it was
     refused before entering it. A record with no dispatch gets none: the run
-    spoke for no dispatch.
+    spoke for no dispatch. Nor does one from a run not `proven` to be the job.
+
+    Why it ended early goes where a failed stage's reason does, as `stage_error`,
+    with the phase it was in: every reader, an older updater's included, shows
+    that, and the next run clears it on entry (#3529). A stage that failed in
+    this run has already kept its own reason, which stays. A finished update is
+    left as it is: nothing would clear a reason there.
     """
     record = store.load()
-    dispatch = record.get("job_dispatch") if record is not None else None
-    if dispatch is None:
+    if record is None:
         return
-    if entered:
-        record["job_dispatch"] = dispatch = {**dispatch, "state": "finished"}
-    record["job_outcome"] = {"attempt": dispatch["attempt"], "at": _epoch(),
-                             "result": "finished" if returned else "unfinished" if entered else "refused"}
+    dispatch = record.get("job_dispatch") if proven else None
+    keeps = failure is not None and _pending(record) and not (entered and record.get("stage_error"))
+    if dispatch is None and not keeps:
+        return
+    if keeps:
+        record["stage_error"] = {"stage": _progress_stage(record), "detail": _reason(record, failure)}
+    if dispatch is not None:
+        if entered:
+            record["job_dispatch"] = dispatch = {**dispatch, "state": "finished"}
+        record["job_outcome"] = {"attempt": dispatch["attempt"], "at": _epoch(),
+                                 "result": "finished" if returned else "unfinished" if entered else "refused"}
     store.save(record)
 
 
@@ -2804,9 +2896,9 @@ def _run_native_update(installation):
 
     A run that leaves the update unfinished posts one notice before it exits, a
     refused run included (#2715), unless the refusal says this process may not
-    be the update's job. A run that has shown it is the job records its outcome
-    first, and a record that cannot be saved never stops the notice or replaces
-    the run's own error.
+    be the update's job. It records its outcome and why it stopped first, and a
+    record that cannot be saved never stops the notice or replaces the run's own
+    error: the reason then goes to stderr.
     """
     with UpdateStore(installation, wait=True) as store:
         failure, speaks, entered = None, True, False
@@ -2840,15 +2932,16 @@ def _run_native_update(installation):
             result = run_prepared_update(store)
             returned = True
             return result
-        except Exception as exc:
+        except BaseException as exc:  # whatever stops a run, its record says what
             failure = exc
             raise
         finally:
             try:
-                if proven:
-                    _record_outcome(store, returned=returned, entered=entered)
+                if speaks:
+                    _record_outcome(store, returned=returned, entered=entered, proven=proven, failure=failure)
             except Exception as exc:
-                print(f"claudlobby update: this run's outcome was not recorded: {type(exc).__name__}", file=sys.stderr)
+                print(f"claudlobby update: this run's outcome was not recorded: {type(exc).__name__}"
+                      + (f"; it stopped for: {_reason({}, failure)}" if failure is not None else ""), file=sys.stderr)
                 if returned:
                     raise
             finally:
@@ -2978,6 +3071,8 @@ def status_view(record, *, action="status", written_at=None):
     if omitted:
         view["omitted"] = omitted
         view["full_record"] = f"claudlobby host update {action} --full"
+    if stopped := stopped_view(record):
+        view["stopped"] = stopped
     view["read_only"] = True
     return view
 
@@ -3402,13 +3497,16 @@ def progress_view(record, observation, now, *, summary=None):
              "worker": "unknown", "state": "unknown", "automatic": False, "next": "inspect",
              "wait": None, "units": None, "schedules": None, "entry_elapsed_s": None,
              "since_unit_s": None, "stage_inactive_s": None, "last_progress_at": None,
-             "maintenance": None, "coverage": None, "prior_error": None, "sustained": False, "omitted": {}}
+             "maintenance": None, "coverage": None, "prior_error": None, "sustained": False, "omitted": {},
+             "stopped": None}
     if record and _canonical_request_id(record.get("request_id")) and record.get("phase") in PHASES:
         frame.update(request_id=record["request_id"], phase=record["phase"], maintenance=record["maintenance"])
         try:
             if summary is not None:
                 frame["units"], frame["schedules"] = summary
             frame["state"], frame["next"] = _progress_state(frame, record, observation, now)
+            if frame["next"] in ("continue", "repair"):
+                frame["stopped"] = (stopped_view(record) or {}).get("message")
         except _READ_ERRORS:
             frame["worker"] = "unknown"
         try:
@@ -3673,6 +3771,8 @@ def _progress_text(frame):
         parts.append("An earlier run reported an error.")
     if frame["automatic"]:
         parts.append("Will continue automatically.")
+    if frame["stopped"]:
+        parts.append(frame["stopped"])
     if frame["next"] in ("continue", "repair"):
         parts.append("Resolve the cause first, then run claudlobby host update continue --expected-request "
                      + frame["request_id"])
@@ -4027,7 +4127,9 @@ def main(argv=None):
             # Unsorted, so `phase` and `target` lead what a reader sees first (#2783).
             print(json.dumps(_status(installation, args.action)))
             return 0
-        result = {"update": read_update(installation), "read_only": True}
+        record = read_update(installation)
+        stopped = stopped_view(record)
+        result = {"update": record, "read_only": True, **({"stopped": stopped} if stopped else {})}
     else:
         if args.fleet or args.seed:
             raise UpdateError("host update cannot select a fleet")

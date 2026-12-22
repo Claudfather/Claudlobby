@@ -384,6 +384,8 @@ def test_status_view_leads_with_phase_and_target_and_leaves_out_what_grows_with_
         "claudlobby host update recovery --full")
     assert status_view(STATUS_RECORD) == {"update": {key: STATUS_RECORD[key] for key in (
         "phase", "target", *sorted(set(STATUS_RECORD) - {"phase", "target"}))},
+        "stopped": {"message": "The update stopped during restore: interrupted: no unit finished within 1200 s",
+                    "next": "claudlobby host update continue"},
         "record_written_at": None, "read_only": True}
     assert status_view(None) == {"read_only": True, "update": None}
 
@@ -1922,7 +1924,10 @@ def test_a_job_run_refused_before_the_update_tells_the_alert_chat_unless_it_may_
     posted, stderr = _posted(installation), capsys.readouterr().err
     if refusal in {"membership", "binding"}:
         assert posted == [] and "did not finish" not in stderr
+        assert "stage_error" not in record
         return
+    # The refusal is kept with the phase it was in, though it entered nothing (#3529).
+    assert record["stage_error"]["stage"] == "restore" and record["stage_error"]["detail"].startswith(message)
     assert len(posted) == 1
     assert posted[0][3].startswith(f"FLEET ALERT: host update {record['request_id']} did not finish "
                                    f"(root {installation.data_root}, phase restore): {message}. ")
@@ -2055,8 +2060,124 @@ def test_the_notice_is_sent_when_the_outcome_cannot_be_saved(update, monkeypatch
     (posted,) = _posted(installation)
     assert posted[3].startswith(f"FLEET ALERT: host update {record['request_id']} did not finish ")
     stderr = capsys.readouterr().err
-    assert "this run's outcome was not recorded: OSError" in stderr
+    # The reason the record could not take is told where it still can be (#3529).
+    assert f"this run's outcome was not recorded: OSError; it stopped for: {message}" in stderr
     assert "posted that this update did not finish" in stderr
+
+
+def _refusing_git(monkeypatch, line):
+    """Git as it is, except that `git status` fails and writes `line`."""
+    from claudlobby import installation as policy
+    run = subprocess.run
+    def refuse(command, **options):
+        if Path(str(command[0])).name == "git" and "status" in command:
+            raise subprocess.CalledProcessError(128, command, stderr=line)
+        return run(command, **options)
+    monkeypatch.setattr(policy.subprocess, "run", refuse)
+    return run
+
+
+def test_an_error_between_two_stages_keeps_its_reason_until_the_next_run(update, monkeypatch, capsys):
+    """#3529: the updater's own Git check fails just before the restore stage, where no stage keeps why."""
+    from claudlobby import git_update as updater
+    installation, _ = _notice_job(update, monkeypatch, 'record.update(phase="done", health_errors={})')
+    install_launcher(installation, interpreter=Path(sys.executable).resolve())
+    install_updater(installation, interpreter=Path(sys.executable).resolve())
+    monkeypatch.setattr(updater, "_epoch", lambda: 1_800_000_000)
+    monkeypatch.setenv("HOME", str(installation.directory.parent))
+    run = _refusing_git(monkeypatch, "warning: slow\nfatal: cannot read "
+                        f"{installation.directory.parent}/.gitconfig with ghp_xxxxxxxxxxxxxxxxxxxx\n")
+    saved = _saves(monkeypatch)
+    with pytest.raises(UpdateError, match="^explicit installation Git checkout is unavailable$"):
+        updater._run_native_update(installation)
+    monkeypatch.setattr(subprocess, "run", run)
+    record = read_update(installation)
+    # One write holds the outcome, in the only shape older updaters read, and the reason.
+    assert [save for save in saved if "job_outcome" in save] == [record]
+    assert record["job_outcome"] == {"attempt": 1, "at": 1_800_000_000, "result": "unfinished"}
+    assert set(record["stage_error"]) == {"stage", "detail"} and record["stage_error"]["stage"] == "restore"
+    detail = record["stage_error"]["detail"]
+    assert detail.startswith("explicit installation Git checkout is unavailable; caused by git --no-optional-locks "
+                             "-C <installation>/src status ")
+    assert " exited 128: fatal: cannot read <home>/.gitconfig with [redacted] (at " in detail
+    assert re.search(r"_run_prepared_update:\d+, _head:\d+\)$", detail)
+    assert str(installation.directory.parent) not in detail
+    stopped = {"message": f"The update stopped during restore at 2027-01-15T08:00:00Z: {detail}",
+               "next": "claudlobby host update continue"}
+    for flags in ((), ("--full",)):
+        shown = subprocess.run([str(installation.cli), "host", "update", "status", *flags], env=constructed_env(),
+                               cwd=installation.data_root, capture_output=True, text=True, timeout=30)
+        assert json.loads(shown.stdout)["stopped"] == stopped, shown.stderr
+    # What a page quotes later, from the record alone.
+    assert "explicit installation Git checkout is unavailable" in updater._unfinished_text("/data", record, None)
+    updater._run_native_update(installation)
+    record = read_update(installation)
+    assert updater.healthy_done(record) and "stage_error" not in record
+    assert "stopped" not in updater.status_view(record)
+
+
+@pytest.mark.parametrize("raised, said", [
+    (KeyError("scope"), "KeyError: 'scope' (at "), (MemoryError(), "MemoryError (at "),
+    (KeyboardInterrupt(), "KeyboardInterrupt (at "), (SystemExit(3), "SystemExit: 3 (at "),
+], ids=lambda value: type(value).__name__ if isinstance(value, BaseException) else "")
+def test_whatever_stops_a_run_is_its_reason(update, monkeypatch, raised, said):
+    """#3529: an error of a kind nobody expected is kept too, and goes on unchanged."""
+    from claudlobby import git_update as updater
+    installation, _ = _notice_job(update, monkeypatch, 'record.update(phase="done")')
+    def stop(_installation):
+        raise raised
+    monkeypatch.setattr(updater, "_head", stop)
+    with pytest.raises(type(raised)) as caught:
+        updater._run_native_update(installation)
+    assert caught.value is raised
+    record = read_update(installation)
+    assert record["job_outcome"]["result"] == "unfinished"
+    assert record["stage_error"]["detail"].startswith(said)
+
+
+def test_an_error_that_cannot_be_read_never_costs_the_run_its_outcome(update, monkeypatch):
+    from claudlobby import git_update as updater
+    class Unreadable(Exception):
+        def __str__(self):
+            raise ValueError("no text")
+    installation, _ = _notice_job(update, monkeypatch, 'record.update(phase="done")')
+    def stop(_installation):
+        raise Unreadable()
+    monkeypatch.setattr(updater, "_head", stop)
+    with pytest.raises(Unreadable):
+        updater._run_native_update(installation)
+    record = read_update(installation)
+    assert record["job_outcome"]["result"] == "unfinished"
+    assert record["stage_error"] == {"stage": "restore", "detail": "Unreadable"}
+
+
+def test_a_finished_update_never_gets_a_reason_nothing_would_clear(update, monkeypatch):
+    """#3529: only the clean-up after a finished update failed, so its record still reads finished."""
+    from claudlobby import git_update as updater
+    installation, _ = _notice_job(update, monkeypatch, 'record.update(phase="done", health_errors={})')
+    def stop(_store):
+        raise UpdateError("candidate checkout has changed; leave its files intact")
+    monkeypatch.setattr(updater, "cleanup_candidate", stop)
+    with pytest.raises(UpdateError, match="candidate checkout has changed"):
+        updater._run_native_update(installation)
+    record = read_update(installation)
+    assert updater.healthy_done(record) and record["job_outcome"]["result"] == "unfinished"
+    assert "stage_error" not in record and "stopped" not in updater.status_view(record)
+
+
+def test_progress_says_why_the_last_run_stopped():
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record["job_dispatch"]["state"] = "finished"
+    record["job_outcome"] = record["runner_progress"]["outcome"] = {"attempt": 2, "at": 135, "result": "unfinished"}
+    record["runner_progress"].pop("wait")
+    assert _frame(record, "inactive")["stopped"] == (
+        "The update stopped during quiesce at 1970-01-01T00:02:15Z. That run kept no reason.")
+    record["stage_error"] = {"stage": "quiesce", "detail": "KeyError: 'scope' (at _head:1)"}
+    frame = _frame(record, "inactive")
+    assert "at 1970-01-01T00:02:15Z: KeyError: 'scope' (at _head:1)  Resolve the cause first" in updater._progress_text(frame)
+    # The installer's page gets the stage's name alone, as before.
+    assert "scope" not in json.dumps(updater._browser_status_v2(record, frame)) + updater.browser_status(record)
 
 
 def test_each_dispatch_starts_its_own_clock_and_drops_an_earlier_outcome(update, monkeypatch):
@@ -4772,7 +4893,7 @@ def test_progress_reader_refusal_resets_inactivity_without_claiming_forward_prog
     ending = _frame(record)
     assert ending["state"] == "resolving" and not ending["automatic"]
     monkeypatch.setattr(updater, "_epoch", lambda: 135)
-    updater._record_outcome(store, returned=False, entered=True)
+    updater._record_outcome(store, returned=False, entered=True, proven=True, failure=UpdateError("refused"))
     frame = _frame(record, "inactive")
     assert frame["state"] == "interrupted" and frame["stage_inactive_s"] == 15
     assert frame["last_progress_at"] == updater._utc(110) and frame["since_unit_s"] is None

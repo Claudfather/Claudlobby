@@ -1,0 +1,4 @@
+### Fixed — an update run that stops early keeps its reason (#3529)
+
+- A run of the updater's job that ends unfinished or refused saves why in the update record, whatever stopped it. An error between two stages used to leave only `unfinished`: launchd discards the job's stderr, so a Mac without an alert chat kept the reason nowhere. The reason is kept as `stage_error`, which older updaters and the installer already show, with the error, what caused it and where the updater was. It is redacted like the alert, and it names the home, installation and data folders by role. A failed stage's own reason stays, the next run clears it, and a finished update has none.
+- `host update status`, `--full`, `--progress` and `--watch` say in words where the update stopped, when and why, and give the command that goes on with it: `claudlobby host update continue`. The pages that show a failed start or a failed projects change quote the same reason.

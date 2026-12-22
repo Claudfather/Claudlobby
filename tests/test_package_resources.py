@@ -721,7 +721,7 @@ assert sys.argv[-5:]==['host','update','status','--full','--json']
 assert not any(name.startswith('claudlobby') for name in sys.modules)
 assert sys.flags.isolated and sys.flags.no_site
 with (root/'status-reads').open('a') as f:f.write(str(os.getpid())+'\\n')
-print(json.dumps({'read_only':True,'update':json.loads((root/'status.json').read_text())}))
+print(json.dumps({'read_only':True,'stopped':{'message':'an earlier run'},'update':json.loads((root/'status.json').read_text())}))
 """)
     main=installation.source/'claudlobby/__main__.py'
     main.write_text("""import os
