@@ -1,0 +1,40 @@
+{
+  "door": "GET /api/owner/connected/read/stream?cursor=NUMBER",
+  "about": "A line each time something is recorded, as server-sent events. It says that something changed, never what: read the part again. It starts after Last-Event-ID, else after `cursor`, else from now.",
+  "command_line": "None.",
+  "guesses": {},
+  "cases": {
+    "no-team-yet": {
+      "about": "A new computer: nothing has been set up or recorded yet. Asked with `once=1`, which sends one batch and closes. Without it the stream stays open, with a `: ping` when quiet.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/stream?once=1",
+      "status": 200,
+      "type": "text/event-stream; charset=utf-8",
+      "text": "retry: 3000\n\n: ping\n\n"
+    },
+    "a-team-at-work": {
+      "about": "Asked from cursor 120, with `once=1`. `id` is the cursor to come back with; a browser sends it by itself as Last-Event-ID.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/stream?cursor=120&once=1",
+      "status": 200,
+      "type": "text/event-stream; charset=utf-8",
+      "text": "retry: 3000\n\nid: 123\ndata: {\"rows\": [{\"ingest_seq\": 121, \"family\": \"metric_sample\", \"ingested_at\": \"2027-01-15T07:59:00.123456+00:00\"}, {\"ingest_seq\": 122, \"family\": \"metric_sample\", \"ingested_at\": \"2027-01-15T07:59:00.123456+00:00\"}, {\"ingest_seq\": 123, \"family\": \"metric_sample\", \"ingested_at\": \"2027-01-15T07:59:00.123456+00:00\"}], \"cursor\": 123}\n\n"
+    },
+    "coming-back": {
+      "about": "A browser that had `id` 122 lost the line and reconnects: Last-Event-ID wins over the older `cursor` in the address, so only what is new comes.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/stream?cursor=120&once=1, with Last-Event-ID: 122",
+      "status": 200,
+      "type": "text/event-stream; charset=utf-8",
+      "text": "retry: 3000\n\nid: 123\ndata: {\"rows\": [{\"ingest_seq\": 123, \"family\": \"metric_sample\", \"ingested_at\": \"2027-01-15T07:59:00.123456+00:00\"}], \"cursor\": 123}\n\n"
+    },
+    "the-records-are-slow": {
+      "about": "A `source` event in place of rows: the records can't be read now, and why. It comes once for each kind of failure, then only pings; after a good look it can come again. No event says that they can be read again: the next rows do. Nothing is lost.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/stream?cursor=123&once=1",
+      "status": 200,
+      "type": "text/event-stream; charset=utf-8",
+      "text": "retry: 3000\n\nevent: source\ndata: {\"state\": \"unreadable\", \"reason\": \"query_timeout\", \"remediation\": \"query timed out \\u2014 retry this read\"}\n\n"
+    }
+  }
+}

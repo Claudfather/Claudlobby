@@ -514,7 +514,7 @@ _compact_send_locked() {
         printf 'veto request_gone'; return 5
     fi
     why=$(_compact_markers_idle) || { printf 'veto markers:%s' "$why"; return 5; }
-    now_frame=$(bot_tmux "$TMUX_SOCKET" capture-pane -t "$TMUX_SESSION" -p 2>/dev/null) \
+    now_frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) \
         || { printf 'veto capture_failed'; return 5; }
     [ "$now_frame" = "$before" ] || { printf 'veto frame_changed'; return 5; }
     why=$(pane_compact_ready "$now_frame") || { printf 'veto screen:%s' "$why"; return 5; }
@@ -594,7 +594,7 @@ compact_tick() {
     esac
     why=$(_compact_markers_idle) || {
         echo "$(ts_iso) COMPACT — request $rid waits: $why" >> "$LOG"; return 0; }
-    frame=$(bot_tmux "$TMUX_SOCKET" capture-pane -t "$TMUX_SESSION" -p 2>/dev/null) || {
+    frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || {
         echo "$(ts_iso) COMPACT — request $rid waits: the pane could not be read" >> "$LOG"; return 0; }
     why=$(pane_compact_ready "$frame") || {
         echo "$(ts_iso) COMPACT — request $rid waits: screen $why" >> "$LOG"; return 0; }
@@ -686,7 +686,7 @@ _held_press_locked() {
     if compaction_lease_left "${FLEET_NAME:-}" "$BOT_NAME" >/dev/null 2>&1; then
         printf 'veto compacting'; return 5
     fi
-    frame=$(bot_tmux "$TMUX_SOCKET" capture-pane -t "$TMUX_SESSION" -p 2>/dev/null) \
+    frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) \
         || { printf 'veto capture_failed'; return 5; }
     out=$(held_later_match "$frame" "$before") || { printf 'veto box_%s' "$out"; return 5; }
     [ "$out" = "$verdict $id $sha" ] || { printf 'veto box_changed'; return 5; }
@@ -980,7 +980,7 @@ _limit_resume_event() {
 #   anything else                                     no keys, logged
 _limit_resume() {
     local reset="$1" name="$2" text="$3" pane v ustate vreset pointer menu=none rc=0
-    pane=$(bot_tmux "$TMUX_SOCKET" capture-pane -t "$TMUX_SESSION" -p 2>/dev/null) || pane=""
+    pane=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || pane=""
     v=$(usage_limit_read "$pane" "${_ul_hit:-$reset}")
     IFS=$'\t' read -r ustate vreset pointer _ <<< "$v"
     # Busy and held are read where classify_pane reads them, the last 10 lines:
@@ -1002,7 +1002,7 @@ _limit_resume() {
             fi
             menu=confirmed
             sleep "${KEEPALIVE_LIMIT_MENU_SETTLE_S:-2}"
-            pane=$(bot_tmux "$TMUX_SOCKET" capture-pane -t "$TMUX_SESSION" -p 2>/dev/null) || pane=""
+            pane=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || pane=""
             v=$(usage_limit_read "$pane" "${_ul_hit:-$reset}")
             IFS=$'\t' read -r ustate _ <<< "$v"
             if [ "$ustate" != limit ]; then
@@ -1077,7 +1077,7 @@ usage_limit_tick() {
 # marker. The pane is captured on every tick all the same, a busy one included,
 # because the input box is read on every tick (#2854, "The input box" below).
 _pane_read=0
-if pane_content=$(bot_tmux "$TMUX_SOCKET" capture-pane -t "=${TMUX_SESSION}:" -p 2>/dev/null); then
+if pane_content=$(pane_capture "$TMUX_SOCKET" "=${TMUX_SESSION}:" 2>/dev/null); then
     _pane_read=1
 else
     pane_content=""

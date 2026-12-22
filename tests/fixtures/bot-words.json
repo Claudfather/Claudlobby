@@ -5,6 +5,6 @@
     "reviewer": ["Reviewer", "Checks each piece of work on its own before the lead calls it done."]
   },
   "unknown_line": "A member of your team.",
-  "models": [["opus", "Claude Opus"], ["sonnet", "Claude Sonnet"], ["haiku", "Claude Haiku"]],
+  "models": [["mythos", "Claude Mythos"], ["fable", "Claude Fable"], ["opus", "Claude Opus"], ["sonnet", "Claude Sonnet"], ["haiku", "Claude Haiku"]],
   "model_default": "Claude"
 }

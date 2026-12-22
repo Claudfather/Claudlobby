@@ -255,6 +255,10 @@ def register_release_subparsers(sub, *, stdio_only=False):
     doctor.add_argument("--markdown", action="store_true", help="With --switches, render documentation tables")
     doctor.add_argument("--no-delivery", dest="delivery", action="store_false", default=True,
                         help="Skip repository delivery probes, reporting that evidence as unchecked")
+    doctor.add_argument("--live", action="store_true",
+                        help="Test each key the fleet declares with its provider now, naming the "
+                             "addresses first; without it doctor reads the last recorded key check "
+                             "and contacts no provider to test one")
     _route(hosts, "releases", "host.releases", "Verify installed releases and report selection")
     status = _route(hosts, "status", "host.status", "Inspect recorded state and passive cold-host prerequisites; no setup effects")
     status.set_defaults(func=_dispatch_host)
@@ -285,7 +289,7 @@ def register_release_subparsers(sub, *, stdio_only=False):
                       help="Pending Git render fingerprint; omit for committed output drift")
     diff.add_argument("--bot", metavar="BOT", help="Limit current drift to one declared bot")
 
-    migration = sub.add_parser("migration", help="Inspect migration evidence, convert memory or lessons, or migrate workstreams")
+    migration = sub.add_parser("migration", help="Inspect migration evidence or migrate workstreams")
     migrations = migration.add_subparsers(dest="migration_command", required=True)
     status = _route(migrations, "status", "migration.status", "Actual SQL version and recorded activation evidence")
     status.add_argument("--activation", metavar="ID", help="Inspect one named host activation")

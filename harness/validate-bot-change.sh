@@ -3329,7 +3329,7 @@ for _s in plane-daemon plane-view; do
     [ -f "$SW_HT/claudlobby-$_s.service" ] || r=no
     [ -f "$SW_HT/claudlobby-$_s.plist" ] || r=no
 done
-harness_check "  ...and the resident services: the ingest daemon and the operator plane" "$r"
+harness_check "  ...and the resident services: the ingest daemon and this computer's local reads" "$r"
 
 # The other half of the ruling: what STAYS off must be off for real. Before
 # this chunk `enroll: false` on a host timer had no code effect at all, so the

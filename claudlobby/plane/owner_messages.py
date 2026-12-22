@@ -30,12 +30,6 @@ from .owner_action_authorization import action_authorization
 from .owner_access import AccessDenied, OwnerMessageGrant, VerifiedReader
 
 
-# These selectors can turn an otherwise explicit operation into a generated
-# bot/timer call. Refuse even empty carriers; never clear or reinterpret them.
-_GENERATED_ENV = ("BOT_ID", "BOT_NAME", "BOT_DIR", "FLEET_ROOT", "FLEET_NAME",
-                  "CLAUDLOBBY_FLEET", "CLAUDLOBBY_ROOT", "CLAUDLOBBY_RELEASE_ID")
-
-
 class OwnerMessages:
     """Pin one installation; reauthorize every operation against host state.
 

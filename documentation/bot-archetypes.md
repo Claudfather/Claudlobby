@@ -172,7 +172,6 @@ Dedicated PR reviewer. Fast, thorough, runs on Sonnet to save cost.
 | Skill | Purpose |
 |-------|---------|
 | `/restart` | Graceful self-restart |
-| `/review-status` | Self-diagnostic |
 
 **Inherits from global:** `/review-work pr` (the core skill)
 

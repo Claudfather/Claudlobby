@@ -1,0 +1,59 @@
+{
+  "door": "GET /api/owner/connected/read/fleets",
+  "about": "The teams this computer has a record of, for a team picker.",
+  "command_line": "None. `claudlobby fleet list` comes nearest: it lists the teams in the saved configuration, not in the records.",
+  "guesses": {
+    "answer.data.default": "A choice for display: the team whose last message, sent or received, is newest. A tie, or no messages at all, goes by the alphabet. Nobody chose it.",
+    "answer.data.fleets[].bots": "Counts names seen in messages that no team file declares (`provisional`)."
+  },
+  "cases": {
+    "no-team-yet": {
+      "about": "A new computer: nothing has been set up or recorded yet.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/fleets",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": null,
+          "last_ingest_at": null
+        },
+        "data": {
+          "fleets": [],
+          "default": null
+        }
+      }
+    },
+    "a-team-at-work": {
+      "about": "The web-app team on an ordinary morning. The same records are behind every read's case of this name.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/fleets",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "fleets": [
+            {
+              "alias": "web-app",
+              "uid": "fleet_00000000000000000000000000000006",
+              "first_seen": "2027-01-12T08:00:00+00:00",
+              "last_seen": "2027-01-15T07:59:00.123456+00:00",
+              "bots": 3,
+              "provisional": 0,
+              "last_comm_at": "2027-01-15T07:58:00+00:00"
+            }
+          ],
+          "default": "web-app"
+        }
+      }
+    }
+  }
+}

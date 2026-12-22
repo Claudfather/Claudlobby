@@ -155,9 +155,8 @@ Never set `GSC_ALLOW_DESTRUCTIVE=true`, and never add a write tool to a bot's
    To reuse the GA4 service account, this is the *same* path as `GA4_SA_KEY_PATH`.
 6. **Attach the MCP** — add `google-search-console` to a bot's `mcp:` list, then
    the operator applies the reviewed change with `claudlobby host update apply FULL_COMMIT`
-   (see *Equipping a bot*). The first `uvx` run downloads the
-   package into the uv cache — warm it once (`uvx --from mcp-search-console==0.6.0
-   mcp-search-console --help`, or `claudlobby host cache warm`) so first bot use isn't slow.
+   (see *Equipping a bot*). Run `claudlobby host cache warm` once, so first bot use
+   isn't a cold download.
 7. **Verify the connection.** On first live use, run `list_properties` to confirm the
    SA sees the property, then a small `get_search_analytics` for the last 7 days on
    its `site_url`. A successful authenticated response is the proof — see gotchas on
@@ -256,9 +255,9 @@ low-CTR queries → `get_advanced_search_analytics` to see which page ranks for 
   `sc-domain:example.com` form (no scheme, no slash). A mismatch returns "not found"
   even when the SA has access.
 - **`uvx` / `uv` + Python required** (same prerequisite as `google-analytics`). The
-  host needs `uv` on PATH. The `npx` cache-warmer (`check-npx-cache.sh`) does **not**
-  cover uvx packages — pre-warm the uv cache separately so first bot start isn't a
-  cold download.
+  host needs `uv` on PATH. `claudlobby host cache warm` installs the package, as of
+  the fragment's `_resolve_as_of` date, into a copy under `state/mcp/uv/` that bots
+  start it from, so first bot start isn't a cold download.
 - **A freshly-verified property returns `200` but ~zero rows for 24–48h.** Search
   Console backfills a new property over a day or two. An authenticated `200` proves
   *access*; rows prove *data*, and the data lags. Access-proven ≠ data-yet — say so,

@@ -335,8 +335,8 @@ SWITCHES: tuple[Switch, ...] = (
         job="plane-view",
         requires_extra="plane-ui",
         plane=True,
-        what="the read-only operator plane on localhost (needs the [plane-ui] "
-             "extra; fronting it with Tailscale Serve stays yours)",
+        what="this computer's local reads: read-only JSON on localhost, no "
+             "page (needs the [plane-ui] extra)",
     ),
     Switch(
         key="plane-owner",
@@ -486,8 +486,8 @@ SWITCHES: tuple[Switch, ...] = (
                    "half of the check (is the package pinned?) is unconditional "
                    "and needs no flag",
         what="ask the real package manager whether each MCP fragment's declared "
-             "package resolves, by running the EXACT argv the fragment would "
-             "run — a missing one is a DEAD server that reports nothing (#1058)",
+             "package resolves, by downloading it — a missing one is a DEAD "
+             "server that reports nothing (#1058)",
     ),
     Switch(
         key="vault-sync",

@@ -243,7 +243,8 @@ def test_git_status_and_doctor_use_committed_fleet_not_authored_or_historical_se
                         checked.append(set(fleet.bots)) or doctor.DoctorReport())
     monkeypatch.setattr("claudlobby.commands._helpers._load_env", lambda *args: None)
     diagnosed = host_doctor.dispatch(SimpleNamespace(root=root, fleet=None, seed=False,
-                                      markdown=False, switches=False, delivery=False))
+                                      markdown=False, switches=False, delivery=False,
+                                      live=False))
     assert checked == [{"manager", "worker"}]
     assert diagnosed.release_id is None and diagnosed.data["config_fingerprint"] == snapshot["fingerprint"]
     assert diagnosed.data["running_source_revision"] is None
