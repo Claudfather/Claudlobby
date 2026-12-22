@@ -199,8 +199,8 @@ If System tools stopped after writing one unit file, the next System tools
 proposal reads the relay as `partial` and writes only the missing file. A file
 is written under a temporary `.claudlobby-*` name and then linked to its own
 name. If System tools stopped between the two, the file has a second name. The
-next proposal also reads that as `partial`, removes the temporary name and
-keeps the file. If the
+next proposal also reads that as `partial`; once it is approved, the run removes
+the temporary name and keeps the file. If the
 files were written but never loaded, the next run reloads the manager before it
 enables the socket. A unit file that is not exactly the one System tools writes
 is never completed or replaced (`relay_custom`).
@@ -213,7 +213,9 @@ the second check pass. `start` never reloads, so what starts is what the second
 check saw; the running relay is then checked once more. If enabling, the second
 reload or the second check fails, the run disables the socket again (`disable
 --no-reload`), so the next boot does not start what was not proved. If that
-fails too, the code is `relay_left_enabled`: remove the relay by hand, as below.
+fails too, the code is `relay_left_enabled`: the socket may still be enabled, so
+remove the relay by hand, as below. A run killed at that moment can also leave it
+enabled; the next System tools run checks it again.
 
 To remove the relay by hand: `systemctl disable --now
 claudlobby-owner-relay-<uid>.socket claudlobby-owner-relay-<uid>.service`,
@@ -233,15 +235,17 @@ daemon does not stop the earlier request's route from being recognised. Status
 reports the observation as `reconciled`. The readiness probe's `uncertain` also
 leaves out a reconciled receipt. It cannot see a restart, so an earlier request
 that no longer blocks anything still reads as uncertain there until a later
-request observes its route.
+request observes its exact route, which may never happen. A System tools run
+stopped by hand also stays uncertain there.
 
 While System tools or an index refresh runs, its status may carry
 `last_activity_at`: when apt last changed a file it writes as it works. It is a
 time only, taken from file dates; package output is still discarded. A package's
 own script can be silent for long, so an old time does not prove a stuck
-install, and the field is absent when nothing is known. A run stopped by hand
-(`systemctl stop`) no longer holds back the next one by itself; packages it left
-half installed still do (`package_intervention_required`).
+install, and the field is absent when nothing is known. A run that had begun
+and was stopped by hand (`systemctl stop`) no longer holds back the next one by
+itself; packages it left half installed still do
+(`package_intervention_required`), and so does a half-made team account.
 
 First activation preserves only validated private owner authority files. It
 attests its newly initialized recorder with the existing source-binding owner
