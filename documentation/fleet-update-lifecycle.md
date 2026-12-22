@@ -769,7 +769,7 @@ Every step is announced in `state/reload-fleet.log` before it runs (`reload-flee
 
 Activation is consolidated in `claudlobby/_runtime_scripts/keepalive.sh`: on its next idle-classification tick (each watchdog pass), if `data/.reload-pending` exists, keepalive sends `/reload-plugins` then `/reload-skills` and clears the marker. A bot mid-task is never interrupted by *this* path, and there's no separate broadcaster racing the idle check. Convergence lag is bounded by the keepalive tick interval (on the order of a minute), which is immaterial for a daily reload.
 
-> **The idle gate does not cover composed skill symlinks.** A Git configuration update that replaces a skill's copy makes it visible on demand immediately, even while a bot is busy. This timer no longer writes those files.
+> **The idle gate does not cover composed skill symlinks or copies.** A Git configuration update that replaces a skill's copy makes it visible on demand immediately, even while a bot is busy. This timer no longer writes those files.
 >
 > The idle gate covers the plugin-cache refresh. Whether `/reload-skills` is required for another purpose has not been established.
 

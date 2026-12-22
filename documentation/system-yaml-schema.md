@@ -390,13 +390,13 @@ preserved. Currently ships:
 |---|---|---|
 | `PreToolUse` | `claudlobby/_runtime_scripts/bot-vitals.sh` | always active |
 | `PreToolUse` | `claudlobby/_runtime_scripts/gh-mention-guard.sh` | always active, for the GitHub server's tools (`mcp__.*github.*__.*`) — rewrites `@handle` out of their text (#1019); a bot's `tools/gh` wrapper does the same for `gh` |
-| `PreToolUse` (`Bash`) | `claudlobby/_runtime_scripts/vault-git-guard.sh` | refuses a command that rewrites git state inside the bot's vault |
+| `PreToolUse` (`Bash`) | `claudlobby/_runtime_scripts/vault-git-guard.sh` | refuses listed git commands that move HEAD or refs (checkout, rebase, reset, merge, a pull without `--ff-only` and others) inside the bot's vault |
 | `PreToolUse` (`Bash`) | `claudlobby/_runtime_scripts/credential-echo-guard.sh` | refuses some command forms that would print a credential held in the environment |
-| `PreToolUse` (`Bash`) | `claudlobby/_runtime_scripts/signal-guard.sh` | refuses `pkill`, `killall` and some `kill` forms aimed at processes the bot did not start |
+| `PreToolUse` (`Bash`) | `claudlobby/_runtime_scripts/signal-guard.sh` | refuses `pkill` and `killall` outright, and a `kill` whose pid is not visibly the caller's own |
 | `PostToolUse` | `claudlobby/_runtime_scripts/bot-vitals.sh` | always active |
 | `PostToolUse` (Telegram reply) | `claudlobby/_runtime_scripts/plane-telegram-out.sh` | records the reply |
 | `UserPromptSubmit` | `claudlobby/_runtime_scripts/plane-telegram-in.sh`, `plane-dispatch-in.sh`, `turn-marker.sh` | records what arrived and when |
-| `Stop` | `claudlobby/_runtime_scripts/plane-rc-relay-out.sh`, `usage-limit-hook.sh`, `turn-marker.sh` | records a relayed answer, usage-limit stops and the turn's end |
+| `Stop` | `claudlobby/_runtime_scripts/plane-rc-relay-out.sh`, `usage-limit-hook.sh`, `turn-marker.sh` | records a relayed answer and the turn's end; clears an earlier usage-limit record once newer input has arrived |
 | `StopFailure` | `claudlobby/_runtime_scripts/usage-limit-hook.sh`, `turn-marker.sh` | records a usage-limit stop and the turn's end |
 
 A fleet disables the whole category, the three guard hooks included, with `system_defaults: { hooks: false }`
