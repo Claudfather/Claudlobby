@@ -635,8 +635,11 @@ svc_bot_native_session() (
     fi
     text=$(pane_capture "$expected" "$session" -S -80) || return 3
     region=$(pane_input_region "$text")
+    # A hint in the empty box (the one after a refused Claude sign-in says "Once fixed, send a
+    # message") is not the bare prompt pane_is_idle looks for. The box is empty all the same
+    # (pane_is_held), so the bot's own record that no turn is open settles it.
     if [ -n "$region" ] && ! pane_is_busy "$text" && ! pane_is_menu "$text" \
-            && pane_is_idle "$text" && ! pane_is_held "$text" \
+            && { pane_is_idle "$text" || [ ! -e "$bot_dir/data/.turn-open" ]; } && ! pane_is_held "$text" \
             && [[ "$text" != *'Press up to edit queued messages'* ]]; then
         idle=idle
     fi
