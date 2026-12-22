@@ -5129,14 +5129,23 @@ def test_a_hanging_unattended_finish_is_cut_off_and_the_page_sends_once(setup_au
     and before the record, the page finds the request by its derived id and sends nothing. Cut off while the
     native transport child runs (its own session, so the exit leaves it), that child may still finish the
     paste; the request was committed with its transport unrecorded, so the page finds it by the same id,
-    records ``unknown`` (``send_uncertain``) and sends nothing."""
-    import os, signal, subprocess, sys, time
+    records ``unknown`` (``send_uncertain``) and sends nothing.
+
+    The half second runs from the moment the send hangs: counted from the start of the finish, a slow computer
+    could spend it before the send, or before the permission that comes first was recorded."""
+    import os, signal, subprocess, sys, threading, time
     from claudlobby.commands import host_owner_setup as guide
     from claudlobby.commands.host_owner_setup import _keep, card_status, goal_request_id
     engine, grant, request, record = marked_setup(setup_authority, monkeypatch)
     access = setup_authority[1]
     _keep(access, grant, {"starter": "computer"}, key="finish")
     sent, landed = tmp_path / "sent", tmp_path / "landed"
+    hanging = threading.Event()
+
+    class FromTheHang(threading.Timer):
+        def run(self):
+            hanging.wait()
+            super().run()
 
     class Hanging(FakeCard):
         def send(self, alias, request_id, text, check):
@@ -5153,10 +5162,12 @@ def test_a_hanging_unattended_finish_is_cut_off_and_the_page_sends_once(setup_au
                          "pending.write_text('pasted'); pending.replace(receipt)")
                 subprocess.Popen([sys.executable, "-I", "-c", paste, str(landed)],
                                  stdin=subprocess.DEVNULL, start_new_session=True)  # As the transport's _run.
+            hanging.set()
             time.sleep(60)  # A send that never returns.
 
     monkeypatch.setattr(guide, "_CardEffects", lambda *_: Hanging(access))
     monkeypatch.setattr(guide, "UNATTENDED_FINISH_DEADLINE_S", 0.5)
+    monkeypatch.setattr(guide, "threading", SimpleNamespace(Timer=FromTheHang))
     pid = os.fork()
     if pid == 0:  # The waiter's exec of the finish, with no terminal.
         code = 0

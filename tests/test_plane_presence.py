@@ -17,6 +17,8 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 from tests.plane_setup import initialize_plane
 
 from claudlobby.plane.presence import (
@@ -66,6 +68,32 @@ def test_dead_session_is_down_even_with_a_fresh_busy_heartbeat():
     r = _one([_hb(BOT, "BUSY", age_s=2)], [_pane("f", "erlich", "down")])
     assert r.presence == "down"
     assert r.marker_age_s is None    # a down bot has no live activity age
+
+
+RECORDED = {"state": "recorded", "since": "2026-09-02T11:00:00Z", "by": "operator"}
+UNREADABLE = {"state": "unknown", "since": None, "by": None}
+
+
+@pytest.mark.parametrize("live, stop, presence", [
+    ("down", RECORDED, "stopped"), ("down", UNREADABLE, "unknown"), ("down", None, "down"),
+    ("up", RECORDED, "idle")])  # a live session is never explained away by a record
+def test_a_dead_session_reads_by_its_stop_record(live, stop, presence):
+    (r,) = derive_presence([_hb(BOT, "IDLE")], [_pane("f", "erlich", live)], now=NOW,
+                           stops={BOT: stop} if stop else {})
+    assert (r.presence, r.live) == (presence, live)
+    assert (r.stopped_since, r.stopped_by) == (
+        (stop["since"], stop["by"]) if presence == "stopped" else (None, None))
+
+
+@pytest.mark.parametrize("heartbeat, live, presence", [
+    ([_hb(BOT, "IDLE")], "up", "signed_out"), ([_hb(BOT, "UNKNOWN")], "up", "signed_out"),
+    ([_hb(BOT, "BUSY")], "up", "signed_out"), ([_hb(BOT, "IDLE", age_s=900)], "up", "signed_out"),
+    ([], "up", "signed_out"), ([], "sampling", "signed_out"), ([_hb(BOT, "IDLE")], "down", "down")])
+def test_a_refused_sign_in_is_said_of_every_bot_that_is_not_down(heartbeat, live, presence):
+    (r,) = derive_presence(heartbeat, [_pane("f", "erlich", live)], now=NOW,
+                           signed_out={BOT: {"since": "2026-09-02T11:00:00Z"}})
+    assert (r.presence, r.signed_out_since) == (
+        presence, "2026-09-02T11:00:00Z" if presence == "signed_out" else None)
 
 
 def test_a_quiet_recording_is_stale_not_its_last_guess():
@@ -181,6 +209,63 @@ def test_presence_endpoint_joins_both_halves(tmp_path):
     assert bots[BOT]["presence"] == "working"
     assert body["data"]["counts"]["working"] == 1
     assert body["data"]["sampler_available"] is True
+
+
+def test_the_reads_tell_a_stopped_bot_from_a_crashed_one(tmp_path, monkeypatch):
+    """Over real bot folders: the reads that count bots agree on which were stopped on purpose."""
+    from claudlobby.stop_record import clear_stop, write_stop
+    from fastapi.testclient import TestClient
+    from claudlobby.plane.emit_api import emit_batch
+    from claudlobby.plane.view import create_app
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    root = tmp_path / "root"
+    initialize_plane(root)
+    names = ("crashed", "damaged", "half", "refused", "restarted", "stopped")  # half: recorded, and its unit still installed
+    for name in names:
+        bot = root / "local/f/runtime/bots" / name
+        (bot / "data").mkdir(parents=True)
+        (bot / "bot.conf").write_text(f"BOT_SERVICE=com.f.{name}\n")
+    bots = root / "local/f/runtime/bots"
+    record = write_stop(bots / "stopped", by="bot:f/lead", reason="private words", request_id="r-1")
+    for name in ("half", "restarted"):
+        write_stop(bots / name, by="bot:f/lead", reason=None, request_id="r-2")
+    clear_stop(bots / "restarted")  # what a start does; it crashed afterwards
+    for unit in (".config/systemd/user/com.f.half.service", "Library/LaunchAgents/com.f.half.plist"):
+        (tmp_path / "home" / unit).parent.mkdir(parents=True)
+        (tmp_path / "home" / unit).write_text("unit\n")
+    (bots / "refused/data/.signed-out").write_text("1791578400\n")
+    (bots / "damaged/data/.stopped").write_text("{" * 5000)
+    emit_batch(root, [{"event_type": "metric_sample", "emitter": "keepalive", "fleet": "f", "payload": {
+        "subject_kind": "bot_instance", "subject": f"bot:f/{name}", "metric": "bot.heartbeat",
+        "value": {"state": "IDLE"}}} for name in names])
+
+    class _Sampler:
+        available = True
+
+        def snapshot(self):
+            return {"panes": [_pane("f", name, "up" if name == "refused" else "down") for name in names], "sampler_running": True}
+
+        def start(self):
+            pass
+
+        async def stop(self):
+            pass
+
+    client = TestClient(create_app(root, sampler=_Sampler(), package=source_package()))
+    data = client.get("/api/presence?fleet=f").json()["data"]
+    assert [(b["alias"], b["presence"], b["signed_out_since"]) for b in data["bots"] if b["signed_out_since"]] == [
+        ("bot:f/refused", "signed_out", "2026-10-09T20:40:00Z")]
+    assert {b["alias"].split("/")[1]: (b["presence"], b["stopped_since"], b["stopped_by"]) for b in data["bots"]
+            if b["live"] == "down"} == {
+        "crashed": ("down", None, None), "damaged": ("unknown", None, None),
+        "half": ("down", None, None), "restarted": ("down", None, None),
+        "stopped": ("stopped", record["stopped_at"], "bot:f/lead")}
+    (row,) = client.get("/api/overview").json()["data"]["fleets"]
+    assert row["presence"]["counts"] == data["counts"]
+    assert data["counts"]["signed_out"] == 1
+    assert (data["counts"]["stopped"], data["counts"]["down"], data["counts"]["unknown"]) == (1, 3, 1)
+    assert sum(data["counts"].values()) == len(names) and "private words" not in str(data)
 
 
 def test_stale_horizon_follows_the_keepalive_active_window(tmp_path,

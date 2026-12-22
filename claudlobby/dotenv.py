@@ -4,6 +4,7 @@ Hand-rolled because the .env files claudlobby reads are simple shell-style
 files, not the full POSIX env-var grammar. Helpers:
 
   - read(path)               → parse to dict, strips `export ` prefix and quotes
+  - written(path)            → each name's last line as the file holds it
   - format_file(header, vars) → render `export VAR=<quoted>` lines for writing
   - _write_config(...)       → the one private writer: 0600 temp file, fsync,
                                atomic replace (shared with fleet setup); the
@@ -65,6 +66,23 @@ def read(path: Path) -> dict[str, str]:
                     v = v[1:-1]
         if k:
             out[k] = v
+    return out
+
+
+def written(path: Path) -> dict[str, str]:
+    """Each name's last line exactly as the file holds it, by the name
+    :func:`read` gives the line. Lines are split at newlines alone and nothing
+    is stripped, so a carriage return, a non-breaking space or a space after
+    ``=``, which a shell keeps, is still there. Returns {} if the file
+    doesn't exist."""
+    if not path.is_file():
+        return {}
+    out: dict[str, str] = {}
+    for line in path.read_bytes().decode().split("\n"):
+        name = line.split("=", 1)[0].strip()
+        name = name[len("export ") :].strip() if name.startswith("export ") else name
+        if "=" in line and name and not name.startswith("#"):
+            out[name] = line
     return out
 
 

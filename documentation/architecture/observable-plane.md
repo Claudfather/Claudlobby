@@ -80,8 +80,9 @@ counts the provisional ones. Session uids are transcript-stable
 pairing and the separately approved per-fleet action grants. It does not
 authenticate a browser. A paired person reads or acts only through a session that
 the website's signed statement opens
-([connected read sessions](owner-connected-read.md)); the current runtime view is
-unchanged. This is bounded owner-access work, not permission to expose Plane.
+([connected read sessions](owner-connected-read.md)). `plane view` does not use it;
+`host owner serve` ([below](#private-socket-owner-server-and-source-binding)) and the
+opt-in `plane-owner` job do. This is bounded owner-access work, not permission to expose Plane.
 Remote reads pass the owner server's identity gate (see "Private-socket owner
 server and source binding" below), and the raw `--host` bind is tracked in #1670.
 
@@ -478,8 +479,12 @@ phase and recheck socket availability before starting its replacement. Startup
 still repeats socket ownership and liveness checks.
 
 The composed systemd service uses `Restart=always`; launchd uses `KeepAlive`.
-Logs use the normal service journal or `state/plane-owner.log`. Disarm with
-`enroll: false` followed by plan/diff/activation; activation retires the owned unit.
+Logs use the normal service journal or `state/plane-owner.log`. To stop it,
+run `claudlobby host supervision stop --host-job plane-owner`, which stops the
+unit and removes its installed definition. An ordinary `host update apply` does
+not install it again, although the host policy still says `enroll: true`.
+Setting `enroll: false` is not the way to stop it: a Git update currently refuses
+to remove an existing native consumer.
 Messages, task nudges and feedback from the supervised owner require the exact
 selected sealed runtime, saved owner-unit definition, verified native enrollment
 and positive caller ancestry in that unit. Matching environment values alone
@@ -1152,8 +1157,9 @@ Ordinary-message version-1 requests and viewer-hash inputs are unchanged; its
 response marks the same manager as lead. Revoking either action grant does not
 change the other capability.
 A read session alone grants neither action; no HTTP path registers an actor or
-authors a grant. Feedback has its own capability below; replies and permission
-decisions remain unsupported.
+authors a grant. Feedback has its own capability below; replies remain
+unsupported, and both carriers refuse permission decisions
+([where a permission is answered](task-permissions.md#where-a-permission-is-answered)).
 
 Nudge metadata has exactly `version: 2`, `kind: "nudge"`, canonical
 `request_id`, `scope`, `submitted_at`, `semantic_sha256`, and `target` containing

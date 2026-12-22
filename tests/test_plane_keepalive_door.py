@@ -24,8 +24,8 @@ from pathlib import Path
 import pytest
 
 from claudlobby.plane.db import db_path
-from claudlobby.plane.daemon import PlaneDaemon
 from claudlobby.plane.emit_api import emit_batch
+from tests.conftest import replay_staged
 from tests.fixtures.native_admission import admit_watchdog_fixture
 
 REPO = Path(__file__).resolve().parent.parent
@@ -110,7 +110,7 @@ def _tick(libdir: Path, bot: Path, env: dict):
 
 
 def _samples(root: Path):
-    _replay_pending(root)
+    replay_staged(root)
     db = db_path(root)
     if not db.is_file():
         return []
@@ -124,18 +124,6 @@ def _samples(root: Path):
         return []          # db mid-creation by the background emit
     finally:
         conn.close()
-
-
-def _replay_pending(root: Path) -> None:
-    """Use the daemon's existing raw replay owner before committed-row reads."""
-    if not list((root / "state/plane/staged").glob("*.batch")):
-        return
-    daemon = PlaneDaemon(root)
-    try:
-        report = daemon._replay_staged()
-        assert not report.error and not report.quarantined and not report.spooled, report
-    finally:
-        daemon.writer.close()
 
 
 def _wait_samples(root: Path, n: int = 1, timeout: float = 20.0):

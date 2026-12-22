@@ -23,7 +23,7 @@ from claudlobby.plane.schema_state import (
 
 def test_absent_database_requires_explicit_initialization(tmp_path):
     root = tmp_path / "not-created"
-    with pytest.raises(PendingMigrationError, match="explicit migration apply"):
+    with pytest.raises(PendingMigrationError, match="only the first managed set-up or a backup restore"):
         preflight_schema(root)
     assert not root.exists()
     # A path that exists but cannot hold SQLite is an infrastructure fault,
@@ -114,14 +114,14 @@ def test_diagnostic_doors_refuse_pending_schema_without_advancing_it(tmp_path, m
     with pytest.raises(CommandFailure) as status_error:
         plane_status.dispatch(SimpleNamespace(root=tmp_path, fleet=None, seed=False))
     assert status_error.value.error.code == "migration_required"
-    assert "explicit migration apply" in status_error.value.error.message
+    assert "no command migrates an existing database" in status_error.value.error.message
     assert path.read_bytes() == before
     assert plane.cmd_plane_doctor(SimpleNamespace(root=tmp_path, fleet=None, seed=False)) == 7
     assert "explicit Plane migration is required" in capsys.readouterr().err
     with pytest.raises(CommandFailure) as registry_error:
         plane_registry.dispatch(SimpleNamespace(root=tmp_path, fleet=None, seed=False))
     assert registry_error.value.error.code == "migration_required"
-    assert "explicit migration apply" in registry_error.value.error.message
+    assert "no command migrates an existing database" in registry_error.value.error.message
     assert path.read_bytes() == before
     assert [item.name for item in path.parent.iterdir()] == ["plane.db"]
 
