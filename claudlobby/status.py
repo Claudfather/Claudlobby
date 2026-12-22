@@ -30,7 +30,7 @@ from .config import FleetConfig
 from .plane.presence import derive_presence
 from .paths import Paths, tmux_socket_for_bot
 from .claude_signin import signed_out
-from .stop_record import read_stop, unit_installed
+from .stop_record import read_stop, stop_evidence, unit_installed
 from .task_work_queries import CurrentWork, read_fleet_work
 from .uptime import _fmt_duration
 
@@ -576,7 +576,9 @@ def collect_fleet_status(
             else bool(label) and not unit_installed(label, system=platform.system()))
         if unenrolled:
             record = read_stop(bot_dir)
-            if record is not None:
+            if stop_evidence(bot_dir.resolve())[0] == "unknown":
+                bs.state = "unknown"  # a damaged record is neither a stop nor a crash
+            elif record is not None:
                 bs.state = "stopped"
                 bs.stopped_since, bs.stopped_by, bs.stop_reason = (
                     value if isinstance(value, str) else None
