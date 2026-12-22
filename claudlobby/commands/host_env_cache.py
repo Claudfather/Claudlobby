@@ -2,12 +2,45 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
+import time
 from pathlib import Path
 
 from ..command_result import CommandFailure, CommandOutput
 
 
-def dispatch(args) -> CommandOutput:
+def daily_download(root: Path, fleet: str) -> Path:
+    """What a fleet's ``connector-copies`` job is at, while it runs: its pid,
+    when it began, and the package it is installing. fleet-pulse reports one
+    that a day later is still at the same package, and `host doctor` names it."""
+    return root / "state/connector-copies.inflight" / fleet
+
+
+@contextlib.contextmanager
+def _recorded(root: Path, fleet: str):
+    """Keep `daily_download`'s record while the job runs; yields the step to call."""
+    record = daily_download(root, fleet)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    began = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    try:
+        yield lambda label: record.write_text(f"pid={os.getpid()}\nstarted={began}\nstep={label}\n")
+    finally:
+        record.unlink(missing_ok=True)
+
+
+def tick(args) -> int:
+    """The daily ``connector-copies`` job for one fleet: `host cache warm`, and
+    its lines in the job's log. A job of its own, so a download that never ends
+    holds up neither the daily reload nor an update."""
+    from ..command_result import execute
+
+    args.fleet, args.seed, args.dry_run = args.tick_fleet, None, False
+    args.public_command = "host.cache.warm"
+    return execute("host.cache.warm", lambda: dispatch(args, daily=True), json_output=False)
+
+
+def dispatch(args, *, daily: bool = False) -> CommandOutput:
     from ..context import load_context, resolve_paths
 
     try:
@@ -32,7 +65,8 @@ def dispatch(args) -> CommandOutput:
 
         context = load_context(paths)
         summary: dict = {}
-        rc = cmd_warm_cache(args, paths=paths, fleet=context.fleet, summary=summary)
+        with _recorded(paths.root, args.fleet) if daily else contextlib.nullcontext() as step:
+            rc = cmd_warm_cache(args, paths=paths, fleet=context.fleet, summary=summary, step=step)
         if rc:
             raise CommandFailure("unavailable", "MCP cache warm did not complete for every package",
                                  data=summary)

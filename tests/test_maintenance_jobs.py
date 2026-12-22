@@ -201,12 +201,10 @@ class TestFleetMemoryCheck:
         assert "memory_high" not in _events(root)
 
 
-class TestReloadFleetDownloads:
-    """After the refresh and the marks, outside the reload lock: what the bots'
-    MCP servers start from is checked, and what is missing is downloaded, every
-    day and best effort."""
+class TestReloadFleetRefreshesOnlyPlugins:
+    """What the bots' MCP servers start from is another job's (`connector-copies`)."""
 
-    def _harness(self, tmp_path, npx_rc, plugins=("somepkg@Somewhere",)):
+    def _harness(self, tmp_path, plugins=("somepkg@Somewhere",)):
         root = tmp_path / "root"
         libdir = root / "lib"
         libdir.mkdir(parents=True)
@@ -216,24 +214,10 @@ class TestReloadFleetDownloads:
             with open(os.path.join(LIB, script)) as f:
                 content = f.read()
             _write_exec(str(libdir / script), content)
-        _write_exec(
-            str(libdir / "check-npx-cache.sh"),
-            f'#!/bin/bash\necho "check-npx-cache $*" >> "$CALL_LOG"\nexit {npx_rc}\n',
-        )
         bindir = tmp_path / "bin"
         bindir.mkdir()
         _write_exec(str(bindir / "claude"), '#!/bin/bash\necho "claude $*" >> "$CALL_LOG"\nexit 0\n')
-        # The warm says whether it could take the reload lock itself.
-        _write_exec(
-            str(bindir / "claudlobby"),
-            '#!/bin/bash\necho "claudlobby $*" >> "$CALL_LOG"\n'
-            'case "$*" in *"cache warm"*) python3 - "$CLAUDLOBBY_ROOT/state/reload-fleet.lock" >> "$CALL_LOG" <<\'PY\'\n'
-            'import fcntl, sys\n'
-            'try: fcntl.flock(open(sys.argv[1], "a"), fcntl.LOCK_EX | fcntl.LOCK_NB); print("reload lock free")\n'
-            'except BlockingIOError: print("reload lock held")\n'
-            'PY\n'
-            'exit "${WARM_RC:-0}" ;; esac\nexit 0\n',
-        )
+        _write_exec(str(bindir / "claudlobby"), '#!/bin/bash\necho "claudlobby $*" >> "$CALL_LOG"\nexit 1\n')
         # Plugin scope is supplied by the selected plan, not bot.conf.
         bot = root / "runtime" / "bots" / "tbot"
         bot.mkdir(parents=True)
@@ -266,32 +250,17 @@ class TestReloadFleetDownloads:
         log = tmp_path / "calls.log"
         return log.read_text() if log.exists() else ""
 
-    def test_the_check_comes_after_the_refresh_and_downloads_nothing_when_it_passes(self, tmp_path):
-        root, env, plugins = self._harness(tmp_path, npx_rc=0)
+    def test_a_reload_downloads_nothing_for_the_mcp_servers(self, tmp_path):
+        root, env, plugins = self._harness(tmp_path)
         self._run_reload(root, env, plugins)
         calls = self._calls(tmp_path)
-        assert calls.index("claude plugin update") < calls.index("check-npx-cache --fleet test")
-        assert "host cache warm" not in calls
-
-    def test_what_is_missing_is_downloaded_every_day_outside_the_lock(self, tmp_path):
-        root, env, plugins = self._harness(tmp_path, npx_rc=1)
-        self._run_reload(root, env, plugins)
-        self._run_reload(root, env, plugins)
-        calls = self._calls(tmp_path)
-        assert calls.count("--fleet test host cache warm\n") == 2
-        assert calls.count("reload lock free") == 2 and "reload lock held" not in calls
-
-    def test_a_warm_that_fails_leaves_the_refresh_done(self, tmp_path):
-        root, env, plugins = self._harness(tmp_path, npx_rc=1)
-        self._run_reload(root, {**env, "WARM_RC": "1"}, plugins)
+        assert "claude plugin update" in calls and "claudlobby" not in calls
         log = (root / "state/reload-fleet.log").read_text()
-        assert "plugin refresh OK" in log and "host cache warm did not finish" in log
-        assert "reload_failed" not in log
+        assert "plugin refresh OK" in log and "MCP" not in log
         assert not list((root / "state/reload-fleet.inflight").iterdir())
 
     def test_selected_plugin_arguments_stay_separate(self, tmp_path):
-        root, env, plugins = self._harness(tmp_path, npx_rc=0,
-                                            plugins=("alpha@Src", "beta@Src"))
+        root, env, plugins = self._harness(tmp_path, plugins=("alpha@Src", "beta@Src"))
         self._run_reload(root, env, plugins)
         calls = self._calls(tmp_path)
         assert "claude plugin update --scope user alpha@Src" in calls
@@ -439,7 +408,6 @@ class TestReloadFailureReasonIsTheRealError:
         for script in ("reload-fleet.sh", "lib-common.sh", "supervisor.sh", "cli-context.sh"):
             with open(os.path.join(LIB, script)) as f:
                 _write_exec(str(libdir / script), f.read())
-        _write_exec(str(libdir / "check-npx-cache.sh"), "#!/bin/bash\nexit 0\n")
         _write_exec(str(libdir / "tg-post.sh"), TG_STUB)
         bindir = tmp_path / "bin"
         bindir.mkdir()

@@ -145,6 +145,8 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # through emit_failure_alert once for the start, after the bot is up. A
     # failed update in the daily reload is reload_failed.
     "plugin_update_failed": "critical",
+    # #3399: a daily connector download still at one package a day later.
+    "connector_copies_stuck": "critical",
     "restart_failed": "critical",
     "rc_timeout": "critical",
     # #2423: Claude Code skipped the bot's Telegram channel at connect (the
