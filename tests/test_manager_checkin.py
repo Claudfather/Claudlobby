@@ -1326,15 +1326,6 @@ def _quiet_tick(tmp_path: Path, scratch_plane_env, *args) -> tuple[str, list[str
             _log(tmp_path).rstrip("\n").splitlines())
 
 
-def _beat(tmp_path: Path, n: int) -> str:
-    """A beat that fired NOW and whose check-in recorded its decision."""
-    from tests.plane_fixtures import _checkin_decision, _checkin_triggered
-    _checkin_triggered(tmp_path, datetime.now(timezone.utc).isoformat())
-    ck = _checkin_decision(tmp_path, n)
-    time.sleep(1.1)       # --min-gap-s 0 still holds a beat stamped in this same second
-    return ck
-
-
 @pytest.mark.harness
 def test_end_to_end_a_quiet_fleet_skips_and_a_new_report_fires(tmp_path, *, scratch_plane_env):
     """#3070. Observe actual Enter submissions and committed rows across six ticks."""
@@ -1407,7 +1398,7 @@ def test_end_to_end_a_quiet_fleet_skips_and_a_new_report_fires(tmp_path, *, scra
 
 
 def test_end_to_end_a_beat_with_no_decision_or_past_the_ceiling_fires(tmp_path, *, scratch_plane_env):
-    from tests.plane_fixtures import _checkin_triggered, _receipt_history
+    from tests.plane_fixtures import _checkin_decision, _checkin_triggered, _receipt_history
     _real_plane(tmp_path)
     _receipt_history(tmp_path)
     _checkin_triggered(tmp_path, datetime.now(timezone.utc).isoformat())
@@ -1415,7 +1406,10 @@ def test_end_to_end_a_beat_with_no_decision_or_past_the_ceiling_fires(tmp_path, 
     sent, _rows, log = _quiet_tick(tmp_path, scratch_plane_env)
     assert sent == "mgr\t/checkin"
     assert log[-2].endswith("FIRE f/mgr -- the last beat has no check-in decision recorded after it")
-    _beat(tmp_path, 2)
+    # A beat that fired NOW and whose check-in recorded its decision.
+    _checkin_triggered(tmp_path, datetime.now(timezone.utc).isoformat())
+    _checkin_decision(tmp_path, 2)
+    time.sleep(1.1)       # --min-gap-s 0 still holds a beat stamped in this same second
     sent, _rows, log = _quiet_tick(tmp_path, scratch_plane_env, "--max-quiet-s", "1")
     assert sent == "mgr\t/checkin"
     assert "at or past the 1s ceiling" in log[-2]
