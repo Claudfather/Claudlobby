@@ -47,8 +47,8 @@ so the old key stays until the new one is in place. Writers take turns on an emp
 (`last_check`), which runs right before the rename and stops it by raising.
 
 Use these functions for any code that changes a `.env` file. `tests/test_env_writer.py` lists every
-function that may write one. Claude's sign-in adds its own line, in the same form, to a file that
-has none.
+function that may write one. Claude's sign-in is saved through
+`set_key` too, the first one and one that takes its place.
 
 ## Who reads it
 

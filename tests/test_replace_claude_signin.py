@@ -37,65 +37,72 @@ def _env(tmp_path, text):
     return root, env
 
 
-@pytest.mark.parametrize("before, kept", [
-    ("export A=1\n" + SAVED + "# a note\nexport B=2\n", "export A=1\n# a note\nexport B=2\n"),
-    (SAVED + "CLAUDE_CODE_OAUTH_TOKEN=\n" + SAVED, ""),
-    ("CLAUDE_CODE_OAUTH_TOKEN=", ""),
-    ("export A=1", "export A=1\n"),
-    ("# one\r\n" + SAVED + "# two\r\n", "# one\r\n# two\r\n"),
-    ("# one\u2028CLAUDE_CODE_OAUTH_TOKEN=x\nexport A=1\n", "# one\u2028CLAUDE_CODE_OAUTH_TOKEN=x\nexport A=1\n"),
+NEW_LINE = f"export CLAUDE_CODE_OAUTH_TOKEN='{NEW}'\n"
+
+
+@pytest.mark.parametrize("before, after", [
+    ("export A=1\n" + SAVED + "# a note\nexport B=2\n", "export A=1\n" + NEW_LINE + "# a note\nexport B=2\n"),
+    (SAVED + "CLAUDE_CODE_OAUTH_TOKEN=\n" + SAVED, NEW_LINE),
+    ("CLAUDE_CODE_OAUTH_TOKEN=", NEW_LINE),
+    ("export A=1", "export A=1\n" + NEW_LINE),
+    ("# one\r\n" + SAVED + "# two\r\n", "# one\r\n" + NEW_LINE + "# two\r\n"),
+    ("# one\u2028CLAUDE_CODE_OAUTH_TOKEN=x\nexport A=1\n", "# one\u2028CLAUDE_CODE_OAUTH_TOKEN=x\nexport A=1\n" + NEW_LINE),
 ])
-def test_a_replacing_write_leaves_one_sign_in_and_every_other_line(tmp_path, before, kept):
+def test_a_replacing_write_leaves_one_sign_in_and_every_other_line(tmp_path, before, after):
     root, env = _env(tmp_path, before)
-    (root / provider_signin.NEW_ENVIRONMENT).write_text("left by a crash")
     store_token(root, NEW, lambda: None, replaces=True)
-    assert env.read_bytes().decode() == kept + f"export CLAUDE_CODE_OAUTH_TOKEN='{NEW}'\n"
-    assert stat.S_IMODE(env.stat().st_mode) == 0o600 and os.listdir(root) == [".env"]
+    assert env.read_bytes().decode() == after
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600 and sorted(os.listdir(root)) == [".env", ".env.lock"]
 
 
-@pytest.mark.parametrize("fault", ["short write", "sync", "changed meanwhile", "rename", "revoked"])
-def test_a_write_that_fails_keeps_the_saved_sign_in_and_no_copy_of_the_new_one(tmp_path, monkeypatch, fault):
-    root, env = _env(tmp_path, "export A=1\n" + SAVED)
+@pytest.mark.parametrize("replaces", [False, True])
+@pytest.mark.parametrize("fault, reason", [
+    ("sync", None), ("rename", None), ("revoked", "revoked"), ("changed meanwhile", "environment_changed"),
+    ("a second name meanwhile", "environment_link"), ("a link meanwhile", "environment_link"),
+    ("a second name", "environment_link"), ("a link", "environment_link"), ("missing", None)])
+def test_a_write_that_fails_changes_nothing_and_keeps_no_copy(tmp_path, monkeypatch, replaces, fault, reason):
+    root, env = _env(tmp_path, "export A=1\n" + (SAVED if replaces else ""))
     expected = env.read_text()
-    real = SimpleNamespace(write=os.write, fsync=os.fsync, rename=os.rename)
+    other = tmp_path / "other"
+
+    def spoil():
+        if fault.startswith("a second name"):
+            os.link(env, other)
+        elif fault.startswith("a link"):
+            env.rename(other)
+            env.symlink_to(other)
+        elif fault == "missing":
+            env.rename(other)
+
+    def admit():
+        if fault == "revoked":
+            raise AccessDenied("revoked")
+        if fault == "changed meanwhile":
+            with env.open("a") as stream:
+                stream.write("export B=2\n")
+        if fault.endswith("meanwhile"):
+            spoil()
 
     def fail(*_args, **_kwargs):
         raise OSError("a synthetic disk error")
-
-    def changed(fd):
-        with env.open("a") as stream:
-            stream.write("export B=2\n")
-        real.fsync(fd)
-
-    def revoked():
-        raise AccessDenied("revoked")
-    if fault == "short write":
-        monkeypatch.setattr(os, "write", lambda fd, data: real.write(fd, data[:10]))
-    elif fault == "sync":
-        monkeypatch.setattr(os, "fsync", fail)
-    elif fault == "changed meanwhile":
-        monkeypatch.setattr(os, "fsync", changed)
-        expected += "export B=2\n"
-    elif fault == "rename":
-        monkeypatch.setattr(os, "rename", fail)
-    with pytest.raises((SigninRefused, AccessDenied, OSError)):
-        store_token(root, NEW, revoked if fault == "revoked" else lambda: None, replaces=True)
+    if fault in ("sync", "rename"):
+        monkeypatch.setattr(os, {"sync": "fsync", "rename": "replace"}[fault], fail)
+    elif not fault.endswith("meanwhile"):
+        spoil()
+    with pytest.raises((SigninRefused, AccessDenied, OSError), match=reason and f"^{reason}$"):
+        store_token(root, NEW, admit, replaces=replaces)
     monkeypatch.undo()
-    assert env.read_text() == expected and os.listdir(root) == [".env"]
+    if fault == "changed meanwhile":
+        expected += "export B=2\n"
+    assert (other if fault == "missing" else env).read_text() == expected
+    assert set(os.listdir(root)) <= {".env", ".env.lock"}
 
 
-def test_a_failure_after_the_swap_is_uncertain_and_leaves_the_new_sign_in(tmp_path, monkeypatch):
-    root, env = _env(tmp_path, SAVED)
-    real = os.fsync
-
-    def folder_fails(fd):
-        if stat.S_ISDIR(os.fstat(fd).st_mode):
-            raise OSError("a synthetic disk error")
-        real(fd)
-    monkeypatch.setattr(os, "fsync", folder_fails)
-    with pytest.raises(SigninRefused, match="storage_uncertain"):
-        store_token(root, NEW, lambda: None, replaces=True)
-    assert NEW in env.read_text() and OLD not in env.read_text() and os.listdir(root) == [".env"]
+def test_a_sign_in_saved_meanwhile_by_another_program_is_not_replaced(tmp_path):
+    root, env = _env(tmp_path, "")
+    with pytest.raises(SigninRefused, match="^environment_changed$"):
+        store_token(root, NEW, lambda: env.write_text(SAVED))
+    assert env.read_text() == SAVED
 
 
 def test_a_saved_sign_in_still_refuses_without_the_word(tmp_path):
@@ -265,12 +272,10 @@ def test_the_saved_sign_in_stays_until_the_new_one_has_worked(replacing, monkeyp
     link.engine.signin_cancel(link.reader, approval.generation, first)
     assert _signin_ended(link.engine, approval, link.reader, first)["state"] == "cancelled"
     assert link.env.read_text() == "export ROUTE=private\n" + SAVED
-    left = link.access.root / provider_signin.NEW_ENVIRONMENT
-    left.write_text("left by a crash")
     folder = provider_signin.staging(link.access.root) / "claude-trial-left"
     folder.mkdir()
     second = _begin(link, approval.generation)
-    assert not left.exists() and not folder.exists()
+    assert not folder.exists()
     _signin_until(link.engine, approval, link.reader, second, "waiting")
     link.engine.signin_code(link.reader, approval.generation, second, CODE)
     _signin_until(link.engine, approval, link.reader, second, "connected")

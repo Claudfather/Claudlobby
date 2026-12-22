@@ -584,6 +584,7 @@ def test_only_these_functions_write_a_env_file():
         "commands/scaffolding.py:cmd_new_bot",         # bot create: a Telegram token
         "composer.py:_scaffold_env_merge",             # a render: the empty lines of missing keys
         "canary_fixture.py:_env_tiers",                # the canary's made-up keys
+        "plane/provider_signin.py:store_token",        # Claude's sign-in, the first one or a new one in its place
     }
     assert private == {
         "dotenv.py:edit", "dotenv.py:set_key_file",
@@ -593,7 +594,6 @@ def test_only_these_functions_write_a_env_file():
         "commands/scaffolding.py:cmd_new_bot",         # writes fleet.yaml, and .env through set_key
         "canary_fixture.py:_env_tiers",                # makes an empty file, then set_key
         "commands/owner_setup_consent.py:prepare_directories",  # makes an empty private file for a new computer
-        "plane/provider_signin.py:store_token",        # Claude's sign-in: adds its one line to a file that has none
     }
 
 
