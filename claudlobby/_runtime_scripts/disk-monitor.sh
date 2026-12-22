@@ -14,7 +14,7 @@
 # dir if needed). Alerting rides the shared emit_failure_alert primitive, so
 # delivery works fleet-less (host job) via the cross-fleet fallback. Exits 0
 # on OK and on alert — non-fatal.
-# A data/ folder that cannot be read in full is marked "incomplete" and the run
+# A folder that cannot be read in full is marked "incomplete" and the run
 # goes on to the next bot. The script then exits 1, so the failed job still
 # raises its alert.
 set -euo pipefail
@@ -78,10 +78,20 @@ UNREAD=""
 # empty array under `set -u` unless it is expanded this way.
 for bots_dir in ${BOTS_DIRS[@]+"${BOTS_DIRS[@]}"}; do
     [ -d "$bots_dir" ] || continue
+    if [ ! -r "$bots_dir" ] || [ ! -x "$bots_dir" ]; then
+        echo "  $bots_dir: unknown (incomplete)" >>"$LOG"
+        UNREAD="${UNREAD:+$UNREAD, }$bots_dir"
+    fi
     for bot_dir in "$bots_dir"/*/; do
         [ -d "$bot_dir" ] || continue
         data_dir="$bot_dir/data"
         bot_name="$(basename "$bot_dir")"
+        if [ ! -x "$bot_dir" ]; then
+            # Whether it has a data/ folder cannot be told.
+            echo "  $bot_name: unknown (incomplete)" >>"$LOG"
+            UNREAD="${UNREAD:+$UNREAD, }$bot_name"
+            continue
+        fi
         if [ -d "$data_dir" ]; then
             # du exits 1 when it could not read the whole folder, and still
             # prints what it counted: mark this bot's figure and go on.

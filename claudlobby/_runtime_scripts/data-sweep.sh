@@ -85,6 +85,7 @@ unreadable_folders() {
 UNDONE=""
 left_undone() {
     local line="$1 ${2#"$BOTS_DIR"/}"
+    line="${line//$'\n'/ }"      # one folder, one log line
     case "$UNDONE" in *"; $line;"*) return 0 ;; esac
     UNDONE="${UNDONE:-;} $line;"
     printf '    %s\n' "$line" | tee -a "$LOG"
@@ -98,6 +99,11 @@ if [ ! -d "$BOTS_DIR" ]; then
 fi
 
 echo "$TS DATA SWEEP (purge=$PURGE, days=$DAYS)" | tee -a "$LOG"
+
+if [ ! -r "$BOTS_DIR" ] || [ ! -x "$BOTS_DIR" ]; then
+    left_undone "could not read" "$BOTS_DIR"
+fi
+OLD_FILES=$(safe_mktemp)      # lib-common.sh removes it at exit
 
 for bot_dir in "$BOTS_DIR"/*/; do
     [ -d "$bot_dir" ] || continue
@@ -133,15 +139,19 @@ for bot_dir in "$BOTS_DIR"/*/; do
     fi
 
     if [ "$PURGE" -eq 1 ]; then
+        # A scan that fails here and not above is named too, and still purges what it found.
+        find_stale_ephemeral "$data_dir" "$DAYS" >"$OLD_FILES" \
+            || [ -n "$partial" ] || left_undone "could not read" "$data_dir"
+        # A failed delete is seen below, by the file still being there.
+        [ ! -s "$OLD_FILES" ] || xargs -0 rm -f <"$OLD_FILES" 2>/dev/null || true
         purged=0
-        # One rm for each file: the number is the files really deleted.
         while IFS= read -r -d '' file; do
-            if rm -f -- "$file" 2>/dev/null; then
-                purged=$((purged + 1))
+            if [ -e "$file" ]; then
+                left_undone "could not delete from" "${file%/*}"
             else
-                left_undone "could not delete from" "$(dirname "$file")"
+                purged=$((purged + 1))
             fi
-        done < <(trap - ERR; find_stale_ephemeral "$data_dir" "$DAYS")
+        done <"$OLD_FILES"
         if [ "$purged" -gt 0 ]; then
             echo "    purged $purged ephemeral files older than $DAYS days" | tee -a "$LOG"
         fi

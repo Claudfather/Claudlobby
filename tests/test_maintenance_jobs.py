@@ -241,6 +241,42 @@ class TestDataSweep:
         _one_script_error(root, "data-sweep.sh",
                           "could not delete from b/data/locked; could not read c")
 
+    def test_a_purge_scan_that_fails_alone_still_fails_the_job(
+            self, tmp_path, three_bots, *, scratch_plane_env):
+        """The size scan reads everything; only the search for old files fails, on bot b."""
+        root, bots, _ = three_bots
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        _write_exec(bindir / "find", '#!/bin/bash\ncase "$1 $*" in */b/data*-mtime*) exit 1 ;; esac\n'
+                                     f'exec {shutil.which("find")} "$@"\n')
+        r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path,
+                 {"PATH": f"{bindir}:{os.environ['PATH']}"},
+                 scratch_plane_env=scratch_plane_env, serve=True)
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert (bots / "b" / "data" / "old.bak").exists()
+        assert not (bots / "c" / "data" / "old.bak").exists()
+        _one_script_error(root, "data-sweep.sh", "could not read b/data")
+
+    @NOT_ROOT
+    @pytest.mark.parametrize("script, args", [("data-sweep.sh", ["--purge", "f7"]),
+                                              ("disk-monitor.sh", ["--threshold", "100"])])
+    @pytest.mark.parametrize("closed", ["b", "."])
+    def test_a_closed_bot_or_bots_folder_fails_the_job(
+            self, tmp_path, three_bots, script, args, closed, *, scratch_plane_env):
+        root, bots, _ = three_bots
+        (bots / closed).chmod(0o000)
+        try:
+            r = _run(script, args, root, tmp_path, scratch_plane_env=scratch_plane_env, serve=True)
+        finally:
+            (bots / closed).chmod(0o700)
+        assert r.returncode == 1, r.stdout + r.stderr
+        name = str(bots) if closed == "." else closed
+        verb = "could not read" if script == "data-sweep.sh" else "could not read in full:"
+        _one_script_error(root, script, f"{verb} {name}")
+        log = (root / "state" / "logs" / script.replace(".sh", ".log")).read_text()
+        assert name in log
+        assert closed == "." or re.search(r"^  c", log, re.M), log      # and the next bot
+
     def test_a_size_that_cannot_be_read_at_all_says_unknown(self, tmp_path, *, scratch_plane_env):
         root = tmp_path / "root"
         self._fleet_data(root)
