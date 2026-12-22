@@ -320,7 +320,7 @@ correctly from that row ran `generate` across a live estate without a canary (#1
 | **Composed instructions** (`CLAUDE.md`, `bot.conf` env) | **once, at session start** | **no** — arrives at the next restart | yes | Git configuration update |
 | **Composed MCP config** (`.mcp.json`) | **once, at session start** | **no** — servers are bound at startup | yes | Git configuration update |
 | **Repo `CLAUDE.md`** (project instructions) | once, at session start | no | yes | a project checkout update (separate from the managed installation) |
-| **Composed skills** (`.claude/skills/` symlinks) | **on demand, per use** | **YES — live the instant the symlink lands** | yes | Git configuration update |
+| **Composed skills** (`.claude/skills/` copies) | **on demand, per use** | **YES — live the instant the file lands** | yes | Git configuration update |
 | **Hook script** (`claudlobby/_runtime_scripts/*.sh` wired via `PreToolUse` etc.) | on demand, per call | yes — at the next tool call | yes | Git update (framework source) |
 | **Composed permissions** (`settings.local.json`) | **reads: not during a turn. enforcement: on demand, per tool call — see below** | **YES for enforcement — live if rewritten during a session. NO for reads** | yes | Git configuration update |
 
@@ -636,19 +636,10 @@ running `generate` across a live estate without a canary (#1310).
 
 **Hook script — no canary *window*.** One pull and it is live on every bot at its
 next tool call, so staging cannot be applied *around* the change; it has to be
-built *into* it, via a dormant flag. Two precedents exist — cited rather than
-generalised, because copyable beats abstract. `claudlobby/_runtime_scripts/spin-down-bot.sh:22-27` states
-the problem, the solution and the procedure:
-
-> `DEFAULT 0 (dormant): the flags above still parse and the teardown is
-> unchanged, but no ledger row is written. claudlobby/_runtime_scripts/ is a shared install, so this is
-> what keeps a root-pull from making new behavior live on a destructive door
-> without a canary. Arm per fleet in fleet.yaml `env:`, canary on a throwaway
-> first.`
+built *into* it, via a dormant flag.
 
 The digest hook retired in #2145 P3. Its model-spending switches now live in
-`claudna:` composition and take effect at the next session open. The spindown
-receipt remains a session-door example; switch carriers are in `host doctor --switches`.
+`claudna:` composition and take effect at the next session open. Switch carriers are in `host doctor --switches`.
 
 A stronger form of this row — "no staging by construction" — was proposed,
 refuted and retracted within the hour (#1078). The surviving claim is about
@@ -778,7 +769,7 @@ Every step is announced in `state/reload-fleet.log` before it runs (`reload-flee
 
 Activation is consolidated in `claudlobby/_runtime_scripts/keepalive.sh`: on its next idle-classification tick (each watchdog pass), if `data/.reload-pending` exists, keepalive sends `/reload-plugins` then `/reload-skills` and clears the marker. A bot mid-task is never interrupted by *this* path, and there's no separate broadcaster racing the idle check. Convergence lag is bounded by the keepalive tick interval (on the order of a minute), which is immaterial for a daily reload.
 
-> **The idle gate does not cover composed skill symlinks.** A Git configuration update that replaces a skill symlink makes it visible on demand immediately, even while a bot is busy. This timer no longer writes those symlinks.
+> **The idle gate does not cover composed skill symlinks.** A Git configuration update that replaces a skill's copy makes it visible on demand immediately, even while a bot is busy. This timer no longer writes those files.
 >
 > The idle gate covers the plugin-cache refresh. Whether `/reload-skills` is required for another purpose has not been established.
 
@@ -856,7 +847,7 @@ has confirmed the new UUID. Every fresh UUID, this one included, first submits
 `SESSION_RESUME_COMMAND` when the handoff is under `RESUME_MAX_AGE_S` (86400 s)
 old, then the authored startup prompt. The handoff is the one the replaced
 session saved (the renewal records which session it replaced): its own
-`R/sessions/<native session ID>/handoff.md` when it has one, else
+`R/sessions/<native session ID>/handoff.md` (R is the bot's `CLAUDNA_STATE_DIR`, `<bot dir>/data/claudna`) when it has one, else
 `.claude/session.md`. A self restart into a fresh
 session also requires a handoff under 300 s old, when it is requested and again
 after the idle wait. If the unit restart fails after the new UUID is retained,
@@ -919,7 +910,7 @@ Full design history, decision forks, and rationale: `documentation/plans/archive
 ### Stop one supported job without a rollout
 
 From an operator shell, `host supervision stop --host-job plane-daemon --json`
-stops and de-enrolls this installation's committed recorder. For a selected
+stops and de-enrolls this installation's committed recorder (`--host-job plane-owner` is the only other host job it accepts). For a selected
 fleet, use `--fleet FLEET host supervision stop --fleet-job NAME --json`, where
 NAME is `keepalive`, `fleet-pulse` or `log-rotation`. Include the stable
 installation CLI and explicit `--root DATA` as for other lifecycle commands.
