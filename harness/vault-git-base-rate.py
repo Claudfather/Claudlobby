@@ -427,10 +427,6 @@ _DATA_INTRO = re.compile(
     r"(?:-m|--message|--body|--body-file|--title|--reason|--question|--text"
     r"|--summary|-F|\becho|\bprintf|\bgrep|\bsed|\bawk|\bMSG=|\bjq"
     r"|tg-post\.sh|report-back\.sh[^\n]*|dispatch-task\.sh[^\n]*)\s*$")
-#: A BACKSLASH LINE CONTINUATION with the next word starting at column 0. The
-#: escaped newline becomes part of that word, so the token is "\ngit" and the
-#: guard's `_unseparate` -- which strips `;&` -- leaves it unequal to "git".
-#: An indented continuation is unaffected: the whitespace ends the token.
 
 #: Ordered, because the classification is a partition. See the precedence note.
 RESIDUAL_MECHANISMS = (
