@@ -273,7 +273,7 @@ or are one look at something that moves. Every example file lists its own under 
 | --- | --- |
 | `presence`, and the counts made from it | The last heartbeat, a look at the terminal, what Claude answered the bot last and, for a bot that isn't running, the computer's record of a stop. |
 | `team.start.live` | A look at the terminals: `up` when one of the team's is. `team.start.state: running` only means the start finished. |
-| `provider.state` | `linked`: a sign-in line is saved, and no bot that uses it was refused. Claude may still turn it down at the next message. `signed_out`: a bot that uses it was refused, `signed_out_since` says when. It reads `linked` again once a new one is saved. Here `signed_out_since` is left out in every other state; in `presence` it is null. |
+| `provider.state` | `linked`: a sign-in line is saved, and no bot that started with it was refused. Claude may still turn it down at the next message. `signed_out`: a bot that started with it was refused, `signed_out_since` says when. It reads `linked` again once a new one is saved. Here `signed_out_since` is left out in every other state; in `presence` it is null. |
 | `attention`, `attention_reason`, `stale_tier`, `overdue` | Rules over times. Only `escalated` and `permission_pending` wait for the person. |
 | `default` team | The one with the newest message, or the first by name. Nobody chose it. |
 | `delivery` | Sent and received words compared. `unconfirmed` is missing proof. |

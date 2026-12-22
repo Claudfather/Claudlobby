@@ -10,6 +10,7 @@ from claudlobby.plane import owner_setup
 from claudlobby.plane.provider_signin import environment_linked, saved_signin
 from tests.test_plane_owner_setup import (  # noqa: F401  (fixtures, and the helpers they come with)
     _signin_ended, _signin_until, link_signin, setup_authority, team_setup)
+from tests.test_replace_claude_signin import CODE, replacing  # noqa: F401
 
 SAVED = "export CLAUDE_CODE_OAUTH_TOKEN='sk-ant-oat01-" + "o" * 80 + "'\n"
 
@@ -33,7 +34,7 @@ def test_a_link_in_its_place_is_not_a_missing_sign_in(tmp_path):
     assert saved_signin(tmp_path) == "unknown"
 
 
-def test_the_computer_says_signed_out_when_a_bot_that_uses_its_sign_in_was_refused(link_signin):  # noqa: F811
+def test_the_computer_says_signed_out_when_a_bot_that_uses_its_sign_in_was_refused(link_signin, monkeypatch):  # noqa: F811
     link, bots = link_signin, link_signin.access.root / "local/shop/runtime/bots"
     link.env.write_text(SAVED)
     os.utime(link.env, (100, 100))
@@ -42,6 +43,8 @@ def test_the_computer_says_signed_out_when_a_bot_that_uses_its_sign_in_was_refus
         (bots / name / "data").mkdir(parents=True)
         (bots / name / "bot.conf").write_text(f"BOT_SERVICE=com.example.{name}\n")
         (bots / name / "data/.signed-out").write_text(since)
+        (bots / name / "data/.spawn").touch()
+        os.utime(bots / name / "data/.spawn", (200, 200))
 
     def provider():
         found = link.engine.state(link.reader)["provider"]
@@ -55,9 +58,14 @@ def test_the_computer_says_signed_out_when_a_bot_that_uses_its_sign_in_was_refus
     assert provider() == ("signed_out", None)
     refused("lead", "1791578400\n")
     assert provider() == ("signed_out", "2026-10-09T20:40:00Z")
-    os.utime(link.env)  # a new one is saved
-    for name in ("damaged", "lead"):
-        os.utime(bots / name / "data/.signed-out", (200, 200))
+    os.utime(link.env, (300, 300))  # a new one is saved, and these two still run on the old one
+    assert provider() == ("linked", "left out"), "a refusal of the old sign-in says nothing of the new one"
+    os.utime(bots / "lead/data/.spawn", (400, 400))  # started with the new one, and refused
+    assert provider() == ("signed_out", "2026-10-09T20:40:00Z")
+
+    def unreadable(root):
+        raise PermissionError("a synthetic refusal")
+    monkeypatch.setattr("claudlobby.plane.sampler.discover_bot_dirs", unreadable)
     assert provider() == ("linked", "left out")
 
 
@@ -88,17 +96,22 @@ def test_a_replacement_is_offered_only_when_the_run_would_take_it(link_signin, m
     _signin_ended(link.engine, approval, link.reader, attempt)
     link.engine.signin._thread.join(30)
     assert offered() is True
+    lease = link.engine.root / "state/provider-signin.lock"
+    mode = lease.stat().st_mode & 0o777
+    lease.chmod(0o644)
+    assert offered() == "left out", "a lease nobody can read is not an error of the whole answer"
+    lease.chmod(mode)
     monkeypatch.setattr(owner_setup, "_linux", lambda: False)
     assert offered() == "left out"
 
 
-def test_a_replacing_sign_in_is_found_again_while_the_old_one_is_saved(link_signin, monkeypatch):  # noqa: F811
+def test_a_replacing_sign_in_is_found_again_while_the_old_one_is_saved(replacing, monkeypatch):  # noqa: F811
     monkeypatch.setattr(owner_setup, "_linux", lambda: True)
-    link = link_signin
+    link = replacing
 
     def provider():
         return link.engine.state(link.reader)["provider"]
-    link.env.write_text(SAVED)
+    link.engine.signin.link.write(link.scope)
     assert provider()["state"] == "linked" and "signin" not in provider(), "an ordinary approval: linked wins"
     approval = link.engine.signin.link.write(link.scope, replaces=True)
     part = provider()
@@ -114,6 +127,6 @@ def test_a_replacing_sign_in_is_found_again_while_the_old_one_is_saved(link_sign
     second = str(uuid4())
     link.engine.signin_begin(link.reader, approval.generation, second)
     _signin_until(link.engine, approval, link.reader, second, "waiting")
-    link.engine.signin_code(link.reader, approval.generation, second, "accepted#" + "b" * 32)
+    link.engine.signin_code(link.reader, approval.generation, second, CODE)
     _signin_until(link.engine, approval, link.reader, second, "connected")
     assert (provider()["state"], provider()["signin"]["state"]) == ("linked", "connected")

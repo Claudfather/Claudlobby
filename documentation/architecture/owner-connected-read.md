@@ -194,8 +194,9 @@ is never read out, and no approval and no attempt's record decides it. It is
 single-link regular file of this user with mode 0600 and at most 64 KiB, that
 changes while read, or that has a line before the sign-in line the check cannot
 read. It is `signed_out`, with `signed_out_since` beside it (UTC, or null when the
-time can't be read), when a sign-in is saved and Claude refused a bot that uses it,
-with nothing saved in that `.env` since; otherwise `signed_out_since` is left out. It comes from the same record as
+time can't be read), when a sign-in is saved and Claude refused a bot that started with it,
+with nothing saved in that `.env` since (a bot with a sign-in of its own or its fleet's
+doesn't count, nor one whose own `.env` can't be read); otherwise `signed_out_since` is left out. It comes from the same record as
 `presence`'s `signed_out`. `can_replace: true` is there
 only while a link run asked to replace the saved sign-in would reach its card: `link`
 is `available`, `.env` has a sign-in line and every line of it can be read, and no

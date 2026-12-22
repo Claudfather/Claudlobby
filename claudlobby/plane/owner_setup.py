@@ -837,7 +837,8 @@ class SetupEngine:
         provider=saved_signin(self.root)
         linked=provider=="linked"
         signin=self._link_signin_part(replacing=linked)  # linked wins, except over an approval to replace it
-        refused=computer_signed_out(self.root,[path for _,_,path in discover_bot_dirs(self.root)]) if linked else None
+        try: refused=computer_signed_out(self.root,[path for _,_,path in discover_bot_dirs(self.root)]) if linked else None
+        except OSError: refused=None  # a bot's folder that cannot be listed says nothing of the sign-in
         can_replace=link=="available" and replacement_ready(self.root,installation)
         unfinished=launch_unfinished(installation)  # an unreadable record counts: the guide's own view stays
         approved=False

@@ -433,7 +433,7 @@ def replacement_ready(root, installation):
         environment_ready(root,replaces=True)
         _check_maintenance(installation,native=True)
         return not signin_running(root)
-    except (SigninRefused,InstallationError,OSError): return False
+    except (SigninRefused,InstallationError,AccessUnavailable,OSError): return False
 
 
 def saved_signin(root):

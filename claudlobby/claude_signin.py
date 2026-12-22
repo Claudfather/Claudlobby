@@ -43,15 +43,16 @@ def _settings(bot_dir: Path) -> set[Path]:
 
 def computer_signed_out(root: Path, bot_dirs) -> dict | None:
     """``signed_out`` for the sign-in saved in the computer's own ``.env``: None unless Claude
-    refused a bot that uses it, with nothing saved there since. A bot with a sign-in of its own, or
-    its fleet's, says nothing about the computer's. ``since`` is the earliest one known."""
+    refused a bot that started with it, with nothing saved there since. A bot still on the one before,
+    with a sign-in of its own or its fleet's, or with such a file nobody can read, says nothing about
+    the computer's. ``since`` is the earliest one known."""
     from .plane.provider_signin import saved_signin
 
     saved, times = _time(Path(root) / ".env"), []
     for bot_dir in bot_dirs:
         bot_dir = Path(bot_dir).absolute()
         found = signed_out(bot_dir)
-        if (found is not None and _time(bot_dir / "data" / RECORD_NAME) > saved
+        if (found is not None and saved < _time(bot_dir / "data/.spawn") < _time(bot_dir / "data" / RECORD_NAME)
                 and all(folder == Path(root).absolute() or saved_signin(folder) == "not_linked"
                         for folder in (bot_dir, bot_dir.parents[2]))):
             times.append(found["since"])

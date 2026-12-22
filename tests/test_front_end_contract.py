@@ -666,6 +666,7 @@ def signin(link_signin, profile, monkeypatch):  # noqa: F811
         turns.once()
         ask("signin", "code-taken", "signin-status", args)
         until(args, "connected")
+        app.connected_setup.engine.signin._thread.join(30)  # its lease is closed just after the last word
         ask("signin", "connected", "signin-status", args)
         ask("signin", "state-once-connected", "state")
     return samples
@@ -679,10 +680,14 @@ def replacement(replacing, profile, monkeypatch):  # noqa: F811
     monkeypatch.setattr(provider_signin, "select", turns)
     samples.say(link.access.root.resolve(), DATA)
     os.utime(link.env, (100, 100))
-    lead = link.access.root / f"local/{FLEET}/runtime/bots/lead"
+    # Beside the computer's folder: a bot inside it needs a team's own session, and this is the one for no team.
+    lead = link.access.root.parent / f"with-a-team/{FLEET}/runtime/bots/lead"
+    monkeypatch.setattr("claudlobby.plane.sampler.discover_bot_dirs", lambda root: [(FLEET, "lead", lead)])
     (lead / "data").mkdir(parents=True)
     (lead / "bot.conf").write_text("BOT_SERVICE=com.example.lead\n")
     (lead / "data/.signed-out").write_text(f"{NOW - 3600}\n")
+    (lead / "data/.spawn").touch()
+    os.utime(lead / "data/.spawn", (200, 200))
     with setup_session(samples, link.access, link.clock, profile, link.approval) as (ask, app), turns:
         engine, approval = app.connected_setup.engine, link.approval
 
@@ -698,6 +703,7 @@ def replacement(replacing, profile, monkeypatch):  # noqa: F811
             link.answer(said)
             engine.signin_code(link.reader, approval.generation, args["attempt_id"], CODE)
             _signin_ended(engine, approval, link.reader, args["attempt_id"])
+            engine.signin._thread.join(30)
             ask("replacement", case, "signin-status", args)
 
         ask("replacement", "state-with-a-refused-sign-in", "state")
