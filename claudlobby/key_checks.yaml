@@ -367,6 +367,7 @@ posthog:
       codes:
         lacks_permission: ["*missing required scope*"]
       lacks_permission: []
+      wrong_value: {404: POSTHOG_PROJECT_ID}
       reaches: {project: results}
       choices: [id, name]
       needs: read the projects the bot's questions are about
@@ -454,7 +455,8 @@ snowflake:
       codes:
         rejected: [390144]
       refused: the private key, SNOWFLAKE_ACCOUNT or SNOWFLAKE_USER may be wrong
-      clock: 60
+      # Half the minute Snowflake allows, for the time the request takes.
+      clock: 30
       # A role the user does not have can be refused with the same statuses,
       # which Snowflake's pages do not settle.
       rejected: []

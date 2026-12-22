@@ -484,6 +484,11 @@ class TestPostHog:
         assert found.choices == ({"id": 7, "name": "Example", "region": "US"},)
         assert [s.path for s in fake.seen] == ["/us.posthog.com/api/projects/7/"]
 
+    def test_a_project_the_key_cannot_find_names_its_variable(self, service, fake):  # noqa: F811
+        fake.on("GET", "/us.posthog.com/api/projects/7/", status=404, body={"detail": "Not found."})
+        found = one(service(self.CASE, POSTHOG_PROJECT_ID="7"), "POSTHOG_API_KEY")
+        assert found.at_fault == "POSTHOG_PROJECT_ID" and "POSTHOG_PROJECT_ID was not found" in found.detail
+
     @pytest.mark.parametrize("project", ["7/../..", "seven"])
     def test_a_project_id_that_is_not_a_number_is_never_sent_the_key(self, service, fake, project):  # noqa: F811
         found = one(service(self.CASE, POSTHOG_PROJECT_ID=project), "POSTHOG_API_KEY")
@@ -691,7 +696,7 @@ class TestSnowflake:
         assert found.result == "rejected"
         assert "the private key, SNOWFLAKE_ACCOUNT or SNOWFLAKE_USER may be wrong" in found.detail
 
-    @pytest.mark.parametrize("off", [timedelta(minutes=5), -timedelta(minutes=5)])
+    @pytest.mark.parametrize("off", [timedelta(seconds=45), -timedelta(seconds=45)])
     def test_a_refused_token_with_this_computers_clock_off_names_the_clock(
             self, service, fake, monkeypatch, off):  # noqa: F811
         class Off(datetime):
@@ -703,7 +708,7 @@ class TestSnowflake:
         play(fake, self.PATH, 401, self.REFUSED)
         found = one(service(self.PATH), self.PATH.key)
         assert (found.result, found.failing) == ("unknown", False), found.detail
-        assert re.search(r"this computer's clock is (29[89]|30[0-2]) seconds off the provider's", found.detail)
+        assert re.search(r"this computer's clock is 4[3-7] seconds off the provider's", found.detail)
 
 
 def test_no_private_key_reaches_a_command_line(service, fake, pem, monkeypatch):  # noqa: F811
@@ -752,11 +757,12 @@ def sourced(service, estate):  # noqa: F811
     """Check one service's key with the bot's levels in a real .env file: each
     value quoted as ``dotenv.format_file`` writes it, except those given here,
     which are written as they stand."""
-    def check(case, **written):
+    def check(case, extra="", **written):
         service(case, run=False)
         lines = {name: shlex.quote(value) for name, (value, _tier) in estate.levels["manager"].items()}
         lines.update(written)
-        estate.sourced("manager", "".join(f"{name}={raw}\n" for name, raw in lines.items() if raw is not None))
+        estate.sourced("manager", "".join(f"{name}={raw}\n" for name, raw in lines.items() if raw is not None)
+                       + extra)
         return estate.check()
 
     return check
@@ -773,8 +779,8 @@ def test_a_level_the_shell_reads_as_written_is_tested(sourced, fake, case):  # n
 
 #: Values a shell reads otherwise than a line-by-line reader, and what is said of each.
 SHELL_FORMS = [
-    ("$OTHER", "$OTHER"),
-    ('"${OTHER}"', "$OTHER"),
+    ("$OTHER", "names another value"),
+    ('"${OTHER}"', "names another value"),
     ("$(cat key)", "runs a command"),
     ("`cat key`", "runs a command"),
     ("key\\", "is carried on to the next line"),
@@ -804,10 +810,10 @@ def test_another_value_the_shell_would_read_otherwise_is_never_sent(sourced, fak
 
 @pytest.mark.parametrize("written,sent", [
     ("'xoxb-$notavariable'", "xoxb-$notavariable"),
-    ("'xoxb-'\"'\"'quoted'", "xoxb-'quoted"),
     ('"xoxb-plain"', "xoxb-plain"),
     ("xoxb-unquoted", "xoxb-unquoted"),
-    ("'xoxb-noted'  # the token", "xoxb-noted"),
+    ("xoxb-noted # the token", "xoxb-noted"),
+    ("'xoxb-noted'  # the bot's token", "xoxb-noted"),
 ])
 def test_a_secret_quoted_as_the_shell_reads_it_is_tested(sourced, fake, written, sent):  # noqa: F811
     """A ``$`` inside single quotes is the secret's own."""
@@ -817,25 +823,51 @@ def test_a_secret_quoted_as_the_shell_reads_it_is_tested(sourced, fake, written,
     assert fake.seen[-1].headers["authorization"] == f"Bearer {sent}"
 
 
-def test_a_value_the_two_readers_read_apart_is_never_sent(sourced, fake):  # noqa: F811
-    """Inside double quotes the shell drops the backslash before ``$``; the
-    level's reader keeps it."""
-    case = BY_KEY["SLACK_TOKEN"]
-    found = one(sourced(case, SLACK_TOKEN='"xoxb-\\$x"'), case.key)
-    assert (found.result, found.failing) == ("unknown", False)
-    assert "the shell reads another value from it than this check" in found.detail
-    assert fake.seen == []
-
-
-@pytest.mark.parametrize("written", ["xoxb-noted # the token", "'xoxb-noted' # the bot's token"])
-def test_a_comment_the_levels_reader_keeps_is_never_sent(sourced, fake, written):  # noqa: F811
-    """The shell ends the value at the comment. The level's reader keeps an
-    unquoted comment, and the whole line where the comment opens a quote."""
+@pytest.mark.parametrize("written,says", [
+    ("'xoxb-'\"'\"'quoted'", "in a form a shell may read otherwise"),
+    ("=cmd", "in a form a shell may read otherwise"),
+    ("a{b,c}", "in a form a shell may read otherwise"),
+    ("x:~/y", "in a form a shell may read otherwise"),
+    ('"xoxb-\\$x"', "names another value or a shell expansion"),
+    ('"xoxb!x"', "in a form a shell may read otherwise"),
+    ("xoxb-abc\r", "holds a control character, such as a carriage return"),
+    ("xoxb-abc\xa0", "holds a character outside ASCII, such as a non-breaking space"),
+    (" xoxb-abc", "has a space after =, which ends the value in a shell"),
+])
+def test_a_form_a_shell_may_read_otherwise_is_never_sent(sourced, fake, written, says):  # noqa: F811
+    """Only the forms a shell and the level's reader read alike are taken."""
     case = BY_KEY["SLACK_TOKEN"]
     found = one(sourced(case, SLACK_TOKEN=written), case.key)
-    assert (found.result, found.failing) == ("unknown", False)
-    assert "the shell reads another value from it than this check" in found.detail
+    assert (found.result, found.failing) == ("unknown", False), found.detail
+    assert found.detail.startswith("SLACK_TOKEN ") and says in found.detail
     assert fake.seen == []
+
+
+def test_a_line_start_bot_does_not_export_never_reaches_the_bot(sourced, fake):  # noqa: F811
+    """start-bot.sh exports each level line its own reader takes, and it
+    refuses a ``;``: without ``export``, the value stays in the session's shell."""
+    case = BY_KEY["SLACK_TOKEN"]
+    play(fake, case, 200, case.works)
+    found = one(sourced(case, SLACK_TOKEN="'xoxb;abc'"), case.key)
+    assert (found.result, found.failing) == ("missing", True)
+    assert "set without `export` on a line start-bot.sh does not export, so the bot does not get it" in found.detail
+    assert fake.seen == []
+    found = one(sourced(case, SLACK_TOKEN=None, extra="export SLACK_TOKEN='xoxb;abc'\n"), case.key)
+    assert found.result == "works"
+    assert fake.seen[-1].headers["authorization"] == "Bearer xoxb;abc"
+
+
+@pytest.mark.parametrize("line", ["export A=1 SLACK_TOKEN=xoxb-abc", "A=1; SLACK_TOKEN=xoxb-abc",
+                                  "export\tSLACK_TOKEN=xoxb-abc", '[ -n "$A" ] && SLACK_TOKEN=xoxb-abc',
+                                  ". /elsewhere/more.env", "source /elsewhere/more.env"])
+@pytest.mark.parametrize("level", ["xoxb-unquoted", None], ids=["set", "unset"])
+def test_a_line_the_levels_reader_skips_leaves_the_key_unknown(sourced, estate, fake, line, level):  # noqa: F811
+    """Such a line may set the key, or set it otherwise: never missing, never tested."""
+    case = BY_KEY["SLACK_TOKEN"]
+    found = one(sourced(case, SLACK_TOKEN=level, extra=f"A=1\n{line}\n"), case.key)
+    assert (found.result, found.failing) == ("unknown", False), found.detail
+    assert found.detail.startswith(f"a line in {estate.home / 'manager.env'} may set SLACK_TOKEN")
+    assert "xoxb" not in found.detail and fake.seen == []
 
 
 def test_an_inline_key_written_over_several_lines_is_never_sent(sourced, fake, pem):  # noqa: F811
@@ -847,7 +879,7 @@ def test_an_inline_key_written_over_several_lines_is_never_sent(sourced, fake, p
 
 
 @pytest.mark.parametrize("key", ["GA4_SA_KEY_PATH", "GSC_SA_KEY_PATH", "SNOWFLAKE_PRIVATE_KEY_PATH"])
-@pytest.mark.parametrize("written", ["~/keys/key", '"$HOME/keys/key"', "${HOME}/keys/key", "~/'keys'/key"])
+@pytest.mark.parametrize("written", ["~/keys/key", '"$HOME/keys/key"', "${HOME}/keys/key", "$HOME/keys/key"])
 def test_a_key_files_path_from_home_is_found_as_the_shell_finds_it(
         sourced, estate, fake, google_file, pem, key, written):  # noqa: F811
     case = BY_KEY[key]
@@ -859,10 +891,12 @@ def test_a_key_files_path_from_home_is_found_as_the_shell_finds_it(
 
 
 @pytest.mark.parametrize("written,levels,says", [
-    ("$KEYS/key", {"KEYS": "/keys"}, "names $KEYS, which this check does not follow"),
-    ("~/keys/key", {"HOME": "/elsewhere"}, "begins with ~"),
-    ("$HOME/keys/key", {"HOME": "/elsewhere"}, "names $HOME"),
-    ("~someone/key", {}, "begins with ~"),
+    ("$KEYS/key", {"KEYS": "/keys"}, "names another value"),
+    ("~/keys/key", {"HOME": "/elsewhere"}, "begins with ~ or $HOME, which a level sets"),
+    ("$HOME/keys/key", {"HOME": "/elsewhere"}, "begins with ~ or $HOME, which a level sets"),
+    ("~someone/key", {}, "in a form a shell may read otherwise"),
+    ('"~/keys/key"', {}, "is a relative path"),
+    ("~/'keys'/key", {}, "in a form a shell may read otherwise"),
     ("keys/key", {}, "is a relative path"),
     ("'~/keys/key'", {}, "is a relative path"),
 ])

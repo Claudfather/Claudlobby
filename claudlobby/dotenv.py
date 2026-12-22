@@ -4,8 +4,7 @@ Hand-rolled because the .env files claudlobby reads are simple shell-style
 files, not the full POSIX env-var grammar. Helpers:
 
   - read(path)               → parse to dict, strips `export ` prefix and quotes
-  - written(path)            → each name's value as the file writes it, before
-                               any quote is parsed, from the lines read() reads
+  - written(path)            → each name's last line as the file holds it
   - format_file(header, vars) → render `export VAR=<quoted>` lines for writing
   - _write_config(...)       → the one private writer: 0600 temp file, fsync,
                                atomic replace (shared with fleet setup); the
@@ -45,33 +44,9 @@ def read(path: Path) -> dict[str, str]:
     ``'it'"'"'s'``). Returns {} if the file doesn't exist. Lines that
     start with `#` or have no `=` are skipped silently.
     """
-    out: dict[str, str] = {}
-    for k, v in _assignments(path):
-        # Parse shell-quoted values (handles shlex.quote output like 'it'"'"'s')
-        if v and v[0] in ('"', "'"):
-            try:
-                v = shlex.split(v)[0]
-            except ValueError:
-                # Malformed quoting — strip matching outer quotes as fallback
-                if len(v) >= 2 and v[0] == v[-1]:
-                    v = v[1:-1]
-        out[k] = v
-    return out
-
-
-def written(path: Path) -> dict[str, str]:
-    """Each name's value as the file writes it, quotes and all: the same lines
-    and names as :func:`read`, before its quotes are parsed. A shell that
-    sources the file can give another value (``$NAME``, a quote closed on a
-    later line), which a reader can tell only from this. Returns {} if the
-    file doesn't exist."""
-    return dict(_assignments(path))
-
-
-def _assignments(path: Path):
-    """(name, value as written) for each assignment line, in file order."""
     if not path.is_file():
-        return
+        return {}
+    out: dict[str, str] = {}
     for line in path.read_text().splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
@@ -80,8 +55,35 @@ def _assignments(path: Path):
         k = k.strip()
         if k.startswith("export "):
             k = k[len("export ") :].strip()
+        v = v.strip()
+        # Parse shell-quoted values (handles shlex.quote output like 'it'"'"'s')
+        if v and v[0] in ('"', "'"):
+            try:
+                v = shlex.split(v)[0]
+            except ValueError:
+                # Malformed quoting — strip matching outer quotes as fallback
+                if len(v) >= 2 and v[0] == v[-1]:
+                    v = v[1:-1]
         if k:
-            yield k, v.strip()
+            out[k] = v
+    return out
+
+
+def written(path: Path) -> dict[str, str]:
+    """Each name's last line exactly as the file holds it, by the name
+    :func:`read` gives the line. Lines are split at newlines alone and nothing
+    is stripped, so a carriage return, a non-breaking space or a space after
+    ``=``, which a shell keeps, is still there. Returns {} if the file
+    doesn't exist."""
+    if not path.is_file():
+        return {}
+    out: dict[str, str] = {}
+    for line in path.read_bytes().decode().split("\n"):
+        name = line.split("=", 1)[0].strip()
+        name = name[len("export ") :].strip() if name.startswith("export ") else name
+        if "=" in line and name and not name.startswith("#"):
+            out[name] = line
+    return out
 
 
 def merge_into(path: Path, new_vars: dict[str, str]) -> dict[str, str]:

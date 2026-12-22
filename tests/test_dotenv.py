@@ -184,18 +184,13 @@ class TestReadRoundTrip:
 
 
 class TestWritten:
-    """written() keeps each value as the file writes it, from read()'s lines."""
+    """written() keeps each name's last line as the file holds it."""
 
-    def test_the_same_names_as_read_with_the_quotes_kept(self, tmp_path):
+    def test_each_names_last_line_exactly(self, tmp_path):
         env = tmp_path / ".env"
-        env.write_text("# a comment\nexport A='a$b'\nB=\"$HOME/k\"\nC=$(cat k)\nno equals here\n D = d \n")
-        assert written(env) == {"A": "'a$b'", "B": '"$HOME/k"', "C": "$(cat k)", "D": "d"}
+        env.write_text("# a comment\nexport A='a$b'\nB=x\r\n D = d\xa0\nexport C= c\nA=2\nno equals here\n")
+        assert written(env) == {"A": "A=2", "B": "B=x\r", "D": " D = d\xa0", "C": "export C= c"}
         assert set(written(env)) == set(read(env))
-
-    def test_a_later_assignment_wins_as_in_read(self, tmp_path):
-        env = tmp_path / ".env"
-        env.write_text("A=1\nA='2'\n")
-        assert (written(env), read(env)) == ({"A": "'2'"}, {"A": "2"})
 
     def test_a_missing_file_is_empty(self, tmp_path):
         assert written(tmp_path / "absent") == {}

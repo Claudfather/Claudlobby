@@ -1081,15 +1081,13 @@ class TestAsTheShellReadsIt:
     """A bot's session sources each level in a shell, while the check reads it
     line by line: where the two could differ, nothing is sent."""
 
-    CHAT = "-1001234567890"
-
     def test_a_telegram_token_that_names_another_value_is_never_sent(self, estate, fake):
         telegram(fake, {TG: "acme_manager_bot"})
         estate.add("manager", telegram=True, token_env="MANAGER_TG")
         estate.sourced("manager", f"MANAGER_TG=$OTHER\nOTHER={TG}\n")
         answer = one(estate.check(), "MANAGER_TG")
         assert (answer.result, answer.failing) == ("unknown", False)
-        assert "MANAGER_TG names another value ($OTHER)" in answer.detail
+        assert "MANAGER_TG names another value" in answer.detail
         assert fake.seen == []
 
     def test_a_quoted_telegram_token_is_tested(self, estate, fake):
@@ -1098,16 +1096,20 @@ class TestAsTheShellReadsIt:
         estate.sourced("manager", f"export MANAGER_TG='{TG}'\n")
         assert one(estate.check(), "MANAGER_TG").result == "works"
 
-    def test_the_alert_senders_token_that_runs_a_command_is_never_sent(self, estate, fake, tmp_path):
-        state = tmp_path / "telegram-m_bot"
-        state.mkdir()
-        (state / ".env").write_text(f"TELEGRAM_BOT_TOKEN={TG}\n")
-        telegram(fake, {TG: "m_bot"}, {TG: {self.CHAT}})
-        estate.add("manager")
-        estate.sourced("manager", f"TELEGRAM_GROUP_CHAT_ID={self.CHAT}\nTELEGRAM_STATE_DIR={state}\n"
-                                  "TELEGRAM_BOT_TOKEN=$(cat token)\n")
-        route = estate.check().route
-        assert route.answer.result == "unknown" and "runs a command" in route.answer.detail
+    def test_a_token_env_token_without_export_is_tested(self, estate, fake):
+        """The session's own shell reads the variable token_env names."""
+        token = f"{TG}|x"
+        telegram(fake, {token: "acme_manager_bot"})
+        estate.add("manager", telegram=True, token_env="MANAGER_TG")
+        estate.sourced("manager", f"MANAGER_TG='{token}'\n")
+        assert one(estate.check(), "MANAGER_TG").result == "works"
+
+    def test_the_channels_own_token_without_export_is_missing(self, estate, fake):
+        """The channel reads TELEGRAM_BOT_TOKEN from its environment."""
+        estate.add("manager", telegram=True)
+        estate.sourced("manager", f"TELEGRAM_BOT_TOKEN='{TG}|x'\n")
+        answer = one(estate.check(), "TELEGRAM_BOT_TOKEN")
+        assert answer.result == "missing" and "without `export`" in answer.detail
         assert fake.count(r"/tg/.*") == 0
 
     def test_a_github_token_that_runs_a_command_is_never_sent(self, estate, fake):
@@ -1137,5 +1139,5 @@ class TestAsTheShellReadsIt:
                                   "GITHUB_APP_INSTALLATION_ID=777\n")
         main = one(estate.check(), "GITHUB_APP_PRIVATE_KEY_PATH")
         assert (main.result, main.failing) == ("unknown", False)
-        assert "GITHUB_APP_ID names another value ($ID)" in main.detail
+        assert "GITHUB_APP_ID names another value" in main.detail
         assert fake.count(r"/gh/app/.*") == 0

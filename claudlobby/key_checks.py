@@ -285,29 +285,26 @@ class _Session:
         #: asks; each page's own lock keeps two checks from reading it at once.
         self._pages: dict[str, dict | None] = {}
         self._page_locks: dict[str, threading.Lock] = {}
-        #: Each level's values as it writes them, read once a run.
-        self._written: dict[str, dict[str, str]] = {}
+        #: Each level file's lines, by name and in order, read once a run.
+        self._levels: dict[str, tuple[dict[str, str], list[str]]] = {}
 
     @property
     def github_page(self) -> dict:
         return {"url": self.endpoints.github_status, "component": "API Requests"}
 
-    def written(self, res) -> str | None:
-        """The value as its level writes it, quotes and all, or None when the
-        level's file cannot be read or is not known."""
-        path = getattr(res, "path", None)
-        if path is None:
-            return None
+    def level(self, path) -> tuple[dict[str, str], list[str]]:
+        """A level file's lines by name (``dotenv.written``) and in order;
+        none when it cannot be read."""
         with self._lock:
-            found = self._written.get(str(path))
+            found = self._levels.get(str(path))
         if found is None:
             try:
-                found = dotenv.written(Path(path))
+                found = dotenv.written(Path(path)), Path(path).read_bytes().decode().split("\n")
             except (OSError, UnicodeDecodeError):
-                found = {}
+                found = {}, []
             with self._lock:
-                self._written[str(path)] = found
-        return found.get(res.name)
+                self._levels[str(path)] = found
+        return found
 
     def hold(self, *values: str | None) -> None:
         with self._lock:
@@ -1000,86 +997,75 @@ def _github_hosts(session: _Session) -> tuple[str, ...]:
     return (_host(session.endpoints.github), _host(session.endpoints.github_status))
 
 
-#: Characters a shell reads as the end of the value or as a command.
-_SHELL_SYNTAX = frozenset(" \t;&|<>()")
+#: The forms a shell and ``dotenv.read`` read alike: single quotes, double
+#: quotes around nothing a shell expands, or characters no shell reads
+#: specially; then perhaps a comment, which neither sends.
+_ALIKE = re.compile(r"""(?:'([^'\x00-\x1f]*)'|"([^"$`\\!\x00-\x1f]*)"|((?!=)[A-Za-z0-9_./,:@%+=-]*))"""
+                    r"(?:[ \t]+#.*)?[ \t]*")
+#: A key file's path may begin with the bot's home.
+_HOME = re.compile(r'~/|("?)\$(?:HOME|\{HOME\})/')
+#: Why a value in no form ``_ALIKE`` takes may read otherwise: the first that applies.
+_OTHERWISE = (("[\x00-\x1f]", "holds a control character, such as a carriage return, which a shell keeps"),
+              ("[^\x00-\x7f]", "holds a character outside ASCII, such as a non-breaking space, outside quotes"),
+              ("^[ \t]", "has a space after =, which ends the value in a shell"),
+              (r"\$\(|`", "runs a command"),
+              (r"\$", "names another value or a shell expansion"),
+              (r"\\$", "is carried on to the next line"),
+              (r"""^[^'"]*(['"])(?!.*\1)""", "opens a quote that its line does not close"),
+              ("", "is written in a form a shell may read otherwise"))
 
 
-def _shell_reads(raw: str, home: str | None, *, path: bool) -> tuple[str | None, str]:
-    """The value a shell gives ``NAME=raw`` when the bot's session sources a
-    level, or None and why it cannot be known here. Quotes and backslashes are
-    read as the shell reads them. A key file's path (``path``) may also begin
-    with ``~`` and use ``$HOME``, which become ``home``. A ``#`` after a space
-    outside quotes begins a comment. Any other ``$`` form, a command, a space
-    or operator outside quotes, or a value carried on to the next line is not
-    followed: what the bot has is then not known."""
-    out: list[str] = []
-    quote, i = "", 0
-    while i < len(raw):
-        c = raw[i]
-        if quote == "'":
-            quote = "" if c == "'" else quote
-            out.append(c if quote else "")
-        elif c == "\\":
-            if i + 1 == len(raw):
-                return None, "is carried on to the next line"
-            following = raw[i + 1]
-            if not quote or following in '$`"\\':
-                out.append(following)
-            else:
-                out.append(c + following)
-            i += 1
-        elif c == '"':
-            quote = "" if quote else '"'
-        elif c == "'" and not quote:
-            quote = "'"
-        elif c == "`" or raw.startswith("$(", i):
-            return None, "runs a command"
-        elif c == "$":
-            name = re.match(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))", raw[i:])
-            if name is None:
-                return None, "uses a shell expansion"
-            if not path:
-                return None, f"names another value (${name[1] or name[2]})"
-            if (name[1] or name[2]) != "HOME" or home is None:
-                return None, f"names ${name[1] or name[2]}, which this check does not follow"
-            out.append(home)
-            i += len(name[0]) - 1
-        elif not quote and c in " \t" and raw[i:].lstrip().startswith("#"):
-            break  # the rest of the line is a comment
-        elif not quote and c in _SHELL_SYNTAX:
-            return None, "holds a space or a shell operator outside quotes"
-        elif not quote and c == "~" and i == 0:
-            if not path or home is None or (len(raw) > 1 and raw[1] != "/"):
-                return None, "begins with ~, which the shell expands"
-            out.append(home)
-        else:
-            out.append(c)
-        i += 1
-    if quote:
-        return None, "opens a quote that its line does not close"
-    return "".join(out), ""
+def _may_set(line: str, name: str) -> bool:
+    """Whether a level line may set ``name`` where ``dotenv.read`` does not
+    see it: it sources another file, or sets the name after something else."""
+    if line.lstrip().startswith("#") or re.match(rf"[ \t]*(export +)?{name}[ \t]*=", line):
+        return False
+    return bool(re.search(rf"(?:^|[;&|])[ \t]*(?:\.|source)[ \t]+\S|(?<![\w$]){name}=", line))
 
 
-def _bot_value(session: _Session, values: dict, name: str) -> tuple[str | None, str]:
-    """The value the bot's shell has for ``name``, or None and why it cannot be
-    known. A bot's session sources each level in a shell, while ``values`` come
-    from reading the level line by line: where the two could differ, nothing
-    is sent. A key file's path (``*_PATH``) gets ``~`` and ``$HOME`` filled in
-    as the shell fills them, unless a level sets HOME itself; a relative path
-    is read from the folder the bot runs in, which is not known here."""
+def _bot_value(session: _Session, values: dict, name: str, *, exported: bool = True) -> str | Answer:
+    """What the bot has for ``name``: its value, or the answer when it has
+    none (``missing``) or what it has is not known here (``unknown``).
+
+    ``values`` come from ``dotenv.read``, while the bot's session sources each
+    level in a shell. A value is taken only in a form both read alike
+    (``_ALIKE``), and a key file's path may begin with ``~/`` or ``$HOME/``.
+    start-bot.sh exports each level line its own reader takes, and that reader
+    refuses ``$(``, a backtick, ``|`` and ``;``: such a line without
+    ``export`` never reaches a bot that reads ``name`` from its environment
+    (``exported``). A level line that may set the name where ``dotenv.read``
+    does not see it (``_may_set``) leaves it unknown, never missing."""
     res = values.get(name)
+    for path in dict.fromkeys(str(r.path) for r in values.values() if getattr(r, "path", None)):
+        if any(_may_set(line, name) for line in session.level(path)[1]):
+            return Answer("unknown", f"a line in {path} may set {name} in a form this check cannot read")
+    if unset(res):
+        return _missing(res, name)
     path = name.endswith("_PATH")
-    raw = session.written(res)
-    if raw is None:  # no level file to read it from
-        value, why = (os.path.expanduser(res.value) if path else res.value), ""
-    else:
-        home = None if "HOME" in values else str(Path.home())
-        value, why = _shell_reads(raw, home, path=path)
-    if value is not None and not path and value != res.value:
-        return None, "is written so that the shell reads another value from it than this check"
-    if value is not None and path and not os.path.isabs(value):
-        return None, "is a relative path, read from the folder the bot runs in"
-    return value, why
+    if getattr(res, "path", None) is None:  # no level file to read it from
+        return os.path.expanduser(res.value) if path else res.value
+    line = session.level(res.path)[0].get(name, "")
+    m = re.fullmatch(rf"[ \t]*(export +)?{name}=(.*)", line)
+    if m is None:
+        return Answer("unknown", f"{name} is not set as {name}=value on a line of its own")
+    raw, home = m[2], ""
+    if path and (h := _HOME.match(raw)):
+        if "HOME" in values:
+            return Answer("unknown", f"{name} begins with ~ or $HOME, which a level sets")
+        raw, home = (h[1] or "") + raw[h.end():], str(Path.home()) + "/"
+    alike = _ALIKE.fullmatch(raw)
+    if alike is None:
+        return Answer("unknown", f"{name} {next(why for rx, why in _OTHERWISE if re.search(rx, raw))}")
+    if exported and not m[1] and re.search(r"\$\(|`|[|;]", line):
+        alone = len(getattr(res, "assignments", ())) <= 1
+        return Answer("missing" if alone else "unknown", f"{name} is set without `export` on a line start-bot.sh "
+                      f"does not export, so the bot {'does not get it' if alone else 'gets it only if another level exports it'}")
+    value = home + next(g for g in alike.groups() if g is not None)
+    if not value:
+        return Answer("missing", f"the {res.tier} level sets {name} empty")
+    if path and not os.path.isabs(value):
+        return Answer("unknown", f"{name} is a relative path, read from the folder the bot runs in")
+    return value
 
 
 def _level(res) -> str:
@@ -1135,8 +1121,9 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
     """The target for one declared key with a row."""
     res = values.get(decl.name)
     target = _Target(bot_id, decl.name, row.service, _level(res))
-    if unset(res):
-        detail = _missing(res, decl.name).detail
+    key = _bot_value(session, values, decl.name)
+    if isinstance(key, Answer) and key.result == "missing":
+        detail = key.detail
         if row.check.get("kind") == "github" and decl.name == "GITHUB_PAT":
             detail += _stray_github(values)
         target.answer = Answer("missing", detail)
@@ -1147,14 +1134,12 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
     inputs: dict[str, str] = {}
     for name, short in [(decl.name, row.short), *reads,
                         *((n, n) for n in _optional(row) if not unset(values.get(n)))]:
-        other = values.get(name)
-        if unset(other):
-            target.answer = Answer("unknown", f"{_missing(other, name).detail}, so {decl.name} "
-                                              "cannot be tested", at_fault=name)
-            return target
-        value, why = _bot_value(session, values, name)
-        if value is None:
-            target.answer = Answer("unknown", f"{name} {why}, so {decl.name} was not tested")
+        value = _bot_value(session, values, name)
+        if isinstance(value, Answer):
+            missing = value.result == "missing"  # only another value: the key's own returned above
+            target.answer = Answer("unknown", f"{value.detail}, so {decl.name} "
+                                              f"{'cannot be' if missing else 'was not'} tested",
+                                   at_fault=name if missing else None)
             return target
         inputs[short] = value
     session.hold(res.value, inputs[row.short])
@@ -1200,27 +1185,25 @@ def _telegram_target(session: _Session, bot_id: str, bot, values: dict) -> tuple
     if handle is None or str(bot.env.get("EXPECT_NO_TOKEN", "")) == "1":
         return None  # not a channel bot, or one that runs without a token by design
     name = bot.telegram.token_env or TELEGRAM_PLUGIN_TOKEN_VAR
-    res = values.get(name)
-    token, level = ("", _level(res)) if unset(res) else (res.value, res.tier)
-    if token:
-        token, why = _bot_value(session, values, name)
-        if token is None:
-            target = _Target(bot_id, name, "telegram", level)
-            target.answer = Answer("unknown", f"{name} {why}, so it was not tested")
-            return "", target
-    if not token:
+    level = _level(values.get(name))
+    # A token_env token is read by the session's own shell, exported or not.
+    token = _bot_value(session, values, name, exported=not bot.telegram.token_env)
+    if isinstance(token, Answer) and token.result == "unknown":
+        target = _Target(bot_id, name, "telegram", level)
+        target.answer = Answer("unknown", f"{token.detail}, so it was not tested")
+        return "", target
+    missing = token if isinstance(token, Answer) else None
+    if missing is not None:
         token = channel_token(bot)
         level = "channel" if token else level
     target = _Target(bot_id, name, "telegram", level)
     if token is None:
         # Unreadable is never empty: what it holds is not known (#2968).
         target.level = "channel"
-        target.answer = Answer("unknown", f"{_missing(res, name).detail}, and the channel's own "
-                                          ".env cannot be read")
+        target.answer = Answer("unknown", f"{missing.detail}, and the channel's own .env cannot be read")
         return "", target
     if not token:
-        target.answer = Answer("missing", f"{_missing(res, name).detail}, and the channel's own "
-                                          ".env holds no token")
+        target.answer = Answer("missing", f"{missing.detail}, and the channel's own .env holds no token")
         return "", target
     session.hold(token)
     expected = bot.telegram.handle
@@ -1284,11 +1267,6 @@ def _alert_route(session: _Session, fleet, telegram: dict[str, tuple[str, Answer
         return None  # no chat anywhere: there is nothing to send to
     chat, state_dir, source = found
     token: str | None = tiers.get(TELEGRAM_PLUGIN_TOKEN_VAR, "") if source == "tiers" else ""
-    if token:
-        token, why = _bot_value(session, manager_values, TELEGRAM_PLUGIN_TOKEN_VAR)
-        if token is None:
-            return AlertRoute(chat, None, tiers, Answer(
-                "unknown", f"the alert sender's {TELEGRAM_PLUGIN_TOKEN_VAR} {why}, so it was not tested"), source)
     if source is None:
         fit, _why = alert_sender_candidates(fleet, chat)
         for bot_id, state_dir in fit:

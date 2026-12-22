@@ -21,17 +21,20 @@ a message, spends money or starts a query warehouse.
   is not, and a passing answer says so.
 - Modal's two keys still read "Not checked", now with the reason: Modal
   publishes no web API that reads a token.
-- Each value is read as the bot's shell reads its `.env` level. A value the
-  shell would read otherwise (another variable, a command, a line carried on
-  to the next, a quote its line does not close) reads "unknown", says why, and
-  is not sent. A key file's path may begin with `~` or use `$HOME`; a relative
-  path reads "unknown".
+- A value is sent only in a form a shell and the check read alike: in single
+  quotes, in double quotes with no `$`, backtick, backslash or `!`, or in
+  plain characters, perhaps followed by a comment. A key file's path may begin
+  with `~/` or `$HOME/`. Any other form, a relative path, or a level line the
+  check's reader skips that may set the key reads "unknown", says why, and is
+  not sent. A key set without `export` on a line that start-bot.sh does not
+  export (one holding `$(`, a backtick, `|` or `;`) reads "missing".
 - `SHOPIFY_STORE_DOMAIN` must be a `*.myshopify.com` host, `SNOWFLAKE_ACCOUNT`
   letters, digits, `_`, `.` and `-`, and `POSTHOG_PROJECT_ID` a number. Any
   other value reads "unknown", and the key is not sent. With
-  `POSTHOG_PROJECT_ID` set, PostHog is asked for that project alone.
+  `POSTHOG_PROJECT_ID` set, PostHog is asked for that project alone, and a
+  project it cannot find names `POSTHOG_PROJECT_ID`.
 - Snowflake refuses every bad token with code 390144. When this computer's
-  clock is more than a minute off Snowflake's, that reads "unknown" and names
+  clock is more than 30 seconds off Snowflake's, that reads "unknown" and names
   the clock; otherwise "rejected", naming the key, the account and the user.
   A key that is not RSA reads "unknown".
 - An empty Notion search reads "unknown", since Notion's search can lag behind
