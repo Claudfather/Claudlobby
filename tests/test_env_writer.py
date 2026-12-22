@@ -294,7 +294,7 @@ def test_random_files_read_the_same_but_for_the_key(tmp_path):
     """Whatever the writer accepts, a real shell reads the new key, or none, and every other name as before."""
     chance, folder = random.Random(3401), tmp_path / "files"
     folder.mkdir()
-    for number in range(400):
+    for number in range(600):
         content = "".join(chance.choice(ROWS).replace("^", "\n") + chance.choice(JOINS) for _ in range(chance.randrange(1, 7)))
         (folder / f"{number}.before").write_bytes(content.encode())
         (folder / f"{number}.probe").write_bytes(content.encode() + b"\nexport KEY=probe\n")
@@ -308,13 +308,13 @@ def test_random_files_read_the_same_but_for_the_key(tmp_path):
         found, compared = _read_by(shell, folder), 0
         for changed in (*folder.glob("*.set"), *folder.glob("*.removed")):
             number, state = changed.name.split(".")
-            content = (folder / f"{number}.before").read_bytes()
-            if found.get(f"{number}.probe", [""])[0] != "probe" or shell == "dash" and b"$'" in content:
+            content, before = (folder / f"{number}.before").read_bytes(), found.get(f"{number}.before")
+            if before is None or found.get(f"{number}.probe", [""])[0] != "probe" or shell == "dash" and b"$'" in content:
                 continue  # the shell itself stops somewhere in that file, or does not know that quote
             compared += 1
             assert changed.name in found, (shell, state, content)
             value, *others = found[changed.name]
-            assert others == found[f"{number}.before"][1:], (shell, state, content)
+            assert others == before[1:], (shell, state, content)
             assert value == NEW if state == "set" else value in ("", "<unset>"), (shell, state, content)
         assert compared > 80, shell
 

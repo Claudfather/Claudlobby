@@ -400,7 +400,7 @@ def _statements(text: str) -> Iterator[tuple[int, str, list[str], str]]:
     A newline ends a statement, except inside a quote or a bracket, or after a backslash, ``&&``, ``||`` or
     ``|``; the last one may leave one of those open. Words keep their quotes, and a comment is none.
     """
-    source = text if text.endswith("\n") else text + "\n"
+    source = text if text.endswith("\n") or not text else text + "\n"
     closers = word = ""  # what closes each open quote and bracket, the innermost last
     words: list[str] = []
     row, start, at = 1, 0, 0
