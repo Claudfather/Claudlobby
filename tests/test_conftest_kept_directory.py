@@ -107,6 +107,11 @@ def test_a_passing_session_on_a_disposable_host_leaves_its_files_and_names_nothi
     assert not (left / ".retained").exists()
 
 
+def test_a_failed_session_on_a_disposable_host_still_names_its_kept_directory(tmp_path):
+    result, roots = _child_session(tmp_path, FAILS, PASSES_LAST, CLAUDLOBBY_TEST_DISPOSABLE_HOST="1")
+    _assert_names_its_kept_directory(result, roots)
+
+
 HOUR = 60 * 60
 
 
