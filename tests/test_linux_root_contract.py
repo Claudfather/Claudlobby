@@ -886,7 +886,7 @@ UNRESOLVED = {
     "claudlobby/installation.py": 8,  # inspection reads through the same Git supplied by the card
     # openssl, found on a fixed search path, and gh, as check_fleet is handed it
     "claudlobby/key_checks.py": 2,
-    "claudlobby/mcp_packages.py": 1, "claudlobby/plane/owner_connector_observation.py": 1,
+    "claudlobby/mcp_packages.py": 1,
     "claudlobby/plane/owner_ingress.py": 1, "claudlobby/plane/provider_signin.py": 1,
     "claudlobby/plane/sampler.py": 1, "claudlobby/repo_pull_operations.py": 1,
     "claudlobby/setup_observations.py": 1,
@@ -1063,7 +1063,6 @@ def test_the_relay_target_is_where_core_binds_its_owner_socket():
     from claudlobby.commands.owner_setup_consent import BROWSER_FAMILY
     setup = (ROOT / "claudlobby/commands/host_owner_setup.py").read_text()
     assert tail == "/" + BROWSER_FAMILY + "/data/state/owner/owner.sock"
-    assert f'Path.home() / "{tail[1:]}"' in setup
     sockets = re.findall(r'args\.socket = paths\.root / "([^"]+)"', setup)
     assert sockets and set(sockets) == {"state/owner/owner.sock"}
     for path in (ROOT / "claudlobby").rglob("*"):
@@ -1072,9 +1071,9 @@ def test_the_relay_target_is_where_core_binds_its_owner_socket():
                 assert "/" + BROWSER_FAMILY + "/" + found.split("claudlobby-browser/", 1)[1] == tail, path
 
 
-def test_core_accepts_the_command_the_trial_entry_unit_runs(monkeypatch):
-    """Root writes the read entry's unit with an ExecStart that runs installed core:
-    core's own CLI must accept it, at the installation's own CLI path."""
+def test_core_refuses_the_command_the_retired_entry_unit_runs(monkeypatch):
+    """The sealed leaf still holds the read entry's unit, so a computer that finished root setup is
+    asked for nothing. Core no longer has the command the unit runs: it refuses before any dispatch."""
     from claudlobby.__main__ import main
     from claudlobby.commands import _host_owner_parsers
     from claudlobby.commands.owner_setup_consent import BROWSER_FAMILY
@@ -1087,8 +1086,7 @@ def test_core_accepts_the_command_the_trial_entry_unit_runs(monkeypatch):
     assert argv[0] == "/home/claudlobby/" + BROWSER_FAMILY + "/install/bin/claudlobby"
     seen = []
     monkeypatch.setattr(_host_owner_parsers, "_dispatch", lambda args: seen.append(args) or 0)
-    assert main(argv[1:]) == 0
-    (args,) = seen
-    assert (args.owner_action, str(args.config), str(args.socket)) == (
-        "serve-workspace-read-entry", "/home/claudlobby/" + BROWSER_FAMILY + "/data/state/owner/workspace-read-entry.json",
-        "/run/claudlobby-workspace-read-entry/entry.sock")
+    assert argv[1:4] == ["host", "owner", "serve-workspace-read-entry"]
+    with pytest.raises(SystemExit) as refused:
+        main(argv[1:])
+    assert refused.value.code == 2 and not seen

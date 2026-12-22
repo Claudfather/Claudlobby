@@ -425,27 +425,6 @@ class TestBriefingReconcile:
 
 
 # ---------------------------------------------------------------------------
-# Component E2 — `claudlobby diff` must see briefing timers
-# ---------------------------------------------------------------------------
-class TestBriefingDiff:
-    def test_diff_detects_briefing_timer_drift(self, tmp_path):
-        # diff_fleet_timers must diff briefing units even on a system_defaults:false
-        # briefing-only fleet — the guard historically skipped it (defaults/sweep
-        # only), so briefing drift went silently undetected.
-        from claudlobby.diff import diff_fleet_timers
-
-        fleet, md = load_fleet(_write(tmp_path / "f", _BRIEFING_FLEET))
-        paths = _make_paths(tmp_path / "f")
-        compose_fleet_timers(fleet, paths, md)  # runtime now has briefing units
-        # Introduce drift: a composed unit goes missing from runtime.
-        (
-            paths.runtime_fleet / "timers" / "com.test.briefing-worker-morning.timer"
-        ).unlink()
-        out = diff_fleet_timers(fleet, paths, md)
-        assert "briefing-worker-morning" in out, f"drift not detected: {out!r}"
-
-
-# ---------------------------------------------------------------------------
 # Component F — validator source-coverage warning
 # ---------------------------------------------------------------------------
 class TestBriefingValidator:

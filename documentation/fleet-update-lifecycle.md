@@ -724,15 +724,12 @@ one stamp, `FLEET_MANIFEST_SHA256`, and nothing volatile, because `diff`
 compares `bot.conf` as exact text and a timestamp there would read as permanent
 drift on every bot.
 
-Two rungs read that record:
+One rung reads that record:
 
 - `claudlobby --fleet <name> host doctor` → `manifest-provenance`: **warns** when the
   manifest on disk differs from what the running fleet was composed from, and
-  names the restart step above.
-- `claudlobby --fleet <name> config diff` prints one line first: `manifest: unchanged
-  since compose (<when>)`, or `manifest: CHANGED`. Without it, a diff body
-  cannot say whether the *runtime* drifted or the *inputs* moved — they look
-  identical.
+  names the restart step above. (`config diff` does not read it: it compares
+  the owned generated outputs with the disk and says nothing about the inputs.)
 
 `generate` also warns, loudly, when it composes from a checkout that is
 mid-operation or off its default branch: those are the two states in which the
@@ -753,8 +750,8 @@ that state is still present when `generate` runs**:
 | vault wedges → `generate` runs → operator investigates | **Yes.** The compose is flagged `interrupted` / off-branch, and `doctor` says so afterwards. This is the shape of the outage this exists for — that stopped rebase persisted for twelve days, so every compose in the window is flagged. |
 | vault wedges → operator repairs it (`git rebase --abort` is the reflex) → `generate` runs | **No.** The clean compose records a clean state, overwrites the evidence, and a still-wrong manifest is indistinguishable from a legitimate edit. |
 
-**What still answers after that window** is the change attribution `doctor` and
-`diff` print when the manifest has moved, which asks the tree as it is *now*:
+**What still answers after that window** is the change attribution `doctor`
+prints when the manifest has moved, which asks the tree as it is *now*:
 
 - *"the input is modified in the working tree"* — an uncommitted local edit.
 - *"the input matches its committed state"* — the content arrived **through

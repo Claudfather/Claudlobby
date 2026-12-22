@@ -2873,7 +2873,7 @@ def test_mac_guide_captures_the_server_source_before_the_profile_environment(
             def __init__(self, _in, _out):
                 super().__init__(incoming, outgoing)
 
-            def start(self):
+            def start(self, *, computer=False):
                 return dict(request)
 
         monkeypatch.setattr(owner_stdio, "OwnerStdio", Channel)

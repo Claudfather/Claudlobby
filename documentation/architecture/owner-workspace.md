@@ -116,28 +116,30 @@ and stages it directly on the selected host. Local owner approval precedes
 session issuance. Browser local-network consent and native Tailscale ingress
 require a check on a real device. [First-use workspace approval](owner-connected-read.md#first-use-workspace-approval)
 
-## Reading through a workspace connector
+## One way for a browser to reach this computer
 
-On a paired host with an approved website workspace and a bound recorder, the
-owner can grant a tagged Tailscale node access to Rooms and Tasks. In the host
-terminal, run the command below and confirm the displayed node, account and
-workspace.
+Each browser signs in to Tailscale itself and talks to this computer's private
+service. No other computer reads on its behalf: there is no published entry, and
+no workspace member on the network that a computer could approve.
+
+A computer set up with an earlier version may still hold a workspace connector
+approval in its owner database. No request reads it, and it adds nothing to an
+owner or browser session. To see it and remove it, with any credential stored
+beside it, run this in a terminal on the computer:
 
 ```sh
-claudlobby --root DATA_ROOT host owner allow-workspace-connector --node-id STABLE_NODE_ID
+claudlobby --root DATA_ROOT host owner revoke-workspace-connector
 ```
 
-The host checks the peer's stable node ID through Tailscale WhoIs on its private
-Serve connection. Each read session also requires fresh signed proof for the
-account and workspace on the current binding. To extend a read session, the
-client supplies its current token as `replace_token` with the next signed
-assertion. The host retires that token as it issues the replacement. Other
-tabs retain their sessions. A grant on one host applies only to that host.
+The command shows the approved node and asks before it removes anything.
 
-Run `claudlobby --root DATA_ROOT host owner revoke-workspace-connector` to
-end connector access, including outstanding credentials. Replacing the node
-also retires its previous credentials. Sending messages, changing the team and
-managing the host still require the existing human access paths.
+A Linux computer that tried the published read entry may also still have its two
+system services. The entry can no longer start, so stop both with an account
+that can administer the computer:
+
+```sh
+sudo systemctl disable --now claudlobby-workspace-read-entry.service claudlobby-workspace-connector.service
+```
 
 ## Before the first team
 
@@ -229,13 +231,3 @@ If ordinary owner authority was initialized after an interrupted bootstrap,
 inspect the recorder's identity and use
 `claudlobby --root DATA_ROOT host owner bind-source` before resuming the same
 activation. Resume never silently attests existing recorder data.
-
-### Separate read entry for an approved workspace
-
-The foreground command `claudlobby host owner serve-workspace-read-entry --config /absolute/entry.json --socket /absolute/entry.sock` starts the entry on a Unix socket in an existing owner-only directory. The approved TLS ingress must preserve the exact public Host. The entry runs on a separate tagged Tailscale node that the private computer has approved with `host owner allow-workspace-connector`. The private owner service verifies the actual tagged peer with native WhoIs.
-
-The owner-only JSON file uses mode `0600` and requires `issuer`, `subject`, `workspace_id`, `reference_id`, `revision`, `operational_origin`, `entry_origin`, `private_origin`, `host_uid`, and `binding_generation`. Set `private_origin` to the exact approved private Tailscale HTTPS origin and `binding_generation` to the current host binding. The entry verifies the signed website ticket against the saved reference and the website validates its current context when issuing the ticket. The host verifies its own binding before accepting a challenge or read.
-
-The exact Plane origin can preflight the canonical connected read routes. It presents its short-lived website ticket in `X-Claudlobby-Workspace-Access` and retains the host bearer in `Authorization` for routes that require a host session. The entry forwards challenge, issue, status, logout, and the canonical reads, including SSE. Session refresh uses a fresh website assertion with the existing `issue` replacement contract.
-
-When the read entry shares the owner's Linux computer, set the optional `connector_socket` in its private JSON configuration to the absolute LocalAPI socket of the separately approved, tagged daemon. Protect the socket's directory so only the intended local service identity and administrator can access it. The entry asks that daemon to dial the configured private host, then verifies the host's HTTPS certificate. A failed daemon dial stops the request.

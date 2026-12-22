@@ -371,7 +371,7 @@ def serve(root: Path, *, origin: str, tailscale_binary: Path, socket_path: Path 
         verifier = ServePrincipalVerifier(tailscale_binary=Path(tailscale_binary),
                                           tailscale_socket=tailscale_socket)
         app = create_owner_browser_app(root, expected_origin=origin, verify_principal=verifier,
-            verify_connected_peer=verifier.connected_peer, package=package,
+            package=package,
             workspace_bootstrap=workspace_bootstrap, pairing_origin=pairing_origin)
     except AccessUnavailable:
         if workspace_bootstrap is not None:
