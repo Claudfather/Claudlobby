@@ -677,6 +677,25 @@ def test_env_home_tier_scanned_only_when_home_injected(tmp_path):
     assert [f.severity for f in env] == ["warn"]
 
 
+def test_env_path_to_the_fleets_own_key_file_is_known(tmp_path):
+    """A .env line may name a key this fleet saved as a file; another fleet's folder is still an unknown path."""
+    from claudlobby.dotenv import set_key, set_key_file
+    from claudlobby.freshbox import _env_file_findings
+
+    root = tmp_path / "cl"
+    _build_library(root)
+    paths = _nested_paths(root)
+    bot = _worker()
+    fleet = _fleet({"worker": bot}, manager="worker")
+    env = paths.fleet_config_dir / ".env"
+    for owner in (None, "worker"):
+        saved = set_key_file(root, fleet.name, "GA4_SA_KEY_PATH", b"{}", bot=owner)
+        set_key(env, "GA4_SA_KEY_PATH", str(saved))
+        assert _env_file_findings(bot, fleet, paths) == []
+    set_key(env, "GA4_SA_KEY_PATH", str(set_key_file(root, f"{fleet.name}-2", "GA4_SA_KEY_PATH", b"{}")))
+    assert [f.severity for f in _env_file_findings(bot, fleet, paths)] == ["fail"]
+
+
 def test_env_declared_value_is_not_flagged(tmp_path):
     """A .env path blessed by an external_paths declaration is legitimate — no finding."""
     from claudlobby.freshbox import _env_file_findings

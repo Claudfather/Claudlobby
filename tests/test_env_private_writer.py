@@ -161,6 +161,17 @@ def test_scaffold_writes_private_from_first_byte(tmp_path, monkeypatch):
     assert "export NEW_VAR=" in env.read_text()
 
 
+@pytest.mark.parametrize("stub", ["export NEW_VAR=", "export NEW_VAR=''"], ids=["bare", "written"])
+def test_scaffold_writes_an_empty_line_and_comments_it_out_once_a_higher_level_has_a_value(tmp_path, stub):
+    env = tmp_path / ".env"
+    _scaffold_env_merge(env, "# header", _stub())
+    assert env.read_text().splitlines()[-1] == "export NEW_VAR=''"
+    env.write_bytes(b"NAME=caf\xc3\xa9\r\n" + stub.encode() + b"\n")
+    _scaffold_env_merge(env, "# header", _stub(), provided_upstream=frozenset({"NEW_VAR"}))
+    first, second = env.read_bytes().splitlines(keepends=True)
+    assert first == b"NAME=caf\xc3\xa9\r\n" and second.startswith(b"# " + stub.encode() + b"   # already set")
+
+
 def test_scaffold_preserves_existing_key(tmp_path):
     env = tmp_path / ".env"
     env.write_text("export EXISTING=secret\n")
@@ -180,7 +191,7 @@ def test_scaffold_up_to_date_file_keeps_owner_bits(tmp_path, before, after):
     _scaffold_env_merge(env, "# header", _stub())
     assert env.read_text() == "export NEW_VAR=set\n"
     assert stat.S_IMODE(env.stat().st_mode) == after
-    assert [p.name for p in tmp_path.iterdir()] == [".env"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".env", ".env.lock"]
 
 
 def test_scaffold_refuses_symlink_and_directory(tmp_path):
@@ -209,7 +220,7 @@ def test_scaffold_failed_write_leaves_old_file_whole(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         _scaffold_env_merge(env, "# header", _stub())
     assert env.read_text() == "export EXISTING=secret\n"
-    assert [p.name for p in tmp_path.iterdir()] == [".env"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".env", ".env.lock"]
 
 
 def test_scaffold_files_refuse_before_any_write(tmp_path, monkeypatch):

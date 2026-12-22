@@ -66,12 +66,15 @@ MAX_ATTEMPTS = 10
 # delivered the CLI never had what it needs to mint one. cancelled/effect_uncertain
 # (Cancel, or a conversation that drained) has the same proof: with no code delivered
 # no token can exist, and the worker reaped its child before writing it; a cancel
-# after a code has code_delivered 1. Every other ending keeps the single attempt:
+# after a code has code_delivered 1. cancelled/service_stopped is that same ending when the
+# process running the sign-in was told to stop, as when the tab that began it over SSH
+# closes: the worker reaped its child and wrote the row itself. Every other ending keeps the single attempt:
 # provider_failed and the output refusals would recur; changed files and
 # credential_already_present need the computer; storage_uncertain and environment_*
 # can follow a minted token; boundary_or_process_failure names no cause; unknown
 # (child_quiet_unproven, interrupted) cannot rule out a live child.
-RETRYABLE = frozenset({("needs_attention", "timeout"), ("cancelled", "effect_uncertain")})
+RETRYABLE = frozenset({("needs_attention", "timeout"), ("cancelled", "effect_uncertain"),
+                       ("cancelled", "service_stopped")})
 # A code is taken only while at least this many seconds of the attempt remain, so a
 # late code cannot be cut off mid-exchange by the timeout (a token the provider may
 # have minted but this host never stored); the reported expires_at is that cutoff. An

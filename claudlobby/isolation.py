@@ -4,7 +4,7 @@ Layer 0 (``composer.compose_settings_local``) denies each fleet sibling's bot
 DIRECTORY. Most cross-bot content does not live there. A session transcript is
 written under the shared Claude config dir (``<config>/projects/<slug>/``),
 beside the shared prompt history, the OAuth credential and the account config,
-and none of those, no ``.env`` tier, and nothing in the install root is named by
+and none of those, no ``.env`` tier or key file, and nothing in the install root is named by
 any Layer 0 rule. Layer 0b names them, one CLASS per kind of content
 (:data:`CLASSES`; rows A to H of the #1665 design).
 
@@ -47,6 +47,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from .dotenv import KEY_FILES
+
 if TYPE_CHECKING:  # pragma: no cover
     from .config import BotConfig, FleetConfig
     from .paths import Paths
@@ -67,8 +69,8 @@ CLASSES: dict[str, str] = {
     HISTORY: "the shared prompt history, history.jsonl (Read + Edit)",
     CREDENTIALS: "the shared OAuth credential, .credentials.json (Read + Edit)",
     ACCOUNT_CONFIG: "the account config, .config.json* and .claude.json* (Read + Edit)",
-    ENV: "every .env tier: host, root, each fleet and each bot, its own included"
-    " (Read + Edit)",
+    ENV: "every .env tier: host, root, each fleet and each bot, its own included,"
+    " and the keys that are files (Read + Edit)",
     INSTALL_ROOT: "the installed package's code and assets, release store and"
     " retained release targets (Edit only)",
     TELEGRAM: "other bots' Telegram state dirs, token included (Read + Edit)",
@@ -333,6 +335,7 @@ def layer0b(
     # `.env.bak*`, not `.env.*`: the root holds the tracked `.env.example`.
     both(ENV, f"{root}/.env", "env_root")
     both(ENV, f"{root}/.env.bak*", "env_root")
+    both(ENV, f"{root}/{KEY_FILES}/**", "key_files")
     for fleet_dir in _unique(roster.fleet_dirs):
         both(ENV, f"{fleet_dir}/.env", "env_fleet")
         both(ENV, f"{fleet_dir}/.env.*", "env_fleet")
