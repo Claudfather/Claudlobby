@@ -733,3 +733,23 @@ def test_open_task_list_refuses_a_ledger_path_even_with_the_right_argument_count
     assert syntax["error"]["code"] == "invalid_argument"
     assert syntax["error"]["hint"] == "inspect claudlobby task list --help"
     assert "items" not in syntax["data"]
+
+
+@pytest.mark.parametrize("valid_session", [True, False])
+def test_accept_cli_records_session_and_replays_after_clear(active, monkeypatch, capsys, valid_session):
+    from claudlobby.plane.ids import derive_session_uid
+    from tests.test_message_write_cli import _generated
+    root, release = active
+    admitted = _call(capsys, root, "task", "admit", "--title", "Session CLI canary", "--request-id", str(uuid4()))
+    assigned = _call(capsys, root, "task", "assign", admitted["data"]["task_id"], "--bot", "worker", "--request-id", str(uuid4()))
+    _generated(monkeypatch, root, release, bot="worker")
+    request_id = str(uuid4())
+    session = str(uuid4()) if valid_session else "malformed"
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
+    args = ("assignment", "accept", assigned["data"]["assignment_id"], "--request-id", request_id)
+    assert not _call(capsys, root, *args)["data"]["replayed"]
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", str(uuid4()))
+    assert _call(capsys, root, *args)["data"]["replayed"]
+    with sqlite3.connect(db_file(root)) as conn:
+        expected = derive_session_uid(session) if valid_session else None
+        assert conn.execute("SELECT session_uid FROM events WHERE event='accepted'").fetchall() == [(expected,)]

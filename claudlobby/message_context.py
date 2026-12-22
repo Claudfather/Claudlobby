@@ -15,7 +15,7 @@ from .activation_identity import read_current_identity_bindings
 from .activation_state import ActivationError
 from .context import Context
 from .message_transport import TransportDestination
-from .operation_context import bind_task_context, resolve_operation_scope
+from .operation_context import bind_task_context, caller_session_uid, resolve_operation_scope
 from .request_receipts import MessageRouteBinding, NativeDestination, RecordedReplyBinding, same_native_route
 from .resources import PackageResources
 from .supervision import build_supervision_spec
@@ -45,6 +45,7 @@ class MessageRoute:
     manager_destination: TransportDestination
     revision: str | None = None
     config_fingerprint: str | None = None
+    session_uid: str | None = None
 
     def receipt_binding(self) -> MessageRouteBinding:
         """Retain the route's historical targets before recording or transport."""
@@ -149,7 +150,8 @@ def resolve_message_route(target: str, *, root: Path | None = None, fleet: str |
     any recording or transport.
     """
     selected, origin = resolve_operation_scope(root=root, fleet=fleet, package=package)
-    return _route(target, selected, origin, caller_context)
+    return _route(target, selected, origin, caller_context,
+                  session_uid=caller_session_uid() if origin is not None else None)
 
 
 def resolve_held_route(frozen: MessageRouteBinding, *, root: Path, package: PackageResources,
@@ -168,14 +170,15 @@ def resolve_held_route(frozen: MessageRouteBinding, *, root: Path, package: Pack
     else:
         origin, caller_context = None, bind_task_context(selected, operator_alias=human_alias)
     target = frozen.recipient_alias.removeprefix("bot:")
-    route = _route(target, selected, origin, caller_context)
+    # The updater has no session of its own to attribute to the recorded sender.
+    route = _route(target, selected, origin, caller_context, session_uid=None)
     if not same_native_route(frozen, route.receipt_binding()):
         raise MessageContextError("held message route differs from its frozen request")
     return route
 
 
 def _route(target: str, selected: Context, origin: Context | None,
-           caller_context: TaskOperationContext | None) -> MessageRoute:
+           caller_context: TaskOperationContext | None, *, session_uid: str | None) -> MessageRoute:
     if origin is None:
         if (not isinstance(caller_context, TaskOperationContext)
                 or not caller_context.caller.alias.startswith("human:")
@@ -233,7 +236,8 @@ def _route(target: str, selected: Context, origin: Context | None,
                         source_ids["host_uid"], caller_fleet_uid,
                         selected_ids["fleet_uid"], peer_ids["fleet_uid"], caller,
                         recipient, manager, _transport(peer, bot_id),
-                        _transport(selected, manager_id), selection["revision"], selection["config_fingerprint"])
+                        _transport(selected, manager_id), selection["revision"], selection["config_fingerprint"],
+                        session_uid=session_uid)
 
 
 @dataclass(frozen=True)
@@ -253,6 +257,7 @@ class HumanReplyRoute:
     peer: TaskActor
     revision: str | None = None
     config_fingerprint: str | None = None
+    session_uid: str | None = None
 
     def receipt_binding(self, parent_message_id: str) -> RecordedReplyBinding:
         return RecordedReplyBinding(
@@ -292,7 +297,8 @@ def resolve_human_reply_route(sender: TaskActor, *, root: Path | None = None,
     caller = TaskActor(ids["bots"][origin.bot_id], f"bot:{origin.fleet.name}/{origin.bot_id}")
     return HumanReplyRoute(origin, selected, selection["activation_id"], selection["plan_id"],
                            selection["release_id"], ids["host_uid"], ids["fleet_uid"],
-                           ids["fleet_uid"], caller, sender, selection["revision"], selection["config_fingerprint"])
+                           ids["fleet_uid"], caller, sender, selection["revision"], selection["config_fingerprint"],
+                           session_uid=caller_session_uid())
 
 
 class OwnerNotReady(MessageContextError):
@@ -400,5 +406,5 @@ def resolve_owner_opening_route(*, root: Path | None = None, fleet: str | None =
     route = HumanReplyRoute(origin, selected, selection["activation_id"], selection["plan_id"],
                             selection["release_id"], ids["host_uid"], ids["fleet_uid"],
                             ids["fleet_uid"], caller, opening.person, selection["revision"],
-                            selection["config_fingerprint"])
+                            selection["config_fingerprint"], session_uid=caller_session_uid())
     return route, opening
