@@ -102,6 +102,21 @@ test('a recheck is an event line about the task, never a message from a person',
   assert.equal(recheckLine({ ...recheck, command_type: 'task' }, {}), null);
 });
 
+test('a recheck that could not be sent says so on the line of every task in its digest', () => {
+  const thread = { title: 'Review CHECKLIST.md' };
+  const digest = message({ emitter: 'claudlobby.tasks.v1', message_class: 'task_request', command_type: 'query',
+    body: '[Claudlobby task recheck] team: 2 open task(s) past deadline.' });
+  const other = { ...digest, body: `Bookkeeping ask in digest msg_${'2'.repeat(32)}: ${WI}` };
+  for (const m of [digest, other]) {
+    assert.equal(recheckLine({ ...m, recheck: { state: 'not_sent' } }, thread), 'Lead could not be asked for an update on “Review CHECKLIST.md”.');
+    // Not sure is never failed.
+    for (const state of ['sent', 'unknown'])
+      assert.equal(recheckLine({ ...m, recheck: { state } }, thread), 'Lead was asked for an update on “Review CHECKLIST.md”.');
+  }
+  // An older computer's answer has no `recheck`; the digest's own sending row still says it failed.
+  assert.equal(recheckLine({ ...digest, tx: [{ event: 'failed' }] }, {}), 'Lead could not be asked for an update on an open task.');
+});
+
 test('task events read as plain lines: an escalation names who asks and the question', () => {
   const escalated = { event: 'escalated', detail: JSON.stringify({ by: 'bot:team/lead',
     question: `OK to merge ${HASH} into main? Reply here.` }) };
