@@ -13,6 +13,8 @@ repos: Claudfather/Claudlobby
 
 # P3 — summaries owned by clauDNA: the session-export job, `session_summary`, the Claudron pin, and two hooks retired (Claudlobby)
 
+> **Status, audited 2026-12-22: IN PROGRESS.** The code shipped ([#2172](https://github.com/Claudfather/Claudlobby/pull/2172), [#2361](https://github.com/Claudfather/Claudlobby/pull/2361), [#2363](https://github.com/Claudfather/Claudlobby/pull/2363)). Not recorded as done: the operator steps (state-directory cutover, per-host vault migration) and the canary observation.
+
 > **Status:** draft, authored by `/claudna:forge` on 2026-10-04 from epic plan §6 P3 (Claudlobby bullets) and its two
 > `#### Spec:` subsections (`the session_summary plane event`, `the clauDNA export contract additions`). Code references
 > are to Claudlobby `cd292cb` (the checkout `2dd0aad5` is identical for every line cited). Depends on: P1 Claudlobby
@@ -982,7 +984,7 @@ subprocess per bot; a `config plan` probe of an external CLI that warns; a libra
 ([F18 lock](https://github.com/Claudfather/Claudlobby/pull/2144#issuecomment-6000050806),
 [D2](https://github.com/Claudfather/Claudlobby/pull/2144#issuecomment-6000052137)) · related: #2145 (epic), #1503 (the digest's
 plane cutover), #1456 (the rows the reader dropped), #1961 (the waived comparison, F15), #785 (the monitor), Claudron #190/#201
-(doctor), clauDNA plan 5 (`2026-10-04-runtime-neutral-observability-p3-claudna-export-contract.md`).
+(doctor), clauDNA plan 5 (`archive/2026-10-04-runtime-neutral-observability-p3-claudna-export-contract.md`).
 
 Spec spellings corrected here, decisions unchanged: `derive_uid("ev", …)` not `"ev_"` (`ids.py:57-60`); `source_ref` is the
 fleet-event helper's (`fleet-events:` prefix; no `session-summary:<sid>/<seg>` sub-grammar — `event_id` is the dedup key);

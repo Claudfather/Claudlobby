@@ -818,8 +818,8 @@ def record_reply_to_human(route: HumanReplyRoute, package: PackageResources, bod
 # --- the receipt-gated idle Enter repair (#2105) ------------------------------------
 # The transport presses Enter once and never verifies it (PANE_SEND_VERIFY_TICKS=0),
 # and defers this repair to its owner. It supersedes S2-03's "no automatic Enter
-# repair" (documentation/plans/2026-09-30-unified-cli-finalization.md) for one case
-# only: a box that still holds this message's text, or one paste chip in a box that
+# repair" (documentation/plans/archive/2026-09-30-unified-cli-finalization.md) for one
+# case only: a box that still holds this message's text, or one paste chip in a box that
 # was empty just before the send, in a pane where pane_is_busy sees no running turn
 # and no menu is open, gets at most the two Enters the operator recipe and Chris's
 # rule for clog allow. The payload itself is never sent twice.

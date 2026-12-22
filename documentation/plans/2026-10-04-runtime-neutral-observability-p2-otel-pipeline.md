@@ -1,10 +1,10 @@
 ---
 title: "P2 — the local OpenTelemetry pipeline: no more tool_call rows first (P2-b), then per-bot telemetry into the plane-otel intake's raw files (P2-a1) and the plane leg with its first reader (P2-a2) (Claudlobby)"
 type: plan
-status: draft
+status: active
 owner: chrisrogers37
 created: 2026-10-04
-updated: 2026-10-05
+updated: 2026-12-22
 epic: documentation/plans/2026-10-04-runtime-neutral-observability-plan.md
 spec: documentation/plans/2026-08-18-observable-plane-design-v2.md
 issue: "#2145"
@@ -12,6 +12,8 @@ repos: Claudfather/Claudlobby
 ---
 
 # P2 — the local OpenTelemetry pipeline: no more tool_call rows first (P2-b), then per-bot telemetry into the plane-otel intake's raw files (P2-a1) and the plane leg with its first reader (P2-a2) (Claudlobby)
+
+> **Status, audited 2026-12-22: IN PROGRESS.** Only P2-b's fix shipped ([#2173](https://github.com/Claudfather/Claudlobby/pull/2173)); `tool_call` rows are still written. There is no OTel intake. The P2-a1 draft [#2364](https://github.com/Claudfather/Claudlobby/pull/2364) was closed on 2026-11-12 to be redone, and no document records whether the rest is dropped or deferred.
 
 > **Status:** draft, authored by `/claudna:forge` on 2026-10-04 from epic plan §6 P2 and its two `#### Spec:`
 > subsections; folded 2026-10-05 by `/claudna:ironclad` cycle 1 (`forge --reforge`: **P2-b ships first, S,
