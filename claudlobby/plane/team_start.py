@@ -67,11 +67,20 @@ def _planning(root):
 
 
 def _planning_now(root):
+    """Whether a plan is being made. No lease file: none ever was, since it is never removed. One that is
+    there and cannot be read raises AccessUnavailable: nobody can say."""
     from .owner_setup import lease_held, state_lease_path
+    path = state_lease_path(root, "team-plan.lock")
     try:
-        return lease_held(state_lease_path(root, "team-plan.lock")) is True
-    except AccessUnavailable:
+        os.lstat(path)
+    except FileNotFoundError:
         return False
+    except OSError:
+        pass  # there or not, nobody can say: neither can the lease's own reader
+    held = lease_held(path)
+    if held is None:
+        raise AccessUnavailable("the team plan's lease cannot be read")
+    return held
 
 
 def _clear(access, installation):
@@ -517,7 +526,8 @@ def _handed(start, record, fleets):
 
 
 def _committed(root, installation, unread=frozenset()):
-    """The committed configuration's teams; ``unread`` when it cannot be read."""
+    """The committed configuration's teams, or what the caller passes as ``unread`` (no team, unless it
+    says otherwise) when it cannot be read."""
     from ..active_config import read_current_config
     from ..config_plan import PlanError
     try:
@@ -568,10 +578,14 @@ def team_state(access, installation, live=None):
     handed to the updater reads as nothing started, and so does a handed start whose team is no longer
     in the committed configuration (removed or replaced since): it is over, and an older start is read.
 
+    Raises when it cannot tell, and never answers ``none`` for that: the run that starts a team and a
+    project change act on this answer. The parts read shows it as ``unknown``.
+
     ``running`` says the start finished, not that its team runs now. With ``live`` (a team's liveness
     by its fleet, ``sampler.team_live``) it also carries ``live``: ``up``, ``down``, ``sampling`` or
     ``unknown`` (no live poll); the parts view says Running only for ``up``.
     """
+    from ..active_config import config_absent
     from ..git_update import _unfinished_text, healthy_done, read_update, set_aside_path, unfinalized_addition
     from ..commands.host_owner_setup import _unsettled, card_answer, finish_running
     from .starter_team import _plain_home
@@ -605,6 +619,8 @@ def team_state(access, installation, live=None):
                     return {"state": "launching", "request_id": request_id}
                 return {"state": "failed", "request_id": request_id, "line": _unfinished_text(root, record, None)}
         elif not _handed(start, record, fleets):
+            if start["state"] == "prepared" and configured is None and not config_absent(root):
+                raise AccessUnavailable("only the configuration says whether this start was handed over")
             continue
         if configured is not None and value["fleet"] not in configured:
             continue  # its team left the committed configuration: this start is over
