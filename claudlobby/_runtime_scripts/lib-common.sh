@@ -691,13 +691,14 @@ parse_env_file() {
         case "$line" in
             export[[:space:]]*) line="${line#export}"; line="${line#"${line%%[![:space:]]*}"}" ;;
         esac
+        # Both checks read bytes: in a UTF-8 locale grep may stop at a byte that is not UTF-8.
         # Only accept KEY=VALUE where KEY is a valid shell identifier
-        if ! printf '%s' "$line" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*='; then
+        if ! printf '%s' "$line" | LC_ALL=C grep -qE '^[A-Za-z_][A-Za-z0-9_]*='; then
             printf 'parse_env_file: %s:%s: invalid assignment\n' "$1" "$2" >&2
             continue
         fi
         # Reject lines with command substitution, backticks, pipes, semicolons
-        if printf '%s' "$line" | grep -qE '(\$\(|`|\||\;)'; then
+        if printf '%s' "$line" | LC_ALL=C grep -qE '(\$\(|`|\||\;)'; then
             printf 'parse_env_file: %s:%s: disallowed shell syntax\n' "$1" "$2" >&2
             continue
         fi
