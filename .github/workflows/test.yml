@@ -276,10 +276,12 @@ jobs:
             result=$?
           fi
           if [ "$result" -eq 0 ]; then
-            .venv/bin/python -m pytest -v --maxfail=20 --junitxml=pytest-results.xml \
+            nproc; free -g; lscpu | grep "Model name"
+            .venv/bin/python -m pytest -v -n 4 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
+              --maxfail=20 --junitxml=pytest-results.xml \
               -m "not quarantine and not harness" \
               --splits "$TEST_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
-              --durations-path durations.json --store-durations --clean-durations 2>&1 | tee pytest.log
+              --durations-path durations.json 2>&1 | tee pytest.log
             result=${PIPESTATUS[0]}
           fi
           printf '%s\n' "$result" > pytest.rc
