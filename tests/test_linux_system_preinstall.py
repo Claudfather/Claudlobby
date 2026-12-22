@@ -763,7 +763,7 @@ def test_manager_proposal_ignores_session_runtime_churn(monkeypatch):
     (True,"loaded","active",False)])
 def test_unknown_prior_operation_can_only_advance_with_positive_inactivity(tmp_path, monkeypatch, different_boot, load, active, allowed):
     module = payload(); source,value,plan = root_fixture(module,tmp_path,monkeypatch)
-    old = module.execute("inspect",value,source,None); old.update(state="unknown",dispatch={"boot_id": "3"*36 if different_boot else module.boot_id()}); module.save(old)
+    old = module.execute("inspect",value,source,None); old.update(state="unknown",dispatch={"boot_id": OTHER_BOOT if different_boot else module.boot_id()}); module.save(old)
     monkeypatch.setattr(module,"unit_state",lambda name:{"LoadState":load,"ActiveState":active,"MainPID":"0"})
     new = {**value,"request_id":"55555555-5555-4555-8555-555555555555"}
     if allowed:
@@ -1498,7 +1498,8 @@ PLAN_REFUSALS = {
     "process-uid": ("team_uid_unavailable", lambda c: c.process(5555, uid=1002, gid=1001)),
     "process-gid": ("team_uid_unavailable", lambda c: c.process(5555, uid=1001, gid=1002)),
     "user-manager-active": ("team_uid_unavailable", lambda c: c.units.update({"user@1002.service": {"ActiveState": "active"}})),
-    "user-manager-failed": ("team_uid_unavailable", lambda c: c.units.update({"user@1002.service": {"ActiveState": "failed"}})),
+    "user-manager-ending": ("team_uid_unavailable", lambda c: c.units.update({"user@1002.service": {"ActiveState": "deactivating"}})),
+    "user-manager-unread": ("team_uid_unavailable", lambda c: c.units.update({"user@1002.service": {"ActiveState": ""}})),
     "runtime-dir": ("team_uid_unavailable", lambda c: c.nodes.update({"/run/user/1002": directory_node()})),
     "sss": ("team_directory_service", _set("extra", nsswitch="passwd: files sss\ngroup: files systemd\n")),
     "ldap-group": ("team_directory_service", _set("extra", nsswitch="passwd: files\ngroup: files ldap\n")),
@@ -1544,6 +1545,25 @@ def test_each_team_plan_condition_refuses_on_its_own(computer, name):
         computer.inspect()
     assert error.value.code == code
     assert not computer.module.receipt_path(RID).exists() and computer.effects == []
+
+
+def test_an_ended_session_of_a_removed_account_does_not_hold_its_uid(computer):
+    # systemd keeps a user manager that ended badly listed as failed, even after
+    # its account is deleted. Nothing of it runs, so the uid is free.
+    computer.units["user@1002.service"] = {"ActiveState": "failed"}
+    computer.write()
+    assert computer.inspect()["proposal"]["login"]["state"] == "create"
+
+
+@pytest.mark.parametrize("name", sorted(name for name, (code, _) in PLAN_REFUSALS.items()
+                                        if code == "team_uid_unavailable" and not name.startswith("user-manager")))
+def test_a_failed_session_does_not_excuse_what_is_still_there(computer, name):
+    PLAN_REFUSALS[name][1](computer)
+    computer.units["user@1002.service"] = {"ActiveState": "failed"}
+    computer.write()
+    with pytest.raises(computer.module.Refusal) as error:
+        computer.inspect()
+    assert error.value.code == "team_uid_unavailable" and computer.effects == []
 
 
 @pytest.mark.parametrize("shadow", ["claudlobby:!:20000:0::7:::", "claudlobby:*:20000:0:-1:7:-1:-1:",
@@ -2823,6 +2843,36 @@ def test_a_change_between_the_two_checks_is_never_started(relay_root, monkeypatc
                    ["disable", "--no-reload", socket]]
 
 
+@pytest.mark.parametrize("stops,code", [("enable", "relay_failed"), ("reload", "relay_failed"),
+                                        ("read", "native_inspection_failed"), ("disable", "relay_left_enabled"),
+                                        ("timeout", None), ("disable raises", "relay_left_enabled")])
+def test_a_socket_not_proved_after_enabling_never_stays_enabled(relay_root, monkeypatch, stops, code):
+    module = relay_root
+    ran = []
+    fake_manager(module, monkeypatch, {})
+    loaded = module.relay_loaded
+
+    def second_read_fails(*args):
+        if "enable" in ran and stops == "timeout":
+            raise subprocess.TimeoutExpired("systemctl", 15)
+        if "enable" in ran and stops in ("read", "disable", "disable raises"):
+            raise module.Refusal("native_inspection_failed")
+        return loaded(*args)
+
+    def native(argv, effect=False):
+        ran.append(argv[1])
+        if stops == argv[1] + " raises":
+            raise OSError("systemctl is gone")
+        failed = (argv[1] == stops or stops == "reload" and argv[1] == "daemon-reload" and "enable" in ran)
+        return 1 if failed else 0
+    monkeypatch.setattr(module, "relay_loaded", second_read_fails)
+    monkeypatch.setattr(module, "native", native)
+    with pytest.raises(module.Refusal if code else subprocess.TimeoutExpired) as error:
+        module.relay_activate(selection(), "install")
+    # A link that could not be removed says so, by its own name.
+    assert getattr(error.value, "code", None) == code and ran[-1] == "disable" and "start" not in ran
+
+
 def test_without_the_second_reload_every_unit_reads_as_needing_one(relay_root, monkeypatch):
     # What systemd 255 reports between enable --no-reload and the next reload; the
     # leaf's own check refuses it, which is why activation reloads after enabling.
@@ -2847,3 +2897,122 @@ def test_a_temporary_name_gone_since_the_listing_is_skipped(relay_root, monkeypa
     monkeypatch.setattr(Path, "iterdir", with_a_vanished_entry)
     assert module.relay_leftover(module.etc / second) == module.etc / ".claudlobby-abcd1234"
     assert module.relay_plan(selection())["state"] == "partial"
+
+
+OTHER_BOOT = "33333333-3333-4333-8333-333333333333"
+NEXT_ID = "88888888-8888-4888-8888-888888888888"
+
+
+@pytest.mark.parametrize("state,boot,admitted", [("running", None, True), ("dispatched", None, False),
+                                                 ("dispatched", OTHER_BOOT, True), ("dispatched", "garbage", False)])
+def test_a_run_that_is_gone_blocks_only_while_it_may_still_start(tmp_path, monkeypatch, state, boot, admitted):
+    # A worker marks itself running under the store lock, so with its unit gone (systemctl stop)
+    # it is over. One only sent may still be queued on this boot.
+    module = payload(); source, value, _ = root_fixture(module, tmp_path, monkeypatch)
+    old = module.execute("inspect", value, source, None)
+    old.update(state=state, dispatch={"boot_id": boot or module.boot_id()}); module.save(old)
+    monkeypatch.setattr(module, "unit_state", lambda name: {"LoadState": "not-found", "ActiveState": "inactive", "MainPID": "0"})
+    new = {**value, "request_id": NEXT_ID}
+    if admitted:
+        assert module.execute("inspect", new, source, None)["state"] == "planned"
+        return
+    with pytest.raises(module.Refusal) as error:
+        module.execute("inspect", new, source, None)
+    assert error.value.code == "prior_operation_not_inactive"
+
+
+@pytest.mark.parametrize("dispatch,admitted", [("this boot", False), ("another boot", True), ("no boot id", False), (None, False),
+                                               *((bad, False) for bad in ("garbage", "", OTHER_BOOT + " ", 7))])
+def test_a_route_request_never_answered_stops_blocking_after_a_restart(tmp_path, monkeypatch, dispatch, admitted):
+    module = payload(); source, value, plan = root_fixture(module, tmp_path, monkeypatch, "ingress")
+    plan.update(before=None, etag="first", after=copy.deepcopy(SERVE_OLD))
+    old = module.execute("inspect", value, source, None)
+    old.update(state="unknown", post_attempted=True)
+    if dispatch is not None:
+        old["dispatch"] = {"submitted_at": 1, "boot_id": {"this boot": module.boot_id(), "another boot": OTHER_BOOT}.get(dispatch, dispatch)}
+        if dispatch == "no boot id":
+            del old["dispatch"]["boot_id"]
+    module.save(old)
+    raw = module.receipt_path(value["request_id"]).read_bytes()
+    new = {**value, "request_id": NEXT_ID}
+    if admitted:
+        assert module.execute("inspect", new, source, serve_api({"value": None}))["state"] == "planned"
+    else:
+        with pytest.raises(module.Refusal) as error:
+            module.execute("inspect", new, source, serve_api({"value": None}))
+        assert error.value.code == "prior_operation_uncertain"
+    assert module.receipt_path(value["request_id"]).read_bytes() == raw  # its route was not seen, so nothing is recorded
+    if dispatch == "another boot":
+        # Seen later, it is still recorded, which is what lets the readiness check stop calling it uncertain.
+        module.no_pending(serve_api({"value": SERVE_OLD}))
+        assert "reconciled" in module.load(value["request_id"])
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+def test_no_route_request_is_saved_as_sent_without_its_boot(tmp_path, monkeypatch, moment):
+    """Die just before or just after each write an approved route request makes."""
+    states = set()
+    for stop in range(1, 6):
+        root = tmp_path / str(stop); root.mkdir(mode=0o700)
+        module = payload(); source, value, plan = root_fixture(module, root, monkeypatch, "ingress")
+        plan.update(before=None, etag="first", after=copy.deepcopy(SERVE_OLD))
+        planned = module.execute("inspect", value, source, None)
+        real, writes, died = os.replace, [], False
+
+        def dies(written, target):
+            writes.append(target)
+            if len(writes) == stop and moment == "before":
+                raise KeyboardInterrupt
+            real(written, target)
+            if len(writes) == stop:
+                raise KeyboardInterrupt
+        monkeypatch.setattr(module.os, "replace", dies)
+        try:
+            module.execute("apply", approval(value, planned), source, serve_api({"value": None}))
+        except KeyboardInterrupt:
+            died = True
+        finally:
+            monkeypatch.setattr(module.os, "replace", real)
+        saved = module.load(value["request_id"]); states.add(saved["state"])
+        assert saved["state"] == "planned" or module.valid_uuid(saved["dispatch"]["boot_id"])
+        if not died:
+            break
+    assert not died and saved["state"] == "completed"
+    assert ({"planned", "dispatched"} if moment == "before" else {"dispatched"}) <= states
+
+
+def test_status_says_when_a_running_install_last_did_something(tmp_path, monkeypatch):
+    module = payload(); source, value, _ = root_fixture(module, tmp_path, monkeypatch)
+    record = module.execute("inspect", value, source, None)
+    record.update(state="running", invocation_id="1" * 32,
+                  dispatch={"boot_id": module.boot_id(), "submitted_at": 1700000000})
+    monkeypatch.setattr(module, "unit_state", lambda name: {"ActiveState": "active", "InvocationID": "1" * 32})
+    monkeypatch.setattr(module, "lstat", lambda path: os.lstat(path) if os.path.lexists(path) else None)
+    log, partial = tmp_path / "dpkg.log", tmp_path / "partial"
+    partial.mkdir(); log.write_text("x"); (partial / "private-name.deb").write_text("x")
+    monkeypatch.setattr(module, "APT_ACTIVITY", (str(log), str(partial), str(tmp_path / "missing")))
+
+    def changed(path, at):
+        os.utime(path, (at, at))
+    changed(log, 1700000100); changed(partial / "private-name.deb", 1700000200); changed(partial, 1700000050)
+    seen = module.observe(record, None)
+    assert seen["state"] == "running" and seen["last_activity_at"] == 1700000200
+    assert "private-name" not in json.dumps(seen)  # a time, never a name
+    # Before this run (a finished download carries its server's date) or in the future: not this run's.
+    changed(partial / "private-name.deb", 1600000000); changed(log, 4000000000)
+    assert module.observe(record, None)["last_activity_at"] == 1700000050
+    changed(partial, 1600000000)
+    assert "last_activity_at" not in module.observe(record, None)
+    # A link in a listed place is never followed.
+    (tmp_path / "elsewhere").mkdir(); (tmp_path / "link").symlink_to(tmp_path / "elsewhere")
+    os.utime(tmp_path / "link", (1600000000,) * 2, follow_symlinks=False)
+    monkeypatch.setattr(module, "APT_ACTIVITY", (str(tmp_path / "link"),))
+    (tmp_path / "elsewhere" / "new").write_text("x")
+    assert "last_activity_at" not in module.observe(record, None)
+    # Only a hint: a record without a send time, or files it cannot read, never cost the answer.
+    for broken in ({**record, "dispatch": {"boot_id": module.boot_id()}}, record):
+        if broken is record:
+            monkeypatch.setattr(module, "package_activity", lambda since: 1 / 0)
+        answer = module.observe(broken, None)
+        assert answer["state"] == "running" and "last_activity_at" not in answer
+    assert "last_activity_at" not in module.observe({**record, "state": "completed"}, None)

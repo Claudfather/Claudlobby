@@ -210,9 +210,10 @@ them, enable the socket without starting it (`enable --no-reload`), reload
 again, check again, then `start`. Enabling a unit makes systemd report every
 unit as needing a reload until the next one, so the second reload is what lets
 the second check pass. `start` never reloads, so what starts is what the second
-check saw, and a drop-in or another fragment is never started. If the second
-check refuses, the run disables the socket again (`disable --no-reload`), so the
-next boot does not start what it refused.
+check saw; the running relay is then checked once more. If enabling, the second
+reload or the second check fails, the run disables the socket again (`disable
+--no-reload`), so the next boot does not start what was not proved. If that
+fails too, the code is `relay_left_enabled`: remove the relay by hand, as below.
 
 To remove the relay by hand: `systemctl disable --now
 claudlobby-owner-relay-<uid>.socket claudlobby-owner-relay-<uid>.service`,
@@ -226,13 +227,21 @@ exact route on the same account, node and profile records that observation in
 the earlier receipt (`reconciled`). The earlier request keeps its state and its
 unknown causality. Later requests are then not refused because of it, even
 after the route moves to the relay. A request whose route has never been
-observed still refuses (`prior_operation_uncertain`). A restart of the Tailscale
+observed still refuses (`prior_operation_uncertain`) until the computer
+restarts; nothing of the request can outlive that. A restart of the Tailscale
 daemon does not stop the earlier request's route from being recognised. Status
-reports the observation as `reconciled`. Status's `context_continuity_observed`
-still compares the whole binding, the daemon included, so after a daemon
-restart it reads `false` beside `reconciled`. Read `reconciled` first: that
-receipt needs nothing more. The readiness probe's `uncertain` also leaves out
-a reconciled receipt.
+reports the observation as `reconciled`. The readiness probe's `uncertain` also
+leaves out a reconciled receipt. It cannot see a restart, so an earlier request
+that no longer blocks anything still reads as uncertain there until a later
+request observes its route.
+
+While System tools or an index refresh runs, its status may carry
+`last_activity_at`: when apt last changed a file it writes as it works. It is a
+time only, taken from file dates; package output is still discarded. A package's
+own script can be silent for long, so an old time does not prove a stuck
+install, and the field is absent when nothing is known. A run stopped by hand
+(`systemctl stop`) no longer holds back the next one by itself; packages it left
+half installed still do (`package_intervention_required`).
 
 First activation preserves only validated private owner authority files. It
 attests its newly initialized recorder with the existing source-binding owner

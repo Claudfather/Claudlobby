@@ -23,6 +23,7 @@
 import os
 import sys
 import re
+import itertools
 import json
 import time
 import uuid
@@ -84,6 +85,8 @@ RELAY_DISCLOSURE = ("Installs a root-owned socket and a relay service that runs 
 SETTLED = Path("/var/lib/claudlobby-browser-system-settled")
 SETTLED_DISCLOSURE = ("When this completes, a root-owned note that local accounts can read records that it "
     "completed for the selected account with these exact bytes.")
+APT_ACTIVITY = ("/var/log/dpkg.log", "/var/log/apt/term.log", "/var/cache/apt/archives",
+                "/var/cache/apt/archives/partial", "/var/lib/apt/lists/partial")
 TEAM = "claudlobby"
 TEAM_HOME = "/home/claudlobby"
 TEAM_DISCLOSURE = ("Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby "
@@ -921,13 +924,18 @@ def relay_activate(selection, planned):
         # Link the socket into sockets.target without starting it. systemd then
         # reports every unit as needing a reload, so reload and check again,
         # and start only what that check saw: start never reloads.
-        require(native([SYSTEMCTL, "enable", "--no-reload", socket_unit], effect=True) == 0, "relay_failed")
-        require(native([SYSTEMCTL, "daemon-reload"], effect=True) == 0, "relay_failed")
-        if relay_loaded(uid, account, home) is None:
-            # Changed since the first check: take back this run's link, so the
-            # next boot does not start what the check refused.
-            native([SYSTEMCTL, "disable", "--no-reload", socket_unit], effect=True)
-            raise Refusal("relay_custom")
+        try:
+            require(native([SYSTEMCTL, "enable", "--no-reload", socket_unit], effect=True) == 0, "relay_failed")
+            require(native([SYSTEMCTL, "daemon-reload"], effect=True) == 0, "relay_failed")
+            require(relay_loaded(uid, account, home) is not None, "relay_custom")
+        except Exception:
+            # Not proved as first checked, whatever the reason: remove the link,
+            # so the next boot does not start it.
+            try:
+                require(native([SYSTEMCTL, "disable", "--no-reload", socket_unit], effect=True) == 0, "relay_left_enabled")
+            except Exception:
+                raise Refusal("relay_left_enabled") from None
+            raise
         require(native([SYSTEMCTL, "start", socket_unit], effect=True) == 0, "relay_failed")
     require(relay_running(uid, account, home), "relay_postcondition_unproved")
 
@@ -1128,7 +1136,7 @@ def team_plan(uid, api):
             and lookup(pwd.getpwuid, uid) is None and lookup(grp.getgrgid, uid) is None, "team_uid_changed")
     require(not subordinate(uid) and lstat(PATHS["mail"]) is None, "team_leftovers")
     sudo_rules("team_leftovers")
-    require(not running(uid) and unit_state("user@" + str(uid) + ".service").get("ActiveState") == "inactive"
+    require(not running(uid) and unit_state("user@" + str(uid) + ".service").get("ActiveState") in ("inactive", "failed")
             and lstat(os.path.join(PATHS["run"], str(uid))) is None, "team_uid_unavailable")
     # Never made beside another setup that already holds port 443.
     _, served = api_get(api, "serve-config")
@@ -1348,6 +1356,23 @@ def inspect_plan(kind, selection, api):
     return plan
 
 
+def package_activity(since):
+    # When apt last changed a file it writes as it works: a time, never a name or text.
+    # A finished download carries its server's date, so only times within this run count.
+    now, seen = time.time(), None
+    for root in APT_ACTIVITY:
+        try:
+            info = os.lstat(root)  # a link in a listed place is never followed
+            paths = [root, *(entry.path for entry in itertools.islice(os.scandir(root), 512))] if stat.S_ISDIR(info.st_mode) else [root]
+        except OSError:
+            continue
+        for path in paths:
+            info = lstat(path)
+            if info is not None and since <= info.st_mtime <= now:
+                seen = max(seen or 0, int(info.st_mtime))
+    return seen
+
+
 def observe(record, api):
     if record["proposal"]["kind"] in PUBLICATION_KINDS:
         return observe_publication(record, api)
@@ -1394,6 +1419,12 @@ def observe(record, api):
         return result
     if result["state"] == "running":
         result["package_health"] = "in_progress"
+        try:
+            seen = package_activity(record["dispatch"]["submitted_at"])
+            if seen is not None:
+                result["last_activity_at"] = seen
+        except Exception:
+            pass  # only a hint: the answer stands without it
     else:
         try:
             package_health(); result["package_health"] = "clean"
@@ -1432,6 +1463,12 @@ def reconcile(record, api):
     save(record)
 
 
+def from_another_boot(record):
+    # Only a well-formed id that differs proves a restart since the record was sent.
+    sent = (record.get("dispatch") or {}).get("boot_id")
+    return valid_uuid(sent) and sent != boot_id()
+
+
 def no_pending(api=None, *, stop_selection=None):
     remnants = 0
     for path in STORE.iterdir():
@@ -1456,15 +1493,21 @@ def no_pending(api=None, *, stop_selection=None):
             continue
         if record["proposal"]["kind"] == "ingress":
             if record["state"] not in TERMINAL and "reconciled" not in record:
-                reconcile(record, api)
+                try:
+                    reconcile(record, api)
+                except Refusal:
+                    # A restart ended both ends of that one request, so nothing of it is left to happen.
+                    if not from_another_boot(record):
+                        raise
             continue
         require("dispatch" in record, "prior_operation_uncertain")
         unit = unit_state(unit_name(record["request_id"]))
-        same_boot = boot_id() == record["dispatch"]["boot_id"]
+        same_boot = not from_another_boot(record)
         loaded_inactive = unit.get("LoadState") == "loaded" and unit.get("ActiveState") in ("inactive", "failed") and unit.get("MainPID") == "0"
         # Completed native units may be collected on this boot. Only a retained
         # terminal result permits same-boot absence; uncertain dispatch does not.
-        absent_admitted = (record["state"] in TERMINAL or not same_boot) and unit.get("LoadState") == "not-found" and unit.get("ActiveState") == "inactive" and unit.get("MainPID") == "0"
+        # A worker marks itself running under the lock held here, so with its unit gone it is over.
+        absent_admitted = (record["state"] in TERMINAL or record["state"] == "running" or not same_boot) and unit.get("LoadState") == "not-found" and unit.get("ActiveState") == "inactive" and unit.get("MainPID") == "0"
         require(loaded_inactive or absent_admitted, "prior_operation_not_inactive")
         if record["proposal"]["kind"] not in TRIAL_PHASES and record["proposal"]["kind"] not in PUBLICATION_KINDS:
             package_health()  # a new ingress UUID cannot bypass dirty prior packages
