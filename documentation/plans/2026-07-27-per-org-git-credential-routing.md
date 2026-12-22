@@ -1,5 +1,7 @@
 # Per-org git credential routing — outcome
 
+> **Status, audited 2026-12-22: ✅ COMPLETE.** Shipped in [#806](https://github.com/Claudfather/Claudlobby/pull/806); nothing left to build.
+
 **Status:** shipped in [#806](https://github.com/Claudfather/Claudlobby/commit/c58e75810d634260048aa2525d6dc55b9bfe64fe). This is a compact record of the completed proposal. The [full prior record](https://github.com/Claudfather/Claudlobby/blob/b575ddd835b009a8d3872cffcc56b1494223211c/documentation/plans/2026-07-27-per-org-git-credential-routing.md) preserves the original defect, decision forks, corrections, verification and review-fix canary. Its Git blob is `4c487edeaa9b26c9ce468eb58b677595f8f14759`; its SHA-256 is `548738ec4789c5cee598fda88dad768fd84c49f3c39fa94adb88e74f1a8f8079`.
 
 The defect was a push to a second GitHub organization using the first organization's credential: the operator's `gh` helper answered before the intended helper. A downstream fleet recorded a real denied push, an authenticated API permission probe, credential comparisons by hash prefix, and a successful push with the proposed config. Those are historical observations for that case, not proof of a current fleet's credentials.

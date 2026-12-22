@@ -128,9 +128,10 @@ def test_the_read_keys(tmp_path, home, monkeypatch):  # noqa: F811
     assert answer["local"] and all(sorted(row) == read["local"] for row in answer["local"])
     state = read["state"]
     assert state["path"] == ["team", "projects_change"] and state["keys"] == ["request_id", "state"]
-    assert set(state["states"]) == set(read["changeStates"]) - {"none"} | {"unknown"}
+    assert set(state["states"]) == set(read["changeStates"]) - {"none"}
     assert teams["web-app"]["more"] is teams["edited"]["more"] is False
     assert projects_read.change_record(computer.package.installation, computer.root)[1:3] == ("changing", request)
     monkeypatch.setattr(git_update, "read_update", lambda installation: (_ for _ in ()).throw(git_update.UpdateError("damaged")))
     change = owner_setup.SetupEngine._projects_change(SimpleNamespace(root=computer.root), computer.package)
     assert sorted(change) == state["keys"] and change["state"] == "unknown" and change["state"] in state["states"]
+    assert {team["change"]["state"] for team in computer.read()["teams"]} == {"unknown"}

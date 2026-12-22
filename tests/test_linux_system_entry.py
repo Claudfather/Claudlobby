@@ -138,6 +138,137 @@ def test_unsafe_existing_state_is_preserved_without_repair(tmp_path, monkeypatch
     assert before == {p.name: (p.lstat().st_ino, p.lstat().st_mode) for p in module.STORE.iterdir()}
 
 
+def killed_inspect(module, body, monkeypatch, at):
+    """A real inspect killed at one os call, as SIGKILL leaves it: no finally clause runs."""
+    child = os.fork()
+    if child == 0:
+        try:
+            real = getattr(os, at)
+
+            def killed(*args, **kwargs):
+                if any(module.STORE.glob(".entry-*")):
+                    os._exit(9)
+                return real(*args, **kwargs)
+            monkeypatch.setattr(module.os, at, killed)
+            module.stage("inspect", body)
+        finally:
+            os._exit(1)
+    _, result = os.waitpid(child, 0)
+    assert os.waitstatus_to_exitcode(result) == 9
+
+
+def leftover(module, name=".entry-ab_12xyz", mode=0o600, body=b"unfinished"):
+    path = module.STORE / name
+    path.write_bytes(body); path.chmod(mode)
+    return path
+
+
+def kept(module):
+    found = {p.name: os.lstat(p) for p in module.STORE.iterdir()}
+    return {name: (info.st_ino, info.st_mode, info.st_nlink) for name, info in found.items()}
+
+
+@pytest.mark.parametrize("at,mode", [("fchmod", 0o600), ("fsync", 0o500), ("link", 0o500)])
+def test_the_next_inspect_clears_what_a_killed_inspect_left(tmp_path, monkeypatch, at, mode):
+    module = payload(); target = private_store(module, tmp_path, monkeypatch); body = LEAF.read_bytes()
+    module.stage("inspect", body); target.unlink()
+    # The lock file is synced before the copy exists, so only a sync after that counts.
+    monkeypatch.setattr(module, "sync_directory", lambda path: None)
+    killed_inspect(module, body, monkeypatch, at)
+    monkeypatch.undo(); assert private_store(module, tmp_path, monkeypatch) == target
+    (left,) = module.STORE.glob(".entry-*")
+    assert left.stat().st_mode & 0o777 == mode and not target.exists()
+    assert module.stage("inspect", body) == target and target.read_bytes() == body
+    assert sorted(p.name for p in module.STORE.iterdir()) == [target.name, "transition.lock"]
+
+
+def test_two_leftovers_are_both_cleared(tmp_path, monkeypatch):
+    module = payload(); target = private_store(module, tmp_path, monkeypatch); body = LEAF.read_bytes()
+    module.stage("inspect", body)
+    left = [leftover(module), leftover(module, ".entry-00000000", body=b"")]
+    synced, sync = [], module.sync_directory
+    monkeypatch.setattr(module, "sync_directory",
+                        lambda path: synced.append((path, sum(p.exists() for p in left))) or sync(path))
+    assert module.stage("inspect", body) == target
+    # The artifact was already there, so the only sync after the removal is the cleanup's own.
+    assert synced == [(module.STORE, 2), (module.STORE, 0)]
+    assert sorted(p.name for p in module.STORE.iterdir()) == [target.name, "transition.lock"]
+
+
+def test_a_check_killed_between_the_link_and_the_unlink_still_needs_a_person(tmp_path, monkeypatch):
+    module = payload(); target = private_store(module, tmp_path, monkeypatch); body = LEAF.read_bytes()
+    module.stage("inspect", body); target.unlink()
+    killed_inspect(module, body, monkeypatch, "unlink")
+    before = kept(module)
+    assert target.stat().st_nlink == 2
+    with pytest.raises(module.Refusal) as exc:
+        module.stage("inspect", body)
+    assert exc.value.code == "uncertain_staging" and kept(module) == before
+
+
+@pytest.mark.parametrize("strange", ["symlink", "hardlink", "owner", "mode", "sticky", "name", "longer", "newline",
+                                     "size", "directory", "fifo"])
+def test_a_leftover_this_script_would_not_have_left_refuses_and_nothing_is_removed(tmp_path, monkeypatch, strange):
+    module = payload(); private_store(module, tmp_path, monkeypatch); body = LEAF.read_bytes()
+    module.stage("inspect", body)
+    leftover(module, ".entry-aaaaaaaa")  # one it would clear, beside the strange one
+    path = module.STORE / ".entry-zzzzzzzz"
+    outside = tmp_path / "outside"; outside.write_bytes(b"keep"); outside.chmod(0o600)
+    if strange == "symlink":
+        path.symlink_to(outside)
+    elif strange == "hardlink":
+        os.link(outside, path)
+    elif strange == "directory":
+        path.mkdir(mode=0o600)
+    elif strange == "fifo":
+        os.mkfifo(path, 0o600)
+    else:
+        path = leftover(module, {"name": ".entry-Zzzzzzz1", "longer": path.name + "z",
+                                 "newline": path.name + "\n"}.get(strange, path.name),
+                        {"mode": 0o644, "sticky": 0o1500}.get(strange, 0o600),
+                        b"x" * (module.PAYLOAD_LIMIT + 1) if strange == "size" else b"unfinished")
+    if strange == "owner":
+        lstat = module.Path.lstat
+
+        def foreign(self):
+            info = lstat(self)
+            if self != path:
+                return info
+            return types.SimpleNamespace(st_mode=info.st_mode, st_uid=module.OWNER + 1, st_nlink=1, st_size=info.st_size)
+        monkeypatch.setattr(module.Path, "lstat", foreign)
+    # List the clearable one first, so removing as it checks would lose it.
+    iterdir = module.Path.iterdir
+    monkeypatch.setattr(module.Path, "iterdir",
+                        lambda self: iter(sorted(iterdir(self), key=lambda p: (p.name != ".entry-aaaaaaaa", p.name))))
+    before = kept(module)
+    with pytest.raises(module.Refusal) as exc:
+        module.stage("inspect", body)
+    assert exc.value.code == "uncertain_staging"
+    assert kept(module) == before and outside.read_bytes() == b"keep"
+
+
+def test_a_leftover_is_not_touched_while_another_run_holds_the_lock(tmp_path, monkeypatch):
+    import fcntl
+    module = payload(); private_store(module, tmp_path, monkeypatch); body = LEAF.read_bytes()
+    module.stage("inspect", body); left = leftover(module)
+    with (module.STORE / "transition.lock").open("r+b") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(module.Refusal) as exc:
+            module.stage("inspect", body)
+        assert exc.value.code == "transition_busy" and left.read_bytes() == b"unfinished"
+
+
+@pytest.mark.parametrize("mode", [0o600, 0o500])
+@pytest.mark.parametrize("verb", ["apply", "status"])
+def test_only_an_inspect_clears_a_leftover(tmp_path, monkeypatch, verb, mode):
+    module = payload(); private_store(module, tmp_path, monkeypatch); body = LEAF.read_bytes()
+    module.stage("inspect", body); leftover(module, mode=mode)
+    before = kept(module)
+    with pytest.raises(module.Refusal) as exc:
+        module.stage(verb, body)
+    assert exc.value.code == "uncertain_staging" and kept(module) == before
+
+
 def test_transition_lock_is_shared_nonblocking_and_released_before_handoff(tmp_path, monkeypatch):
     import fcntl
     module = payload(); target = private_store(module, tmp_path, monkeypatch)

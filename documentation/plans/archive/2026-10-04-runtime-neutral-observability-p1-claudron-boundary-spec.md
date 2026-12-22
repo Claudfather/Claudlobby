@@ -1,10 +1,10 @@
 ---
 title: "P1 — the boundary-spec amendment, one SNIPPET_EVENTS, the ops-log id regex (Claudron)"
 type: plan
-status: draft
+status: completed
 owner: chrisrogers37
 created: 2026-10-04
-updated: 2026-10-05
+updated: 2026-12-22
 epic: documentation/plans/2026-10-04-runtime-neutral-observability-plan.md
 spec: documentation/decisions/005-claudfather-boundary-separation.md
 issue: "#2145"
@@ -12,6 +12,8 @@ repos: Claudfather/Claudron
 ---
 
 # P1 — the boundary-spec amendment, one SNIPPET_EVENTS, the ops-log id regex (Claudron)
+
+> **Status, audited 2026-12-22: ✅ COMPLETE.** Shipped in [Claudron#224](https://github.com/Claudfather/Claudron/pull/224).
 
 > **Status:** draft, authored by `/claudna:forge` on 2026-10-04 from epic plan §6 P1 (the three Claudron
 > bullets) and §10, where this PR is **order 4**: P0's Claude batch (order 1), P2-b (order 2) and the per-bot

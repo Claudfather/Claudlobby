@@ -106,7 +106,11 @@ def _entries(md: Path, heading: str) -> list[tuple[str, str]]:
 
 def _scripts(folder: str) -> list[str]:
     prefix = folder + "/"
-    names = [p[len(prefix) :] for p in _tracked(prefix) if "/" not in p[len(prefix) :]]
+    names = [
+        p[len(prefix) :]
+        for p in _tracked(prefix)
+        if "/" not in p[len(prefix) :].removeprefix("personal/")
+    ]
     return sorted(n for n in names if n not in INSTRUCTION_NAMES)
 
 

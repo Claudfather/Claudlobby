@@ -113,7 +113,7 @@ sudo apt install -y tmux
 
 ### jq
 
-Required by several `claudlobby/_runtime_scripts/` scripts (dispatch, reconcile-fleet, keepalive helpers, etc.) for JSON parsing.
+Required by several `claudlobby/_runtime_scripts/` scripts (start-bot, reconcile-fleet, keepalive helpers, etc.) for JSON parsing.
 
 ```bash
 sudo apt install -y jq
@@ -300,7 +300,7 @@ For multiple Gmail accounts, each needs a unique port:
 # Account 1: port 8000 (default)
 # Account 2: port 8001
 # Account 3: port 8002
-# Set WORKSPACE_MCP_PORT in .mcp.json for each
+# Give each account its own port variable in .env (GWS_<ACCOUNT>_PORT with instances:, GWS_PORT without); .mcp.json is generated, do not edit it
 ```
 
 ## Security Hardening
@@ -440,7 +440,7 @@ One supported pattern on Linux — systemd user services; the cron + tmux patter
 ### systemd user services (self-restarting)
 
 Enable user lingering through your host administrator for persistence past
-logout. Then follow the [cold-host walkthrough](../getting-started.md) to prepare the managed installation and first fleet, passing `$HOME/.config/systemd/user` as the native install directory when it asks. A Pi already installed through the earlier sealed-release model needs a reviewed conversion that is not yet implemented; do not run the walkthrough over its data root.
+logout. Then follow the [cold-host walkthrough](../getting-started.md) to prepare the managed installation and first fleet, passing `--install-directory "$HOME/.config/systemd/user"` to `fleet setup`. A Pi already installed through the earlier sealed-release model is converted as [Converting an existing sealed host](../fleet-update-lifecycle.md#converting-an-existing-sealed-host) describes; do not run the walkthrough over its data root.
 
 Each bot becomes a `systemd --user` unit with `Restart=on-failure`. View with `systemctl --user list-timers` and `journalctl --user -u <name> -f`.
 

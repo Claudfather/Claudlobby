@@ -58,6 +58,8 @@ Estate audit (#1226): `vercel.md` and `digitalocean.md` declare no contract. Exa
 
 The lesson generalises to the remaining entry: **"no evidence on the estate" is a statement about a search that was performed, not a property of the integration.** Before citing it as a reason to leave a contract undeclared, check the tool's own client library — a CLI that reads env vars almost always names them in code.
 
+**A new `secret: true` key also needs a row in `claudlobby/key_checks.yaml`**: how the hourly key check tests it, or why nothing can. See [Testing a key](../mcp/README.md#testing-a-key).
+
 ## Grant contract (`tool_grants:`)
 
 An integration declares the tools it authorizes as an additive grant contract in frontmatter. `composer.py::_resolve_integration_grants` reads it and emits the corresponding `allow` entries into each equipping bot's `settings.local.json` — so a bot's permissions travel with the source that requires them instead of a hand-maintained global allow-list:
