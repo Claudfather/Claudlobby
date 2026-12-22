@@ -24,8 +24,9 @@ unreachable plane (rc 3) skips without firing and without a row. A manager held
 by a usage limit gets no beat before the reset (`usage_limit`, #1598), except
 one each time its last beat passes the quiet gate's ceiling.
 
-Like test_briefing_trigger.py, this copies the real script next to stub
-helpers so it exercises the real control flow without a live tmux server or a
+The harness test runs the shipped timer and dispatch against a private tmux
+input box and Plane. Like test_briefing_trigger.py, the unit tests copy the
+script next to stub helpers to exercise its control flow without a tmux server or a
 real plane db. `lib-common.sh` is stubbed down to the 14 helpers the script
 calls; `bot_is_manager` / `bot_conf_get` read the REAL bot.conf files
 `_run` writes (so the BOT_ID-vs-directory-name distinction is genuine, not
@@ -39,6 +40,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
@@ -1324,34 +1326,79 @@ def _quiet_tick(tmp_path: Path, scratch_plane_env, *args) -> tuple[str, list[str
             _log(tmp_path).rstrip("\n").splitlines())
 
 
-def _beat(tmp_path: Path, n: int) -> str:
-    """A beat that fired NOW and whose check-in recorded its decision."""
-    from tests.plane_fixtures import _checkin_decision, _checkin_triggered
-    _checkin_triggered(tmp_path, datetime.now(timezone.utc).isoformat())
-    ck = _checkin_decision(tmp_path, n)
-    time.sleep(1.1)       # --min-gap-s 0 still holds a beat stamped in this same second
-    return ck
-
-
+@pytest.mark.harness
 def test_end_to_end_a_quiet_fleet_skips_and_a_new_report_fires(tmp_path, *, scratch_plane_env):
-    from tests.plane_fixtures import _receipt_history, _report_to
+    """#3070. Observe actual Enter submissions and committed rows across six ticks."""
+    from tests.conftest import constructed_env, read_fleet_events
+    from tests.plane_fixtures import _checkin_decision, _receipt_history, _report_to
+    from tests.test_plane_events_door import _serving
+    from tests.test_vault_sync import _manager_box
+
     _real_plane(tmp_path)
     _receipt_history(tmp_path)
-    sent, rows, log = _quiet_tick(tmp_path, scratch_plane_env)     # no beat yet: fire
-    assert (sent, rows) == ("mgr\t/checkin", ["checkin_triggered:"])
-    assert log[-2].endswith("FIRE f/mgr -- no earlier beat is recorded")
-    ck = _beat(tmp_path, 1)
-    sent, rows, log = _quiet_tick(tmp_path, scratch_plane_env)
-    assert (sent, rows) == ("", ["checkin_skipped:unchanged"])
-    assert f"(check-in {ck})" in log[-1]
-    _report_to(tmp_path, 1, datetime.now(timezone.utc).isoformat())
-    sent, rows, log = _quiet_tick(tmp_path, scratch_plane_env)
-    assert (sent, rows) == ("mgr\t/checkin", ["checkin_triggered:"])
-    assert log[-2].endswith("FIRE f/mgr -- changed since the last beat: messages (1)")
+    sockets = scratch_plane_env.socket_dir()
+    with (_manager_box(tmp_path, sockets, "f", "mgr", tmp_path / "vault") as submitted,
+          _serving(tmp_path, scratch_plane_env) as socket):
+        fleet = tmp_path / "local/f"
+        (fleet / "fleet.yaml").write_text(
+            "fleet:\n  name: f\n  manager: mgr\n  bots:\n    mgr:\n      expertise: [orchestration]\n")
+        bot = fleet / "runtime/bots/mgr"
+        with (bot / "bot.conf").open("a") as conf:
+            conf.write("BOT_ID=mgr\nFLEET_NAME=f\nBOT_SERVICE=mgr\n")
+        shutil.copytree(REPO / "library/skills/checkin", bot / ".claude/skills/checkin")
+        (bot / "data").mkdir()
+        offline = tmp_path / "offline"
+        shutil.copytree(tmp_path / "local", offline / "local")  # same pane, no Plane
+
+        def tick(count, *args, root=tmp_path):
+            env = constructed_env(TMUX_TMPDIR=sockets, **scratch_plane_env(
+                root, socket=socket if root == tmp_path else None))
+            log = root / "logs/manager-checkin.log"
+            before = log.read_text() if log.exists() else ""
+            result = subprocess.run(["bash", TRIGGER, "f", *args], env=env, capture_output=True,
+                                    text=True, timeout=60)
+            assert result.returncode == 0, result.stderr
+            pane = subprocess.check_output(["tmux", "-L", "mgr", "capture-pane", "-p", "-t", "mgr"],
+                                           env=env, text=True, timeout=10)
+            assert pane.count("/checkin") == count, pane  # catch text left unsubmitted too
+            assert submitted.read_text().splitlines() == ["/checkin"] * count, result.stderr
+            return log.read_text()[len(before):].splitlines()
+
+        def events():
+            rows = map(json.loads, read_fleet_events(tmp_path).splitlines())
+            return [(e["bot"], e["type"], e["data"].get("reason"))
+                    for e in rows if e["type"].startswith("checkin_")]
+
+        # The timer stamps whole seconds. Keep the seed message before its watermark.
+        time.sleep(1)
+        fired = ("mgr", "checkin_triggered", None)
+        busy = ("mgr", "checkin_skipped", "busy")
+        quiet = ("mgr", "checkin_skipped", "unchanged")
+        assert tick(1)[-2].endswith("FIRE f/mgr -- no earlier beat is recorded")
+        assert events() == [fired]
+        assert f"checked in within {DEFAULT_MIN_GAP_S}s" in tick(1)[-1]
+        assert events() == [fired]
+
+        marker = bot / "data/.last-tool-call"
+        marker.touch()
+        tick(1, "--min-gap-s", "0")
+        assert events() == [fired, busy]
+        marker.unlink()
+        assert "plane unreachable" in tick(1, root=offline)[-1]
+
+        ck = _checkin_decision(tmp_path, 1)
+        time.sleep(1)  # Even --min-gap-s 0 holds a trigger stamped in this same second.
+        line = tick(1, "--min-gap-s", "0")[-1]
+        assert "SKIP f/mgr -- unchanged since the beat at" in line and f"(check-in {ck})" in line
+        assert events() == [fired, busy, quiet]
+        _report_to(tmp_path, 1, datetime.now(timezone.utc).isoformat())
+        log = tick(2, "--min-gap-s", "0")
+        assert log[-2].endswith("FIRE f/mgr -- changed since the last beat: messages (1)")
+        assert events() == [fired, busy, quiet, fired]
 
 
 def test_end_to_end_a_beat_with_no_decision_or_past_the_ceiling_fires(tmp_path, *, scratch_plane_env):
-    from tests.plane_fixtures import _checkin_triggered, _receipt_history
+    from tests.plane_fixtures import _checkin_decision, _checkin_triggered, _receipt_history
     _real_plane(tmp_path)
     _receipt_history(tmp_path)
     _checkin_triggered(tmp_path, datetime.now(timezone.utc).isoformat())
@@ -1359,7 +1406,10 @@ def test_end_to_end_a_beat_with_no_decision_or_past_the_ceiling_fires(tmp_path, 
     sent, _rows, log = _quiet_tick(tmp_path, scratch_plane_env)
     assert sent == "mgr\t/checkin"
     assert log[-2].endswith("FIRE f/mgr -- the last beat has no check-in decision recorded after it")
-    _beat(tmp_path, 2)
+    # A beat that fired NOW and whose check-in recorded its decision.
+    _checkin_triggered(tmp_path, datetime.now(timezone.utc).isoformat())
+    _checkin_decision(tmp_path, 2)
+    time.sleep(1.1)       # --min-gap-s 0 still holds a beat stamped in this same second
     sent, _rows, log = _quiet_tick(tmp_path, scratch_plane_env, "--max-quiet-s", "1")
     assert sent == "mgr\t/checkin"
     assert "at or past the 1s ceiling" in log[-2]
