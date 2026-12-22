@@ -467,8 +467,10 @@ def test_two_teams_share_a_copy_and_neither_reads_the_other_s_settings(tmp_path,
                                         "shared@1.0.0 https://alpha.example.invalid/"]
 
 
-def test_a_stuck_install_ends_with_the_updater_and_frees_the_update_lock(tmp_path, monkeypatch):
-    """An operator's closed terminal kills the updater alone: its stage leads a group of its own."""
+@pytest.mark.parametrize("ending", [signal.SIGKILL, signal.SIGTERM, signal.SIGHUP], ids=lambda ending: ending.name)
+def test_a_stuck_install_ends_with_the_updater_and_continue_finishes(tmp_path, monkeypatch, ending):
+    """A signal, such as a closed terminal's, ends the updater alone: its stage leads a group of its own.
+    The stage holds the update lock for as long as it outlives the updater, so no other update runs beside it."""
     computer = Computer(tmp_path, monkeypatch, alpha=["good"])
     computer.declare("alpha", ["stuck"])
     (computer.root / "local/alpha/fleet.yaml").write_bytes(computer.fleet("alpha", ["stuck"]))
@@ -476,19 +478,26 @@ def test_a_stuck_install_ends_with_the_updater_and_frees_the_update_lock(tmp_pat
     child = os.fork()
     if child == 0:
         try:
+            if ending != signal.SIGKILL:
+                signal.signal(ending, signal.SIG_DFL)  # whatever the test's own runner set
             updater.apply_or_continue(computer.case.installation, target=target)
         finally:
             os._exit(1)
     stuck, deadline = computer.base / "stuck", time.monotonic() + 60
-    while not (stuck.exists() and stuck.read_text().strip()) and time.monotonic() < deadline:
+    while not (stuck.exists() and stuck.read_text().endswith("\n")) and time.monotonic() < deadline:
         time.sleep(0.05)
-    os.kill(child, signal.SIGKILL)
-    os.waitpid(child, 0)
     pids = [int(pid) for pid in stuck.read_text().split()]
+    os.kill(pids[2], signal.SIGSTOP)  # hold the stage still, to look while it outlives the updater
+    os.kill(child, ending)
+    assert os.WTERMSIG(os.waitpid(child, 0)[1]) == ending
+    with pytest.raises(UpdateError, match="another"), UpdateStore(computer.case.installation):
+        pass
+    os.kill(pids[2], signal.SIGCONT)
     deadline = time.monotonic() + 15
     while not all(map(_gone, pids)) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert all(map(_gone, pids))
     assert read_update(computer.case.installation)["connectors"] == {_label("stuck"): "installing"}
-    with UpdateStore(computer.case.installation):
-        pass  # the lock is free: another update can start
+    record = updater.apply_or_continue(computer.case.installation)["update"]
+    assert record["phase"] == "quiesce" and record["connectors"] == {_label("stuck"): "installed"}
+    assert computer.case.run_job()["phase"] == "done"
