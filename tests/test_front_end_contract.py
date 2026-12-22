@@ -683,6 +683,7 @@ def replacement(replacing, profile, monkeypatch):  # noqa: F811
     # Beside the computer's folder: a bot inside it needs a team's own session, and this is the one for no team.
     lead = link.access.root.parent / f"with-a-team/{FLEET}/runtime/bots/lead"
     monkeypatch.setattr("claudlobby.plane.sampler.discover_bot_dirs", lambda root: [(FLEET, "lead", lead)])
+    monkeypatch.setenv("HOME", str(link.access.root.parent / "a-home"))
     (lead / "data").mkdir(parents=True)
     (lead / "bot.conf").write_text("BOT_SERVICE=com.example.lead\n")
     (lead / "data/.signed-out").write_text(f"{NOW - 3600}\n")

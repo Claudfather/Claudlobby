@@ -799,7 +799,7 @@ class SetupEngine:
         ``provider.link`` is ``available`` on a started Linux computer (phase 1's ``start_state``) with no team
         approval or Launch retained, where Claude is linked with a link approval; ``not_here`` on every other
         computer (a nine-card one, an unstarted one, a Mac). It is the same for a computer whatever its approvals.
-        ``provider.can_replace`` is true while a link run asked to replace the saved sign-in would reach its card
+        ``provider.can_replace`` is true while a link run asked to replace the saved sign-in passes the quick checks
         (``replacement_ready``), and left out otherwise. ``provider.signin`` is present only while the computer holds a link approval that has not lapsed unused
         and Claude is not linked, or that approval replaces the saved sign-in (``_link_signin_part``); a
         computer with no link approval never has it.

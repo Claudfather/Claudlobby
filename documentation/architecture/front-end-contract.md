@@ -211,8 +211,8 @@ four belong to the older guided setup, and new screens start a team with a team 
 `expires_at` is the last moment a code is taken; the time the computer needs is already off it (20 seconds, and 60 more when a new sign-in replaces a saved one, to try it first). The code is
 everything Claude shows: a part, `#`, and then the `state` that is in `url`.
 
-**Signing in again:** offer it only while `state` has `provider.can_replace: true`; it is left out while a replacement
-would be refused, and on a computer too old to know it. The computer's guide takes `link_claude: "replace"` for a new sign-in in place of the saved one;
+**Signing in again:** offer it only while `state` has `provider.can_replace: true`; it is left out while a
+replacement would be refused for what is saved, for a sign-in under way or for an update, and on a computer too old to know it. The computer's guide takes `link_claude: "replace"` for a new sign-in in place of the saved one;
 `true` is refused as `already_linked` then. The card says `replaces: true` only when something is replaced. The saved one
 stays until Claude has answered once with the new one, so after every other ending it is still there. Once the approval's
 code was sent, another try needs another yes. In a second tab `signin-begin` is a 403 while the first tab's try goes on:
@@ -273,7 +273,7 @@ or are one look at something that moves. Every example file lists its own under 
 | --- | --- |
 | `presence`, and the counts made from it | The last heartbeat, a look at the terminal, what Claude answered the bot last and, for a bot that isn't running, the computer's record of a stop. |
 | `team.start.live` | A look at the terminals: `up` when one of the team's is. `team.start.state: running` only means the start finished. |
-| `provider.state` | `linked`: a sign-in line is saved, and no bot that started with it was refused. Claude may still turn it down at the next message. `signed_out`: a bot that started with it was refused, `signed_out_since` says when. It reads `linked` again once a new one is saved. Here `signed_out_since` is left out in every other state; in `presence` it is null. |
+| `provider.state` | `linked`: a sign-in line is saved, and the computer knows of no bot that started with it and was refused. Claude may still turn it down at the next message, and a team folder nobody can list hides its bots here. `signed_out`: a bot that started with it was refused, `signed_out_since` says when. It reads `linked` again once a new one is saved. Here `signed_out_since` is left out in every other state; in `presence` it is null. |
 | `attention`, `attention_reason`, `stale_tier`, `overdue` | Rules over times. Only `escalated` and `permission_pending` wait for the person. |
 | `default` team | The one with the newest message, or the first by name. Nobody chose it. |
 | `delivery` | Sent and received words compared. `unconfirmed` is missing proof. |
@@ -328,7 +328,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | a change's `kind` in `equipment` | `updated`, *`deleted`*, *`recreated`* |
 | a report's `status` | `progress`, `blocked`, `completed`, `failed` |
 | `teams`, `team.requests_waiting` in `setup/state` | a number, or null: can't tell |
-| `computer`, `helper.state` in `setup/state` | `not_started`, `started`; `asleep` (Claude is not linked), `later` (it is) |
+| `computer`, `helper.state` in `setup/state` | `not_started`, `started`; `asleep` (Claude is not linked, or the computer can't tell: read `provider.state`), `later` (one is saved) |
 | `presence` | `working`, `idle`, `signed_out` (Claude refused its sign-in: a person has to sign in again), `stopped` (on purpose: normal), `down` (not running, and nobody stopped it: a problem), `unknown`, *`stale`*, *`sampling`* (not looked at yet) |
 | `provider.state`, `provider.link` | `linked`, `not_linked`, `signed_out` (a sign-in is saved and Claude refused it: offer a new one), *`unknown`* (the settings file is there and can't be read: say you can't tell); `available`, `not_here` |
 | `provider.signin.phase` | `approved` (no try yet, and `state` is null), `waiting`, `ended`; there is no `signin` without a link approval |

@@ -419,9 +419,8 @@ def environment_ready(root, *, replaces=False):
 
 
 def replacement_ready(root, installation):
-    """Would a run asked to replace the saved sign-in reach its card? The checks ``_link_claude`` makes of this
-    computer: a sign-in line to replace (an empty one too), every line readable, no sign-in under way, and no
-    update in the way. A read's answer: the run, the writer and begin each check again."""
+    """May a page offer to replace the saved sign-in? The quick checks ``_link_claude`` makes before its card: a sign-in line to replace (an empty one too), every line readable, no sign-in under way, and no
+    update in the way. The run checks Claude's own program too, and it, the writer and begin each check again."""
     from ..installation import InstallationError, _check_maintenance
     try:
         environment_ready(root)

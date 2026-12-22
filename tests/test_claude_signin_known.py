@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 
+from claudlobby.claude_signin import computer_signed_out
 from claudlobby.plane import owner_setup
 from claudlobby.plane.provider_signin import environment_linked, saved_signin
 from tests.test_plane_owner_setup import (  # noqa: F401  (fixtures, and the helpers they come with)
@@ -36,6 +37,7 @@ def test_a_link_in_its_place_is_not_a_missing_sign_in(tmp_path):
 
 def test_the_computer_says_signed_out_when_a_bot_that_uses_its_sign_in_was_refused(link_signin, monkeypatch):  # noqa: F811
     link, bots = link_signin, link_signin.access.root / "local/shop/runtime/bots"
+    monkeypatch.setenv("HOME", str(link.access.root.parent / "a-home"))
     link.env.write_text(SAVED)
     os.utime(link.env, (100, 100))
 
@@ -62,11 +64,59 @@ def test_the_computer_says_signed_out_when_a_bot_that_uses_its_sign_in_was_refus
     assert provider() == ("linked", "left out"), "a refusal of the old sign-in says nothing of the new one"
     os.utime(bots / "lead/data/.spawn", (400, 400))  # started with the new one, and refused
     assert provider() == ("signed_out", "2026-10-09T20:40:00Z")
+    os.utime(link.env, (1791578401, 1791578401))
+    for name in ("lead", "damaged"):
+        os.utime(bots / name / "data/.spawn", (1791578402, 1791578402))
+    assert provider() == ("signed_out", None), "the first refusal was of the sign-in before this one"
 
     def unreadable(root):
         raise PermissionError("a synthetic refusal")
     monkeypatch.setattr("claudlobby.plane.sampler.discover_bot_dirs", unreadable)
     assert provider() == ("linked", "left out")
+
+
+@pytest.mark.parametrize("restarted", [False, True])
+@pytest.mark.parametrize("saved, answer", [(100, True), (250, False)])
+def test_a_restart_changes_nothing_about_which_sign_in_was_refused(tmp_path, monkeypatch, restarted, saved, answer):
+    """Refused at 300 in a session that started at 200; a reboot at 400 starts it again and saves nothing."""
+    bot = _refused_bot(tmp_path, monkeypatch, started=200, restarted=400 if restarted else None)
+    os.utime(tmp_path / ".env", (saved, saved))
+    assert (computer_signed_out(tmp_path, [bot]) is not None) is answer
+
+
+@pytest.mark.parametrize("where", ["bot", "fleet", "home", "root"])
+@pytest.mark.parametrize("line, elsewhere", [
+    ("CLAUDE_CODE_OAUTH_TOKEN=x", ("bot", "fleet")), ("export CLAUDE_CODE_OAUTH_TOKEN=''", ("bot", "fleet")),
+    ("export ANTHROPIC_API_KEY=x", ("bot", "fleet", "home", "root")), ("ANTHROPIC_API_KEY=", ()),
+    ("# ANTHROPIC_API_KEY=x", ()), ("A=1", ())])
+def test_a_bot_that_signs_in_from_elsewhere_says_nothing_of_the_computers_sign_in(tmp_path, monkeypatch, where, line, elsewhere):
+    bot = _refused_bot(tmp_path, monkeypatch, started=200)
+    folder = {"bot": bot, "fleet": tmp_path / "local/f", "home": tmp_path / "home", "root": tmp_path}[where]
+    with open(folder / ".env", "a") as file:
+        file.write(line + "\n")
+    os.utime(folder / ".env", (100, 100))
+    assert (computer_signed_out(tmp_path, [bot]) is None) is (where in elsewhere)
+
+
+def test_a_bot_whose_own_settings_cannot_be_read_says_nothing(tmp_path, monkeypatch):
+    bot = _refused_bot(tmp_path, monkeypatch, started=200)
+    os.mkfifo(bot / ".env")
+    os.utime(bot / ".env", (100, 100))
+    assert computer_signed_out(tmp_path, [bot]) is None
+
+
+def _refused_bot(root, monkeypatch, *, started, restarted=None):
+    monkeypatch.setenv("HOME", str(root / "home"))
+    bot = root / "local/f/runtime/bots/b"
+    (bot / "data").mkdir(parents=True)
+    (root / "home").mkdir()
+    (root / ".env").write_text(SAVED)
+    os.utime(root / ".env", (100, 100))
+    (bot / "data/.signed-out").write_text(f"1791578400\n{started * 10**9}\n")
+    os.utime(bot / "data/.signed-out", (300, 300))
+    (bot / "data/.spawn").touch()
+    os.utime(bot / "data/.spawn", (restarted or started,) * 2)
+    return bot
 
 
 def test_a_replacement_is_offered_only_when_the_run_would_take_it(link_signin, monkeypatch):  # noqa: F811

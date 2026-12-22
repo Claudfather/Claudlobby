@@ -186,7 +186,7 @@ counts those teams: 0 where no configuration was committed yet, and null where
 one is there and cannot be read, so `not_started` beside that null means "can't
 tell". It is a count, not a running state: it is also true mid-Launch, after a failed
 Launch and after a stop, so a screen never says "running" from it.
-`provider` is `linked` exactly when a Claude sign-in line with a value is saved
+`provider` is `linked`, or `signed_out` as below, exactly when a Claude sign-in line with a value is saved
 in this computer's `.env` (`environment_linked`), under the same file checks every
 sign-in attempt already makes (`environment_ready`, unchanged); the line's value
 is never read out, and no approval and no attempt's record decides it. It is
@@ -194,13 +194,16 @@ is never read out, and no approval and no attempt's record decides it. It is
 single-link regular file of this user with mode 0600 and at most 64 KiB, that
 changes while read, or that has a line before the sign-in line the check cannot
 read. It is `signed_out`, with `signed_out_since` beside it (UTC, or null when the
-time can't be read), when a sign-in is saved and Claude refused a bot that started with it,
-with nothing saved in that `.env` since (a bot with a sign-in of its own or its fleet's
-doesn't count, nor one whose own `.env` can't be read); otherwise `signed_out_since` is left out. It comes from the same record as
+time can't be read), when a sign-in is saved and Claude refused a session that started after
+that `.env` was last saved, whatever restarted since. The time is null too when that first refusal was of the sign-in
+saved before this one. A bot doesn't count when it signs in from elsewhere: any sign-in line in its own or its fleet's
+`.env`, an empty one too, an Anthropic API key in any file it starts from, or a file of its own that can't be read. A
+bot that was starting while the new one was saved may be counted wrongly, and a fleet folder that can't be listed hides
+every refusal. Otherwise `signed_out_since` is left out. It comes from the same record as
 `presence`'s `signed_out`. `can_replace: true` is there
-only while a link run asked to replace the saved sign-in would reach its card: `link`
-is `available`, `.env` has a sign-in line and every line of it can be read, and no
-sign-in or update is under way. A screen offers a new sign-in in place of the saved one
+only while nothing on this list would refuse a link run asked to replace the saved sign-in: `link`
+is `available`, `.env` has a sign-in line and every line of it can be read, no sign-in is under way,
+and no update holds the computer. The run checks more before its card, such as Claude's own program. A screen offers a new sign-in in place of the saved one
 only then; the run checks everything again. For `unknown`, a screen says it can't tell, and never offers a first sign-in as if none were
 saved. These read as `not_linked`: no `.env`; an empty value
 (`CLAUDE_CODE_OAUTH_TOKEN=`, `''` or `""`); and an API key or Claude's own
