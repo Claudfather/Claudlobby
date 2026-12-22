@@ -9,7 +9,9 @@ and the computer's own waiter is recorded instead of started.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
+import os
 import shutil
 import sqlite3
 from types import SimpleNamespace
@@ -716,6 +718,91 @@ def test_an_older_settled_start_with_a_newer_team_configuration(tmp_path, monkey
     _committed_now(monkeypatch, None)
     assert team_start.team_state(computer.access, computer.case.installation, live=lambda fleet: None) == {
         "state": "running", "request_id": ids["request_id"], "goal": {"state": "sent"}, "live": "unknown"}
+
+
+@contextmanager
+def _broken(path, how="damaged"):
+    """The file as damage would leave it: other bytes, no permission to read it, or gone. Put back after."""
+    kept, mode = path.read_bytes(), path.stat().st_mode
+    if how == "damaged":
+        path.write_bytes(b"{" * 600)
+    elif how == "closed":
+        path.chmod(0)
+    else:
+        path.unlink()
+    try:
+        yield
+    finally:
+        if how == "closed":
+            path.chmod(mode)
+        path.write_bytes(kept)
+        path.chmod(mode)
+
+
+def test_a_running_team_s_computer_says_what_it_cannot_read(tmp_path, monkeypatch):
+    """Real files, broken one at a time on a computer whose team runs. No answer is "nothing" for one of them."""
+    from claudlobby.plane.db import db_file
+    computer = Started(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnerSetup, "session", lambda self, reader: None)
+    engine = SetupEngine(computer.access, live=lambda fleet: "up")
+    running = {"state": "running", "request_id": _running(computer)["request_id"], "goal": {"state": "sent"}, "live": "up"}
+    config, record, database = computer.root / "state/config.json", computer.root / "state/update.json", db_file(computer.root)
+
+    def said():
+        state, requests = engine.state(object()), engine.requests(object())
+        assert requests == {**requests, "version": 1, "requests": [], "more": False}
+        assert (state["team"]["requests_waiting"] is None) == (requests["unread"] != [])
+        return (state["computer"], state["teams"], state["team"]["start"], state["team"]["projects_change"],
+                state["team"]["requests_waiting"], requests["unread"])
+
+    whole = ("started", 1, running, None, 0, [])
+    assert said() == whole, "a team nobody has asked anything of has a true 0"
+    for how in ("damaged", *(("closed",) if os.geteuid() else ())):
+        with _broken(config, how):
+            # Its last update still says that a start added the team, so the computer is still started.
+            assert said() == ("started", None, running, None, None, None), how
+        with _broken(record, how):
+            # The team is still listed, so the computer is still started.
+            assert said() == ("started", 1, {"state": "unknown"}, {"state": "unknown", "request_id": None}, 0, []), how
+    for how in ("damaged", "gone"):
+        with _broken(database, how):
+            assert said() == ("started", 1, running, None, None, ["web-app"]), how
+    assert said() == whole
+
+
+def test_a_start_that_cannot_be_read_is_unknown_and_nothing_acts_on_it(tmp_path, monkeypatch):
+    """``team_state`` raises when it cannot tell, so the run that starts a team and a project change refuse;
+    the parts read says ``unknown``. A lease or a configuration that was never made is still ``none``."""
+    from claudlobby.plane.owner_access import AccessUnavailable
+    from claudlobby.plane.team_projects import _waiting
+    computer = Started(tmp_path, monkeypatch)
+    monkeypatch.setattr(OwnerSetup, "session", lambda self, reader: None)
+    engine, installation = SetupEngine(computer.access), computer.case.installation
+    lease, config, record = (computer.root / "state" / name for name in ("team-plan.lock", "config.json", "update.json"))
+    shown = lambda: engine.state(object())["team"]["start"]  # noqa: E731
+
+    def unknown():
+        assert shown() == {"state": "unknown"}
+        with pytest.raises(AccessUnavailable):
+            computer.team()
+        with pytest.raises(AccessUnavailable):
+            _waiting(computer.access, installation)
+
+    assert not lease.exists() and shown() == {"state": "none"}, "no plan was ever made here"
+    with _broken(record):
+        said = engine.state(object())  # and ``not_started`` beside it says no more than that
+        assert (said["computer"], said["teams"], said["team"]["start"]) == ("not_started", 0, {"state": "unknown"})
+    lease.symlink_to(record)  # a lease this account did not make: nobody can say whether a plan is being made
+    unknown()
+    lease.unlink()
+    _stopped(computer, monkeypatch, list(STOPS)[0])  # reserved, and never handed to the updater
+    assert shown() == {"state": "none"}
+    with _broken(record, "gone"):  # with no record, only the configuration says whether its team was added
+        assert shown() == {"state": "none"}
+        with _broken(config, "damaged"):
+            unknown()
+        with _broken(config, "gone"):
+            assert shown() == {"state": "none"}
 
 
 def test_a_started_team_that_stopped_says_so_by_the_owner_door_s_live_poll(tmp_path, monkeypatch):

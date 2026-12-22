@@ -1,6 +1,8 @@
 """Permission decisions over the existing real task and Plane fixtures."""
 
 from dataclasses import replace
+import json
+import os
 from uuid import uuid4
 
 import pytest
@@ -456,6 +458,28 @@ def test_list_waiting_permissions_skips_a_request_it_cannot_prove(estate):
                  ("permission:" + forged.permission_id,))
     items, more = permissions.list_waiting_permissions(conn, limit=20, **options)
     assert [item[0] for item in items] == [proven] and more is False
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_list_waiting_permissions_names_what_it_could_not_read_only_to_a_caller_that_asks(estate):
+    """The command line's list stays as it was: a request it cannot prove is left out, and a proof it cannot
+    open refuses the list. A caller that hands over ``unread`` gets the rest of the list and each event id."""
+    ctx, conn, worker, human, task = _setup(estate)
+    options = dict(root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid, limit=20)
+    damaged, proven = _request(worker, task), _request(worker, task)
+    listed = lambda **more: [item[0] for item in permissions.list_waiting_permissions(conn, **options, **more)[0]]  # noqa: E731
+    unread = []
+    assert listed(unread=unread) == [proven, damaged] and unread == []
+    folder = ctx.root / "state/requests" / ctx.fleet_uid
+    detail = json.loads(conn.execute("SELECT detail FROM events WHERE event_id=?", (damaged.request_event_id,)).fetchone()[0])
+    receipt = folder / (detail["operation_request_id"] + ".json")
+    receipt.write_text("{")
+    assert listed() == listed(unread=unread) == [proven] and unread == [damaged.request_event_id]
+    receipt.chmod(0)
+    with pytest.raises(tasks.TaskOperationUnavailableError):
+        listed()
+    unread.clear()
+    assert listed(unread=unread) == [proven] and unread == [damaged.request_event_id]
 
 
 def test_the_scan_is_bounded_like_the_task_list(estate, monkeypatch):

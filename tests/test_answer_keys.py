@@ -15,7 +15,7 @@ import pytest
 from claudlobby.commands import owner_stdio
 from claudlobby.plane import team_answer
 from claudlobby.operation_context import sender_name_form
-from tests.test_team_answer import ALIAS, Team, _merge_request, estate, tmp_path, cold, installed, active  # noqa: F401
+from tests.test_team_answer import ALIAS, Team, _merge_request, _receipt, estate, tmp_path, cold, installed, active  # noqa: F401
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE = json.loads((ROOT / "tests/fixtures/answer-keys.json").read_text())
@@ -84,7 +84,12 @@ def test_the_result_and_request_list_keys(team):
     assert sorted(listed) == FIXTURE["requests"]["answer"] and listed["requests"][0]["permission_id"] == ask.permission_id
     assert sorted(listed["requests"][0]) == FIXTURE["requests"]["row"]
     assert team_answer.LIST_LIMIT == FIXTURE["requests"]["rowsMax"]
-    assert team_answer.COUNT_CAP == FIXTURE["requests"]["state"]["max"]
+    state = FIXTURE["requests"]["state"]
+    assert team_answer.COUNT_CAP == state["max"]
+    assert listed["unread"] == [] and team_answer.waiting_count(team.access, team.package) == 1
+    _receipt(team, ask).unlink()  # one request that cannot be read
+    assert team_answer.waiting(team.access, team.package)["unread"] == ["example"]
+    assert team_answer.waiting_count(team.access, team.package) is state["cannotTell"] is None
     assert FIXTURE["requests"]["operation"] == "setup-requests" and FIXTURE["requests"]["input"] == []
     from claudlobby.commands.owner_api_stdio import _FIELDS
     assert _FIELDS["setup-requests"] == ()

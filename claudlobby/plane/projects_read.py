@@ -12,12 +12,14 @@ Reads only, for a connected session alone (like ``setup-requests``). The answer,
                               "why": null | "github_project" | "project_has_bar",
                               "copies": {bot: "made" | "waiting" | "missing" | "other" | "unknown"}}],
                 "change": {"state": "none" | "changing" | "done" | "failed" | "refused",
-                           "request_id": null | uuid, "line": null | str}}],
+                           "request_id": null | uuid, "line": null | str},
+                "more": bool}],
      "local": [{"name": str, "path": str, "teams": [fleet]}],
      "more": bool}
 
 * ``teams`` lists every committed team whose declaration is under ``<root>/local/``. A project is any a
-  bot of the team keeps (the union over its bots), at most 20 per team, by name.
+  bot of the team keeps (the union over its bots), at most 20 per team, by name; the team's own ``more``
+  is true when it has others.
 * ``editable`` says why the team's projects cannot be changed from the workspace, else null:
   ``bot_projects`` (a bot has a ``projects`` list of its own), ``not_a_project_team`` (no
   ``defaults.projects``) and ``team_file_edited`` (the declaration or projects.yaml on disk is not what
@@ -27,8 +29,9 @@ Reads only, for a connected session alone (like ``setup-requests``). The answer,
   (``project_has_bar``: it carries its own done bar there).
 * ``copies`` is ``git_projects.copy_state`` for each bot that keeps the project.
 * ``change`` reads the update record's edit slot: only a record that is this team's projects edit
-  counts, and one without a ``kind`` is a mission edit, so ``none``. ``failed`` carries core's own
-  unfinished-update line.
+  counts, and one without a ``kind`` is a mission edit, so ``none``. A record that cannot be read is
+  ``none`` here too; ``setup-state``'s ``team.projects_change`` says ``unknown`` then. ``failed`` carries
+  core's own unfinished-update line.
 * ``local`` lists the bare repositories ``~/claudfather-projects/*.git`` that have a valid name, belong
   to this account, are not links and have ``main``: at most 50, and ``more`` is true past that or when
   the time budget ran out.
@@ -51,6 +54,10 @@ LOCAL_LIMIT = 50
 BUDGET_SECONDS = 2.0
 
 
+class RecordUnread(Exception):
+    """The update record is there and cannot be read, so whether it holds a projects edit is not known."""
+
+
 def _shown(path, home):
     path = Path(path)
     try:
@@ -63,14 +70,16 @@ def change_record(installation, root):
     """The update record when it is a team projects edit, as ``(fleet, state, request_id, line)``, else None.
 
     ``changing``: not finished and no stage error. ``failed``: a stage error, or finished with health
-    errors. ``refused`` and ``done`` otherwise. A record that cannot be read, or that is a mission edit,
-    is None.
+    errors. ``refused`` and ``done`` otherwise. No record, or one that is not a projects edit, is None;
+    one that cannot be read raises RecordUnread.
     """
     from ..git_update import UpdateError, _unfinished_text, read_update
     try:
         record = read_update(installation)
-    except (UpdateError, OSError, ValueError, KeyError, TypeError, AttributeError):
+    except FileNotFoundError:
         return None
+    except (UpdateError, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise RecordUnread() from exc
     edit = record.get("mission_edit") if isinstance(record, dict) else None
     if not isinstance(edit, dict) or edit.get("kind") != "projects" or not isinstance(edit.get("fleet"), str):
         return None
@@ -133,7 +142,8 @@ def _team(root, package, fleet, item, change, deadline, home):
     shown = {"state": "none", "request_id": None, "line": None}
     if change is not None and change[0] == fleet:
         shown = {"state": change[1], "request_id": change[2], "line": change[3]}
-    return {"fleet": fleet, "editable": _editable(item), "projects": rows, "change": shown}, kept
+    return {"fleet": fleet, "editable": _editable(item), "projects": rows, "change": shown,
+            "more": len(kept) > TEAM_LIMIT}, kept
 
 
 def _local(teams_projects, home, deadline):
@@ -193,7 +203,10 @@ def read_projects(root, package):
     except (PlanError, OSError, ValueError, KeyError, TypeError):
         raise AccessUnavailable() from None
     home = Path.home().resolve()
-    change = change_record(installation, root)
+    try:
+        change = change_record(installation, root)
+    except RecordUnread:
+        change = None
     teams, held = [], {}
     for fleet in sorted(snapshot["fleets"]):
         item = snapshot["fleets"][fleet]

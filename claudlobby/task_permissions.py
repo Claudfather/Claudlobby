@@ -101,20 +101,27 @@ def _canonical_fact(root, conn, row, data):
     this exact fact to the admitted command. A committed fact whose response was
     lost remains provable while its receipt stage is still unknown.
     """
+    return _fact_proof(root, conn, row, data) is True
+
+
+def _fact_proof(root, conn, row, data):
+    """True when the fact's receipt proves it. False when the fact is not this owner's: it names no
+    receipt this owner could have written, or one of something else. None when that cannot be told: its
+    receipt is damaged, or is not there, which a lost receipt and an invented fact both look like."""
     from .request_facts import reconcile_facts
-    from .request_queries import (_read_receipt, _scope, RequestNotFoundError,
+    from .request_queries import (_read_receipt, _scope, RequestInvalidArgumentError,
                                   RequestQueryError, RequestUnavailableError)
 
     try:
         request_id = data.get("operation_request_id")
         _scope(root, row["fleet_uid"], request_id)
         receipt = _read_receipt(root, row["fleet_uid"], request_id)
-    except RequestNotFoundError:
+    except RequestInvalidArgumentError:
         return False
     except RequestUnavailableError as exc:
         raise TaskOperationUnavailableError("permission command proof is unavailable") from exc
     except RequestQueryError:
-        return False
+        return None
     intent = receipt.intent
     operations = {"permission_requested": "task.permission.request",
                   **{"permission_" + state: "task.permission." + verb
@@ -187,13 +194,40 @@ def list_task_permissions(conn, task_id, *, root, host_uid, fleet_uid):
     return tuple(items[:50]), len(items) > 50 or len(rows) > 1000
 
 
-def list_waiting_permissions(conn, *, root, host_uid, fleet_uid, limit):
+def _row_permission(conn, row, *, root, host_uid, fleet_uid):
+    """The permission a ``permission_requested`` row asked for, or None for a row that is not a request
+    of this owner. Raises TaskOperationUnavailableError when its proof cannot be opened, and another
+    TaskQueryError when the row, its proof or its later history cannot be read or do not agree."""
+    try:
+        proof = _fact_proof(root, conn, row, json.loads(row["detail"] or "{}"))  # no detail names no receipt
+    except TaskQueryError:
+        raise
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise TaskConflictError("permission request cannot be read") from exc
+    if proof is False:
+        return None
+    ref = row["source_ref"]
+    if proof is None or not isinstance(ref, str) or not ref.startswith("permission:"):
+        raise TaskConflictError("permission request cannot be proven")
+    try:
+        return _permission_snapshot(conn, ref.removeprefix("permission:"),
+                                    root=root, host_uid=host_uid, fleet_uid=fleet_uid)
+    except TaskOperationUnavailableError as exc:  # only the request's own proof answers "unavailable"
+        raise TaskConflictError("permission history cannot be read") from exc
+
+
+def list_waiting_permissions(conn, *, root, host_uid, fleet_uid, limit, unread=None):
     """The fleet's requests still waiting for a decision, newest first, as (permission, asked_at).
 
     Scans the newest 1000 proven requests, like ``list_task_permissions``, and keeps the ones whose
     whole history reads ``pending``. ``more`` is true when more than ``limit`` wait or the scan was
     cut short. A request whose history cannot be read is left out, never shown as waiting. The
     caller owns source admission.
+
+    ``unread``, a list, is told why a waiting request may be missing here: the event id of each request
+    that could not be read, and ``"older"`` when the scan was cut before it found more than ``limit``.
+    Still empty after the call, every request was read. Without it, a proof that cannot be opened raises.
+    A row whose detail ingest cut is never a request: this owner's own caps keep its rows under ingest's.
     """
     own_snapshot = not conn.in_transaction
     if own_snapshot:
@@ -207,26 +241,21 @@ def list_waiting_permissions(conn, *, root, host_uid, fleet_uid, limit):
         waiting = []
         for row in rows[:1000]:
             try:
-                data = json.loads(row["detail"])
-                if not isinstance(data, dict) or not _canonical_fact(root, conn, row, data):
-                    continue
-            except TaskOperationUnavailableError:
-                raise
-            except (ValueError, TypeError, AttributeError):
+                permission = _row_permission(conn, row, root=root, host_uid=host_uid, fleet_uid=fleet_uid)
+            except TaskQueryError as exc:
+                if unread is not None:
+                    unread.append(row["event_id"])
+                elif isinstance(exc, TaskOperationUnavailableError):
+                    raise
                 continue
-            ref = row["source_ref"]
-            if not isinstance(ref, str) or not ref.startswith("permission:"):
-                continue
-            try:
-                permission = _permission_snapshot(conn, ref.removeprefix("permission:"),
-                                                  root=root, host_uid=host_uid, fleet_uid=fleet_uid)
-            except (TaskConflictError, TaskNotFoundError, TaskQueryError):
-                continue
-            if permission.state == "pending":
+            if permission is not None and permission.state == "pending":
                 waiting.append((permission, row["occurred_at"]))
                 if len(waiting) > limit:
                     break
-        return tuple(waiting[:limit]), len(waiting) > limit or len(rows) > 1000
+        cut = len(rows) > 1000
+        if cut and unread is not None and len(waiting) <= limit:
+            unread.append("older")
+        return tuple(waiting[:limit]), len(waiting) > limit or cut
     finally:
         if own_snapshot:
             conn.rollback()
