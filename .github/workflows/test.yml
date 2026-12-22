@@ -24,7 +24,8 @@ concurrency:
 env:
   # How many shards run each supported platform's suite. Each shard job's matrix
   # lists 1..its count, and each shard refuses to run if the two disagree.
-  # macOS has two, each running three tests at a time (pytest-xdist): the
+  # Linux has four, each running four tests at a time (pytest-xdist), and macOS
+  # two, each running three, one per core of its runner. macOS has only two: the
   # account runs at most five macOS jobs at once (GitHub's limit on its plan),
   # and a full run holds three, the two shards and harness-macos.
   TEST_SPLITS: "4"
@@ -202,9 +203,9 @@ jobs:
   supported-ubuntu-shard:
     name: supported (ubuntu-latest, py3.10) shard ${{ matrix.group }}
     runs-on: ubuntu-latest
-    # A shard runs about a quarter of the suite: up to 28 minutes on main's
-    # green runs of 2026-12-01, and a slow runner takes a few more. A hung one
-    # still fails here, long before GitHub's six-hour default.
+    # A shard runs about a quarter of the suite, four tests at a time: 9 to 14
+    # minutes when that was first measured (2026-12-22), by the runner's speed. A
+    # hung one still fails here, long before GitHub's six-hour default.
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -276,10 +277,14 @@ jobs:
             result=$?
           fi
           if [ "$result" -eq 0 ]; then
-            .venv/bin/python -m pytest -v --maxfail=20 --junitxml=pytest-results.xml \
+            # Four workers (the runner has four cores), with a short base as on
+            # macOS below. pytest-split cannot store durations under xdist, so
+            # the gate reads each test's time from this shard's JUnit report.
+            .venv/bin/python -m pytest -v -n 4 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
+              --maxfail=20 --junitxml=pytest-results.xml \
               -m "not quarantine and not harness" \
               --splits "$TEST_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
-              --durations-path durations.json --store-durations --clean-durations 2>&1 | tee pytest.log
+              --durations-path durations.json 2>&1 | tee pytest.log
             result=${PIPESTATUS[0]}
           fi
           printf '%s\n' "$result" > pytest.rc
@@ -442,8 +447,7 @@ jobs:
             # Three workers (the runner has three cores). xdist nests each
             # worker's temp dirs one level deeper (popen-gwN), which pushes Unix
             # socket paths past macOS's 104-byte limit, so the base stays short.
-            # pytest-split cannot store durations under xdist: durations.json is
-            # the committed file, and the Linux shards measure the times.
+            # durations.json is the committed file; the Linux gate measures the times.
             .venv/bin/python -m pytest -v -n 3 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
               --maxfail=20 --junitxml=pytest-results.xml \
               -m "not quarantine and not harness" \

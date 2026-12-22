@@ -793,7 +793,7 @@ def test_a_shard_step_lists_and_runs_its_suite_in_one_environment(
             assert listed["env"] == ran["env"]
             assert (tmp_path / "collected.txt").read_text() == listing.split("\n\n")[0] + "\n"
     finally:
-        if ran is not None and lane == MACOS_SHARDS:
+        if ran is not None:
             base = Path(ran["argv"][ran["argv"].index("--basetemp") + 1])
             if base.parent == Path("/tmp") and base.name.startswith("pt."):
                 shutil.rmtree(base, ignore_errors=True)
@@ -804,18 +804,17 @@ def test_a_shard_step_lists_and_runs_its_suite_in_one_environment(
             shutil.rmtree(scratch)
 
 
-def test_only_the_macos_shards_run_tests_in_parallel_under_a_short_base():
-    """macOS shards run three tests at a time (pytest-xdist). Its worker temp
-    dirs nest one level deeper, past macOS's 104-byte Unix socket path limit
-    unless --basetemp is short. pytest-split cannot store durations then, so
-    the Linux shards, which stay serial, measure the times that refresh
-    .test_durations."""
-    macos = _run_argvs(_shard_step(MACOS_SHARDS)["run"])[1]
-    assert macos[macos.index("-n") + 1] == "3", macos
-    assert "/tmp/pt." in macos[macos.index("--basetemp") + 1], macos
-    assert "--store-durations" not in macos, macos
-    linux = _run_argvs(_shard_step(UBUNTU_SHARDS)["run"])[1]
-    assert "-n" not in linux and "--store-durations" in linux, linux
+def test_only_the_shards_run_tests_in_parallel_under_a_short_base():
+    """A shard runs one test per core of its runner (pytest-xdist): four on
+    Linux, three on macOS. Its worker temp dirs nest one level deeper, past the
+    Unix socket path limit (104 bytes on macOS, 108 on Linux) unless --basetemp
+    is short. pytest-split cannot store durations then, so the Linux gate reads
+    the times that refresh .test_durations from its shards' JUnit reports."""
+    for lane, workers in ((MACOS_SHARDS, "3"), (UBUNTU_SHARDS, "4")):
+        run = _run_argvs(_shard_step(lane)["run"])[1]
+        assert run[run.index("-n") + 1] == workers, run
+        assert "/tmp/pt." in run[run.index("--basetemp") + 1], run
+        assert "--store-durations" not in run, run
     addopts = [line for line in CONFIG.read_text().splitlines() if line.startswith("addopts")]
     assert not any(" -n" in line for line in addopts), addopts  # local runs stay serial
     for lane, gate in ((MACOS_SHARDS, "supported-macos"), (UBUNTU_SHARDS, "supported-ubuntu")):

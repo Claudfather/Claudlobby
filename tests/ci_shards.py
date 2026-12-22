@@ -286,9 +286,10 @@ def check(root: Path, lane: str, splits: int, require_passed: list[str]) -> list
 
 
 def merge_durations(root: Path) -> dict[str, float]:
-    """Every shard's durations file, as one: each shard stored the times of
-    exactly the tests it ran (pytest-split's --store-durations
-    --clean-durations), so the files hold disjoint tests.
+    """The time of every test the shards ran, from their JUnit reports: its
+    setup, call and teardown, as pytest-split counts them. Each shard ran its
+    tests in parallel, which pytest-split cannot store times under, and a test
+    beside others takes longer than alone, but only the proportions matter.
 
     A node id holding an @ is left out: the content check, which a pull
     request must pass, reads a user@host in an added line as an address (a
@@ -296,9 +297,13 @@ def merge_durations(root: Path) -> dict[str, float]:
     average time."""
     merged = {}
     for path in sorted(p for p in root.iterdir() if p.is_dir()):
-        merged.update(json.loads(_read(path / "durations.json")))
-    # Four decimals keep the file small, and the floor keeps every time above
-    # zero, so that a test timed at under 50 microseconds still weighs something.
+        nodeids = {junit_key(nodeid): nodeid for nodeid in _read(path / "collected.txt").splitlines()}
+        for case in ET.parse(path / "pytest-results.xml").iter("testcase"):
+            nodeid = nodeids.get((case.get("classname", ""), case.get("name", "")))
+            if nodeid is not None:  # A module skipped at collection is no test.
+                merged[nodeid] = float(case.get("time", 0))
+    # The report rounds to a millisecond, and the floor keeps every time above
+    # zero, so that a test timed at under half of one still weighs something.
     return {
         nodeid: max(round(secs, 4), 0.0001)
         for nodeid, secs in sorted(merged.items())
