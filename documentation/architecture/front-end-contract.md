@@ -282,11 +282,13 @@ or are one look at something that moves. Every example file lists its own under 
 sign-in has ended is `idle` until then. It ends by itself after the bot's next turn that works. An account that reached
 its limit is not signed out: it is never `signed_out`.
 
-**In the middle of a step.** `step` in `presence` is `running`, `none` or `cant_tell`, from the bot's own marks at that
-moment, so it can differ from `presence`, which follows a heartbeat that is up to minutes old. Count the `cant_tell` bots
-apart, and say "nobody is in the middle of a step" only when every bot is `none`. A bot that isn't running is `none`. A
-command the bot left running in the background doesn't count here. If somebody pressed Escape in the bot's own window, it
-reads `running` until its next step ends. A computer that doesn't send the field can't tell.
+**In the middle of a step.** `step` in `presence` is `running`, `none` or `cant_tell`, from the bot's own marks and a look
+at its screen a few seconds old, so it can differ from `presence`, which follows a heartbeat that can be minutes old.
+`none` takes both: the last step is marked ended, and a screen seen after that shows no other. A bot stopped on purpose is
+`none` too. Everything else is `cant_tell`, also a bot that is `down`, whose look may only have failed. Count the
+`cant_tell` bots apart, and say "nobody is in the middle of a step" only when every bot is `none`. A command or a helper
+the bot left running in the background doesn't count here. If somebody pressed Escape in the bot's own window, it reads
+`running` until its next step ends. A computer that doesn't send the field can't tell.
 
 **Stopped or crashed.** `stopped_since` is the time in UTC and `stopped_by` is the computer's own name for whoever
 asked, such as `operator` or `bot:web-app/lead`: never show it as a person's name. Both are null unless `presence` is

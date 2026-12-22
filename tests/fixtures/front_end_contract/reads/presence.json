@@ -6,7 +6,7 @@
     "answer.data.bots[].presence": "Worked out when asked, from the bot's last heartbeat, a look at its terminal and the computer's record of a stop. `signed_out` comes from what Claude answered the bot last; `stopped` was asked for and `down` was not; a heartbeat older than 180 seconds, unless the computer is set otherwise, reads `stale`.",
     "answer.data.counts": "Worked out when asked, from the bot's last heartbeat, a look at its terminal and the computer's record of a stop. `signed_out` comes from what Claude answered the bot last; `stopped` was asked for and `down` was not; a heartbeat older than 180 seconds, unless the computer is set otherwise, reads `stale`.",
     "answer.data.bots[].live": "One look at the bot's terminal, a few seconds old.",
-    "answer.data.bots[].step": "Worked out when asked, from the marks the bot's own hooks leave as a step begins and ends. An Escape pressed in the bot's own window leaves it `running`. A command left in the background doesn't count."
+    "answer.data.bots[].step": "Worked out when asked, from the marks the bot's own hooks leave as a step begins and ends, and a look at its screen a few seconds old. An Escape pressed in the bot's own window leaves it `running`. A command or a helper left in the background doesn't count."
   },
   "cases": {
     "no-team-yet": {
@@ -75,7 +75,7 @@
               "stopped_since": null,
               "stopped_by": null,
               "signed_out_since": null,
-              "step": "none"
+              "step": "cant_tell"
             }
           ],
           "counts": {
@@ -136,7 +136,7 @@
               "stopped_since": null,
               "stopped_by": null,
               "signed_out_since": null,
-              "step": "none"
+              "step": "cant_tell"
             }
           ],
           "counts": {
@@ -159,7 +159,7 @@
       }
     },
     "a-team-in-the-middle-of-a-step": {
-      "about": "The same team, asked while the engineer works. `step` comes from the bots' own marks: the engineer is in the middle of a step, the lead has finished its last one, and the reviewer isn't running, so it has none. In the other examples the computer has no marks to go by: `cant_tell`.",
+      "about": "The same team, asked while the engineer works: it is in the middle of a step. The lead's last step is marked ended and its screen shows no other: `none`. The reviewer isn't running and nobody stopped it, so nobody can tell what became of its last step: `cant_tell`.",
       "world": "reads",
       "request": "GET /api/owner/connected/read/presence?fleet=web-app",
       "status": 200,
@@ -197,7 +197,7 @@
               "stopped_since": null,
               "stopped_by": null,
               "signed_out_since": null,
-              "step": "none"
+              "step": "cant_tell"
             }
           ],
           "counts": {
@@ -236,7 +236,7 @@
               "stopped_since": null,
               "stopped_by": null,
               "signed_out_since": "2027-01-15T07:40:00Z",
-              "step": "none"
+              "step": "cant_tell"
             },
             {
               "alias": "bot:web-app/lead",
@@ -258,7 +258,7 @@
               "stopped_since": null,
               "stopped_by": null,
               "signed_out_since": null,
-              "step": "none"
+              "step": "cant_tell"
             }
           ],
           "counts": {
@@ -297,7 +297,7 @@
               "stopped_since": null,
               "stopped_by": null,
               "signed_out_since": null,
-              "step": "none"
+              "step": "cant_tell"
             },
             {
               "alias": "bot:web-app/lead",
@@ -308,7 +308,7 @@
               "stopped_since": null,
               "stopped_by": null,
               "signed_out_since": null,
-              "step": "none"
+              "step": "cant_tell"
             },
             {
               "alias": "bot:web-app/reviewer",
@@ -319,7 +319,7 @@
               "stopped_since": null,
               "stopped_by": null,
               "signed_out_since": null,
-              "step": "none"
+              "step": "cant_tell"
             }
           ],
           "counts": {

@@ -386,10 +386,11 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
             (folder / "bot.conf").write_text(f"BOT_SERVICE=com.example.sample.{bot}\n")
         marks = busy / "local" / FLEET / "runtime/bots"
         (marks / "engineer/data/.turn-open").touch()
-        (marks / "lead/data/.turn-ended").touch()
+        ended = marks / "lead/data/.turn-ended"
+        ended.touch()
+        os.utime(ended, (NOW - 600, NOW - 600))
         ask(read, "a-team-in-the-middle-of-a-step", "presence" + here)
         (marks / "engineer/data/.turn-open").unlink()
-        (marks / "engineer/data/.turn-ended").touch()
         refused = marks / "engineer/data/.signed-out"
         refused.write_text(f"{NOW - 1200}\n")
         ask(read, "a-bot-signed-out-of-claude", "presence" + here)

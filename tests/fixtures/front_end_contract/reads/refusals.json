@@ -183,7 +183,7 @@
               "stopped_since": null,
               "stopped_by": null,
               "signed_out_since": null,
-              "step": "none"
+              "step": "cant_tell"
             }
           ],
           "counts": {
