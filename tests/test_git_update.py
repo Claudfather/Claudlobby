@@ -2360,9 +2360,90 @@ def _hold_git(installation, directory):
     return release
 
 
-@pytest.mark.parametrize("stopped", [False, True], ids=["team-up", "team-stopped"])
-def test_a_held_git_is_told_once_and_ending_it_lets_the_update_go_on_later(update, tmp_path, monkeypatch, stopped):
-    """#3529: the notice, then a person's SIGTERM while Git is held, then `continue`."""
+def _hold_native_read(installation, directory):
+    """The retained quiet check's native read hangs, as a `launchctl` or `systemctl` can, until `release` exists."""
+    import hashlib
+    release = directory / "release"
+    with UpdateStore(installation) as store:
+        record = store.load()
+        support = store.work / f"quiet-{record['request_id']}" / "supervisor.sh"
+        support.write_text(support.read_text() + "svc_activation_quiet() {\n"
+                           f"    /bin/sh -c 'while [ ! -e \"{release}\" ]; do sleep 0.05; done'\n"
+                           "    printf 'inactive\\tno-cgroup-witness\\n'\n}\n")
+        record["quiet_support"]["supervisor.sh"] = hashlib.sha256(support.read_bytes()).hexdigest()
+        record.update(phase="publish", maintenance=True)
+        store.save(record)
+        (store.state / "runtime-use.lock").touch()
+    return release
+
+
+def _started(top):
+    """Every process that process `top` has started, and theirs, as pid: program."""
+    from claudlobby import git_update as updater
+    rows, found = updater._process_rows(), {}
+    below = {top}
+    while below:
+        below = {pid for pid, row in rows.items() if row[0] in below}
+        found.update({pid: rows[pid][2] for pid in below})
+    return found
+
+
+def _all_gone(pids):
+    """An ended process that lost its parent is gone once the system has collected it."""
+    for _ in range(100):
+        left = []
+        for pid in pids:
+            try:
+                os.kill(pid, 0)
+                left.append(pid)
+            except ProcessLookupError:
+                pass
+        if not left:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+@pytest.mark.parametrize("ending", ["SIGTERM", "limit"])
+def test_nothing_a_stage_started_outlives_the_end_of_its_run(update, monkeypatch, tmp_path, ending):
+    """#3529: a stage's native calls run in sessions of their own, so ending the stage alone leaves them."""
+    import signal
+    import threading
+    from claudlobby import git_update as updater
+    pids = tmp_path / "pids"
+    installation, _ = _notice_job(update, monkeypatch, _lines(
+        "import subprocess",
+        f"subprocess.Popen(['/bin/sh','-c','sleep 300 & echo $$ $! > \"$0.new\"; mv \"$0.new\" \"$0\"; wait',{str(pids)!r}],"
+        "start_new_session=True)", "time.sleep(300)"))
+    def person():
+        while not pids.exists() and time.monotonic() < until:
+            time.sleep(0.05)
+        if signal.getsignal(signal.SIGTERM) not in (signal.SIG_DFL, signal.SIG_IGN, None):
+            os.kill(os.getpid(), signal.SIGTERM)
+    until = time.monotonic() + 30
+    if ending == "SIGTERM":
+        monkeypatch.setattr(updater, "_STAGE_TIMEOUT", 60)
+        threading.Thread(target=person, daemon=True).start()
+    with pytest.raises(SystemExit if ending == "SIGTERM" else UpdateError):
+        updater._run_native_update(installation)
+    left = [int(pid) for pid in pids.read_text().split()]
+    try:
+        assert len(left) == 2 and _all_gone(left)
+    finally:
+        for pid in left:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    with UpdateStore(installation):  # the lock is free
+        pass
+
+
+@pytest.mark.parametrize("held, stopped", [("git", False), ("git", True), ("native read", True)],
+                         ids=["git-team-up", "git-team-stopped", "native-read"])
+def test_a_held_command_is_told_once_and_ending_it_lets_the_update_go_on_later(
+        update, tmp_path, monkeypatch, held, stopped):
+    """#3529: the notice, then a person's SIGTERM while a command of the job is held, then `continue`."""
     import signal
     import threading
     from claudlobby import git_update as updater
@@ -2370,21 +2451,22 @@ def test_a_held_git_is_told_once_and_ending_it_lets_the_update_go_on_later(updat
                       "bot_binding": ["/example/bot", "worker", "/example"]}, **({"stop": "done"} if stopped else {})}
     installation, _ = _notice_job(update, monkeypatch, _lines(
         'for row in record["consumers"].values(): row["restore"]="done"',
-        'record.update(phase="done", health_errors={})'), consumers={"bot.service": bot})
+        'record.update(phase="done", health_errors={}, maintenance=False)'), consumers={"bot.service": bot},
+        retained=held != "git")
     monkeypatch.setattr(updater, "_RUNTIME_TELL", 1)
     monkeypatch.setattr(updater, "_COMMAND_LOOK", 0.1)
-    release, held = _hold_git(installation, tmp_path), []
+    release, ran = (_hold_git if held == "git" else _hold_native_read)(installation, tmp_path), {}
+    name, phase = ("git update-index", "restore") if held == "git" else ("bash svc_activation_quiet", "publish")
 
     def waiting():
-        return [line for line in _posted(installation) if "is waiting for" in line[-1]]
+        return [line for line in _posted(installation) if f"is waiting for {name}, " in line[-1]]
 
     def person():
         until = time.monotonic() + 30
         while not waiting() and time.monotonic() < until:
             time.sleep(0.1)
         time.sleep(1)  # later looks tell nothing more
-        held.extend(pid for pid, (parent, _, program) in updater._process_rows().items()
-                    if parent == os.getpid() and program == "git")
+        ran.update(_started(os.getpid()))
         if signal.getsignal(signal.SIGTERM) in (signal.SIG_DFL, signal.SIG_IGN, None):
             release.touch()  # no handler: a signal would end the test run itself
         else:
@@ -2396,15 +2478,14 @@ def test_a_held_git_is_told_once_and_ending_it_lets_the_update_go_on_later(updat
         with pytest.raises(SystemExit) as ended:
             updater._run_native_update(installation)
         assert ended.value.code == 143
-        assert len(held) == 1
-        with pytest.raises(ProcessLookupError):
-            os.kill(held[0], 0)
+        assert {name.split()[0], "sh"} <= set(ran.values()) and _all_gone(ran)
     finally:
         release.touch()
         asked.join()
     told, = waiting()
-    assert re.search(r"is waiting for git update-index, running since \S+Z \(root .*, phase restore\)\. "
+    assert re.search(rf"is waiting for {name}, running since \S+Z \(root .*, phase {phase}\)\. "
                      r"It goes on by itself when that ends\. ", told[-1])
+    assert told[-1].endswith("A command that waits for the disk ends only when the disk answers.")
     assert ("The team is stopped until then. " in told[-1]) is stopped
     assert "To end it instead, run systemctl --user stop example-updater.service, then claudlobby host update continue" in told[-1]
     message = updater.stopped_view(read_update(installation))["message"]
@@ -2511,10 +2592,10 @@ def _entered_record(monkeypatch, rows, birth="same"):
 
 @pytest.mark.parametrize("rows, birth, expected", [
     (None, "same", None),                                       # `ps` cannot say
-    ({4242: (1, 101, "python3")}, "other", None),                # as old as the runner, yet not it
-    ({4242: (1, 101, "python3")}, "same", "running"),
+    ({4242: (1, 101, "python3", False)}, "other", None),         # as old as the runner, yet not it
+    ({4242: (1, 101, "python3", False)}, "same", "running"),
     ({}, "same", "stopped"),
-    ({4242: (1, 40, "python3")}, "same", "stopped"),             # a younger process has its number
+    ({4242: (1, 40, "python3", False)}, "same", "stopped"),      # a younger process has its number
 ], ids=["no-list", "unproved", "running", "gone", "reused"])
 def test_only_a_process_that_is_surely_gone_reads_as_a_killed_run(monkeypatch, rows, birth, expected):
     updater, record, now = _entered_record(monkeypatch, rows, birth)
@@ -2523,6 +2604,27 @@ def test_only_a_process_that_is_surely_gone_reads_as_a_killed_run(monkeypatch, r
     if rows is not None:
         now["monotonic"] = record["runner_progress"]["entered"]["monotonic"] - 1
         assert set(updater.job_now(None, record)) == {"stopped"}
+
+
+@pytest.mark.parametrize("state, waits", [("U", True), ("Ds", True), ("S+", False), ("R", False)])
+def test_status_says_when_an_ended_run_still_waits_for_the_disk(monkeypatch, state, waits):
+    """#3529: no signal ends that wait, so a person who has ended the run reads here why it is still there."""
+    from claudlobby import git_update as updater
+    look, run = updater._process_rows, subprocess.run
+    def listed(command, **options):
+        if "-axo" not in command:
+            return run(command, **options)
+        return subprocess.CompletedProcess(command, 0, (
+            f"  {os.getpid()}     1       09 S    python3\n 4242     1    01:41 Ss   /usr/bin/python3\n"
+            f" 4243  4242    01:30 {state:4} /usr/bin/git\n").encode(), b"")
+    updater, record, _ = _entered_record(monkeypatch, {})
+    monkeypatch.setattr(updater, "_process_rows", look)
+    monkeypatch.setattr(updater, "_child_name", lambda _pid, program: f"{program} status")
+    monkeypatch.setattr(subprocess, "run", listed)
+    message = updater.job_now(None, record)["running"]["message"]
+    assert "in quiesce: git status, since " in message
+    assert message.endswith(". That command is waiting for the disk. If you have ended this run, it stops as soon "
+                            "as the disk answers.") is waits
 
 
 def test_a_run_that_ended_while_status_looked_is_never_called_killed(monkeypatch):
@@ -2535,7 +2637,7 @@ def test_a_run_that_ended_while_status_looked_is_never_called_killed(monkeypatch
     ("Linux", "example.service", "systemctl --user stop example.service"),
     ("Darwin", "gui/501/example", "launchctl kill SIGTERM gui/501/example")])
 def test_a_long_wait_says_what_runs_and_how_to_end_it(monkeypatch, manager, target, command):
-    updater, record, _ = _entered_record(monkeypatch, {4242: (1, 101, "python3"), 4243: (4242, 90, "lsof")})
+    updater, record, _ = _entered_record(monkeypatch, {4242: (1, 101, "python3", False), 4243: (4242, 90, "lsof", False)})
     record["updater_job"] = {"manager": manager, "target": target}
     frame = updater.progress_view(None, None, {"at": 1, "monotonic": 1})
     frame.update(request_id=record["request_id"], next="wait")
@@ -2863,14 +2965,23 @@ def test_a_refreshed_index_leaves_git_no_file_to_read_again(update, tmp_path, wo
     assert _racy(checkout) == [] and "" == _run(["git", "-C", checkout, "status", "--porcelain"], tmp_path)
 
 
-def test_a_failed_index_refresh_stops_nothing(update, capsys):
+@pytest.mark.parametrize("cause", ["File exists", "Permission denied"], ids=["leftover-lock", "read-only"])
+def test_a_failed_index_refresh_is_one_line_and_the_update_goes_on(update, monkeypatch, capsys, cause):
     from claudlobby import git_update as updater
-    installation, _, _, _ = update
-    (installation.source / ".git/index.lock").touch()
-    updater._fresh_index(installation, installation.source)
-    said = capsys.readouterr().err
-    assert said.count("\n") == 1 and said.startswith("claudlobby update: Git's index was not refreshed, ")
-    assert "index.lock': File exists." in said
+    installation, _ = _notice_job(update, monkeypatch, 'record.update(phase="done", health_errors={})')
+    git = installation.source / ".git"
+    if cause == "File exists":
+        (git / "index.lock").touch()
+    else:
+        git.chmod(0o500)
+    try:
+        assert updater.healthy_done(updater._run_native_update(installation))
+    finally:
+        git.chmod(0o700)
+    line, = [line for line in capsys.readouterr().err.splitlines() if "index" in line]
+    assert line.startswith("claudlobby update: Git's index was not refreshed, so its checks stay slow: ")
+    assert f"index.lock': {cause}" in line
+    assert "stage_error" not in read_update(installation) and _posted(installation) == _events(installation) == []
 
 
 def test_native_runner_writes_its_cutover_private_under_a_group_umask(update):

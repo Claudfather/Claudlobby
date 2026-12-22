@@ -1215,21 +1215,58 @@ _CHILD = {"git": re.compile(r"(?<!\S)(status|update-index|rev-parse|merge-base|m
 
 
 def _process_rows():
-    """Every process here as pid: (parent, seconds since it started, program), or None when `ps` cannot say."""
+    """Every process here as pid: (parent, seconds since it started, program, whether it waits for the disk),
+    or None when `ps` cannot say."""
     try:
-        listed = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,etime=,comm="], capture_output=True, check=True,
+        listed = subprocess.run(["/bin/ps", "-axo", "pid=,ppid=,etime=,stat=,comm="], capture_output=True, check=True,
                                 timeout=10, env={"LC_ALL": "C"}).stdout.decode("utf-8", "replace")
     except (OSError, subprocess.SubprocessError):
         return None
     rows = {}
-    for pid, parent, days, clock, program in re.findall(
-            r"^ *(\d+) +(\d+) +(?:(\d+)-)?([\d:]+) +(.*)$", listed, re.MULTILINE):
+    for pid, parent, days, clock, state, program in re.findall(
+            r"^ *(\d+) +(\d+) +(?:(\d+)-)?([\d:]+) +(\S+) +(.*)$", listed, re.MULTILINE):
         seconds = 0
         for part in clock.split(":"):
             seconds = seconds * 60 + int(part)
-        rows[int(pid)] = int(parent), int(days or 0) * 86400 + seconds, Path(program.strip()).name
+        # A wait that no signal ends: U on macOS, D on Linux.
+        rows[int(pid)] = (int(parent), int(days or 0) * 86400 + seconds, Path(program.strip()).name,
+                          state[0] in "UD")
     # A list without this process leaves others out too.
     return rows if os.getpid() in rows else None
+
+
+#: The alert doors posting now. The end of a run leaves them: each removes its token file when it is done.
+_POSTING = set()
+
+
+def _signalled(pid, number):
+    try:
+        os.kill(pid, number)
+    except (ProcessLookupError, PermissionError):  # it is gone, or not ours
+        return False
+    return True
+
+
+def _end_started(top):
+    """End process `top`, unless it is this one, and all it has started, in whatever session (#3529).
+
+    Each is stopped before the list is read again, so none starts another unseen. What a service manager
+    started is the manager's, and stays.
+    """
+    found = set()
+    while (rows := _process_rows()) is not None:
+        below = {top}
+        while more := {pid for pid, row in rows.items() if row[0] in below} - below - _POSTING:
+            below |= more
+        fresh = {pid for pid in below - found - {os.getpid()} if _signalled(pid, signal.SIGSTOP)}
+        if not fresh:
+            break
+        found |= fresh
+    else:
+        print("claudlobby update: what the ended command had started could not be listed, and may still run",
+              file=sys.stderr)
+    for pid in found:
+        _signalled(pid, signal.SIGKILL)
 
 
 def _child_name(pid, program):
@@ -1266,11 +1303,15 @@ def job_now(installation, record):
         return {"stopped": _ended_silently(record)} if read_update(installation) == record else {}
     if _runner_birth(pid, 10) != facts.get("birth"):
         return {}
-    children = [(seconds, child, program) for child, (parent, seconds, program) in rows.items() if parent == pid]
+    children = [(seconds, child, program, waits) for child, (parent, seconds, program, waits) in rows.items()
+                if parent == pid]
     message = f"The updater's job is running, in {record['phase']}"
     if children:
-        seconds, child, program = max(children)
+        seconds, child, program, waits = max(children)
         message += f": {_child_name(child, program)}, since {_utc(now['at'] - seconds)}"
+        if waits:  # what a person sees who has ended the run, and whose command has not gone yet
+            message += (". That command is waiting for the disk. If you have ended this run, it stops as soon as "
+                        "the disk answers")
     return {"running": {"message": message + "."}}
 
 
@@ -1395,6 +1436,7 @@ def _run_stage(store, stage, command, **options):
                     if finished > best:
                         best, deadline = finished, time.monotonic() + _STAGE_TIMEOUT
                     elif time.monotonic() >= deadline:
+                        _end_started(process.pid)
                         raise subprocess.TimeoutExpired(command, _STAGE_TIMEOUT, output=exc.output,
                                                         stderr=exc.stderr) from None
                 else:
@@ -1976,6 +2018,9 @@ def _wait_for_readers(store, fd, lock, gate):
                          "told": told, "holders": list(seen.values())})
 
 
+_ENDS_LATE = "A command that waits for the disk ends only when the disk answers."
+
+
 def _end_command(record):
     """What ends the job's run at once, for a person who will go on with the update later."""
     job = record["updater_job"]
@@ -1990,7 +2035,7 @@ def _long_command_text(root, record, name, seconds):
     return (f"FLEET ALERT: host update {request} is waiting for {name}, running since {_utc(_epoch() - seconds)} "
             f"(root {root}, phase {record['phase']}). It goes on by itself when that ends. "
             f"{down + ' until then. ' if down else ''}To end it instead, run {_end_command(record)}, then "
-            f"claudlobby host update continue{pin}, from a shell outside any bot session.")
+            f"claudlobby host update continue{pin}, from a shell outside any bot session. {_ENDS_LATE}")
 
 
 @contextmanager
@@ -2005,7 +2050,7 @@ def _telling_long_commands(store):
     def look():
         while not over.wait(_COMMAND_LOOK):
             try:
-                for child, (parent, seconds, program) in (_process_rows() or {}).items():
+                for child, (parent, seconds, program, _) in (_process_rows() or {}).items():
                     if parent != os.getpid() or seconds < _RUNTIME_TELL or child in told:
                         continue
                     name = _child_name(child, program)
@@ -2027,7 +2072,7 @@ def _telling_long_commands(store):
 
 
 class _Ended(SystemExit):
-    """SIGTERM ended this run. It stops as at any error, so its command ends, its lock is freed and its reason stays."""
+    """SIGTERM ended this run. It stops as at any error, so its lock is freed and its reason stays."""
 
     def __str__(self):
         return "the run was ended from outside (SIGTERM), by a person or because the computer shut down"
@@ -2037,6 +2082,7 @@ class _Ended(SystemExit):
 def _ending_with_a_reason():
     def end(number, _frame):
         signal.signal(number, signal.SIG_DFL)  # a second one ends the run at once
+        _end_started(os.getpid())
         raise _Ended(128 + number)
 
     if threading.current_thread() is not threading.main_thread():
@@ -3064,11 +3110,16 @@ def _send_notice(store, door, text):
                                    start_new_session=True)
     except OSError as exc:
         return "failed", f"bash did not start: {exc}"
+    _POSTING.add(process.pid)
     try:
         output, _ = process.communicate(text.encode() + b"\0", timeout=_NOTICE_TIMEOUT)
-    except subprocess.TimeoutExpired:
+    except BaseException as exc:
         _stop_door(process)
+        if not isinstance(exc, subprocess.TimeoutExpired):
+            raise
         return "failed", f"no answer within {_NOTICE_TIMEOUT} s"
+    finally:
+        _POSTING.discard(process.pid)
     status, _, detail = output.decode("utf-8", "replace").strip().partition("\t")
     if status not in {"carrier_accepted", "failed", "unconfigured", "unavailable"}:
         return "failed", "the alert door gave no answer"
@@ -4086,7 +4137,7 @@ def _progress_text(frame):
     else:
         parts.append(_PROGRESS_ACTIONS[frame["next"]])
     if frame["end"]:
-        parts.append(f'To end this run: {frame["end"]}. Then claudlobby host update continue goes on with it.')
+        parts.append(f'To end this run: {frame["end"]}. Then claudlobby host update continue goes on with it. {_ENDS_LATE}')
     return "  ".join(parts)
 
 
