@@ -39,6 +39,18 @@ The underscore-prefixed keys are optional compositor metadata — never written 
 - **`_wrapper`** — the file name of a script among the install's runtime scripts (`claudlobby/_runtime_scripts/`) that the server starts inside (#3399, 1e). The connector launcher resolves the server's command as for any other server (its dated copy, else npx or uvx as of the date, the fall back recorded) and then starts the script in place of the server, with that command as its arguments. `github-app.json` uses it: its server is the GitHub server's own npx pin and date, the same as `github.json`'s, so one copy serves both, and `github-app-mcp-wrapper.py` runs it with a fresh App token and respawns it with each new one. The wrapper names no package itself; the same-pin, same-date library test holds the two fragments together. A value that is not a plain file name, or names no script there, stops `generate`, because a server meant to start inside its wrapper must never start without it. A fleet's own fragment that starts `github-app-mcp-wrapper.py` itself (its shape before 1e) gets no command from the launcher, so the wrapper exits at every start; `config validate` warns about it.
 - **`_deprecated`** — a one-line note that marks the fragment deprecated and names what replaces it (`printify.json` carries one). A bot that lists a deprecated fragment still composes as before: its server is wired, its `_permissions_contract` still grants its reads and keeps its writes prompting, and the grant-superset gate skips it, so its paired integration need not mirror those reads. `config validate` warns `mcp-deprecated` once, with the note and the bots that list the fragment. A fleet overlay fragment of the same name replaces the whole file, so the mark only applies if the overlay carries it too.
 
+## Testing a key
+
+The hourly key check asks each provider whether a bot's key still does what the bot needs, with the request that [`claudlobby/key_checks.yaml`](../../claudlobby/key_checks.yaml) gives for that key. **A new `secret: true` key needs a row there**, whether a fragment here or an `env_contract:` in `library/integrations/` declares it; `tests/test_key_checks_services.py` fails without one. The file's header defines a row. In short:
+
+- Take the request from the provider's own documentation, and put the page and the day you read it in the row.
+- Test what the bot does with the key, with the cheapest request that only reads. Never one that writes, sends a message, spends money or starts a query warehouse.
+- Say what the provider's error codes mean where its HTTP status does not: Slack refuses a key with HTTP 200, and Meta answers HTTP 400 to a dead key and to a rate limit alike. An answer the pages do not settle stays `unknown`.
+- Where Python's standard library and `openssl` cannot make the request, write why under `not_checked`. The key then reads "Not checked", with that reason. Modal's two keys are the only ones today.
+- A value that is not a secret (a host, a project number) gets no row. A check that needs it reads it.
+
+A key that a fleet's own overlay declares has no row, and reads "Not checked".
+
 ## How a local server starts
 
 Every server with a `command` starts through `claudlobby/_runtime_scripts/connector-launch.py` (#3399). The composer writes the launcher as the command, by its path in the install, and puts the fragment's own command after `--`. The shipped Slack fragment composes to:

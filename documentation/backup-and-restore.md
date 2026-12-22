@@ -4,7 +4,7 @@ Claudlobby can export its accepted operational database and selected configurati
 to a private directory. You choose when to back up and where to keep an off-host
 copy. Nothing is uploaded, scheduled or retained by the website.
 
-Run from an operator shell, using the managed installation's stable CLI (`INSTALL/bin/claudlobby`, see [Getting started](getting-started.md)). Backup creation requires a managed Git installation; a host still on the earlier sealed-release model cannot create one until its reviewed conversion exists (not yet implemented). Bundles made earlier remain inspectable.
+Run from an operator shell, using the managed installation's stable CLI (`INSTALL/bin/claudlobby`, see [Getting started](getting-started.md)). Backup creation requires a managed Git installation; a host still on the earlier sealed-release model cannot create one until it has been converted ([Converting an existing sealed host](fleet-update-lifecycle.md#converting-an-existing-sealed-host)). Bundles made earlier remain inspectable.
 
 ```bash
 claudlobby --root /absolute/host host backup create /absolute/private-backups/snapshot
