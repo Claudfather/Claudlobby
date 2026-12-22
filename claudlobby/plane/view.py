@@ -728,8 +728,9 @@ def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
             " ORDER BY ingest_seq DESC LIMIT ?", (limit,)).fetchall()]
     if not comms:
         return {"threads": [], **checkins}
-    # A recheck records one ask per task but sends only its digest, whose result is every ask's (#3596).
-    digest_of = {c["msg_id"]: digest for c in comms if c["emitter"] == TASK_EMITTER
+    # A recheck records one ask per task but sends only its digest, whose result is every ask's (#3596). An ask is known
+    # by its body, so a fleet that records no bodies (metadata capture) gets no state, and its page shows no ask line.
+    digest_of = {c["msg_id"]: digest for c in comms if c["emitter"] == TASK_EMITTER and c["command_type"] == "query"
                  and (digest := digest_message_id(c["msg_id"], c["body"] or ""))}
     # A digest can be older than this window while the asks that name it are inside.
     msg_ids = sorted({c["msg_id"] for c in comms} | set(digest_of.values()))
