@@ -1146,33 +1146,6 @@ def test_stream_honors_last_event_id(tmp_path):
     assert payload["rows"][0]["ingest_seq"] == 2  # resumed AFTER the id
 
 
-def test_plane_open_matches_its_own_port(monkeypatch, capsys, tmp_path):
-    """Probed in review: the first-https match opened someone else's service
-    the moment Tailscale Serve fronted a second app."""
-    import shutil
-    import types
-
-    from claudlobby.commands.plane import cmd_plane_open
-
-    stub = tmp_path / "tailscale"
-    stub.write_text(
-        "#!/bin/bash\n"
-        "cat <<'OUT'\n"
-        "https://other.tail.ts.net (tailnet only)\n"
-        "|-- proxy http://127.0.0.1:3000\n"
-        "\n"
-        "https://mini.tail.ts.net (tailnet only)\n"
-        "|-- proxy http://127.0.0.1:8899\n"
-        "OUT\n")
-    stub.chmod(0o755)
-    monkeypatch.setattr(shutil, "which",
-                        lambda name: str(stub) if name == "tailscale" else None)
-    args = types.SimpleNamespace(port=8899, no_browser=True)
-    assert cmd_plane_open(args) == 0
-    out = capsys.readouterr().out.strip()
-    assert out == "https://mini.tail.ts.net"
-
-
 # ---------------------------------------------------------------------------
 # The fleet DIMENSION (U1/U4, #1467): two fleets on one host.
 # ---------------------------------------------------------------------------

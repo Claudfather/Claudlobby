@@ -1552,7 +1552,7 @@ IFS="$(printf '\t')" read -r _HOST_FIRST_FLEET _ < <(discover_fleet_manifests 2>
 
 # --- Browsers outside a render scope (#2332) ----------------------------------
 # A browser that a bot session opened on the host's desktop (a login CLI, an
-# Artifact preview, `claudlobby plane open`) ran on long after the command:
+# Artifact preview) ran on long after the command:
 # the worst for 4.7 h holding 867 MiB, each case found by hand. This leg
 # REPORTS such a browser and never stops one. browser-scan.py reads /proc
 # (Linux; elsewhere it finds nothing) and lists each browser older than
