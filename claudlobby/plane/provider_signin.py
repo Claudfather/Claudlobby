@@ -474,13 +474,14 @@ def trial_refusal(code, output):
     return "new_signin_refused" if result.get("api_error_status") in (401,403) else "new_signin_untested"
 
 
-def store_token(root, token, admit, replaces=False):
+def store_token(root, token, admit, replaces=False, waiting=None):
     """Save the sign-in as the one line that holds it in ``.env``; every other line keeps its bytes and order.
 
     ``dotenv.set_key`` writes it in one step: a reader, or a crash, finds the whole old file or the whole new
     one. ``admit`` is asked under that file's lock, and then the file and its folder are looked at once more.
     ``replaces``: the approval was for a new sign-in in
-    place of the saved one; without it a saved one refuses."""
+    place of the saved one; without it a saved one refuses. ``waiting`` is ``set_key``'s: called while another
+    program holds the file's lock, and ends the wait by raising."""
     if not _TOKEN.fullmatch(token): raise SigninRefused("unsupported_output", refusal_detail("token shape"))
     env = root/".env"
     def last_check():
@@ -489,7 +490,7 @@ def store_token(root, token, admit, replaces=False):
         environment_ready(root, replaces=replaces)
     _private_directory(root)
     environment_ready(root, replaces=replaces)  # a file that is missing or refused gets no lock file beside it
-    try: set_key(env, "CLAUDE_CODE_OAUTH_TOKEN", token, last_check=last_check)
+    try: set_key(env, "CLAUDE_CODE_OAUTH_TOKEN", token, last_check=last_check, waiting=waiting)
     except CommandFailure:
         _refuse_link(env)
         raise SigninRefused("environment_changed") from None  # its words can name a path
@@ -978,6 +979,16 @@ class ProviderSignin:
             yield
         finally: os.close(fd)
 
+    def _let_go(self, reader, grant, deadline):
+        """Under the worker's lock, while another program holds the ``.env`` file's: nothing is saved yet, so
+        let a cancel, a status read or a shutdown have the lock for a moment, then go on only if the sign-in may."""
+        self._lock.release()
+        try: self._cancel.wait(0.1)
+        finally: self._lock.acquire()
+        if self._cancel.is_set(): raise SigninRefused("effect_uncertain")
+        self._admit(reader,grant)
+        if time.monotonic()>=deadline: raise SigninRefused("timeout")
+
     def begin(self, reader, grant, attempt):
         with self._lock:
             self._admit(reader,grant)
@@ -1268,7 +1279,8 @@ class ProviderSignin:
                         if _node(staged_info)!=_node(os.fstat(staged_fd)) or _node(staged_info)!=_node(staged.lstat()):
                             raise SigninRefused("unsupported_provider")
                         with self._runtime(reader,grant):
-                            store_token(self.store.access.root,token,lambda:self._admit(reader,grant),self._replaces(grant))
+                            store_token(self.store.access.root,token,lambda:self._admit(reader,grant),self._replaces(grant),
+                                        lambda _line:self._let_go(reader,grant,deadline))
                         # An admitted completed commit remains true even if a
                         # cancellation is accepted immediately after this lock.
                         token=None;state,reason="connected",None

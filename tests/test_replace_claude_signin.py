@@ -4,7 +4,11 @@ import dataclasses
 import hashlib
 import json
 import os
+import signal
 import stat
+import subprocess
+import sys
+import threading
 import time
 from types import SimpleNamespace
 from uuid import uuid4
@@ -201,6 +205,55 @@ def test_a_new_sign_in_that_does_not_work_leaves_the_saved_one(replacing, said, 
     ended = _signin_ended(replacing.engine, replacing.approval, replacing.reader, _send_code(replacing))
     assert (ended["state"], ended["reason"]) == ("needs_attention", reason) and "retryable" not in ended
     assert replacing.env.read_bytes() == before and replacing.token not in json.dumps(ended)
+
+
+HOLDS_THE_LOCK = """import fcntl, os, signal, sys
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+print("held", flush=True)
+os.kill(os.getpid(), signal.SIGSTOP)
+"""
+
+
+@pytest.mark.parametrize("then", ["cancel", "shutdown", "the yes runs out", "the lock is free"])
+def test_a_stopped_program_that_holds_the_file_never_holds_the_person(replacing, monkeypatch, then):
+    """Another program was stopped while it changed ``.env``. The sign-in waits for it, and only as long as
+    the person, the approval and the computer let it."""
+    link, before = replacing, replacing.env.read_bytes()
+    waits = threading.Event()
+    let_go = link.engine.signin._let_go
+    monkeypatch.setattr(link.engine.signin, "_let_go", lambda *args: (waits.set(), let_go(*args)))
+    holder = subprocess.Popen([sys.executable, "-I", "-c", HOLDS_THE_LOCK, str(link.env) + ".lock"],
+                              stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline() == "held\n"
+        attempt = _send_code(link)
+        assert waits.wait(20), "the save never reached the lock"
+        assert link.engine.signin_status(link.reader, link.approval.generation, attempt)["state"] == "waiting"
+        if then == "the lock is free":
+            holder.send_signal(signal.SIGCONT)
+            _signin_until(link.engine, link.approval, link.reader, attempt, "connected")
+            assert link.token in link.env.read_text()
+            return
+        if then == "the yes runs out":
+            link.clock[0] = link.approval.expires_at + 1
+            link.engine.signin._thread.join(timeout=10)
+            assert not link.engine.signin._thread.is_alive()
+        else:
+            answers = []
+            ask = (lambda: link.engine.signin_cancel(link.reader, link.approval.generation, attempt)) if then == "cancel" \
+                else link.engine.signin.shutdown
+            asked = threading.Thread(target=lambda: answers.append(ask()), daemon=True)
+            asked.start()
+            asked.join(timeout=10)
+            assert answers, "the person was left waiting"
+            if then == "cancel":
+                assert answers[0]["state"] == "cancelled"
+        assert link.env.read_bytes() == before
+    finally:
+        holder.kill()
+        holder.wait()
+        holder.stdout.close()
 
 
 def _in_the_trial(link):

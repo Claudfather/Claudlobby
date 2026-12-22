@@ -673,12 +673,17 @@ parse_env_file() {
             ''|\#*) continue ;;
         esac
         # The written form, export NAME='VALUE': the value is text, taken as it is.
-        if printf '%s' "$line" | LC_ALL=C grep -qE "^export [A-Z_][A-Z0-9_]*='[ -&(-~]*'\$"; then
-            key="${line#export }"
-            value="${line#*=\'}"
-            export "${key%%=*}=${value%\'}"
-            continue
-        fi
+        # Only a line shaped like it pays for the grep.
+        case "$line" in
+            "export "[A-Z_]*"='"*"'")
+                if printf '%s' "$line" | LC_ALL=C grep -qE "^export [A-Z_][A-Z0-9_]*='[ -&(-~]*'\$"; then
+                    key="${line#export }"
+                    value="${line#*=\'}"
+                    export "${key%%=*}=${value%\'}"
+                    continue
+                fi
+                ;;
+        esac
         # Tolerate a leading `export ` (with any leading whitespace) — many
         # hand-written .env files use it. The value is still treated as data.
         line="${line#"${line%%[![:space:]]*}"}"
