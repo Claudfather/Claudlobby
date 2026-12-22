@@ -151,6 +151,29 @@ def test_next_reload_does_not_claim_live_or_other_fleet_inflight(tmp_path):
         live.wait(timeout=5)
 
 
+def test_a_reload_stopped_during_its_download_is_not_an_unfinished_refresh(tmp_path):
+    root, _bots, _calls, env, args = _script_host(tmp_path)
+    marker = tmp_path / "warm-entered"
+    (tmp_path / "native/check-npx-cache.sh").write_text("#!/bin/bash\nexit 1\n")
+    cli = Path(env["CLAUDLOBBY_CLI"])
+    cli.write_text(f'#!/bin/bash\ncase "$*" in *"cache warm"*) touch "{marker}"; sleep 30;; esac\nexit 2\n')
+    process = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, start_new_session=True)
+    try:
+        deadline = time.monotonic() + 10
+        while not marker.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert marker.exists(), "the reload never reached its download"
+        process.terminate()
+        process.wait(timeout=10)
+        log = (root / "state/reload-fleet.log").read_text()
+        assert "plugin refresh OK" in log and "reload_failed" not in log
+        assert not (root / "state/reload-fleet.inflight" / f"demo.{process.pid}").exists()
+    finally:
+        _kill_session(process)
+        process.communicate(timeout=10)
+
+
 def test_an_orphaned_reload_lock_child_starts_no_further_step(tmp_path):
     root, _bots, calls, env, args = _script_host(tmp_path)
     marker = tmp_path / "first-plugin-entered"

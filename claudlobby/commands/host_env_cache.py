@@ -34,8 +34,7 @@ def dispatch(args) -> CommandOutput:
         summary: dict = {}
         rc = cmd_warm_cache(args, paths=paths, fleet=context.fleet, summary=summary)
         if rc:
-            raise CommandFailure("unavailable", summary.get("refused")
-                                 or "MCP cache warm did not complete for every package",
+            raise CommandFailure("unavailable", "MCP cache warm did not complete for every package",
                                  data=summary)
         packages = summary.get("packages", [])
         count = len(packages)

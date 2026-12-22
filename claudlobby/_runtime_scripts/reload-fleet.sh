@@ -254,8 +254,8 @@ for _p in ${PLUGINS[@]+"${PLUGINS[@]}"}; do printf 'refreshed\t%s\n' "$_p"; done
 printf '%s reload-fleet: plugin refresh OK, marked %d running bot(s) for idle reload\n' \
     "$(ts_iso)" "$marked" >> "$LOG"
 # --- what the bots' MCP servers start from, last and outside the lock ---------
-# The refresh is done, so nothing from here on makes this run read as unfinished.
-# A download can take long, or never end: it must hold up no other fleet, and not
+# The refresh is done, so the EXIT trap raises nothing from here on (after a
+# SIGKILL, the next run still names this step). A download can take long, or never end: it must hold up no other fleet, and not
 # this one's refresh. fleet-pulse reports a run still in one step a day later,
 # since a timer starts no second copy of a job that is running.
 _RF_FINISHED=1

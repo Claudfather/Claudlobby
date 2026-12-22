@@ -166,11 +166,12 @@ def installer_env(program: str) -> dict[str, str]:
 
 
 @contextlib.contextmanager
-def only_warm(root: Path):
-    """True for the one warm that may run in this installation, False while
-    another does. Copies are safe to install twice at once; npx's shared cache is
-    not. Taken without waiting, so a warm that never ends holds up no other."""
-    path = root / "state" / "mcp" / ".warm.lock"
+def only_cache_warm(root: Path):
+    """True for the one warm of this installation that may fill npx's and uvx's
+    shared caches, False while another does. Copies need no lock: each is built
+    aside and renamed. Taken without waiting, so a warm that never ends holds up
+    no other fleet's copies."""
+    path = root / "state" / "mcp" / ".cache-warm.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a") as lock:
         try:

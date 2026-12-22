@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json as _json
 import logging
 from pathlib import Path
@@ -179,20 +180,6 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
     counts.
     """
     paths = paths if paths is not None else _resolve_paths(args)
-    if args.dry_run:
-        return _warm(args, paths, fleet, summary)
-    with mcp_direct.only_warm(paths.root) as alone:
-        if alone:
-            return _warm(args, paths, fleet, summary)
-    why = "another host cache warm is running in this installation, so this one downloaded nothing"
-    log.error("%s; run it again when that one ends", why)
-    if summary is not None:
-        summary["refused"] = why
-    return 1
-
-
-def _warm(args, paths, fleet, summary) -> int:
-    """`cmd_warm_cache`, by the one warm that runs."""
     # npm and uv read their own settings from the environment, and a fleet may
     # keep them in its `.env`; `mcp_direct.installer_env` passes on only those.
     _load_env(paths)
@@ -300,10 +287,17 @@ def _warm(args, paths, fleet, summary) -> int:
 
     if downloads:
         log.info("npx or uvx cache for %d package(s):", len(downloads))
-    for runtime, spec, as_of in sorted(downloads):
-        label = launch.copy_label(spec, as_of)
-        log.info("  %s (%s)", label, runtime)
-        if not args.dry_run:
+    with (mcp_direct.only_cache_warm(paths.root) if downloads and not args.dry_run
+          else contextlib.nullcontext()) as alone:
+        for runtime, spec, as_of in sorted(downloads):
+            label = launch.copy_label(spec, as_of)
+            log.info("  %s (%s)", label, runtime)
+            if args.dry_run:
+                continue
+            if not alone:
+                log.warning("  %s not downloaded: another host cache warm is filling that cache", label)
+                failed.add(label)
+                continue
             fetch(runtime, label, mcp_direct.download,
                   g.download_argv(runtime, spec, launch.dated(runtime, as_of)))
 

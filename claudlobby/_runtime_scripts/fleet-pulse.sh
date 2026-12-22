@@ -663,7 +663,7 @@ for _rs_f in "$CLAUDLOBBY_ROOT/state/reload-fleet.inflight/$fleet".*[0-9]; do
     [ "${_rs_f%.*}" = "$CLAUDLOBBY_ROOT/state/reload-fleet.inflight/$fleet" ] || continue  # not a longer name
     [ -n "$(find "$_rs_f" -mtime +0 2>/dev/null || true)" ] || continue
     case "$(ps -o args= -p "${_rs_f##*.}" 2>/dev/null || true)" in
-        *reload-fleet*) _reload_stuck="the daily reload (pid ${_rs_f##*.}) has been at one step for over a day: $(sed -n 's/^step=//p' "$_rs_f"). No daily reload of ${fleet} starts until it ends" ;;
+        *reload-fleet*) _reload_stuck="the daily reload (pid ${_rs_f##*.}) has been at one step for over a day: $(sed -n 's/^step=//p' "$_rs_f" 2>/dev/null || true). No daily reload of ${fleet} starts until it ends" ;;
     esac
 done
 if [ -n "$_reload_stuck" ]; then

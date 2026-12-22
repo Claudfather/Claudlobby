@@ -12,8 +12,6 @@ import json
 import os
 import subprocess
 import sys
-import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest import mock
 
@@ -45,15 +43,13 @@ SERVERS = {
 }
 
 STAND_IN = '''\
-import json, os, re, sys, time
+import json, os, re, sys
 from pathlib import Path
 
 name, args = sys.argv[1], sys.argv[2:]
 base = Path(__file__).parent
 (base / "seen" / f"{name}-{os.getpid()}.json").write_text(json.dumps(
     {"argv": [name, *args], "env": dict(os.environ)}))
-while (base / "hold").exists():
-    time.sleep(0.05)
 
 def package(where, spec, first="#!/usr/bin/env node"):
     bare = re.sub(r"(?<!^)@.*", "", spec)
@@ -90,11 +86,8 @@ class StandIns:
             script.chmod(0o755)
         self.path = f"{self.bin}:{os.environ['PATH']}"
 
-    def seen_files(self) -> list[Path]:
-        return sorted((self.base / "seen").iterdir())
-
     def seen(self) -> list[dict]:
-        return [json.loads(f.read_text()) for f in self.seen_files()]
+        return [json.loads(f.read_text()) for f in sorted((self.base / "seen").iterdir())]
 
 
 @pytest.fixture
@@ -211,23 +204,19 @@ def test_a_warm_downloads_what_the_cache_check_counts(fleet: Path, installers: S
                            "resolvable (3 cached, 0 preinstalled) ✓\n")
 
 
-def test_a_second_warm_says_one_is_running_and_downloads_nothing(fleet: Path, installers: StandIns):
-    """Two fleets' daily runs, or one by hand beside one: npx's cache is shared."""
-    hold = installers.base / "hold"
-    hold.touch()
+def test_beside_another_warm_the_copies_install_and_the_shared_caches_wait(
+    fleet: Path, installers: StandIns, caplog
+):
+    """Fleets warm a minute apart: a slow one must not cost the next its copies."""
     summary: dict = {}
     with mock.patch.dict(os.environ, {"PATH": installers.path,
                                       "UV_CACHE_DIR": str(installers.base / "uvcache")}):
-        with ThreadPoolExecutor(1) as pool:
-            first = pool.submit(cmd_warm_cache, warm_cache_args(fleet))
-            while not installers.seen_files():
-                assert not first.done(), first.result()
-                time.sleep(0.05)
+        with mcp_direct.only_cache_warm(make_paths(fleet).root) as alone:
+            assert alone
             assert cmd_warm_cache(warm_cache_args(fleet), summary=summary) == 1
-            assert "another host cache warm is running" in summary["refused"]
-            assert len(installers.seen_files()) == 1, "the second warm started an installer"
-            hold.unlink()
-            assert first.result() == 0
+        assert {c["argv"][0] for c in installers.seen()} == {"npm", "uv"}
+        assert summary["failed"] == ["@org/ranged-mcp@^1.0.0", "Undated_Mcp", "shell-mcp@1.0.0"]
+        assert "another host cache warm is filling that cache" in caplog.text
         assert cmd_warm_cache(warm_cache_args(fleet)) == 0, "the lock ends with its warm"
 
 
