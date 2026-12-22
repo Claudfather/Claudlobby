@@ -11,7 +11,7 @@ outright with the F18 closure (R1: no door writes a file any more).
 
 Design of record: `documentation/plans/2026-08-18-observable-plane-design-v2.md`
 (the forks F1–F18 are LOCKED there; this page describes what shipped). The
-cutover walk is `documentation/plans/2026-09-02-plane-cutover-f18-design-walk.md`.
+cutover walk is `documentation/plans/archive/2026-09-02-plane-cutover-f18-design-walk.md`.
 The local reads' runbook:
 `documentation/runbooks/plane-view.md`. Every screen belongs to the website; what a
 screen can read and do is listed in [the front-end contract](front-end-contract.md).
@@ -76,16 +76,15 @@ counts the provisional ones. Session uids are transcript-stable
 
 ## Owner access foundation
 
-`plane/owner_access.py` is an internal policy/state primitive for **direct,
-whole-deployment reads**, with separately approved per-fleet ordinary messages.
-It does not authenticate a browser. The internal
-`plane/owner_view.py:create_owner_app` factory exercises it with an explicitly
-injected verifier; `plane view`
-does not use it; `host owner serve` ([below](#private-socket-owner-server-and-source-binding))
-and the opt-in `plane-owner` job do. This is bounded owner-access work,
-not permission to expose Plane. #1623, where it began, is closed: remote reads now pass
-the owner server's identity gate (see "Private-socket owner server and source binding"
-below), and the raw `--host` bind is tracked in #1670.
+`plane/owner_access.py` is an internal policy/state primitive: it holds the local
+pairing and the separately approved per-fleet action grants. It does not
+authenticate a browser. A paired person reads or acts only through a session that
+the website's signed statement opens
+([connected read sessions](owner-connected-read.md)). `plane view` does not use it;
+`host owner serve` ([below](#private-socket-owner-server-and-source-binding)) and the
+opt-in `plane-owner` job do. This is bounded owner-access work, not permission to expose Plane.
+Remote reads pass the owner server's identity gate (see "Private-socket owner
+server and source binding" below), and the raw `--host` bind is tracked in #1670.
 
 Explicit initialization requires the existing private `state/host-uid`, using
 `ids.read_host_uid` (also used by operation identity resolution). Reads never
@@ -96,7 +95,7 @@ wrong-installation authority fails closed. This is not protection from root
 or another process with the same OS identity, nor a solution to a clone that
 copies both the host identity and authority store.
 
-The prototype's contract:
+The contract:
 
 - A trusted ingress will supply a namespaced human `PrincipalRef`. This value
   is only a reference; constructing it proves nothing. A pending pairing
@@ -108,27 +107,22 @@ The prototype's contract:
   Revocation names the expected grant revision, so a stale approval cannot
   remove a later owner's grant. There is no cloud-requested removal door or
   claim that an undelivered removal has been applied.
-- A paired principal can establish a fresh direct session without the website.
-  Sessions last fifteen minutes in this prototype, are bound to the current
-  grant revision, and require the verified principal again for each read or
-  renewal. Renewal atomically replaces the token. Lost renewal responses need
-  fresh direct authentication; an old token cannot be replayed. Expiry and
-  session termination do not revoke the durable pairing.
-- `authorize_read` checks the supplied target installation (the caller must
-  derive it from the actual data source, never a browser claim), session expiry and current
-  owner revision from disk on every call. Applied revocation blocks the next
-  admission, renewal and fresh session, including in another process. The
-  internal protected view also checks before each response-body delivery and
-  closes a stream on refusal. The state module itself has no HTTP behavior.
+- Pairing alone opens no session and serves no read. `owner_connected.py` keeps the
+  sessions in the same store, bound to the current grant revision and workspace
+  binding, and checks both again on every read, action and renewal. Expiry and
+  sign-out do not revoke the durable pairing. Applied revocation blocks the next
+  admission, renewal and fresh session, including in another process.
 - Credentials contain 256 random bits; only SHA-256 digests are stored. Token
   fields are omitted from object representations. Each store permits at most
-  32 pending challenges and 32 sessions. A verified principal can have four
-  challenges pending at once. The next corresponding write cleans up expired
-  records. Grant-change history remains local. Storage is durable
+  32 pending pairing challenges, four for one verified principal. The next
+  pairing request cleans up expired ones. Grant-change history remains local. Storage is durable
   SQLite with explicit transactions; authorization reads are query-only.
   Initialization publishes a complete private database atomically, without
   replacing existing authority; interrupted preparation can leave only a
   temporary file that is never consulted for admission.
+- Nothing adds a row to the schema's `sessions` table or admits anybody from it. It
+  stays because version 1 of the store includes it: first activation checks its
+  columns, and revoking the pairing clears any rows.
 
 A writer interrupted during a SQLite commit can leave a hot rollback journal.
 Read admissions and `current_grant` use read-only connections, so they cannot
@@ -137,17 +131,15 @@ Recovery is an explicit local operation on the existing authority: the internal
 `OwnerAccess._connection(write=True)` context opens it in `mode=rw`, lets SQLite
 recover the journal, and validates its installation and schema. Entering and
 closing that context without changing rows preserves grants and sessions.
-An already-authorized pairing/session/revocation operation uses the same write
+An already-authorized pairing or revocation operation uses the same write
 connection, but still performs its declared mutation. No recovery CLI is
 exposed; `initialize` validates existing authority through a read-only
 connection and is not a recovery door. HTTP reads never perform this recovery.
 
-These lifetimes and limits are bounded experiment choices, not a selected
-browser protocol. Pairing and reader sessions grant no website membership,
-workspace binding or operational writes. The separate message grant below
+Pairing grants no website membership, workspace binding or operational writes. The separate message grant below
 does not replace canonical operation binding or Plane actor attestation (#1622).
 
-### Explicit owner messages (internal adapter)
+### Explicit owner messages
 
 `OwnerAccess.allow_messages` is a local approval primitive: it binds the exact
 current owner grant to one canonical fleet UID and one existing human actor UID
@@ -166,8 +158,8 @@ Owner revocation/re-pairing invalidates
 every old message grant. Reader access alone continues to refuse messages.
 
 `plane/owner_messages.py:OwnerMessages` pins an installation and accepts only
-an already verified `VerifiedReader`. For each operation it checks the session
-and grant, binds current active host/fleet/actor identities, and refuses generated
+an already verified `VerifiedReader`. For each operation it checks the connected
+session and the grant, binds current active host/fleet/actor identities, and refuses generated
 bot/timer environment selectors. It accepts an exact recipient UID from that
 fleet, never an alias supplied as the sender or an OS-account fallback. The
 caller must register the intended human identity separately before local approval.
@@ -180,32 +172,31 @@ strict owner replay inspects the retained outcome without native sends or Enter
 repair; ordinary CLI replay behavior is unchanged. Native submission
 alone is not success. Exceptions can follow effects: retain the original UUID,
 then `inspect` its bound request and receiver evidence without resending. A
-missing request does not prove no previous effect. The internal result types
-are evidence for a future adapter, not a ready-made browser response contract.
+missing request does not prove no previous effect.
 
 Admission is rechecked at dispatch start and before returning inspection data
 or send outcomes, including canonical `CommandFailure` outcome data.
 Revocation prevents subsequent admission; it does not cancel an effect already
-in progress. This slice supports ordinary messages only. The adapter itself
-supplies no HTTP route, origin policy or ingress verifier; the owner server
-described below adds those. Tests
+in progress. This adapter supports ordinary messages only and supplies no HTTP
+route, reply or task mutation; the
+[connected action routes](#connected-action-admission) call it. Tests
 use real private activation/Plane owners with a synthetic native receiver.
 
-### Protected read factory (internal experiment)
+### Protected read gate
 
-`create_owner_app` wraps the canonical `view.create_app` in one outer ASGI gate.
-The resolved source root also selects its owner authority and host UID; request
-parameters cannot select an authority store or another deployment. There is no
-path allowlist: API routes, search, grid, health details, HEAD,
-errors and later-added routes all cross the gate. Even an admitted reader
-cannot use a write method or WebSocket through this factory.
+`owner_view.py:create_owner_app` holds the canonical `view.create_app` and its
+lifecycle and answers no request itself. Every HTTP read goes through the gate that
+`with_admission` returns; the connected read adapter is its one caller. The resolved
+source root also selects the owner authority and host UID; request
+parameters cannot select an authority store or another deployment. The gate has no
+path allowlist: every route of the view, its errors and later-added routes all
+cross it. Even an admitted reader cannot use a write method through it, and a
+WebSocket is closed.
 
-The required asynchronous verifier supplies an immutable `VerifiedReader`
-(principal and session token) from trusted server code. No identity headers,
-cookies, URL credentials, website user IDs or workspace IDs are interpreted.
-The test verifier is out of band and synthetic; it is not a production
-Tailscale verifier. This factory has no HTTP session-creation or pairing endpoint;
-the separate browser transport below owns those exact lifecycle routes.
+The adapter supplies an immutable `VerifiedReader` (principal and session token)
+and checks both again at each admission. The gate itself interprets no identity
+headers, cookies, URL credentials, website user IDs or workspace IDs, and has no
+session-creation or pairing endpoint.
 
 Admission happens before calling the view and again immediately before every
 response body chunk, using current host identity, grant and session state.
@@ -222,10 +213,8 @@ The existing stream's one-second idle tick supplies the next admission check.
 Already delivered/in-flight bytes cannot be recalled; this is admission at
 each delivery, not a global transaction between revocation and network output.
 
-The protected factory preserves the existing lifespan and `begin_shutdown`
-signal. The normal `plane view` command continues to call the original factory.
-This experiment establishes response enforcement, not deployed protection,
-browser login, a credential transport choice or website workspace admission.
+The gate preserves the existing lifespan and `begin_shutdown` signal. The normal
+`plane view` command continues to call the original factory.
 Protected SQL reads require an explicit local source binding, described below.
 The ownership marker, retained host facts, query and response provenance share
 one SQLite read transaction. Each SSE batch repeats that check; a copied or
@@ -235,17 +224,18 @@ Before a deployment opens real fleet reads, validate the configured Tailscale
 Serve boundary and end-to-end enforcement on its supported host and browsers. Tailscale Serve
 [documents user headers and their trust limits](https://tailscale.com/docs/features/tailscale-serve#identity-headers):
 they must not be accepted from an arbitrary directly reachable backend.
-Website-connected sessions additionally require independently verified website
+Sessions additionally require independently verified website
 identity/workspace evidence; a supplied user/workspace string is insufficient.
-The view's GET-only contract remains intact, with pairing/session mutations
-in the separate authority transport below. No real protected use is claimed by
+The view's GET-only contract remains intact, with pairing and session changes
+on their own routes. No real protected use is claimed by
 the synthetic policy tests.
 
 ### Shared serving operations and finite reads
 
 CLI and owner HTTP adapters call the same transport-neutral message, task
-notification and permission workflows (`application_messages.py`,
-`application_tasks.py`, `application_permissions.py`). Those workflows return
+notification workflows (`application_messages.py`, `application_tasks.py`); the
+permission workflow (`application_permissions.py`) belongs to the computer's own
+commands. Those workflows return
 application data and a release reference; CLI text stays in command facades.
 Canonical task policy, durable requests, native delivery and receipt inspection
 remain with their existing owners. The shared owner binding check compares
@@ -260,7 +250,7 @@ browser recovery detail needs a versioned compatibility change and is not implie
 by these retained observations.
 
 One `FiniteReads` instance belongs to each canonical view application and is
-shared by its direct-owner, connected and local finite API data-read entry points.
+shared by its connected and local finite API data-read entry points.
 It reserves before protected native admission and permits at most eight accepted
 operations, with no waiting admission queue. A server-owned scope marker prevents
 nested adapters from reserving twice. The 15-second response budget includes
@@ -374,65 +364,40 @@ redirected confirmation or JSON mutation mode.
 These checks prevent accidental invocation in a bot context; they do not
 isolate a malicious process with the same OS privileges. Revocation invalidates
 the pairing and its sessions without stopping fleets or deleting their history.
-Local confirmation grants private reads only: website membership and ordinary
-message permissions remain separate.
+Local confirmation pairs one person and opens nothing by itself: the workspace link,
+sessions and ordinary message permissions remain separate.
 
-### Direct-host browser transport
+### Owner service routes
 
-`plane/owner_browser.py:create_owner_browser_app` wraps the protected read
-factory and exposes exactly five lifecycle routes. It requires an asynchronous
+`plane/owner_browser.py:create_owner_browser_app` requires an asynchronous
 trusted `PrincipalRef` verifier and one configured canonical external HTTPS
 origin. There is no default identity verifier: cookies, query parameters and
 Tailscale/forwarded identity headers do not establish identity in this factory.
-The explicit private-socket server below supplies the production adapter; the
+The explicit private-socket server below supplies the production verifier; the
 normal Plane service still uses its original read-only factory.
 
-| Route | Method | Effect |
-| --- | --- | --- |
-| `/api/owner/status` | GET | Reports needs-pairing, sign-in-required or ready; never initializes authority. |
-| `/api/owner/pair` | POST | Returns a five-minute challenge and verified principal for separate local approval. |
-| `/api/owner/login` | POST | Opens a session after local confirmation; a current session is rotated; stale cookies recover through fresh verified sign-in. |
-| `/api/owner/renew` | POST | Rotates the current session, invalidating its old token. |
-| `/api/owner/logout` | POST | Ends the current session and removes its cookie. |
+The service answers `/owner` and the routes its configuration opens:
 
-Every HTTP request must match the configured Host; any supplied Origin must
-match the configured HTTPS origin. POSTs additionally require that Origin,
-`X-Claudlobby-Owner: 1`, JSON content type and an empty JSON object (at most
-1 KiB, read within five seconds). Cross-origin preflight, query-bearing
-lifecycle requests and ambiguous Host/Origin/intent headers are refused. No CORS policy
-admits another origin. Local HTTP forwarding is permitted only because the
-caller must separately secure its HTTPS proxy/backend boundary.
+| Configuration | Routes |
+| --- | --- |
+| Always | `/owner` |
+| Pairing origin, while nobody is paired | `POST /api/owner/bootstrap/pair` |
+| Website issuer and operational origin | `/api/owner/workspace/challenge` and `/stage` ([workspace approval](owner-workspace.md)), and everything under `/api/owner/connected/` ([connected read sessions](owner-connected-read.md)) |
 
-The session is carried only by `__Host-claudlobby-owner`, with Secure,
-HttpOnly, SameSite=Strict, Path=/ and no Domain. Responses never put session
-credentials in JSON or URLs, and lifecycle responses are no-store. Only
-explicit logout deletes the cookie. Status and failed-renewal responses
-do not clear it: a delayed response must not erase a newer cookie installed by
-an overlapping renewal. Explicit sign-in recovers malformed or expired cookies
-using the freshly verified principal and current local grant. The pairing
-challenge is not a session: local `confirm_pairing` must still verify its exact
-token and displayed principal. On the direct
-protocol no HTTP confirmation, revocation or grant exists; the only bot actions
-are the granted ones under `/api/owner/actions/`, described below.
+Every other address, `/` included, gets the same 403, `{"state": "denied"}`,
+whatever it carries. One table in that module lists the routes, and the service
+dispatches from it. No route takes a cookie.
 
-`/owner` says only that this service is up. A query-free GET or HEAD under the same
-Host/Origin boundary answers 200 with one fixed line of plain text, without a
-session; a query is refused with 403, and any other method with 405 and `Allow`. It
-names no person, computer, pairing or state. The setup commands ask for it before
-they rely on the service. No path serves a page, and a refused `/` is a plain 403.
+Without a session a person can only start a connection: ask to pair, which the
+terminal on this computer has to confirm; ask for or bring the website's signed
+statement for the workspace link, which that terminal also confirms; or ask for or
+bring its signed statement for a session. Everything else needs a connected session.
 
-All other paths still cross the protected canonical read gate, including
-each SSE body delivery. Logout or locally applied revocation
-therefore blocks the next private delivery. Tests exercise this with disposable
-state and an injected synthetic principal, plus a loopback HTTP subprocess
-simulating a proxy. They do not prove actual HTTPS browser cookie behavior or
-Tailscale identity. The private-socket adapter has separate native CLI evidence;
-actual Serve forwarding, socket connectivity and HTTPS browser acceptance remain
-deployment gates. Bot actions need their own independent canary.
-The direct profile is a same-origin direct-host protocol, not website OAuth,
-cross-origin embedding or workspace membership. With `--workspace-issuer` and
-`--workspace-origin` the same server also serves the
-[connected profile](owner-connected-read.md): reads, granted actions and setup.
+`/owner` says only that this service is up. A query-free GET or HEAD for the
+configured Host, with no other Origin, answers 200 with one fixed line of plain
+text, without a session; a query is refused with 403, and any other method with 405
+and `Allow`. It names no person, computer, pairing or state. The setup commands ask
+for it before they rely on the service. No path serves a page.
 
 ### Private-socket owner server and source binding
 
@@ -498,8 +463,8 @@ host:
       workspace_origin: https://plane.example.test
 ```
 
-The socket and workspace pair are optional; omit both workspace fields for
-direct-only access. Retain the foreground server's exact socket path when Serve
+The socket and workspace pair are optional; without the workspace fields the
+service answers only `/owner`. Retain the foreground server's exact socket path when Serve
 already points at it. The socket directory must exist with mode 0700. Configuration
 uses literal arguments, not shell expansion; `script` is fixed to the sealed CLI.
 Missing required configuration refuses planning. Without the `plane-ui` release
@@ -562,7 +527,7 @@ boundary. No website membership or bot-message grant is implied.
 
 Disposable subprocess tests exercise pairing, protected reads, process restart,
 revocation and socket cleanup through the actual foreground CLI with a synthetic
-Tailscale executable. Actual Serve-to-socket connectivity, external HTTPS cookies,
+Tailscale executable. Actual Serve-to-socket connectivity,
 remote laptop/mobile browsers and Mini/Pi deployment remain unverified. No live
 fleet or Tailscale setting is changed by these tests.
 
@@ -867,7 +832,7 @@ unreachable plane refuses, never an empty answer.** The recorded
 `cutover_declared`, `legacy_write_retired` and `shadow_parity_*` rows on a
 host that lived through the transition stay registered so they still classify;
 nothing emits or reads them. The per-chunk design record is the CHANGELOG and
-the walk in `documentation/plans/2026-09-02-plane-cutover-f18-design-walk.md`.
+the walk in `documentation/plans/archive/2026-09-02-plane-cutover-f18-design-walk.md`.
 
 ## Operations
 
@@ -1089,12 +1054,12 @@ do not change existing ordinary-message, nudge or assignment CLI behavior.
 
 ### Grant-bound owner browser messages
 
-The trusted direct-host owner browser transport exposes three same-origin POST
-doors under `/api/owner/actions/`: `context` accepts exactly `{room}`; `send`
+The connected action routes under `/api/owner/connected/actions/` carry messages
+through three POSTs: `context` accepts exactly `{room}`; `send`
 accepts exactly ActionState metadata (`scope`, `kind`, `target`, `request_id`,
 `submitted_at`) plus `body`; `receipt` accepts that metadata without a body.
-These doors retain the exact Host/Origin, browser intent, trusted principal and
-secure session-cookie boundaries. JSON is size/time bounded; duplicate and
+[Connected action admission](#connected-action-admission) says who may call them.
+JSON is size/time bounded; duplicate and
 unknown fields are refused. They never register identities or author grants.
 
 Context version 1 names the selected fleet alias in `room` and `scope.fleet`,
@@ -1104,7 +1069,7 @@ recomputes frozen host/fleet/actor bindings and the current local message grant
 for every request. Opaque workspace/viewer hashes
 are comparison fences, not secret capabilities; viewer binds principal, owner
 revision, frozen fleet UID, human actor and durable message-grant generation,
-and survives session-cookie rotation. Revoke/reallow creates a new viewer scope
+and survives session renewal. Revoke/reallow creates a new viewer scope
 even for the same actor; old contexts, sends, receipts and held responses are refused.
 Submitted scope is compared to this recomputed context. Only ordinary messages
 with `task_id: null`, canonical UUIDs and nonempty bodies up to 2,000 characters
@@ -1125,7 +1090,7 @@ bytes and the ordinary `chat` kind; old UUID proof cannot confirm different text
 Every other result,
 including missing retained UUID history and exceptions after a possible effect,
 is `unknown`, never safe rejection or permission to resend. Responses contain
-metadata only and use `Cache-Control: no-store, private`. Direct-host HTTPS,
+metadata only and use `Cache-Control: private, no-store`. External HTTPS,
 trusted ingress and native receiver validation remain separate rollout gates.
 
 
@@ -1182,8 +1147,8 @@ than reporting a clean stop; its owned socket is still cleaned up.
 
 ### Independently granted owner browser task nudges
 
-The owner transport also supports a separate version-2 nudge capability through
-`POST /api/owner/actions/context` with exactly `{room, kind: "nudge"}`. It reads
+The same routes also support a separate version-2 nudge capability through
+`POST /api/owner/connected/actions/context` with exactly `{room, kind: "nudge"}`. It reads
 only the explicit local nudge grant, advertises one configured manager recipient
 with `lead: true`, `actions: ["nudge"]`, and the validated current `release_id`.
 Its viewer hash has a fixed `task.nudge` namespace and binds the principal,
@@ -1193,9 +1158,8 @@ response marks the same manager as lead. Revoking either action grant does not
 change the other capability.
 A read session alone grants neither action; no HTTP path registers an actor or
 authors a grant. Feedback has its own capability below; replies remain
-unsupported. Permission decisions have their own grant (`host owner
-allow-permissions`) on the direct transport; the connected transport refuses
-them.
+unsupported, and both carriers refuse permission decisions
+([where a permission is answered](task-permissions.md#where-a-permission-is-answered)).
 
 Nudge metadata has exactly `version: 2`, `kind: "nudge"`, canonical
 `request_id`, `scope`, `submitted_at`, `semantic_sha256`, and `target` containing
@@ -1205,7 +1169,7 @@ is refused. The recipient is always the selected manager UID. The timestamp
 requires an offset and remains browser display metadata, not acceptance time.
 The reason is nonempty UTF-8 text of at most 2,000 characters.
 
-The additive `POST /api/owner/actions/prepare` accepts that metadata without
+The additive `POST /api/owner/connected/actions/prepare` accepts that metadata without
 `semantic_sha256`, plus `body`. It validates the exact grant-bound scope and
 selected release/manager, and reads the resolved open task and assignment
 through the canonical task reducer. Source admission and task reading share one
@@ -1237,7 +1201,7 @@ human sender and manager destination. Delivery means the nudge was received,
 not that the manager acted or the task completed.
 
 Context, prepare, send and receipt share the existing ceiling of eight active
-plus queued action workers, bounded strict JSON/body reads, same-origin browser
+plus queued action workers, bounded strict JSON/body reads, browser
 intent and trusted principal/session boundaries. Workers survive HTTP waiter
 cancellation and keep their slot until they actually finish. Metadata responses
 are private and no-store. Final response admission uses the independent nudge
@@ -1329,32 +1293,25 @@ does not imply review. A refusal or a mismatched ID never falls back to an older
 private answer. This read enables no task action or grant.
 
 
-### Authenticated direct-owner read profile
+### Read profile
 
-An authenticated
-`GET /api/owner/status` and successful explicit `login`/`renew` return
+`GET /api/owner/connected/status` and a successful `issue` or `renew` return
 `read_profile: {version: 1, profile: "direct-owner-read-v1", host_uid: "host_<32 lowercase hex>"}`.
-Only these three fields are admitted. The profile promises the existing
-same-origin Plane read envelopes and SSE with current direct-owner sessions;
-it grants no message, nudge or feedback action. It makes no website workspace,
-setup, cross-origin, multi-host or browser-permission claim. Before authentication,
-status remains lifecycle-only (`needs_pairing` or `sign_in_required`).
+Only these three fields are admitted. The profile promises the Plane read envelopes
+and SSE under `/api/owner/connected/read/` with the current session;
+it grants no message, nudge or feedback action, and makes no setup, multi-host or
+browser-permission claim. A read-only owner needs no action grant to obtain it.
+[Connected read sessions](owner-connected-read.md) describes the whole answer.
 
-Login/renew first admit the paired principal, existing session when required,
-and canonical source before creating or rotating a session. A pre-existing source
-outage preserves the old cookie and creates no hidden replacement session.
-The server admits the current session and canonical local source before creating
-this metadata and again before response publication, including any new cookie.
-An unavailable source yields 503; denied source/session yields 403 without the
-profile or new cookie. This contract does not change admission of existing task
-snapshots. A read-only owner needs no action grant to obtain the read profile.
+The server admits the source before it changes a session and again, with the session,
+before it answers. An unavailable source yields 503 and a denied source or session
+403, both without the profile or a new token; a source that was already out leaves the
+old token as it was.
 
 A client checks the profile on status, renewal and after a refused action, and pins
 the first admitted host UID for its whole life. Missing, malformed, extra-field or
 unsupported profiles stop its reads, streams and actions; a different host needs a
-new connection. It never signs in by itself or repeats a change. A lifecycle-only
-older server is deliberately incompatible, rather than treated as the same read
-contract.
+new connection. It never signs in by itself or repeats a change.
 
 ### Connected session continuity
 
@@ -1380,7 +1337,7 @@ session still holds and only that read failed. No change is retried.
 
 ### Connected action admission
 
-The opt-in connected factory exposes finite POST context/prepare/send/receipt at `/api/owner/connected/actions/`. It reuses the canonical OwnerActions engines and existing message, nudge and feedback adapters. Exact trusted Host/operational Origin, bearer-only credentials (no cookies), a fresh current native owner and admitted source are required. The current connected session/full workspace binding and the specific local fleet grant are admitted together in one owner-authority read snapshot; every context, effect, inspection and closing response rechecks them. Direct cookie authorizers remain direct-only. Connected context hashes include the full binding revision/generation and remain stable across session renewal; direct context bytes stay unchanged. Grants are principal/fleet-specific, not workspace-specific. A locally approved workspace alone grants no action; existing explicit allow-messages/allow-nudges/allow-feedback capabilities can be used by that owner's direct access or explicitly bound connected workspace. Browser requests never register actors or grant capabilities.
+The opt-in connected factory exposes finite POST context/prepare/send/receipt at `/api/owner/connected/actions/`. It reuses the canonical OwnerActions engines and existing message, nudge and feedback adapters. Exact trusted Host/operational Origin, bearer-only credentials (no cookies), a fresh current native owner and admitted source are required. The current connected session/full workspace binding and the specific local fleet grant are admitted together in one owner-authority read snapshot; every context, effect, inspection and closing response rechecks them. Context hashes include the full binding revision/generation and remain stable across session renewal. Grants are principal/fleet-specific, not workspace-specific. A locally approved workspace alone grants no action; existing explicit allow-messages/allow-nudges/allow-feedback capabilities can be used by that owner's explicitly bound connected workspace. Browser requests never register actors or grant capabilities.
 
 All three kinds share a separate eight active-plus-queued action ceiling, strict duplicate-rejecting 32KiB/5s JSON, 45s send and 15s other response budgets. Pool wait consumes the budget; a queued local invocation cannot start after its deadline. Already-started canonical work stays owned and counted through timeout/disconnect and is drained at app shutdown. A lost response preserves an unknown original UUID; receipt lookup is pure and never resends. Only a proven refusal before adapter invocation may mark this fresh submission not_started. Closing denial after an effect must not claim it never happened. Recorded means canonical committed facts, with delivery still unconfirmed; delivered additionally requires exact receiver-integrity proof. Message records ordinary chat to a declared bot with no task/reply/decision grant; nudge records the task-request/communication pair for selected open work; feedback records one linked comment, including terminal work, without task lifecycle or approval semantics. Retained task receipt assignment/release/digest stay frozen.
 

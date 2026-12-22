@@ -9,6 +9,8 @@ import re
 import shutil
 from pathlib import Path
 
+import pytest
+
 from claudlobby.composer import compose_claude_md
 from claudlobby.config import load_fleet
 from claudlobby.paths import Paths
@@ -83,6 +85,7 @@ def test_no_composed_file_names_a_retired_command():
     assert {k: v for k, v in found.items() if v} == {}
 
 
+@pytest.mark.pin("the rules the library must keep", steps="GUARDS in tests/test_retired_activation_library.py")
 def test_every_rule_stays():
     missing = {p.relative_to(REPO).as_posix(): [g for g in needles if _flat(g) not in _flat(p.read_text())]
                for p, needles in GUARDS.items()}

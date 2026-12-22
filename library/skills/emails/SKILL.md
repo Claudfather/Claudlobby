@@ -12,13 +12,13 @@ Read, search, and draft emails via Gmail MCP tools.
 
 | Tool | Purpose |
 |------|---------|
-| `mcp__claude_ai_Gmail__gmail_search_messages` | Search/list messages |
-| `mcp__claude_ai_Gmail__gmail_read_message` | Read full message content |
-| `mcp__claude_ai_Gmail__gmail_create_draft` | Create a draft reply or new email |
+| `mcp__claude_ai_Gmail__search_threads` | Search/list messages |
+| `mcp__claude_ai_Gmail__get_message` | Read full message content |
+| `mcp__claude_ai_Gmail__create_draft` | Create a draft reply or new email |
 | `mcp__claude_ai_Gmail__gmail_get_profile` | Get account info |
 | `mcp__claude_ai_Gmail__gmail_list_labels` | List all labels |
 | `mcp__claude_ai_Gmail__gmail_list_drafts` | List existing drafts |
-| `mcp__claude_ai_Gmail__gmail_read_thread` | Read full email thread |
+| `mcp__claude_ai_Gmail__get_thread` | Read full email thread |
 
 ## Email Categories
 
@@ -39,8 +39,8 @@ When processing inbox for briefings or general review, categorize emails:
 Query recent unread emails and categorize:
 
 ```
-Tool: mcp__claude_ai_Gmail__gmail_search_messages
-q: "is:unread newer_than:1d -category:promotions -category:social"
+Tool: mcp__claude_ai_Gmail__search_threads
+query: "is:unread newer_than:1d -category:promotions -category:social"
 maxResults: 20
 ```
 
@@ -68,8 +68,8 @@ Jobs:
 ### 2. Search Emails
 
 ```
-Tool: mcp__claude_ai_Gmail__gmail_search_messages
-q: "<gmail search syntax>"
+Tool: mcp__claude_ai_Gmail__search_threads
+query: "<gmail search syntax>"
 ```
 
 Common queries:
@@ -84,7 +84,7 @@ Common queries:
 When the user asks to read a specific email, use the message ID from search results:
 
 ```
-Tool: mcp__claude_ai_Gmail__gmail_read_message
+Tool: mcp__claude_ai_Gmail__get_message
 messageId: <from search results>
 ```
 
@@ -95,7 +95,7 @@ Summarize the content concisely. Don't dump raw email — extract the key points
 For conversation context:
 
 ```
-Tool: mcp__claude_ai_Gmail__gmail_read_thread
+Tool: mcp__claude_ai_Gmail__get_thread
 threadId: <from search results>
 ```
 
@@ -104,7 +104,7 @@ threadId: <from search results>
 **IMPORTANT: Never send emails without explicit confirmation from the user.**
 
 ```
-Tool: mcp__claude_ai_Gmail__gmail_create_draft
+Tool: mcp__claude_ai_Gmail__create_draft
 ```
 
 Always:

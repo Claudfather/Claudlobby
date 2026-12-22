@@ -81,7 +81,7 @@ class WorkspaceBootstrapHTTP:
     def __init__(self, access, *, config, authority, verify_principal):
         from .owner_workspace_jwks import WorkspaceKeyset
         # Validate optional dependency readiness/schema without startup network
-        # or initialization; current direct-owner path never constructs this.
+        # or initialization.
         __import__("jwt")  # Explicit optional dependency readiness, not network.
         if type(config) is not WorkspaceBootstrapConfig:
             raise ValueError("explicit workspace bootstrap configuration is required")
@@ -99,6 +99,16 @@ class WorkspaceBootstrapHTTP:
                                           max(0, deadline - time.monotonic()))
         if type(principal) is not PrincipalRef:
             raise AccessDenied("workspace_bootstrap_denied")
+        return principal
+
+    async def _admit_owner(self, scope, deadline):
+        principal = await self._principal(scope, deadline)
+        owner = await self._blocking(self.access.current_grant)
+        if (owner is None or not owner.active or owner.principal != principal or principal.namespace != "tailscale:controlplane.tailscale.com"
+                or not principal.subject.isascii() or not principal.subject.isdecimal()
+                or int(principal.subject) <= 0 or str(int(principal.subject)) != principal.subject):
+            raise AccessDenied("workspace_bootstrap_denied")
+        await self._blocking(self._setup_source)
         return principal
 
     async def _blocking(self, fn, *args, **kwargs):
@@ -159,18 +169,13 @@ class WorkspaceBootstrapHTTP:
             if (_header(scope, b"access-control-request-method") != "POST"
                     or len(fields) != 2 or set(fields) != {"content-type", "x-claudlobby-owner"}):
                 raise AccessDenied("workspace_bootstrap_denied")
-            principal = await self._principal(scope, deadline)
-            owner = await self._blocking(self.access.current_grant)
-            if (owner is None or not owner.active or owner.principal != principal or principal.namespace != "tailscale:controlplane.tailscale.com"
-                    or not principal.subject.isascii() or not principal.subject.isdecimal()
-                    or int(principal.subject) <= 0 or str(int(principal.subject)) != principal.subject):
-                raise AccessDenied("workspace_bootstrap_denied")
-            await self._blocking(self._setup_source)
+            await self._admit_owner(scope, deadline)
             return None, 204
         if (_header(scope, b"x-claudlobby-owner") != "1"
                 or (_header(scope, b"content-type") or "").split(";", 1)[0].lower() != "application/json"
                 or _header(scope, b"cookie") is not None or _header(scope, b"authorization") is not None):
             raise AccessDenied("workspace_bootstrap_denied")
+        principal = await self._admit_owner(scope, deadline)
         payload = await asyncio.wait_for(_json(receive, 16384 if is_stage else 1024), 5)
         if is_stage:
             if (set(payload) != {"nonce", "assertion"} or not _canonical_32_bytes(payload["nonce"])
@@ -179,8 +184,6 @@ class WorkspaceBootstrapHTTP:
                 raise InvalidRequest
         elif payload:
             raise InvalidRequest
-        principal = await self._principal(scope, deadline)
-        await self._blocking(self._setup_source)
         if is_stage:
             expected = await self._blocking(self.workspace.expected, payload["nonce"], principal)
             if (expected.issuer != self.config.issuer

@@ -1,6 +1,7 @@
 """Actual canonical reads/crypto over synthetic current native authority."""
 import asyncio
 import contextlib
+from dataclasses import replace
 import json
 import sqlite3
 import threading
@@ -11,11 +12,11 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from claudlobby.plane.owner_access import AccessUnavailable, VerifiedReader
-from claudlobby.plane.owner_browser import COOKIE_NAME
+from claudlobby.plane.owner_access import AccessUnavailable, PrincipalRef, VerifiedReader
 from claudlobby.plane.owner_source import SourceDenied
 from claudlobby.plane.session_assertion import PURPOSE
 from claudlobby.plane.workspace_assertion import verify_workspace_assertion
+from tests.connected_session import answered_unread
 from tests.test_plane_owner_workspace_http import http, token as enrollment_token, OWNER, HOST, PLANE
 from tests.test_plane_workspace_assertion import profile
 
@@ -120,8 +121,8 @@ def move_clock(monkeypatch, module):
     return advance, paused
 
 
-def test_actual_crypto_read_profile_status_canonical_reads_and_cookie_separation(connected_http):
-    app, access, _, _, _ = connected_http
+def test_actual_crypto_read_profile_status_and_canonical_reads(connected_http):
+    app, *_ = connected_http
     with TestClient(app, base_url=HOST) as client:
         ready = login(client, connected_http)
         assert set(ready) == {"version", "state", "token", "expires_in", "read_profile", "session_context"}
@@ -134,10 +135,8 @@ def test_actual_crypto_read_profile_status_canonical_reads_and_cookie_separation
             assert result.status_code == 200 and result.json()["state"] == "ok", result.text
             assert result.headers["access-control-allow-origin"] == PLANE
             assert "set-cookie" not in result.headers and "access-control-allow-credentials" not in result.headers
-        # Copying a bearer into the direct cookie never authorizes the other door.
-        assert client.get("/api/tasks", headers={"Cookie": COOKIE_NAME + "=" + ready["token"]}).status_code == 403
-        direct = access.open_session(OWNER)
-        assert client.get(PREFIX + "status", headers=headers(direct.token)).status_code == 403
+        # The session opens only the addresses under this one.
+        assert client.get("/api/tasks", headers=headers(ready["token"])).status_code == 403
         assert client.get(PREFIX + "read/actions/send", headers=headers(ready["token"])).status_code == 400
         assert post(client, "read/tasks", token=ready["token"]).status_code == 405
 
@@ -152,6 +151,48 @@ def test_wrong_boundary_or_credential_door_never_creates_nonce(connected_http, e
             assert "access-control-allow-origin" not in result.headers
     with sqlite3.connect(connected_http[1].path) as conn:
         assert conn.execute("SELECT count(*) FROM connected_challenges").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("action,why,status", [
+    *((action, why, status) for action in ("challenge", "issue", "renew", "logout") for why, status in
+      (("stranger", 403), ("no link", 403), ("another website", 403), ("source unavailable", 503))),
+    ("renew", "invented session", 403), ("logout", "invented session", 403)])
+def test_a_refusal_comes_before_the_body_is_read(connected_http, monkeypatch, action, why, status):
+    app, access, identity, _, _ = connected_http
+    token = login(TestClient(app, base_url=HOST), connected_http)["token"]
+    if why == "stranger":
+        identity[0] = PrincipalRef(OWNER.namespace, "1002")
+    elif why == "no link":
+        access.workspace().revoke(expected_binding=access.workspace().status()[1], expected_owner=access.current_grant())
+    elif why == "another website":
+        monkeypatch.setattr(app.connected_reads, "config",
+                            replace(app.connected_reads.config, issuer="https://other.example.test"))
+    elif why == "source unavailable":
+        def unavailable():
+            raise AccessUnavailable()
+        monkeypatch.setattr(app.connected_reads, "_source", unavailable)
+    else:
+        token = "A" * 43
+    credential = [] if action in {"challenge", "issue"} else [(b"authorization", b"Bearer " + token.encode())]
+    assert answered_unread(app, PREFIX + action, [(b"host", b"host.example.test"), (b"origin", PLANE.encode()),
+        (b"content-type", b"application/json"), (b"x-claudlobby-owner", b"1"), *credential]) == status
+
+
+def test_a_source_lost_while_the_body_arrives_keeps_the_session(connected_http, monkeypatch):
+    app, *_ = connected_http
+    client = TestClient(app, base_url=HOST)
+    token = login(client, connected_http)["token"]
+    real, calls = app.connected_reads._source, []
+    def lost_after_the_first_check():
+        calls.append(None)
+        if len(calls) > 1:
+            raise AccessUnavailable()
+        return real()
+    with monkeypatch.context() as lost:
+        lost.setattr(app.connected_reads, "_source", lost_after_the_first_check)
+        assert post(client, "renew", token=token).status_code == 503
+        assert len(calls) == 2
+    assert client.get(PREFIX + "status", headers=headers(token)).status_code == 200
 
 
 def test_explicit_init_missing_unavailable_not_cookie_or_status_repair(http):
@@ -517,10 +558,10 @@ def test_a_call_its_caller_abandoned_never_runs_once_a_worker_reaches_it(connect
 def test_finite_read_shared_capacity_survives_abandonment_until_sync_settlement(
         connected_http, monkeypatch, abandon):
     from claudlobby.plane import finite_reads, view
-    app, access, *_ = connected_http
-    # Real connected login and direct cookie, with the actual canonical sync route.
+    app, *_ = connected_http
+    # A real connected login, with the actual canonical sync route.
     ready = login(TestClient(app, base_url=HOST), connected_http)
-    direct = access.open_session(OWNER)
+    gate = app.connected_reads.read_app
     owner = app.state.finite_reads
     monkeypatch.setattr(finite_reads, "READ_CAPACITY", 1)
     monkeypatch.setattr(finite_reads, "READ_SECONDS", .3 if abandon == "timeout" else 5)
@@ -538,9 +579,9 @@ def test_finite_read_shared_capacity_survives_abandonment_until_sync_settlement(
         def scope(path, headers):
             return {"type": "http", "method": "GET", "path": path,
                 "query_string": b"", "headers": [(b"host", b"host.example.test"), *headers]}
-        connected = scope(PREFIX + "read/tasks", [
-            (b"origin", PLANE.encode()), (b"authorization", ("Bearer " + ready["token"]).encode())])
-        direct_scope = scope("/api/tasks", [(b"cookie", (COOKIE_NAME + "=" + direct.token).encode())])
+        session = (b"authorization", ("Bearer " + ready["token"]).encode())
+        connected = scope(PREFIX + "read/tasks", [(b"origin", PLANE.encode()), session])
+        gate_scope = scope("/api/tasks", [session])
         disconnect = asyncio.Event()
         received = False
         async def receive():
@@ -570,14 +611,14 @@ def test_finite_read_shared_capacity_survives_abandonment_until_sync_settlement(
                 assert output[0]["status"] == 503
             else:
                 assert output == []
-            # Direct and local routes share the reservation; neither admits work.
+            # The gate and the view beneath it share the reservation; neither admits work.
             async def quiet_receive():
                 await asyncio.Event().wait()
-            for target in (app.read_app, app.read_app.app):
+            for target in (gate, gate.app):
                 refused = []
                 async def collect(message):
                     refused.append(message)
-                await target(direct_scope, quiet_receive, collect)
+                await target(gate_scope, quiet_receive, collect)
                 assert refused[0]["status"] == 503
             assert len(calls) == 1
             # Full data capacity must not block an authenticated health check.
@@ -585,17 +626,16 @@ def test_finite_read_shared_capacity_survives_abandonment_until_sync_settlement(
             health = []
             async def collect(message):
                 health.append(message)
-            await app.read_app({**direct_scope, "path": "/healthz"}, quiet_receive, collect)
+            await gate({**gate_scope, "path": "/healthz"}, quiet_receive, collect)
             assert health[0]["status"] == 200
             assert any(message.get("body") for message in health)
             assert len(owner.workers) == 1
             denied = []
             async def collect_denied(message):
                 denied.append(message)
-            # A connected bearer copied into a direct cookie is not authority.
-            invalid_health = scope("/healthz", [
-                (b"cookie", (COOKIE_NAME + "=" + ready["token"]).encode())])
-            await app.read_app(invalid_health, quiet_receive, collect_denied)
+            # A token that names no session is not authority.
+            invalid_health = scope("/healthz", [(b"authorization", b"Bearer " + b"A" * 43)])
+            await gate(invalid_health, quiet_receive, collect_denied)
             assert denied[0]["status"] == 403
             assert len(calls) == 1 and len(owner.workers) == 1
             release.set()
@@ -605,7 +645,7 @@ def test_finite_read_shared_capacity_survives_abandonment_until_sync_settlement(
             recovered = []
             async def collect(message):
                 recovered.append(message)
-            await app.read_app(direct_scope, quiet_receive, collect)
+            await gate(gate_scope, quiet_receive, collect)
             assert recovered[0]["status"] == 200 and len(calls) == 2
             await owner.shutdown()
         finally:

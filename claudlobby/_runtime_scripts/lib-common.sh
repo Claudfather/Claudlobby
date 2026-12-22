@@ -658,10 +658,12 @@ load_bot_conf() {
 
 # Safely parse a .env file without executing arbitrary shell code.
 # Accepts `[export ]KEY=VALUE` lines; rejects lines with $(), backticks, pipes, semicolons.
+# A line of exactly the form claudlobby writes (documentation/env-file-grammar.md) may hold any
+# of them: its single quotes make every character between them text.
 parse_env_file() {
     local file="${1:?Usage: parse_env_file /path/to/.env}"
     [ -f "$file" ] || return 0
-    local line key value
+    local line key value written="^export [A-Z_][A-Z0-9_]*='[ -&(-~]*'\$"
     # Positional parameters cannot be overwritten by accepted KEY assignments.
     set -- "$file" 0
     while IFS= read -r line || [ -n "$line" ]; do
@@ -669,6 +671,19 @@ parse_env_file() {
         # Skip comments and blank lines
         case "$line" in
             ''|\#*) continue ;;
+        esac
+        # The written form, export NAME='VALUE': the value is text, taken as it is.
+        # Only a line shaped like it pays for the subshell, where the C locale makes a range mean
+        # its ASCII characters.
+        case "$line" in
+            "export "*"='"*"'")
+                if (LC_ALL=C; [[ $line =~ $written ]]); then
+                    key="${line#export }"
+                    value="${line#*=\'}"
+                    export "${key%%=*}=${value%\'}"
+                    continue
+                fi
+                ;;
         esac
         # Tolerate a leading `export ` (with any leading whitespace) — many
         # hand-written .env files use it. The value is still treated as data.

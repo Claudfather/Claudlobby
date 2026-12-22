@@ -1,0 +1,3 @@
+### Changed — a project team keeps its working rules when its missions are rewritten
+
+The starter project team's rules on merging, asking first, reviewing and messages for people outside the team were partly written only in its missions, so writing your own mission took them away. They are all in `library/expertise/project-team.md` now, which every bot on such a team reads. A mission can add a limit, and the bots follow it, but it cannot loosen a rule. The fleet manager is the lead, and any other bot's own mission says whether it is the engineer or the reviewer; its name is used only when the mission does not. A direct request from the owner is in scope even if the mission does not mention it.

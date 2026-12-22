@@ -42,8 +42,7 @@ skill or agent, or through the `snowsql` CLI.
 - Explore schema and run read queries
 - Migrate a project's connection to RSA key-pair auth
 
-**How to do it:** use any Snowflake domain skill or agent you have available —
-clauDNA ships `/claudna:snowflake-query` and `/claudna:snowflake-cutover`, so
+**How to do it:** use any Snowflake domain skill or agent you have available, and
 check your own skill list first. If none is installed, use `snowsql` directly.
 The read-only rule below binds either way.
 

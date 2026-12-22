@@ -8,7 +8,7 @@ commands supplied by a record. Its installed status entry survives src/env loss.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from copy import deepcopy
 import fcntl
 import hashlib
@@ -649,7 +649,13 @@ def read_update(installation, *, reader=None):
     path = state / "update.json"
     try:
         _plain(path)
-        raw = path.read_bytes() if reader is None else reader(path)
+        if reader is None:
+            with open(path, "rb", opener=lambda name, flags: os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise ValueError("not a plain file")
+                raw = stream.read()
+        else:
+            raw = reader(path)
         return _validate(installation, json.loads(raw, object_pairs_hook=_unique_update_fields))
     except FileNotFoundError:
         return None
@@ -1059,8 +1065,8 @@ _STAGE_TIMEOUT = 1200
 _STAGE_POLL = 5
 #: The stages that work through units, and the progress field a finished one sets.
 _STAGE_UNITS = {"quiesce": "stop", "restore": "restore"}
-_STAGES = {"authorize", "retire-render", "render", "prepare", "conversion-check", "quiesce", "quiet", "publish",
-           "restore"}
+_STAGES = {"authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "quiesce", "quiet",
+           "publish", "restore"}
 _MISSION_CONFLICT_EXIT = 8
 
 
@@ -1119,8 +1125,28 @@ def _finished_units(store, stage):
         record = store.load()
     except UpdateError:
         return 0
+    if stage == "connectors":
+        return sum(said not in ("waiting", "installing") for said in (record["connectors"] or {}).values())
     progress = _unit_progress(record, stage)
     return progress["done"] if progress else 0
+
+
+def _say(line):
+    """Tell whoever ran the update. A reader that is gone, such as a closed terminal, ends nothing."""
+    with suppress(OSError, ValueError):
+        print(line, file=sys.stderr, flush=True)
+
+
+def _tell_copies(store):
+    """Say on the terminal what the connectors stage is at, once it knows; returns whether it was said."""
+    try:
+        rows = store.load()["connectors"] or {}
+    except UpdateError:
+        return False
+    left = sum(said in ("waiting", "installing") for said in rows.values())
+    if left:
+        _say(f"update: connector copies still to install: {left}; every bot keeps running")
+    return left > 0
 
 
 def _unit_done(row, field):
@@ -1424,16 +1450,23 @@ def _run_stage(store, stage, command, **options):
     This watches finished units and not every save: a stage failing each unit in
     turn saves as often as a healthy one. The pipes are read all the while, and
     what the process wrote goes up with the timeout, as subprocess.run's does.
+    The connectors stage leads a process group of its own, which is stopped
+    whole however the stage ends: npm and the install scripts it runs outlive a
+    stage killed alone.
     """
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **options) as process:
+    grouped = stage == "connectors"
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          start_new_session=grouped, **options) as process:
         try:
-            counted = stage in _STAGE_UNITS
+            counted = grouped or stage in _STAGE_UNITS
+            told = not grouped
             best = _finished_units(store, stage) if counted else 0
             deadline = time.monotonic() + _STAGE_TIMEOUT
             while True:
                 try:
                     output, errors = process.communicate(timeout=_STAGE_POLL)
                 except subprocess.TimeoutExpired as exc:
+                    told = told or _tell_copies(store)
                     finished = _finished_units(store, stage) if counted else 0
                     if finished > best:
                         best, deadline = finished, time.monotonic() + _STAGE_TIMEOUT
@@ -1446,6 +1479,10 @@ def _run_stage(store, stage, command, **options):
         except BaseException:
             process.kill()
             raise
+        finally:
+            if grouped:
+                with suppress(ProcessLookupError, PermissionError):  # already gone; macOS says EPERM of a zombie
+                    os.killpg(process.pid, signal.SIGKILL)
 
 
 def _pending(record):
@@ -1460,9 +1497,10 @@ def _stage_owns(record, stage):
     Authorization comes before any new operation. Over no record, or a finished one, it decides
     only whether a new update may start: its failure goes to its caller alone, and a finished
     record stays as it ended, never read as a failed or unknown update. It continues a pending one,
-    whose record keeps it, as every other stage's record does.
+    whose record keeps it, as every other stage's record does, except the connectors stage's, which
+    fails no update: `_install_connectors` keeps why beside the copy.
     """
-    return record is not None and (stage != "authorize" or _pending(record))
+    return record is not None and stage != "connectors" and (stage != "authorize" or _pending(record))
 
 
 def _restore_finished(record, stage, why):
@@ -1558,8 +1596,9 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
                 subprocess.CalledProcessError(result.returncode, [str(python)], stderr=result.stderr[-2000:]))
         lines = result.stderr.strip().splitlines()
         detail = " ".join(lines[-1].split()) if lines else "no application error detail"
-        detail = "".join(character for character in detail if character.isprintable())[:500]
-        raise UpdateError(f"application stage {stage} refused (exit {result.returncode}): {detail}; no update operation was recorded")
+        detail = _redacted("".join(character for character in detail if character.isprintable()))[:500]
+        raise UpdateError(f"application stage {stage} refused (exit {result.returncode}): {detail}"
+                          + ("; no update operation was recorded" if stage == "authorize" else ""))
     if stage == "authorize":
         try:
             authorized = json.loads(result.stdout)
@@ -1617,7 +1656,51 @@ def prepare_candidate_render(store, *, interpreter):
     record = store.load()
     record["candidate_python"] = str(python)
     store.save(record)
-    return _application_stage(store, "render", source=source, python=python)
+    record = _application_stage(store, "render", source=source, python=python)
+    # A reviewed edit changes no server, and a person is waiting for it.
+    if record.get("mission_edit") is None and _install_connectors(store, source=source, python=python):
+        # A download can outlast an input of the render, such as a bot's access.json, which the
+        # prepare stage would then refuse as changed: it gets a render made after the downloads.
+        _retire_candidate_render(store, store.load())
+        record = _application_stage(store, "render", source=source, python=python)
+    return record
+
+
+def _install_connectors(store, *, source, python):
+    """Install the connector copies the candidate render needs, while every bot still runs; returns
+    whether any was not there yet.
+
+    The candidate's own code installs them, one at a time, and keeps `record["connectors"]`: a row for
+    each copy, "waiting", "installing", then "present", "installed", or why its servers go on through
+    npx or uvx. Nothing here stops or fails the update, and no failure is read from the stage's reply:
+    the rows say what it did, so a stage that settled every copy did its work, however it ended. The copy
+    a stopped stage was at gets why as its reason, and the stage runs again, checks that copy once more
+    and goes on with the ones after it. A stage stopped between copies ends the work: the ones still
+    waiting get why. So does one that kept no row at all, such as an older candidate's, which has no such
+    stage: that is "step". `host cache warm` and the daily connector-copies job use the same installer,
+    so a copy missed here is tried again every day.
+    """
+    record = store.load()
+    record["connectors"] = None
+    store.save(record)
+    stuck = True
+    while stuck:
+        why = ""
+        try:
+            _application_stage(store, "connectors", source=source, python=python)
+        except UpdateError as exc:
+            why = _redacted(_interruption(exc.__cause__, "connectors") if exc.__cause__ else str(exc))[-500:]
+        record = store.load()
+        rows = record["connectors"]
+        if rows is None:
+            rows = record["connectors"] = {"step": why}
+        stuck = [label for label, said in rows.items() if said == "installing"]
+        rows.update(dict.fromkeys(stuck or [label for label, said in rows.items() if said == "waiting"], why))
+        store.save(record)
+    for label, said in rows.items():
+        if said not in ("present", "installed"):
+            _say(f"update: connector copy {label}: {said}")
+    return any(said != "present" for said in rows.values())
 
 
 def prepare_application_operation(store, *, install_directory, interpreter):
@@ -2470,7 +2553,7 @@ def clear_unfinalized_addition(store, *, admitted=False):
     (store.state / "update.json").unlink()
     _sync(store.state)
     if kept:
-        print("update: a changed team file was kept at " + ", ".join(kept), file=sys.stderr)
+        _say("update: a changed team file was kept at " + ", ".join(kept))
     return None
 
 
@@ -2846,10 +2929,12 @@ fi
 #: Shapes of a credential, which the notice never quotes (#2715): a chat is a wider
 #: audience than `host update status`, which keeps the whole line.
 _SECRET_SET = re.compile(r"(?i)([a-z0-9_.-]{0,40}(?:token|secret|passw(?:or)?d|api[_-]?key|private[_-]?key"
-                         r"|credential)[a-z0-9_.-]{0,40}[\"']?\s*[=:]\s*[\"']?)[^\s\"',;]+")
+                         r"|credential|_auth\b)[a-z0-9_.-]{0,40}[\"']?\s*[=:]\s*[\"']?)[^\s\"',;]+")
 _CREDENTIALS = re.compile(
     r"(?i:\b(?:bearer|basic)\s+[a-z0-9._~+/=-]{8,})"  # an HTTP authorization value
-    r"|(?<=://)[^\s/@]+(?=@)"  # a URL's user and password
+    r"|(?<=://)[^\s/]+(?=@)"  # a URL's user and password
+    r"|(?<=//)[^\s/:@]+:[^\s/]+(?=@)"  # the same in //user:password@host
+    r"|(?<![^\s\"'=(])[\w.%+-]+:[^\s/]+(?=@[\w.-]+:[0-9]{1,5}(?!\w))"  # and in user:password@host:port
     r"|(?<![0-9])[0-9]{5,}:[A-Za-z0-9_-]{20,}"  # a Telegram bot token, in an API URL too
     r"|(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}"  # GitHub
     r"|xox[abposr]-[A-Za-z0-9-]{10,}"  # Slack
@@ -3420,7 +3505,7 @@ _LEGACY_FIELDS = frozenset("""
     addition_scope initialization initialize candidate_source candidate_python candidate_render candidate_config
     candidate_cleaned previous_config sql_schema consumers publication render_retirement host_interpreter
     native_install_directory updater_job quiet_support notice_support job_support job_dispatch job_clock job_outcome
-    stage_error runtime_wait runtime_waits config_committed health_errors restarted_notified
+    stage_error runtime_wait runtime_waits config_committed health_errors restarted_notified connectors
 """.split())
 
 

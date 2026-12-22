@@ -300,7 +300,7 @@ In `fleet.yaml`, add the server to the bot's `mcp:` list:
 
 ```yaml
 bots:
-  - name: your-bot
+  your-bot:
     mcp: [github, google-analytics, google-search-console]
 ```
 
