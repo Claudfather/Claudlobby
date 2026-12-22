@@ -71,7 +71,6 @@ claudlobby/
   newskill.py         — Skill directory scaffolding
   newguardrail.py     — Guardrail file scaffolding
   prompts.py          — Shared interactive prompt helpers for the scaffolding wizards
-  diff.py             — Drift detection and promotion
   dotenv.py           — .env file handling
   paths.py            — Path resolution helpers
   caller_markers.py   — The environment names that tell a bot, a timer and an operator's shell apart, one list per meaning
