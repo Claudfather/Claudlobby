@@ -1,8 +1,10 @@
 """A new Claude sign-in in place of the one saved in ``.env``: asked for by name, said on the card, and
-the saved one stays until the new one is written. Only the provider is synthetic."""
+the saved one stays until the new one has worked once. Only the provider is synthetic."""
+import hashlib
 import json
 import os
 import stat
+import time
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -106,19 +108,100 @@ def test_a_saved_sign_in_still_refuses_without_the_word(tmp_path):
         environment_ready(root, replaces=True)
 
 
+@pytest.mark.parametrize("code, output, refusal", [
+    (0, '{"type":"result","is_error":false,"result":"OK"}', None),
+    (1, '{"type":"result","is_error":true,"api_error_status":401}', "new_signin_refused"),
+    (1, '{"type":"result","is_error":true,"api_error_status":403}', "new_signin_refused"),
+    (1, '{"type":"result","is_error":true,"api_error_status":429}', "new_signin_untested"),
+    (1, '{"type":"result","is_error":true,"api_error_status":null}', "new_signin_untested"),
+    (1, '{"type":"result","is_error":false}', "new_signin_untested"),
+    (0, '{"is_error":false}', "new_signin_untested"), (0, "", "new_signin_untested"), (0, "[]", "new_signin_untested")])
+def test_only_an_answer_from_claude_counts(code, output, refusal):
+    assert provider_signin.trial_refusal(code, output.encode()) == refusal
+
+
 # The sign-in itself, through its real worker and a terminal.
+@pytest.fixture
+def replacing(link_signin, monkeypatch):  # noqa: F811
+    """``link_signin`` with a provider that also answers the trial, with what ``replacing.answer`` writes."""
+    link, says = link_signin, link_signin.program.with_name("trial-says")
+    seen = link.program.with_name("trial-seen")
+    text = link.program.read_text()
+    assert text.count("tty.setraw(0)\n") == 1
+    link.program.write_text(text.replace("tty.setraw(0)\n", f"""if sys.argv[1]=='-p':
+    import json,time
+    kept=open({str(link.env)!r}).read()
+    json.dump([sys.argv[1:],dict(os.environ),os.getcwd(),kept],open({str(seen)!r},'w'))
+    said=open({str(says)!r}).read()
+    if said=='wait': time.sleep(600)
+    print(said); sys.exit(0 if '"is_error":false' in said else 1)
+tty.setraw(0)
+"""))
+    digest = hashlib.sha256(link.program.read_bytes()).hexdigest()
+    monkeypatch.setattr(provider_signin, "SUPPORTED", {digest: "2.1.325"})
+    link.scope = provider_signin.approved_scope(link.program, link.access.root, link.scope["account_directory"])
+    link.env.write_text("export ROUTE=private\n" + SAVED)
+    link.approval = link.engine.signin.link.write(link.scope, replaces=True)
+    link.answer, link.seen = says.write_text, lambda: json.loads(seen.read_text())
+    link.answer('{"type":"result","is_error":false,"result":"OK"}')
+    return link
+
+
+def _send_code(link):
+    attempt = _begin(link, link.approval.generation)
+    _signin_until(link.engine, link.approval, link.reader, attempt, "waiting")
+    link.engine.signin_code(link.reader, link.approval.generation, attempt, CODE)
+    return attempt
+
+
 def _begin(link, generation):
     attempt = str(uuid4())
     link.engine.signin_begin(link.reader, generation, attempt)
     return attempt
 
 
-def test_the_saved_sign_in_stays_until_the_new_one_is_complete(link_signin):
-    link = link_signin
-    link.env.write_text("export ROUTE=private\n" + SAVED)
+def test_an_ordinary_approval_replaces_nothing(link_signin):  # noqa: F811
+    link_signin.env.write_text(SAVED)
     with pytest.raises(SigninRefused, match="credential_already_present"):
-        _begin(link, link.approval.generation)  # an ordinary approval replaces nothing
-    approval = link.engine.signin.link.write(link.scope, replaces=True)
+        _begin(link_signin, link_signin.approval.generation)
+
+
+@pytest.mark.parametrize("said, reason", [
+    ('{"type":"result","is_error":true,"api_error_status":401}', "new_signin_refused"),
+    ('{"type":"result","is_error":true,"api_error_status":529}', "new_signin_untested")])
+def test_a_new_sign_in_that_does_not_work_leaves_the_saved_one(replacing, said, reason):
+    before = replacing.env.read_bytes()
+    replacing.answer(said)
+    ended = _signin_ended(replacing.engine, replacing.approval, replacing.reader, _send_code(replacing))
+    assert (ended["state"], ended["reason"], ended["retryable"]) == ("needs_attention", reason, False)
+    assert replacing.env.read_bytes() == before and replacing.token not in json.dumps(ended)
+
+
+def test_a_cancel_during_the_trial_leaves_the_saved_one(replacing):
+    before = replacing.env.read_bytes()
+    replacing.answer("wait")
+    attempt = _send_code(replacing)
+    for _ in range(600):
+        if replacing.program.with_name("trial-seen").exists():
+            break
+        time.sleep(0.05)
+    replacing.engine.signin_cancel(replacing.reader, replacing.approval.generation, attempt)
+    ended = _signin_ended(replacing.engine, replacing.approval, replacing.reader, attempt)
+    assert ended["state"] == "cancelled" and replacing.env.read_bytes() == before
+    assert not list(provider_signin.staging(replacing.access.root).iterdir())
+
+
+def test_a_second_replacement_is_refused_while_one_runs(replacing):
+    first = _begin(replacing, replacing.approval.generation)
+    _signin_until(replacing.engine, replacing.approval, replacing.reader, first, "waiting")
+    with pytest.raises(AccessDenied, match="signin_original_attempt_required"):
+        _begin(replacing, replacing.approval.generation)  # another tab, under the same yes
+    with pytest.raises(AccessDenied, match="signin_live"):
+        replacing.engine.signin.link.write(replacing.scope, replaces=True)  # another run
+
+
+def test_the_saved_sign_in_stays_until_the_new_one_has_worked(replacing):
+    link, approval = replacing, replacing.approval
     first = _begin(link, approval.generation)
     _signin_until(link.engine, approval, link.reader, first, "waiting")
     assert SAVED in link.env.read_text()
@@ -133,6 +216,11 @@ def test_the_saved_sign_in_stays_until_the_new_one_is_complete(link_signin):
     link.engine.signin_code(link.reader, approval.generation, second, CODE)
     _signin_until(link.engine, approval, link.reader, second, "connected")
     assert link.env.read_text() == f"export ROUTE=private\nexport CLAUDE_CODE_OAUTH_TOKEN='{link.token}'\n"
+    arguments, environment, folder, kept = link.seen()
+    assert environment["CLAUDE_CODE_OAUTH_TOKEN"] == link.token and link.token not in json.dumps(arguments)
+    assert SAVED in kept, "the trial runs while the old one is still saved"
+    assert environment["CLAUDE_CONFIG_DIR"] == environment["HOME"] != link.scope["home"]
+    assert os.path.realpath(folder) == os.path.realpath(environment["HOME"]) and not os.path.exists(folder)
 
 
 def test_the_record_says_replaces_only_when_it_does(link_signin):

@@ -122,10 +122,15 @@ the person asked for a new sign-in. `already_linked` and `credential_present`
 no longer refuse; every other refusal and its order stay. The `link_provider`
 card carries `replaces: true` when there is a saved sign-in, so the page can say
 so, and the approval records it. The saved one stays in `.env`, and in use,
-until Claude has made the new one: the new `.env` takes the old one's place in
-one step. A no, a cancel, a timeout or a failure
-before that step leaves the saved one; `storage_uncertain` or `interrupted` can come after it. Bots that
-are running keep the sign-in they started with. A computer that does not know
+until the new one has worked once: the computer asks Claude one short question
+with it, and only after an answer does the new `.env` take the old one's place,
+in one step. When Claude turns the new one down the sign-in ends as
+`needs_attention` with `new_signin_refused`; with no answer either way (offline,
+overloaded, an account at its limit) it is `new_signin_untested`. Those, a no, a
+cancel and a timeout leave the saved one; `storage_uncertain` or `interrupted`
+can come after the swap. Bots that are running keep the sign-in they started
+with, at work or not. A second replacement, or one during an update, is refused
+as any sign-in is. A computer that does not know
 the word answers `invalid_request`; it needs an update first.
 
 Every ending after the install card installed Claude in this run that writes no
