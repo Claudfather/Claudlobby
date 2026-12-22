@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { hasHidden, isWebAddress, messageNodes, opensAsShown, plainText, visibleParts, webLink } from '../claudlobby/plane/ui/bot-text.js';
 import { taskPermissionSummary } from '../claudlobby/plane/ui/permission-panel.js';
 import { permissionDecisionLine, stepSummary, recheckLine, keyNoticeLine, taskEventLine } from '../claudlobby/plane/ui/workspace-display.js';
 
@@ -145,11 +146,11 @@ const roomDocument = {
     createDocumentFragment() { return { children: [], appendChild(node) { this.children.push(node); } }; },
 };
 const api = runInNewContext(`${rendering}\n({threadArticle, nudgeReason, roomEntries, renderChannel, checkinArticle,
-  renderSafeMarkdown, openRoomInfo, closeRoomInfo, roomInfoClosed, activateRoomRecipient, selectPersonalHistory, personalHistoryEscape, resetConversationFocus,
+  renderSafeMarkdownIn, openRoomInfo, closeRoomInfo, roomInfoClosed, activateRoomRecipient, selectPersonalHistory, personalHistoryEscape, resetConversationFocus,
   syncRoomProof, view(value) { currentView=value; }, focus(value) { conversationFocus=value; }, pause(value) { sessionPaused=value; }})`, {
   rosterIdentities: recipients, permissionDecisionLine, stepSummary, recheckLine, keyNoticeLine, taskEventLine, sessionPaused:false, inspectBot(identity) { inspected.push(identity); },
   URL, ResizeObserver: class { constructor(resized) { resizeChannel=resized; } observe() {} },
-  ...panel, conversationTaskLink, renderState(...args) { return renderStateForRoom(...args); },
+  ...panel, isWebAddress, messageNodes, conversationTaskLink, renderState(...args) { return renderStateForRoom(...args); },
   currentFleet: 'example', currentView:'channel', document: roomDocument,
   roomHumans, activeRoom:()=> 'example',
   rosterMessageRecipient(uid) { return roomPeers.get(uid) || null; },
@@ -1517,7 +1518,7 @@ async function renderWorkingView(value) {
     + source.slice(source.indexOf('function roomBotPanel('));
   const view = runInNewContext(`${source.slice(0, source.indexOf('let trustTimer =')).replace(/^import .*;\n/gm, '')}\n${tail}\n`
     + '({renderFleet,renderChannel,renderTasks,renderHeader,renderSummary,renderOverview,renderFleetTabs,renderAgentDirectory,openRoomBot,pushDebugRow,openRoomInfo,roomInfoClosed,'
-    + 'use(f,c){fleets=f;currentFleet=c;}})', {...panel, ...display, document, URL, Date, conversationTaskLink,
+    + 'use(f,c){fleets=f;currentFleet=c;}})', {...panel, ...display, isWebAddress, messageNodes, document, URL, Date, conversationTaskLink,
     jget: async () => presence, createEventSource() {}, interactionApi: {dispose() {}}, localStorage: {getItem: () => null, setItem() {}},
     workLoop: {canSelectMessageRecipient: () => false, selectMessageRecipient: () => false}, refreshEquipmentAction() {}, inspectBot() {},
     setTimeout, clearTimeout, setInterval() {}, clearInterval() {}});
@@ -1694,12 +1695,128 @@ function mdDocument() {
 const mdShape = node => node.children.map(c => c.text !== undefined ? c.text : c.tag === 'br' ? '<br>' : `<${c.tag}>${c.children.length === 1 && c.children[0].text !== undefined ? c.children[0].text : mdShape(c).join('|')}`);
 test('message bodies render bold, inline code, bullets and line breaks as nodes, and nothing else', () => {
   const doc = mdDocument(), el = doc.createElement('div');
+  el.attrs['data-md'] = '';
   el.textContent = 'Done **fast** and `ok`\nnext <b>raw</b> **\n- one\n* two **b**';
-  api.renderSafeMarkdown(doc, el);
+  api.renderSafeMarkdownIn(doc, {querySelectorAll: selector => selector === '[data-md]' ? [el] : []});
   const lines = el.children;
+  assert.deepEqual(el.attrs, {}, 'the mark is removed, so no message is redrawn from its own output');
   assert.deepEqual(lines.map(c => c.tag), ['span', 'br', 'span', 'ul']);
   assert.deepEqual(mdShape(lines[0]), ['Done ', '<strong>fast', ' and ', '<code>ok']);
   assert.equal(lines[2].textContent, 'next <b>raw</b> **', 'other markup and stray markers stay literal text');
   assert.deepEqual(lines[3].children.map(li => li.textContent), ['one', 'two b']);
   assert.deepEqual(lines[3].children[1].children.map(c => c.tag ?? 'text'), ['text', 'strong']);
+});
+
+// bot-text.js. `drawn` lists every element inside a node, in order.
+const botText = await readFile(new URL('../claudlobby/plane/ui/bot-text.js', import.meta.url), 'utf8');
+const message = (text, options) => { const el = mdDocument().createElement('div'); el.append(...messageNodes(mdDocument(), text, options)); return el; };
+const drawn = node => node.children.flatMap(c => c.tag ? [c.tag, ...drawn(c)] : []);
+const partTexts = value => visibleParts(value).map(p => p.text);
+
+test('bot-text.js never parses HTML and brings nothing else with it', () => {
+  assert.doesNotMatch(botText, /innerHTML|outerHTML|insertAdjacentHTML|setHTML|DOMParser|createContextualFragment|document\.write|srcdoc/);
+  assert.doesNotMatch(botText, /^import /m);
+});
+
+test('hostile message text stays the words that were sent, with or without hidden characters written out', () => {
+  for (const hostile of ['<script>alert(1)</script>', '<img src=x onerror=alert(1)>', '</div><form action=//example.invalid><input>',
+    '&lt;script&gt; &#60;b&#62;', 'javascript:alert(1)', '[Approve](javascript:alert(1))', '[https://example.com](https://example.invalid)',
+    '<a href="https://example.invalid">https://example.com</a>', 'https://example.com', '# Title', '![x](https://example.invalid/x.png)'])
+    for (const options of [undefined, {asSent: true}]) {
+      const el = message(hostile, options);
+      assert.deepEqual(drawn(el), ['span'], hostile);
+      assert.equal(el.textContent, hostile);
+    }
+  for (const [text, tags, shown] of [['**<img src=x onerror=1>**', ['span', 'strong'], '<img src=x onerror=1>'],
+    ['`<script>1</script>`', ['span', 'code'], '<script>1</script>'], ['- <b>x</b>', ['ul', 'li'], '<b>x</b>']]) {
+    const el = message(text);
+    assert.deepEqual(drawn(el), tags); assert.equal(el.textContent, shown);
+  }
+});
+
+test('broken formatting is shown as typed and never nests or runs past its line', () => {
+  for (const literal of ['**open', 'open**', '****', '``', '`open', '**', '**a*b**', '-no space', '--', '    - four spaces in'])
+    assert.deepEqual([drawn(message(literal)), message(literal).textContent], [['span'], literal], literal);
+  assert.deepEqual(mdShape(message('**a `b** c`').children[0]), ['<strong>a `b', ' c`']);
+  assert.deepEqual(mdShape(message('`a **b` c**').children[0]), ['<code>a **b', ' c**']);
+  assert.deepEqual(drawn(message('**one\ntwo**')), ['span', 'br', 'span']);
+  assert.deepEqual(drawn(message('- a\n\n- b\r\nc\rd')), ['ul', 'li', 'span', 'ul', 'li', 'span', 'br', 'span']);
+  for (const empty of ['', null, undefined]) assert.equal(message(empty).textContent, '');
+  assert.equal(message(7).textContent, '7');
+});
+
+test('very long lines are kept whole and drawn without stalling', () => {
+  const started = performance.now();
+  const long = 'one two '.repeat(25000);
+  for (const [text, shown] of [[long, long], ['- ' + long, long], ['**a'.repeat(50000), 'a'.repeat(50000)], ['`'.repeat(200001), '`'.repeat(200001)]])
+    for (const options of [undefined, {asSent: true}])
+      assert.ok(message(text, options).textContent === shown, `${text.slice(0, 12)}… is drawn exactly`);
+  // A bullet, a long run of spaces, then a character that ends the pattern's match.
+  const spaces = '- ' + ' '.repeat(200000) + 'a\u2028b';
+  assert.equal(message(spaces, {asSent: true}).textContent, spaces);
+  assert.ok(performance.now() - started < 3000);
+});
+
+// The expected parts are the website's own (visibleParts in its tests/team-card.test.ts): the two must agree.
+test('hidden and direction-changing characters are written out by the same list as the website', () => {
+  assert.deepEqual(visibleParts('Writes the \u202Etxt.exe docs.'), [{text: 'Writes the ', mark: false}, {text: '[U+202E]', mark: true}, {text: 'txt.exe docs.', mark: false}]);
+  assert.deepEqual(partTexts('a\u200Bb\u2066c\u0007'), ['a', '[U+200B]', 'b', '[U+2066]', 'c', '[U+0007]']);
+  assert.deepEqual(partTexts('one\ntwo'), ['one', '[U+000A]', 'two']);
+  assert.deepEqual(visibleParts('\uE000'), [{text: '[U+E000]', mark: true}]);
+  assert.deepEqual(visibleParts('\u{1F469}\u200D\u{1F469}'), [{text: '\u{1F469}\u200D\u{1F469}', mark: false}], "an emoji's joiner stays");
+  for (const filler of ['\u3164', '\u115F', '\u1160', '\uFFA0']) assert.deepEqual(visibleParts(`a${filler}b`).map(p => p.mark), [false, true, false]);
+  assert.deepEqual(partTexts('x\uFE0F'), ['x', '[U+FE0F]']);
+  assert.deepEqual(partTexts('x\u{E0100}'), ['x', '[U+E0100]']);
+  assert.deepEqual(partTexts('\u1820\u180B'), ['\u1820', '[U+180B]']);
+  assert.deepEqual(partTexts('e\u0301\u0302\u0303\u0304o\u0301'), ['e\u0301\u0302', '[U+0303]', '[U+0304]', 'o\u0301']);
+  assert.deepEqual(visibleParts(''), []);
+  assert.deepEqual(['plain words', '\u{1F469}\u200D\u{1F469}', 'e\u0301\u0302', 'e\u0301\u0302\u0303', 'x\u200Ey'].map(hasHidden), [false, false, false, true, true]);
+});
+
+test('a message writes hidden characters out inside every format, unless asked for the text as it was sent', () => {
+  const text = 'a\u202Eb **c\u200Bd** `e\u2066f`\n- g\u00ADh\ttab';
+  const el = message(text);
+  assert.equal(el.textContent, 'a[U+202E]b c[U+200B]d e[U+2066]f' + 'g[U+00AD]h[U+0009]tab');
+  assert.deepEqual(drawn(el), ['span', 'span', 'strong', 'span', 'code', 'span', 'ul', 'li', 'span', 'span']);
+  assert.equal(el.children[0].children[1].className, 'text-mark');
+  const sent = message(text, {asSent: true});
+  assert.equal(sent.textContent, 'a\u202Eb c\u200Bd e\u2066f' + 'g\u00ADh\ttab');
+  assert.deepEqual(drawn(sent), ['span', 'strong', 'code', 'ul', 'li']);
+  // Splitting stacked accents across formats does not start the count again.
+  assert.equal(message('e\u0301\u0302**\u0303**`\u0304`').textContent, 'e\u0301\u0302[U+0303][U+0304]');
+  // A bullet drops the spaces around it, so it is not a bullet when one of them is hidden.
+  assert.equal(message('-\uFEFF x').textContent, '-[U+FEFF] x');
+  assert.deepEqual(drawn(message('-\uFEFF x', {asSent: true})), ['ul', 'li']);
+});
+
+test('plain text is one isolated element holding the words, whatever they are', () => {
+  for (const value of ['<script>alert(1)</script>', '**not bold** `x`', 'https://example.com', 'שלום'])
+    assert.deepEqual(mdShape({children: [plainText(mdDocument(), value)]}), [`<bdi>${value}`]);
+  const name = plainText(mdDocument(), 'lead\u202Exe.txt');
+  assert.deepEqual([drawn(name), name.textContent], [['span'], 'lead[U+202E]xe.txt']);
+  assert.equal(plainText(mdDocument(), null).textContent, '');
+});
+
+test('an address is a link only when it opens the site it shows', () => {
+  const link = value => webLink(mdDocument(), value);
+  for (const value of ['https://example.com', 'https://example.com/a?b=1&c=%3Cx%3E#d', 'HTTP://Example.com/A', 'https://example.com:8443/', 'https://example.com:443/', 'http://example.com:80', 'https://example.com?q=https://example.invalid']) {
+    const el = link(value);
+    assert.deepEqual([el.tag, el.href, el.target, el.rel, el.textContent], ['a', value, '_blank', 'noopener noreferrer', value]);
+  }
+  for (const value of ['javascript:alert(1)', 'JaVaScRiPt:alert(1)', ' javascript:alert(1)', 'java\nscript:alert(1)', 'data:text/html,<script>1</script>', 'vbscript:x',
+    'blob:https://example.com/1', 'file:///etc/hosts', 's3://bucket/key', 'https:example.com', '//example.com', 'example.com', 'https://', '', null,
+    'https://example.com@example.invalid/', 'https://user:secret@example.com/', 'https://example.com\\@example.invalid/', 'https://example.com/ https://example.invalid',
+    '[https://example.com](https://example.invalid)']) {
+    assert.equal(isWebAddress(value), false, String(value));
+    assert.equal(link(value).tag, 'bdi', String(value));
+  }
+  // These pass the page's older check, but show one site and open another, or hide part of the address.
+  for (const [value, shown] of [['https://ex\u0430mple.com/', 'https://ex\u0430mple.com/'], ['https://\uFF45xample.com/', 'https://\uFF45xample.com/'],
+    ['https://exam\u00ADple.com/', 'https://exam[U+00AD]ple.com/'], ['https://example.com/\u202Etxt.exe', 'https://example.com/[U+202E]txt.exe'],
+    ['https://example.com/e\u0301\u0302\u0303', 'https://example.com/e\u0301\u0302[U+0303]'], ['https://example.com%2einvalid/', 'https://example.com%2einvalid/'],
+    ['https://\u212A.example.com/', 'https://\u212A.example.com/'], ['https://example.com%C2%AD/', 'https://example.com%C2%AD/'],
+    ['https:///example.com/', 'https:///example.com/'], ['https://example.com:/', 'https://example.com:/'], ['https://2130706433/', 'https://2130706433/']]) {
+    assert.deepEqual([isWebAddress(value), opensAsShown(value)], [true, false], value);
+    assert.deepEqual([link(value).tag, link(value).textContent], ['bdi', shown]);
+  }
 });
