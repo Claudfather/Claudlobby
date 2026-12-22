@@ -23,7 +23,7 @@ from claudlobby.plane.owner_source import bind_source
 from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
 from tests.connected_session import HOST, ISSUER, ORIGIN, OWNER, connect, pair
 from tests.package_fixtures import source_package
-from tests.test_plane_owner_connected_http import assertion, connected_http
+from tests.test_plane_owner_connected_http import assertion
 from tests.test_plane_owner_workspace_http import http, token as link_assertion
 from tests.test_plane_two_fleets import _Sampler, _seed
 from tests.test_plane_workspace_assertion import profile
@@ -144,9 +144,7 @@ def test_no_address_serves_the_paired_person_without_a_session(paired, mode, key
                     assert answer.status_code == 403, (method, address)
         for address in view_addresses(app):
             for path in (address, reads.PREFIX + "read/" + address.removeprefix("/api/")):
-                answer = client.get(path)
-                assert_refused(answer, "GET", path)
-                assert answer.status_code == 403, path
+                assert_refused(client.get(path), "GET", path)
     assert store.path.read_bytes() == before
 
 
@@ -155,6 +153,7 @@ def test_a_preflight_says_how_to_ask_and_nothing_else(paired, mode):
     store, apps = paired
     before = store.path.read_bytes()
     everywhere = {address: method for each in apps.values() for address, method in addresses(each).items()}
+    refused = {pairing.PATH, *(actions.PREFIX + name for name in actions._NOT_CARRIED)}
     with TestClient(apps[mode], base_url=HOST, headers={"Origin": ORIGIN}) as client:
         for address, own in everywhere.items():
             if address == ALIVE:
@@ -164,37 +163,44 @@ def test_a_preflight_says_how_to_ask_and_nothing_else(paired, mode):
             answer = client.options(address, headers={"Access-Control-Request-Method": own,
                                                       "Access-Control-Request-Headers": ", ".join(fields)})
             assert "set-cookie" not in answer.headers and "location" not in answer.headers, address
-            if mode == "workspace" and address != pairing.PATH:
+            if mode == "workspace" and address not in refused:
                 assert (answer.status_code, answer.content) == (204, b""), address
             else:
                 assert_refused(answer, "OPTIONS", address)
     assert store.path.read_bytes() == before
 
 
-def test_starting_a_connection_gives_nothing_until_the_website_signs(connected_http):
-    app, access, *_ = connected_http
-    linked = access.workspace().status()
-    foreign = (*connected_http[:4], (Ed25519PrivateKey.generate(), *connected_http[4][1:]))
+def test_starting_a_connection_gives_nothing_until_the_website_signs(http):
+    app, access, *_ = http
+    access.connected().initialize(expected_owner=access.current_grant())
+    unlinked = access.workspace().status()
+    foreign = (*http[:4], (Ed25519PrivateKey.generate(), *http[4][1:]))
 
     def start(address, body, status):
         answer = client.post(address, json=body)
         assert answer.status_code == status, answer.text
-        if status != 403:
+        if status == 403:
+            assert answer.json() == {"state": "denied"}
+        else:
             assert answer.json().keys() == STARTS[address][1]
         return answer.json()
 
+    def refuses_other_statements(address, asked, signed):
+        for statement in ("unsigned", signed(foreign, asked)):
+            start(address, {"nonce": asked["nonce"], "assertion": statement}, 403)
+
     with TestClient(app, base_url=HOST, headers=WEBSITE) as client:
         link = start(WORKSPACE + "challenge", {}, 202)
+        refuses_other_statements(WORKSPACE + "stage", link, link_assertion)
+        staged = start(WORKSPACE + "stage", {"nonce": link["nonce"], "assertion": link_assertion(http, link)}, 202)
+        assert staged["state"] == "awaiting_local_approval" and access.workspace().status() == unlinked
+        start(reads.PREFIX + "challenge", {}, 403)  # No session until the yes at the computer's terminal:
+        access.workspace().confirm(expected_proposal=access.workspace().inspect(link["nonce"]))
+        start(WORKSPACE + "challenge", {}, 403)  # A linked computer takes no second link.
         session = start(reads.PREFIX + "challenge", {}, 202)
-        for address, asked, signed in ((WORKSPACE + "stage", link, link_assertion),
-                                       (reads.PREFIX + "issue", session, assertion)):
-            for statement in ("unsigned", signed(foreign, asked)):
-                assert start(address, {"nonce": asked["nonce"], "assertion": statement}, 403) == {"state": "denied"}
+        refuses_other_statements(reads.PREFIX + "issue", session, assertion)
         assert sessions(access) == (0, 0)
-        staged = start(WORKSPACE + "stage", {"nonce": link["nonce"], "assertion": link_assertion(connected_http, link)}, 202)
-        assert staged["state"] == "awaiting_local_approval"
-        assert access.workspace().status() == linked and sessions(access) == (0, 0)
-        start(reads.PREFIX + "issue", {"nonce": session["nonce"], "assertion": assertion(connected_http, session)}, 200)
+        start(reads.PREFIX + "issue", {"nonce": session["nonce"], "assertion": assertion(http, session)}, 200)
         assert sessions(access) == (0, 1)
 
 
