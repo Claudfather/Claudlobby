@@ -694,7 +694,7 @@ program keeps refusing.
 | `claudlobby/_runtime_scripts/tg-post.sh` | a `notice` communication + its transmission for every fleet post to Telegram (carrier `telegram-tgpost`, intent before the send, the outcome after) | `PLANE_EMIT_DISABLED=1` only — always on since F18 R1 |
 | `claudlobby/_runtime_scripts/plane-host-probe.sh` (host timer) | `host.*` metric samples (load, RAM, disk, Pi thermals) | `PLANE_EMIT_DISABLED=1` only — always on since F18 R1 |
 | `claudlobby _session-export-tick` (fleet timer) | one `session_summary` per sealed clauDNA segment on the bot actor: identity, segment volume, journey and block tally when summaries are on; `skipped_reason` otherwise; `data.session_uid` is the F2 uid | `SESSION_EXPORT_ENABLED=0` in fleet-tier `.env`; `PLANE_EMIT_DISABLED=1` |
-| activation (`registry_emit.py`), once per activated configuration | registry keyframes for every composed entity; the `scan_completed` declaration that validates its tombstones | nothing: activation needs the scan before it starts a bot, so `PLANE_EMIT_ENABLED=0` in a fleet's `.env` tiers (the tier cascade, not `fleet.yaml env:`), or `PLANE_EMIT_DISABLED=1` in activation's own environment, makes activation refuse before it records or stops anything |
+| `scan_registry` (`activation_identity.py`), when the host's first team is set up: at first set-up, or when it is added to a computer started with no team; an ordinary update and later teams record none | registry keyframes for every composed entity; the `scan_completed` declaration that validates its tombstones | nothing: that set-up needs the scan before it starts a bot, so `PLANE_EMIT_ENABLED=0` in a fleet's `.env` tiers (the tier cascade, not `fleet.yaml env:`), or `PLANE_EMIT_DISABLED=1` in its own environment, makes it refuse before the scan records anything |
 | `claudlobby workstream` mutations | workstream construct and verb events | committed recording required; inspect an uncertain request before retrying |
 | `claudlobby/_runtime_scripts/briefing-trigger.sh` | briefing communications | `PLANE_EMIT_DISABLED=1` |
 | `claudlobby plane expire` (host timer) | a terminal `expired` on assignments overdue past the horizon — a Lane-B fact through normal ingest | `PLANE_EXPIRE_ENABLED` |
@@ -753,9 +753,8 @@ disagree on the same fleet. Details: `documentation/runbooks/plane-view.md`.
   changes, with `--json` returning one schema-1 result. `--verify` compares
   authored fleet configuration with the recorded Plane projection. Incomplete
   authored enumeration or drift is a conflict, never a match; even a match
-  does not prove that the reviewed plan was activated or is running. Review
-  authored changes with `config plan` and activate the reviewed plan with
-  `host activate`.
+  does not prove that the reviewed configuration was applied or is running.
+  Apply authored changes with `host update apply FULL_COMMIT`.
 - **The stdlib readers** (`claudlobby/_runtime_scripts/plane-readers.py`, `claudlobby/_runtime_scripts/plane-lookup.py`) — the
   plane answered from bash doors without paying the package import: the open
   list and the overdue set (SQL pinned byte-identical to
