@@ -14,6 +14,8 @@
 # dir if needed). Alerting rides the shared emit_failure_alert primitive, so
 # delivery works fleet-less (host job) via the cross-fleet fallback. Exits 0
 # on OK and on alert — non-fatal.
+# A data/ folder that cannot be read in full is marked "incomplete", and the run
+# goes on.
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -79,7 +81,12 @@ for bots_dir in ${BOTS_DIRS[@]+"${BOTS_DIRS[@]}"}; do
         data_dir="$bot_dir/data"
         bot_name="$(basename "$bot_dir")"
         if [ -d "$data_dir" ]; then
-            size=$(du -sh "$data_dir" 2>/dev/null | cut -f1)
+            # du exits 1 when it could not read the whole folder, and still
+            # prints what it counted: mark this bot's figure and go on.
+            # `trap - ERR`: bash 3.2 can fire the inherited trap inside the
+            # substitution for a failure that is handled here.
+            size=$(trap - ERR; du -sh "$data_dir" 2>/dev/null | cut -f1) \
+                || size="${size:-unknown} (incomplete)"
             echo "  $bot_name/data: $size" >>"$LOG"
         fi
     done

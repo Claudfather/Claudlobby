@@ -13,6 +13,8 @@
 # intact.
 #
 # Reports sizes to stdout and to $CLAUDLOBBY_ROOT/state/logs/data-sweep.log.
+# A data/ folder that cannot be read or purged in full is marked "incomplete",
+# and the run goes on.
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -88,15 +90,24 @@ for bot_dir in "$BOTS_DIR"/*/; do
         continue
     fi
 
-    size=$(du -sh "$data_dir" 2>/dev/null | cut -f1)
-    file_count=$(find "$data_dir" -type f 2>/dev/null | wc -l | tr -d ' ')
-    echo "  $bot_name: $size ($file_count files)" | tee -a "$LOG"
+    # du and find exit 1 when they could not read the whole folder, and still
+    # print what they counted: mark this bot's figures and go on.
+    # `trap - ERR`: bash 3.2 can fire the inherited trap inside each
+    # substitution for a failure that is handled here.
+    partial=""
+    size=$(trap - ERR; du -sh "$data_dir" 2>/dev/null | cut -f1) || partial=", incomplete"
+    file_count=$(trap - ERR; find "$data_dir" -type f 2>/dev/null | wc -l | tr -d ' ') || partial=", incomplete"
+    echo "  $bot_name: ${size:-unknown} ($file_count files$partial)" | tee -a "$LOG"
 
     if [ "$PURGE" -eq 1 ]; then
-        old_count=$(find_stale_ephemeral "$data_dir" "$DAYS" | tr -dc '\0' | wc -c | tr -d ' ')
+        partial=""
+        old_count=$(trap - ERR; find_stale_ephemeral "$data_dir" "$DAYS" | tr -dc '\0' | wc -c | tr -d ' ') \
+            || partial=" (incomplete)"
         if [ "$old_count" -gt 0 ]; then
-            find_stale_ephemeral "$data_dir" "$DAYS" | xargs -0 rm -f
-            echo "    purged $old_count ephemeral files older than $DAYS days" | tee -a "$LOG"
+            # A failed delete marks the line too and does not end the sweep; the
+            # number is the files found.
+            find_stale_ephemeral "$data_dir" "$DAYS" | xargs -0 rm -f || partial=" (incomplete)"
+            echo "    purged $old_count ephemeral files older than $DAYS days$partial" | tee -a "$LOG"
         fi
     fi
 done

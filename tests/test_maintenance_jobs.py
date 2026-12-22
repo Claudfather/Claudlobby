@@ -8,6 +8,7 @@ to capture signal delivery (the notify-behind harness pattern)."""
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
@@ -76,6 +77,39 @@ def _captured(tmp_path):
 
 
 _events = read_fleet_events
+
+
+# A du size such as 4.0K, also with spaces in front; never "unknown".
+SIZE = r" *[0-9][0-9.,]*[BKMGTP]?"
+# The same tree each time: the cases differ in the mode of `locked` only.
+NOT_ROOT = pytest.mark.skipif(os.geteuid() == 0, reason="root ignores a folder's mode")
+UNREADABLE = pytest.param(0o000, id="unreadable", marks=NOT_ROOT)
+DELETE_FAILS = pytest.param(0o500, id="delete-fails", marks=NOT_ROOT)
+READABLE = pytest.param(0o700, id="readable")
+
+
+@pytest.fixture
+def three_bots(tmp_path):
+    """Bots a, b and c; b's data/ also holds a `locked` folder."""
+    root = tmp_path / "root"
+    bots = root / "local" / "f7" / "runtime" / "bots"
+    locked = bots / "b" / "data" / "locked"
+    stale_mtime = time.time() - 40 * 86400
+    for data in (bots / "a" / "data", bots / "b" / "data", locked, bots / "c" / "data"):
+        data.mkdir(parents=True)
+        (data / "notes.md").write_text("current\n")
+        (data / "old.bak").write_text("stale\n")
+        os.utime(data / "old.bak", (stale_mtime, stale_mtime))
+    yield root, bots, locked
+    locked.chmod(0o700)          # or pytest cannot clean up
+
+
+def _silent_du(tmp_path):
+    """PATH on which `du` prints nothing and exits 1."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    _write_exec(bindir / "du", "#!/bin/bash\nexit 1\n")
+    return {"PATH": f"{bindir}:{os.environ['PATH']}"}
 
 
 class TestDataSweep:
@@ -147,6 +181,43 @@ class TestDataSweep:
         r = _run("data-sweep.sh", ["--bogus"], tmp_path / "root", tmp_path, scratch_plane_env=scratch_plane_env)
         assert r.returncode == 2
 
+    @pytest.mark.parametrize("mode", [UNREADABLE, DELETE_FAILS, READABLE])
+    def test_a_folder_it_cannot_sweep_in_full_is_marked_and_the_sweep_goes_on(
+            self, tmp_path, three_bots, mode, *, scratch_plane_env):
+        root, bots, locked = three_bots
+        locked.chmod(mode)
+        r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path,
+                 scratch_plane_env=scratch_plane_env, serve=True)
+        locked.chmod(0o700)
+        assert r.returncode == 0, r.stderr
+
+        def bot(name, files, purged, read="", swept=""):
+            return [rf"  {name}: {SIZE} \({files} files{read}\)",
+                    rf"    purged {purged} ephemeral files older than 30 days{swept}"]
+
+        b = {0o000: bot("b", 2, 1, ", incomplete", r" \(incomplete\)"),
+             0o500: bot("b", 4, 2, swept=r" \(incomplete\)"),
+             0o700: bot("b", 4, 2)}[mode]
+        expected = bot("a", 2, 1) + b + bot("c", 2, 1)
+        lines = r.stdout.splitlines()[1:]
+        assert len(lines) == len(expected), r.stdout
+        for pattern, line in zip(expected, lines):
+            assert re.fullmatch(pattern, line), r.stdout
+        assert (root / "state" / "logs" / "data-sweep.log").read_text() == r.stdout
+        for data in (bots / "a" / "data", bots / "b" / "data", bots / "c" / "data", locked):
+            assert (data / "notes.md").exists()
+            assert (data / "old.bak").exists() == (mode != 0o700 and data == locked)
+        assert "script_error" not in _events(root)
+
+    def test_a_size_that_cannot_be_read_at_all_says_unknown(self, tmp_path, *, scratch_plane_env):
+        root = tmp_path / "root"
+        self._fleet_data(root)
+        r = _run("data-sweep.sh", ["f7"], root, tmp_path, _silent_du(tmp_path),
+                 scratch_plane_env=scratch_plane_env, serve=True)
+        assert r.returncode == 0, r.stderr
+        assert re.search(r"^  b1: unknown \(\d+ files, incomplete\)$", r.stdout, re.M), r.stdout
+        assert "script_error" not in _events(root)
+
 
 class TestDiskMonitor:
     def test_high_usage_raises_disk_high_signal(self, tmp_path, *, scratch_plane_env):
@@ -179,6 +250,34 @@ class TestDiskMonitor:
         assert r.returncode == 0, r.stderr
         log = (root / "state" / "logs" / "disk-monitor.log").read_text()
         assert "tbot/data:" in log
+
+    @pytest.mark.parametrize("mode", [UNREADABLE, READABLE])
+    def test_a_partly_unreadable_folder_is_marked_and_the_report_goes_on(
+            self, tmp_path, three_bots, mode, *, scratch_plane_env):
+        root, _, locked = three_bots
+        locked.chmod(mode)
+        r = _run("disk-monitor.sh", ["--threshold", "100"], root, tmp_path,
+                 scratch_plane_env=scratch_plane_env, serve=True)
+        assert r.returncode == 0, r.stderr
+        log = (root / "state" / "logs" / "disk-monitor.log").read_text()
+        lines = [line for line in log.splitlines() if "/data:" in line]
+        mark = r" \(incomplete\)" if mode == 0o000 else ""
+        expected = [rf"  a/data: {SIZE}", rf"  b/data: {SIZE}{mark}", rf"  c/data: {SIZE}"]
+        assert len(lines) == len(expected), log
+        for pattern, line in zip(expected, lines):
+            assert re.fullmatch(pattern, line), log
+        assert "script_error" not in _events(root)
+        assert "disk_high" not in _events(root)
+
+    def test_a_size_that_cannot_be_read_at_all_says_unknown(self, tmp_path, *, scratch_plane_env):
+        root = _signal_root(tmp_path, bots_at="local/eng/runtime/bots")
+        (root / "local" / "eng" / "runtime" / "bots" / "tbot" / "data").mkdir()
+        r = _run("disk-monitor.sh", ["--threshold", "100"], root, tmp_path, _silent_du(tmp_path),
+                 scratch_plane_env=scratch_plane_env, serve=True)
+        assert r.returncode == 0, r.stderr
+        log = (root / "state" / "logs" / "disk-monitor.log").read_text()
+        assert "  tbot/data: unknown (incomplete)\n" in log
+        assert "script_error" not in _events(root)
 
 
 class TestFleetMemoryCheck:
