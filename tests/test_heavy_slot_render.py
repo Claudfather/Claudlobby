@@ -1493,6 +1493,7 @@ def ppid(pid):
     return int(stat[stat.rindex(")") + 2:].split()[1])
 
 
+kills = []
 if os.environ.get("STUB_KILL_PROXY"):
     near = {os.getppid(), ppid(os.getppid())}
     for name in os.listdir("/proc"):
@@ -1500,12 +1501,17 @@ if os.environ.get("STUB_KILL_PROXY"):
             try:
                 cmd = open("/proc/%s/cmdline" % name, "rb").read().split(b"\0")
                 if ppid(int(name)) in near and b"_proxy" in cmd:  # the step's own word
-                    os.kill(int(name), signal.SIGKILL)
-                    said["killed"] = int(name)
+                    kills.append(int(name))
             except OSError:
                 pass
-with open(os.path.join(out, "stub.json"), "w") as f:
+said["kills"] = kills
+# Whole and in place before the kill: the runner stops this stub once its proxy ends.
+note = os.path.join(out, "stub.json")
+with open(note + ".part", "w") as f:
     json.dump(said, f)
+os.replace(note + ".part", note)
+for pid in kills:
+    os.kill(pid, signal.SIGKILL)
 time.sleep(float(os.environ.get("STUB_SLEEP") or 1))  # a render reads it before it ends
 """
 # the stub under the browser's own name, with `extra` switches before the composed ones
@@ -1753,7 +1759,9 @@ def test_a_render_whose_proxy_ends_early_is_stopped(rs, pages):
     r = _plain(rs, "--", "chromium", f"http://127.0.0.1:{a}/", STUB_KILL_PROXY="1",
                STUB_SLEEP="60")
     assert r.returncode == EX_STOPPED, r.stderr
-    assert "killed" in _stub_said(rs)
+    assert len(_stub_said(rs)["kills"]) == 1
+    # What the stub did, as the runner saw it: the proxy ended while the browser ran,
+    # and without the counts it sends when it is told to end.
     assert _record(rs)["stop"] == {"line": "proxy",
                                    "reading": "the run's proxy ended before its browser did"}
     assert _record(rs)["refused"] == [] and _record(rs)["malformed"] == "unknown"
