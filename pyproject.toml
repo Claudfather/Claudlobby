@@ -52,7 +52,7 @@ include-package-data = false
 # and a missing or empty copy is refused by _load_system_defaults. key_checks.yaml
 # is the key check's table of provider requests (key_checks.load_table).
 claudlobby = ["system.yaml", "key_checks.yaml", "contracts/*.json", "contracts/*.ref", "preinstall/*.sh"]
-"claudlobby.plane" = ["migrations/*.sql", "ui/*"]
+"claudlobby.plane" = ["migrations/*.sql"]
 
 [tool.pytest.ini_options]
 # The framework's suite is exactly tests/. Bare `pytest` from the root otherwise

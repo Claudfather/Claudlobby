@@ -97,7 +97,7 @@ def register_host_owner(hosts):
         route = actions.add_parser(action, help="Inspect/revoke the retained first-team setup approval")
         route.add_argument("--json", action="store_true")
         route.set_defaults(func=_dispatch, public_command="host.owner." + action, owner_action=action)
-    guided = actions.add_parser("setup", help="Guide fresh local owner preparation and keep its foreground server open")
+    guided = actions.add_parser("setup", help="Guide first-team setup on a paired computer and keep its foreground server open")
     guided.add_argument("--template", choices=["revenue-web-app", "local-project"], default="revenue-web-app")
     guided.add_argument("--project-directory")
     guided.add_argument("--account-directory", help="Claude profile directory; otherwise propose the operator's CLAUDE_CONFIG_DIR")

@@ -420,11 +420,12 @@ def _ssh_origin(source):
 
 
 def _require_paired(store):
-    """A terminal alone cannot start a pairing: only the website's setup does."""
+    """The active owner, or a refusal: a terminal alone cannot start a pairing, only the website's setup does."""
     owner = store.current_grant() if os.path.lexists(store.path) else None
     if owner is None or not owner.active:
         raise CommandFailure("conflict", "this computer is not paired, and pairing now starts from the website's setup; "
                              "open setup on the website and follow its steps. Nothing was changed here")
+    return owner
 
 
 def _operation_retained(root, retained, record):
@@ -1423,11 +1424,12 @@ def run(args, paths, store, terminal, *, consent=None, profile=None, ssh=None, u
     if load_host_jobs()["plane-owner"].get("enroll", True) and approval.managed_owner is None:
         raise CommandFailure("conflict", "configured owner enrollment requires explicit --managed-owner handover")
     if consent is None:
-        _require_paired(store)  # the questions waited for a person: a pairing revoked meanwhile stops here too
-    # No authority method is reached before the terminal's ancestry check.
-    if not os.path.lexists(store.path):
-        console._initialize_first_owner(paths, terminal, **typed)
-    owner = store.current_grant()
+        owner = _require_paired(store)  # the questions waited for a person: a pairing revoked meanwhile stops here too
+    else:
+        # No authority method is reached before the terminal's ancestry check.
+        if not os.path.lexists(store.path):
+            console._initialize_first_owner(paths, terminal, **typed)
+        owner = store.current_grant()
     if (owner is None or not owner.active) and ssh is not None:
         # The browser begins pairing through its own typed SSH operation; the
         # same local confirmation as every other transport follows here.

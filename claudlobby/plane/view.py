@@ -793,7 +793,7 @@ def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
         if not c["recipient_alias"] and c["recipient_raw"]:
             c["recipient_short"] = names.get(c["recipient_raw"], "Telegram")
         # §11: the raw carrier address is SENSITIVE and the name is resolved
-        # server-side — the raw id never rides the wire to the page.
+        # server-side — the raw id never rides the wire to a screen.
         c.pop("recipient_raw", None)
         c["body_words"] = body_words(c["body"])
         linked = c["message_class"] == "report" and c["emitter"] == TASK_EMITTER
@@ -1345,8 +1345,8 @@ def _fetch_identities(conn: sqlite3.Connection,
         # WHICH FLEET a rail row belongs to, stamped here (fold F5): a fleet
         # identity is its own fleet, a bot reads it off its alias through
         # inventory.fleet_of — the ONE Python spelling of the axis — and a
-        # human is `null`, belonging to every room and no fleet. The page
-        # groups the roster on this; it had a third spelling of the rule
+        # human is `null`, belonging to every room and no fleet. A screen
+        # groups the roster on this; one had a third spelling of the rule
         # (splitting on the FIRST `/` where fleet_of takes the LAST), which
         # a fleet name containing a slash would have split differently.
         row["fleet"] = (row["alias"] if row["kind"] == "fleet"
@@ -1682,7 +1682,7 @@ _HOST_SAMPLES_SQL = (
     " ORDER BY ingest_seq DESC LIMIT 1"
 )
 
-# The page's ingest-lag warning threshold, stamped by the API so a JSON
+# The ingest-lag warning threshold, stamped by the API so a JSON
 # consumer gets the state and not only the number (structural lens)
 _INGEST_LAG_WARN_S = 120
 
@@ -1921,7 +1921,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
                              else "warn" if lag > _INGEST_LAG_WARN_S else "ok"),
         "samples": samples,
         # the WAL ceiling's verdict is the API's (#1905), like the lag state:
-        # the page only renders it. None when the probe never recorded one.
+        # a screen only renders it. None when the probe never recorded one.
         "wal_state": _wal_state(samples),
     }
     return {"fleets": rows, "default": fl["default"], "host": host,
@@ -1937,7 +1937,7 @@ _POLL_RANK = {"ok": 0, "degraded": 1, "unavailable": 2}
 
 def _totals(rows: list[dict], live_poll: str) -> dict:
     """The host-wide totals the header renders, summed HERE with the
-    disclosures the cards carry (chunk L fold, #1479): the page summed
+    disclosures the cards carry (chunk L fold, #1479): a screen once summed
     `bots`/`working`/`attention`/`overdue` itself and dropped the unconfirmed
     part and the live-poll state on the way — one definition of a total, and
     it ships the caveats with the number. `fleets` is the count summed over,
