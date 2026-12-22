@@ -217,6 +217,7 @@ def test_sprint_and_runner_skills_carry_goal_chain_preamble():
         assert "FLEET_MISSION_FILE" in src
 
 
+@pytest.mark.pin("system.yaml.example's copy of claudlobby/system.yaml", steps="the command in the failure message")
 def test_system_yaml_example_matches_package_file():
     example = REPO_DIR / "system.yaml.example"
     assert example.is_file(), "system.yaml.example must ship at repo root"
