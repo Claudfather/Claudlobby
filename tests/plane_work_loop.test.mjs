@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { ActionState } from '../claudlobby/plane/ui/action-state.js';
 import { createMessageSends, sameAccess } from '../claudlobby/plane/ui/message-sends.js';
-import { createDecisions } from '../claudlobby/plane/ui/decision-facts.js';
+import { createDecisions, SAVED_DECISIONS } from '../claudlobby/plane/ui/decision-facts.js';
 
 // Exercise the real controller without a browser dependency. This small DOM
 // double models only the IDs, delegated buttons, focus and dialog close events
@@ -3015,7 +3015,8 @@ test('read-only task return reopens review evidence after fresh scope checks wit
 // The two rules the page above only calls, tested on their own: no page, no document, the real ActionState.
 const clearRefusal = () => Object.assign(Error('Refused'), {effect:'not_started'});
 const lostReply = () => { throw Error('lost reply'); };
-const openTab = storage => { const state = new ActionState(storage); return {state, sends:createMessageSends(state), decisions:createDecisions(state)}; };
+const openTab = storage => { const state = new ActionState(storage); return {state, sends:createMessageSends(state)}; };
+const openDecisions = storage => { const state = new ActionState(storage, SAVED_DECISIONS); return {state, decisions:createDecisions(state)}; };
 const beginMessage = (sends, recipient = 'lead', id = 'request-1', body = 'Hello') =>
   sends.begin(context, 'message', {recipient, task_id:null}, body, id);
 const nudgeRequest = (sends, n) => sends.prepare(ownerNudge, {recipient:ownerNudge.recipients[0].id, task_id:nudgeTaskId,
@@ -3074,6 +3075,8 @@ test('one request goes out once: it cannot be sent again, checked or discarded w
   reply.reject(Error('lost reply')); await sending;
   await assert.rejects(sends.send(entry, request => { out.push(request.request_id); }), /already sent/, 'nor after a lost reply');
   assert.deepEqual(out, ['request-1']); assert.equal(entry.status, 'unknown');
+  assert.deepEqual(sends.earlier(), [], 'still this tab’s own send, listed once');
+  sends.discard(entry.request); assert.deepEqual(sends.entries(), []);
 });
 
 test('an ID that was ever used here cannot start another request', async () => {
@@ -3134,6 +3137,7 @@ test('a reload in the middle of a send finds it unknown, sends nothing and still
   assert.equal(sends.status(saved), 'unknown');
   assert.deepEqual(stepsOf(sends, saved), ['check','discard']);
   assert.throws(() => beginMessage(sends, 'lead', 'request-2'), /Check the original receipt/);
+  assert.throws(() => beginMessage(sends, 'worker', 'request-1'), /already used/);
   assert.equal(await sends.check(saved, request => receipt(request)), 'delivered');
   assert.deepEqual(sends.earlier(), []);
   assert.equal(beginMessage(sends, 'lead', 'request-2').status, 'sending');
@@ -3144,14 +3148,16 @@ test('a receipt that arrives late settles its own request, and a look that finds
   await sends.send(entry, request => receipt(request, 'recorded'));
   for (const look of [lostReply, () => null, request => receipt(request, 'recorded')]) {
     await sends.check(entry.request, look);
+    sends.forget('request-1'); assert.deepEqual(sends.entries(), [entry], 'recorded is not settled');
     assert.equal(entry.status, 'sent'); assert.equal(new ActionState(storage).pending.length, 1);
   }
   const late = deferred(), looking = sends.check(entry.request, () => late.promise);
-  assert.equal(sends.isChecking('request-1'), true); assert.equal(sends.mayCheck(entry.request, true), false);
+  assert.equal(sends.isChecking('request-1'), true); assert.equal(sends.quiet(), false); assert.equal(sends.mayCheck(entry.request, true), false);
   await assert.rejects(sends.check(entry.request, lostReply), /still running/, 'one look at a time');
   assert.deepEqual(stepsOf(sends, entry.request), ['check (not ready)','discard (not ready)']);
   late.resolve(receipt(entry.request)); assert.equal(await looking, 'delivered');
   assert.equal(entry.status, 'delivered'); assert.equal(new ActionState(storage).pending.length, 0);
+  assert.equal(sends.quiet(), true); assert.equal(sends.mayCheck(entry.request, true), false, 'settled: nothing left to check');
 });
 
 test('the page may look again by itself only at a recorded send; an unknown one waits for a person', async () => {
@@ -3196,10 +3202,10 @@ test('a tab that cannot save request IDs safely begins nothing', () => {
 });
 
 // "You decided", "the bot was told" and "it's done" stay three separate facts.
-const decide = (state, decision = 'approve', id = '11111111-1111-4111-8111-111111111111', from = ownerPermission) => {
+const decide = ({state, decisions}, decision = 'approve', id = '11111111-1111-4111-8111-111111111111', from = ownerPermission) => {
   const target = {permission_id:permissionRecord.permission_id, task_id:nudgeTaskId, scope_sha256:permissionRecord.scope_sha256, release_id:from.release_id};
   const request = state.prepare(from, target, 'Owner reason', id, decision);
-  return state.beginPrepared(from, request, prepared(request));
+  return decisions.begin(from, request, prepared(request));
 };
 const told = (request, notification, state) => ({...permissionReceipt(request, state), notification});
 const choicesOf = (decisions, permission, taskState = 'active', from = ownerPermission) =>
@@ -3208,7 +3214,7 @@ const choicesOf = (decisions, permission, taskState = 'active', from = ownerPerm
 test('a decision receipt gives three separate facts, and never says the work is done', () => {
   for (const [decision, state] of [['approve','approved'],['decline','declined'],['approve','revoked']])
     for (const notification of ['received','not_requested','failed','unknown']) {
-      const {state:saved, decisions} = openTab(store()), request = decide(saved, decision);
+      const tab = openDecisions(store()), {state:saved, decisions} = tab, request = decide(tab, decision);
       assert.deepEqual(decisions.accept(request, told(request, notification, state)), {decided:state, told:notification, done:'unknown'});
       // The bot not being told yet never undoes the decision; its saved ID stays so that the notice can be checked.
       assert.equal(saved.pending.length, notification === 'unknown' ? 1 : 0, notification);
@@ -3219,14 +3225,14 @@ test('a receipt that proves nothing, or claims the work was done, settles nothin
   for (const wrong of [request => ({...permissionReceipt(request), status:'unknown', permission:null}),
     request => ({...permissionReceipt(request), request_id:'22222222-2222-4222-8222-222222222222'}),
     request => ({...permissionReceipt(request), execution:'completed'}), request => permissionReceipt(request, 'declined'), () => null]) {
-    const {state, decisions} = openTab(store()), request = decide(state);
+    const tab = openDecisions(store()), {state, decisions} = tab, request = decide(tab);
     assert.deepEqual(decisions.accept(request, wrong(request)), {decided:'unknown', told:'unknown', done:'unknown'});
     assert.equal(state.pending.length, 1); assert.equal(decisions.waiting(ownerPermission, permissionRecord), true);
   }
 });
 
 test('a lost reply and a clear refusal are told apart, and both keep the saved decision for its receipt', () => {
-  const {state, decisions} = openTab(store()); decide(state);
+  const tab = openDecisions(store()), {state, decisions} = tab; decide(tab);
   assert.deepEqual(decisions.afterSendError(Error('lost reply')), {decided:'unknown', told:'unknown', done:'unknown'});
   assert.deepEqual(decisions.afterSendError(clearRefusal()), {decided:'not_started', told:'unknown', done:'unknown'});
   assert.equal(state.pending.length, 1);
@@ -3234,8 +3240,8 @@ test('a lost reply and a clear refusal are told apart, and both keep the saved d
 });
 
 test('a reload in the middle of a decision offers only its receipt until that settles it', () => {
-  const storage = store(); decide(openTab(storage).state);
-  const {state, decisions} = openTab(storage), [{row, sameAccess}] = decisions.saved(ownerPermission);
+  const storage = store(); decide(openDecisions(storage));
+  const {state, decisions} = openDecisions(storage), [{row, sameAccess}] = decisions.saved(ownerPermission);
   assert.equal(sameAccess, true); assert.equal(row.decision, 'approve'); assert.equal(row.body, undefined, 'the reason is never saved');
   assert.deepEqual(choicesOf(decisions, permissionRecord), ['approve (not ready)','decline (not ready)']);
   assert.equal(decisions.accept(row, permissionReceipt(row)).decided, 'approved');
@@ -3243,19 +3249,19 @@ test('a reload in the middle of a decision offers only its receipt until that se
 });
 
 test('an approval whose notice is confirmed late can be revoked meanwhile', () => {
-  const {state, decisions} = openTab(store()), request = decide(state);
+  const tab = openDecisions(store()), {decisions} = tab, request = decide(tab);
   decisions.accept(request, told(request, 'unknown'));
   const approved = permissionReceipt(request).permission;
   assert.deepEqual(choicesOf(decisions, approved), ['revoke']);
   assert.equal(decisions.saved(ownerPermission).length, 1);
   assert.equal(decisions.accept(request, told(request, 'received')).told, 'received');
   assert.deepEqual(decisions.saved(ownerPermission), []);
-  decide(state, 'revoke', '33333333-3333-4333-8333-333333333333', {...ownerPermission, permissions:[approved]});
+  decide(tab, 'revoke', '33333333-3333-4333-8333-333333333333', {...ownerPermission, permissions:[approved]});
   assert.deepEqual(choicesOf(decisions, approved), ['revoke (not ready)'], 'a revocation still out holds the next one');
 });
 
 test('a decision goes out once, and its saved ID cannot be removed while its reply is out', async () => {
-  const {state, decisions} = openTab(store()), request = decide(state), reply = deferred(), out = [];
+  const tab = openDecisions(store()), {state, decisions} = tab, request = decide(tab), reply = deferred(), out = [];
   const go = () => decisions.send(request, saved => { out.push(saved.request_id); return reply.promise; });
   const sending = go();
   assert.throws(() => decisions.discard(request), /still running/);
@@ -3266,14 +3272,29 @@ test('a decision goes out once, and its saved ID cannot be removed while its rep
   decisions.discard(request); assert.deepEqual(decisions.saved(ownerPermission), []);
 });
 
+test('a used request ID is refused before anything is saved or sent', async () => {
+  const tab = openDecisions(store()), {state, decisions} = tab, request = decide(tab);
+  await decisions.send(request, () => null); decisions.accept(request, permissionReceipt(request));
+  assert.throws(() => decide(tab), /already used/); assert.equal(state.pending.length, 0);
+});
+
+test('a decision and a message in one tab are saved apart, and a decision holds back only its own request', () => {
+  const storage = store(), {sends} = openTab(storage), tab = openDecisions(storage); decide(tab);
+  assert.equal(beginMessage(sends).status, 'sending');
+  assert.deepEqual(openTab(storage).sends.earlier().map(row => row.kind), ['message']);
+  assert.deepEqual(openDecisions(storage).state.pending.map(row => row.kind), ['permission']);
+  const another = {...permissionRecord, permission_id:'perm_' + '9'.repeat(32)};
+  assert.deepEqual(choicesOf(tab.decisions, another), ['approve','decline']);
+});
+
 test('two decisions at once on one request: the second is refused before it can go out', () => {
-  const {state, decisions} = openTab(store()); decide(state, 'approve');
-  assert.throws(() => decide(state, 'decline', '22222222-2222-4222-8222-222222222222'), /Check the original receipt/);
+  const tab = openDecisions(store()), {decisions} = tab; decide(tab, 'approve');
+  assert.throws(() => decide(tab, 'decline', '22222222-2222-4222-8222-222222222222'), /Check the original receipt/);
   assert.deepEqual(decisions.saved(ownerPermission).map(({row}) => row.decision), ['approve']);
 });
 
 test('what may be decided follows the recorded state, live work for an approval, and safe storage', () => {
-  const {state, decisions} = openTab(store());
+  const {state, decisions} = openDecisions(store());
   assert.deepEqual(choicesOf(decisions, permissionRecord), ['approve','decline']);
   for (const over of ['completed','failed','cancelled', null])
     assert.deepEqual(choicesOf(decisions, permissionRecord, over), ['approve (not ready)','decline'], over);
@@ -3284,10 +3305,12 @@ test('what may be decided follows the recorded state, live work for an approval,
 });
 
 test('a decision saved under earlier access stays listed and holds its request, but needs that access to be checked', () => {
-  const {state, decisions} = openTab(store()); decide(state);
+  const tab = openDecisions(store()), {decisions} = tab; decide(tab);
   const renewed = {...ownerPermission, scope:{...ownerPermission.scope, viewer:'another-grant'}};
   assert.deepEqual(decisions.saved(renewed).map(({sameAccess}) => sameAccess), [false]);
   assert.equal(decisions.waiting(renewed, permissionRecord), true);
-  for (const elsewhere of [{...ownerPermission, task_id:'wi_' + 'f'.repeat(32)}, {...ownerPermission, scope:{...ownerPermission.scope, fleet:'other'}}])
-    assert.deepEqual(decisions.saved(elsewhere), []);
+  for (const elsewhere of [{...ownerPermission, task_id:'wi_' + 'f'.repeat(32)},
+    ...['workspace','host','fleet'].map(key => ({...ownerPermission, scope:{...ownerPermission.scope, [key]:'other'}}))]) {
+    assert.deepEqual(decisions.saved(elsewhere), []); assert.equal(decisions.waiting(elsewhere, permissionRecord), false);
+  }
 });

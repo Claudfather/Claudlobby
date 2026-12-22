@@ -95,7 +95,7 @@ export function createPermissionPanel({api, storage, onSummaryChange}) {
       paint();
       const prepared = await api.prepareAction(request);
       if (token !== epoch || context !== selected) return;
-      const retained = state.beginPrepared(selected,request,prepared);
+      const retained = decisions.begin(selected,request,prepared);
       const receipt = await decisions.send(retained, saved => api.sendAction(saved));
       if (token !== epoch || context !== selected) return;
       result(retained,receipt);

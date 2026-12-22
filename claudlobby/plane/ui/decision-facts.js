@@ -26,6 +26,12 @@ export function createDecisions(state) {
     // Decisions on this task that still wait for a receipt. One can be checked only with the access it was sent with.
     saved: context => state.pending.filter(row => onTask(row, context))
       .map(row => ({ row, sameAccess: sameAccess(row, context) })),
+    // Saves the request ID first, and throws, with nothing sent, if it cannot.
+    begin(context, request, prepared) {
+      if (sent.has(request.request_id))
+        throw new Error("This request ID was already used. Nothing was sent; check its original receipt.");
+      return state.beginPrepared(context, request, prepared);
+    },
     // The one send of a saved decision. Returns the reply for accept, or throws the error for afterSendError.
     async send(request, transport) {
       const id = request.request_id;
@@ -33,7 +39,8 @@ export function createDecisions(state) {
       sent.add(id); running.add(id);
       try { return await transport(request); } finally { running.delete(id); }
     },
-    // A receipt that does not match this request settles nothing.
+    // A receipt that does not match this request settles nothing. Throws if a settled ID cannot be cleared from
+    // storage: the decision stands, and its ID stays saved so that its receipt can be checked again.
     accept(request, receipt) {
       if (!samePermissionReceipt(request, receipt)) return facts("unknown");
       state.accept(request, receipt);

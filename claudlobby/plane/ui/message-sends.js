@@ -42,8 +42,16 @@ export function createMessageSends(state) {
     const entry = entries.get(id);
     return entry?.status === "not_sent" && !busy(id) ? entry : null;
   }
+  // What the person may do next, in order. `reachable`: the access it was sent with is available now (sameAccess).
+  function next(request, reachable) {
+    const id = request.request_id, now = status(request), free = !busy(id);
+    const check = { step: "check", ready: free && reachable };
+    if (now === "not_sent") return [{ step: "retry", ready: free }];
+    if (now !== "unknown" && now !== "sent") return [];
+    return isSaved(id) ? [check, { step: "discard", ready: free }] : now === "unknown" ? [check] : [];
+  }
   return {
-    busy, status, retryable,
+    busy, status, retryable, next,
     entry: id => entries.get(id),
     entries: () => [...entries.values()],
     // Saved before a reload: no text and no answer here, so the outcome is unknown.
@@ -89,10 +97,9 @@ export function createMessageSends(state) {
       return { reply: entry.reply, refused };
     },
 
-    // `reachable`: the access it was sent with is available now (sameAccess). By itself a page may look again only
-    // at a recorded send it still holds; an unknown one waits for a person.
-    mayCheck: (request, reachable, { automatic = false } = {}) => reachable && !busy(request.request_id)
-      && (!automatic || status(request) === "sent" && isSaved(request.request_id)),
+    // By itself a page may look again only at a recorded send; an unknown one waits for a person.
+    mayCheck: (request, reachable, { automatic = false } = {}) => (!automatic || status(request) === "sent")
+      && next(request, reachable).some(({ step, ready }) => step === "check" && ready),
     // Looks up a receipt. No receipt, or one that does not match, changes nothing and returns null.
     async check(request, transport) {
       const id = request.request_id, entry = entries.get(id);
@@ -105,14 +112,6 @@ export function createMessageSends(state) {
       } catch { return null; } finally { checking.delete(id); }
     },
 
-    // What the person may do next, in order.
-    next(request, reachable) {
-      const id = request.request_id, now = status(request), free = !busy(id);
-      const check = { step: "check", ready: free && reachable };
-      if (now === "not_sent") return [{ step: "retry", ready: free }];
-      if (now !== "unknown" && now !== "sent") return [];
-      return isSaved(id) ? [check, { step: "discard", ready: free }] : now === "unknown" ? [check] : [];
-    },
     // Stops waiting for a receipt. The outcome stays unknown, and its ID can never be used again in this tab.
     discard(request) {
       if (busy(request.request_id)) throw new Error("This request is still running.");
