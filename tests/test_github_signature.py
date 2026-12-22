@@ -352,7 +352,7 @@ def test_every_bot_gets_the_wrapper_and_tools_first_on_its_path(tmp_path, fields
     bot = BotConfig(bot_id="w1", name="Laura", expertise=["eng"], **fields)
     comp.compose_tools(bot, fleet_of(bot), make_paths(tmp_path), tmp_path)
     wrapper = (tmp_path / "tools" / "gh").read_bytes()
-    assert os.access(tmp_path / "tools" / "gh", os.X_OK) and comp.GH_WRAPPER_MARK.encode() in wrapper[:200]
+    assert os.access(tmp_path / "tools" / "gh", os.X_OK) and comp.tool_resolve.COMPOSED_MARK.encode() in wrapper[:200]
     identity = tmp_path / "tools" / comp.GITHUB_SIGNATURE_FILENAME
     assert json.loads(identity.read_text()) == {"bot": "w1", "fleet": FLEET, "name": "Laura", "role": "worker"}
     assert not os.access(identity, os.X_OK)

@@ -408,7 +408,9 @@ on its PATH, and keeps the login it would have without it (an App bot mints its 
 per call). What the bot sends with `gh` gets the mention rule: a title, a body, release notes,
 `gh api` fields and an `--input` document, read from the command, a file or standard input. A
 declared tool named `gh` or `github-signature.json` gives way to the composer's file, and
-`config validate` warns about it (`tool-shadowed`).
+`config validate` warns about it (`tool-shadowed`). Since `tools/` comes first on the PATH, a
+declared tool with the name of a program on the computer hides that program from the bot:
+`config validate` warns with the same slug and names the program.
 
 **The signature.** A pull request, issue, comment or review the bot writes with `gh`, with
 `--body`, `--body-file` or the matching `gh api` endpoints, ends in:

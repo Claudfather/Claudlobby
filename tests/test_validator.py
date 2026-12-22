@@ -1761,6 +1761,31 @@ class TestSourceGuardParity:
         assert any(f"renders '{target}'" in w for w in report.warnings)
         assert compose_tool_outputs(bot, fleet, paths, fleet_dir)[target] != "mine\n"
 
+    def test_a_tool_with_the_name_of_a_program_warns_naming_it(self, fleet_dir, tmp_path, monkeypatch):
+        """tools/ is first on every bot's PATH, so the tool runs where the program would."""
+        from claudlobby import tool_resolve
+        from claudlobby.config import ToolEntry
+
+        self._env_patch(monkeypatch)
+        programs, own = tmp_path / "programs", tmp_path / "a-bots-own-tools"
+        for folder in (programs, own):
+            folder.mkdir()
+            (folder / "zz-mine").write_text("#!/bin/sh\n")
+            (folder / "zz-mine").chmod(0o755)
+        (own / tool_resolve.SIGNATURE_FILENAME).write_text("{}\n")  # passed over
+        monkeypatch.setenv("PATH", f"{own}{os.pathsep}{programs}")
+        monkeypatch.setattr(tool_resolve, "PROGRAM_FOLDERS", "")
+        tool_dir = fleet_dir / "library" / "tools" / "mine"
+        tool_dir.mkdir(parents=True)
+        (tool_dir / "tool.yaml").write_text("type: script\n")
+        (tool_dir / "zz-mine.j2").write_text("mine\n")
+        fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
+        fleet.bots["lead"].tools = [ToolEntry(name="mine", params={})]
+        shadowed = [w for w in validate(fleet, _make_paths(fleet_dir)).warnings if "renders 'zz-mine'" in w]
+        assert len(shadowed) == 1 and f"{programs / 'zz-mine'} on this computer" in shadowed[0]
+        (programs / "zz-mine").unlink()
+        assert not any("renders 'zz-mine'" in w for w in validate(fleet, _make_paths(fleet_dir)).warnings)
+
 
 class TestMissionFileAbsolute:
     """fleet.mission_file is composed into every bot's CLAUDE.md, so an absolute

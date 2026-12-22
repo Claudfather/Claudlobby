@@ -189,7 +189,7 @@ WARNING_CATEGORIES: dict[str, str] = {
     "checkin-role": "the checkin protocol is declared on a bot that is not a leaf manager",
     "topology": "reports_to, manages or a team member names a bot this fleet does not have",
     "name-collision": "a bot name is also used by another fleet on this host",
-    "tool-shadowed": "a declared tool renders a file the composer writes into every bot's tools/, so it is not installed",
+    "tool-shadowed": "a declared tool renders a file the composer writes into every bot's tools/, or has the name of a program on this computer, which it hides",
     # shared-config isolation (#1665 Layer 0b)
     "isolation-env-read": "a bot with shared-config isolation on is told to read ~/.env itself, a read its own rules deny",
     "isolation-gap": "a bot's shared-config isolation rules fall short of the host roster",
@@ -1178,13 +1178,22 @@ def _validate_bots(
             else:
                 tool_targets[target] = tool_entry.name
             # Every bot gets these from the composer, which writes over a declared
-            # tool of the same name.
+            # tool of the same name. tools/ comes first on every bot's PATH, so a
+            # tool with a program's name runs in its place.
             if target in ("gh", GITHUB_SIGNATURE_FILENAME):
                 report.warn(
                     "tool-shadowed",
                     f"bot '{bot_name}': tool '{tool_entry.name}' renders '{target}', which "
                     f"the composer writes into every bot's tools/, so the tool is not "
                     "installed — rename it"
+                )
+            elif hidden := tool_resolve.installed_program(target):
+                report.warn(
+                    "tool-shadowed",
+                    f"bot '{bot_name}': tool '{tool_entry.name}' renders '{target}', the name "
+                    f"of {hidden} on this computer; tools/ comes first on the bot's PATH, so "
+                    f"the bot runs the tool where it would run {hidden} — rename it unless "
+                    "that is meant"
                 )
             for var in manifest.get("env") or []:
                 if not _env_has_value(effective_env, var):

@@ -85,10 +85,6 @@ _BLESSED_RAW_READS = {
     # grant/integration frontmatter reads feed the grant choke; template / prose /
     # runtime-state reads are exempt-as-code (tool .j2 → #703) or non-source.
     ("composer.py", "frag_path.read_text()"),
-    # The first 200 bytes of a gh on PATH, to pass over a bot's composed wrapper
-    # when the composer bakes the real gh's path: a program, not fleet source.
-    ("composer.py", "open(path,'rb')"),
-    ("composer.py", "f.read(200)"),
     ("composer.py", "json.loads(frag_path.read_text())"),
     ("composer.py", "template_path.read_text()"),
     ("composer.py", "charter.read_text()"),

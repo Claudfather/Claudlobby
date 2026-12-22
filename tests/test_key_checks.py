@@ -23,10 +23,11 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import key_checks as kc
-from claudlobby.composer import _GH_APP_SHIM
+from claudlobby import composer, tool_resolve
 from claudlobby.config import (BotConfig, FleetConfig, FleetPulseConfig, GitProject,
                                GithubAppConfig, TelegramConfig)
 from tests.fixtures.fake_provider import Estate, Fake, decl, endpoints, fake, table  # noqa: F401
+from tests.conftest import make_paths
 
 MARK = "LEAKMARK7f3a9c"
 PAT = f"ghp_{MARK}000000000000000000"
@@ -508,7 +509,12 @@ class TestGhSignIn:
         or a gh profile only in the caller's shell, and a bot's own tools/gh first on
         PATH, are not the computer's sign-in, and none of them reaches GitHub."""
         tools = tmp_path / "a-fleet-kept-anywhere/runtime/bots/manager/tools"
-        wrapper = "\n".join([*_GH_APP_SHIM.splitlines()[:2], "echo ghs_the_bots_own_login"])
+        # The bot's composed wrapper, made to answer with the bot's login if it ran.
+        bot = BotConfig(bot_id="manager", name="manager", expertise=["eng"])
+        composed = composer.compose_tool_outputs(
+            bot, FleetConfig(name="f", service_prefix="p", manager="manager", bots={"manager": bot}),
+            make_paths(tmp_path), tmp_path)["gh"].splitlines()
+        wrapper = "\n".join([*composed[:2], "echo ghs_the_bots_own_login", "exit 0", *composed[2:]])
         installed = tmp_path / "an-unusual-folder"
         shell = "$GH_CONFIG_DIR$GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN"
         for folder, text in ((tools, wrapper), (installed, (
@@ -535,7 +541,7 @@ def test_without_gh_no_sign_in_is_checked_and_the_keys_still_are(estate, fake, t
     nowhere = tmp_path / "no-gh"
     nowhere.mkdir()
     monkeypatch.setenv("PATH", str(nowhere))
-    monkeypatch.setattr(kc, "_SEARCH_PATH", str(nowhere))
+    monkeypatch.setattr(tool_resolve, "PROGRAM_FOLDERS", str(nowhere))
     fake.on("GET", r"/gh/user/repos\?per_page=1", body=[{"id": 1}])
     estate.add("manager", GITHUB, projects=[GitProject("site", github="acme/site")],
                levels={"GITHUB_PAT": (PAT, "fleet")})

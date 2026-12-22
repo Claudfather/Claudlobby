@@ -65,7 +65,7 @@ claudlobby/
   boot.py             — BootPolicy: the boot admission/readiness policy (#1573) defined once, from the package `host.boot` section, and rendered into every bot's `bot.conf`
   supervision.py      — `SupervisionSpec` behind both unit renderers (#1573): the one place `bot`/`fleet`/`paths` are read to build a supervision spec, pinned by a round-trip test that parses each rendered unit back and asserts it equals the spec that built it
   mcp_resolve.py      — MCP fragment ${VAR} env-var / instance resolution (shared by composer + validator)
-  tool_resolve.py     — Library tools manifest/template/param resolution (shared by composer + validator)
+  tool_resolve.py     — Library tools manifest/template/param resolution (shared by composer + validator), and `installed_program`: the program installed on this computer under a name, past a bot's own tools/ (the composer's gh, key_checks' sign-in check, the validator's `tool-shadowed`)
   loader.py           — Library file loading, frontmatter parsing, heading demotion
   validator.py        — Fleet validation (env vars, MCP refs, scope checks)
   skill_refs.py       — Backs a `generate`-time warning: scans composable `library/` content for backtick `` `/name` `` skill references that don't resolve to an invokable skill (#1253)

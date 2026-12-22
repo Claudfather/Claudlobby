@@ -3,7 +3,7 @@
 A pull request, issue, comment or review a bot writes with `gh`, with `--body`, `--body-file` or the matching `gh api` endpoints, now ends in its name and role (`— Laura, reviewer`) and a hidden random ID. The Plane records each post under that ID before it is sent (the bot, its open tasks, the repository, the kind and the time, never the text) and its link afterwards; `claudlobby event show ev_…` with the ID's digits reads the record. An edit keeps the first author's signature. It is a label, not cryptographic proof.
 
 - A new optional line on a bot, `role: reviewer`, sets the role. Without it a bot signs as "manager" or "worker".
-- Every bot gets the composed `tools/gh` wrapper, with `tools/` first on its PATH, not only App bots. Each call keeps the login it used before. A declared tool named `gh` or `github-signature.json` gives way to the composer's file, and `config validate` warns about it (`tool-shadowed`).
+- Every bot gets the composed `tools/gh` wrapper, with `tools/` first on its PATH, not only App bots. Each call keeps the login it used before. A declared tool named `gh` or `github-signature.json` gives way to the composer's file, and `config validate` warns about it (`tool-shadowed`). A declared tool with the name of a program on the computer now hides it, and `config validate` warns with the same slug, naming the program.
 - The wrapper never stops a post. What it cannot read (`--fill`, an editor, `--edit-last`, a GraphQL post) goes out as typed, and what it cannot sign goes out unsigned, with one line for the bot and the reason in `github_post_sent`.
 - Posts made with the GitHub server's tools are not signed yet: the attribution guardrail asks for the `[name]` prefix only there.
 
