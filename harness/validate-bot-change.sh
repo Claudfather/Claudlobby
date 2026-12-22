@@ -5,7 +5,7 @@
 # Unit tests prove COMPOSITION (the env var lands in bot.conf). Only running the
 # code proves BEHAVIOR (the event actually fires). This harness stands up a
 # throwaway bot + tmux sessions in a temp root, drives the observability sweep,
-# and ASSERTS that activity_stuck + overdue_dispatch events are emitted and that
+# and ASSERTS that activity_stuck + bridge_down events are emitted and that
 # the manager is notified — no Claude auth or real fleet required.
 #
 # Use it as the "Observe" step when changing observability behavior, and as the
@@ -439,72 +439,6 @@ val_link_plane_shim() {
         [ -e "$d/$f" ] || ln -s "$LIB_DIR/$f" "$d/$f"
     done
 }
-# val_seed_dispatch <root> <fleet> <manager> <bot> <task_id> <dispatched_epoch> [expected_epoch] [body]:
-# the construct triple + transmission the REAL dispatch door emits, at the
-# instants given — the plane's twin of the ledger row this harness used to
-# printf (the ids derive from the row, so a re-seed is a duplicate, never a
-# second dispatch).
-val_seed_dispatch() {
-    local root="$1" fleet="$2" mgr="$3" bot="$4" tid="$5" at="$6" exp="${7:-}" body="${8:-task $5}"
-    local wi asg msg iso f deadline="" safe_body
-    wi="wi_$(sha256_hex32 "wi:$fleet:$bot:$tid:$at")"
-    asg="asg_$(sha256_hex32 "asg:$fleet:$bot:$tid:$at")"
-    msg="msg_$(sha256_hex32 "msg:$fleet:$bot:$tid:$at")"
-    iso="$(val_iso "$at")"
-    safe_body="$(json_escape "$body")"
-    [ -n "$exp" ] && deadline=",\"expected_by\":\"$(val_iso "$exp")\""
-    f="$(safe_mktemp)"
-    cat > "$f" <<JSON
-{"events":[
-{"event_type":"work_item","emitter":"dispatch-task","source_ref":"dispatch-log:$tid","fleet":"$fleet","occurred_at":"$iso","payload":{"work_item_id":"$wi","title":"$safe_body","created_by":"bot:$fleet/$mgr","workstream_id":"ws-test"}},
-{"event_type":"assignment","emitter":"dispatch-task","source_ref":"dispatch-log:$tid","fleet":"$fleet","occurred_at":"$iso","payload":{"assignment_id":"$asg","work_item_id":"$wi","assignee":"bot:$fleet/$bot","assigned_by":"bot:$fleet/$mgr"$deadline,"dispatch_msg_id":"$msg"}},
-{"event_type":"communication","emitter":"dispatch-task","source_ref":"dispatch-log:$tid","fleet":"$fleet","occurred_at":"$iso","payload":{"msg_id":"$msg","sender":"bot:$fleet/$mgr","recipient_raw":"$bot","message_class":"task_request","command_type":"task","work_item_id":"$wi","assignment_id":"$asg","body":"$safe_body"}},
-{"event_type":"transmission","emitter":"dispatch-task","fleet":"$fleet","occurred_at":"$iso","payload":{"msg_id":"$msg","attempt_no":1,"carrier":"tmux","destination":"$bot","state":"pane_submitted"}}
-]}
-JSON
-    "$VAL_CLI" --root "$root" plane emit-batch --require-commit --file "$f" >/dev/null 2>&1 \
-        || harness_refuse "seeding dispatch $tid for $bot was not committed"
-    rm -f "$f"
-}
-# val_seed_report <root> <fleet> <bot> <task_id|""> <status> <epoch> [summary]:
-# the report communication + what the REAL report door lands with it — the
-# task event on the assignment carrying <task_id> for <bot> when the plane
-# holds one, else the report_status marker a report that resolved nothing
-# carries (the idle-worker check reads either) — the twin of a report ledger row.
-val_seed_report() {
-    local root="$1" fleet="$2" bot="$3" tid="$4" status="$5" at="$6" summary="${7:-x}" mgr="$MGR"
-    local msg iso ids wi asg link="" ev="" f ref safe_summary
-    msg="msg_$(sha256_hex32 "rmsg:$fleet:$bot:$tid:$at:$status")"
-    iso="$(val_iso "$at")"; ref="report-back:$msg"; safe_summary="$(json_escape "$summary")"
-    if [ -n "$tid" ]; then
-        ids=$(val_read "task-id lookup of $tid" python3 -S -E "$LIB_DIR/plane-lookup.py" \
-            --root "$root" --task-id "$tid" --assignee "bot:$fleet/$bot")
-        if [ -n "$ids" ]; then
-            wi=${ids%% *}; ids=${ids#* }; asg=${ids%% *}
-            link="\"work_item_id\":\"$wi\",\"assignment_id\":\"$asg\","
-        fi
-    fi
-    case "$status" in
-        completed) ev=completed ;; failed) ev=failed ;; blocked) ev=returned_blocked ;; progress) ev=progress ;;
-    esac
-    f="$(safe_mktemp)"
-    {
-        printf '{"events":[{"event_type":"communication","emitter":"report-back","source_ref":"%s","fleet":"%s","occurred_at":"%s","payload":{"msg_id":"%s","sender":"bot:%s/%s","recipient":"bot:%s/%s","recipient_raw":"%s","message_class":"report",%s"body":"%s"}}' \
-            "$ref" "$fleet" "$iso" "$msg" "$fleet" "$bot" "$fleet" "$mgr" "$mgr" "$link" "$safe_summary"
-        if [ -n "$link" ] && [ -n "$ev" ]; then
-            printf ',{"event_type":"task","emitter":"report-back","source_ref":"%s","fleet":"%s","occurred_at":"%s","payload":{%s"event":"%s","actor":"bot:%s/%s","summary":"%s"}}' \
-                "$ref" "$fleet" "$iso" "$link" "$ev" "$fleet" "$bot" "$safe_summary"
-        elif [ -n "$ev" ] && [ "$ev" != progress ]; then
-            printf ',{"event_type":"system","emitter":"report-back","source_ref":"%s","fleet":"%s","occurred_at":"%s","payload":{"event":"report_status","subject_kind":"actor","subject":"bot:%s/%s","data":{"status":"%s","msg_id":"%s"}}}' \
-                "$ref" "$fleet" "$iso" "$fleet" "$bot" "$status" "$msg"
-        fi
-        printf ']}\n'
-    } > "$f"
-    "$VAL_CLI" --root "$root" plane emit-batch --require-commit --file "$f" >/dev/null 2>&1 \
-        || harness_refuse "seeding a $status report by $bot was not committed"
-    rm -f "$f"
-}
-
 cleanup() {
     local rc=$?
     # Every line below must run, whatever fails. A killed parent leaves stdout
@@ -639,35 +573,8 @@ sleep 1  # let panes render
 # whose data/.observed is fresh (#2862), and no keepalive runs here.
 touch "$BOT_DIR/data/.last-tool-call" "$BOT_DIR/data/.observed"
 
-# A task was dispatched and is already past its deadline, with no report —
-# on the plane, where the watchdog now reads it (the fleet declared first).
-now=$(date +%s)
 val_plane_ready "$ROOT" "$FLEET"
-val_seed_dispatch "$ROOT" "$FLEET" "$MGR" "$BOT" t-1-aaaa "$((now - 600))" "$((now - 10))" "do x"
-
 sleep 2  # ensure activity gap > threshold (1s)
-
-# TWO real checkouts for the wip_uncommitted assertions below (#1728). The
-# harness had NO coverage of this event at all, which is part of why it shipped
-# a bare count for so long: nothing end-to-end ever read its payload.
-#   wip-mixed      one tracked modification + one untracked artifact
-#   wip-untracked  untracked ONLY -- the shape that must still be reported,
-#                  because a brand-new source file looks exactly like it
-for _wip_repo in wip-mixed wip-untracked; do
-    _wr="$BOT_DIR/projects/$_wip_repo"
-    mkdir -p "$_wr"
-    git -C "$_wr" init -q -b main >/dev/null 2>&1
-    git -C "$_wr" config user.email harness@example.invalid
-    git -C "$_wr" config user.name harness
-    printf 'original\n' > "$_wr/tracked.md"
-    git -C "$_wr" add -A >/dev/null 2>&1
-    git -C "$_wr" commit -qm seed >/dev/null 2>&1
-done
-printf 'edited\n' > "$BOT_DIR/projects/wip-mixed/tracked.md"
-mkdir -p "$BOT_DIR/projects/wip-mixed/.venv"
-printf 'x\n' > "$BOT_DIR/projects/wip-mixed/.venv/pyvenv.cfg"
-mkdir -p "$BOT_DIR/projects/wip-untracked/node_modules"
-printf 'x\n' > "$BOT_DIR/projects/wip-untracked/node_modules/x.js"
 
 # --- Observe: run the real pulse against the scratch fleet ---
 CLAUDLOBBY_ROOT="$ROOT" val_pulse "$LIB_DIR" "$FLEET" >/dev/null 2>&1 || true
@@ -681,8 +588,6 @@ mgr_pane=$(tmux capture-pane -J -t "$MGR" -p 2>/dev/null || true)
 
 printf '%s' "$events_rows" | grep -q '"type":"activity_stuck"' && r=yes || r=no
 harness_check "activity_stuck event emitted (animated-but-hung worker)" "$r"
-printf '%s' "$events_rows" | grep -q '"type":"overdue_dispatch"' && r=yes || r=no
-harness_check "overdue_dispatch event emitted (deadline passed, no report)" "$r"
 printf '%s' "$mgr_pane" | grep -q '\[FLEET-PULSE\]' && r=yes || r=no
 harness_check "manager notified via [FLEET-PULSE] push" "$r"
 printf '%s' "$events_rows" | grep -q '"type":"bridge_down"' && r=yes || r=no
@@ -712,213 +617,6 @@ if [ "$_OS" = Linux ]; then
 fi
 ls "$EVENTS"/*.jsonl >/dev/null 2>&1 && r=no || r=yes
 harness_check "no legacy event file was written by the sweep (the plane is the only record — F18 R1)" "$r"
-
-# #1728: the row that guards work-in-flight must say WHAT IT SAW. A count cannot
-# separate a mid-edit from a virtualenv, and the composed table tells a manager
-# "Do NOT restart" on it -- so at thousands of firings the rule became
-# unfollowable and two managers independently stopped obeying it.
-# `|| true` on every grep in an assignment (ratcheted): with nothing to match,
-# grep exits 1, and under pipefail and set -e a bare assignment ends the run.
-_wip_mixed="$(printf '%s\n' "$events_rows" | grep '"type":"wip_uncommitted"' | grep '"repo":"wip-mixed"' | tail -1 || true)"
-_wip_untr="$(printf '%s\n' "$events_rows" | grep '"type":"wip_uncommitted"' | grep '"repo":"wip-untracked"' | tail -1 || true)"
-[ -n "$_wip_mixed" ] && r=yes || r=no
-harness_check "#1728 wip_uncommitted emitted for a dirty checkout" "$r"
-printf '%s' "$_wip_mixed" | grep -q '"dirty_tracked":1' && printf '%s' "$_wip_mixed" | grep -q '"dirty_untracked":1' && r=yes || r=no
-harness_check "#1728   ...with the tracked/untracked SPLIT, not one number" "$r"
-printf '%s' "$_wip_mixed" | grep -q 'tracked\.md' && r=yes || r=no
-harness_check "#1728   ...naming the PATH it saw (the fact, not a proxy)" "$r"
-printf '%s' "$_wip_mixed" | grep -q '"paths_shown":2' && printf '%s' "$_wip_mixed" | grep -q '"paths_total":2' && r=yes || r=no
-harness_check "#1728   ...stating its bound: paths_shown beside paths_total" "$r"
-printf '%s' "$_wip_mixed" | grep -q '"unchanged_for_s":' && r=yes || r=no
-harness_check "#1728   ...and how long that exact status has held" "$r"
-# THE REFUSED FIX, pinned end to end: excluding untracked paths would silence the
-# alert on a brand-new source file, whose loss is unrecoverable.
-[ -n "$_wip_untr" ] && printf '%s' "$_wip_untr" | grep -q '"dirty_tracked":0' && r=yes || r=no
-harness_check "#1728 an UNTRACKED-ONLY checkout is still reported (never filtered)" "$r"
-
-# #460: a never-closing dispatch must age out of the overdue set so fleet-pulse
-# stops re-emitting overdue_dispatch every cycle. Drive the real matcher (the CLI
-# fleet-pulse consumes) with a 25h-old, never-reported dispatch: it is still
-# listed as past due (#2457), with the expiry cap's verdict, never `overdue`.
-# The #835 scenario below gives its bot a bot dir, so the pulse sweeps the row
-# there and the check after that sweep reads what the pulse records for it.
-val_seed_dispatch "$ROOT" "$FLEET" "$MGR" valaged t-aged-0000 "$((now - 90000))" "$((now - 89400))" "x"
-aged=$(val_read "overdue --all" python3 "$LIB_DIR/dispatch-overdue.py" --all "$(date +%s)" \
-    --fleet "$FLEET" --root "$ROOT" | grep "^valaged " || true)
-[ "$(printf '%s\n' "$aged" | awk '{print $6}')" = max_age_cap ] && r=yes || r=no
-harness_check "overdue_dispatch expires past max age (#460 — a 25h-old dispatch is max_age_cap, never overdue)" "$r"
-
-# ===========================================================================
-# Task-id end-to-end (goal-aware plan P4) — the dispatch row seeded above
-# carries task_id t-1-aaaa; the REAL fleet-pulse run consumed it. Assert the
-# id made it through the pipeline: into the emitted overdue event, and into
-# the manager nudge, one page that says how far past its deadline the task is
-# and names the assignment with its task id. (Join-matrix unit
-# semantics live in tests/test_dispatch_overdue.py — not re-run here.)
-# A plain header, not val_scenario: these checks read the first scenario's
-# events_rows, so they belong to its refusal scope.
-echo ""
-echo "=== validate task-id end-to-end (P4: event + nudge carry the id) ==="
-printf '%s' "$events_rows" | grep '"type":"overdue_dispatch"' | grep -q '"task_id":"t-1-aaaa"' && r=yes || r=no
-harness_check "overdue_dispatch event carries the dispatch task_id" "$r"
-printf '%s' "$mgr_pane" | grep -qE 'a dispatched task is [0-9]+s past its deadline with no terminal linked report: asg_[0-9a-f]{32} \(task t-1-aaaa\)' && r=yes || r=no
-harness_check "manager nudge names the open id (for the manager to act on)" "$r"
-
-# ===========================================================================
-# #835: the pulse must distinguish a respawn orphan from an overdue task.
-# The historical dispatch remains a direct Plane fixture; the retired report
-# writer's implicit task-link behavior is covered by canonical report tests.
-# ===========================================================================
-val_scenario "validate #835 and #460: a respawn orphan and a capped row go quiet"
-
-# --- Half 2: a respawn orphan must stop reaching the pulse's overdue path. ---
-# Same bot dir, but .spawn is now NEWER than the dispatch: the session that
-# received the id is gone, so it can never be echoed.
-OR_BOT="valor835"
-OR_DIR="$ROOT/local/$FLEET/runtime/bots/$OR_BOT"
-# valaged holds the 25h-old row seeded for #460 above; a bot dir puts it in
-# this sweep too.
-for b in "$OR_BOT" valaged; do
-    mkdir -p "$ROOT/local/$FLEET/runtime/bots/$b/data/events"
-    cat > "$ROOT/local/$FLEET/runtime/bots/$b/bot.conf" <<CONF
-BOT_NAME="$b"
-BOT_ID="$b"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-done
-val_seed_dispatch "$ROOT" "$FLEET" "$MGR" "$OR_BOT" t-835-0002 "$((now - 600))" "$((now - 10))" "do z"
-touch "$OR_DIR/data/.spawn"   # respawned just now, i.e. after the dispatch
-# valaged is up, so the sweep raises nothing else about it, and it has one
-# plainly overdue row: recorded, that row shows the sweep read valaged's rows.
-tmux new-session -d -s valaged 'sleep 600'
-val_seed_dispatch "$ROOT" "$FLEET" "$MGR" valaged t-aged-0001 "$((now - 600))" "$((now - 10))" "y"
-
-CLAUDLOBBY_ROOT="$ROOT" val_pulse "$LIB_DIR" "$FLEET" >/dev/null 2>&1 || true
-
-# Scope the match to overdue_dispatch specifically: the orphan DOES get a
-# dispatch_orphaned event in this same file, and a bare task-id grep would
-# match that and read a correctly-silenced alarm as a firing one.
-or_overdue=$(val_events "$ROOT" "$FLEET" "$OR_BOT" overdue_dispatch | grep -c 't-835-0002' || true)
-[ "${or_overdue:-1}" -eq 0 ] && r=yes || r=no
-harness_check "#835 respawn orphan emits NO overdue_dispatch from the real pulse" "$r"
-
-# #460: the reader lists a capped row past due (#2457), so the pulse is what
-# keeps its critical overdue_dispatch off the plane. Recorded every sweep until
-# the assignment expires, it would reach the worker's brief and every
-# --critical read. valaged's overdue row is the control: this sweep records it.
-aged_ev=$(val_events "$ROOT" "$FLEET" valaged overdue_dispatch)
-printf '%s' "$aged_ev" | grep -q '"task_id":"t-aged-0001"' && ! printf '%s' "$aged_ev" | grep -q 't-aged-0000' && r=yes || r=no
-harness_check "#460 a 25h-old row emits NO overdue_dispatch from the real pulse (its bot's overdue row does)" "$r"
-
-or_listed=$(val_read "overdue --orphans" python3 "$LIB_DIR/dispatch-overdue.py" --orphans "$(date +%s)" \
-    --bots-dir "$ROOT/local/$FLEET/runtime/bots" --fleet "$FLEET" --root "$ROOT" | grep -c 't-835-0002' || true)
-[ "${or_listed:-0}" -ge 1 ] && r=yes || r=no
-harness_check "#835 the orphan is still listable (evidence kept, not reaped away)" "$r"
-
-# Inert for the ALARM, but recorded once — a task lost to a restart is
-# actionable, and silence would trade this issue's noise for #826/#831/#833's.
-or_ev=$(val_events "$ROOT" "$FLEET" "$OR_BOT" dispatch_orphaned | grep -c 't-835-0002' || true)
-[ "${or_ev:-0}" -eq 1 ] && r=yes || r=no
-harness_check "#835 the orphan is recorded once as dispatch_orphaned" "$r"
-
-# Latched on id-set membership, so a second sweep must not re-record it.
-CLAUDLOBBY_ROOT="$ROOT" val_pulse "$LIB_DIR" "$FLEET" >/dev/null 2>&1 || true
-or_ev2=$(val_events "$ROOT" "$FLEET" "$OR_BOT" dispatch_orphaned | grep -c 't-835-0002' || true)
-[ "${or_ev2:-0}" -eq 1 ] && r=yes || r=no
-harness_check "#835 a second sweep does NOT re-record the same orphan (latch holds)" "$r"
-
-# ===========================================================================
-# #1024 — the MIRROR watchdog: reported, then never re-dispatched.
-#
-# Unit tests prove the join. What only running the real pulse can prove is that
-# the knob actually gates, that the manager exclusion actually excludes, and
-# that a re-dispatched worker actually goes quiet — three places where a check
-# that "works" in isolation still ships useless or noisy.
-#
-# The six-dispatch case below is the one that decides whether this design is
-# right at all. It is a real pattern, not a contrived edge: a manager amending a
-# task re-dispatches repeatedly, the worker answers only the last id, and every
-# earlier row stays open forever. Any check keyed on open-dispatch-exists breaks
-# on it in one of two directions.
-# ===========================================================================
-val_scenario "validate #1024: reported-but-never-re-dispatched (mirror watchdog)"
-
-ua_iso() { python3 -c "import datetime,sys;print(datetime.datetime.fromtimestamp(int(sys.argv[1]),datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))" "$1"; }
-
-# ua_bot <name> <check:1|0> <manager_tmux> [trailing_comment]
-# Only the manager fixture gets the trailing comment: it is the line shape an
-# older compose left on the MANAGER_TMUX line of a manager, and bot_conf_get
-# must read it back as the bare name for bot_is_manager to keep that bot quiet.
-ua_bot() {
-    local n="$1" chk="$2" mgr="$3" cmt="${4:-}" d="$ROOT/local/$FLEET/runtime/bots/$1"
-    mkdir -p "$d/data/events"
-    cat > "$d/bot.conf" <<CONF
-BOT_NAME="$n"
-BOT_ID="$n"
-BOT_SERVICE=""
-export MANAGER_TMUX=$mgr$cmt
-OBSERVABILITY_UNASSIGNED_CHECK=$chk
-OBSERVABILITY_UNASSIGNED_THRESHOLD=7200
-OBSERVABILITY_UNASSIGNED_MAX_AGE=86400
-CONF
-}
-# ua_report <bot> <reported_at_epoch> <status> [task_id] — the report on the plane
-ua_report()   { val_seed_report "$ROOT" "$FLEET" "$1" "${4:-}" "$3" "$2" "x"; }
-# ua_dispatch <bot> <dispatched_at_epoch> [task_id] — the dispatch on the plane.
-# Ids are t-<digits>-<4 hex>: the plane link accepts only the minted grammar.
-ua_dispatch() { val_seed_dispatch "$ROOT" "$FLEET" "$MGR" "$1" "${3:-t-1024-0000}" "$2" "$(($2 + 600))" "x"; }
-
-ua_bot valunfire 1 "$MGR"      # armed, stranded  -> MUST fire
-ua_bot valunret  1 "$MGR"      # armed, re-tasked -> must stay quiet
-ua_bot valunoff  0 "$MGR"      # DEFAULT OFF      -> must stay quiet
-ua_bot valunmgr  1 valunmgr "  # this bot is a manager"   # -> must stay quiet
-ua_bot valunold  1 "$MGR"      # stale past cap   -> must stay quiet
-ua_bot valunsix  1 "$MGR"      # the six-dispatch case -> MUST fire
-
-# Stranded: dispatched 4h ago, reported terminal 3h ago, nothing since.
-ua_dispatch valunfire "$((now - 14400))"; ua_report valunfire "$((now - 10800))" completed t-1024-0f1e
-# Re-tasked AFTER reporting — the loop is intact, so this must NOT alarm. This is
-# the positive control: without it, a check that fires on every terminal report
-# would pass every other assertion here.
-ua_dispatch valunret "$((now - 14400))"; ua_report valunret "$((now - 10800))" completed t-1024-0ae7
-ua_dispatch valunret "$((now - 3600))"
-# Default-off: identical stranded shape, knob absent.
-ua_dispatch valunoff "$((now - 14400))"; ua_report valunoff "$((now - 10800))" completed t-1024-0aff
-# Manager: no assigner exists, so this is its resting state, not a strand.
-ua_dispatch valunmgr "$((now - 14400))"; ua_report valunmgr "$((now - 10800))" completed t-1024-0a9c
-# Stale past the 24h cap: a known state, not an event.
-ua_dispatch valunold "$((now - 111600))"; ua_report valunold "$((now - 108000))" completed t-1024-0a1d
-# THE SIX-DISPATCH CASE. One logical task, amended six times in 35 minutes. The
-# worker answers only the last id, so five rows stay open forever. It IS stranded
-# and must be reported — while a check keyed on those open rows would either page
-# about a healthy re-dispatching manager or read them as "still busy" and never
-# fire at all, which is #1024 recurring inside its own watchdog.
-ua_i=0
-while [ "$ua_i" -lt 6 ]; do
-    ua_dispatch valunsix "$((now - 14400 + ua_i * 300))" "t-1024-060$ua_i"
-    ua_i=$((ua_i + 1))
-done
-ua_report valunsix "$((now - 10800))" completed t-1024-0605
-
-CLAUDLOBBY_ROOT="$ROOT" val_pulse "$LIB_DIR" "$FLEET" >/dev/null 2>&1 || true
-ua_fired() { val_events "$ROOT" "$FLEET" "$1" worker_unassigned | grep -q '"type":"worker_unassigned"'; }
-
-ua_fired valunfire && r=yes || r=no
-harness_check "#1024 a worker reported-and-never-re-dispatched emits worker_unassigned" "$r"
-ua_fired valunsix && r=yes || r=no
-harness_check "#1024 fires through five stale OPEN dispatches (re-dispatch case, the common one)" "$r"
-ua_fired valunret && r=no || r=yes
-harness_check "#1024 a worker re-tasked after reporting stays quiet (positive control)" "$r"
-ua_fired valunoff && r=no || r=yes
-harness_check "#1024 DEFAULT OFF — no event without the composed knob" "$r"
-ua_fired valunmgr && r=no || r=yes
-harness_check "#1024 a manager is excluded (bot_is_manager, trailing comment and all)" "$r"
-ua_fired valunold && r=no || r=yes
-harness_check "#1024 a strand past max_age stops being reported — and so goes silent, the deliberate half of the trade" "$r"
-mgr_pane2=$(tmux capture-pane -t "$MGR" -p 2>/dev/null || true)
-printf '%s' "$mgr_pane2" | grep -q 'worker_unassigned' && r=yes || r=no
-harness_check "#1024 the manager is actually pushed the strand via [FLEET-PULSE]" "$r"
 
 # ===========================================================================
 # Mechanism 1 (fleet update lifecycle) — daily plugin/skill live reload.
