@@ -35,30 +35,9 @@ visible rather than merely documented.
 
 **Backout limitation:** the current Git updater refuses removal of an already declared native unit. Setting `enroll: false` alone does not stop an installed timer. Keep its original configuration and use an explicitly reviewed operator stop until unit removal is supported; do not treat a refused update as a completed backout.
 
-**If you arm this once the engine carries `sync --check`, read the first few
-`vault.state` samples yourself and confirm they carry the verdict you expect
-before trusting the quiet.** That is the whole ask; the rest of this block is why.
-
-**The rehearsal has never run the state you will be in.** All five scenarios in
-`harness/rehearse-vault-sync.sh` drive a stub whose `--check` arm exits 2
-unconditionally, so **every** scenario runs with `state=unknown` and **none has
-ever seen an rc-0 verdict**. That was harmless while no engine had the flag. It
-stops being harmless the moment the engine carrying `sync --check` is pulled here
-(see the note under *When an ALERT fires*): `state=clean` then becomes what this
-job runs in every day, and it is the single state the end-to-end harness has
-never exercised.
-
-Nothing is known to be wrong on that path, and here is exactly how much is
-known: **one** unit test reaches it —
-`test_a_check_verdict_is_recorded_when_the_engine_has_one` in
-`tests/test_vault_sync.py` — which drives the real script with a real verdict
-envelope and asserts the log records `state=clean`. That is the branch being
-*reached*, not evidence that the plane sample or the paging behave correctly
-under it. (Saying "it is covered by unit tests" would be the same overstatement
-this file just finished removing one paragraph above.) What is missing is the
-end-to-end evidence, and for a dormant job whose case for arming rests on that
-harness, the person arming it should be the one told so rather than a reviewer
-who read the stub.
+When you arm the job, compare the first few `vault.state` samples with
+`claudron sync --check --vault <path>` on the installed engine. The
+[offline rehearsal](#rehearsing-it) supplies the engine responses itself.
 
 ## Cadence
 
@@ -77,7 +56,7 @@ Metric samples per vault (subject `vault:<name>`):
 | `vault.state` | Claudron's `sync --check` verdict, or **`unknown`** when the installed engine has no such flag |
 | `vault.ahead` / `vault.behind` / `vault.uncommitted` | from the `sync --check` output, read before the sync, when it carries them |
 
-Plus one `vault_sync` system event on any failure, carrying the exit code. The engine's own refusal text can name files, so it stays out of the event, the log line and the alert; running the same sync by hand, as step 1 below says, shows it.
+Each new failure state also produces a `vault_sync` system event with the exit code. The engine's own refusal text can name files, so it stays out of the event, the log line and the alert; running the same sync by hand, as step 1 below says, shows it.
 
 **`unknown` is a real answer, not a gap.** Until Claudron's health door ships,
 the job records `unknown` rather than inventing a state. A fabricated `clean`
@@ -106,13 +85,12 @@ a conflict
    side-branch clone are Claudron's `sync` to abort or refuse; a stale lock is
    its lock handling. This job reports them.
 
-**You will get exactly one page per change in whether the sync SUCCEEDED.** A
-still-wedged vault on the next tick says nothing — the arm is the transition, not
-a clock, because paging every 15 minutes about a still-true condition is how an
-operator learns to mute the channel. Recovery produces exactly one NOTICE.
+The first failed sync sends an alert. While sync keeps failing, a change
+in the pre-sync health verdict sends another alert. Identical failures
+stay quiet. The first successful sync after a failure sends one recovery
+notice.
 
-**What does NOT page, stated because an earlier draft of the line above promised
-more than the job delivers.** The debounce marker holds `ok` when the sync
+The debounce marker holds `ok` when the sync
 succeeded and `bad:<health-verdict>` when it did not, so the health verdict is
 part of the compared state *only while the sync is failing*. A verdict that
 changes while the sync keeps succeeding — `clean` → `unknown` because
@@ -164,8 +142,15 @@ does it fail" — the denominator the hook-only path never had.
 
 ## Rehearsing it
 
-`bash harness/rehearse-vault-sync.sh` drives the real job through clean → wedged →
-still-wedged → recovered against a real plane in a throwaway root, with a
-stubbed engine and a fake escalation chat. It carries a positive control: a
-*changed* failure state must page again, or the debounce is muting rather than
-debouncing.
+From a development checkout with tmux installed, run
+
+```bash
+python3 bin/test-local.py -m harness tests/test_vault_sync.py
+```
+
+The test runs the scheduled job in a disposable root with a private Plane
+and two real tmux manager sessions. A stub supplies the Claudron responses.
+It checks a clean run, a stopped rebase, repeat suppression, recovery and a
+change from an unavailable check to a clean verdict while sync still fails.
+It checks which manager receives each alert with and without a declared
+recipient. No live vault or external chat is required.
