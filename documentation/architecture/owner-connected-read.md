@@ -176,7 +176,7 @@ SSH route). It is admitted by the
 connected session alone, checked before and after, and it writes nothing. It
 answers
 
-`{"version":1,"revision":<installed source revision>,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked","link":"available"|"not_here"},"team":{"state":"none","start":{"state":"none"}},"teams":<count>,"bots":[],"helper":{"state":"asleep"|"later"}}`
+`{"version":1,"revision":<installed source revision>,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked"|"unknown","link":"available"|"not_here"},"team":{"state":"none","start":{"state":"none"}},"teams":<count>,"bots":[],"helper":{"state":"asleep"|"later"}}`
 
 `revision` is the installed source revision, so a view can tell when the
 computer is behind the website. `computer` is `started` for a computer started with
@@ -187,10 +187,12 @@ Launch and after a stop, so a screen never says "running" from it.
 `provider` is `linked` exactly when a Claude sign-in line with a value is saved
 in this computer's `.env` (`environment_linked`), under the same file checks every
 sign-in attempt already makes (`environment_ready`, unchanged); the line's value
-is never read out, and no approval and no attempt's record decides it. These read
-as `not_linked`: no `.env`; a `.env` that is not a single-link regular file of
-this user with mode 0600 and at most 64 KiB, or that changes while read; a line
-before the sign-in line that the check cannot read; an empty value
+is never read out, and no approval and no attempt's record decides it. It is
+`unknown` when there is a `.env` and the check cannot read it: one that is not a
+single-link regular file of this user with mode 0600 and at most 64 KiB, that
+changes while read, or that has a line before the sign-in line the check cannot
+read. A screen says it can't tell, and never offers a first sign-in as if none were
+saved. These read as `not_linked`: no `.env`; an empty value
 (`CLAUDE_CODE_OAUTH_TOKEN=`, `''` or `""`); and an API key or Claude's own
 `claude login` files, which are not this line. `provider.link` says whether
 this computer takes a link approval (below): `available` on a Linux computer
@@ -201,7 +203,8 @@ on no approval and no attempt, so it reads the same for a computer read after
 read; a view that finds no `link` key is talking to an older core. Every other
 byte of the answer is as it was before the key existed. `provider.signin` is
 present only while the computer holds a link approval (below) that has not
-lapsed unused and Claude is not linked; once linked it is left out. It is
+lapsed unused and Claude is not linked; once linked it is left out, unless the
+approval replaces the saved sign-in (its record says `replaces`). It is
 `{"generation","phase":"approved"|"waiting"|"ended","attempt_id","state","reason","code_sent","retryable","unconfirmed"}`:
 `approved` before the approval's first attempt (the attempt fields `null`,
 the flags false), `waiting` while its current attempt is starting or waiting

@@ -1,0 +1,59 @@
+"""What the setup read says of a saved Claude sign-in: saved, not saved, or that it can't tell; and a sign-in
+that replaces a saved one, which a page that was closed must find again."""
+import os
+from uuid import uuid4
+
+import pytest
+
+from claudlobby.plane import owner_setup
+from claudlobby.plane.provider_signin import environment_linked, saved_signin
+from tests.test_plane_owner_setup import (  # noqa: F401  (fixtures, and the helpers they come with)
+    _signin_ended, _signin_until, link_signin, setup_authority, team_setup)
+
+SAVED = "export CLAUDE_CODE_OAUTH_TOKEN='sk-ant-oat01-" + "o" * 80 + "'\n"
+
+
+@pytest.mark.parametrize("text, mode, answer", [
+    (None, None, "not_linked"), ("", 0o600, "not_linked"), ("export A=1\n", 0o600, "not_linked"),
+    ("CLAUDE_CODE_OAUTH_TOKEN=\n", 0o600, "not_linked"), (SAVED, 0o600, "linked"),
+    (SAVED + "two words\n", 0o600, "linked"),
+    ("export A=two words\n" + SAVED, 0o600, "unknown"), ("export A=two words\n", 0o600, "unknown"),
+    (SAVED, 0o640, "unknown"), (SAVED, 0o000, "unknown"), ("# " + "x" * 65536 + "\n" + SAVED, 0o600, "unknown")])
+def test_a_file_that_cannot_be_read_is_not_a_missing_sign_in(tmp_path, text, mode, answer):
+    if text is not None:
+        (tmp_path / ".env").write_text(text)
+        (tmp_path / ".env").chmod(mode)
+    assert saved_signin(tmp_path) == answer
+    assert environment_linked(tmp_path) is (answer == "linked"), "a check that must be sure still refuses"
+
+
+def test_a_link_in_its_place_is_not_a_missing_sign_in(tmp_path):
+    os.symlink(tmp_path / "nowhere", tmp_path / ".env")
+    assert saved_signin(tmp_path) == "unknown"
+
+
+def test_a_replacing_sign_in_is_found_again_while_the_old_one_is_saved(link_signin, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(owner_setup, "_linux", lambda: True)
+    link = link_signin
+
+    def provider():
+        return link.engine.state(link.reader)["provider"]
+    link.env.write_text(SAVED)
+    assert provider()["state"] == "linked" and "signin" not in provider(), "an ordinary approval: linked wins"
+    approval = link.engine.signin.link.write(link.scope, replaces=True)
+    part = provider()
+    assert (part["state"], part["signin"]["phase"], part["signin"]["generation"]) == ("linked", "approved", approval.generation)
+    attempt = str(uuid4())
+    link.engine.signin_begin(link.reader, approval.generation, attempt)
+    _signin_until(link.engine, approval, link.reader, attempt, "waiting")
+    part = provider()
+    assert (part["state"], part["signin"]["phase"], part["signin"]["attempt_id"]) == ("linked", "waiting", attempt)
+    link.engine.signin_cancel(link.reader, approval.generation, attempt)
+    _signin_ended(link.engine, approval, link.reader, attempt)
+    assert provider()["signin"]["retryable"] is True
+    second = str(uuid4())
+    link.engine.signin_begin(link.reader, approval.generation, second)
+    _signin_until(link.engine, approval, link.reader, second, "waiting")
+    link.engine.signin_code(link.reader, approval.generation, second, "accepted#" + "b" * 32)
+    _signin_until(link.engine, approval, link.reader, second, "connected")
+    assert (provider()["state"], provider()["signin"]["state"]) == ("linked", "connected")

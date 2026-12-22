@@ -301,7 +301,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | a report's `status` | `progress`, `blocked`, `completed`, `failed` |
 | `computer`, `helper.state` in `setup/state` | `not_started`, `started`; `asleep` (Claude is not linked), `later` (it is) |
 | `presence` | `working`, `idle`, `down`, `unknown`, *`stale`*, *`sampling`* (not looked at yet) |
-| `provider.state`, `provider.link` | `linked`, `not_linked`; `available`, `not_here` |
+| `provider.state`, `provider.link` | `linked`, `not_linked`, *`unknown`* (the settings file is there and can't be read: say you can't tell); `available`, `not_here` |
 | `provider.signin.phase` | `approved` (no try yet, and `state` is null), `waiting`, `ended`; there is no `signin` without a link approval |
 | a sign-in's `state` | `starting`, `waiting`, `connected`, `cancelled`, *`needs_attention`*, *`unknown`* |
 | a sign-in's `reason` | null, `effect_uncertain`, *`timeout`*, *`interrupted`*, *`service_stopped`*, *`provider_failed`*, *`child_quiet_unproven`*, *`credential_already_present`*, *`storage_uncertain`*, and more for a computer that isn't as it should be: word those by `state` |
