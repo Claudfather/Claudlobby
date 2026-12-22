@@ -600,7 +600,11 @@ the socket reader sealed beside it (`plane/workspace_entry_preflight.py`, which
 only the root script's retired publish phases and the canary below run). A release is admitted when the status
 `Version` is a well-formed official build stamp,
 `<major>.<minor>.<patch>-t<hash>-g<hash>` (lowercase hex, 9 to 40 digits each),
-at or above the minimum, `1.104.7`. Unstable-track builds (an odd minor) at or
+at or above the minimum, `1.104.7`. A stable build made from a release-branch
+commit that has no patch tag yet also carries one change count,
+`<major>.<minor>.<patch>-<count>-t<hash>-g<hash>`: 1 to 4 digits with no leading
+zero, never part of the release found or of the comparison with the minimum.
+Unstable-track builds (an odd minor) at or
 above the minimum are admitted on purpose, as official builds; the canary below
 qualifies stable releases only. The stamp is a compatibility gate, not proof
 of the daemon: the daemon's identity (a root peer, its `/proc` executable named

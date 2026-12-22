@@ -46,7 +46,7 @@
     "operation": "setup-projects",
     "input": [],
     "answer": ["local", "more", "teams", "version"],
-    "team": ["change", "editable", "fleet", "projects"],
+    "team": ["change", "editable", "fleet", "more", "projects"],
     "project": ["copies", "merge", "name", "origin", "removable", "tier", "why"],
     "change": ["line", "request_id", "state"],
     "local": ["name", "path", "teams"],
@@ -56,6 +56,6 @@
     "changeStates": ["none", "changing", "done", "failed", "refused"],
     "projectsMax": 20,
     "localMax": 50,
-    "state": { "path": ["team", "projects_change"], "keys": ["request_id", "state"], "states": ["changing", "done", "failed", "refused"] }
+    "state": { "path": ["team", "projects_change"], "keys": ["request_id", "state"], "states": ["changing", "done", "failed", "refused", "unknown"] }
   }
 }
