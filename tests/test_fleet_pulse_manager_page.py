@@ -13,7 +13,8 @@ file) over a fleet of two declared bots with live sessions: the manager, whose p
 stand-in (an input box that logs each line it is submitted, or a menu that records every
 byte typed into it), and a worker. Stand-ins: tg-post.sh (appends each page to a file),
 plane-lookup.py and dispatch-overdue.py (nothing to read) and systemctl; the default
-sweep disables recording. The #934 pulse cases capture events on a private Plane.
+sweep disables recording. The #934 pulse cases capture events on a private Plane, and
+the #934 reconcile case runs reconcile-fleet.sh over the same two-bot fleet.
 """
 
 from __future__ import annotations
@@ -50,6 +51,7 @@ class Fleet:
     def __init__(self, tmp: Path):
         self.tmp = tmp
         self.root = plane_root(tmp)
+        (self.root / ".claudlobby-harness-root").write_text(str(self.root.resolve()))
         (self.root / "home").mkdir()
         fleet_dir = self.root / "local" / F
         fleet_dir.mkdir(parents=True)
@@ -139,12 +141,14 @@ class Fleet:
     def posts(self) -> list[str]:
         return self.pages.read_text().splitlines() if self.pages.exists() else []
 
-    def sweep(self, **env):
+    def watch(self):
+        """keepalive watches both bots all along: activity_stuck judges a bot only
+        while its watch stamp is fresh (#2862)."""
         for bot in ("mgr", "w1"):
-            # keepalive watches both bots all along: activity_stuck judges a
-            # bot only while its watch stamp is fresh (#2862)
             (self.bots / bot / "data" / ".observed").touch()
-        (self.root / ".claudlobby-harness-root").write_text(str(self.root.resolve()))
+
+    def sweep(self, **env):
+        self.watch()
         result = subprocess.run(
             [sys.executable, str(REPO / "harness/compose.py"), "--root", str(self.root),
              "--fleet", F, "--pulse", "--native-dir", str(self.lib)],
@@ -178,15 +182,15 @@ def about(posts: list[str], text: str) -> list[str]:
 
 
 @pytest.mark.parametrize("worker", ["idle", "no-tool-call"])
-def test_stale_activity_only_pages_for_a_running_turn_with_a_tool_call(
+def test_stale_activity_pages_only_with_a_tool_call_and_no_newer_idle(
     fleet, scratch_plane_env, worker,
 ):
     """#934 S1/S2. Require a real alert and manager submission in the same sweep."""
     log = fleet.start_box()
     now = time.time()
+    fleet.watch()
     for bot in ("mgr", "w1"):
         data = fleet.bots / bot / "data"
-        (data / ".observed").touch()
         missing = bot == "w1" and worker == "no-tool-call"
         _age(data / ".spawn", now, (25 if missing else 1) * HOUR)
         if not missing:
@@ -194,8 +198,8 @@ def test_stale_activity_only_pages_for_a_running_turn_with_a_tool_call(
     if worker == "idle":
         fleet.idle("w1")
 
-    (fleet.root / ".claudlobby-harness-root").write_text(str(fleet.root.resolve()))
     result = _pulse(fleet.root, fleet.lib, scratch_plane_env=scratch_plane_env,
+                    PATH=f"{fleet.bin}:{os.environ['PATH']}",  # keeps the systemctl stand-in
                     TMUX_TMPDIR=str(fleet.tmux), BROWSER_SCAN_PROC=str(fleet.proc))
     assert result.returncode == 0, result.stderr
     assert [alias.split("/")[-1] for alias, _ in _events(fleet.root, "activity_stuck")] == ["mgr"]
