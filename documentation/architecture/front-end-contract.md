@@ -60,7 +60,8 @@ In the setup cases that can't be read, the test damages the computer's real file
 | The computer answers but can't read its records | `the-records-are-slow` and `the-records-cannot-be-read` in `reads/refusals`; `the-team-list-cannot-be-read` and `the-last-start-cannot-be-read` in `setup/state`; `a-team-it-cannot-read-in-full` in `setup/requests` |
 | A message nobody can account for | `unknown` and `no-answer-after-it-started` in `actions/message` |
 | A failed task | `failed` in `reads/task`; the "Publish the site" card in `reads/tasks` |
-| A stopped bot, a stopped team | the reviewer in `reads/presence`; `a-team-that-stopped` in `setup/state` |
+| A bot or a team stopped on purpose | `a-team-stopped-on-purpose` in `reads/presence` |
+| A bot or a team that isn't running and wasn't stopped | the reviewer in `a-team-at-work`, and `a-team-that-crashed`, in `reads/presence`; `a-team-that-stopped` in `setup/state` |
 | A waiting question | `question` in `reads/task`; "List the shop's opening hours" in `reads/tasks` |
 | A waiting approval | `two-wait` in `setup/requests`; `approval` in `reads/task`; the card in `runs/answer` |
 
@@ -261,7 +262,7 @@ or are one look at something that moves. Every example file lists its own under 
 
 | Field | What it really is |
 | --- | --- |
-| `presence`, and the counts made from it | The last heartbeat and a look at the terminal. `down` can't tell stopped from crashed. |
+| `presence`, and the counts made from it | The last heartbeat, a look at the terminal and, for a bot that isn't running, the computer's record of a stop. |
 | `team.start.live` | A look at the terminals: `up` when one of the team's is. `team.start.state: running` only means the start finished. |
 | `provider.state: linked` | A sign-in line is saved. Nobody checked that Claude still takes it. |
 | `attention`, `attention_reason`, `stale_tier`, `overdue` | Rules over times. Only `escalated` and `permission_pending` wait for the person. |
@@ -274,6 +275,14 @@ or are one look at something that moves. Every example file lists its own under 
 | `bots` counts | They include names nobody declared. |
 | `answerable` | Whether a card could be shown when asked, true or false. The answer run checks again. |
 | `computer: not_started` | "Can't tell" when `teams` is null or `team.start.state` is `unknown`: never send the person to setup on it then. |
+
+**Stopped or crashed.** `stopped_since` is the time in UTC and `stopped_by` is the computer's own name for whoever
+asked, such as `operator` or `bot:web-app/lead`: never show it as a person's name. Both are null unless `presence` is
+`stopped`. A bot whose stop is only half done, or that was started again since, is `down` when it isn't running. When the
+record of the stop can't be read, or the computer can't tell whether the stop finished, `presence` is `unknown` and `live`
+is `down`. Each bot is in one of the `counts`, so they add up to the number of bots, and `down` leaves the stopped ones
+out. A team is stopped when every one of its bots is `stopped`. The reason somebody typed for a stop is left out on
+purpose: it is private text, and `bot status` on the computer shows it.
 
 Three records are easy to misread. `expected_by` is the due time on record, and nothing says whether somebody
 set it or the lead's setting filled it in at hand-out (24 hours unless changed); null is no due time.
@@ -306,7 +315,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | a report's `status` | `progress`, `blocked`, `completed`, `failed` |
 | `teams`, `team.requests_waiting` in `setup/state` | a number, or null: can't tell |
 | `computer`, `helper.state` in `setup/state` | `not_started`, `started`; `asleep` (Claude is not linked), `later` (it is) |
-| `presence` | `working`, `idle`, `down`, `unknown`, *`stale`*, *`sampling`* (not looked at yet) |
+| `presence` | `working`, `idle`, `stopped` (on purpose: normal), `down` (not running, and nobody stopped it: a problem), `unknown`, *`stale`*, *`sampling`* (not looked at yet) |
 | `provider.state`, `provider.link` | `linked`, `not_linked`; `available`, `not_here` |
 | `provider.signin.phase` | `approved` (no try yet, and `state` is null), `waiting`, `ended`; there is no `signin` without a link approval |
 | a sign-in's `state` | `starting`, `waiting`, `connected`, `cancelled`, *`needs_attention`*, *`unknown`* |
@@ -314,7 +323,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `team.state` in `setup/state` | `none`, `launch_unfinished` (a team is being set up, or that stopped before its end or can't be read), *`approved`* (the older guided setup only). A project change doesn't alter it. |
 | `team.state` in `setup/team` | `not_started`; `team` is null once a team is being started, or an older guided setup has a plan |
 | `team.start.state` | `none`, `planning`, `planned`, `launching`, `goal_unsent`, `unfinished`, `running`, `failed`, `unknown` (it can't be read) |
-| `team.start.live` | `up`, `down`, *`sampling`*, *`unknown`* |
+| `team.start.live` | `up`, `down` (also for a team stopped on purpose), *`sampling`*, *`unknown`* |
 | `team.start.goal.state` | `sent`, `none`, *`not_sent`*, *`unknown`*; the last two carry a `reason` |
 | a project change's `state` | `none` (null in `setup/state`), `changing`, `done`, *`failed`*, *`refused`*; `unknown` in `setup/state` only, when it can't be read |
 | a project's `copies` | `made`, `missing`, `other`, `waiting` (a change is still making it), *`unknown`* |

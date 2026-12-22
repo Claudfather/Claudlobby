@@ -1642,7 +1642,7 @@ def _recorded_stops(bot_dirs: dict, live: list) -> dict:
             try:
                 label = tmux_socket_for_bot(bot_dir)  # the unit's label by construction
             except ValueError:
-                continue
+                label = ""
             stop = deliberate_stop(bot_dir, label)
             if stop is not None:
                 found[f"bot:{pane['fleet']}/{pane['bot']}"] = stop
