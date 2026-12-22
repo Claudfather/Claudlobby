@@ -34,6 +34,8 @@ import json
 from dataclasses import dataclass
 from datetime import datetime
 
+from ..turn_marks import CANT_TELL, NONE, step
+
 # 3 keepalive ticks: a recording quiet this long has stopped being current.
 # Derived from keepalive's own active window (KEEPALIVE_ACTIVE_WINDOW_S,
 # default 180s ≈ 3 cycles) rather than a twin literal — if that cadence is
@@ -67,6 +69,7 @@ class Presence:
     stopped_since: str | None = None      # with `stopped` only: the stop record's
     stopped_by: str | None = None
     signed_out_since: str | None = None   # with `signed_out` only: the first refusal
+    step: str = CANT_TELL                 # in the middle of a step: running | none | cant_tell
 
 
 def _parse_iso(ts: str) -> datetime | None:
@@ -76,7 +79,7 @@ def _parse_iso(ts: str) -> datetime | None:
         return None
 
 
-def derive_presence(heartbeats, live_panes, *, now, stops=None, signed_out=None,
+def derive_presence(heartbeats, live_panes, *, now, stops=None, signed_out=None, marks=None,
                     stale_after_s: float = STALE_AFTER_S) -> list[Presence]:
     """Join the recorded and live halves into one verdict per bot.
 
@@ -89,6 +92,10 @@ def derive_presence(heartbeats, live_panes, *, now, stops=None, signed_out=None,
       live one.
     signed_out: ``{alias: claude_signin.signed_out(...)}`` for the bots that
       have such a record.
+    marks: ``{alias: turn_marks.turn_marks(...)}`` for the bots whose folder was
+      found. ``step`` comes from them and the pane, beside the verdict, and never
+      changes it. ``down`` is no proof that nothing runs, since a look that timed
+      out reads the same: only a recorded stop is, and any other is ``cant_tell``.
     now: a timezone-aware datetime (the caller's clock — injected, never
       read here, so the function stays pure and testable).
 
@@ -104,6 +111,7 @@ def derive_presence(heartbeats, live_panes, *, now, stops=None, signed_out=None,
         f"bot:{p['fleet']}/{p['bot']}": p.get("status", "sampling")
         for p in live_panes
     }
+    panes = {f"bot:{p['fleet']}/{p['bot']}": p for p in live_panes}
     hb_by_alias = {}
     for r in heartbeats:
         alias = _get(r, "alias")
@@ -125,7 +133,7 @@ def derive_presence(heartbeats, live_panes, *, now, stops=None, signed_out=None,
         age = (now - ingested).total_seconds() if ingested else None
         hb_by_alias[alias] = (val, age)
 
-    stops, signed_out = stops or {}, signed_out or {}
+    stops, signed_out, marks = stops or {}, signed_out or {}, marks or {}
     out = []
     for alias in sorted(set(live_by_alias) | set(hb_by_alias)):
         live = live_by_alias.get(alias, "sampling")
@@ -167,7 +175,9 @@ def derive_presence(heartbeats, live_panes, *, now, stops=None, signed_out=None,
             live=live,
             stopped_since=stop["since"] if stop else None,
             stopped_by=stop["by"] if stop else None,
-            signed_out_since=signed_out[alias]["since"] if presence == "signed_out" else None))
+            signed_out_since=signed_out[alias]["since"] if presence == "signed_out" else None,
+            step=NONE if presence == "stopped" else step(
+                marks.get(alias, (CANT_TELL, 0)), panes.get(alias, {}), now.timestamp())))
     return out
 
 

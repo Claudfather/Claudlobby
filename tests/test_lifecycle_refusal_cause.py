@@ -41,10 +41,10 @@ REAL_OBSERVED = bot_operations._observed
 DENIED = PermissionError(13, "Permission denied", "/example/user-units")
 COMMANDS = {
     "bot start": ["bot", "start", "worker"],
-    "bot stop": ["bot", "stop", "worker"],
+    "bot stop": ["bot", "stop", "worker", "--now"],
     "bot restart": ["bot", "restart", "worker"],
     "fleet start": ["fleet", "start", "--workers"],
-    "fleet stop": ["fleet", "stop", "--workers"],
+    "fleet stop": ["fleet", "stop", "--workers", "--now"],
     "fleet restart": ["fleet", "restart", "--workers"],
     "fleet reconcile": ["fleet", "reconcile"],
 }
@@ -156,10 +156,10 @@ def test_a_stop_reads_again_when_the_bot_service_moves_during_its_read(moves, co
         harness, after = bot_operations._observed, SimpleNamespace(installed=(), properties=())
         monkeypatch.setattr(bot_operations, "_observed",
                             lambda *args: after if "stop" in native.actions else harness(*args))
-        assert worker.call("bot", "stop", "worker")["data"]["state"] == "stopped"
+        assert worker.call("bot", "stop", "worker", "--now")["data"]["state"] == "stopped"
         assert (len(moved), waits, native.actions) == (1, [1.0], ["stop"])
         return
-    data = worker.call("bot", "stop", "worker", expected=6)["data"]
+    data = worker.call("bot", "stop", "worker", "--now", expected=6)["data"]
     assert data["native_outcome"] == "unattempted" and native.actions == []
     assert "selected installed/loaded catalog changed during inventory" in data["cause"]
     assert sum(waits) == bot_operations._STOP_SETTLE_S
@@ -200,7 +200,7 @@ def test_a_fleet_sweep_keeps_the_text_of_any_other_failure_private(cold, monkeyp
     stays private."""
     worker = _worker_cli(cold, monkeypatch, capsys)
     _native_inventory(worker, monkeypatch, "timeout")
-    rc = main(["--root", str(worker.root), "--json", "fleet", "stop", "--workers"])
+    rc = main(["--root", str(worker.root), "--json", "fleet", "stop", "--workers", "--now"])
     out = capsys.readouterr().out
     body = json.loads(out)
     assert (rc, body["error"]["code"]) == (6, "unavailable")
