@@ -431,7 +431,6 @@ _DATA_INTRO = re.compile(
 #: escaped newline becomes part of that word, so the token is "\ngit" and the
 #: guard's `_unseparate` -- which strips `;&` -- leaves it unequal to "git".
 #: An indented continuation is unaffected: the whitespace ends the token.
-_CONTINUATION_GLUED = re.compile(r"\\\n(?=\S)")
 
 #: Ordered, because the classification is a partition. See the precedence note.
 RESIDUAL_MECHANISMS = (

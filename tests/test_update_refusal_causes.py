@@ -390,36 +390,6 @@ def test_each_manifest_provenance_warning_names_the_update_that_records_it(tmp_p
 
 # ---------------------------------------------------------------- item 4 of #2954: the lines that said activate
 
-def test_config_diff_names_the_git_update_where_a_runtime_directory_is_missing(fleet_dir):
-    """`config diff` said "activate a configuration plan first" for a bot or the fleet's
-    timers that were never composed."""
-    from claudlobby.config import load_fleet
-    from claudlobby.diff import diff_bot, diff_fleet_timers
-    from claudlobby.paths import Paths
-    from tests.package_fixtures import git_package
-
-    paths = Paths(root=fleet_dir, package=git_package(fleet_dir))
-    fleet, merged = load_fleet(paths.fleet_yaml)
-    for text in (diff_bot("lead", fleet, paths), diff_fleet_timers(fleet, paths, merged)):
-        assert f"does not exist — apply the configuration with `claudlobby --root <data-root> {APPLY}` first" in text
-        assert "activate" not in text and "plan" not in text, text
-
-
-@pytest.mark.parametrize("case", ["no record", "unknown schema"])
-def test_config_diff_names_the_update_that_records_the_manifest_provenance(tmp_path, case):
-    """Its manifest line said "stage and activate a release" to record the provenance."""
-    from claudlobby.diff import manifest_header
-
-    paths = _paths(tmp_path, in_git=True)
-    if case == "unknown schema":
-        (paths.runtime / "composed.json").write_text(json.dumps({"schema": "unknown"}))
-    header = manifest_header(_fleet(), paths)
-    # The unknown-schema line begins a sentence with it: "Apply the configuration with".
-    named = f"apply the configuration with `claudlobby --root <data-root> {APPLY}` to record"
-    assert named.lower() in header.lower(), header
-    assert "activate" not in header.lower() and "release" not in header, header
-
-
 def test_a_backup_of_an_input_changed_since_it_was_applied_names_the_git_update(tmp_path):
     """The refusal said "review and activate it first"."""
     from claudlobby.activation_state import ActivationRefusal

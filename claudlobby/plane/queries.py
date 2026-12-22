@@ -1180,8 +1180,6 @@ def checkin_rows_sql(*, since: bool = False, bot: bool = False, limit: bool = Fa
     return sql
 
 
-CHECKIN_ROWS_SQL = checkin_rows_sql()
-
 
 def _detail_json(col: str) -> str:
     """A detail column json_extract can always be handed. `SystemEvent.data` is

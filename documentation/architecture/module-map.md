@@ -71,7 +71,6 @@ claudlobby/
   newskill.py         — Skill directory scaffolding
   newguardrail.py     — Guardrail file scaffolding
   prompts.py          — Shared interactive prompt helpers for the scaffolding wizards
-  diff.py             — Drift detection and promotion
   dotenv.py           — .env file handling
   paths.py            — Path resolution helpers
   doctor.py           — Pre-flight fleet health diagnostic
