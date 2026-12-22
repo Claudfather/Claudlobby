@@ -302,10 +302,10 @@ def merge_durations(root: Path) -> dict[str, float]:
             nodeid = nodeids.get((case.get("classname", ""), case.get("name", "")))
             if nodeid is not None:  # A module skipped at collection is no test.
                 merged[nodeid] = float(case.get("time", 0))
-    # The report rounds to a millisecond, and the floor keeps every time above
-    # zero, so that a test timed at under half of one still weighs something.
+    # The report rounds to a millisecond. The floor keeps every time above zero,
+    # so that a test timed at under half of one still weighs something.
     return {
-        nodeid: max(round(secs, 4), 0.0001)
+        nodeid: max(secs, 0.0001)
         for nodeid, secs in sorted(merged.items())
         if "@" not in nodeid
     }

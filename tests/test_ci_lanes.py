@@ -877,7 +877,7 @@ def test_each_gate_checks_its_own_shards_against_its_own_ceiling(lane):
     # is in the workspace: one in the runner's temp directory would root the
     # artifact at the two directories' common parent.
     paths = upload["with"]["path"].split()
-    assert {"collected.txt", "pytest-results.xml", "pytest.rc", "durations.json"} <= set(paths)
+    assert {"collected.txt", "pytest-results.xml", "pytest.rc"} <= set(paths)
     assert all("/" not in path and "$" not in path for path in paths), paths
     runs = " ".join(s.get("run", "") for s in jobs[gate_id]["steps"])
     check = shlex.split(runs.replace("\\\n", " "))

@@ -302,7 +302,6 @@ jobs:
             collection.txt
             collection-stderr.txt
             collected.txt
-            durations.json
           if-no-files-found: error
           # A re-run of a failed shard replaces its first attempt's files.
           overwrite: true
@@ -470,7 +469,6 @@ jobs:
             collection.txt
             collection-stderr.txt
             collected.txt
-            durations.json
           if-no-files-found: error
           overwrite: true
 
@@ -527,8 +525,8 @@ jobs:
 
   harness:
     runs-on: ubuntu-latest
-    # On #3543 pytest finished in 49m37s, then the 50-minute job expired.
-    # Allow time for setup and artifact upload around the full serial run.
+    # On #3543 pytest finished in 49m37s, then the 50-minute job expired. That
+    # was one test at a time; two at a time, it has room to spare.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -554,7 +552,8 @@ jobs:
             XDG_CONFIG_HOME="$test_scratch/config" XDG_CACHE_HOME="$test_scratch/cache" \
             XDG_STATE_HOME="$test_scratch/state" XDG_DATA_HOME="$test_scratch/data" \
             PLANE_EMIT_DISABLED=1 \
-            .venv/bin/python -m pytest -v -m "harness and not quarantine" \
+            .venv/bin/python -m pytest -v -n 2 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
+            -m "harness and not quarantine" \
             --junitxml=pytest-results.xml 2>&1 | tee pytest.log
           result=${PIPESTATUS[0]}
           printf '%s\n' "$result" > pytest.rc
