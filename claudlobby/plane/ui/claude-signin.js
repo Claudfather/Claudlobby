@@ -1,12 +1,9 @@
-// The Claude sign-in step on its own: its state, its four calls (begin, status, code, cancel), its retry rules,
-// its status lines and its markup. It was lifted out of guided-setup.js without a change in behaviour, so that the
-// team road and any other road that signs in to Claude share one step. Since then it can also stop following an
-// attempt kept under another approval (setAside), for a computer set up again from nothing.
+// The Claude sign-in step on its own: its four calls (begin, status, code, cancel), its status lines and its markup, so
+// that the team road and any other road that signs in to Claude share one step. Which attempt it follows, when that is
+// saved, why a second is refused and what a failed call proves are start-record.js's (createSigninRecord).
 // It is given: the four calls, a storage policy (where the one kept attempt lives, or nowhere) and a host that
 // answers about the approval it belongs to (its generation and end) and the page around it.
-const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
-const keys = (value, fields) => value && typeof value === 'object' && !Array.isArray(value)
-  && Object.keys(value).sort().join() === [...fields].sort().join();
+import { createSigninRecord, refusal, retryableEnding, SIGNIN_ENDED } from "./start-record.js";
 // Skips unchanged writes, so a status region is not re-announced on every two-second check.
 const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
 // Presentation only: the step that shows each operation's progress, and its text.
@@ -37,18 +34,15 @@ const signinOutcome = (state, reason) => typeof reason === 'string' && Object.ha
 // reports as retryable: a sign-in that timed out before its code reached Claude (provider_signin.py).
 const NO_RETRY = 'Trying again needs setup to be recovered on the computer itself.';
 const RETRY = 'Choose Try again for a new sign-in link.';
-// Exactly the host's RETRYABLE endings (provider_signin.py); the host also requires that no code was sent.
-const retryableEnding = (state, reason) => state === 'needs_attention' && reason === 'timeout'
-  || state === 'cancelled' && reason === 'effect_uncertain';
+const NOT_SAVED = 'This browser could not save the new sign-in, so nothing was sent. Choose Try again.';
 // The host's CODE_MARGIN + MIN_CODE_WINDOW (provider_signin.py): with less approval left it starts no new sign-in.
 const SIGNIN_APPROVAL_ROOM = 50;
 const lostNotice='The sign-in link was cleared because this connection or approval changed. Check setup approval, then check sign-in progress.';
-const SIGNIN_ENDED = ['connected','needs_attention','cancelled','unknown'];
 // One status check at a time, about every two seconds, well inside the conversation's call
 // bound (CALL_LIMIT in owner_api_stdio.py), so the manual checks offered once it stops still fit.
 // While this page is hidden (Claude's tab in front), a slower read-only check keeps the owning
 // conversation inside its 45-second idle bound, so it is not drained and cancelled meanwhile.
-const SIGNIN_POLL_MS=2000, SIGNIN_HIDDEN_POLL_MS=25000, SIGNIN_TERMINAL=['connected','needs_attention','cancelled'];
+const SIGNIN_POLL_MS=2000, SIGNIN_HIDDEN_POLL_MS=25000;
 
 // Where the one kept attempt lives. A road that keeps nothing in the browser passes NO_STORAGE: it reads nothing,
 // and writes nothing (a write is neither sent anywhere nor refused).
@@ -62,49 +56,34 @@ export const NO_STORAGE = Object.freeze({read:() => null, write:() => {}});
 export function createClaudeSignin({calls, store, host, now = () => Date.now()/1000, visible = () => true,
   setTimeout = globalThis.setTimeout, clearTimeout = globalThis.clearTimeout, copyText}) {
   let refs = null, codeHad; // the nodes this step drew (see mount), and whether its code field held text at the last paint
-  // signinRetryable: the host's latest answer for this attempt said it would admit a new attempt ID.
-  // signinDeadline: the host's expires_at beside the current link (whole host-clock seconds), else null.
-  // signinRetryFrom: while a Try again is in flight, the ended attempt it replaces, restored if nothing was admitted.
-  // While a Try again is unsettled, the other ID is kept (also in storage) until the host names the new one:
-  // signinPredecessor, the ended ID it replaces (this browser follows the new one); signinSuccessor, the
-  // unanswered new ID this browser set aside after the host named the ended one. At most one is set.
-  let signinAttempt=null, signinState=null, signinReason=null, signinUrl=null, signinNotice='', signinBlocked=false, signinRetryable=false, signinCancelledHere=null; // signinCancelledHere: the attempt ID this page's own Cancel sign-in press named
-  let signinDeadline=null, signinRetryFrom=null, signinPredecessor=null, signinSuccessor=null;
-  const signinRecord = () => ({...signinAttempt,...(signinPredecessor ? {replaces:signinPredecessor} : {}),
-    ...(signinSuccessor ? {replaced_by:signinSuccessor} : {})});
+  const record = createSigninRecord({store, launchKept:() => host.pending(), now});
+  let signinNotice='', signinCancelledHere=null; // signinCancelledHere: the attempt ID this page's own Cancel sign-in press named
   // signinCopy {url,kind,n} is live only while url is the current link; n counts repeats of one result.
   let signinTimer=null, signinHalted=false, signinCopy=null, copySeq=0;
   // The host keeps a waiting state until its worker consumes an accepted code, so remember that
   // this attempt's code was taken; and whether the computer refused (not merely missed) a code or the attempt.
   let signinCodeSent=null, signinRefusal=null; // signinRefusal: null | 'code' | 'attempt'
-  const codeSent = () => !!signinAttempt && signinCodeSent===signinAttempt.attempt_id;
-  const signinOpen = () => host.approval()?.provider_signin===true && !!signinAttempt && !SIGNIN_TERMINAL.includes(signinState);
-  // Provider-required Preview/Launch needs this context's own attempt confirmed connected; a
-  // missing, unknown, cancelled or needs_attention attempt is not readiness. Not required: no guard.
-  const signinReady = () => host.approval()?.provider_signin!==true
-    || !!signinAttempt && signinAttempt.generation===host.approval().generation && signinState==='connected';
-  const signinPolling = () => signinAttempt && ['starting','waiting'].includes(signinState) && !signinHalted;
+  const codeSent = () => !!record.attempt && signinCodeSent===record.attempt.attempt_id;
+  const signinPolling = () => record.attempt && ['starting','waiting'].includes(record.state) && !signinHalted;
   // The computer is finishing on its own (starting, or a code was taken): nothing to press, and its line turns a ring.
-  const signinWorking = () => (signinState === 'starting' || signinSent()) && !signinHalted;
+  const signinWorking = () => (record.state === 'starting' || signinSent()) && !signinHalted;
   // This page's own Sign in to Claude or Try again is on its way and the computer has not answered yet.
   // Its line says so above the buttons from the click on, so nothing moves when the answer arrives.
-  const signinSending = () => signinState === null && ['signin-begin','signin-retry'].includes(host.busyOperation());
+  const signinSending = () => record.state === null && ['signin-begin','signin-retry'].includes(host.busyOperation());
   // The same with its attempt already kept (a session renewal before it re-renders): nothing is known to check.
-  const signinUnanswered = () => !!signinAttempt && signinSending();
+  const signinUnanswered = () => !!record.attempt && signinSending();
   // The line only: a Try again says so from its click, while the ended attempt it replaces is still the one kept.
   const signinLineSending = () => signinSending() || host.busyOperation() === 'signin-retry' && signinRetryOffered();
-  // Try again: only for an ended attempt of this live approval that the host said a new attempt may replace.
-  const signinRetryOffered = () => host.approval()?.provider_signin===true && host.approval().expires_at>now() && !host.pending() && !signinBlocked
-    && !!signinAttempt && signinRetryable && retryableEnding(signinState,signinReason);
+  const signinRetryOffered = () => record.retryOffered(host.approval());
   function clearSignin(notice) {
-    signinUrl=signinDeadline=null; if (refs) refs.code.value='';
+    record.clearLink(); if (refs) refs.code.value='';
     if (notice) signinNotice=notice;
   }
   // Copy is a fallback beside the new-tab link. Where the clipboard is blocked, show the link to copy by hand.
   async function copySigninLink() {
-    const url=signinUrl, seq=++copySeq; if (!url) return;
+    const url=record.url, seq=++copySeq; if (!url) return;
     let copied=true; try { await copyText(url); } catch { copied=false; }
-    if (host.disposed() || seq!==copySeq || url!==signinUrl) return; // a later click, a new link or a cleared one wins
+    if (host.disposed() || seq!==copySeq || url!==record.url) return; // a later click, a new link or a cleared one wins
     const kind=copied ? 'copied' : 'manual';
     signinCopy={url,kind,n:signinCopy?.url===url && signinCopy.kind===kind ? signinCopy.n+1 : 1}; host.changed();
     if (!copied) { // iOS ignores select() on a read-only field; an explicit range selects it there too.
@@ -114,7 +93,7 @@ export function createClaudeSignin({calls, store, host, now = () => Date.now()/1
   function stopSigninPoll() { clearTimeout(signinTimer); signinTimer=null; }
   function scheduleSigninPoll() {
     stopSigninPoll();
-    if (host.disposed() || !signinPolling() || !host.approval()?.provider_signin || host.pending() || signinBlocked || !host.active()) return;
+    if (host.disposed() || !signinPolling() || !host.approval()?.provider_signin || host.pending() || record.blocked || !host.active()) return;
     const ticket=host.epoch(), delay=visible() ? SIGNIN_POLL_MS : SIGNIN_HIDDEN_POLL_MS;
     signinTimer=setTimeout(() => {
       signinTimer=null;
@@ -124,57 +103,30 @@ export function createClaudeSignin({calls, store, host, now = () => Date.now()/1
       void host.run('signin-status',{quiet:true}); // its completion schedules the next check
     },delay);
   }
-  // The attempt this browser kept, if any (a failed read blocks the step instead).
-  function load() {
-    try {
-    const text=store.read();
-    if (text) {
-      const value=JSON.parse(text), other='replaces' in value ? 'replaces' : 'replaced_by' in value ? 'replaced_by' : null;
-      if (!keys(value,['generation','attempt_id',...(other ? [other] : [])]) || !uuid(value.generation) || !uuid(value.attempt_id)
-          || other && (!uuid(value[other]) || value[other]===value.attempt_id)) throw new Error();
-      signinAttempt=Object.freeze({generation:value.generation,attempt_id:value.attempt_id});
-      signinPredecessor=value.replaces ?? null; signinSuccessor=value.replaced_by ?? null;
-    }
-    } catch { signinBlocked=true; }
-  }
-  // The computer's approval read named approval `generation` and holds no request there. An attempt this browser kept
-  // under another approval is one no call can follow under this one (each names its approval), and the computer holds
-  // none of it: it refuses that read while its current attempt belongs to another approval (provider_signin.py _row). So
-  // it is no longer followed, and this approval's own sign-in is offered. Its record stays until the next sign-in replaces it.
-  function setAside(generation) {
-    if (!signinAttempt || signinAttempt.generation===generation) return;
-    stopSigninPoll(); signinAttempt=signinPredecessor=signinSuccessor=signinCancelledHere=null;
-    signinState=signinReason=signinUrl=signinDeadline=signinRefusal=signinCodeSent=signinCopy=null;
-    signinRetryable=signinHalted=false; signinNotice=''; if (refs) refs.code.value='';
+  // A sign-in kept under another approval than the one just read (the record's setAside) is no longer followed: nothing of
+  // it stays on this page.
+  function setAside(approval) {
+    if (!record.setAside(approval)) return;
+    stopSigninPoll(); signinCancelledHere=signinRefusal=signinCodeSent=signinCopy=null;
+    signinHalted=false; signinNotice=''; if (refs) refs.code.value='';
   }
   // One sign-in operation of the page's run: begin, retry, status, code or cancel. Returns what run returns for it.
   async function operate(operation, ticket) {
     const context=host.approval();
-    if (!context?.provider_signin || host.pending() || signinBlocked) return false;
+    if (!context?.provider_signin || host.pending() || record.blocked) return false;
     const action=operation.slice(7);
     if (action==='begin' || action==='retry') {
-      // Try again is a new attempt ID, sent only from its explicit click; nothing retries automatically.
-      if (action==='begin' ? signinAttempt : !signinRetryOffered()) return false;
-      signinRetryFrom = action==='retry'
-        ? {attempt:signinAttempt,state:signinState,reason:signinReason,retryable:signinRetryable,successor:signinSuccessor} : null;
-      const value={generation:context.generation,attempt_id:globalThis.crypto.randomUUID()};
-      // A Try again keeps the ID it replaces beside it, so any later page load can tell which one is current;
-      // any ID set aside by an earlier unsettled Try again is dropped (restored if this one is undone).
-      const replaces = action==='retry' ? signinAttempt.attempt_id : null;
-      // Written before anything changes in memory: a failed write sends nothing and undoes the Try again.
-      try { store.write(JSON.stringify(replaces ? {...value,replaces} : value)); }
-      catch { throw Object.assign(new Error('This browser could not save the new sign-in, so nothing was sent. Choose Try again.'),
-        {code:'signin_not_started'}); }
-      signinPredecessor=replaces; signinSuccessor=null; signinCancelledHere=null;
-      signinAttempt=Object.freeze(value); // Retain before ONE effect; no uncertain resend.
+      // Try again is a new attempt ID, sent only from its explicit click; nothing retries automatically. The record saves
+      // the attempt before it is sent, and hands out none that is refused; an uncertain one is never sent again.
+      if (!record.start(context,{again:action==='retry'})) return false;
+      signinCancelledHere=null;
       if (action==='retry') { // nothing of the ended attempt carries over to the new one
-        signinState=signinReason=signinUrl=signinDeadline=signinRefusal=signinCodeSent=signinCopy=null;
-        signinRetryable=signinHalted=false; signinNotice='';
+        signinRefusal=signinCodeSent=signinCopy=null; signinHalted=false; signinNotice='';
       }
     }
-    if (!signinAttempt || signinAttempt.generation!==context.generation) return false;
-    if (action==='cancel') signinCancelledHere=signinAttempt.attempt_id;
-    let input={...signinAttempt};
+    if (!record.attempt || record.attempt.generation!==context.generation) return false;
+    if (action==='cancel') signinCancelledHere=record.attempt.attempt_id;
+    let input={...record.attempt};
     if (action==='code') {
       if (codeSent()) return false; // the computer already took this attempt's code
       const code=refs?.code.value || '';
@@ -182,86 +134,48 @@ export function createClaudeSignin({calls, store, host, now = () => Date.now()/1
       if (!code || code.length>2305 || /[\r\n\x00]/.test(code)) return false;
       input.code=code;
     }
-    const result=await calls(action==='retry' ? 'begin' : action,input); input=null; signinRetryFrom=null;
+    const result=await calls(action==='retry' ? 'begin' : action,input); input=null;
     if (host.disposed() || ticket!==host.epoch() || !host.active()) return false;
     signinReceipt(result);
-    if (action==='code') { signinRefusal=null; if (signinState==='waiting') signinCodeSent=signinAttempt.attempt_id; }
+    if (action==='code') { signinRefusal=null; if (record.state==='waiting') signinCodeSent=record.attempt.attempt_id; }
     return true;
   }
   // The failure side of operate, for a sign-in operation whose run threw. restored: what restoreRetry said (below).
   // Always false: a sign-in call that failed never counts as run.
   function failed(operation, error, restored, ticket) {
-    // A completed refusal is the computer's answer; a lost or unknown answer proves nothing.
-    const refused=[400,401,403,409].includes(error?.status);
-    // A refused code leaves the attempt waiting (the host keeps only a valid code), so its link and checks stay.
-    if (refused && operation==='signin-code') { signinRefusal ??= 'code'; return false; }
     if (restored) { clearSignin(restored); return false; }
-    // An unsettled Try again: the host may have moved to the other ID. One context read (never a begin)
-    // lets this browser follow whichever attempt the host now names.
-    if (refused && operation==='signin-status' && (signinPredecessor || signinSuccessor)) {
+    const proved=record.failed(operation.slice(7),error), refused=proved==='refused';
+    if (proved==='code_refused') { signinRefusal ??= 'code'; return false; } // its link and checks stay
+    if (proved==='reread') { // one context read lets this browser follow whichever attempt the host now names
       signinHalted=true; queueMicrotask(() => { if (!host.disposed() && ticket===host.epoch()) void host.run('context'); });
       return false;
     }
     signinHalted=true; // no automatic retry after an error; Check sign-in progress resumes it
-    signinRetryable=false; // only a later host answer can offer Try again again
     signinRefusal = refused ? 'attempt' : signinRefusal === 'attempt' ? null : signinRefusal;
     clearSignin(refused ? `This computer refused this browser’s Claude sign-in. ${NO_RETRY}`
       : 'Could not check sign-in on this computer. Choose Check sign-in progress to look again; it never starts a second sign-in.');
     return false;
   }
-  // A refused Try again rolled the host back and an unsent one reached nothing: the ended attempt is still
-  // the current one, so this browser follows it again (memory and storage). Returns the notice, or '' if neither.
+  // The notice for a Try again that was undone (the record follows the ended attempt again), or '' if it was not.
   function restoreRetry(error) {
-    const from=signinRetryFrom, refused=[400,401,403,409].includes(error?.status); signinRetryFrom=null;
-    if (host.disposed() || !from || !refused && error?.code!=='signin_not_started') return '';
-    signinAttempt=from.attempt; signinPredecessor=null; signinSuccessor=from.successor; signinState=from.state; signinReason=from.reason;
-    signinRetryable=!refused && from.retryable; // after a refusal only the host's next answer offers it again
-    try { store.write(JSON.stringify(signinRecord())); } catch { signinBlocked=true; }
-    return refused ? 'This computer refused the new Claude sign-in. Choose Check sign-in progress to look again.'
-      : error.message; // the client's own text for a begin it never sent
+    if (host.disposed() || record.failed('retry',error)!=='undone') return '';
+    return refusal(error) ? 'This computer refused the new Claude sign-in. Choose Check sign-in progress to look again.'
+      : error.unsaved ? NOT_SAVED : error.message; // the client's own text for a begin it never sent
   }
   function signinReceipt(value) {
-    const context=host.approval();
-    // While a Try again is unsettled the host may name either ID. Naming the ended one means the new one is not
-    // admitted yet (a begin may still be committing); admitting it retires the ended one for good. Either is safe to
-    // follow, and only an answer naming the new ID settles which is current.
-    const other = signinPredecessor ?? signinSuccessor;
-    const follows = !!signinAttempt && !!other && value?.attempt_id===other && value.generation===signinAttempt.generation;
-    if (!context || !keys(value,['attempt_id','generation','state','reason',...['url','expires_at','retryable'].filter(key => key in value)])
-        || !uuid(value.attempt_id) || value.generation!==context.generation
-        || signinAttempt && !follows && (value.attempt_id!==signinAttempt.attempt_id || value.generation!==signinAttempt.generation)
-        || !['starting','waiting','connected','needs_attention','cancelled','unknown'].includes(value.state)
-        || value.reason!==null && (typeof value.reason!=='string' || !/^[a-z_]{1,64}$/.test(value.reason))
-        // retryable comes only as true, and only on an attempt that ended without a saved sign-in.
-        || 'retryable' in value && (value.retryable!==true || !retryableEnding(value.state,value.reason))
-        // expires_at comes only beside a link, as whole positive seconds.
-        || 'expires_at' in value && (!('url' in value) || !Number.isSafeInteger(value.expires_at) || value.expires_at<=0)) throw new Error();
-    let url=null;
-    if (value.url!==undefined) {
-      const selected=new URL(value.url);
-      if (value.state!=='waiting' || selected.origin!=='https://claude.com' || selected.pathname!=='/cai/oauth/authorize'
-          || selected.hash || selected.searchParams.get('redirect_uri')!=='https://platform.claude.com/oauth/code/callback'
-          || selected.searchParams.get('scope')!=='user:inference' || value.url.length>8192) throw new Error();
-      url=value.url;
-    }
-    if (follows && signinPredecessor) { signinSuccessor=signinAttempt.attempt_id; signinPredecessor=null; } // set the new ID aside
-    else if (follows) signinSuccessor=null; // the host named the new ID: settled
-    else signinPredecessor=null; // an answer for the ID held: settled if it was the new one; an ended one keeps its successor
-    signinAttempt=Object.freeze({generation:value.generation,attempt_id:value.attempt_id});
-    store.write(JSON.stringify(signinRecord()));
-    signinState=value.state; signinReason=value.reason; signinUrl=url; signinHalted=false; signinNotice='';
-    signinRetryable=value.retryable===true; signinDeadline=url!==null && value.expires_at!==undefined ? value.expires_at : null;
+    record.answer(value,host.approval());
+    signinHalted=false; signinNotice='';
     if (signinRefusal==='attempt' || value.state!=='waiting') signinRefusal=null;
     if (value.state!=='waiting') { signinCodeSent=null; if (refs) refs.code.value=''; }
   }
-  const signinSent = () => signinState === 'waiting' && codeSent();
-  const signinLinkLive = () => signinState === 'waiting' && !!signinUrl && !signinSent();
+  const signinSent = () => record.state === 'waiting' && codeSent();
+  const signinLinkLive = () => record.state === 'waiting' && !!record.url && !signinSent();
   // The host's own deadline in this viewer's local time (minutes, never rounded up); no client-side timer.
-  const pasteTime = () => signinDeadline === null ? ''
-    : new Date(signinDeadline*1000).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
+  const pasteTime = () => record.deadline === null ? ''
+    : new Date(record.deadline*1000).toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});
   function signinStatusLine() { // [text, tone]
-    const context=host.approval();
-    if (signinBlocked) return ['This browser cannot keep track of a Claude sign-in. Allow site storage for this page, then reopen it.','attention'];
+    const context=host.approval(), {attempt:signinAttempt, state:signinState, reason:signinReason} = record;
+    if (record.blocked) return ['This browser cannot keep track of a Claude sign-in. Allow site storage for this page, then reopen it.','attention'];
     if (signinState === 'connected') return ['Claude connected','done'];
     // The same words the computer's 'starting' answer shows, so the line neither changes nor is announced twice.
     if (signinLineSending()) return ['Starting Claude sign-in…','working']; // over any earlier attempt's note
@@ -287,18 +201,18 @@ export function createClaudeSignin({calls, store, host, now = () => Date.now()/1
   }
   // What the page's render needs to know before it paints: which action leads, and which checks are offered.
   function flags() {
-    const ended = SIGNIN_ENDED.includes(signinState), sent = signinSent(), waitingLink = signinLinkLive();
+    const ended = SIGNIN_ENDED.includes(record.state), sent = signinSent(), waitingLink = signinLinkLive();
     codeHad = !!refs.code.value; const typed = codeHad && !sent;
     // While this page checks by itself a manual check only repeats it, so it is offered once automatic checks stop.
     // Nor beside Try again: the computer already said the ended attempt may be replaced, so there is nothing to check,
     // unless an earlier Try again's ID was set aside and a check may find the computer took it after all.
-    const manualCheck = !!signinAttempt && signinState !== 'connected' && !signinPolling() && !signinUnanswered()
-      && !(signinRetryOffered() && !signinSuccessor);
+    const manualCheck = !!record.attempt && record.state !== 'connected' && !signinPolling() && !signinUnanswered()
+      && !(signinRetryOffered() && !record.unsettled);
     return {ended, sent, waitingLink, typed, manualCheck, retryOffered:signinRetryOffered(), refusal:signinRefusal};
   }
   // Paints the step's own nodes. shown: whether the step is current or done; filled(name, quiet): the page's one filled action.
   function paint({live, busy, shown, filled, flags:{ended, sent, waitingLink, manualCheck, typed}}) {
-    const m = refs;
+    const m = refs, {attempt:signinAttempt, state:signinState, url:signinUrl, blocked:signinBlocked} = record;
     const [text,tone] = signinStatusLine();
     m.signinStatus.hidden = !shown;
     setText(m.signinStatus,text);
@@ -355,13 +269,14 @@ export function createClaudeSignin({calls, store, host, now = () => Date.now()/1
     return refs = {signinStatus,signinLink,signinCopyButton,signinCopyNote,signinField,code,codeRow,
       signinControls:{begin,status:check,code:submit,cancel},steps:{signin}};
   }
-  return Object.freeze({load,setAside,operate,failed,restoreRetry,receipt:signinReceipt,flags,paint,mount,
+  // load: the record reads what was kept when it is made; workspace-parts.js still calls this.
+  return Object.freeze({load() {},setAside,operate,failed,restoreRetry,receipt:signinReceipt,flags,paint,mount,
     schedule:scheduleSigninPoll,stopPoll:stopSigninPoll,
     // The connection or approval changed: nothing of a live link carries over.
-    lost() { stopSigninPoll(); clearSignin(['starting','waiting'].includes(signinState) ? lostNotice : undefined); },
+    lost() { stopSigninPoll(); clearSignin(['starting','waiting'].includes(record.state) ? lostNotice : undefined); },
     // The page is gone: no code, no link.
-    dispose() { if (refs) refs.code.value=''; signinUrl=null; refs=null; },
-    ready:signinReady, polling:signinPolling, lineSending:signinLineSending, state:() => signinState, reason:() => signinReason, retryable:() => signinRetryable, attempt:() => signinAttempt});
+    dispose() { if (refs) refs.code.value=''; record.clearLink(); refs=null; },
+    ready:() => record.ready(host.approval()), polling:signinPolling, lineSending:signinLineSending, state:() => record.state, reason:() => record.reason, retryable:() => record.retryable, attempt:() => record.attempt});
 }
 
 // The link road's ending lines (plan section 6, "Endings"): what a person reads, and the one button, for each way a
