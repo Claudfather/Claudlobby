@@ -206,7 +206,7 @@ def _is_refused(env: Path, call, row: int, says: str) -> None:
     # something else on its row
     ("A=1\nKEY=fake;OTHER=b\n", 2), ("export KEY=fake; . ./other.env\n", 1), ("KEY=fake;;\n", 1), ("KEY=fake fake\n", 1),
     ("A=1\nexport KEY=fake OTHER=b\n", 2), ("KEY=fake | cat\n", 1), ("KEY=`echo fake`\n", 1), ("KEY=$(echo fake)\n", 1),
-    ("KEY= OTHER=b\n", 1), ("export KEY = OTHER=b\n", 1),
+    ("KEY=$(fake)\n", 1), ("KEY= OTHER=b\n", 1), ("export KEY = OTHER=b\n", 1),
     # more than one row
     ("A=1\nKEY='fake\nfake'\n", 2), ("KEY=fake\\\nfake\n", 1), ("A=1\nKEY='fake\nOTHER=b\n", 2),
     # a row of another statement, or one that some shells take so
