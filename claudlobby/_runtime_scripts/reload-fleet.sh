@@ -8,9 +8,6 @@
 #   2. drop data/.reload-pending on every selected RUNNING bot. keepalive.sh performs the
 #      actual /reload-plugins + /reload-skills at each bot's next idle tick — a
 #      single, idle-gated activation path (fork F2(b) in the update-lifecycle plan).
-# Then, outside the lock:
-#   3. `host cache warm`, when check-npx-cache.sh finds something the bots' MCP
-#      servers start from is missing. Best effort, tried again every day.
 #
 # The public fleet reload command supplies the roster and plugin scope from
 # the active sealed plan. Authored config and native enrollment are never changed.
@@ -253,15 +250,4 @@ done
 for _p in ${PLUGINS[@]+"${PLUGINS[@]}"}; do printf 'refreshed\t%s\n' "$_p"; done
 printf '%s reload-fleet: plugin refresh OK, marked %d running bot(s) for idle reload\n' \
     "$(ts_iso)" "$marked" >> "$LOG"
-# --- what the bots' MCP servers start from, last and outside the lock ---------
-# The refresh is done, so the EXIT trap raises nothing from here on (after a
-# SIGKILL, the next run still names this step). A download can take long, or never end: it must hold up no other fleet, and not
-# this one's refresh. fleet-pulse reports a run still in one step a day later,
-# since a timer starts no second copy of a job that is running.
 _RF_FINISHED=1
-_rf_step "download what the MCP servers start from"
-if ! "$LIB_DIR/check-npx-cache.sh" ${FLEET:+--fleet "$FLEET"} >> "$LOG" 2>&1 \
-        && ! claudlobby_cli ${FLEET:+--fleet "$FLEET"} host cache warm >> "$LOG" 2>&1; then
-    printf '%s reload-fleet: host cache warm did not finish; the next daily run tries again\n' \
-        "$(ts_iso)" >> "$LOG"
-fi

@@ -26,7 +26,7 @@ parts of the configuration. See [Validation & visibility](#validation--visibilit
 host:                          # host-global singletons -- one instance per host,
   jobs:                        # fixed `claudlobby-<name>` unit identity, NOT layered
     <job-name>:                # through any fleet.yaml merge (see "Dormancy" below)
-      script: "$CLAUDLOBBY_ROOT/lib/<script>.sh"   # required; anchored on $CLAUDLOBBY_ROOT
+      script: "$CLAUDLOBBY_NATIVE_DIR/<script>.sh" # required; packaged scripts ($CLAUDLOBBY_CLI for CLI jobs)
       schedule: "<systemd OnCalendar expr>"        # calendar-style scheduling
       interval: <seconds>                          # OR: fixed-interval scheduling
       type: oneshot                                # systemd Type= (default: oneshot)
@@ -47,7 +47,7 @@ defaults:                      # per-fleet defaults -- mirrors fleet.yaml's `def
                                 # merged UNDER it (system < fleet < bot)
   hooks:                       # same shape as fleet.yaml defaults.hooks / bots.<name>.hooks
     <EventName>:
-      - command: "$CLAUDLOBBY_ROOT/lib/<script>.sh"
+      - command: "$CLAUDLOBBY_NATIVE_DIR/<script>.sh"
         matcher: <tool-pattern>                    # omit for all tools
         timeout: <seconds>                         # optional
 
@@ -58,7 +58,7 @@ defaults:                      # per-fleet defaults -- mirrors fleet.yaml's `def
 
   jobs:                        # fleet-level timer jobs -- same entry shape as host.jobs.<name>,
     <job-name>:                 # minus `unit: service` (host-only; see below)
-      script: "$CLAUDLOBBY_ROOT/lib/<script>.sh"
+      script: "$CLAUDLOBBY_NATIVE_DIR/<script>.sh"
       schedule: "<systemd OnCalendar expr>"        # OR interval / interval_from
       interval_from: "observability.<field>"       # dynamic interval from the merged config
       type: oneshot
@@ -77,7 +77,7 @@ built by one emitter (`_write_timer_units` in `composer.py`) for both:
 
 | Field | Type | Applies to | Default | Meaning |
 |---|---|---|---|---|
-| `script` | string | both | required | Command to run. Conventionally `$CLAUDLOBBY_ROOT`-anchored. A raw absolute path fails the same L1 source guard `generate` enforces on every compose source (`path_audit.denied_source_paths`) — anchor on `$CLAUDLOBBY_ROOT` or the job fails to compose. |
+| `script` | string | both | required | Command to run. Shipped jobs anchor on `$CLAUDLOBBY_NATIVE_DIR` (scripts) or `$CLAUDLOBBY_CLI`. A raw absolute path fails the same L1 source guard `generate` enforces on every compose source (`path_audit.denied_source_paths`) — anchor it (`$CLAUDLOBBY_ROOT` for a file of your own) or the job fails to compose. |
 | `schedule` | string | both | — | A systemd `OnCalendar` expression (e.g. `"*-*-* 04:00:00"`, `"Sun *-*-* 04:30:00"`) — **not 5-field cron**, the same dialect as `fleet.yaml`'s `sweep.schedule` / `briefing.slots`. Takes priority over `interval`/`interval_from` when present. |
 | `interval` | int (seconds) | both | `300` | Fixed-interval scheduling, used when neither `schedule` nor a resolvable `interval_from` is present. An interval of whole minutes that divides an hour, or of whole hours that divides a day, emits systemd `OnCalendar=` anchored to the clock (see `startup_delay`); any other emits `OnActiveSec=<startup_delay>`/`OnUnitActiveSec=<interval>`. launchd gets `StartInterval` either way. |
 | `startup_delay` | int (seconds) | both | `interval`, at most `900` | Where an interval job runs in its cycle, or when it first runs. **Anchored** (an interval of whole minutes that divides an hour, or of whole hours that divides a day, #1654): the unit is `OnCalendar=` in UTC with `AccuracySec=1`, at `startup_delay` into each cycle counted from 00:00 UTC, rounded down to the minute, plus one minute for each slot before its own, at its own second of the minute. The minute splits into one band of seconds per slot: every fleet under `local/` in the sorted overlay order the boot ladder uses, then the host's jobs (with four fleets, 12 s each: keepalive at :00, :12, :24 and :36, the host probe at :48). Each of the owner's anchored jobs takes its own second in its band, the shortest interval first, so no two units on a host are due in the same second while a band holds all its owner's jobs. With N fleets a band is 60 // (N + 1) s: past four fleets, two fleets' copies of a job are due 10 s apart or less. A fleet outside `local/` (root mode) takes slot 0. The first run after any start, an activation included, is the unit's next point, and a missed run is never caught up. Each run is due at its own point, so a late start (a stalled user manager has started one up to 23 s late) delays only that run. Measured on a four-core host over two paired hours: five copies 12 s apart kept five separate 10 s windows on all 120 ticks this way, while the same copies counted from their last start (`OnUnitActiveSec=`, even with `AccuracySec=1`) merged two of them within 75 minutes, because every start pulled early by a wake of the user manager, or delayed by load, moves all later ticks. **Not anchored:** the first run, counted from the timer's own start (systemd `OnActiveSec=`), plus a first-run slot of a step (the shorter of the interval and 150 s, divided by the number of fleets plus one) per slot; later ticks count from the last start (`OnUnitActiveSec=`) and lose the slot. A plain timer restart keeps that start, so an overdue job runs at once; replacing the units counts every first run from its last daemon-reload, and every daemon-reload re-arms the first-run delay of a waiting timer. Never `OnBootSec=`/`OnStartupSec=`: systemd.timer(5) fires a timer at once when that point is already past. launchd has neither a slot nor a separate first-run delay, a known asymmetry: `StartInterval` with no `RunAtLoad` first runs one interval after load. |
@@ -85,7 +85,7 @@ built by one emitter (`_write_timer_units` in `composer.py`) for both:
 | `type` | string | both | `"oneshot"` | Passed through verbatim as the systemd `[Service] Type=`. Not validated against a known set — every shipped job uses `oneshot`. |
 | `persistent` | bool | both | `false` | systemd `Persistent=true` — catches up a missed calendar run after downtime. An anchored interval job never emits it: at an activation it would run every missed job at once (#2059). No launchd equivalent; plists silently ignore it. |
 | `randomized_delay` | int (seconds) | both | `0` | systemd `RandomizedDelaySec=` — start jitter, used to desync calendar jobs across multi-fleet hosts hitting one shared resource (e.g. a daily job against one provider's API). Not for interval jobs: on an anchored one it delays each run and can move it into another unit's second; on one that keeps `OnUnitActiveSec=` each tick counts from the last start, so it lengthens the cadence, and with `FixedRandomDelay=` each unit gets a period of its own. The slots (see `startup_delay`) are what spread interval jobs. No launchd equivalent. |
-| `slot` | bool | both | `false` | Calendar jobs: runs this copy in its owner's slot, in the order `startup_delay` describes. The first slot keeps the declared time, each later one runs a minute after the one before it, and the host's jobs take the slot after the last fleet's, so each copy is due in its own minute and, at the default `AccuracySec=60`, starts within it. launchd's copies move too. Only one plain time of day (`HH:MM` or `HH:MM:SS`) moves, and only within its day: any other expression, or a copy that would pass midnight, keeps its declared form. Inert on an interval job. Today only `reload-fleet` declares it. |
+| `slot` | bool | both | `false` | Calendar jobs: runs this copy in its owner's slot, in the order `startup_delay` describes. The first slot keeps the declared time, each later one runs a minute after the one before it, and the host's jobs take the slot after the last fleet's, so each copy is due in its own minute and, at the default `AccuracySec=60`, starts within it. launchd's copies move too. Only one plain time of day (`HH:MM` or `HH:MM:SS`) moves, and only within its day: any other expression, or a copy that would pass midnight, keeps its declared form. Inert on an interval job. Today `reload-fleet` and `connector-copies` declare it. |
 | `enroll` | bool | both | shape-dependent | Dormancy control. **The enforcement mechanism, and even the default polarity, differ by scope and shape** — see [Dormancy](#dormancy-enroll-semantics-differ-by-scope). Do not assume it behaves the same everywhere in this file. |
 | `unit` | string | `host.jobs` only | — | The only recognized value is `"service"` — see below. Declaring it under `defaults.jobs` has no effect; `compose_fleet_timers` never reads it. |
 
@@ -110,9 +110,10 @@ knowing before you write a `schedule:`:
   plist fires once a day at midnight, not hourly. This is the general
   pattern `orphan-browser-reaper.sh`'s own schedule comment in `system.yaml`
   warns about ("a multi-hour OnCalendar would silently run once a day on
-  macOS while running four times on Linux") — `host-health-check` is the one
-  job that currently has a wildcard-hour schedule and so is the one this
-  actually bites, on macOS hosts, as implemented. Prefer `interval:` (which
+  macOS while running four times on Linux") — `host-health-check` is one
+  shipped job this actually bites on macOS hosts, as implemented; the opt-in
+  `vault-sync` (`"*:0/15"`) is the other: it has no `HH:MM` match, so its plist
+  falls back to once a day at 06:00. Prefer `interval:` (which
   maps cleanly to `StartInterval` on both platforms) for anything that needs
   to fire more often than daily.
 
@@ -212,7 +213,7 @@ the rendered table all read it that way.
 |---|---|---|---|---|
 | `claude-update` | `*-*-* 04:00:00` | true | 600s | *(absent — enrolled)* |
 | `notify-behind` | `*-*-* 08:00:00` | true | 600s | *(absent — enrolled)* |
-| `update-siblings` | `Sun *-*-* 04:30:00` | true | 300s | `false` — **the one opt-in host job** |
+| `update-siblings` | `Sun *-*-* 04:30:00` | true | 300s | `false` |
 | `plane-daemon` | — (`unit: service`) | — | — | `true` |
 | `plane-view` | — (`unit: service`) | — | — | `true` |
 | `plane-prune` | `*-*-* 05:15:00` | true | 600s | *(absent — enrolled)* |
@@ -222,6 +223,9 @@ the rendered table all read it that way.
 | `fleet-memory-check` | `*-*-* 05:30:00` | true | 600s | *(absent — enrolled)* |
 | `orphan-browser-reaper` | `*-*-* 05:45:00` | true | 600s | *(absent — enrolled)* |
 | `host-health-check` | `*-*-* *:00:00` (hourly) | true | 300s | *(absent — enrolled)* |
+| `vault-sync` | `*:0/15` | true | 120s | `false` |
+| `plane-owner` | — (`unit: service`) | — | — | `false` |
+| `boot-capture` | every 30s | — | — | `false` |
 
 What each script does is documented in the root `CLAUDE.md`'s "Key lifecycle
 scripts" table — this doc covers the config shape, not the script bodies.
@@ -229,8 +233,10 @@ scripts" table — this doc covers the config shape, not the script bodies.
 ### `unit: service` — resident host services
 
 A job with `unit: service` is a long-lived, supervision-restarted process
-(the observable plane's ingest daemon, `plane-daemon`, is the only tenant
-today) rather than a scheduled timer. Only `script` and `enroll` apply — the
+(`plane-daemon`, the observable plane's ingest daemon, `plane-view` and the
+opt-in `plane-owner`) rather than a scheduled timer. `script` and `enroll` apply,
+and `plane-owner` also reads `origin`, `tailscale`, `tailscale_socket`, `socket`,
+`workspace_issuer` and `workspace_origin` — the
 scheduling fields (`schedule`, `interval`, `interval_from`, `type`,
 `persistent`, `randomized_delay`) are not read by the service emitter
 (`_write_service_units`). Composed as systemd `Type=simple` +
@@ -384,15 +390,22 @@ preserved. Currently ships:
 |---|---|---|
 | `PreToolUse` | `claudlobby/_runtime_scripts/bot-vitals.sh` | always active |
 | `PreToolUse` | `claudlobby/_runtime_scripts/gh-mention-guard.sh` | always active, for the GitHub server's tools (`mcp__.*github.*__.*`) — rewrites `@handle` out of their text (#1019); a bot's `tools/gh` wrapper does the same for `gh` |
+| `PreToolUse` (`Bash`) | `claudlobby/_runtime_scripts/vault-git-guard.sh` | refuses listed git commands that move HEAD or refs (checkout, rebase, reset, merge, a pull without `--ff-only` and others) inside the bot's vault |
+| `PreToolUse` (`Bash`) | `claudlobby/_runtime_scripts/credential-echo-guard.sh` | refuses some command forms that would print a credential held in the environment |
+| `PreToolUse` (`Bash`) | `claudlobby/_runtime_scripts/signal-guard.sh` | refuses `pkill` and `killall`, and some `kill` forms, such as one whose pid comes from a process lookup |
 | `PostToolUse` | `claudlobby/_runtime_scripts/bot-vitals.sh` | always active |
+| `PostToolUse` (Telegram reply) | `claudlobby/_runtime_scripts/plane-telegram-out.sh` | records the reply |
+| `UserPromptSubmit` | `claudlobby/_runtime_scripts/plane-telegram-in.sh`, `plane-dispatch-in.sh`, `turn-marker.sh` | records what arrived and when |
+| `Stop` | `claudlobby/_runtime_scripts/plane-rc-relay-out.sh`, `usage-limit-hook.sh`, `turn-marker.sh` | records a relayed answer and the turn's end; clears an earlier usage-limit or signed-out record once newer input has arrived |
+| `StopFailure` | `claudlobby/_runtime_scripts/usage-limit-hook.sh`, `turn-marker.sh` | records a usage-limit stop or a refused Claude sign-in, and the turn's end |
 
-A fleet disables the whole category with `system_defaults: { hooks: false }`
+A fleet disables the whole category, the three guard hooks included, with `system_defaults: { hooks: false }`
 in its own `fleet.yaml`, or overrides/extends individual events by declaring
 `defaults.hooks` itself (its version wins the dedup).
 
 ## `defaults.observability`
 
-Same 4 fields as `fleet.yaml`'s `bots.<name>.observability` — see
+Three of the fields (`pulse_interval`, `activity_stuck_threshold`, `dispatch_deadline`) of `fleet.yaml`'s `bots.<name>.observability` — see
 [`fleet-yaml-schema.md`'s `bots.<name>.observability`](fleet-yaml-schema.md#botsnameobservability)
 for the emitted env vars and per-field validation. This file supplies the
 platform floor; a fleet's own `defaults.observability` (or a bot's own
@@ -424,10 +437,12 @@ units — one set per fleet, not one per host. Current roster:
 | `log-rotation` | `interval: 86400` | *(absent — enrolled)* |
 | `creds-check` | `interval: 3600` (hourly; the private CLI `_creds-check-tick`) | *(absent — enrolled)* |
 | `reload-fleet` | `*-*-* 03:30:00`, one minute later for each fleet before this one on the host (`slot: true`) | *(absent — enrolled)* |
+| `connector-copies` | `*-*-* 03:45:00`, one minute later for each fleet before this one (`slot: true`; the private CLI `_connector-copies-tick`, which is `host cache warm`) | *(absent — enrolled)* |
 | `weekly-worker-restart` | `Sun *-*-* 05:00:00` | `false` (enforced — see [Dormancy](#dormancy-enroll-semantics-differ-by-scope)) |
 | `data-sweep` | `Sat *-*-* 07:00:00` (script carries `--purge`) | *(absent — enrolled)* |
 | `task-recheck` | `interval: 21600` (6h) | *(absent — enrolled);* the private timer entrypoint skips on `TASK_RECHECK_ENABLED=0` |
 | `manager-checkin` | `interval: 900` (15 min) | `false` (dormant — injects `/checkin` into an idle, equipped manager) |
+| `session-export` | `interval: 900` | enrolled by default; private tick skips loudly on `SESSION_EXPORT_ENABLED=0` |
 
 `task-recheck` is enrolled by default. Its generated unit invokes the selected
 CLI's private tick entrypoint with an explicit fleet, which mints a fresh request
@@ -518,7 +533,7 @@ reads such a file as a Claudlobby unit that nothing declares.
 ## `fleet.system_defaults` — what it gates, from this side
 
 `fleet.yaml`'s `system_defaults:` field (full shape documented in
-[`fleet-yaml-schema.md`](fleet-yaml-schema.md#fleetsystem_defaults)) reads six
+[`fleet-yaml-schema.md`](fleet-yaml-schema.md#fleetsystem_defaults)) reads eight
 booleans off `SystemDefaultsConfig`. Only three of them gate content that
 actually lives in *this* file:
 
@@ -531,8 +546,9 @@ actually lives in *this* file:
 | `guardrails` | `DEFAULT_GUARDRAILS` — currently `claudlobby-dev-in-projects`, `no-push-main`, `no-destructive-git`, `pii-protection`, `no-fabrication`, `confirm-before-send` | **no** |
 | `protocols` | the INSTRUCT-tier protocol defaults — currently `context-management`, `telegram-routing` and `telegram-formatting` (the last two for a bot with a Telegram channel), and the `shared-documentation` / `shared-documentation-vault` pair | **no** |
 | `resources` | `DEFAULT_RESOURCES` — currently `timezone` | **no** |
+| `skills` | the default skills — currently `status`, on the fleet manager | **no** |
 
-The last three don't correspond to a `guardrails:`/`protocols:`/`resources:` key in this
+The last four don't correspond to a `guardrails:`/`protocols:`/`resources:` key in this
 file — there isn't one, at either the `host:` or `defaults:` level — because
 they don't gate *content declared here*. They gate a separate,
 compositor-internal default registry, `claudlobby/defaults.py`'s
@@ -622,8 +638,8 @@ The file used to be `claudlobby/system_defaults.yaml`, and what is now
 enclosing `defaults:` wrapper didn't exist yet either; the original schema
 was just `hooks:` / `observability:` / `fleet_timers:` at the top level, no
 `host:` tier at all. `_resolve_system_yaml` in `config.py` raises loudly if a
-stale `system_defaults.yaml` is ever found on disk, rather than silently
-ignoring it. The `host:` tier, the `defaults:` wrapper, and the
+stale `system_defaults.yaml` is found with no `system.yaml` beside it, rather than
+silently ignoring it. The `host:` tier, the `defaults:` wrapper, and the
 compose-time-dormant `unit: service` shape were all added later, as one
 restructuring; the original design predates all three. Full narrative, decision forks, and a
 line-by-line "shipped vs. never shipped" re-audit dated 2026-08-28:
@@ -644,4 +660,3 @@ line-by-line "shipped vs. never shipped" re-audit dated 2026-08-28:
 - [`plans/2026-06-09-system-defaults-tier.md`](plans/2026-06-09-system-defaults-tier.md)
   — design history, decision forks, and the current ship-status audit.
 
-| `session-export` | `interval: 900` | enrolled by default; private tick skips loudly on `SESSION_EXPORT_ENABLED=0` |

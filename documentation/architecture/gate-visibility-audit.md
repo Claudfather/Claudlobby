@@ -14,7 +14,7 @@ returned; it must not reconstruct authority of its own.
 
 | Gate family | Disposition | Decision source |
 | --- | --- | --- |
-| Owner pairing and workspace binding | Explicit owner states: pairing required, waiting for local approval, sign-in required, expired and refused. | `plane/owner_browser.py`, `plane/owner_access.py`. |
+| Owner pairing and workspace binding | Explicit owner states: pairing required, waiting for local approval, sign-in required, expired and refused. | `plane/owner_pairing_http.py`, `plane/owner_connected_http.py`, `plane/owner_access.py`. |
 | Pairing allegedly disabled | Deferred: the connected protocol does not advertise a typed `pairing_disabled` state, and a generic denial/404 cannot establish it. | No inferred state or new unauthenticated authority disclosure. |
 | First-team approval, goal and preview prerequisites | The setup state names the current missing approval, goal, preview or receipt step. | `plane/owner_setup.py`. |
 | Read timeout, partial coverage, truncated history or genuinely empty data | Separate states per computer. Older hosts cannot be described as complete task history. | Canonical task-page result. |

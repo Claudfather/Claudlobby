@@ -72,8 +72,6 @@ EXTERNAL_ALLOWLIST: dict[str, str] = {
 KNOWN_UNRESOLVED: dict[str, str] = {
     "/ironclad": "bare clauDNA skill name — remediation tracked in #1250",
     "/forge": "bare clauDNA skill name — remediation tracked in #1250",
-    "/claudna:snowflake-query": "no post-consolidation equivalent yet — #541 follow-up",
-    "/claudna:snowflake-cutover": "no post-consolidation equivalent yet — #541 follow-up",
 }
 
 

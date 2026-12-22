@@ -1,11 +1,10 @@
-"""Host-owned direct-reader pairing and sessions.
+"""Host-owned pairing, and the grants a paired owner holds.
 
-This is a policy/state primitive, NOT an identity verifier. A future trusted
-ingress must establish a human PrincipalRef; the host owner CLI separately
-authorizes local pairing/revocation. Neither is supplied by this module.
-The internal owner_view factory exercises this policy with an explicitly
-injected verifier. No runtime service enables the network factory. See the owner
-access foundation section of documentation/architecture/observable-plane.md.
+This is a policy/state primitive, NOT an identity verifier. A trusted ingress
+must establish a human PrincipalRef; the host owner CLI separately authorizes
+local pairing/revocation. Neither is supplied by this module. Sessions belong to
+``connected()``. See the owner access foundation section of
+documentation/architecture/observable-plane.md.
 """
 
 from __future__ import annotations
@@ -35,6 +34,8 @@ MAX_SESSIONS = 32
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
 _HUMAN_ALIAS = re.compile(r"human:[^\s:/]+")
 _GENERATION = re.compile(r"(?:legacy_)?[0-9a-f]{64}")
+# Nothing reads ``sessions`` or adds a row: a connected session lives in ``connected_sessions``. The
+# table is part of version 1, whose shape every release checks and whose rows revocation clears.
 _SCHEMA = """
 BEGIN IMMEDIATE;
 CREATE TABLE metadata (singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
@@ -193,13 +194,6 @@ class OwnerLocalStatus:
     mission_grants: tuple[OwnerMissionGrant, ...] = ()
 
 
-@dataclass(frozen=True)
-class ReaderSession:
-    token: str = field(repr=False)
-    grant: OwnerGrant
-    expires_at: float
-
-
 def _digest(token: str) -> str:
     if not isinstance(token, str) or not _TOKEN.fullmatch(token):
         raise AccessDenied("invalid_credential")
@@ -221,13 +215,10 @@ def _human_alias(value: str, *, action: str) -> str:
 class OwnerAccess:
     """Explicit, host-scoped state, separate from the append-only Plane ledger.
 
-    ``authorize_read`` must be called for every request and before each stream
-    delivery; never cache its result. Ordinary messages require a separate,
-    explicit local grant and ``authorize_message`` admission. Task nudges need
-    their distinct grant and ``authorize_nudge``; task comments require a feedback
-    grant and ``authorize_feedback``. Permission decisions require their own
-    grant and ``authorize_permission``. This class grants no other
-    actions or website membership and performs no delivery. The optional
+    Pairing names the one owner. Each action needs its own explicit local grant
+    under that pairing; a message grant confers no nudge, comment, permission or
+    mission authority. ``connected()`` admits a session and its grants on every
+    request; never cache its result. This class performs no delivery. The optional
     ``workspace()`` door binds local workspace metadata but issues no session.
     Same-UID processes/root can alter its files and are outside this boundary.
     """
@@ -622,44 +613,6 @@ class OwnerAccess:
             return PairingChallenge(token, PrincipalRef(row["namespace"], row["subject"]),
                                     row["expires_at"])
 
-    @staticmethod
-    def _issue(conn: sqlite3.Connection, grant: OwnerGrant, now: float) -> ReaderSession:
-        conn.execute("DELETE FROM sessions WHERE expires_at <= ? OR created_at > ?", (now, now))
-        if conn.execute("SELECT count(*) FROM sessions").fetchone()[0] >= MAX_SESSIONS:
-            raise AccessDenied("session_capacity")
-        token = secrets.token_urlsafe(32)
-        expires = now + SESSION_SECONDS
-        conn.execute("INSERT INTO sessions VALUES (?, ?, ?, ?)",
-                     (_digest(token), grant.revision, now, expires))
-        return ReaderSession(token, grant, expires)
-
-    def open_session(self, principal: PrincipalRef) -> ReaderSession:
-        """Fresh direct login after trusted verification; no website dependency."""
-        with self._connection(write=True) as conn:
-            return self._issue(conn, self._owner(conn, principal), self._now())
-
-    def _admit(self, conn: sqlite3.Connection, digest: str, principal: PrincipalRef) -> OwnerGrant:
-        row = conn.execute("SELECT * FROM sessions WHERE digest = ?", (digest,)).fetchone()
-        now = self._now()
-        if row is None or not row["created_at"] <= now < row["expires_at"]:
-            raise AccessDenied("session_unavailable")
-        grant = self._owner(conn, principal)
-        if row["revision"] != grant.revision:
-            raise AccessDenied("session_unavailable")
-        return grant
-
-    def authorize_read(self, token: str, principal: PrincipalRef, *, host_uid: str) -> OwnerGrant:
-        """Direct whole-deployment read only; no action or workspace admission.
-
-        The caller must derive host_uid from the actual data source, never
-        from a browser-supplied resource claim.
-        """
-        with self._connection() as conn:
-            grant = self._admit(conn, _digest(token), principal)
-            if grant.host_uid != host_uid:
-                raise AccessDenied("wrong_deployment")
-            return grant
-
     def _allow_action(self, action, expected_owner, fleet_uid, actor_uid, actor_alias):
         with self._connection(write=True) as conn:
             return self._allow_action_in(conn, action, expected_owner, fleet_uid, actor_uid, actor_alias)
@@ -720,14 +673,6 @@ class OwnerAccess:
                 conn.execute(f"DELETE FROM {table} WHERE owner_revision = ? AND fleet_uid = ?",
                              (owner.revision, fleet_uid))
 
-    def _authorize_action(self, action, token, principal, host_uid, fleet_uid):
-        fleet_uid = _canonical_uid(fleet_uid, "fleet", action=action)
-        with self._connection() as conn:
-            owner = self._admit(conn, _digest(token), principal)
-            if owner.host_uid != host_uid:
-                raise AccessDenied("wrong_deployment")
-            return self._action_grant(conn, owner, fleet_uid, action)
-
     def allow_messages(self, *, expected_owner: OwnerGrant, fleet_uid: str,
                        actor_uid: str, actor_alias: str) -> OwnerMessageGrant:
         """Local approval only; caller binds current registry IDs separately."""
@@ -742,11 +687,6 @@ class OwnerAccess:
                         expected_grant: OwnerMessageGrant | None = None) -> None:
         """Locally remove a grant; an exact preview fences replacement."""
         self._revoke_action("message", expected_owner, fleet_uid, expected_grant)
-
-    def authorize_message(self, token: str, principal: PrincipalRef, *,
-                          host_uid: str, fleet_uid: str) -> OwnerMessageGrant:
-        """Admit ordinary messages only, never nudges, replies or other actions."""
-        return self._authorize_action("message", token, principal, host_uid, fleet_uid)
 
     def allow_nudges(self, *, expected_owner: OwnerGrant, fleet_uid: str,
                      actor_uid: str, actor_alias: str) -> OwnerNudgeGrant:
@@ -767,11 +707,6 @@ class OwnerAccess:
         """Revoke this capability only; exact generation fences a replacement."""
         self._revoke_action("nudge", expected_owner, fleet_uid, expected_grant)
 
-    def authorize_nudge(self, token: str, principal: PrincipalRef, *,
-                        host_uid: str, fleet_uid: str) -> OwnerNudgeGrant:
-        """Admit task nudges; target/release/source validation belongs to caller."""
-        return self._authorize_action("nudge", token, principal, host_uid, fleet_uid)
-
     def allow_feedback(self, *, expected_owner: OwnerGrant, fleet_uid: str,
                        actor_uid: str, actor_alias: str) -> OwnerFeedbackGrant:
         """Local task-comment approval; caller binds the existing human actor."""
@@ -787,15 +722,6 @@ class OwnerAccess:
         """Revoke only feedback; the exact generation fences replacements."""
         self._revoke_action("feedback", expected_owner, fleet_uid, expected_grant)
 
-    def authorize_feedback(self, token: str, principal: PrincipalRef, *,
-                           host_uid: str, fleet_uid: str) -> OwnerFeedbackGrant:
-        """Admit task comments only; target/release/source belong to caller."""
-        return self._authorize_action("feedback", token, principal, host_uid, fleet_uid)
-
-    def mission_reservation(self):
-        """Serialize revocation and binding changes with acceptance of the original request."""
-        return self._connection(write=True)
-
     def allow_mission(self, *, expected_owner, fleet_uid, actor_uid, actor_alias):
         return self._allow_action("mission", expected_owner, fleet_uid, actor_uid, actor_alias)
 
@@ -804,9 +730,6 @@ class OwnerAccess:
 
     def revoke_mission(self, *, expected_owner, fleet_uid, expected_grant):
         self._revoke_action("mission", expected_owner, fleet_uid, expected_grant)
-
-    def authorize_mission(self, token, principal, *, host_uid, fleet_uid):
-        return self._authorize_action("mission", token, principal, host_uid, fleet_uid)
 
     def allow_permissions(self, *, expected_owner: OwnerGrant, fleet_uid: str,
                           actor_uid: str, actor_alias: str) -> OwnerPermissionGrant:
@@ -820,26 +743,6 @@ class OwnerAccess:
     def revoke_permissions(self, *, expected_owner: OwnerGrant, fleet_uid: str,
                            expected_grant: OwnerPermissionGrant | None = None) -> None:
         self._revoke_action("permission", expected_owner, fleet_uid, expected_grant)
-
-    def authorize_permission(self, token: str, principal: PrincipalRef, *,
-                             host_uid: str, fleet_uid: str) -> OwnerPermissionGrant:
-        """Admit decisions only; this grant never executes the requested effect."""
-        return self._authorize_action("permission", token, principal, host_uid, fleet_uid)
-
-    def renew_session(self, token: str, principal: PrincipalRef) -> ReaderSession:
-        """Atomically rotate a still-valid session; old token cannot be replayed."""
-        with self._connection(write=True) as conn:
-            digest = _digest(token)
-            grant = self._admit(conn, digest, principal)
-            conn.execute("DELETE FROM sessions WHERE digest = ?", (digest,))
-            return self._issue(conn, grant, self._now())
-
-    def end_session(self, token: str, principal: PrincipalRef) -> None:
-        """End this session; a current pairing still permits fresh direct login."""
-        with self._connection(write=True) as conn:
-            digest = _digest(token)
-            self._admit(conn, digest, principal)
-            conn.execute("DELETE FROM sessions WHERE digest = ?", (digest,))
 
     def revoke_owner(self, *, expected_revision: int) -> OwnerGrant:
         """Local removal, guarded against a stale approval revoking a new pairing."""

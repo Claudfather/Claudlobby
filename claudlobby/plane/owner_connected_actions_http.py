@@ -7,7 +7,6 @@ import time
 from starlette.responses import JSONResponse, Response
 
 from ..phase_timing import collecting, describe, phase
-from .mission_request import FIELDS as MISSION_ACTIONS
 from ..operation_context import OperationContextError, OperationContextUnavailableError
 from .owner_access import AccessDenied, AccessPending, AccessUnavailable, VerifiedReader
 from .owner_action_authorization import ConnectedActionAuthorization
@@ -16,11 +15,12 @@ from .owner_connected_http import _token
 from .owner_workspace_http import WorkspaceBootstrapHTTP, InvalidRequest, _header, _json, _DEADLINE
 
 PREFIX = "/api/owner/connected/actions/"
-_OPERATIONS = frozenset({"context", "prepare", "send", "receipt", *MISSION_ACTIONS})
+# The owner service (the HTTPS ingress and the SSH carrier) carries messages and reads only.
+# Instruction edits and permission answers stay on the command line until the workspace carries
+# them as runs the person confirms one at a time.
+_NOT_CARRIED = frozenset({"mission-read", "mission-preview", "mission-recompose", "mission-status"})
+_OPERATIONS = frozenset({"context", "prepare", "send", "receipt"}) | _NOT_CARRIED
 _KINDS = ("message", "nudge", "feedback")
-# Every road the website's code can reach (the HTTPS ingress and the SSH carrier) carries
-# messages and reads only. Instruction edits and permission answers stay on the local Plane and
-# the command line until the workspace carries them as runs the person confirms one at a time.
 
 
 _CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -144,7 +144,7 @@ class ConnectedActionsHTTP(WorkspaceBootstrapHTTP):
         if operation not in _OPERATIONS:
             await JSONResponse({"state": "denied"}, 404, headers=headers)(scope, receive, send)
             return
-        if operation in MISSION_ACTIONS:
+        if operation in _NOT_CARRIED:
             await JSONResponse({"state": "denied"}, 403, headers=headers)(scope, receive, send)
             return
         if scope["method"] not in {"POST", "OPTIONS"}:

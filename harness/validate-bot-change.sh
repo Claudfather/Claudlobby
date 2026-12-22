@@ -944,16 +944,7 @@ mv "$ROOT/reload-bot.conf" "$BOT_DIR/bot.conf"
 cp "$ROOT/local/$FLEET/fleet.yaml" "$ROOT/reload-original-fleet.yaml"
 printf 'fleet:\n  name: %s\n  manager: %s\n  bots:\n    %s: {expertise: [testing], channels: []}\n' \
     "$FLEET" "$BOT" "$BOT" > "$ROOT/local/$FLEET/fleet.yaml"
-# Cache availability was an always-successful collaborator of this plugin
-# reload scene. Keep it private when the public owner supplies its real CLI.
-RF_LIB="$ROOT/reload-lib"
-mkdir -p "$RF_LIB"
-for _rf_script in "$LIB_DIR"/*; do
-    [ "${_rf_script##*/}" = check-npx-cache.sh ] || ln -s "$_rf_script" "$RF_LIB/${_rf_script##*/}"
-done
-printf '#!/bin/bash\nexit 0\n' > "$RF_LIB/check-npx-cache.sh"
-chmod +x "$RF_LIB/check-npx-cache.sh"
-RF_CLI="$("$VAL_PY" "$VAL_REPO/harness/compose.py" --root "$ROOT" --fleet "$FLEET" --prepare-runtime --record-plane --native-dir "$RF_LIB")"
+RF_CLI="$("$VAL_PY" "$VAL_REPO/harness/compose.py" --root "$ROOT" --fleet "$FLEET" --prepare-runtime --record-plane --native-dir "$LIB_DIR")"
 RF_ARGS=(--root "$ROOT" --fleet "$FLEET" fleet reload)
 
 # Happy path: plugin refresh succeeds -> .reload-pending marks the running bot.

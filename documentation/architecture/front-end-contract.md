@@ -364,13 +364,6 @@ Nothing here was changed. Each is worth a decision before a screen depends on it
 13. **A `stream` opened with no cursor while the records can't be read** starts from the first record ever written, not from now.
 14. **A failed start gives advice the website can't follow.** Its `line` says "finish it with Update this computer". The website's update run goes on with updates only, and answers `finishing`. `host update continue` on the computer works.
 
-### Out of date in Connected read sessions
-
-- The parts read's example lacks `team.requests_waiting` and `team.projects_change`.
-- The first-team profile is `first-team-setup-v2`, version 2, not `-v1`.
-- The starter team comes from the `project-team` template, not `local-project`.
-- Its list of refusals has no 422.
-
 ## Change an answer
 
 Change the handler, write the examples again and read the diff:

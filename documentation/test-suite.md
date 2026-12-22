@@ -17,6 +17,13 @@ for recording, standalone-shell, and census conventions.
 
 **`python3 bin/test-local.py [pytest args]` does all of the above for a few tests.** It exports this working tree, makes a Python 3.11 venv with uv, prepares resources, runs the named tests (or, when no argument names a test path, the test files changed against `origin/main`) with a scratch HOME/TMPDIR and the venv on `PATH`, and removes the export and venv afterwards. Run it unsandboxed. It runs only what you name. CI runs the full suite. For a before/after comparison, run it once at each commit.
 
+**Run `python3 bin/test-local.py --pins` before you push, with `origin/main` merged in.** It runs only the tests marked `pin`:
+exact lists and counts that an ordinary change has to refresh, such as the canary bots' expected
+files. A failure names the list and where its refresh steps are; the command never refreshes one.
+When a list that is not marked breaks a branch on CI, mark its test too, beside the test:
+`@pytest.mark.pin("<the list>", steps="<where>")`. The front-end samples are left out, because they
+take minutes.
+
 **Three things about the test suite that will otherwise cost you an hour.**
 
 *Run it unsandboxed — and do not diff sandboxed runs either.* `claudlobby/_runtime_scripts/` scripts call `mktemp -d`
@@ -52,7 +59,7 @@ the other two cannot** (#1035). Drop any one and a live hole reopens.
 
 | rc | situation | what the naive check did |
 |---|---|---|
-| 0 / 1 | passed / real failures | missed every failure — `addopts = "-rs"` **replaces** pytest's default `fE` reportchars (`-r` is store, not append), so no `FAILED` line is ever printed |
+| 0 / 1 | passed / real failures | missed every failure — `addopts` was `-rs` then (`-rsfE` now), which **replaced** pytest's default `fE` reportchars (`-r` is store, not append), so no `FAILED` line was ever printed |
 | 2 | collection error, suite aborted | printed `ERROR`, not `FAILED` — and the count line reads `1 error` rather than `N failed, M passed`, so counts do not catch this one either; the rc gate does |
 | 4 | bad path or flag | **invented a failure** — `ERROR: file or directory not found:` matches, so a typo in the *after* run fabricates a regression |
 | 5 | nothing collected | nothing to match — reads clean |

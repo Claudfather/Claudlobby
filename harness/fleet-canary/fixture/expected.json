@@ -38,7 +38,7 @@
       "mode": "0600"
     },
     "_telegram-formatting.md": {
-      "sha256": "5f9d62d4285d1088e1fb3b5144ee382434513957156d8e990ade683e6f0b4c90",
+      "sha256": "a0543d975e8bcfa63bd079adbb6ffb7e4146ee67e76c0828e958a1df9e9dd641",
       "mode": "0600"
     }
   },
@@ -204,6 +204,8 @@
           "Bash(claudlobby --json bot show *)",
           "Bash(claudlobby --json bot start worker)",
           "Bash(claudlobby --json bot status *)",
+          "Bash(claudlobby --json bot stop worker --now --reason *)",
+          "Bash(claudlobby --json bot stop worker --now)",
           "Bash(claudlobby --json bot stop worker --reason *)",
           "Bash(claudlobby --json bot stop worker)",
           "Bash(claudlobby --json bot usage *)",
@@ -231,6 +233,7 @@
           "Bash(claudlobby --json fleet restart --workers)",
           "Bash(claudlobby --json fleet start --workers)",
           "Bash(claudlobby --json fleet status)",
+          "Bash(claudlobby --json fleet stop --workers --now)",
           "Bash(claudlobby --json fleet stop --workers)",
           "Bash(claudlobby --json fleet uptime *)",
           "Bash(claudlobby --json fleet uptime)",
