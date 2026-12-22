@@ -184,7 +184,7 @@ def test_ready_never_labels_unadmitted_source_setup_only(setup_http,monkeypatch,
         calls=[]
         def setup_source():
             calls.append(True)
-            if len(calls)<=3:return app.access.current_grant().host_uid
+            if len(calls)<=2:return app.access.current_grant().host_uid
             raise exception
         monkeypatch.setattr(app.connected_reads,'_setup_source',setup_source)
         response=client.get('/api/owner/connected/status',headers=headers(s['token']))
