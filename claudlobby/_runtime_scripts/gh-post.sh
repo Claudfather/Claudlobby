@@ -10,21 +10,19 @@
 # starts use it as is.
 #
 # claudlobby/github_signature.py does the work: it applies the mention rule, signs
-# a post, records it on the Plane and runs gh. It writes "started" to descriptor 3
-# once gh runs. When it ends without that word it never reached gh (a bug, a
-# missing identity file, no python3), so the command is sent here, with the same
-# login, and the failure is reported once: one line for the bot and one
-# script_error on the Plane. The signer never costs a post.
+# a post, records it on the Plane and runs gh. It works in a private folder made
+# here, named with this process's ID: it removes the folder's file `pending` once
+# gh has started, or once it has said why nothing can be sent. When it ends with
+# `pending` still there it failed first (a bug, a missing identity file, no
+# python3), and this file sends `argv` from the folder, with the same login, and
+# reports the failure once: one line for the bot and one script_error on the
+# Plane. The signer writes `argv` with its copy of each text it has read, and
+# removes it while a text that can be read only once (standard input, a pipe,
+# <(…), a FIFO) has no whole copy; then nothing is sent, and this says why.
 #
-# The signer can fail after it has read the text, and standard input, a pipe,
-# <(…) and a FIFO can be read only once. So nothing is read twice:
-#   - a private folder holds what the signer reads. Each file it reads becomes a
-#     copy there, and it writes the command with the copies in place to `argv`
-#     there before it reads on. That command is the one sent here.
-#   - standard input that an argument says gh reads is held, byte for byte, in an
-#     unlinked file opened twice: once for the signer and once for the command
-#     sent here, each from its start. Any other standard input is left alone.
-# Without a folder, the signer reads no file and the command goes out as typed.
+# A folder whose process is gone (one killed outright) still holds the text it
+# read, so each run removes those first. Without a folder the command goes out
+# as typed, unsigned and unchecked for mentions, and that is said once.
 
 set -u
 
@@ -32,56 +30,43 @@ _gh="${1:?Usage: gh-post.sh <gh> <tools directory> <gh arguments...>}"
 _tools="${2:?Usage: gh-post.sh <gh> <tools directory> <gh arguments...>}"
 shift 2
 _lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_tmp="${TMPDIR:-/tmp}"
 
-_reads="" _before=""
-for _arg in "$@"; do
-    case "$_arg" in
-    - | /dev/stdin | /dev/fd/0 | /proc/self/fd/0)
-        case "$_before" in --body-file | --notes-file | --input | -*F) _reads=1 ;; esac
-        ;;
-    *[[:space:]]*) ;; # text, whatever it ends with
-    --body-file=- | --notes-file=- | --input=- | -[!-]*F- | -F- | -*F=-) _reads=1 ;;
-    *=@- | */dev/stdin | */dev/fd/0 | */proc/self/fd/0) _reads=1 ;;
-    esac
-    _before="$_arg"
+_report() { # <exit code> <message>: one script_error, in the background, holding none of the command's files
+    (
+        unset GH_TOKEN GITHUB_TOKEN
+        # shellcheck source=lib-common.sh
+        . "$_lib/lib-common.sh" && emit_script_error "${BOT_DIR:-}" "gh-post.sh" "$1" "$2"
+    ) </dev/null >/dev/null 2>&1 &
+}
+
+for _old in "$_tmp"/gh-post.*.*; do
+    _pid="${_old##*/gh-post.}" && _pid="${_pid%%.*}"
+    case "$_pid" in "" | *[!0-9]*) continue ;; esac
+    kill -0 "$_pid" 2>/dev/null || rm -rf "$_old" 2>/dev/null
 done
 
-_dir="$(mktemp -d "${TMPDIR:-/tmp}/gh-post.XXXXXX" 2>/dev/null)" || _dir=""
-[ -n "$_dir" ] && trap 'rm -rf "$_dir"' EXIT
-_stdin=own
-if [ -n "$_reads" ] && [ -n "$_dir" ]; then
-    cat >"$_dir/stdin" || printf 'gh: standard input could not be held whole, so what was held goes out\n' >&2
-    exec 7<"$_dir/stdin" 8<"$_dir/stdin"
-    rm -f "$_dir/stdin"
-    _stdin=held
+if ! { _dir="$(mktemp -d "$_tmp/gh-post.$$.XXXXXX")" && : >"$_dir/pending" &&
+    printf '%s\0' "$@" >"$_dir/argv"; } 2>/dev/null; then
+    [ -n "${_dir:-}" ] && rm -rf "$_dir"
+    printf 'gh: no private folder for the signer in %s, so this runs as typed, unsigned and unchecked for mentions\n' "$_tmp" >&2
+    _report 1 "no private folder for the signer, so a gh command that may send text went out as typed"
+    exec "$_gh" "$@"
 fi
+trap 'rm -rf "$_dir"' EXIT
 
-exec 5>&1
-if [ "$_stdin" = held ]; then
-    _word="$(python3 -S -E "${_lib%/*}/github_signature.py" "$_gh" "$_tools/github-signature.json" "$_dir" held "$@" \
-        3>&1 1>&5 5>&- <&7 7<&- 8<&-)"
-else
-    _word="$(python3 -S -E "${_lib%/*}/github_signature.py" "$_gh" "$_tools/github-signature.json" "$_dir" own "$@" \
-        3>&1 1>&5 5>&-)"
-fi
+# -B: a compiled file cut short by a full disk would fail every later run.
+python3 -S -E -B "${_lib%/*}/github_signature.py" "$_gh" "$_tools/github-signature.json" "$_dir" "$@"
 _code=$?
-exec 5>&-
-[ "$_word" = started ] && exit "$_code"
+[ -e "$_dir/pending" ] || exit "$_code"
 
+if [ ! -s "$_dir/argv" ]; then
+    printf 'gh: nothing was sent: the signer failed (exit %s) after reading a text that can be read only once, with no whole copy of it\n' "$_code" >&2
+    _report "$_code" "a gh command failed in the signer after reading a text that can be read only once; nothing was sent"
+    exit 1
+fi
 printf 'gh: the signer failed (exit %s), so this command runs as gh was given it, unsigned and unchecked for mentions\n' "$_code" >&2
-(
-    unset GH_TOKEN GITHUB_TOKEN
-    # shellcheck source=lib-common.sh
-    . "$_lib/lib-common.sh" &&
-        emit_script_error "${BOT_DIR:-}" "gh-post.sh" "$_code" "a gh command that may send text failed in the signer and went out as gh was given it"
-) </dev/null >/dev/null 2>&1 7<&- 8<&- &
-_sent=("$@")
-if [ -n "$_dir" ] && [ -s "$_dir/argv" ]; then
-    _sent=()
-    while IFS= read -r -d '' _arg; do _sent+=("$_arg"); done <"$_dir/argv"
-fi
-if [ "$_stdin" = held ]; then
-    "$_gh" "${_sent[@]}" <&8 7<&- 8<&-
-else
-    "$_gh" "${_sent[@]}"
-fi
+_report "$_code" "a gh command that may send text failed in the signer and went out as gh was given it"
+_sent=()
+while IFS= read -r -d '' _arg; do _sent+=("$_arg"); done <"$_dir/argv"
+"$_gh" "${_sent[@]}"

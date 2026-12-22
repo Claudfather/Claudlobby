@@ -407,9 +407,13 @@ as "manager" (the bot `fleet.manager` names) or "worker". It changes no routing 
 on its PATH, and keeps the login it would have without it (an App bot mints its App's token
 per call). What the bot sends with `gh` gets the mention rule: a title, a body, a comment
 given to `close` or `reopen`, a merge or revert message, release notes, `gh api` fields, an
-`--input` document and the strings of a GraphQL mutation, read from the command, a file,
-standard input, `<(…)` or a FIFO. A source read once is not read again: `gh` gets the text the
-wrapper read, changed or not, from a private copy; the author's file is never changed. A
+`--input` document and the strings of a GraphQL mutation (but a file's `path` and `contents`),
+read from the command, a file, standard input, `<(…)` or a FIFO. A source read once is not
+read again: `gh` gets the text the wrapper read, changed or not, from a private copy; the
+author's file is never changed. When the copy cannot be written (a full disk), `gh` reads a
+file again, or gets a text from standard input or a pipe on its standard input from memory.
+Two such texts, or a failure of the wrapper with no whole copy of one, send nothing: the
+command fails and says why, since an empty text in its place would erase what a post holds. A
 declared tool named `gh` or `github-signature.json` gives way to the composer's file, and
 `config validate` warns about it (`tool-shadowed`). Since `tools/` comes first on the PATH, a
 declared tool with the name of a program on the computer hides that program from the bot:
@@ -431,7 +435,8 @@ not cryptographic proof: anyone can type one. The wrapper never stops a post. Wh
 read goes out as `gh` was given it (an editor, a saved draft, an `--input` that is not JSON)
 and what it cannot sign goes out unsigned (`gh pr create --fill` without `--body`,
 `--edit-last`, a body too long to sign); either is one line for the bot, and
-`github_post_sent` carries the reason (`script_error` for a bug). For a bot with
+`github_post_sent` carries the reason (`script_error` for a bug). The one exception is the
+text that can no longer reach `gh` whole, above. For a bot with
 `public_write_guard`, a signature line that holds a word of the host's list, or a list that is
 there and cannot be read, leaves the post unsigned; no list, or an empty one, does not. Not
 signed: posts made with the GitHub server's tools, comments given to `close` or `reopen`,

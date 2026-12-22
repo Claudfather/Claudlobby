@@ -127,7 +127,7 @@ def test_standalone_allowlist_ignores_unrelated_malformed_bots(tmp_path):
 
 GUARD = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/gh-mention-guard.sh"
 GITHUB_SERVERS = ["github", "github-app", "plugin_github_github"]
-REWRITTEN_FIELDS = ["body", "title", "commit_message", "message", "comment"]
+REWRITTEN_FIELDS = ["body", "title", "commit_title", "commit_message", "message", "comment"]
 
 
 def _guard(tmp_path: Path, payload: dict, *, missing_handles=False) -> str:

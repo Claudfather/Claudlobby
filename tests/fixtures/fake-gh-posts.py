@@ -6,7 +6,9 @@ test), keeps every post and release it receives in $FAKE_GITHUB/posts.json, and
 answers as gh would: the post's link for a posting verb, nothing for `pr review`, the
 post's JSON for `gh api`. Every call goes to $FAKE_GITHUB/calls.jsonl with its arguments and the
 login it ran with, and every text it read, from the command, a file or standard input,
-to $FAKE_GITHUB/received.jsonl. It never opens a network connection.
+to $FAKE_GITHUB/received.jsonl, and what its standard output is (device and inode) to
+$FAKE_GITHUB/outputs.jsonl. A file-size limit set for the wrapper is lifted here: the
+stand-in GitHub keeps what it is sent. It never opens a network connection.
 
   - a blank comment and a body over 65,536 characters are refused, as GitHub does;
   - $FAKE_GH_LOSE_REPLY: the post is stored, and the caller sees a failed call;
@@ -21,10 +23,12 @@ import atexit
 import json
 import os
 import re
+import resource
 import sys
 from pathlib import Path
 
 STATE = Path(os.environ["FAKE_GITHUB"])
+resource.setrlimit(resource.RLIMIT_FSIZE, (resource.getrlimit(resource.RLIMIT_FSIZE)[1],) * 2)
 ME = "app" if os.environ.get("GH_TOKEN") else "owner"
 FILL = ("Add the reader", "Reads the file.\n\nThanks @octofriend for the report")
 REPO = "octo/repo"
@@ -283,6 +287,8 @@ def api(argv):
     elif method == "POST" and re.fullmatch(r"pulls/\d+/reviews", rest):
         answer = add("review", repo, checked(sent.get("body") or ""), on=int(rest.split("/")[1]))
         answer["comments"] = sent.get("comments")
+    elif method == "PUT" and re.fullmatch(r"pulls/\d+/merge", rest):
+        answer = {"merged": True, "message": "Pull Request successfully merged"}
     elif method == "POST" and re.fullmatch(r"pulls/\d+/comments(/\d+/replies)?", rest):
         answer = add("review comment", repo, checked(sent.get("body") or "", False), on=int(rest.split("/")[1]))
     else:
@@ -299,6 +305,8 @@ def api(argv):
 args = sys.argv[1:]
 with open(STATE / "calls.jsonl", "a") as log:
     log.write(json.dumps({"args": args, "login": ME}) + "\n")
+with open(STATE / "outputs.jsonl", "a") as log:
+    log.write(json.dumps({"args": args, "stdout": [os.fstat(1).st_dev, os.fstat(1).st_ino]}) + "\n")
 if os.environ.get("FAKE_GH_OFFLINE"):
     stop("error connecting to api.github.com")
 if args == ["--version"]:

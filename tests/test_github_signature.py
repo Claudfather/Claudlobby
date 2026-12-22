@@ -433,7 +433,8 @@ def broken_native(tmp_path: Path, old: str, new: str) -> Path:
 @pytest.mark.parametrize("old, new", [
     ("import uuid  # noqa: E402\n", "import uuid, no_such_module\n"),
     ("        sent = post.command_line()\n", "        raise RuntimeError('broken')\n"),
-    ("    code, reply = _run(gh, sent)\n", "    os.abort()\n"),
+    ("    code, reply = _run(gh, sent, post.sources.feed, bool(post.kind) and not post.link, folder)\n",
+     "    os.abort()\n"),
 ], ids=["at start", "after reading the text", "just before gh"])
 @pytest.mark.parametrize("source", ["-", "<(printf %s \"$G\")"], ids=["stdin", "process substitution"])
 def test_when_the_signer_crashes_the_post_goes_out_as_given_and_is_reported_once(tmp_path, plane, login, old, new,
@@ -462,7 +463,7 @@ def test_without_its_identity_file_the_post_still_goes_out(bot):
 def test_a_crash_after_the_post_does_not_change_its_answer(tmp_path, plane):
     """The post is out, so its exit code stands and it is not sent again."""
     bot = Bot(tmp_path, plane.env, native=broken_native(
-        tmp_path, '            sent_data = {"id": post.id, "link": post.link or _link_in(reply)}\n',
+        tmp_path, '            sent = {"id": post.id, "link": post.link or _link_in(reply)}\n',
         "            raise RuntimeError('broken')\n"))
     bot.seed("", "pr")
     assert bot.gh("pr", "review", "1", "--approve", "-b", "x").returncode == 0
@@ -665,11 +666,14 @@ FORMS_OF_MAIN = [  # (what main's hook did, the command)
     ("refused", "gh api {R}/issues -F title=@m.md -f body=x"),
     ("refused", "gh api {R}/pulls/2/reviews --input m.json"),
     ("refused", "gh api graphql --input q.json"),
+    ("refused", "gh api graphql --input v.json"),
     ("refused", "cat m.md | gh issue comment 1 --body-file -"),
     ("refused", "cat m.md | gh api {R}/issues/1/comments -F body=@-"),
     ("refused", "cat m.json | gh api {R}/pulls/2/reviews --input -"),
     ("refused", "gh issue comment 1 --body-file bad.md"),
     ("missed", 'gh api graphql -f query="$Q"'),
+    ("missed", 'gh api graphql -f query="$V" -f text="$M"'),
+    ("missed", 'gh api -X PUT {R}/pulls/2/merge -f commit_title="$M" -f merge_method=squash'),
     ("missed", "gh api {R}/pulls/2/reviews -f event=COMMENT -f 'comments[][path]=a.py' "
                "-f 'comments[][body]='\"$M\""),
     ("missed", 'gh issue close 1 -c "$M"'),
@@ -683,6 +687,13 @@ FORMS_OF_MAIN = [  # (what main's hook did, the command)
     ("missed", "gh release edit v1 --notes-file m.md"),
 ]
 GRAPHQL = 'mutation {{ addComment(input: {{subjectId: "I_1", body: "{}"}}) {{ clientMutationId }} }}'
+VARIABLE = 'mutation($text: String!) { addComment(input: {subjectId: "I_1", body: $text}) { clientMutationId } }'
+
+
+def strings_in(value) -> list[str]:
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in strings_in(v)]
+    return [s for v in value for s in strings_in(v)] if isinstance(value, list) else [value] * isinstance(value, str)
 
 
 @pytest.mark.parametrize("main, command", FORMS_OF_MAIN, ids=[f"{m}: {c}"[:60] for m, c in FORMS_OF_MAIN])
@@ -692,9 +703,10 @@ def test_every_form_main_stopped_or_missed_reaches_github_with_the_rule(bot, mai
     (bot.work / "bad.md").write_bytes(b"\xff " + MENTIONS.encode())
     (bot.work / "m.json").write_text(json.dumps({"event": "COMMENT", "body": MENTIONS}))
     (bot.work / "q.json").write_text(json.dumps({"query": GRAPHQL.format(MENTIONS)}))
-    p = bot.sh(command.format(R=R), M=MENTIONS, Q=GRAPHQL.format(MENTIONS))
+    (bot.work / "v.json").write_text(json.dumps({"query": VARIABLE, "variables": {"text": MENTIONS}}))
+    p = bot.sh(command.format(R=R), M=MENTIONS, Q=GRAPHQL.format(MENTIONS), V=VARIABLE)
     assert p.returncode == 0, p.stderr
-    texts = [v for got in bot.received() for v in got.values() if isinstance(v, str) and "thanks" in v]
+    texts = [v for v in strings_in(bot.received()) if "thanks" in v]
     assert texts and all(QUIET in v and MENTIONS not in v for v in texts), bot.received()
     assert (bot.work / "m.md").read_text() == MENTIONS  # the author's file is never changed
 
@@ -735,6 +747,103 @@ def test_a_text_read_once_reaches_github_whole(bot, source, command, text, n, af
         assert body.startswith(after.rstrip()) and ENDS.search(body), body
     else:
         assert body == after
+
+
+def test_a_files_path_and_contents_in_a_mutation_are_never_rewritten(bot):
+    """A commit through GraphQL writes the file its path names: a rewrite would write another."""
+    query = ('mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { url } } '
+             'other: createCommitOnBranch(input: {fileChanges: {additions: [{path: "src/@types/x.d.ts", '
+             'contents: "@w1"}]}, message: {headline: "for @w1\tnow"}}) { commit { url } } }')
+    variables = {"input": {"fileChanges": {"additions": [{"path": "src/@types/y.d.ts", "contents": "@w1"}]},
+                           "message": {"headline": "for @w1"}}}
+    (bot.work / "c.json").write_text(json.dumps({"query": query, "variables": variables}))
+    assert bot.sh("gh api graphql --input c.json").returncode == 0
+    p = bot.sh('gh api graphql -f query="$Q" -f path=src/@types/z.d.ts -f headline="for @w1"', Q=query)
+    assert p.returncode == 0, p.stderr
+    whole, typed = bot.received()[-2:]
+    for got in (whole["query"], typed["query"]):
+        assert 'path: "src/@types/x.d.ts", contents: "@w1"' in got and '"for `w1`\\tnow"' in got, got
+    assert whole["variables"]["input"]["fileChanges"]["additions"] == [{"path": "src/@types/y.d.ts", "contents": "@w1"}]
+    assert whole["variables"]["input"]["message"]["headline"] == "for `w1`"
+    assert (typed["path"], typed["headline"]) == ("src/@types/z.d.ts", "for `w1`")
+
+
+# --- a copy that cannot be written ------------------------------------------------------------------
+# With a file-size limit the signer's copy of a long text fails. It still holds the text, so gh
+# gets the file again when it can be read again, or the text on standard input from memory.
+
+LONG = "A line of the review, long enough to count.\n" * 120  # 5,400 bytes
+LIMIT = "ulimit -S -f 2; "  # 2,048 bytes in each file this command and its children write
+
+
+@pytest.mark.parametrize("command, n, signed", [
+    ('printf %s "$L" | gh issue comment 1 --body-file -', -1, True),
+    ('gh issue edit 1 --body-file <(printf %s "$L")', 0, False),
+    ('mkfifo p && {{ printf %s "$L" >p & }} && gh issue comment 1 --body-file p', -1, True),
+    ("gh issue edit 1 --body-file long.md", 0, False),
+    ("gh issue comment 1 --body-file long.md", -1, True),
+    ('printf %s "$L" | gh api -X PATCH {R}/issues/comments/3 -F body=@-', 2, False),
+], ids=["pipe", "<(…)", "FIFO", "file, unchanged", "file, signed", "api field"])
+def test_a_copy_that_cannot_be_written_still_sends_the_whole_text(bot, command, n, signed):
+    seeded(bot)
+    (bot.work / "long.md").write_text(LONG)
+    p = bot.sh(LIMIT + command.format(R=R), L=LONG)
+    assert p.returncode == 0, p.stderr
+    body = bot.posts()[n]["body"]
+    assert body == (LONG.rstrip() + ENDS.search(body)[0] if signed else LONG), body[-200:]
+
+
+def test_two_texts_read_once_without_copies_send_nothing_and_say_why(bot):
+    seeded(bot)
+    p = bot.sh(LIMIT + f'gh api {R}/issues -F title=@<(printf %s "$L") -F body=@<(printf %s "$L")', L=LONG)
+    assert p.returncode == 1 and "nothing was sent" in p.stderr, p.stderr
+    assert len(bot.posts()) == 5 and not any("issues" in c["args"][1] for c in bot.calls() if c["args"][0] == "api")
+
+
+def test_a_crash_after_reading_a_text_once_with_no_copy_sends_nothing(tmp_path, plane):
+    bot = Bot(tmp_path, plane.env, native=broken_native(
+        tmp_path, "        sent = post.command_line()\n", "        raise RuntimeError('broken')\n"))
+    seeded(bot)
+    p = bot.sh(LIMIT + 'gh issue edit 1 --body-file <(printf %s "$L")', L=LONG)
+    assert p.returncode == 1 and "nothing was sent" in p.stderr, p.stderr
+    assert bot.posts()[0]["body"] == "" and not [c for c in bot.calls() if "edit" in c["args"]]
+    report, = bot.wait_for("script_error")
+    assert "nothing was sent" in report["message"]
+
+
+# --- the private folder, the descriptors and standard output ----------------------------------------
+
+
+def test_a_folder_left_by_a_run_that_was_killed_is_removed(bot, tmp_path):
+    spare = tmp_path / "tmp"
+    spare.mkdir()
+    gone = subprocess.Popen(["true"])
+    gone.wait()
+    (spare / f"gh-post.{gone.pid}.abcdef").mkdir()
+    (spare / f"gh-post.{gone.pid}.abcdef" / "copy").write_text("a text it read")
+    (spare / f"gh-post.{os.getpid()}.ghijkl").mkdir()
+    assert bot.gh("issue", "create", "-t", "T", "-b", "x", TMPDIR=spare).returncode == 0
+    assert sorted(f.name for f in spare.iterdir()) == [f"gh-post.{os.getpid()}.ghijkl"]
+
+
+@pytest.mark.parametrize("fd", [3, 5])
+def test_a_text_on_any_descriptor_reaches_github(bot, fd):
+    seeded(bot)
+    (bot.work / "body.md").write_text(TEXT)
+    p = bot.sh(f"gh issue comment 1 --body-file /dev/fd/{fd} {fd}<body.md")
+    assert p.returncode == 0, p.stderr
+    assert bot.posts()[-1]["body"] == TEXT + ENDS.search(bot.posts()[-1]["body"])[0]
+
+
+@pytest.mark.parametrize("command, own", [("gh issue close 1 -c x", True), ("gh issue edit 1 -b x", True),
+                                          ("gh issue comment 1 -b x", False)])
+def test_gh_writes_to_the_callers_output_unless_the_link_is_needed(bot, command, own):
+    """Only a new post's link is read, for its record: anything else is as gh alone."""
+    seeded(bot)
+    assert bot.sh(f"{command} > out.txt").returncode == 0
+    out = os.stat(bot.work / "out.txt")
+    seen = [json.loads(ln) for ln in (bot.state / "outputs.jsonl").read_text().splitlines()][-1]
+    assert (seen["stdout"] == [out.st_dev, out.st_ino]) == own
 
 
 def test_standard_input_reaches_gh_byte_for_byte(bot):
@@ -821,14 +930,15 @@ def test_what_may_send_text_goes_through_the_signer(road, args):
     assert seen.read_text() == "via\n"
 
 
-def test_the_wrapper_finds_the_real_gh_past_other_wrappers(bot):
-    other = bot.dir.parent / "w9" / "tools"
+def test_the_wrapper_finds_the_real_gh_past_other_wrappers(bot, tmp_path):
+    other, empty = bot.dir.parent / "w9" / "tools", tmp_path / "no-gh"
     other.mkdir(parents=True)
+    empty.mkdir()
     shutil.copy(bot.dir / "tools" / "gh", other / "gh")
     bot.env["PATH"] = f"{bot.dir / 'tools'}:{other}:{bot.env['PATH']}"
     assert bot.gh("pr", "view", "1", "--json", "body").returncode != 127
     assert bot.calls()[-1]["args"] == ["pr", "view", "1", "--json", "body"]
-    bot.env["PATH"] = f"{bot.dir / 'tools'}:{other}:/usr/bin:/bin"
+    bot.env["PATH"] = f"{bot.dir / 'tools'}:{other}:{empty}"  # /usr/bin holds a gh on some hosts
     p = bot.gh("--version")
     assert p.returncode == 127 and "no real gh" in p.stderr
 

@@ -172,7 +172,7 @@ def protected_regions(text: str) -> list[tuple[int, int]]:
 
 # The text a GitHub write carries, by key: in an MCP tool's input, a ``gh api``
 # field and a request document alike.
-FIELDS = ("body", "title", "commit_message", "message", "comment")
+FIELDS = ("body", "title", "commit_title", "commit_message", "message", "comment")
 
 
 def rewrite(text: str, bot_names: set[str], allowlist: set[str]) -> str:

@@ -6,7 +6,8 @@
 macOS. Composes one worker bot's tools/ from this checkout and runs each command
 below twice in bash under the installed gh: once with gh itself first on PATH, once
 with the wrapper first. A text comes from the command, a file, a pipe, a heredoc,
-/dev/stdin, <(…) or a FIFO, each of which gh or the signer can read only once.
+/dev/stdin, <(…) or a FIFO, each of which gh or the signer can read only once, some
+under a file-size limit that stops the signer's copy of a long text.
 gh sends every request over plain HTTP to a Unix socket (its `http_unix_socket`
 setting) where this script answers as GitHub, with fixed answers that do not echo
 what they were sent. Each run has a private HOME and GH_CONFIG_DIR, a fake
@@ -20,7 +21,8 @@ rewritten, the rest of the text byte for byte (before a signature, less the
 trailing blank space the signer trims), and every other field of the request
 the same; a request body that is not JSON byte for byte; then that gh's exit
 status, standard output and standard error are the same as without the wrapper,
-less the one line the signer says when it cannot read a form. A command gh alone
+less the one line the signer says when it cannot read a form. Where two texts read
+once have no copy, the wrapper must send nothing, fail and say so. A command gh alone
 cannot complete fails: the fake's answer for it is wrong.
 
 Exit 0 when every check held, 1 when one failed (each is named), 2 when gh,
@@ -58,8 +60,10 @@ SIGNATURE = re.compile(r"\n\n— Laura, worker\n<!-- claudlobby:(gp_[0-9a-f]{32}
 MARKS = re.compile(r"<!-- claudlobby:gp_[0-9a-f]{32} -->")
 PLAIN = "Plain notes, no handles.\n\nA tab\there, trailing spaces   \nCafé ☕ — the end.\n"
 FIFO = 'rm -f p && mkfifo p && { printf %s "$TEXT" >p & } && '
-# (a bash command, with $TEXT, $TITLE and $PLAIN set; the signature it must carry: "new", "kept",
-# None for none, or "bytes" for a request body that is not JSON, which goes out as read)
+LIMIT = "ulimit -S -f 2; "  # 2,048 bytes a file: the signer's copy of $LONG fails
+# (a bash command, with $TEXT, $TITLE, $PLAIN, $LONG and $LONGPLAIN set; the signature it must carry:
+# "new", "kept", None for none, "bytes" for a request body that is not JSON, which goes out as read,
+# or "nothing" for a command the wrapper must not send)
 COMMANDS = [
     ('gh pr create -R octo/repo --head feature --base main --title "$TITLE" --body "$TEXT"', "new"),
     ('gh pr comment 5 -R octo/repo --body "$TEXT"', "new"),
@@ -82,6 +86,13 @@ COMMANDS = [
     (FIFO + "gh release create v1 -R octo/repo --notes-file p", None),
     ("cat review.json | gh api repos/octo/repo/pulls/5/reviews --input -", "new"),
     ("cat blob | gh api repos/octo/repo/issues/7/comments --input -", "bytes"),
+    # no copy can be written: the text read still reaches GitHub whole, or nothing is sent
+    (LIMIT + 'printf %s "$LONG" | gh issue comment 7 -R octo/repo --body-file -', "new"),
+    (LIMIT + 'printf %s "$LONG" | gh issue edit 7 -R octo/repo --body-file -', "kept"),
+    (LIMIT + 'gh release create v1 -R octo/repo --notes-file <(printf %s "$LONGPLAIN")', None),
+    (LIMIT + FIFO.replace("$TEXT", "$LONG") + "gh issue comment 7 -R octo/repo --body-file p", "new"),
+    (LIMIT + 'gh api repos/octo/repo/issues -F title=@<(printf %s "$LONG") -F body=@<(printf %s "$LONG")',
+     "nothing"),
 ]
 UNREAD = "gh: this went out as gh was given it, unchecked for mentions: its --input is not JSON\n"
 
@@ -109,6 +120,7 @@ MUTATIONS = {
     "updateIssue": {"__typename": "UpdateIssuePayload"},
 }
 REST = {
+    ("POST", "/repos/octo/repo/issues"): (201, {"number": 8, "html_url": "https://github.com/octo/repo/issues/8"}),
     ("POST", "/repos/octo/repo/releases"): (201, {"id": 1, "tag_name": "v1", "draft": False,
                                                    "html_url": "https://github.com/octo/repo/releases/tag/v1"}),
     ("POST", "/repos/octo/repo/issues/7/comments"): (201, {"id": 21, "html_url":
@@ -229,6 +241,10 @@ def judge(signed: str | None, alone, through) -> list[str]:
     """What is wrong with the run through the wrapper, measured against gh alone."""
     if alone[0]:
         return [f"gh alone failed, so the fake GitHub's answer is wrong: {alone[2]!r}"]
+    if signed == "nothing":
+        sent = [r for r in through[3] if r["write"]]
+        return [] if through[0] and not sent and b"nothing was sent" in through[2] else [
+            f"exit {through[0]}, {len(sent)} write(s), said {through[2]!r}: wanted a failure, none, and why"]
     said = through[2].replace(UNREAD.encode(), b"", 1) if signed == "bytes" else through[2]
     problems = [f"{what} differs: {a!r} without the wrapper, {b!r} with it"
                 for what, a, b in (("exit status", alone[0], through[0]), ("standard output", alone[1], through[1]),
@@ -280,7 +296,7 @@ def main() -> int:
         server = FakeGitHub(str(top / "github.sock"))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         path = f"{Path(gh).parent}:/usr/bin:/bin:/usr/sbin:/sbin"
-        env = {"TEXT": TEXT, "TITLE": TITLE, "PLAIN": PLAIN,
+        env = {"TEXT": TEXT, "TITLE": TITLE, "PLAIN": PLAIN, "LONG": TEXT * 20, "LONGPLAIN": PLAIN * 30,
                "HOME": str(home), "TMPDIR": str(top), "LANG": "en_US.UTF-8", "GH_CONFIG_DIR": str(config),
                "GH_TOKEN": "fake-token-for-a-local-fake-github", "GH_NO_UPDATE_NOTIFIER": "1",
                "GH_TELEMETRY": "0", "GH_PROMPT_DISABLED": "1", "GH_SPINNER_DISABLED": "1",
@@ -290,9 +306,12 @@ def main() -> int:
 
         def run(command: str, wrapped: bool = False):
             server.received.clear()
-            p = subprocess.run(["sandbox-exec", "-p", NO_NETWORK, "/bin/bash", "-c", command], cwd=work,
-                               env={**env, "PATH": f"{bot_dir / 'tools'}:{path}" if wrapped else path},
-                               stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+            try:
+                p = subprocess.run(["sandbox-exec", "-p", NO_NETWORK, "/bin/bash", "-c", command], cwd=work,
+                                   env={**env, "PATH": f"{bot_dir / 'tools'}:{path}" if wrapped else path},
+                                   stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+            except subprocess.TimeoutExpired:
+                return -1, b"", b"no answer in 120 seconds", list(server.received)
             return p.returncode, p.stdout, p.stderr, list(server.received)
 
         code, _, said, _ = run(f"gh config set http_unix_socket {top / 'github.sock'}")
@@ -307,7 +326,9 @@ def main() -> int:
         for command, signed in COMMANDS:
             problems = judge(signed, run(command), run(command, wrapped=True))
             failed += bool(problems)
-            name = command.split("\n")[0].replace('"$TEXT"', "TEXT").replace('"$PLAIN"', "PLAIN")
+            name = command.split("\n")[0]
+            for word in ("TEXT", "PLAIN", "LONG", "LONGPLAIN"):
+                name = name.replace(f'"${word}"', word)
             print(f"{'FAIL' if problems else 'ok  '} {name}" + "".join(f"\n    {p}" for p in problems))
         server.shutdown()
         print(f"=== {len(COMMANDS) - failed} passed, {failed} failed ({gh}) ===")
