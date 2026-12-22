@@ -218,6 +218,36 @@ def test_without_the_lock_a_stop_removes_nothing_and_a_limit_is_recorded(bot):
         (bot / "data").chmod(0o700)
 
 
+REFUSED = _payload("StopFailure", error="authentication_failed",
+                   last_assistant_message="Please run /login · API Error: 401 OAuth token has expired.")
+
+
+def test_a_refused_sign_in_is_recorded_until_a_turn_succeeds(bot):
+    marker = bot / "data/.signed-out"
+    _prompt(bot)
+    r = _run(bot, REFUSED)
+    assert (r.returncode, r.stdout) == (0, "")
+    assert abs(int(marker.read_text()) - time.time()) < 60 and not (bot / "data/.usage-limit").exists()
+    _run(bot, STOP)  # the same turn's own Stop: nothing succeeded
+    assert marker.exists()
+    marker.write_text("1791578400\n")
+    os.utime(marker, (1, 1))
+    _prompt(bot)
+    _run(bot, REFUSED)  # refused again: since the first, and dated by the newest
+    assert marker.read_text() == "1791578400\n" and time.time() - marker.stat().st_mtime < 60
+    os.utime(marker, (1, 1))
+    _run(bot, _payload("StopFailure", error="server_error", last_assistant_message="API Error: 529"))
+    assert marker.exists()
+    _run(bot, STOP)
+    assert not marker.exists()
+
+
+def test_a_damaged_refusal_record_starts_again_at_the_next_refusal(bot):
+    (bot / "data/.signed-out").write_bytes(b"\xffnot a time")
+    _run(bot, REFUSED)
+    assert abs(int((bot / "data/.signed-out").read_text()) - time.time()) < 60
+
+
 @pytest.mark.parametrize("payload", [
     "", "not json", "[]", _payload("SessionStart"),
     # The common case, answered before python starts: a turn that ended with no record to clear.

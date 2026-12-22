@@ -60,6 +60,15 @@ def published(current_runtime, monkeypatch):
     return root, published, native
 
 
+def test_a_bot_claude_refused_reads_signed_out_while_its_session_is_up(published):
+    root, selected, _ = published
+    for bot in ("manager", "worker"):  # the worker's session is absent: down, whatever its record says
+        data = selected.contexts[0].paths.bot_runtime(bot) / "data"
+        data.mkdir(parents=True, exist_ok=True)
+        (data / ".signed-out").write_text("1791578400\n")
+    assert [row["activity"] for row in directory.observe_bots(selected)["items"]] == ["signed_out", "down"]
+
+
 def test_direct_session_observations_survive_missing_plane_and_keep_orphans(published):
     root, selected, native = published
     db_file(root).unlink()
