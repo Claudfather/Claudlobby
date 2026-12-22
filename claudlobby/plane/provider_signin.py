@@ -392,20 +392,21 @@ class TokenScreen:
         return self._candidate
 
 
-def _environment_format(text):
+def _environment_format(text, *, replaces=False):
     if any(ord(c)<32 and c not in "\r\n" for c in text): raise SigninRefused("environment_format")
     for line in text.splitlines():
         if not line.strip() or line.lstrip().startswith("#"): continue
         match = re.fullmatch(r"(?:export )?([A-Za-z_][A-Za-z0-9_]*)=(?:'[^'\r\n]*'|\"[^\"$`\\\r\n]*\"|[^\s'\"`$\\;|&()<>#\r\n]*)", line)
         if not match: raise SigninRefused("environment_format")
-        if match[1] == "CLAUDE_CODE_OAUTH_TOKEN": raise SigninRefused("credential_already_present")
+        if match[1] == "CLAUDE_CODE_OAUTH_TOKEN" and not replaces: raise SigninRefused("credential_already_present")
 
 
-def environment_ready(root):
+def environment_ready(root, *, replaces=False):
+    """Can the sign-in write ``.env``? A saved sign-in line refuses, unless the approval says it is replaced."""
     fd,before=_open_file(root/".env")
     try:
         raw=os.read(fd,65537)
-        try: _environment_format(raw.decode("utf-8"))
+        try: _environment_format(raw.decode("utf-8"),replaces=replaces)
         except UnicodeError: raise SigninRefused("environment_format") from None
         if _node(before)!=_node(os.fstat(fd)) or _node(before)!=_node((root/".env").lstat()):
             raise SigninRefused("environment_changed")
@@ -415,7 +416,7 @@ def environment_ready(root):
 def environment_linked(root):
     """The parts read's Linked: a sign-in line with a value is saved in ``.env``. Reads only; never returns the value.
 
-    The same file checks as ``environment_ready``, which this leaves unchanged: a file that is not a single-link
+    The same file checks as ``environment_ready``: a file that is not a single-link
     regular file of this user with mode 0600 and at most 64 KiB, a line before the sign-in line it cannot read, or
     a file that changed while read, is not linked. An empty value (``CLAUDE_CODE_OAUTH_TOKEN=``, ``''`` or ``""``)
     is not a sign-in. An API key or Claude's own login files are not this line, so they are not linked either.
@@ -436,8 +437,40 @@ def environment_linked(root):
     return False
 
 
-def store_token(root, token, admit):
-    """Append exactly one literal token, preserving private routing bytes/inode."""
+_SAVED_SIGNIN = re.compile(r"(?:export )?CLAUDE_CODE_OAUTH_TOKEN=")
+NEW_ENVIRONMENT = ".env.claude-signin"  # a replacing sign-in's new .env, until it takes the old one's name
+
+
+def _replace_environment(parent, text, line, unchanged):
+    """Swap ``.env`` for a copy with ``line`` as its only sign-in, in one rename: a reader, or a crash,
+    finds the whole old file or the whole new one. The caller holds the old file's lock."""
+    kept = "".join(part for part in re.split(r"(?<=\n)", text) if not _SAVED_SIGNIN.match(part))  # bash's lines
+    data = (kept + ("" if not kept or kept.endswith("\n") else "\n") + line).encode("utf-8")
+    try: os.unlink(NEW_ENVIRONMENT, dir_fd=parent)  # left by a crash; the lock means nobody is writing it
+    except FileNotFoundError: pass
+    fd = os.open(NEW_ENVIRONMENT, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+            if os.write(fd, data) != len(data): raise SigninRefused("storage_uncertain")
+            os.fsync(fd)
+            unchanged()  # last, so a change made while this wrote is never overwritten
+            os.rename(NEW_ENVIRONMENT, ".env", src_dir_fd=parent, dst_dir_fd=parent)
+        except BaseException:
+            os.unlink(NEW_ENVIRONMENT, dir_fd=parent)  # it holds a sign-in; the old .env was not touched
+            raise
+        try: os.fsync(parent)
+        except OSError: raise SigninRefused("storage_uncertain") from None
+        if _node(os.fstat(fd)) != _node(os.stat(".env", dir_fd=parent, follow_symlinks=False)):
+            raise SigninRefused("storage_uncertain")
+    finally: os.close(fd)
+
+
+def store_token(root, token, admit, *, replaces=False):
+    """Append exactly one literal token, preserving private routing bytes/inode.
+
+    ``replaces``: the approval was for a new sign-in in place of the saved one, which stays in
+    ``.env`` until this one is written whole; every other line keeps its bytes and order."""
     if not _TOKEN.fullmatch(token): raise SigninRefused("unsupported_output", refusal_detail("token shape"))
     _private_directory(root)
     parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -455,11 +488,17 @@ def store_token(root, token, admit):
         raw = os.read(fd, 65537)
         try: text = raw.decode("utf-8")
         except UnicodeError: raise SigninRefused("environment_format") from None
-        _environment_format(text)
+        _environment_format(text, replaces=replaces)
         admit()
-        if _node(before) != _node(os.fstat(fd)) or _node(before) != _node(os.stat(".env", dir_fd=parent, follow_symlinks=False)) or directory_binding(directory_before)!=directory_binding(root.lstat()) or directory_binding(directory_before)!=directory_binding(os.fstat(parent)):
-            raise SigninRefused("environment_changed")
-        addition = ("" if not raw or raw.endswith(b"\n") else "\n") + "export CLAUDE_CODE_OAUTH_TOKEN='" + token + "'\n"
+        def unchanged():
+            if _node(before) != _node(os.fstat(fd)) or _node(before) != _node(os.stat(".env", dir_fd=parent, follow_symlinks=False)) or directory_binding(directory_before)!=directory_binding(root.lstat()) or directory_binding(directory_before)!=directory_binding(os.fstat(parent)):
+                raise SigninRefused("environment_changed")
+        unchanged()
+        line = "export CLAUDE_CODE_OAUTH_TOKEN='" + token + "'\n"
+        if replaces:
+            _replace_environment(parent, text, line, unchanged)
+            return
+        addition = ("" if not raw or raw.endswith(b"\n") else "\n") + line
         os.lseek(fd, 0, os.SEEK_END)
         data = addition.encode("ascii")
         if os.write(fd, data) != len(data): raise SigninRefused("storage_uncertain")
@@ -675,6 +714,7 @@ class LinkApproval:
     created_at: float
     unused_until: float
     expires_at: float
+    replaces: bool = False  # the card said a saved sign-in is replaced, and the person said yes to that
 
 
 def _names(conn):
@@ -696,7 +736,10 @@ def team_retained(access, conn):
 
 
 def link_snapshot(approval):
-    return json.dumps(asdict(approval), sort_keys=True, separators=(",", ":"))
+    value = asdict(approval)
+    if not approval.replaces:
+        del value["replaces"]  # an ordinary approval's record is what it always was
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 def link_approval(snapshot):
@@ -706,7 +749,7 @@ def link_approval(snapshot):
         value = json.loads(snapshot)
     except (TypeError, ValueError):
         raise AccessUnavailable() from None
-    if not isinstance(value, dict) or set(value) != _LINK_FIELDS:
+    if not isinstance(value, dict) or set(value) - {"replaces"} != _LINK_FIELDS or value.get("replaces", True) is not True:
         raise AccessUnavailable()
     times = (value["created_at"], value["unused_until"], value["expires_at"])
     if (not _uuid(value["generation"]) or not isinstance(value["binding_snapshot"], str)
@@ -738,8 +781,10 @@ class LinkStore:
             raise AccessUnavailable()
         return link_approval(rows[0]["snapshot"])
 
-    def write(self, scope):
+    def write(self, scope, *, replaces=False):
         """Record one link approval for ``scope`` (``approved_scope``'s answer) and return it.
+
+        ``replaces``: the card told the person that the saved sign-in is replaced.
 
         Called only by the computer run with the link intent, after the person's yes. One write
         transaction; its checks run in this order, and a refusal writes nothing. It never touches a
@@ -773,7 +818,8 @@ class LinkStore:
             ProviderSignin.initialize(conn)
             now = self.access._now()
             approval = LinkApproval(str(uuid4()), OwnerConnected._snapshot(binding), str(package.installation.directory),
-                                    package.source_revision, scope, now, now + LINK_UNUSED_SECONDS, now + LINK_SECONDS)
+                                    package.source_revision, scope, now, now + LINK_UNUSED_SECONDS, now + LINK_SECONDS,
+                                    replaces)
             snapshot = link_snapshot(approval)
             if link_approval(snapshot) != approval:
                 raise AccessUnavailable()
@@ -828,6 +874,11 @@ class ProviderSignin:
     def store_for(self, grant):
         """The store that admits ``grant``: the link store for a link approval, else the team store."""
         return self.link if type(grant) is LinkApproval else self.store
+
+    @staticmethod
+    def _replaces(grant):
+        """Only a link approval can replace a saved sign-in; a team approval never does."""
+        return type(grant) is LinkApproval and grant.replaces
 
     @staticmethod
     def signin_running(root):
@@ -994,7 +1045,8 @@ class ProviderSignin:
                     if not self._room(grant):
                         raise AccessDenied("signin_approval_ending")  # refused before anything is staged
                     check_scope(grant.provider_signin,self.store.access.root)
-                    environment_ready(self.store.access.root)  # A saved credential still refuses any attempt.
+                    # A saved credential refuses any attempt but one approved to replace it.
+                    environment_ready(self.store.access.root,replaces=self._replaces(grant))
                     if link:
                         # Taken inside this transaction, just before the insert: a link write runs wholly
                         # before it (and this begin finds its approval replaced) or wholly after (and sees it held).
@@ -1141,7 +1193,7 @@ class ProviderSignin:
             with self._lock:
                 if self._cancel.is_set(): raise SigninRefused("effect_uncertain")
                 with self._runtime(reader,grant):
-                    environment_ready(self.store.access.root)
+                    environment_ready(self.store.access.root,replaces=self._replaces(grant))
                     process=subprocess.Popen([str(staged),'setup-token'],cwd=self.store.access.root,env=env,
                         stdin=slave,stdout=slave,stderr=slave,start_new_session=True,close_fds=True)
             os.close(slave); slave=None
@@ -1206,7 +1258,8 @@ class ProviderSignin:
                         if _node(staged_info)!=_node(os.fstat(staged_fd)) or _node(staged_info)!=_node(staged.lstat()):
                             raise SigninRefused("unsupported_provider")
                         with self._runtime(reader,grant):
-                            store_token(self.store.access.root,token,lambda:self._admit(reader,grant))
+                            store_token(self.store.access.root,token,lambda:self._admit(reader,grant),
+                                        replaces=self._replaces(grant))
                         # An admitted completed commit remains true even if a
                         # cancellation is accepted immediately after this lock.
                         token=None;state,reason="connected",None

@@ -1576,10 +1576,10 @@ def _intent_first(paths, installation, profile, state, *, consent, ssh):
     _computer_ready(paths, installation, profile, None, {}, consent, wait=INTENT_FIRST_READY_SECONDS)
 
 
-def _link_claude(paths, store, package, state, *, consent, profile, ssh):
+def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace=False):
     """The computer run with the link intent: one link approval for Claude sign-ins on a started computer.
 
-    Reached only when the start carries ``link_claude: true``, after the run's own admission (the
+    Reached only when the start carries ``link_claude``, after the run's own admission (the
     guide's ``revision_differs`` against the active source, ``admitted_update``, ``use_full_guide``).
     It never answers ``computer_ready`` or ``computer_starting``, never refuses ``start_failed`` and
     sends no pairing or workspace state. These refusals are decided before any card, in this order:
@@ -1596,6 +1596,11 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh):
     ``expired``. Every ending after this run installed Claude that writes no approval (a no, no
     answer, the scope's refusal, a writer's refusal, a signal or any other failure) is that ending's
     word prefixed ``installed_`` (``_installed_ending``), so the page can say Claude is installed.
+
+    ``replace`` (the start's ``link_claude: "replace"``): the person asked for a new sign-in in place of the
+    saved one, so neither ``already_linked`` nor ``credential_present`` refuses. The card then carries
+    ``replaces: true``, and so does the approval; nothing is changed until the new sign-in is complete. With
+    nothing saved, the card and the approval are the ordinary ones.
     """
     from .operator_context import require_operator_context
     from .owner_stdio import StdioRefused
@@ -1615,7 +1620,7 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh):
         linked = environment_linked(root)
     except (SigninRefused, OSError):
         linked = False  # not linked; the .env checks below name what is wrong
-    if linked:
+    if linked and not replace:
         raise StdioRefused("already_linked")
     def current():
         with store._connection() as conn:
@@ -1633,8 +1638,15 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh):
         _check_maintenance(package.installation, native=True)  # as begin checks it
     except InstallationError:
         raise StdioRefused("busy") from None
+    replaces = {}  # {"replaces": True} on the card and the approval, only when there is a saved sign-in to replace
     try:
-        environment_ready(root)
+        try:
+            environment_ready(root)
+        except SigninRefused as exc:
+            if not replace or exc.code != "credential_already_present":
+                raise
+            environment_ready(root, replaces=True)  # the lines after it are checked too
+            replaces = {"replaces": True}
     except SigninRefused as exc:
         raise StdioRefused("credential_present" if exc.code == "credential_already_present"
                            else "environment_format") from None
@@ -1650,11 +1662,11 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh):
         except SigninRefused as exc:
             raise StdioRefused(exc.code) from None
         consent.approve("link_provider", {"provider_signin": scope, "source_revision": package.source_revision,
-                                          "unused_seconds": LINK_UNUSED_SECONDS, "seconds": LINK_SECONDS})
+                                          "unused_seconds": LINK_UNUSED_SECONDS, "seconds": LINK_SECONDS, **replaces})
         consent.check_cancel()
         try:
             check_scope(scope, root)  # the approved card names what is written
-            approval = LinkStore(store).write(scope)
+            approval = LinkStore(store).write(scope, **replaces)
         except AccessDenied as exc:
             raise StdioRefused(exc.code) from None
     except BaseException as exc:
@@ -1878,7 +1890,7 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
     dispatches. It never waits for the updater and never continues a record:
     its exit is what lets the updater proceed, so it never answers
     ``computer_ready`` in the process that dispatched a start. No Claude card is
-    asked without the link intent (``args.link_claude``, only ever ``True``),
+    asked without the link intent (``args.link_claude``, only ever ``True``; ``args.replace_claude`` beside it),
     which goes to ``_link_claude`` instead, and no team card without the team
     intent (``args.start_team``, a dict), which goes to ``_team_run``, no answer card without the
     answer intent (``args.answer``, a dict), which goes to ``_answer_run``, and no project card
@@ -1925,7 +1937,8 @@ def run_computer(args, paths, store, *, consent, profile, ssh=None):
             raise StdioRefused("invalid_request")
         _intent_first(paths, installation, profile, state, consent=consent, ssh=ssh)
     if getattr(args, "link_claude", False) is True:
-        return _link_claude(paths, store, package, state, consent=consent, profile=profile, ssh=ssh)
+        return _link_claude(paths, store, package, state, consent=consent, profile=profile, ssh=ssh,
+                            replace=getattr(args, "replace_claude", False) is True)
     if team is not None:
         return _team_run(paths, store, package, state, team, consent=consent, ssh=ssh)
     if answer is not None:

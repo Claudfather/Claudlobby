@@ -90,8 +90,9 @@ Claude sign-ins
 or a team start ([below](#a-team-start)).
 The client asks only by sending `link_claude: true`, on the prelude's first line
 and on the start; without it both are exactly as before, and the run can ask no
-Claude card. The key is only ever `true`, and only the computer run takes it;
-anything else is `invalid_request`. A link run sends only the hello, the cards
+Claude card. On the first line the key is only ever `true`; on the start it is
+`true` or `"replace"`. Only the computer run takes it; anything else is
+`invalid_request`. A link run sends only the hello, the cards
 `install_provider` (only when Claude is missing) and `link_provider`, the state
 `provider_installing` (`state`, `platform`, `provider_version`), the result
 `link_ready` (`state` and the approval's `generation`, a lowercase UUID) and
@@ -114,6 +115,17 @@ computer's operator check, the install card and its own refusals
 on the first card is `declined` or `expired` and changes nothing. A yes writes
 the approval, whose writer checks the computer again (its refusals end the run
 with nothing written), and answers `link_ready`.
+
+**A new sign-in in place of the saved one.** A saved sign-in can end: Claude
+turns it down. The start then carries `link_claude: "replace"`, sent only when
+the person asked for a new sign-in. `already_linked` and `credential_present`
+no longer refuse; every other refusal and its order stay. The `link_provider`
+card carries `replaces: true` when there is a saved sign-in, so the page can say
+so, and the approval records it. The saved one stays in `.env`, and in use,
+until Claude has made the new one: the new `.env` takes the old one's place in
+one step. A no, a cancel, a timeout or a failure leaves the saved one. Bots that
+are running keep the sign-in they started with. A computer that does not know
+the word answers `invalid_request`; it needs an update first.
 
 Every ending after the install card installed Claude in this run that writes no
 approval is that ending's word prefixed `installed_`, so the page can say Claude
