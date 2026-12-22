@@ -68,6 +68,8 @@ class BotLifecycleError(RuntimeError):
         self.busy = busy
         # A deliberate operator state (for example de-enrolled) refused this verb.
         self.skip_reason = skip_reason
+        # A start that was refused after it took back a stop that was waiting.
+        self.stop_withdrawn = False
         super().__init__(reason)
 
 
@@ -225,6 +227,8 @@ class BotLifecycleResult:
     stopping_since: str | None = None
     stopping_by: str | None = None
     stopping_now: bool | None = None  # asked for with --now
+    stopping_begun: bool | None = None  # past taking back: an earlier try was cut short
+    stopping_fixed: bool | None = None  # a person's, and a bot asks: it cannot change it
     nobody_looks: bool | None = None
     # A start that took back a stop still waiting: the bot keeps running.
     stop_withdrawn: bool | None = None
@@ -1456,6 +1460,16 @@ def _start_ahead_of_stop(root: Path, fleet: str | None, bot: str, asked_ns: int)
         return False
 
 
+@contextmanager
+def _saying_the_stop_is_gone(gone):
+    """A start refused after it took a stop back has to say so: nothing stops the bot now."""
+    try:
+        yield
+    except BotLifecycleError as exc:
+        exc.stop_withdrawn = gone()
+        raise
+
+
 def _refuse_while_stopping(root: Path, bot_dir: Path, bot: str) -> None:
     """Before anything is recorded or typed: the send itself would be refused."""
     if stop_request.on_record(root, bot_dir) is not None:
@@ -1534,8 +1548,9 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
     # Before the lock, which the every-minute job holds while it looks at a stopping bot: a
     # start pressed in that moment is told "busy", and must still beat the older stop.
     kept_running = running and not restart and _start_ahead_of_stop(root, fleet, bot, asked_ns)
-    with mutation_admission(root, identity=identity,
-                            expected_release=os.environ.get("CLAUDLOBBY_RELEASE_ID")) as release:
+    with _saying_the_stop_is_gone(lambda: kept_running), \
+            mutation_admission(root, identity=identity,
+                               expected_release=os.environ.get("CLAUDLOBBY_RELEASE_ID")) as release:
         with _operation_lock(root):
             if (_expected_provenance is not None
                     and (_release_id(release), _provenance(release)) != _expected_provenance):

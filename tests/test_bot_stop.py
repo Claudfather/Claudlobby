@@ -129,11 +129,39 @@ def test_a_start_pressed_during_the_look_beats_the_older_stop(worker):
     def look():
         refused = worker.call("bot", "start", "worker", expected=4)
         assert refused["error"]["retryable"] is True
+        assert refused["data"]["stop_withdrawn"] is True and "is taken back" in refused["error"]["message"]
         return "none"
     worker.ask()
     worker.native.look = look
     assert worker.call("bot", "stop", "worker", "--carry-out")["data"]["state"] == "running"
     assert worker.native.actions == [] and worker.request() is None
+
+
+def test_a_bot_cannot_hurry_a_stop_that_a_person_asked_for_and_is_told_so(worker, monkeypatch):
+    lead = bot_stop._scope(worker.root, "example", "worker").manager
+    worker.ask()
+    worker.native.look = "step"
+    for name, value in {"FLEET_NAME": "example", "BOT_ID": lead, "FLEET_ROOT": worker.root,
+                        "BOT_DIR": worker.root / "runtime/bots" / lead, "CLAUDLOBBY_ROOT": worker.root,
+                        "CLAUDLOBBY_INSTALLATION": worker.installation.directory}.items():
+        monkeypatch.setenv(name, str(value))
+    refused = worker.call("bot", "stop", "worker", "--now", expected=4, use_root=False)
+    assert "a bot cannot change that; it is not down yet" in refused["error"]["message"]
+    assert refused["data"]["state"] == "stopping" and worker.native.actions == []
+    with bot_operations._operation_lock(worker.root):
+        refused = worker.call("bot", "stop", "worker", "--now", expected=4, use_root=False)
+    assert "a bot cannot change that" in refused["error"]["message"]
+    assert worker.call("bot", "stop", "worker", use_root=False)["data"]["stopping_fixed"] is True
+    assert (worker.request().mode, worker.request().by) == ("after_step", "operator")
+
+
+def test_a_begun_stop_is_never_offered_a_cancel(worker):
+    worker.ask()
+    stop_request.begin(worker.root, LABEL, request_id="earlier", mode="after_step")
+    with bot_operations._operation_lock(worker.root):
+        assert worker.call("bot", "stop", "worker")["data"]["stopping_begun"] is True
+        hint = worker.call("bot", "stop", "worker", "--now", expected=4)["error"]["hint"]
+    assert "bot start worker" in hint and "--cancel" not in hint
 
 
 @pytest.mark.parametrize("command", ["handoff", "compact"])

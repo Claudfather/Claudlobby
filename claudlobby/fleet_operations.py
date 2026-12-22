@@ -13,7 +13,7 @@ import time
 from .supervision_runtime import assert_private_endpoint_quiet, assert_quiescent
 from .activation_state import ActivationError
 from .bot_operations import (BotLifecycleError, BotLifecycleResult,
-                             _current_bot_binding, _stop_recorded, set_bot_running)
+                             _current_bot_binding, _start_ahead_of_stop, _stop_recorded, set_bot_running)
 from .operation_context import resolve_operation_scope
 from .runtime_admission import GitCurrentRuntime, runtime_provenance
 from . import planned_restart
@@ -107,6 +107,11 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
                                   "run the full sweep from an operator process",
                                   release_id=_release_id(selected), **runtime_provenance(selected))
     completed = []
+    if action == "start":
+        # All of them first: a busy lock can end the sweep at one bot, while the every-minute
+        # job is about to carry out another's older stop.
+        for bot in _targets(destination, workers_only=workers_only):
+            _start_ahead_of_stop(destination.paths.root, destination.fleet.name, bot, asked_ns)
     for bot in _targets(destination, workers_only=workers_only):
         try:
             result = set_bot_running(root=destination.paths.root, fleet=destination.fleet.name,

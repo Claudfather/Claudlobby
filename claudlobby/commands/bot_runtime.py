@@ -22,11 +22,13 @@ def stopping_lines(result) -> tuple[str, ...]:
     """A stop that waits: what for, and how to end the wait."""
     from ..stop_request import waiting_hints, waiting_line
 
-    now, waits = bool(result.stopping_now), result.waits_for
+    now, waits, begun = bool(result.stopping_now), result.waits_for, bool(result.stopping_begun)
     said = waiting_line(since=result.stopping_since, by=result.stopping_by, now=now, waits_for=waits,
-                        waits_on=result.waits_on)
+                        waits_on=result.waits_on, begun=begun)
+    if result.stopping_fixed:
+        return (f"{result.fleet}/{result.bot}: {said}", "A person asked for this stop, so a bot cannot change it.")
     return (f"{result.fleet}/{result.bot}: {said}",
-            *waiting_hints(result.bot, now=now, waits_for=waits, nobody=bool(result.nobody_looks)))
+            *waiting_hints(result.bot, now=now, waits_for=waits, nobody=bool(result.nobody_looks), begun=begun))
 
 
 _CAUSE_LIMIT = 500
@@ -207,6 +209,12 @@ def dispatch(args) -> CommandOutput:
     except BotLifecycleError as exc:
         if exc.source_revision is not None:
             data.update(source_revision=exc.source_revision, config_fingerprint=exc.config_fingerprint)
+        taken = ""
+        if exc.stop_withdrawn:
+            data["stop_withdrawn"] = True
+            taken = f"; the stop that was waiting is taken back, so {args.bot_id} is no longer stopping"
+        if action == "stop" and exc.skip_reason == "stopping":
+            data["state"] = "stopping"
         if isinstance(exc, StopPending):
             data.update(state="stopping", waits_for=exc.skip_reason)
             todo = "nothing more is needed"
@@ -214,9 +222,10 @@ def dispatch(args) -> CommandOutput:
                 data["nobody_looks"] = True
                 todo = f"{NOBODY_LOOKS} Run bot stop {args.bot_id} --now again when that is over"
             raise CommandFailure("conflict", str(exc), data=data, retryable=True,
-                                 hint=f"{todo}; to take it back, run bot stop {args.bot_id} --cancel") from exc
+                                 hint=f"{todo}; to keep it running, run bot " + (
+                                     f"start {args.bot_id}" if exc.begun else f"stop {args.bot_id} --cancel")) from exc
         if exc.busy:
-            raise CommandFailure("conflict", str(exc), data=data, retryable=True,
+            raise CommandFailure("conflict", str(exc) + taken, data=data, retryable=True,
                                  hint="retry after the running bot lifecycle operation finishes") from exc
         if isinstance(exc, SessionStillExiting):
             flags = ((f"--ceiling {ceiling}",) if ceiling is not None else ()) + (
@@ -255,7 +264,7 @@ def dispatch(args) -> CommandOutput:
                     hint = (f"the handoff can still land: read claudlobby --json bot handoff {args.bot_id} "
                             "--check until it reads saved; do not automatically resend the handoff")
             else:
-                message = "bot lifecycle effect is unverified; inspect native state"
+                message = "bot lifecycle effect is unverified; inspect native state" + taken
                 hint = "inspect the exact bot's native unit and private session before retrying"
             raise CommandFailure("unavailable", message, data=data, release_id=exc.release_id,
                                  hint=hint) from exc
@@ -278,8 +287,8 @@ def dispatch(args) -> CommandOutput:
             hint = (f"inspect the exact bot's native unit and private session; the way out is "
                     f"bot stop {args.bot_id} --now, then bot start {args.bot_id} --fresh" if fresh
                     else "inspect the exact private session; use bot restart for an intentional bounce")
-            raise CommandFailure("unavailable", message, data=data, hint=hint) from exc
-        raise CommandFailure("conflict", str(exc), data=data) from exc
+            raise CommandFailure("unavailable", message + taken, data=data, hint=hint) from exc
+        raise CommandFailure("conflict", str(exc) + taken, data=data) from exc
     except InvalidPathSelector as exc:
         raise CommandFailure("invalid_argument", "invalid bot root or fleet selector", data=data) from exc
     except ReleaseError as exc:

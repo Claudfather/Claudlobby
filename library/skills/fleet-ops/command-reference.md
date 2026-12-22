@@ -88,9 +88,11 @@ WORKER` shows the wait. Until it is down, new messages to it are refused and
 nothing restarts it.
 
 `--now` stops the bot at once, even in the middle of a step, also while a plain
-stop is waiting. Use it when the bot must be down before your next command.
-`--cancel` takes back a stop that is still waiting, and so does `start`; neither
-takes back one that a person asked for. Type both flags after the bot's name, as
+stop is waiting. Use it when the bot must be down before your next command, and
+go on only when `data.state` is `stopped`: while another command or an update
+runs it is refused as a `conflict`, and the stop comes right after that.
+`--cancel` takes back a stop that is still waiting, and so does `start`. A stop
+that a person asked for is theirs: none of the three changes it. Type both flags after the bot's name, as
 above: the manager's permissions do not cover them in front of the name.
 
 `stop` also records the stop, with an optional `--reason`, so fleet-pulse raises

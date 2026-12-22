@@ -68,7 +68,9 @@ def test_a_stop_that_has_begun_cannot_be_cancelled_and_one_cancelled_cannot_begi
     assert begun.begun and stop_request.cancel(root, LABEL, by="operator") == ("begun", begun)
     # Cut short here: the request is still found, begun, under the same ID.
     assert stop_request.read_request(root, LABEL) == begun
-    assert stop_request.begin(root, LABEL, request_id="one", mode=AFTER_STEP) == begun
+    again = stop_request.begin(root, LABEL, request_id="one", mode=AFTER_STEP)
+    assert again.begun and again.looked_ns >= begun.looked_ns  # each try is stamped
+    begun = again
     stop_request.withdraw(root, LABEL, asked=begun)  # a refused call never removes one that began
     assert stop_request.read_request(root, LABEL) == begun
     stop_request.withdraw(root, LABEL)

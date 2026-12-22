@@ -220,8 +220,7 @@ def waiting_line(*, since: str, by: str, now: bool, waits_for: str | None, waits
                  begun: bool = False) -> str:
     """One stop that waits, in the words every command uses for it."""
     if begun:
-        return (f"being stopped (asked {since} by {by}): the last try was cut short, and it is tried "
-                "again every minute.")
+        return f"being stopped (asked {since} by {by}): the last try was cut short and has to be finished."
     why = f"{waits_on}, which it started, is still running" if waits_on else _WORDS[waits_for]
     return f"stopping {'as soon as it can' if now else 'after this step'} (asked {since} by {by}): {why}."
 
@@ -328,7 +327,7 @@ def begin(root: Path, label: str, *, request_id: str, mode: str) -> StopRequest 
     """The point of no return, under the lifecycle lock. None when the request has been
     withdrawn or replaced since it was read: then nothing may be stopped. ``mode`` is the
     one the look was taken for, so only ``now`` may skip the look."""
-    return _change(root, label, request_id, mode=mode, begun=True)
+    return _change(root, label, request_id, mode=mode, begun=True, looked_ns=time.time_ns())
 
 
 def give_back(root: Path, label: str, *, request_id: str) -> None:

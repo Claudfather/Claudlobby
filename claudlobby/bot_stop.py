@@ -14,6 +14,9 @@ stop itself is `bot_operations.set_bot_running`, under its lock and with its pro
   stopped a minute later, and whoever reads "recorded" must not find it running.
 - The every-minute job runs as the operator, so it lends its authority to nobody: it takes
   only a stop on record, and a bot that asked must still lead that team.
+- Every command here refuses a bot its team no longer declares. `bot remove` does nothing
+  today (#2947); whoever builds it has to clear the bot's stop too, or a bot declared
+  again under the same name would meet it.
 """
 from __future__ import annotations
 
@@ -32,6 +35,7 @@ from .stop_request import AFTER_STEP, NOW, StopRequest, StopRequestDenied, StopR
 class StopPending(BotLifecycleError):
     """`--now` could not be carried out this moment; it is on record and comes next."""
     nobody_looks = False
+    begun = False
 
 
 @dataclass(frozen=True)
@@ -81,12 +85,18 @@ def stop_bot(*, root: Path, fleet: str | None, bot: str, now: bool = False,
                                    mode=NOW if now else AFTER_STEP, by=scope.by, reason=reason)
     except StopRequestError as exc:
         raise _refused(exc) from exc
+    # A person's stop that waits for the step stays that, whatever a bot asks.
+    held = BotLifecycleError(f"a person asked for {bot} to finish its step first, and a bot cannot change "
+                             "that; it is not down yet", skip_reason="stopping") if now and request.mode != NOW else None
     try:
-        return _try(scope, request)
+        result = _try(scope, request)
+        if held is not None and result.state == "stopping":
+            raise held
+        return result
     except StopPending as exc:
         _put_off(scope, request, exc)
         if now:
-            raise
+            raise held or exc
         return _stopping(scope, request, waits_for=exc.skip_reason)
     except BaseException:
         if request.request_id == mine:  # nothing stopped: see _try, which keeps one that began
@@ -153,7 +163,7 @@ def _try(scope: _Scope, request: StopRequest) -> BotLifecycleResult:
 
 def _put_off(scope: _Scope, request: StopRequest, exc: StopPending) -> None:
     """Note what the stop waits for, so a page can tell a long wait from a forgotten stop."""
-    exc.nobody_looks = stop_request.nobody_looks(scope.bot_dir)
+    exc.nobody_looks, exc.begun = stop_request.nobody_looks(scope.bot_dir), request.begun
     try:
         stop_request.looked(scope.root, scope.label, request_id=request.request_id, waits_for=exc.skip_reason)
     except (OSError, StopRequestError):
@@ -165,5 +175,6 @@ def _stopping(scope, request, *, waits_for=None, result=None) -> BotLifecycleRes
         result = BotLifecycleResult(scope.fleet, scope.bot, None, scope.label, "stopping", False,
                                     "not_checked", waits_for=waits_for)
     return replace(result, stopping_since=stop_request.iso(request.requested_ns), stopping_by=request.by,
-                   stopping_now=request.mode == NOW or None,
+                   stopping_now=request.mode == NOW or None, stopping_begun=request.begun or None,
+                   stopping_fixed=(scope.by != "operator" and request.by == "operator") or None,
                    nobody_looks=stop_request.nobody_looks(scope.bot_dir) or None)
