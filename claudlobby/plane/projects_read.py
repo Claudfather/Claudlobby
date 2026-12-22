@@ -11,15 +11,18 @@ Reads only, for a connected session alone (like ``setup-requests``). The answer,
                               "removable": bool,
                               "why": null | "github_project" | "project_has_bar",
                               "copies": {bot: "made" | "waiting" | "missing" | "other" | "unknown"}}],
-                "change": {"state": "none" | "changing" | "done" | "failed" | "refused",
+                "change": {"state": "none" | "changing" | "done" | "failed" | "refused" | "unknown",
                            "request_id": null | uuid, "line": null | str},
                 "more": bool}],
      "local": [{"name": str, "path": str, "teams": [fleet]}],
-     "more": bool}
+     "more": bool,
+     "unread": [fleet]}
 
 * ``teams`` lists every committed team whose declaration is under ``<root>/local/``. A project is any a
   bot of the team keeps (the union over its bots), at most 20 per team, by name; the team's own ``more``
-  is true when it has others.
+  is true when it has others. ``unread`` names the ones that could not be read, which are not in
+  ``teams``: a repository's ``teams`` cannot count them either. A team whose record does not say where its
+  declaration is counts as one of these.
 * ``editable`` says why the team's projects cannot be changed from the workspace, else null:
   ``bot_projects`` (a bot has a ``projects`` list of its own), ``not_a_project_team`` (no
   ``defaults.projects``) and ``team_file_edited`` (the declaration or projects.yaml on disk is not what
@@ -30,8 +33,8 @@ Reads only, for a connected session alone (like ``setup-requests``). The answer,
 * ``copies`` is ``git_projects.copy_state`` for each bot that keeps the project.
 * ``change`` reads the update record's edit slot: only a record that is this team's projects edit
   counts, and one without a ``kind`` is a mission edit, so ``none``. A record that cannot be read is
-  ``none`` here too; ``setup-state``'s ``team.projects_change`` says ``unknown`` then. ``failed`` carries
-  core's own unfinished-update line.
+  ``unknown`` for every team, since it may be any team's. ``failed`` carries core's own
+  unfinished-update line.
 * ``local`` lists the bare repositories ``~/claudfather-projects/*.git`` that have a valid name, belong
   to this account, are not links and have ``main``: at most 50, and ``more`` is true past that or when
   the time budget ran out.
@@ -118,7 +121,7 @@ def _editable(item):
     return None
 
 
-def _team(root, package, fleet, item, change, deadline, home):
+def _team(root, package, fleet, item, change, unknown, deadline, home):
     from ..active_config import snapshot_context
     ctx = snapshot_context(root, fleet, item, bot=None, package=package)
     team = ctx.fleet
@@ -139,7 +142,7 @@ def _team(root, package, fleet, item, change, deadline, home):
                   for bot_id in sorted(team.bots) if any(p.name == name for p in team.bots[bot_id].projects)}
         rows.append({"name": name, "origin": origin, "merge": project.merge, "tier": tier,
                      "removable": why is None, "why": why, "copies": copies})
-    shown = {"state": "none", "request_id": None, "line": None}
+    shown = {"state": "unknown" if unknown else "none", "request_id": None, "line": None}
     if change is not None and change[0] == fleet:
         shown = {"state": change[1], "request_id": change[2], "line": change[3]}
     return {"fleet": fleet, "editable": _editable(item), "projects": rows, "change": shown,
@@ -203,21 +206,23 @@ def read_projects(root, package):
     except (PlanError, OSError, ValueError, KeyError, TypeError):
         raise AccessUnavailable() from None
     home = Path.home().resolve()
+    change, unknown = None, False
     try:
         change = change_record(installation, root)
     except RecordUnread:
-        change = None
-    teams, held = [], {}
+        unknown = True
+    teams, held, unread = [], {}, []
     for fleet in sorted(snapshot["fleets"]):
         item = snapshot["fleets"][fleet]
         try:
             manifest = Path(item["manifest"])
             if manifest == Path(root) / "fleet.yaml" or not manifest.is_relative_to(Path(root) / "local"):
                 continue
-            row, kept = _team(root, package, fleet, item, change, deadline, home)
+            row, kept = _team(root, package, fleet, item, change, unknown, deadline, home)
         except Exception:
-            continue  # a team that cannot be read lists nothing
+            unread.append(fleet)
+            continue
         teams.append(row)
         held[fleet] = kept
     local, more = _local(held, home, deadline)
-    return {"version": 1, "teams": teams, "local": local, "more": more}
+    return {"version": 1, "teams": teams, "local": local, "more": more, "unread": unread}
