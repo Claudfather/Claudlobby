@@ -2,6 +2,8 @@
 
 Every bot connects to external services via MCP (Model Context Protocol) servers configured in `.mcp.json`. This guide covers setup for each integration.
 
+`.mcp.json` is generated, so don't write it by hand: add the name to the bot's `mcp:` list in `fleet.yaml`, set its variables in `.env`, and apply with `host update apply FULL_COMMIT`. The JSON blocks below show the shape; the entries claudlobby composes, with their pinned versions, are in `library/mcp/`.
+
 ## Core Integrations
 
 ### GitHub
@@ -201,7 +203,7 @@ Instagram Professional (Business/Creator) account access — profile and account
 }
 ```
 
-**Setup:** Same Meta for Developers app as above, with the Instagram Graph API (Facebook Login) — the account needs a linked Facebook Page. Generate a long-lived access token (~60-day expiry, no refresh path — renew manually before it lapses) and note the numeric Instagram Business Account ID. Set `INSTAGRAM_ACCESS_TOKEN` and `INSTAGRAM_BUSINESS_ACCOUNT_ID` in the fleet `.env`. **Caution:** unlike Meta Ads, this server has no server-side write-disable switch — its 8 write tools (including `send_dm`) are registered and only the compositor's allow-list keeps them prompt-gated rather than absent. Compose `pii-protection` on any bot equipping this — a customer inbox is customer PII. See [library/integrations/meta-business.md](../library/integrations/meta-business.md) for the full walkthrough and gotchas.
+**Setup:** Same Meta for Developers app as above, with the Instagram Graph API (Facebook Login) — the account needs a linked Facebook Page. Generate a long-lived access token (~60-day expiry, no refresh path — renew manually before it lapses) and note the numeric Instagram Business Account ID. Set `INSTAGRAM_ACCESS_TOKEN` and `INSTAGRAM_BUSINESS_ACCOUNT_ID` in the fleet `.env`. **Caution:** unlike Meta Ads, this server has no server-side write-disable switch — its 8 write tools (including `send_dm`) are registered and only the compositor's allow-list keeps them prompt-gated rather than absent. That prompt applies under the default permission mode (`acceptEdits`); `dangerously_skip_permissions` or another `permission_mode` changes what runs without asking. Compose `pii-protection` on any bot equipping this — a customer inbox is customer PII. See [library/integrations/meta-business.md](../library/integrations/meta-business.md) for the full walkthrough and gotchas.
 
 ## Analytics & SEO
 
