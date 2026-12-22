@@ -333,16 +333,44 @@ def check_npx_cache(paths: Paths, report: DoctorReport) -> None:
 # ----------------------------------------------------------------------
 
 
+def _copy_attempts(fleet: FleetConfig, paths: Paths) -> dict[str, str]:
+    """What the last try at a pinned copy came to, by its label: the managed
+    update's own record of each copy it could not install (``step`` when it got
+    to none), and the daily job's while it is at one."""
+    from .commands.host_env_cache import daily_download
+
+    tried: dict[str, str] = {}
+    if paths.package.installation is not None:
+        from .git_update import UpdateError, read_update
+
+        try:
+            rows = (read_update(paths.package.installation) or {}).get("connectors") or {}
+        except UpdateError:
+            rows = {}  # `host update status` says what is wrong with it
+        tried = {label: f"the last update: {' '.join(said.split())}" for label, said in rows.items()
+                 if said not in ("present", "installed", "waiting", "installing")}
+    try:
+        running = dict(line.split("=", 1) for line in
+                       daily_download(paths.root, fleet.name).read_text().splitlines())
+        os.kill(int(running["pid"]), 0)
+        tried[running["step"]] = (f"the daily job has been installing it since {running['started']}"
+                                  f" (pid {running['pid']})")
+    except (OSError, ValueError, KeyError):
+        pass  # none is running
+    return tried
+
+
 def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> None:
     """How each bot's local servers will start (#3399, 1d and 1e).
 
     It reads each bot's composed `.mcp.json`, because that is what the bot
     launches, and asks the connector launcher itself, through `mcp_direct`, how
     each server would start on this computer now: one that would keep npx or
-    uvx is named with the reason, one composed before the launcher is named
-    too, and so is an npx or uvx server with no date (a fleet's own fragment
-    with no `_resolve_as_of`, or a file composed before 1e), whose
-    dependencies resolve as of whatever day they install."""
+    uvx is named with the reason, and a missing copy with why its last install
+    failed, one composed before the launcher is named too, and so is an npx or
+    uvx server with no date (a fleet's own fragment with no `_resolve_as_of`,
+    or a file composed before 1e), whose dependencies resolve as of whatever
+    day they install."""
     from . import mcp_direct
     from .mcp_grammar import GrammarUnavailable, grammar
 
@@ -356,7 +384,7 @@ def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> 
     npx: list[str] = []
     before: list[str] = []
     undated: list[str] = []
-    fixable = False
+    missing: set[str] = set()
     for bot in fleet.bots.values():
         try:
             composed = json.loads((paths.bot_runtime(bot.bot_id) / ".mcp.json").read_text())
@@ -379,7 +407,8 @@ def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> 
             if how.how in g.WARM_RUNTIMES:
                 npx.append(f"{bot.bot_id}/{name} ({how.how} {how.spec or 'no package'}:"
                            f" {how.reason})")
-                fixable = fixable or how.reason in launch.WARM_FIXES
+                if how.reason in launch.WARM_FIXES:
+                    missing.add(launch.copy_label(how.spec, entry.as_of))
             if entry.command in g.WARM_RUNTIMES and not entry.as_of:
                 undated.append(f"{bot.bot_id}/{name}")
 
@@ -388,8 +417,13 @@ def check_mcp_launch(fleet: FleetConfig, paths: Paths, report: DoctorReport) -> 
                    f"{len(before)} server(s) composed before the connector launcher start as"
                    f" before until the next activation: {_shown(before, 6)}")
     if npx:
-        fix = (" — run `claudlobby --fleet <fleet> host cache warm` (the daily reload also"
-               " runs it when a copy is missing)" if fixable else "")
+        fix = ""
+        if missing:
+            tried = _copy_attempts(fleet, paths)
+            why = ((label, tried.get(label) or tried.get("step")) for label in sorted(missing))
+            fix = ("".join(f"; {label}: {said}" for label, said in why if said)
+                   + " — run `claudlobby --fleet <fleet> host cache warm` (the daily"
+                   " connector-copies job also runs it)")
         report.add("mcp-launch", "warn",
                    f"{len(npx)} server(s) will start through npx or uvx, which keeps an npm or"
                    f" uv process resident beside each: {_shown(npx, 6)}{fix}")

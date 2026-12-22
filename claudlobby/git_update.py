@@ -8,7 +8,7 @@ commands supplied by a record. Its installed status entry survives src/env loss.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, suppress
 from copy import deepcopy
 import fcntl
 import hashlib
@@ -1034,8 +1034,8 @@ _STAGE_TIMEOUT = 1200
 _STAGE_POLL = 5
 #: The stages that work through units, and the progress field a finished one sets.
 _STAGE_UNITS = {"quiesce": "stop", "restore": "restore"}
-_STAGES = {"authorize", "retire-render", "render", "prepare", "conversion-check", "quiesce", "quiet", "publish",
-           "restore"}
+_STAGES = {"authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "quiesce", "quiet",
+           "publish", "restore"}
 _MISSION_CONFLICT_EXIT = 8
 
 
@@ -1094,6 +1094,8 @@ def _finished_units(store, stage):
         record = store.load()
     except UpdateError:
         return 0
+    if stage == "connectors":
+        return sum(said not in ("waiting", "installing") for said in (record["connectors"] or {}).values())
     progress = _unit_progress(record, stage)
     return progress["done"] if progress else 0
 
@@ -1269,10 +1271,14 @@ def _run_stage(store, stage, command, **options):
     This watches finished units and not every save: a stage failing each unit in
     turn saves as often as a healthy one. The pipes are read all the while, and
     what the process wrote goes up with the timeout, as subprocess.run's does.
+    The connectors stage leads a process group of its own, which is stopped
+    whole: npm and the install scripts it runs outlive a stage killed alone.
     """
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **options) as process:
+    grouped = stage == "connectors"
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          start_new_session=grouped, **options) as process:
         try:
-            counted = stage in _STAGE_UNITS
+            counted = grouped or stage in _STAGE_UNITS
             best = _finished_units(store, stage) if counted else 0
             deadline = time.monotonic() + _STAGE_TIMEOUT
             while True:
@@ -1288,6 +1294,9 @@ def _run_stage(store, stage, command, **options):
                 else:
                     return subprocess.CompletedProcess(command, process.returncode, output, errors)
         except BaseException:
+            if grouped:
+                with suppress(ProcessLookupError, PermissionError):  # already gone; macOS says EPERM of a zombie
+                    os.killpg(process.pid, signal.SIGKILL)
             process.kill()
             raise
 
@@ -1304,9 +1313,10 @@ def _stage_owns(record, stage):
     Authorization comes before any new operation. Over no record, or a finished one, it decides
     only whether a new update may start: its failure goes to its caller alone, and a finished
     record stays as it ended, never read as a failed or unknown update. It continues a pending one,
-    whose record keeps it, as every other stage's record does.
+    whose record keeps it, as every other stage's record does, except the connectors stage's, which
+    fails no update: `_install_connectors` keeps why beside the copy.
     """
-    return record is not None and (stage != "authorize" or _pending(record))
+    return record is not None and stage != "connectors" and (stage != "authorize" or _pending(record))
 
 
 def _application_environment(installation, python):
@@ -1379,7 +1389,8 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
         lines = result.stderr.strip().splitlines()
         detail = " ".join(lines[-1].split()) if lines else "no application error detail"
         detail = "".join(character for character in detail if character.isprintable())[:500]
-        raise UpdateError(f"application stage {stage} refused (exit {result.returncode}): {detail}; no update operation was recorded")
+        raise UpdateError(f"application stage {stage} refused (exit {result.returncode}): {detail}"
+                          + ("; no update operation was recorded" if stage == "authorize" else ""))
     if stage == "authorize":
         try:
             authorized = json.loads(result.stdout)
@@ -1435,7 +1446,51 @@ def prepare_candidate_render(store, *, interpreter):
     record = store.load()
     record["candidate_python"] = str(python)
     store.save(record)
-    return _application_stage(store, "render", source=source, python=python)
+    record = _application_stage(store, "render", source=source, python=python)
+    # A reviewed edit changes no server, and a person is waiting for it.
+    if record.get("mission_edit") is None and _install_connectors(store, source=source, python=python):
+        # A download can outlast an input of the render, such as a bot's access.json, which the
+        # prepare stage would then refuse as changed: it gets a render made after the downloads.
+        _retire_candidate_render(store, store.load())
+        record = _application_stage(store, "render", source=source, python=python)
+    return record
+
+
+def _install_connectors(store, *, source, python):
+    """Install the connector copies the candidate render needs, while every bot still runs; returns
+    whether any was not there yet.
+
+    The candidate's own code installs them, one at a time, and keeps `record["connectors"]`: a row for
+    each copy, "waiting", "installing", then "present", "installed", or why its servers go on through
+    npx or uvx. Nothing here stops or fails the update, and no failure is read from the stage's reply:
+    the rows say what it did, so a stage that settled every copy did its work, however it ended. The copy
+    a stopped stage was at gets why as its reason, and the stage runs again, checks that copy once more
+    and goes on with the ones after it. A stage stopped between copies ends the work: the ones still
+    waiting get why. So does one that kept no row at all, such as an older candidate's, which has no such
+    stage: that is "step". `host cache warm` and the daily connector-copies job use the same installer,
+    so a copy missed here is tried again every day.
+    """
+    record = store.load()
+    record["connectors"] = None
+    store.save(record)
+    stuck = True
+    while stuck:
+        why = ""
+        try:
+            _application_stage(store, "connectors", source=source, python=python)
+        except UpdateError as exc:
+            why = (_interruption(exc.__cause__, "connectors") if exc.__cause__ else str(exc))[-500:]
+        record = store.load()
+        rows = record["connectors"]
+        if rows is None:
+            rows = record["connectors"] = {"step": why}
+        stuck = [label for label, said in rows.items() if said == "installing"]
+        rows.update(dict.fromkeys(stuck or [label for label, said in rows.items() if said == "waiting"], why))
+        store.save(record)
+    for label, said in rows.items():
+        if said not in ("present", "installed"):
+            print(f"update: connector copy {label}: {said}", file=sys.stderr)
+    return any(said != "present" for said in rows.values())
 
 
 def prepare_application_operation(store, *, install_directory, interpreter):
@@ -2939,7 +2994,7 @@ _LEGACY_FIELDS = frozenset("""
     addition_scope initialization initialize candidate_source candidate_python candidate_render candidate_config
     candidate_cleaned previous_config sql_schema consumers publication render_retirement host_interpreter
     native_install_directory updater_job quiet_support notice_support job_support job_dispatch job_clock job_outcome
-    stage_error runtime_wait runtime_waits config_committed health_errors restarted_notified
+    stage_error runtime_wait runtime_waits config_committed health_errors restarted_notified connectors
 """.split())
 
 

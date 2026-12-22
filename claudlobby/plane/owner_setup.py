@@ -53,11 +53,11 @@ def preparing_seconds():
 
     Only that case uses it: while the preview lease shows Preview alive the answer is "preparing"
     however long it takes, and once the lease shows it gone the answer is "failed" at once. Not a real
-    limit: three stage processes (authorize, render, prepare) each get git_update's stage timeout, plus
-    300 s for the Git and file steps between them, and a stage's deadline restarts whenever a unit
-    finishes. Past it, an unreadable lease reads as "failed"."""
+    limit: four stage processes (authorize, render, connectors, prepare) each get git_update's stage
+    timeout, plus 300 s for the Git and file steps between them, and a stage's deadline restarts whenever
+    a unit or a connector copy finishes. Past it, an unreadable lease reads as "failed"."""
     from ..git_update import _STAGE_TIMEOUT
-    return 3 * _STAGE_TIMEOUT + 300
+    return 4 * _STAGE_TIMEOUT + 300
 
 
 _SCHEMA = (

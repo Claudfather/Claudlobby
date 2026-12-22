@@ -143,11 +143,7 @@ If validation fails, read the error and help fix it. Common issues:
 - Missing env var → guide the user to add it to `.env`
 - Invalid YAML → identify the syntax issue
 
-## Step 5: Warm the cache and verify the selected fleet
-
-```bash
-"$CLI" --root "$DATA" --fleet <fleet-name> host cache warm
-```
+## Step 5: Verify the selected fleet
 
 Check the retained update and observed bot state before claiming that the fleet
 is running.

@@ -399,6 +399,10 @@ class Case:
             update_entry._render_candidate(
                 store, record, self.package(record["target"])
             )
+        elif stage == "connectors":
+            update_entry._install_connectors(
+                store, record, self.package(record["target"])
+            )
         elif stage == "prepare":
             update_operation.prepare_operation(
                 store,

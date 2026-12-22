@@ -1535,6 +1535,41 @@ class TestDoctorNamesWhatWouldStartThroughNpx:
         assert "lead/uvdemo (uvx demo-uv==1.0.0: not installed)" in check.detail
         assert "host cache warm" in check.detail
 
+    def test_a_missing_copy_says_what_its_last_install_came_to(self, fleet_dir: Path, monkeypatch):
+        """The update's own reason for that copy, or for its whole stage; a daily job
+        that is at it now says so instead, while that job runs."""
+        from claudlobby import git_update
+        from claudlobby.commands.host_env_cache import daily_download
+        from claudlobby.doctor import DoctorReport, check_mcp_launch
+        from claudlobby.paths import Paths
+        from tests.package_fixtures import git_package
+
+        _equip_dated(fleet_dir, {"demo": NPX})
+        paths = Paths(fleet_dir, package=git_package(fleet_dir))
+        _write_composed(fleet_dir)
+        label, rows = f"{SPEC} as of {AS_OF}", {}
+        monkeypatch.setattr(git_update, "read_update", lambda _installation: {"connectors": rows})
+
+        def said() -> str:
+            report = DoctorReport()
+            check_mcp_launch(load_test_fleet(fleet_dir), paths, report)
+            [check] = [c for c in report.checks if c.name == "mcp-launch"]
+            return check.detail
+
+        assert "the last update" not in said()
+        rows.update({label: "npm install exited 1:\nnpm error code E404", "other@1.0.0": "not this one"})
+        assert f"; {label}: the last update: npm install exited 1: npm error code E404 — run" in said()
+        assert "not this one" not in said()
+        rows.clear()
+        rows["step"] = "application stage connectors refused (exit 2)"
+        assert f"; {label}: the last update: application stage connectors refused (exit 2) — run" in said()
+        record = daily_download(fleet_dir, load_test_fleet(fleet_dir).name)
+        record.parent.mkdir(parents=True)
+        record.write_text(f"pid={os.getpid()}\nstarted=2026-12-22T03:45:00Z\nstep={label}\n")
+        assert f"{label}: the daily job has been installing it since 2026-12-22T03:45:00Z (pid {os.getpid()})" in said()
+        record.write_text(f"pid=999999\nstarted=2026-12-22T03:45:00Z\nstep={label}\n")
+        assert "the daily job has been" not in said()
+
     def test_a_uv_copy_whose_python_is_gone_warns_with_the_fix(self, fleet_dir: Path, tmp_path: Path):
         _equip_dated(fleet_dir, {"uvdemo": UVX})
         _write_uv_copy(_uv_copy_dir(fleet_dir), python=tmp_path / "removed-python")

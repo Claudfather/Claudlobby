@@ -237,7 +237,7 @@ package so the first session start does not download it.
 
 ### MCP package downloads — Critical Infrastructure
 
-Pinned MCP servers start from the copies `host cache warm` installs under `$CLAUDLOBBY_ROOT/state/mcp/`; a server with no copy starts from npx's cache (`~/.npm/_npx/`) or uv's. **Do not clear any of them** unless you understand the consequences:
+Pinned MCP servers start from the copies under `$CLAUDLOBBY_ROOT/state/mcp/`, which a managed update, the daily `connector-copies` job and `host cache warm` install; a server with no copy starts from npx's cache (`~/.npm/_npx/`) or uv's. **Do not clear any of them** unless you understand the consequences:
 
 - With warm cache: MCP servers start in ~1.5s (local resolution, no network)
 - With cold cache: each package takes 30-60s to download on Pi hardware
