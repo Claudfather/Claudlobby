@@ -169,6 +169,22 @@ def running_server(root, socket_path, binary, *, origin="https://plane.example.t
         assert not socket_path.exists()
 
 
+def test_setup_commands_see_a_running_service_without_a_session(tmp_path, socket_path):
+    from claudlobby.commands.host_owner_setup import _ready
+
+    _seed(tmp_path)
+    bind_source(tmp_path)
+    OwnerAccess.initialize(tmp_path)
+    origin = "https://plane.example.test"
+    assert not _ready(socket_path, origin)
+    with running_server(tmp_path, socket_path, sys.executable, origin=origin):
+        assert _ready(socket_path, origin)
+        assert not _ready(socket_path, "https://other.example.test")
+        code, headers, body = request(socket_path, "/owner")
+        assert code == 200 and headers["content-type"].startswith("text/plain")
+        assert body == b"This computer's private Claudlobby service is running.\n"
+
+
 def test_parent_pipe_eof_drains_real_foreground_server(tmp_path, socket_path):
     _seed(tmp_path)
     bind_source(tmp_path)
@@ -257,7 +273,6 @@ def test_serve_unix_forwarded_authority_is_exact_and_keeps_browser_origin(tmp_pa
     with running_server(tmp_path, socket_path, sys.executable,
                         origin="https://" + authority):
         assert raw_request(socket_path, "/owner", forwarded)[0] == 200
-        assert raw_request(socket_path, "/owner-entry.js", forwarded)[0] == 200
         cases = {
             "duplicate host": forwarded + [("Host", "localhost")],
             "duplicate forwarded host": forwarded + [("X-Forwarded-Host", authority)],

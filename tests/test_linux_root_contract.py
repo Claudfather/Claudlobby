@@ -838,11 +838,11 @@ TOOLS = {
         "cp", "curl", "cut", "date", "df", "dirname", "du", "find", "grep", "head", "hostname", "id", "journalctl",
         "ln", "locale", "ls", "md5sum", "mkdir", "mktemp", "mv", "od", "openssl", "pgrep", "ps", "python3",
         "readlink", "rm", "rmdir", "sed", "seq", "sha256sum", "sleep", "sort", "stat", "sysctl", "systemctl",
-        "systemd-run", "tail", "tailscale", "tee", "touch", "tr", "uname", "uniq", "uptime", "wc")},
+        "systemd-run", "tail", "tee", "touch", "tr", "uname", "uniq", "uptime", "wc")},
     **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/plutil", "/usr/sbin/lsof", "gtimeout", "launchctl",
-                                   "md5", "open", "pagesize", "shasum", "sw_vers", "vm_stat")},
+                                   "md5", "pagesize", "shasum", "sw_vers", "vm_stat")},
     **{name: "user" for name in ("claude", "claudron", "npm", "npx", "uv")},
-    "bwrap": "refuses", "xdg-open": "refuses",
+    "bwrap": "refuses",
     "vcgencmd": "hardware",
     "ssh": "operator",
 }
@@ -877,7 +877,7 @@ UNRESOLVED = {
     "claudlobby/canary.py": 2,  # the canary installation's own Claudlobby launcher, not a tool root installs
     "claudlobby/commands/core.py": 1, "claudlobby/commands/host_github_app.py": 2,
     "claudlobby/commands/host_owner.py": 1, "claudlobby/commands/host_owner_setup.py": 5,
-    "claudlobby/commands/lessons_migrate.py": 1, "claudlobby/commands/plane.py": 2,
+    "claudlobby/commands/lessons_migrate.py": 1,
     "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1, "claudlobby/composer.py": 1,
     "claudlobby/conformance.py": 1, "claudlobby/doctor.py": 1,
     "claudlobby/fleet_pulse.py": 1, "claudlobby/fleet_reload.py": 1,

@@ -1,7 +1,8 @@
-"""The Phase-4 operator plane — `claudlobby plane view` (design walk 2026-08-28).
+"""This computer's local reads — `claudlobby plane view` (design walk 2026-08-28).
 
-The v1 UI's API daemon: read-only over the plane db, serving the static UI and
-the GET surfaces. Rulings it implements (the Phase-4 walk + its gauntlet):
+A read-only daemon over the plane db. It answers JSON reads on `/api/*` and
+`/healthz` and serves no page: every screen belongs to the website. Rulings it
+implements (the Phase-4 walk + its gauntlet):
 
 * **Strictly read-only, structurally**: every connection opens `mode=ro` with
   `PRAGMA query_only`; the app exposes no non-GET route (pinned). The db path
@@ -20,7 +21,7 @@ the GET surfaces. Rulings it implements (the Phase-4 walk + its gauntlet):
   (a reply that omits the id must not split the story — gauntlet, probed both
   directions). The server also stamps the SEMANTIC facts (`delivered`,
   `terminal`, per-tx `activated`) from queries.py's one-definition constants,
-  so no client re-derives vocabulary — the first version's JS copy already
+  so no client re-derives vocabulary — a client's own copy already
   disagreed live (last-terminal vs the reducer's first-terminal).
 * **SSE**: /api/stream pushes ledger rows past a cursor. A connect WITHOUT a
   cursor starts at HEAD (the stream is a refresh trigger, not the source of
@@ -36,7 +37,6 @@ this module import-guards them so the core ledger never needs them.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import math
 import os
@@ -59,11 +59,10 @@ from ..task_queries import TaskQueryError, task_board_candidates, task_board_can
 from ..task_permissions import EMITTER as PERMISSION_EMITTER, list_task_permissions
 from ..task_recheck import digest_message_id
 
-try:  # §14: optional UI features degrade without disabling the core ledger
+try:  # §14: the optional local reads degrade without disabling the core ledger
     from fastapi import FastAPI, Request
     from starlette.concurrency import run_in_threadpool
     from fastapi.responses import JSONResponse, StreamingResponse
-    from fastapi.staticfiles import StaticFiles
 except ImportError as _exc:  # pragma: no cover - exercised via CLI refusal
     FastAPI = None  # type: ignore[assignment]
     _IMPORT_ERROR = _exc
@@ -103,7 +102,6 @@ from .queries import (
     fleet_range_params, not_sentinel_sql,
 )
 
-UI_DIR = Path(__file__).resolve().parent / "ui"
 _CHANNEL_LIMIT_MAX = 500
 _CHANNEL_LINEAGE_HOPS = 32
 _CHANNEL_LINEAGE_ANCESTORS = 1000
@@ -356,7 +354,7 @@ def _envelope(root: Path, fn, *, admit_connection=None, snapshot=False,
     """Run `fn(conn)` -> data under the panel-state contract. Classification
     of the pre-connect shape comes from source_state.probe_source — the
     decided-once rule — then sqlite/OS errors classify UNREADABLE. EMPTY
-    data is ok-with-empty: legitimately-idle is the UI's word, never the
+    data is ok-with-empty: legitimately-idle is the reader's word, never the
     server inventing zeros (§16)."""
     db = _db_file(root)
 
@@ -737,8 +735,8 @@ def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
     ph = ",".join("?" * len(msg_ids))
     # fold F4: `received` is the RECEIVER's proof, consumed ONLY by the delivery
     # JOIN below (rendered as delivery_state). It must NOT enter the display tx
-    # list, or app.js's latest-tx would render the raw token "received" as the
-    # newest carrier state for every delivered message — a regression.
+    # list, or a screen that shows the latest tx would print the raw token
+    # "received" as the newest carrier state for every delivered message.
     # Pin the existing key index: planner estimates can otherwise prefer
     # the whole transmission slice. Only per-message chronology is consumed.
     tx_rows = [dict(r) for r in conn.execute(
@@ -795,7 +793,7 @@ def _fetch_channel(conn: sqlite3.Connection, names: dict, limit: int,
         if not c["recipient_alias"] and c["recipient_raw"]:
             c["recipient_short"] = names.get(c["recipient_raw"], "Telegram")
         # §11: the raw carrier address is SENSITIVE and the name is resolved
-        # server-side — the raw id never rides the wire to the page.
+        # server-side — the raw id never rides the wire to a screen.
         c.pop("recipient_raw", None)
         c["body_words"] = body_words(c["body"])
         linked = c["message_class"] == "report" and c["emitter"] == TASK_EMITTER
@@ -1347,8 +1345,8 @@ def _fetch_identities(conn: sqlite3.Connection,
         # WHICH FLEET a rail row belongs to, stamped here (fold F5): a fleet
         # identity is its own fleet, a bot reads it off its alias through
         # inventory.fleet_of — the ONE Python spelling of the axis — and a
-        # human is `null`, belonging to every room and no fleet. The page
-        # groups the roster on this; it had a third spelling of the rule
+        # human is `null`, belonging to every room and no fleet. A screen
+        # groups the roster on this; one had a third spelling of the rule
         # (splitting on the FIRST `/` where fleet_of takes the LAST), which
         # a fleet name containing a slash would have split differently.
         row["fleet"] = (row["alias"] if row["kind"] == "fleet"
@@ -1684,7 +1682,7 @@ _HOST_SAMPLES_SQL = (
     " ORDER BY ingest_seq DESC LIMIT 1"
 )
 
-# The page's ingest-lag warning threshold, stamped by the API so a JSON
+# The ingest-lag warning threshold, stamped by the API so a JSON
 # consumer gets the state and not only the number (structural lens)
 _INGEST_LAG_WARN_S = 120
 
@@ -1923,7 +1921,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
                              else "warn" if lag > _INGEST_LAG_WARN_S else "ok"),
         "samples": samples,
         # the WAL ceiling's verdict is the API's (#1905), like the lag state:
-        # the page only renders it. None when the probe never recorded one.
+        # a screen only renders it. None when the probe never recorded one.
         "wal_state": _wal_state(samples),
     }
     return {"fleets": rows, "default": fl["default"], "host": host,
@@ -1939,7 +1937,7 @@ _POLL_RANK = {"ok": 0, "degraded": 1, "unavailable": 2}
 
 def _totals(rows: list[dict], live_poll: str) -> dict:
     """The host-wide totals the header renders, summed HERE with the
-    disclosures the cards carry (chunk L fold, #1479): the page summed
+    disclosures the cards carry (chunk L fold, #1479): a screen once summed
     `bots`/`working`/`attention`/`overdue` itself and dropped the unconfirmed
     part and the live-poll state on the way — one definition of a total, and
     it ships the caveats with the number. `fleets` is the count summed over,
@@ -2051,7 +2049,7 @@ def _recorder_state(root: Path) -> dict:
 
 
 def _fetch_summary(conn: sqlite3.Connection, root: Path, *, include_counts: bool = False) -> dict:
-    # Frequent UI and health reads need recorder state, not full history scans.
+    # Frequent screen and health reads need recorder state, not full history scans.
     counts = None
     if include_counts:
         counts = {}
@@ -2126,7 +2124,7 @@ def create_app(
 ):
     if FastAPI is None:  # pragma: no cover
         raise RuntimeError(
-            "the plane UI needs the [plane-ui] extra: "
+            "this computer's local reads need the [plane-ui] extra: "
             f"pip install -e '.[plane-ui]' ({_IMPORT_ERROR})"
         )
     paths = resolve_paths(root=root, package=package)
@@ -2156,8 +2154,9 @@ def create_app(
             await finite_reads.shutdown()
             await sampler.stop()
 
+    # An address this app does not serve is a plain 404, never a redirect.
     app = FastAPI(title="observable plane", docs_url=None, redoc_url=None,
-                  openapi_url=None, lifespan=_lifespan)
+                  openapi_url=None, redirect_slashes=False, lifespan=_lifespan)
     app.state.finite_reads = finite_reads
     app.state.sampler = sampler  # the one live poll; the owner door's parts read asks it whether a team runs
     app.add_middleware(FiniteReadMiddleware, owner=finite_reads)
@@ -2303,7 +2302,7 @@ def create_app(
         if env["state"] != SOURCE_OK:
             # recorded half unreachable — still serve the live half, and
             # DISCLOSE the recorded gap (never a silent zero for a source
-            # that failed); the UI surfaces this, it does not swallow it
+            # that failed); a screen must show this, never swallow it
             body["state"] = env["state"]
             body["provenance"] = env.get("provenance", {})
             body["remediation"] = env.get("remediation")
@@ -2346,7 +2345,7 @@ def create_app(
     def equipment(alias: str):
         """One bot's composition + registry change history (#1405). A bot
         with no current keyframe is a typed `idle` state with a remedy —
-        absent ≠ empty, never a bare {} the UI would render as a blank
+        absent ≠ empty, never a bare {} a screen would draw as a blank
         card."""
         from .inventory import bot_equipment
         env = envelope(lambda c: bot_equipment(c, alias))
@@ -2488,114 +2487,4 @@ def create_app(
         return StreamingResponse(gen(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-store"})
 
-    # Cache-bust token: no-store alone could not EVICT an ES module already
-    # pinned in a browser's module map across a redeploy (a stale app.js
-    # survived two hard refreshes); a new asset URL forces a fresh fetch
-    # unconditionally, stamped onto every asset reference INCLUDING app.js's
-    # internal `import "./panel-state.js"` so the module graph busts together.
-    # Derived per request from the files' mtimes, never once per process:
-    # this estate updates source under running daemons by design
-    # (update-siblings pulls weekly; weekly-worker-restart restarts BOTS,
-    # not host services), so a process-lifetime token went stale in exactly
-    # the redeploy window it was built for (gauntlet round 2). Ten stats
-    # per page load — index() already reads the file per request.
-    _UI_FILES = ("index.html", "app.js", "panel-state.js", "api-client.js",
-                 "work-loop.js", "permission-panel.js", "mission-form.js", "action-state.js", "owner-api-client.js", "two-source-read.js", "connected-read-client.js", "connected-actions.js", "connected-workspace.js", "workspace-enrollment.js", "workspace-parts.js", "claude-signin.js", "team-chart.js", "team-start.js", "team-projects.js", "team-bots.js",
-                 "phone-layout.js", "style.css", "workspace.css", "workspace-display.js", "browser-owner-transport.js")
-
-    def asset_token() -> str:
-        stamp = ":".join(
-            str((UI_DIR / f).stat().st_mtime_ns) if (UI_DIR / f).exists()
-            else "absent" for f in _UI_FILES)
-        return hashlib.sha256(stamp.encode()).hexdigest()[:12]
-
-    def _no_store(resp):
-        resp.headers["Cache-Control"] = "no-store"
-        return resp
-
-    from fastapi.responses import HTMLResponse, Response
-
-    def _rewritten_index() -> "HTMLResponse":
-        tok = asset_token()
-        html = (UI_DIR / "index.html").read_text()
-        for asset in ("app.js", "style.css", "workspace.css"):
-            html = html.replace(f"/{asset}", f"/{asset}?v={tok}")
-        return _no_store(HTMLResponse(html))
-
-    @app.get("/", response_class=HTMLResponse)
-    def index():
-        return _rewritten_index()
-
-    @app.get("/index.html", response_class=HTMLResponse)
-    def index_alias():
-        # The mount served this path RAW — an unbusted second door to the
-        # page that re-pins stale modules (gauntlet round 2, probed).
-        return _rewritten_index()
-
-    def _busted_js(name, modules):
-        js = (UI_DIR / name).read_text()
-        # bust the intra-module imports too, or the browser reuses pinned
-        # dependencies from its module map.
-        token = asset_token()
-        for module in modules:
-            # Relative module edges keep a published release inside its own
-            # directory. Also tolerate prior absolute assets during an update.
-            for prefix in ("./", "/"):
-                js = js.replace(f'"{prefix}{module}"', f'"{prefix}{module}?v={token}"')
-        return _no_store(Response(js, media_type="text/javascript"))
-
-    @app.get("/app.js")
-    def app_js():
-        return _busted_js("app.js", ("panel-state.js", "api-client.js", "work-loop.js", "workspace-display.js", "mission-form.js", "phone-layout.js",
-                                     "team-bots.js"))
-
-    @app.get("/work-loop.js")
-    def work_loop_js():
-        return _busted_js("work-loop.js", ("panel-state.js", "action-state.js", "permission-panel.js"))
-
-    @app.get("/permission-panel.js")
-    def permission_panel_js():
-        return _busted_js("permission-panel.js", ("panel-state.js", "action-state.js"))
-
-    @app.get("/two-source-read.js")
-    def two_source_read_js():
-        return _busted_js("two-source-read.js", ("owner-api-client.js",))
-
-    @app.get("/connected-read-client.js")
-    def connected_read_client_js():
-        return _busted_js("connected-read-client.js", ("owner-api-client.js", "connected-actions.js"))
-
-    @app.get("/connected-actions.js")
-    def connected_actions_js():
-        return _busted_js("connected-actions.js", ("action-state.js",))
-
-    @app.get("/api-client.js")
-    def api_client_js():
-        return _busted_js("api-client.js", ("connected-workspace.js", "browser-owner-transport.js"))
-
-    @app.head("/api-client.js")
-    def api_client_head():
-        # Preserve the former static asset HEAD door and its GET headers.
-        response = _busted_js("api-client.js", ("connected-workspace.js", "browser-owner-transport.js"))
-        response.body = b""
-        return response
-
-    @app.get("/workspace-enrollment.js")
-    def workspace_enrollment_js():
-        return _busted_js("workspace-enrollment.js", ())
-
-    @app.get("/workspace-parts.js")
-    def workspace_parts_js():
-        return _busted_js("workspace-parts.js", ("claude-signin.js", "team-chart.js", "team-start.js", "team-projects.js"))
-
-    @app.get("/connected-workspace.js")
-    def connected_workspace_js():
-        return _busted_js("connected-workspace.js", ("connected-read-client.js", "two-source-read.js", "workspace-enrollment.js", "workspace-parts.js"))
-
-    class _NoStoreStatic(StaticFiles):
-        async def get_response(self, path, scope):  # pragma: no cover - thin
-            return _no_store(await super().get_response(path, scope))
-
-    # html=True dropped: the explicit routes own / and /index.html now.
-    app.mount("/", _NoStoreStatic(directory=str(UI_DIR)), name="ui")
     return app

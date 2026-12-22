@@ -1,8 +1,8 @@
 # Front-end contract
 
 What a browser may ask a computer, and what comes back, with an example of every answer. Build a
-screen on the examples first and connect it later. Claudlobby answers; whatever draws the screen, the
-website included, needs only what is here.
+screen on the examples first and connect it later. Claudlobby answers and serves no page; the website
+owns every screen and needs only what is here.
 
 - **The examples:** [`tests/fixtures/front_end_contract/`](../../tests/fixtures/front_end_contract/), one JSON file for each thing you can ask.
 - **What keeps them true:** [`tests/test_front_end_contract.py`](../../tests/test_front_end_contract.py) asks the real handlers and fails when an answer stops matching its example.
@@ -352,7 +352,6 @@ Nothing here was changed. Each is worth a decision before a screen depends on it
 - The first-team profile is `first-team-setup-v2`, version 2, not `-v1`.
 - The starter team comes from the `project-team` template, not `local-project`.
 - Its list of refusals has no 422.
-- It says the browser carrier's read-only list refuses `team` and `instructions`. The website's list (`roomsOperation`) carries both, and `requests` and `projects`. Only Claudlobby's own view refuses them, with every other setup call, on a read-only connection.
 
 ## Change an answer
 

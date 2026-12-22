@@ -1,8 +1,7 @@
-"""The Bots tab's role and model words, against the fixture the view shares (tests/fixtures/bot-words.json).
+"""The role and model words of a team's bots, against the one fixture every side shares (tests/fixtures/bot-words.json).
 
-The view (claudlobby/plane/ui/team-bots.js) shows a running team's bots in the same words the starter team uses
-before launch (claudlobby/plane/team_words.py). It keeps its own copy, tested against the same fixture
-(tests/plane_team_bots.test.mjs), so a word changed on one side only fails here.
+A running team's bots read in the same words the starter team uses before launch (claudlobby/plane/team_words.py).
+The website keeps its own copy of the words, so it must follow this fixture when a word changes here.
 """
 
 from __future__ import annotations

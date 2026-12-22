@@ -25,7 +25,7 @@ a bot with no heartbeat yet is ``unknown``.
 This module is a PURE function of (heartbeats, live panes, now) — no db,
 no tmux, no FastAPI — so the whole verdict table is unit-testable, and the
 one definition of "what presence means" lives here rather than smeared
-across the endpoint and the UI.
+across the endpoint and the screens.
 """
 
 from __future__ import annotations
