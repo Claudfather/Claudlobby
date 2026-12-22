@@ -166,10 +166,10 @@ def test_scaffold_writes_an_empty_line_and_comments_it_out_once_a_higher_level_h
     env = tmp_path / ".env"
     _scaffold_env_merge(env, "# header", _stub())
     assert env.read_text().splitlines()[-1] == "export NEW_VAR=''"
-    env.write_bytes(b"NAME=caf\xc3\xa9\r\n" + stub.encode() + b"\n")
+    env.write_bytes(b"NAME=caf\xe9\r\n" + stub.encode() + b"\n")  # not UTF-8
     _scaffold_env_merge(env, "# header", _stub(), provided_upstream=frozenset({"NEW_VAR"}))
     first, second = env.read_bytes().splitlines(keepends=True)
-    assert first == b"NAME=caf\xc3\xa9\r\n" and second.startswith(b"# " + stub.encode() + b"   # already set")
+    assert first == b"NAME=caf\xe9\r\n" and second.startswith(b"# " + stub.encode() + b"   # already set")
 
 
 def test_scaffold_preserves_existing_key(tmp_path):

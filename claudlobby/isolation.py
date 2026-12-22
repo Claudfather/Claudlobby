@@ -332,9 +332,9 @@ def layer0b(
     # model's tools puts that read in the transcript.
     both(ENV, f"{home}/.env", "env_host")
     both(ENV, f"{home}/.env.*", "env_host")
-    # `.env.bak*`, not `.env.*`: the root holds the tracked `.env.example`.
-    both(ENV, f"{root}/.env", "env_root")
-    both(ENV, f"{root}/.env.bak*", "env_root")
+    # These names, not `.env.*`: the root holds the tracked `.env.example`.
+    for name in (".env", ".env.bak*", ".env.tmp-*", ".env.lock"):
+        both(ENV, f"{root}/{name}", "env_root")
     both(ENV, f"{root}/{KEY_FILES}/**", "key_files")
     for fleet_dir in _unique(roster.fleet_dirs):
         both(ENV, f"{fleet_dir}/.env", "env_fleet")

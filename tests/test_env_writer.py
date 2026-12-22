@@ -61,7 +61,7 @@ ODD = b"# KEY=not this one\n\n  indented words\nKEY_TWO=2\nMY_KEY=3\n# export KE
 
 
 @pytest.mark.parametrize("old", [
-    b"export KEY='fake-old-key'\n", b"KEY=fake-old-key\n", b'  export  KEY = "fake old key"\n', b"KEY=fake$old`key;\n",
+    b"export KEY='fake-old-key'\n", b"KEY=fake-old-key\n", b'  export  KEY = "fake old key"\n', b"KEY=fake$old\\`key;\n",
     b"KEY=\n", b"KEY=fake-old-key # rotated in March\n", b"KEY=fake-old-key\r\n",
 ], ids=["written", "no-export", "spaced", "shell-characters", "empty", "comment", "carriage-return"])
 def test_a_key_is_replaced_in_place_and_no_other_byte_changes(tmp_path, old):
@@ -113,17 +113,148 @@ def test_saving_the_same_key_again_only_makes_the_file_private(tmp_path):
     assert env.stat().st_ino == node.st_ino and stat.S_IMODE(env.stat().st_mode) == 0o600
 
 
-@pytest.mark.parametrize("line, says", [
-    ("export KEY=fake-old-key OTHER=b\n", "line 2 of"), ("KEY=fake-old-key; OTHER=b\n", "something else"),
-    ("KEY='fake-old\nkey'\n", "does not end on that line"), ("KEY=fake-old-key\\\nmore\n", "does not end on that line"),
-], ids=["two-names", "two-commands", "open-quote", "continued"])
-def test_a_line_that_carries_more_than_the_key_is_left_alone(tmp_path, line, says):
-    env = _env(tmp_path, "A=1\n" + line)
-    for call in (lambda **k: set_key(env, "KEY", NEW, **k), lambda **k: remove_key(env, "KEY", **k)):
+# --- the file is read as a shell reads it -------------------------------------
+
+READ_ALL = """
+cd "$1"
+for name in *.before *.set *.removed *.probe; do
+    (
+        set -a
+        . "./$name" >/dev/null 2>&1 </dev/null
+        builtin printf '%s\\0' "$name" "${KEY-<unset>}" "${OTHER-<unset>}" "${THIRD-<unset>}" >&3
+    )
+done
+"""
+SESSION_SHELLS = [shell for shell in ("bash", "zsh") if shutil.which(shell)]
+
+
+def _read_by(shell: str, folder: Path) -> dict[str, list[str]]:
+    """What KEY, OTHER and THIRD are in a shell that sourced each file in ``folder``."""
+    out = folder.with_name(f"{folder.name}-{shell}")
+    subprocess.run([shell, "-c", f"exec 3>\"$2\"\n{READ_ALL}", "_", str(folder), str(out)], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=constructed_env(LC_ALL="C"), timeout=300)
+    fields = out.read_text().split("\0")[:-1]
+    return {fields[at]: fields[at + 1:at + 4] for at in range(0, len(fields), 4)}
+
+
+SAVED_WHOLE = {
+    "inside a value": "export OTHER='line1\nKEY=x\nline3'\n",
+    "inside a value, below its own line": "KEY=old\nexport OTHER='line1\nKEY=x\nline3'\nTHIRD=c\n",
+    "inside double quotes": 'OTHER="a\nKEY=x\n$(echo "KEY=y")" # it\'s\nKEY=old\n',
+    "inside a command": "OTHER=$(echo 'a\nKEY=x'; KEY=z)\nTHIRD=`KEY=q; echo it`\n",
+    "inside an ANSI quote": "OTHER=$'it\\'s\nKEY=x\n'\n",
+    "after a backslash": "OTHER=b\\\nKEY=x\nTHIRD=c\n",
+    "in a comment": "# it's KEY=x \\\nOTHER=b # KEY=x; \\\n",
+    "for one command": "OTHER=b KEY=x true\necho KEY=x\n(KEY=x)\nTHIRD=c",
+    "in another name": "MY_KEY=1\nKEY_TWO=2\nOTHER=KEY=x\n",
+    "a lone semicolon": "KEY=old;\nOTHER=b\nexport KEY='old' ; # it's old\n",
+    "one quoted value": "KEY=\"a;b $(echo \"c d\")\" # it's old\nKEY=a\\ b\\'\nOTHER='it'\\''s'\n",
+    "a block beside it": "if true; then\n  OTHER=b\nfi\nKEY=old\n",
+}
+
+
+@pytest.mark.parametrize("shell", SESSION_SHELLS)
+def test_a_row_inside_another_value_is_not_the_keys_line(tmp_path, shell):
+    folder = tmp_path / "files"
+    folder.mkdir()
+    for number, content in enumerate(SAVED_WHOLE.values()):
+        for state in ("before", "set", "removed"):
+            (folder / f"{number}.{state}").write_text(content)
+        set_key(folder / f"{number}.set", "KEY", NEW)
+        remove_key(folder / f"{number}.removed", "KEY")
+    found = _read_by(shell, folder)
+    for number, what in enumerate(SAVED_WHOLE):
+        _, *others = found[f"{number}.before"]
+        assert found[f"{number}.set"] == [NEW, *others], what
+        assert found[f"{number}.removed"] == ["<unset>", *others], what
+        assert "<unset>" not in others[:1], what  # the shell read the file
+
+
+PLAIN = "not as a plain KEY=VALUE line of its own"
+WHOLE = "does not end on that line"
+OPEN = "is not finished"
+
+
+@pytest.mark.parametrize("content, row, says", [
+    ("A=1\nKEY=fake;OTHER=b\n", 2, PLAIN), ("export KEY=fake; . ./other.env\n", 1, PLAIN), ("KEY=fake;;\n", 1, PLAIN),
+    ("A=1\nexport KEY=fake OTHER=b\n", 2, PLAIN), ("KEY=fake value\n", 1, PLAIN), ("KEY=fake | cat\n", 1, PLAIN),
+    ("export KEY=fake\nexport OTHER=b KEY=older\n", 2, PLAIN), ("OTHER=b KEY=older\nKEY=fake\n", 1, PLAIN),
+    ("KEY=fake\nKEY+=x\n", 2, PLAIN), ("export KEY=fake\n\nexport KEY+=x\n", 3, PLAIN), ("KEY=fake\nKEY[0]=x\n", 2, PLAIN),
+    ("KEY=fake\ntrue && KEY=older\n", 2, PLAIN), ("OTHER=b &&\nKEY=fake\n", 1, PLAIN), ("OTHER=b;KEY=fake\n", 1, PLAIN),
+    ("KEY=fake\ndeclare -x KEY=older\n", 2, PLAIN), ("KEY=fake\nexport 'KEY=older'\n", 2, PLAIN),
+    ("KEY=fake\nunset KEY\n", 2, PLAIN), ("if true; then KEY=fake; fi\n", 1, PLAIN),
+    ("if false; then\n  KEY=fake\nfi\n", 2, PLAIN), ("f() {\n  KEY=fake\n}\n", 2, PLAIN),
+    ("A=1\nKEY='fake\nkey'\n", 2, WHOLE), ("KEY=fake\\\nmore\n", 1, WHOLE), ("A=1\nKEY='fake\nOTHER=b\n", 2, WHOLE),
+    ("A=1\nexport OTHER=b\\", 2, OPEN), ("OTHER=b\\\n", 1, OPEN), ("A=1\nOTHER='open\nTHIRD=c\n", 2, OPEN),
+    ("OTHER=\"open\n", 1, OPEN), ("OTHER=$(open\n", 1, OPEN), ("OTHER=b ||\n", 1, OPEN),
+])
+def test_a_line_that_cannot_be_replaced_whole_is_named_and_left_alone(tmp_path, content, row, says):
+    env = _env(tmp_path, content)
+    calls = [lambda **k: set_key(env, "KEY", NEW, **k)] + [lambda **k: remove_key(env, "KEY", **k)] * (says != OPEN)
+    for call in calls:
         for only in (True, False):
             message = _refusal(call, check_only=only)
-            assert says in message and "OTHER" not in message and "fake" not in message
-    assert env.read_text() == "A=1\n" + line
+            assert f"line {row} of {env}" in message and says in message and "run the command again" in message
+            assert not re.search("OTHER|THIRD|fake|older|open", message)
+    if says == OPEN:
+        remove_key(env, "KEY")  # nothing to add, so nothing to refuse
+    assert env.read_text() == content
+
+
+@pytest.mark.parametrize("strange", ["for reference see the wiki", "it is = strange", "fi", "}", ")", "{", "if", "<<<", "export",
+                                     "!", "1=2", "\\", "=", "a'b'c\\'", "case x in", "\x0c", "OTHER=b &", "OTHER=(a", "it's"])
+def test_a_strange_line_never_stops_the_replacement_of_a_key_above_it(tmp_path, strange):
+    env = _env(tmp_path, f"KEY=old\n{strange}\n")
+    set_key(env, "KEY", NEW)
+    assert env.read_text() == SAVED.decode() + strange + "\n"
+
+
+@pytest.mark.parametrize("strange", ["for reference see the wiki", "it is = strange", "fi", "}", ")", "{", "if", "<<<", "export",
+                                     "!", "1=2", "=", "case x in", "\x0c", "OTHER=b &", "echo KEY", "export KEY"])
+def test_a_strange_line_that_ends_never_stops_a_new_key(tmp_path, strange):
+    env = _env(tmp_path, strange + "\n")
+    set_key(env, "KEY", NEW)
+    set_key(env, "KEY", OLD)
+    assert env.read_text() == f"{strange}\nexport KEY='{OLD}'\n"
+
+
+ROWS = r"""
+KEY=v|export KEY=v|  export  KEY='v w'|KEY="v;w" # note|KEY=|KEY=v;|KEY = v|KEY=v w|KEY+=v|export KEY+=v|KEY[0]=v
+OTHER=b|export OTHER=b KEY=older|OTHER=b KEY=older|OTHER=b KEY=older true|KEY=older true|OTHER='a^KEY=x^b'
+export OTHER="a^KEY=x^$(echo "KEY=y")"|OTHER=$(echo 'a^KEY=x^b'; KEY=z)|OTHER=`KEY=q; echo it`|echo KEY=x|# it's KEY=x|#
+OTHER='it'\''s'|OTHER=$'it\'s^'|THIRD="it's"|if true; then|if false; then|fi|{|}|f() {|unset KEY|export KEY|declare KEY=d
+export 'KEY=q'|export "KEY"=q|typeset -x KEY=t|(KEY=s)|THIRD=(a KEY=b)|THIRD=${A:-KEY=x}|! true|for A in 1 2; do|done
+case x in|x) KEY=c ;;|x) A=1 ;;|esac|KEY='v|'|THIRD="|"|KEY=a\ b|THIRD=a\|OTHER=b # x \|A=#x|A=x#'y'|export A=1 B|true|false
+KEY=v>/dev/null|A=1 KEY=2 export OTHER=q|A=1 export KEY=2
+""".strip().replace("\n", "|").split("|")
+JOINS = ["\n"] * 14 + ["; ", " ", " && ", " || ", "\\\n", "\n\n", " | ", " & ", "\r\n", ""]
+
+
+def test_random_files_read_the_same_but_for_the_key(tmp_path):
+    """Whatever the writer accepts, a real shell reads the new key, or none, and every other name as before."""
+    chance, folder = random.Random(3401), tmp_path / "files"
+    folder.mkdir()
+    for number in range(400):
+        content = "".join(chance.choice(ROWS).replace("^", "\n") + chance.choice(JOINS) for _ in range(chance.randrange(1, 7)))
+        (folder / f"{number}.before").write_text(content, newline="")
+        (folder / f"{number}.probe").write_text(content + "\nexport KEY=probe\n", newline="")
+        for state, line in (("set", SAVED.decode()), ("removed", "")):
+            try:
+                changed = dotenv._with_line(content.encode(), "KEY", line, tmp_path / ".env")
+            except CommandFailure:
+                continue
+            (folder / f"{number}.{state}").write_bytes(changed)
+    for shell in SESSION_SHELLS:
+        found, compared = _read_by(shell, folder), 0
+        for name, (value, *others) in found.items():
+            number, state = name.split(".")
+            if state not in ("set", "removed") or found.get(f"{number}.probe", [""])[0] != "probe":
+                continue  # the shell itself stops somewhere in that file
+            compared += 1
+            content = (folder / f"{number}.before").read_text(newline="")
+            assert others == found[f"{number}.before"][1:], (shell, state, content)
+            assert value == NEW if state == "set" else value in ("", "<unset>"), (shell, state, content)
+        assert compared > 100, shell
 
 
 # --- what is refused ---------------------------------------------------------
@@ -155,7 +286,8 @@ def test_a_name_outside_the_grammar_is_refused_without_being_repeated(tmp_path, 
 
 def test_a_reserved_name_is_refused_and_can_be_removed(tmp_path):
     env = _env(tmp_path, "PATH=/nowhere\nKEY=1\n")
-    for name in ("PATH", "HOME", "UID", "BOT_DIR", "FLEET_ROOT", "PROJECT_TIER_SHOP", "BRIEFING_SECTIONS_AM"):
+    for name in ("PATH", "HOME", "UID", "BOT_DIR", "FLEET_ROOT", "PROJECT_TIER_SHOP", "BRIEFING_SECTIONS_AM",
+                 "CLAUDE_BIN", "_LIB_COMMON_LOADED", "_LC_TMPDIR", "SECONDS", "CLAUDLOBBY_FLEET"):
         assert name in _refusal(set_key, env, name, "x", check_only=True)
         assert name in _refusal(set_key, env, name, "x")
     assert env.read_text() == "PATH=/nowhere\nKEY=1\n"
@@ -178,10 +310,21 @@ def test_every_name_bot_conf_sets_is_reserved():
     assert not {prefix for prefix in made if dotenv.name_refusal(prefix + "X") is None}
 
 
+def test_every_program_and_place_the_launch_reads_is_reserved():
+    """Read from the scripts a launch runs, so a name added there and not in dotenv.py fails."""
+    code = "\n".join(line for script in ("start-bot.sh", "lib-common.sh", "runtime-admission.sh")
+                     for line in (SCRIPTS / script).read_text().splitlines() if not line.lstrip().startswith("#"))
+    names = {name for name in re.findall(r"\$\{?!?([A-Z_][A-Z0-9_]*)", code) if name.startswith("_") or
+             re.search(r"(^|_)(BIN|CLI|CONF|DIR|FILE|HOME|LIB|PATH|PREFIXES|PYTHON|ROOT|SOCKET)$", name)}
+    assert {"CLAUDE_BIN", "TMUX_BIN", "SYSCTL_BIN", "_LIB_COMMON_LOADED", "_LC_TMPDIR", "XDG_CACHE_HOME"} <= names  # the read works
+    assert not {name for name in names if dotenv.name_refusal(name) is None}
+
+
 def test_the_librarys_own_key_names_are_not_reserved():
     names = {name for source in (REPO / "library" / "mcp").glob("*.json")
              for name in re.findall(r"\$\{([A-Z][A-Z0-9_]*)", source.read_text())}
-    names -= {"FLEET_ROOT", "CLAUDLOBBY_ROOT", "BOT_DIR", "HOME"}  # places, not keys
+    names |= set(re.findall(r"^#? ?([A-Z][A-Z0-9_]*)=", (REPO / ".env.example").read_text(), re.M))
+    names -= {"FLEET_ROOT", "CLAUDLOBBY_ROOT", "BOT_DIR", "HOME", "TELEGRAM_GROUP_CHAT_ID"}  # places and settings, not keys
     assert "GITHUB_PAT" in names
     assert not {name for name in names | {"CLAUDE_CODE_OAUTH_TOKEN", "TELEGRAM_BOT_TOKEN", "TELEGRAM_TOKEN_WORKER"}
                 if dotenv.name_refusal(name)}
@@ -367,8 +510,21 @@ def test_a_failed_replacement_leaves_the_old_key_and_nothing_else(tmp_path, monk
     assert read(env) == {"A": "1", "KEY": NEW}
 
 
+def test_a_folder_that_cannot_be_synced_is_reported_by_the_files_name(tmp_path, monkeypatch, caplog):
+    env = _env(tmp_path)
+
+    def fail(path):
+        raise OSError(5, "Input/output error", str(path.parent))
+
+    monkeypatch.setattr(dotenv, "_sync_parent", fail)
+    set_key(env, "KEY", NEW)
+    assert env.read_bytes() == SAVED
+    assert [record.getMessage() for record in caplog.records] == [
+        ".env: written, but its folder could not be synced: Input/output error"]
+
+
 def _child(code: str, *args) -> subprocess.Popen:
-    return subprocess.Popen([sys.executable, "-c", code, *map(str, args)], cwd=REPO,
+    return subprocess.Popen([sys.executable, "-c", code, *map(str, args)], cwd=REPO, stdin=subprocess.PIPE,
                             env=constructed_env(PYTHONPATH=REPO), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
@@ -389,6 +545,80 @@ set_key(Path(sys.argv[1]), "KEY", "fake-killed-key")
     set_key(env, "KEY", NEW)  # the dead writer's lock is free, and its leftover goes
     assert env.read_bytes() == SAVED
     assert _names(tmp_path) == [".env", ".env.lock"]
+
+
+def test_only_the_writers_own_leftovers_are_removed(tmp_path):
+    env = _env(tmp_path)
+    for name in (".env.tmp-notes", ".env.tmp-my_notes", ".env.tmp-claudlobby-notes", ".env.tmp-claudlobby-ab12_xyz"):
+        (tmp_path / name).write_text("kept")
+    set_key(env, "KEY", NEW)
+    assert _names(tmp_path) == [".env", ".env.lock", ".env.tmp-claudlobby-notes", ".env.tmp-my_notes", ".env.tmp-notes"]
+
+
+@pytest.fixture
+def stopped_writer(tmp_path):
+    """A writer of ``.env`` that is stopped, as by Ctrl-Z, with the lock in its hand."""
+    env = _env(tmp_path, "OTHER=b\n")
+    child = _child("""
+import sys
+from pathlib import Path
+from claudlobby.dotenv import edit
+def change(before):
+    print("ready", flush=True)
+    sys.stdin.read()
+    return before + b"THEIRS=1\\n"
+edit(Path(sys.argv[1]), change)
+""", env)
+    assert child.stdout.readline() == "ready\n"
+    child.send_signal(signal.SIGSTOP)
+    yield env, child
+    child.kill()
+    child.communicate()
+
+
+def _let_go(child):
+    child.send_signal(signal.SIGCONT)
+    _, errors = child.communicate(timeout=60)
+    assert child.returncode == 0, errors
+
+
+def test_a_wait_names_the_holder_once_and_can_be_ended(stopped_writer):
+    env, child = stopped_writer
+    heard = []
+
+    def waiting(line):
+        heard.append(line)
+        if len(heard) == 3:
+            raise InterruptedError("cancelled")
+
+    for call in (lambda: set_key(env, "KEY", NEW, waiting=waiting), lambda: remove_key(env, "OTHER", waiting=waiting)):
+        heard.clear()
+        with pytest.raises(InterruptedError, match="cancelled"):
+            call()
+        assert heard == [f".env is being changed by process {child.pid}; waiting for it to finish", "", ""]
+        assert env.read_text() == "OTHER=b\n" and _names(env.parent) == [".env", ".env.lock"]
+
+
+def test_a_wait_ends_when_the_lock_is_let_go(stopped_writer, capsys, monkeypatch):
+    env, child = stopped_writer
+    heard = []
+
+    def waiting(line):
+        heard.append(line)
+        if not line:
+            _let_go(child)
+
+    set_key(env, "KEY", NEW, waiting=waiting)
+    assert len(heard) == 2 and env.read_bytes() == b"OTHER=b\nTHEIRS=1\n" + SAVED
+    assert (env.parent / ".env.lock").read_bytes() == b"" and capsys.readouterr() == ("", "")
+
+
+def test_a_wait_is_said_on_stderr_when_nobody_listens(stopped_writer, capsys, monkeypatch):
+    env, child = stopped_writer
+    monkeypatch.setattr(dotenv.time, "sleep", lambda seconds: _let_go(child))
+    set_key(env, "KEY", NEW)
+    assert capsys.readouterr() == ("", f".env is being changed by process {child.pid}; waiting for it to finish\n")
+    assert env.read_bytes() == b"OTHER=b\nTHEIRS=1\n" + SAVED
 
 
 def test_writers_at_once_all_land(tmp_path):

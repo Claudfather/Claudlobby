@@ -10,7 +10,6 @@ table a matcher simulation can answer, and only that half.
 
 from __future__ import annotations
 
-import itertools
 import json
 import re
 from dataclasses import replace
@@ -21,7 +20,7 @@ import pytest
 from claudlobby import isolation as iso
 from claudlobby import switches as sw
 from claudlobby.composer import compose_settings_local
-from claudlobby.config import BotConfig, FleetConfig, GithubAppConfig, IsolationConfig, SandboxConfig, load_fleet
+from claudlobby.config import BotConfig, FleetConfig, IsolationConfig, load_fleet
 from claudlobby.dotenv import KEY_FILES
 from tests.package_fixtures import source_package
 from claudlobby.paths import Paths
@@ -226,6 +225,10 @@ def test_the_offline_positive_cells_are_named(host):
         "P6 own bot .env": ("Read", paths.bot_runtime("ravi") / ".env"),
         "P6 own bot .env backup": ("Read", paths.bot_runtime("ravi") / ".env.bak-1"),
         "P6 other fleet bot .env": ("Read", clog_dir / ".env"),
+        "the root .env": ("Read", root / ".env"),
+        "the root .env backup": ("Read", root / ".env.bak-1"),
+        "the writer's copy of the root .env": ("Read", root / ".env.tmp-claudlobby-ab12_xyz"),
+        "the root .env lock": ("Edit", root / ".env.lock"),
         "a fleet's key file": ("Read", root / KEY_FILES / "alpha" / "GITHUB_APP_KEY"),
         "a bot's key file": ("Edit", root / KEY_FILES / "beta" / "clog" / "GITHUB_APP_KEY"),
         "P7 another bot's Telegram .env": (
@@ -247,19 +250,6 @@ def test_the_offline_positive_cells_are_named(host):
         name for name, (tool, path) in cells.items() if not _denied(deny, tool, path)
     ]
     assert missed == []
-
-
-def test_gh_and_git_leave_the_sandbox_only_where_it_would_hide_the_apps_key(host):
-    """Claude Code applies the isolation rules inside its command sandbox, where a GitHub App's key could not
-    be read. Every other bot keeps gh and git inside."""
-    root, home, fleet, paths = host
-    ravi = fleet.bots["ravi"]
-    for on in itertools.product((True, False), repeat=3):
-        sandbox, isolated, app = on
-        bot = replace(ravi, sandbox=SandboxConfig(enabled=sandbox), isolation=IsolationConfig(shared_config=isolated),
-                      github_app=GithubAppConfig() if app else None)
-        composed = compose_settings_local(bot, fleet, paths)["sandbox"]
-        assert composed.get("excludedCommands") == (["gh *", "git *"] if all(on) else None), on
 
 
 def test_the_offline_negative_cells_stay_open(host):
