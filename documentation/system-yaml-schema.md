@@ -390,9 +390,16 @@ preserved. Currently ships:
 |---|---|---|
 | `PreToolUse` | `claudlobby/_runtime_scripts/bot-vitals.sh` | always active |
 | `PreToolUse` | `claudlobby/_runtime_scripts/gh-mention-guard.sh` | always active, for the GitHub server's tools (`mcp__.*github.*__.*`) — rewrites `@handle` out of their text (#1019); a bot's `tools/gh` wrapper does the same for `gh` |
+| `PreToolUse` (`Bash`) | `claudlobby/_runtime_scripts/vault-git-guard.sh` | refuses a command that rewrites git state inside the bot's vault |
+| `PreToolUse` (`Bash`) | `claudlobby/_runtime_scripts/credential-echo-guard.sh` | refuses some command forms that would print a credential held in the environment |
+| `PreToolUse` (`Bash`) | `claudlobby/_runtime_scripts/signal-guard.sh` | refuses `pkill`, `killall` and some `kill` forms aimed at processes the bot did not start |
 | `PostToolUse` | `claudlobby/_runtime_scripts/bot-vitals.sh` | always active |
+| `PostToolUse` (Telegram reply) | `claudlobby/_runtime_scripts/plane-telegram-out.sh` | records the reply |
+| `UserPromptSubmit` | `claudlobby/_runtime_scripts/plane-telegram-in.sh`, `plane-dispatch-in.sh`, `turn-marker.sh` | records what arrived and when |
+| `Stop` | `claudlobby/_runtime_scripts/plane-rc-relay-out.sh`, `usage-limit-hook.sh`, `turn-marker.sh` | records a relayed answer, usage-limit stops and the turn's end |
+| `StopFailure` | `claudlobby/_runtime_scripts/usage-limit-hook.sh`, `turn-marker.sh` | records a usage-limit stop and the turn's end |
 
-A fleet disables the whole category with `system_defaults: { hooks: false }`
+A fleet disables the whole category, the three guard hooks included, with `system_defaults: { hooks: false }`
 in its own `fleet.yaml`, or overrides/extends individual events by declaring
 `defaults.hooks` itself (its version wins the dedup).
 
