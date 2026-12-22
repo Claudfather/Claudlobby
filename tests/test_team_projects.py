@@ -493,8 +493,8 @@ def _applied(monkeypatch, plan, intent, *, raises=None, previous=None, reserved=
     records = iter([previous, reserved])
     monkeypatch.setattr(git_update, "read_update", lambda installation: next(records, None))
 
-    def apply_projects(package, fleet, edit, request_id, review, *, authorize, owner_process, guard):
-        calls.append((fleet, edit, request_id, review, authorize(), owner_process))
+    def apply_projects(package, fleet, edit, request_id, review, *, authorize, guard):
+        calls.append((fleet, edit, request_id, review, authorize()))
         with guard():
             pass
         if raises is not None:
@@ -509,7 +509,7 @@ def test_apply_dispatches_the_reviewed_change_under_the_card_s_label(tmp_path, m
     change, calls = _applied(monkeypatch, plan, "new_project")
     assert change.apply() == {"state": "projects_changing", "request_id": change.request_id}
     label = change.authority()
-    assert calls == [("web-app", change.change, change.request_id, "review:" + label, label, False)]
+    assert calls == [("web-app", change.change, change.request_id, "review:" + label, label)]
 
 
 @pytest.mark.parametrize("raises, previous, code", [

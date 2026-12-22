@@ -50,7 +50,9 @@ Go to `https://github.com/organizations/<org>/settings/apps/new` and set:
 Grant nothing else unless a fleet workflow needs it. Then:
 
 1. **Generate a private key** (App settings → Private keys → Generate). A `.pem` downloads.
-   Treat it as the crown jewel — it mints tokens indefinitely and never expires.
+   Treat it as the crown jewel — it mints tokens indefinitely and never expires. Bots run
+   as the installation's OS user ([safety model](../../README.md#safety-model)), which can
+   read this key once it is on the host, so install the App only where the fleet should work.
 2. **Install the App** on the target org (App settings → Install App → pick repos or *All
    repositories* per your policy). Installing does not change the Installation ID later.
 3. **Record three values** — you will hand them to the setup script:
@@ -71,6 +73,9 @@ and adjust:
 - Target: the default branch.
 - Rules: restrict deletion, restrict non-fast-forward, require a pull request with **at
   least 1 approving review**.
+- Also turn on **Dismiss stale pull request approvals when new commits are pushed** and
+  **Require approval of the most recent reviewable push**, so an approval covers the commits
+  that merge. The example JSON leaves both off.
 - **Bypass list: do NOT add the App.** Leave the admin team there for emergencies if you
   must, but keeping `<slug>[bot]` out of bypass is the whole point — the bot is then subject
   to every rule even while humans can override.
@@ -126,7 +131,7 @@ revoked key vs clock skew) with a key-fingerprint recipe.
    (`mcp: [github-app]`). See [`../../library/integrations/github-app.md`](../../library/integrations/github-app.md).
 
 4. Apply the reviewed commit with `host update apply FULL_COMMIT` from an operator shell, using the stable installation CLI, and inspect it with `host update status` ([Managed Git delivery](../fleet-update-lifecycle.md#managed-git-delivery)). The composed `.gitconfig`,
-   `bot.conf`, and the `tools/gh` shim reach a running bot only at its next restart.
+   `bot.conf`, and the `tools/gh` wrapper reach a running bot only at its next restart.
 
 ## Choosing the identity: App, operator, or both
 
@@ -138,15 +143,18 @@ Three shapes, from the schema reference
   operator (the existing `git_credentials` / PAT path). App-auth is dormant: declaring nothing
   composes nothing.
 - **App everywhere.** `github_app:` with `slug` + `bot_user_id` and **no** `orgs:`. Every
-  github.com repo the bot touches commits as `<slug>[bot]` and authenticates via the App. Use
+  github.com repo the bot touches commits under the bot's name with the App's email, which
+  GitHub shows as `<slug>[bot]`, and authenticates via the App. Use
   this only when the fleet works solely in orgs the App is installed on — a helper failure has
   nowhere to silently fall back to, which is the point.
 - **App on some orgs, operator on the rest — the mixed case.** `github_app:` with
-  `orgs: [AppOrg]`. Repos whose **remote** is `github.com/AppOrg/*` commit as `<slug>[bot]` via
-  the App; **every other repo keeps the operator identity and never touches the App.** This is
+  `orgs: [AppOrg]`. For `git`, repos whose **remote** is `github.com/AppOrg/*` commit with the
+  App's email via the App; **every other repo keeps the operator identity.** This is
   the important one: a fleet can commit to the App's org as the bot and to *your company's* org
-  as you, and **the App needs zero permissions on the company org** — those pushes route through
-  the host's default git helper, entirely outside the App.
+  as you, and **the App needs zero permissions on the company org** for those pushes, which
+  route through the host's default git helper. `orgs:` scopes `git` only: the bot's `gh` runs
+  as the App in every repo unless `GH_TOKEN` or `GITHUB_TOKEN` is set, so `gh pr create` on a
+  company repo acts as the App, and fails where the App is not installed.
 
 Worked example — a fleet that works in both `AcmeBot`'s repos (as the bot) and your company
 `AcmeCorp`'s repos (as you):
@@ -160,8 +168,8 @@ fleet:
       orgs: [AcmeBot]          # bot identity ONLY on AcmeBot repos
 ```
 
-A commit in an `AcmeBot/*` checkout is authored `acme-bot[bot]`; a commit in an `AcmeCorp/*`
-checkout is authored by the operator (your `.env` PAT / host `gh`). Register the App on
+A commit in an `AcmeBot/*` checkout carries the bot's name and the email of `acme-bot[bot]`; a
+commit in an `AcmeCorp/*` checkout is authored by the operator (your `.env` PAT / host `gh`). Register the App on
 `AcmeBot` only — `AcmeCorp` grants it nothing. Matching is on the repo's remote URL (all three
 spellings: `https`, `git@github.com:`, `ssh://`) and is **case-sensitive** on the org segment,
 so a non-canonically-cased clone (`acmebot` for `AcmeBot`) falls back to the operator.
@@ -186,11 +194,15 @@ root and fleet tiers, not a bot's own values. There is **no single host-level `g
 
 ## Step 5 — verify (the proofs that matter)
 
-Run these on the host, as the bot would. `git` and `gh` on an App bot resolve the App
-identity automatically (the composed gitconfig routes credentials through the App helper; the
-`tools/gh` shim mints per call).
+Do Step 2 first, then ask the App bot to run these in its own session. `git` and `gh` there
+resolve the App identity automatically (the composed gitconfig routes credentials through the
+App helper; the `tools/gh` wrapper mints per call when neither `GH_TOKEN` nor `GITHUB_TOKEN`
+is set). Do not run them in your own shell: there `git` and `gh` use your login. A bot that
+follows the `no-push-main` or `no-merge-own-pr` guardrail declines #3 or #4. That refusal does
+not test the ruleset, so check the ruleset in the repo's settings instead.
 
 ```bash
+# With `orgs:`, use repos in those orgs for every check below.
 # 1. The bot can push a branch to a repo the App is installed on.
 #    (in a checkout under the bot's projects/, on a NON-protected branch)
 git commit --allow-empty -m "app-auth smoke test"
@@ -204,13 +216,13 @@ git push origin HEAD:main
 # Expected: GH013: Repository rule violations found — Cannot push to this protected branch
 
 # 4. The bot cannot merge its own unreviewed PR.
-token=$(claudlobby host github-app token) && GH_TOKEN=$token gh pr create --fill --head app-auth-smoke --base main
-token=$(claudlobby host github-app token) && GH_TOKEN=$token gh pr merge --squash <PR#>
-# Expected: HTTP 405 — the PR is not mergeable (lacks a required approval from a non-author)
+gh pr create --fill --head app-auth-smoke --base main
+gh pr merge --squash <PR#>
+# Expected: refused — the PR is not mergeable (lacks a required approval from a non-author)
 ```
 
 Then confirm on github.com that the smoke commit shows the **`my-fleet-bot[bot]`** avatar and
-identity, not your personal account. `claudlobby --fleet <fleet> host credentials reconcile`
+account, not your personal one; `git log -1` shows the bot's own name beside the App's email. `claudlobby --fleet <fleet> host credentials reconcile`
 reports declared and resolved App credentials; the hourly key check (or an operator's
 `host credentials check`) tests the App's key: it signs with it, asks GitHub for an
 installation token and reads the installation's repositories (`works`).
@@ -220,7 +232,7 @@ installation token and reads the installation's repositories (`works`).
 The fork this ported from **banned `gh` on the box** because gh's own credential helper (via
 the OS keychain) would shadow the App helper. Claudlobby does **not** need that ban: the
 composed per-bot `.gitconfig` resets the credential-helper list inside bot contexts, and the
-composed `tools/gh` shim (on the bot's PATH ahead of system `gh`) mints an App token per call.
+composed `tools/gh` wrapper (on the bot's PATH ahead of system `gh`) mints an App token per call.
 So `gh` works normally on an App bot and runs as the App identity.
 
 In your own shell, mint per call and never export at boot — the token dies in about an hour.
