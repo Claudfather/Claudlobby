@@ -15,6 +15,7 @@ The [vault sync rehearsal](../documentation/runbooks/vault-sync.md#rehearsing-it
 
 - `validate-bot-change.sh` — end-to-end harness for bot behavior changes (throwaway bot + tmux); writes and starts user units under `$HOME` and leaves empty ones: give it a scratch HOME, as CI does
 - `coldstart-harness.sh` — prepare and reap for the cold-start onboarding simulation
+- `coldstart_harness.py` — prepares history-free exports, snapshots the host and finds cold-start transcripts
 - `cost_baseline.py` — measure eleven runtime paths on a disposable canary, with Linux execve counts
 - `cost_inventory.py` — paired installed directory reads for the optional cost baseline scenario
 - `cost_inventory_trace.py` — private, one-process phase timings for disposable directory reads
