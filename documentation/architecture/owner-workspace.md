@@ -119,8 +119,8 @@ require a check on a real device. [First-use workspace approval](owner-connected
 ## One way for a browser to reach this computer
 
 Each browser signs in to Tailscale itself and talks to this computer's private
-service. Nothing reads for it: there is no published entry and no workspace
-member on the network that a computer could approve.
+service. No other computer reads on its behalf: there is no published entry, and
+no workspace member on the network that a computer could approve.
 
 A computer set up with an earlier version may still hold a workspace connector
 approval in its owner database. No request reads it, and it adds nothing to an
@@ -132,6 +132,14 @@ claudlobby --root DATA_ROOT host owner revoke-workspace-connector
 ```
 
 The command shows the approved node and asks before it removes anything.
+
+A Linux computer that tried the published read entry may also still have its two
+system services. The entry can no longer start, so stop both with an account
+that can administer the computer:
+
+```sh
+sudo systemctl disable --now claudlobby-workspace-read-entry.service claudlobby-workspace-connector.service
+```
 
 ## Before the first team
 

@@ -597,7 +597,7 @@ source, `claudlobby/plane/native_versions.py`: the root card
 above (`host-install-v1.sh`, which embeds the file byte for byte between fixed
 markers, written by `pack_linux_system.py` and held to the file by a test), and
 the socket reader sealed beside it (`plane/workspace_entry_preflight.py`, which
-no command runs; the canary below does). A release is admitted when the status
+only the root script's retired publish phases and the canary below run). A release is admitted when the status
 `Version` is a well-formed official build stamp,
 `<major>.<minor>.<patch>-t<hash>-g<hash>` (lowercase hex, 9 to 40 digits each),
 at or above the minimum, `1.104.7`. Unstable-track builds (an odd minor) at or
