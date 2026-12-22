@@ -39,11 +39,12 @@ website included, needs only what is here.
 - `remediation`, `msg`, `pid` and the counts of the computer's own records (`latest_seq`, `ingest_seq`, `last_ingest_seq`) only have to be there, and so do the times and progress in `query_diagnostic`. Expect other values.
 - Ids and hashes that are new each time are counted instead (`…0001`, `…0002`), wherever they stand, and the same one in one setup is the same thing. The test sees when an id changes its form or stops matching another, not that it is a different id. One of a single repeated digit (`aaaa…`) is the test's own and stands as it is.
 - The test's folders and names, a page's `next_cursor` and the search markers are replaced by plain ones.
+- Only what has an example is compared. A new road, or an answer no example shows, can change without the test failing.
 
 **What the test stages.** The handlers are real. Some of what they look at is not: whether a bot's terminal is
 up, what Claude's own sign-in says, the proof that a terminal got a message, a slow read, the older guided
-setup's launch and the wait it causes, the card that installs Claude, whether work is open in a project, and
-the installer's records and its start of the work. In the test nobody finishes a team's start by itself, though
+setup's launch and the wait it causes, the card that installs Claude, whether work is open in a project, whether
+Tailscale's route and the system tools are as an update needs them, and the installer's records and its start of the work. In the test nobody finishes a team's start by itself, though
 a real computer does. In `no-answer-after-it-started` the test breaks the answer after the message arrived. In the
 runs a stand-in for the page takes the cards and answers them; only `every-frame-of-a-yes` goes through the real
 channel, and there the test sends the last line. An update's `expected_uid` is always shown as 1000. Whether the
@@ -235,7 +236,7 @@ connection. These are the six in the website's `lib/workspace-runs.ts`. It runs 
 | `update` | nothing | Updates the computer, or goes on with an update that stopped. | the same three |
 | `check` | nothing | Reads how an update stands. Only the page starts it. | every 20 seconds, 10 in 10 minutes |
 | `answer` | `permission_id` (`perm_` and 32 hex digits), `decision` (`approve` or `decline`) | Records a yes or a "not yet" to one approval. | every 10 seconds, 10 in 10 minutes |
-| `project` | `intent` (`add_project`, `new_project` or `remove_project`), `fleet` (up to 64 letters, digits, `-` and `_`, a letter or digit first), `name` (up to 40: lower-case letters, digits and `-`, a letter first) | Adds, starts or takes off a project. Every bot on the computer restarts. | every 30 seconds, 5 in 10 minutes |
+| `project` | `intent` (`add_project`, `new_project` or `remove_project`), `fleet` (up to 64 letters, digits, `-` and `_`, a letter or digit first), `name` (up to 40: lower-case letters, digits and `-`, a letter first) | Adds a repository the computer already has, starts a new one under a free name, or takes a project off. Every bot on the computer restarts. | every 30 seconds, 5 in 10 minutes |
 
 - **Asking and hearing back.** A run is asked for with the fields above and ends in one of the endings below. `what-the-page-is-asked-and-says`, in the file of each run a person can press, has them all with every reason, as the two messages the website's page trades today with the view inside it. `the-page-stops-the-run` in `runs/check` has what can stop a run before its question.
 - **Endings:** `approved`, `declined`, `timed_out`, `refused` (the only one with a `reason`) and `stopped`. `approved` means the person said yes and the computer took it, not that the work is done. For an `answer` it means the answer is recorded, and a "not yet" ends as `approved` too: keep the `decision` that was asked for. Asking for an `update` starts nothing: `stopped` means the page brought its own Update offer into view.
@@ -244,6 +245,7 @@ connection. These are the six in the website's `lib/workspace-runs.ts`. It runs 
 - **Time:** a press is good for 30 seconds. The page then gives 60 seconds to connect, 6 minutes to each step and to the first card, 11 minutes to Claude's install and 22 to an update.
 - **Not on Linux,** the page stops with `failed` before any of the six. The computer's own guide says `not_here`.
 - **Tried again by itself:** only a press the page sent straight to the guide, once, when the computer refuses before its card because the page has to look at it first.
+- **Before an update** the website looks first, and starts it only when nothing else has to come first: `an-update-can-start` and `setup-has-to-come-first` in `runs/check` show both, with every field it goes by. It follows an update that already runs only when that goes to its own version.
 - **An update or a check** has a screen of its own on the website's page. `what-the-page-shows` in `runs/update` lists its states. After an update starts, the page looks again after 2, 4, 8 and 16 seconds, then every 5, and stops looking by itself after 10 minutes.
 - **On the command line:** `host update status`, `host update apply` and `host update continue` match `check` and `update`, `fleet setup` starts a team, and `task permission approve` or `decline` answers an approval (`task permission show` gives what they need). No command matches `link` or `project`.
 
@@ -292,6 +294,8 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | a message's `recheck.state` | *`sent`*, *`not_sent`*, *`unknown`*; most messages have no `recheck` |
 | a message's `report.state` | `captured`; *`withheld`*, *`truncated`*, *`legacy`*, *`invalid`*, *`unsupported`*: its words can't be shown, or only in part |
 | `presence`'s `live` | `up`, `down`, *`sampling`* |
+| a check-in's `action` | `ask`, `nothing`, *`dispatch`* |
+| `live_poll` in `overview` | `ok`, *`degraded`*, *`unavailable`* |
 | `checkins_state` in `channel` | `ok`, *`unavailable`*: the check-ins can't all be read |
 | a change's `kind` in `equipment` | `updated`, *`deleted`*, *`recreated`* |
 | a report's `status` | `progress`, `blocked`, `completed`, `failed` |
@@ -314,8 +318,9 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | a request's `kind` | `merge`, `deploy`, `delete`, *`spend`* |
 | `preview_state` | `none`, `ready`, *`preparing`*, *`expired`*, *`failed`*; left out after a launch, and when the plan can't be shown |
 | an update's `phase`, and `launch` and `receipt`'s `state` | `quiesce`, `environment`, `done`, *`prepare`*, *`git`*, *`publish`*, *`migrate`*, *`commit`*, *`restore`*; for `launch` and `receipt` also *`unknown`* |
-| `state` and `relation` of an update or a check | `absent`, `recorded`, `updating`, `refused`, *`unavailable`*; `same`, *`ahead`* (the version asked about is an older one the computer already contains), *`other`*, null when nothing is installed |
+| `state` and `relation` of an update or a check | `absent`, `recorded`, `updating`, `refused`, *`unavailable`*; `same`, `other` (the computer is behind, or elsewhere), *`ahead`* (the version asked about is an older one the computer already contains), null when nothing is installed |
 | `update.kind`, `runner`, `outcome` in a check | `update`, *`start`*, *`first_team`*, *`addition`* (a team's start); `entered`, `finished`, *`pending`*, *`none`*; null, *`finished`*, *`unfinished`*, *`refused`* |
+| `setup`, `interpreter`, `ingress`, `system` in a check | `started`, *`in_use`*, *`untouched`*; `same`, *`changed`*; `exact`, *`differs`*, *`unknown`*; `settled`, `unsettled`, *`optional`* (good enough for an update). All null when nothing is installed; the last two are there only when asked for |
 | why an update is refused | `not_prepared`, `already_current`, `update_in_progress`, `no_such_request`, *`existing_installation`*, *`installed_changed`*, *`not_forward`*, *`needs_reset`*, *`nothing_to_continue`*, *`not_continuable`* |
 | `exit` | `0` answered, *`2`* not well formed, `4` refused, *`6`* the computer can't say |
 

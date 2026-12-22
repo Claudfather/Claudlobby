@@ -167,6 +167,44 @@
         "request_id": "00000000-0000-4000-8000-000000000004"
       }
     },
+    "added-from-this-computer": {
+      "about": "`add_project` takes the name of a repository the computer already has, as setup/projects lists it. `new_project` needs a name that is still free.",
+      "world": "project",
+      "request": {
+        "project": {
+          "intent": "add_project",
+          "fleet": "web-app",
+          "name": "notes"
+        }
+      },
+      "cards": [
+        {
+          "action": "add_project",
+          "scope": {
+            "expires_at": 1800000600.0,
+            "fleet": "web-app",
+            "name": "notes",
+            "origin": {
+              "local": "~/claudfather-projects/notes.git"
+            },
+            "projects": [
+              "first-project",
+              "notes"
+            ],
+            "request_id": "00000000-0000-4000-8000-000000000005",
+            "restart": [
+              "web-app/engineer",
+              "web-app/lead",
+              "web-app/reviewer"
+            ]
+          }
+        }
+      ],
+      "answer": {
+        "state": "projects_changing",
+        "request_id": "00000000-0000-4000-8000-000000000005"
+      }
+    },
     "what-the-page-is-asked-and-says": {
       "about": "How the website's page and the view inside it do this today; a screen in the website itself needs only the same fields and endings. The view sends `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`.",
       "by_hand": "Written from the website's lib/workspace-runs.ts, lib/connected-workspace.ts and lib/workspace-update.ts at 07966110; no computer answers this.",

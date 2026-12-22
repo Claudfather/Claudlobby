@@ -57,14 +57,14 @@
       }
     },
     "an-update-is-running": {
-      "about": "`runner: entered` is at work. `units` counts restarted services when it is known.",
+      "about": "The update to the website's own version: `target` is `compare_revision`. The website follows it. `runner: entered` says that the computer recorded its start. `units` counts restarted services when it is known.",
       "world": "updates",
       "request": {
         "action": "update-status",
         "input": {
           "schema_version": 1,
           "expected_uid": 1000,
-          "compare_revision": "0000000000000000000000000000000000000003"
+          "compare_revision": "0000000000000000000000000000000000000004"
         }
       },
       "exit": 0,
@@ -75,7 +75,7 @@
         "operation": "host-update-status-v1",
         "receipt_is_ancestor": true,
         "recorded_revision": "0000000000000000000000000000000000000003",
-        "relation": "same",
+        "relation": "other",
         "schema_version": 1,
         "setup": "started",
         "state": "recorded",
@@ -143,6 +143,149 @@
           "stage": null,
           "target": "0000000000000000000000000000000000000003",
           "unhealthy_units": 1,
+          "units": null,
+          "waiting": false
+        }
+      }
+    },
+    "an-update-can-start": {
+      "about": "THE FIRST LOOK BEFORE AN UPDATE. `relation: other`: the computer is behind the website's version. An update may start, because the last record is finished and healthy, `setup` is `started`, `interpreter` is `same`, `ingress` is `exact` and `system` is `settled`. Its `installed_revision` goes into the update as `expected_installed_revision`. The website asks for `ingress` and `system` only before an update, by sending the last two fields. The test sets what they find.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000004",
+          "ingress_node_key": "nodekey:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "system_leaf_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "ingress": "exact",
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "other",
+        "schema_version": 1,
+        "setup": "started",
+        "state": "recorded",
+        "system": "settled",
+        "update": {
+          "dispatched": true,
+          "entered_seconds": null,
+          "failed": false,
+          "health_errors": [],
+          "kind": "update",
+          "maintenance": false,
+          "outcome": null,
+          "pending_seconds": null,
+          "phase": "done",
+          "refused_edit": false,
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "runner": "finished",
+          "runtime_busy": false,
+          "stage": null,
+          "target": "0000000000000000000000000000000000000003",
+          "unhealthy_units": 0,
+          "units": null,
+          "waiting": false
+        }
+      }
+    },
+    "setup-has-to-come-first": {
+      "about": "The same look, and the system tools are not as this version needs them: `system: unsettled`. The website shows `needsSetup` and starts nothing. `ingress` `differs` or `unknown` leads to the same.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000004",
+          "ingress_node_key": "nodekey:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "system_leaf_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "ingress": "exact",
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "other",
+        "schema_version": 1,
+        "setup": "started",
+        "state": "recorded",
+        "system": "unsettled",
+        "update": {
+          "dispatched": true,
+          "entered_seconds": null,
+          "failed": false,
+          "health_errors": [],
+          "kind": "update",
+          "maintenance": false,
+          "outcome": null,
+          "pending_seconds": null,
+          "phase": "done",
+          "refused_edit": false,
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "runner": "finished",
+          "runtime_busy": false,
+          "stage": null,
+          "target": "0000000000000000000000000000000000000003",
+          "unhealthy_units": 0,
+          "units": null,
+          "waiting": false
+        }
+      }
+    },
+    "an-update-to-another-version-is-running": {
+      "about": "The same update, looked at by a page that knows another version. The website ends as `said`, `finishing`: it neither follows it nor starts one.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "same",
+        "schema_version": 1,
+        "setup": "started",
+        "state": "recorded",
+        "update": {
+          "dispatched": true,
+          "entered_seconds": null,
+          "failed": false,
+          "health_errors": [],
+          "kind": "update",
+          "maintenance": true,
+          "outcome": null,
+          "pending_seconds": null,
+          "phase": "environment",
+          "refused_edit": false,
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "runner": "entered",
+          "runtime_busy": false,
+          "stage": null,
+          "target": "0000000000000000000000000000000000000004",
+          "unhealthy_units": 0,
           "units": null,
           "waiting": false
         }

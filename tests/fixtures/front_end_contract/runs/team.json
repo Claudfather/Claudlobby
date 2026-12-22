@@ -539,7 +539,7 @@
       }
     },
     "sends-the-goal": {
-      "about": "Only for a start that reads `goal_unsent`: a run with no goal. Its card shows the kept goal, and the yes sends it. A run with a goal is refused here, as `team_exists`.",
+      "about": "Only for a start that reads `goal_unsent`: a run with no goal. Its card shows the kept goal, and a yes tries to send it: `team.start.goal.state` then says whether it went. A run with a goal is refused here, as `team_exists`.",
       "world": "team",
       "request": {
         "start_team": {}

@@ -818,6 +818,8 @@ def project(owner_clock, running, profile, tmp_path, monkeypatch):  # noqa: F811
         open_work.setattr(team_projects, "_in_use", lambda *_, **__: "Add the contact form")
         run("work-is-open-in-it", "remove_project", "notes")
     run("taken-off", "remove_project", "notes")
+    running.case.run_job()
+    run("added-from-this-computer", "add_project", "notes")
     return samples
 
 
@@ -878,8 +880,8 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     samples = Samples()
     _, _, revision = local_install_source
 
-    def run(file, case, at, home, action, updater=None, **asked):
-        result, answer, _ = host.invoke_update(at, home, action, host.update_frame(**asked), updater)
+    def run(file, case, at, home, action, updater=None, source=host.UPDATE_DRIVER, **asked):
+        result, answer, _ = host.invoke_update(at, home, action, host.update_frame(**asked), updater, source=source)
         samples.add("runs/" + file, case, request={"action": action, "input": {"schema_version": 1, "expected_uid": 1000, **asked}},
                     exit=result.returncode, answer=answer)
 
@@ -893,11 +895,19 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     later, _ = host._commit(family / "install/src", "HEAD")
     pair = {"expected_installed_revision": revision, "target_revision": later}
     run("check", "up-to-date", tmp_path, home, "update-status", compare_revision=revision)
+    done = host._record(home, revision, phase="done", job_dispatch={"state": "finished", "attempt": 1})
+    root_steps = {"ingress_node_key": "nodekey:" + "a" * 64, "system_leaf_sha256": "b" * 64}  # as before an update
+    for case, system in (("an-update-can-start", "settled"), ("setup-has-to-come-first", "unsettled")):
+        looks = f"m.Runner=LocalRunner\nm.ingress=lambda *_: 'exact'\nm.system_settled=lambda *_: {system!r}\n"
+        run("check", case, tmp_path, home, "update-status", compare_revision=later, **root_steps,
+            source=host.UPDATE_DRIVER.replace("m.Runner=LocalRunner\n", looks))
+    (host._installation(home).data_root / "state/update.json").unlink()
     record = {**host._record_shape(home, revision), "target": later}
     run("update", "already-current", tmp_path, home, "update", **{**pair, "target_revision": revision})
     run("update", "started", tmp_path, home, "update", {"apply": [0, host._outcome(record)]}, **pair)
     host._record(home, later, phase="environment", job_dispatch={"state": "entered", "attempt": 1})
-    run("check", "an-update-is-running", tmp_path, home, "update-status", compare_revision=revision)
+    run("check", "an-update-is-running", tmp_path, home, "update-status", compare_revision=later)
+    run("check", "an-update-to-another-version-is-running", tmp_path, home, "update-status", compare_revision=revision)
     run("update", "one-is-running", tmp_path, home, "update", **{**pair, "target_revision": "e" * 40})
     (host._installation(home).data_root / "state/update.json").unlink()
     stopped = host._record(home, revision, phase="done", job_dispatch={"state": "finished", "attempt": 1},
