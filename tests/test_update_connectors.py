@@ -428,6 +428,16 @@ def test_a_target_without_the_stage_updates_and_says_so(tmp_path, monkeypatch):
     assert computer.case.run_job()["phase"] == "done"
 
 
+def test_a_stage_s_last_words_are_redacted_before_they_are_cut(tmp_path, monkeypatch):
+    """The 500 characters kept end inside the address, just before what marks its password."""
+    computer = Computer(tmp_path, monkeypatch, alpha=["good"])
+    monkeypatch.setattr(updater, "_STAGE_IMPORT",
+                        f"raise SystemExit({'x ' * 240 + 'https://team:made-up-0@registry.example.invalid/'!r})")
+    record = computer.update()
+    assert record["phase"] == "quiesce"
+    assert record["connectors"]["step"].endswith("x https://[redacted]@r")
+
+
 def test_continuing_an_interrupted_update_installs_no_copy_twice(tmp_path, monkeypatch):
     computer = Computer(tmp_path, monkeypatch, alpha=["good"])
     computer.declare("alpha", ["good", "later"], "2.0.0")

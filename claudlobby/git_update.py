@@ -1416,7 +1416,7 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
             raise UpdateError(f"application stage {stage} refused; continue the retained operation")
         lines = result.stderr.strip().splitlines()
         detail = " ".join(lines[-1].split()) if lines else "no application error detail"
-        detail = "".join(character for character in detail if character.isprintable())[:500]
+        detail = _redacted("".join(character for character in detail if character.isprintable()))[:500]
         raise UpdateError(f"application stage {stage} refused (exit {result.returncode}): {detail}"
                           + ("; no update operation was recorded" if stage == "authorize" else ""))
     if stage == "authorize":
@@ -2639,7 +2639,9 @@ _SECRET_SET = re.compile(r"(?i)([a-z0-9_.-]{0,40}(?:token|secret|passw(?:or)?d|a
                          r"|credential|_auth\b)[a-z0-9_.-]{0,40}[\"']?\s*[=:]\s*[\"']?)[^\s\"',;]+")
 _CREDENTIALS = re.compile(
     r"(?i:\b(?:bearer|basic)\s+[a-z0-9._~+/=-]{8,})"  # an HTTP authorization value
-    r"|(?<=://)[^\s/@]+(?=@)"  # a URL's user and password
+    r"|(?<=://)[^\s/]+(?=@)"  # a URL's user and password
+    r"|(?<=//)[^\s/:@]+:[^\s/]+(?=@)"  # the same in //user:password@host
+    r"|(?<![^\s\"'=(])[\w.%+-]+:[^\s/]+(?=@[\w.-]+:[0-9]{1,5}(?!\w))"  # and in user:password@host:port
     r"|(?<![0-9])[0-9]{5,}:[A-Za-z0-9_-]{20,}"  # a Telegram bot token, in an API URL too
     r"|(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]{16,}"  # GitHub
     r"|xox[abposr]-[A-Za-z0-9-]{10,}"  # Slack

@@ -2211,6 +2211,9 @@ def test_the_notice_never_quotes_text_shaped_like_a_credential(update, monkeypat
     ("gh_auth_status: ok", None),
     ("Authorization: Bearer abcdefgh12345678", "Authorization: [redacted]"),
     ("fetch https://user:hunter2@example.invalid/repo.git", "fetch https://[redacted]@example.invalid/repo.git"),
+    ("fetch https://user:hunter@2@example.invalid/repo.git", "fetch https://[redacted]@example.invalid/repo.git"),
+    ("//user:hunter@2@example.invalid/npm/", "//[redacted]@example.invalid/npm/"),
+    ("https_proxy=user:hunter@2@example.invalid:3128", "https_proxy=[redacted]@example.invalid:3128"),
     ("push refused for ghp_xxxxxxxxxxxxxxxxxxxx", "push refused for [redacted]"),
     ("github_pat_" + "x" * 30, "[redacted]"),
     ("xoxb-0000000000-xxxxxxxxxxxx", "[redacted]"),
@@ -2224,6 +2227,10 @@ def test_the_notice_never_quotes_text_shaped_like_a_credential(update, monkeypat
     ("/opt/example/claudlobby/local/example/runtime/bots/worker/bot.conf", None),
     ("restoring com.claudlobby.update.0123456789abcdef.service", None),
     ("interrupted: no result within 900 s; the stage process was stopped", None),
+    ("fatal: git@example.invalid:org/repo.git and git@example.invalid:22 refused", None),
+    ("mail ops@example.invalid: closed, mailto:ops@example.invalid", None),
+    ("//registry.example:8080/npm/left-pad@1.3.0", None),
+    ("npm:left-pad@1.3.0 in node:22@sha256:" + "4e5a6562" * 8, None),
 ])
 def test_the_notice_redacts_each_credential_shape_and_keeps_what_it_needs(text, shown):
     """#2715: the shapes the redaction takes, and what it leaves for the reader."""
