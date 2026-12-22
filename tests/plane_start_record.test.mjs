@@ -260,6 +260,27 @@ test('an approval read that says a launch was taken withdraws Launch at once, wh
   moved.follow({...approval,request});assert.equal(moved.launch(ask()),null,'a read that shows no plan leaves none to launch');
 });
 
+test('a preview\'s answer that arrives after its launch was handed out, or taken, never offers Launch again', () => {
+  const asked = () => { const tab = team(browser()); tab.preview(ask()); tab.follow({...approval,request,preview_state:'ready'}); return tab; };
+  const handed = asked();handed.offer(plan,'Improve tests');assert.deepEqual(handed.launch(ask()),request);
+  const told = asked();told.offer(plan,'Improve tests');told.launch(ask());told.status(status({launch_reserved:true}),approval);
+  const taken = asked();taken.follow({...approval,request,launch_reserved:true}); // launched from another tab
+  for (const [name,tab] of Object.entries({handed,told,taken})) {
+    assert.throws(() => tab.prepared(plan),name); // the late answer
+    assert.equal(tab.launchable,false,name);assert.equal(tab.launchRefusal(ask()),'already_started',name);assert.equal(tab.launch(ask()),null,name);
+    assert.deepEqual(tab.pending,request,name);
+  }
+  const b = browser(), reset = team(b);reset.preview(ask());reset.follow({...approval,generation:id(20)}); // set up again meanwhile
+  assert.throws(() => reset.prepared(plan),'an answer under an approval the computer no longer holds');
+  assert.equal(reset.pending,null);assert.deepEqual(b.log,[]);
+});
+
+test('a lost connection ends the plan on show, and Launch with it; the request stays', () => {
+  const tab = previewed(browser());tab.dropPlan();
+  assert.equal(tab.plan,null);assert.equal(tab.launchRefusal(ask()),'already_started');assert.equal(tab.launch(ask()),null);
+  assert.deepEqual(tab.pending,request);
+});
+
 test('that the computer took a launch is kept as a note beside the request, and losing the note stops nothing', () => {
   const b = browser(); const tab = previewed(b); tab.launch(ask()); tab.status(status({launch_reserved:true}),approval);
   assert.deepEqual(b.json('team:launch'),request);

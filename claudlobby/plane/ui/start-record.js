@@ -15,8 +15,12 @@
 // offers Preview, Launch or sign-in only where that is null, and otherwise a check of what it kept (pending, attempt).
 // An approval read is given in this order: the sign-in's setAside(approval), its answer(approval.signin_attempt) if there is
 // one, follow(approval), then offer() with the plan, if it shows one. A read refused on the way changes nothing after it.
-// Storage is read once, when a record is made. A page already open learns of another tab's start from the computer, which
-// refuses a second one itself.
+// One call at a time: these records cannot tell that an answer is old. While a start or sign-in call is open send no other,
+// and drop the answer to an approval read sent before preview(), launch() or start(), or to any call sent before the
+// connection changed (which also ends Launch: dropPlan). An old read used here could offer the same start again.
+// Storage is read once, when a record is made. A page already open learns of another tab's start from the computer. It
+// refuses a second Preview or sign-in, and answers a repeated Launch of the same request with how that launch stands: it
+// takes effect once, so that answer does not say which tab started it.
 export const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 const keys = (value, fields) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).sort().join() === [...fields].sort().join();
@@ -128,9 +132,10 @@ export function createStartRecord({storage:open, storageKey, now = () => Date.no
       held = true; asking = Object.freeze({generation:asked.approval.generation,goal:asked.goal});
       return asking;
     },
-    // That Preview's own answer: its identifiers are saved before Launch is offered. Throws on one that is not its plan.
+    // That Preview's own answer: its identifiers are saved before Launch is offered. Throws on one that is not its plan, or
+    // that comes after its Launch was handed out or taken (an approval read may have shown the plan first).
     prepared(value) {
-      if (!asking || value?.generation !== asking.generation || value.goal !== undefined && value.goal !== asking.goal
+      if (!asking || reserved || value?.generation !== asking.generation || value.goal !== undefined && value.goal !== asking.goal
           || pending && !same(value,pending)) throw new Error('This is not the plan that was asked for.');
       keepPlan(value,asking.goal); asking = null; pending = binding(value); unconfirmed = false;
       save(pending); launchable = true;
@@ -143,6 +148,7 @@ export function createStartRecord({storage:open, storageKey, now = () => Date.no
     follow({generation, request:named, launch_reserved:taken, preview_state:preview = 'none'}) {
       if (typeof taken !== 'boolean' || (named === null ? taken : !request(named) || named.generation !== generation)) throw new Error('This names no request of this approval.');
       plan = null; launchable = false; reserved = taken; held = preview !== 'none';
+      if (asking?.generation !== generation) asking = null; // its answer would be for an approval that is gone
       const reset = named === null && !!pending && pending.generation !== generation;
       if (reset) setAside();
       if (named) {
@@ -166,7 +172,7 @@ export function createStartRecord({storage:open, storageKey, now = () => Date.no
     // computer itself then shows its plan as not launched (offer).
     launch(asked) {
       if (launchRefusal(asked) !== null) return null;
-      save(pending); launchable = false;
+      save(pending); launchable = false; asking = null;
       return pending;
     },
     // The computer's launch status for this request. Throws, and changes nothing, on any other answer.
