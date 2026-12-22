@@ -61,6 +61,7 @@ In the setup cases that can't be read, the test damages the computer's real file
 | A message nobody can account for | `unknown` and `no-answer-after-it-started` in `actions/message` |
 | A failed task | `failed` in `reads/task`; the "Publish the site" card in `reads/tasks` |
 | A bot Claude has signed out | `a-bot-signed-out-of-claude` in `reads/presence` |
+| A bot that finishes its step and then stops | `a-bot-that-is-stopping` in `reads/presence` |
 | A bot or a team stopped on purpose | `a-team-stopped-on-purpose` in `reads/presence` |
 | A bot or a team that isn't running and wasn't stopped | the reviewer in `a-team-at-work`, and `a-team-that-crashed`, in `reads/presence`; `a-team-that-stopped` in `setup/state` |
 | A waiting question | `question` in `reads/task`; "List the shop's opening hours" in `reads/tasks` |
@@ -300,6 +301,14 @@ is `down`. Each bot is in one of the `counts`, so they add up to the number of b
 out. A team is stopped when every one of its bots is `stopped`. The reason somebody typed for a stop is left out on
 purpose: it is private text, and `bot status` on the computer shows it.
 
+**Stopping.** `bot stop` lets a bot finish its step first, and `bot stop --now` does not. While a stop waits, `presence`
+stays what it is and five fields say so: `stopping_since` and `stopping_by` (named as in `stopped_by`),
+`stopping_waits_for`, `stopping_waits_on` (the program's name when that is a command left running, and null when it
+isn't known) and `stopping_looked_at`, the last look. All five are null for every other bot. It waits as long as it
+takes: show how long it has waited, with "Stop now" and "Keep running" (`bot stop --cancel`) beside it. The computer
+looks again every minute, so when `stopping_looked_at` is much older than that, say that nothing on the computer will
+finish the stop. New messages to a stopping bot are refused.
+
 Three records are easy to misread. `expected_by` is the due time on record, and nothing says whether somebody
 set it or the lead's setting filled it in at hand-out (24 hours unless changed); null is no due time.
 `workstream_id` is on record; a task gets one of its own unless it joined another or was moved there, so it seldom
@@ -336,6 +345,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `provider.state`, `provider.link` | `linked`, `not_linked`; `available`, `not_here` |
 | `provider.signin.phase` | `approved` (no try yet, and `state` is null), `waiting`, `ended`; there is no `signin` without a link approval |
 | a sign-in's `state` | `starting`, `waiting`, `connected`, `cancelled`, *`needs_attention`*, *`unknown`* |
+| `stopping_waits_for` | null, *`step`*, *`queued_message`*, *`background_command`*, *`compaction`*, *`unsent_message`* (a message sits in its box), *`unreadable_screen`*. Null while a stop waits means nobody has looked yet. |
 | a sign-in's `reason` | null, `effect_uncertain`, *`timeout`*, *`interrupted`*, *`service_stopped`*, *`provider_failed`*, *`child_quiet_unproven`*, *`credential_already_present`*, *`storage_uncertain`*, and more for a computer that isn't as it should be: word those by `state` |
 | `team.state` in `setup/state` | `none`, `launch_unfinished` (a team is being set up, or that stopped before its end or can't be read), *`approved`* (the older guided setup only). A project change doesn't alter it. |
 | `team.state` in `setup/team` | `not_started`; `team` is null once a team is being started, or an older guided setup has a plan |

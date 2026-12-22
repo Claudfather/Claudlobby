@@ -163,6 +163,23 @@ def pending_labels(root: Path) -> list[str]:
     return sorted(label for label in labels if _LABEL.fullmatch(label))
 
 
+def pending(root: Path) -> list[StopRequest]:
+    """Every stop on record that can be read, for the views."""
+    found = []
+    for label in pending_labels(root):
+        try:
+            request = read_request(root, label)
+        except StopRequestError:
+            continue
+        if request is not None:
+            found.append(request)
+    return found
+
+
+def iso(at_ns: int | None) -> str | None:
+    return None if at_ns is None else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at_ns // 10**9))
+
+
 def ask(root: Path, label: str, *, request_id: str, fleet: str, bot: str, mode: str, by: str,
         reason: str | None = None, now_ns: int | None = None) -> StopRequest:
     """Record a stop, or join the one that is waiting, and return what now stands."""
@@ -240,6 +257,22 @@ def begin(root: Path, label: str, *, request_id: str, mode: str) -> StopRequest 
     withdrawn or replaced since it was read: then nothing may be stopped. ``mode`` is the
     one the look was taken for, so only ``now`` may skip the look."""
     return _change(root, label, request_id, mode=mode, begun=True)
+
+
+def give_back(root: Path, label: str, *, request_id: str) -> None:
+    """A stop refused before its first effect has not begun: it waits again."""
+    _change(root, label, request_id, begun=False)
+
+
+def withdraw(root: Path, label: str, *, request_id: str | None = None) -> None:
+    """Remove a stop that has not begun, or, with no ID, whatever is there: the bot has
+    been stopped by another door."""
+    with _locked(root, label) as path:
+        if request_id is not None:
+            standing = _read(path)
+            if standing is None or standing.request_id != request_id or standing.begun:
+                return
+        path.unlink(missing_ok=True)
 
 
 def _change(root, label, request_id, *, mode=None, **changes):

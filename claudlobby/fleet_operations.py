@@ -112,7 +112,7 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
                                      restart=action == "restart",
                                      _expected_provenance=(None, runtime_provenance(selected)))
         except BotLifecycleError as exc:
-            if (action == "restart" and exc.skip_reason in {"de_enrolled", "disabled"}
+            if (action == "restart" and exc.skip_reason in {"de_enrolled", "disabled", "stopping"}
                     and not exc.effect_attempted):
                 # Like the native rolling/weekly restart doors, a deliberately
                 # stopped or disabled bot stays untouched; continue past it.

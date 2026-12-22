@@ -111,6 +111,21 @@ for conf in "$BOTS_DIR"/*/bot.conf; do
     fi
 done
 
+# Stops that wait for a step to end (claudlobby/bot_stop.py). From the folder, not the
+# loop above, which skips a bot whose service is gone: a stop cut short leaves such a
+# bot half done. The command takes only a stop already on record, and keeps the name of
+# whoever asked. One that cannot be carried out now is still there next minute.
+_kf_name="${_kf_fleet:-$(basename "$(dirname "$(dirname "$BOTS_DIR")")")}"
+for request in "$CLAUDLOBBY_ROOT"/state/stop-requests/*.json; do
+    [ -f "$request" ] || continue
+    [ "$(sed -n 's/.*"fleet": "\([^"]*\)".*/\1/p' "$request")" = "$_kf_name" ] || continue
+    bot_name=$(sed -n 's/.*"bot": "\([^"]*\)".*/\1/p' "$request")
+    [ -n "$bot_name" ] && [ -d "$BOTS_DIR/$bot_name" ] || continue
+    claudlobby_cli --root "$CLAUDLOBBY_ROOT" --fleet "$_kf_name" --json \
+        bot stop "$bot_name" --carry-out >>"$LOG" 2>&1 \
+        || echo "$TS STOP — $bot_name is still stopping; it is tried again next sweep" >>"$LOG"
+done
+
 # Admission happens before keepalive.sh installs its ERR trap. A stale CLI or
 # broken selected release would otherwise fail every bot and leave this timer
 # green. Use the shared bounded debounce for one fleet-level alert attempt per

@@ -1,0 +1,172 @@
+"""`bot stop`: let a bot finish its step, then stop it (`--now` cuts the step).
+
+The stop is written down first (`stop_request`), then tried. A bot with nothing running
+stops in the same call. One in the middle of a step is left alone, and the every-minute
+job (keepalive-all.sh, `bot stop BOT --carry-out`) looks again until the step ends. The
+stop itself is `bot_operations.set_bot_running`, under its lock and with its proof.
+
+- A stop that cannot be made this moment, because another command or an update holds the
+  computer, stays on record and is carried out after it.
+- A stop refused before anything was stopped leaves nothing behind, unless it was already
+  waiting: whoever reads "refused" must not find the bot stopped a minute later.
+- The every-minute job runs as the operator, so it lends its authority to nobody: it takes
+  only a stop on record, and a bot that asked must still lead that team.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import os
+from pathlib import Path
+import time
+from uuid import uuid4
+
+from . import planned_restart, stop_request
+from .activation_state import ActivationError
+from .bot_operations import (BotLifecycleError, BotLifecycleResult, SessionStillExiting, check_operator,
+                             set_bot_running, stop_label)
+from .operation_context import resolve_operation_scope
+from .stop_record import StopRecordError, check_reason
+from .stop_request import AFTER_STEP, NOW, StopRequest, StopRequestDenied, StopRequestError
+
+#: fleet-pulse's own bound for a live bot the every-minute job stopped looking at
+#: (OBSERVABILITY_KEEPALIVE_SILENT_THRESHOLD).
+_SILENT_S = 600
+
+
+class StopPending(BotLifecycleError):
+    """`--now` could not be carried out this moment; it is on record and comes next."""
+
+
+@dataclass(frozen=True)
+class StopCancelResult:
+    fleet: str
+    bot: str
+    #: cancelled, begun (too late: it is being stopped) or none_pending
+    outcome: str
+
+
+@dataclass(frozen=True)
+class _Scope:
+    root: Path
+    fleet: str
+    manager: str
+    bot: str
+    bot_dir: Path
+    label: str
+    by: str
+
+
+def _scope(root, fleet, bot) -> _Scope:
+    if not isinstance(bot, str) or not bot or Path(bot).name != bot or bot in {".", ".."}:
+        raise BotLifecycleError("supply one exact bot ID")
+    destination, origin = resolve_operation_scope(root=root, fleet=fleet)
+    by = check_operator(destination, origin, bot)
+    return _Scope(destination.paths.root, destination.fleet.name, destination.fleet.manager, bot,
+                  destination.paths.bot_runtime(bot), stop_label(destination, bot), by)
+
+
+def _refused(exc: StopRequestError) -> BotLifecycleError:
+    return BotLifecycleError(str(exc), unavailable=not isinstance(exc, StopRequestDenied))
+
+
+def stop_bot(*, root: Path, fleet: str | None, bot: str, now: bool = False,
+             reason: str | None = None) -> BotLifecycleResult:
+    """Ask for a stop and try it at once. The result is ``stopped``, or ``stopping`` with
+    what it waits for."""
+    try:
+        reason = check_reason(reason)
+    except StopRecordError as exc:
+        raise BotLifecycleError(str(exc)) from exc
+    scope = _scope(root, fleet, bot)
+    mine = str(uuid4())
+    try:
+        request = stop_request.ask(scope.root, scope.label, request_id=mine, fleet=scope.fleet, bot=bot,
+                                   mode=NOW if now else AFTER_STEP, by=scope.by, reason=reason)
+    except StopRequestError as exc:
+        raise _refused(exc) from exc
+    try:
+        return _try(scope, request)
+    except StopPending as exc:
+        if now:
+            raise
+        return _stopping(scope, request, waits_for=exc.skip_reason)
+    except BaseException:
+        if request.request_id == mine:  # nothing stopped: see _try, which keeps one that began
+            stop_request.withdraw(scope.root, scope.label, request_id=mine)
+        raise
+
+
+def carry_out(*, root: Path, fleet: str | None, bot: str) -> BotLifecycleResult | StopCancelResult:
+    """The every-minute job's look at a stop on record. Never asks for one."""
+    scope = _scope(root, fleet, bot)
+    try:
+        request = stop_request.read_request(scope.root, scope.label)
+        if request is None:
+            return StopCancelResult(scope.fleet, bot, "none_pending")
+        if request.by.startswith("bot:") and request.by != f"bot:{scope.fleet}/{scope.manager}":
+            stop_request.withdraw(scope.root, scope.label, request_id=request.request_id)
+            return StopCancelResult(scope.fleet, bot, "cancelled")
+        return _try(scope, request)
+    except StopPending as exc:
+        return _stopping(scope, request, waits_for=exc.skip_reason)
+    except StopRequestError as exc:
+        raise _refused(exc) from exc
+
+
+def cancel_stop(*, root: Path, fleet: str | None, bot: str) -> StopCancelResult:
+    scope = _scope(root, fleet, bot)
+    try:
+        outcome, _ = stop_request.cancel(scope.root, scope.label, by=scope.by)
+    except StopRequestError as exc:
+        raise _refused(exc) from exc
+    return StopCancelResult(scope.fleet, bot, outcome)
+
+
+def _try(scope: _Scope, request: StopRequest) -> BotLifecycleResult:
+    def updating():
+        return StopPending(f"the computer is updating; {scope.bot}'s stop is recorded, and it stops when the "
+                           "update is done", busy=True, skip_reason="update")
+
+    if planned_restart.active(scope.bot_dir, scope.root):
+        # The update stops this bot and brings it back itself: a stop of ours would break it.
+        raise updating()
+    try:
+        result = set_bot_running(root=scope.root, fleet=scope.fleet, bot=scope.bot, running=False,
+                                 _request_id=request.request_id)
+    except SessionStillExiting:
+        raise
+    except BotLifecycleError as exc:
+        if exc.busy:
+            raise StopPending(f"another command is changing a bot on this computer; {scope.bot}'s stop is "
+                              "recorded, and it stops within a minute of that command's end",
+                              busy=True, skip_reason="other_command") from exc
+        raise
+    except StopRequestError as exc:
+        raise _refused(exc) from exc
+    except ActivationError:
+        if planned_restart.active(scope.bot_dir, scope.root):
+            raise updating() from None
+        raise
+    if result.state != "stopping":
+        return result
+    return _stopping(scope, request, result=result)
+
+
+def _stopping(scope, request, *, waits_for=None, result=None) -> BotLifecycleResult:
+    if result is None:
+        result = BotLifecycleResult(scope.fleet, scope.bot, None, scope.label, "stopping", False,
+                                    "not_checked", waits_for=waits_for)
+    return replace(result, stopping_since=stop_request.iso(request.requested_ns),
+                   nobody_looks=nobody_looks(scope.bot_dir) or None)
+
+
+def nobody_looks(bot_dir: Path, *, now: float | None = None) -> bool:
+    """Has the every-minute job, which would finish this stop, stopped looking at the bot?
+    It stamps ``data/.observed`` on each look; a bot just started has only ``.spawn``."""
+    seen = 0.0
+    for name in (".observed", ".spawn"):
+        try:
+            seen = max(seen, os.stat(Path(bot_dir) / "data" / name).st_mtime)
+        except OSError:
+            pass
+    return (time.time() if now is None else now) - seen > _SILENT_S
