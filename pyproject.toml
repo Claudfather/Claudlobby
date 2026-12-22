@@ -30,11 +30,11 @@ dev = ["pytest>=7.0", "tomli; python_version < '3.11'",
        # the plane-ui battery runs in CI; self-extra keeps ONE copy of the
        # pins (httpx = starlette TestClient engine)
        "claudlobby[plane-ui]"]
-# Phase-4 operator plane UI (design walk ruling 2026-08-28): the view daemon.
+# This computer's local reads and its private owner service; the extra keeps its old name.
 # OPTIONAL by §14's degrade rule — the core ledger, doors, and ingest daemon
 # never import these; `claudlobby plane view` refuses helpfully without them.
 # FastAPI's telemetry calls the legacy positional get_logger API; OpenTelemetry
-# 1.46 makes that API keyword-only. Keep the UI usable until those versions agree.
+# 1.46 makes that API keyword-only. Keep the reads usable until those versions agree.
 plane-ui = ["fastapi>=0.110,<1", "uvicorn>=0.27,<1", "PyJWT[crypto]==2.15.1", "httpx==0.28.1", "httpcore==1.0.9", "opentelemetry-api<1.46"]
 # Pinned (F1 lock) — bump policy: documentation/integrations/claudron-integration.md
 vault = ["claudron @ git+https://github.com/Claudfather/Claudron.git@v0.9.0"]
