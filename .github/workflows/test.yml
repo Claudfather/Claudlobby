@@ -24,7 +24,8 @@ concurrency:
 env:
   # How many shards run each supported platform's suite. Each shard job's matrix
   # lists 1..its count, and each shard refuses to run if the two disagree.
-  # macOS has two, each running three tests at a time (pytest-xdist): the
+  # Linux has four, each running four tests at a time (pytest-xdist), and macOS
+  # two, each running three, one per core of its runner. macOS has only two: the
   # account runs at most five macOS jobs at once (GitHub's limit on its plan),
   # and a full run holds three, the two shards and harness-macos.
   TEST_SPLITS: "4"
@@ -207,9 +208,9 @@ jobs:
   supported-ubuntu-shard:
     name: supported (ubuntu-latest, py3.10) shard ${{ matrix.group }}
     runs-on: ubuntu-latest
-    # A shard runs about a quarter of the suite: up to 28 minutes on main's
-    # green runs of 2026-12-01, and a slow runner takes a few more. A hung one
-    # still fails here, long before GitHub's six-hour default.
+    # A shard runs about a quarter of the suite, four tests at a time: 9 to 16
+    # minutes when that was first measured (2026-12-22), by the runner's speed. A
+    # hung one still fails here, long before GitHub's six-hour default.
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -277,14 +278,14 @@ jobs:
             cat collection.txt collection-stderr.txt
           fi
           if [ "$result" -eq 0 ]; then
-            cp .test_durations durations.json
-            result=$?
-          fi
-          if [ "$result" -eq 0 ]; then
-            .venv/bin/python -m pytest -v --maxfail=20 --junitxml=pytest-results.xml \
+            # Four workers (the runner has four cores), with a short base as on
+            # macOS below. pytest-split cannot store durations under xdist, so
+            # the gate reads each test's time from this shard's JUnit report.
+            .venv/bin/python -m pytest -v -n 4 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
+              --maxfail=20 --junitxml=pytest-results.xml \
               -m "not quarantine and not harness" \
               --splits "$TEST_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
-              --durations-path durations.json --store-durations --clean-durations 2>&1 | tee pytest.log
+              --durations-path .test_durations 2>&1 | tee pytest.log
             result=${PIPESTATUS[0]}
           fi
           printf '%s\n' "$result" > pytest.rc
@@ -302,7 +303,6 @@ jobs:
             collection.txt
             collection-stderr.txt
             collected.txt
-            durations.json
           if-no-files-found: error
           # A re-run of a failed shard replaces its first attempt's files.
           overwrite: true
@@ -440,20 +440,14 @@ jobs:
             cat collection.txt collection-stderr.txt
           fi
           if [ "$result" -eq 0 ]; then
-            cp .test_durations durations.json
-            result=$?
-          fi
-          if [ "$result" -eq 0 ]; then
             # Three workers (the runner has three cores). xdist nests each
             # worker's temp dirs one level deeper (popen-gwN), which pushes Unix
             # socket paths past macOS's 104-byte limit, so the base stays short.
-            # pytest-split cannot store durations under xdist: durations.json is
-            # the committed file, and the Linux shards measure the times.
             .venv/bin/python -m pytest -v -n 3 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
               --maxfail=20 --junitxml=pytest-results.xml \
               -m "not quarantine and not harness" \
               --splits "$MACOS_TEST_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
-              --durations-path durations.json 2>&1 | tee pytest.log
+              --durations-path .test_durations 2>&1 | tee pytest.log
             result=${PIPESTATUS[0]}
           fi
           printf '%s\n' "$result" > pytest.rc
@@ -471,7 +465,6 @@ jobs:
             collection.txt
             collection-stderr.txt
             collected.txt
-            durations.json
           if-no-files-found: error
           overwrite: true
 
@@ -530,6 +523,9 @@ jobs:
     runs-on: ubuntu-latest
     # On #3543 pytest finished in 49m37s, then the 50-minute job expired.
     # Allow time for setup and artifact upload around the full serial run.
+    # It stays serial: the canaries share the runner's one systemd user manager,
+    # and a forecast read while another canary's units start or stop answers
+    # observation_changed, as it should (seen at -n 2 on 2026-12-22).
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
