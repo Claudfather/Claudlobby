@@ -1,0 +1,146 @@
+{
+  "door": "POST /api/owner/connected/setup/context",
+  "about": "The older guided setup: what was approved on this computer. New screens start a team with a team run instead.",
+  "command_line": "claudlobby host owner setup-status",
+  "guesses": {},
+  "cases": {
+    "nothing-approved": {
+      "about": "The ordinary answer on a computer set up the new way. It is a 503, and nothing is wrong.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/context",
+        "body": {}
+      },
+      "status": 503,
+      "answer": {
+        "state": "unavailable"
+      }
+    },
+    "approved-for-a-repository": {
+      "about": "Approved for a GitHub repository: `version` 2 and `repository`.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/context",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 2,
+        "template": "revenue-web-app",
+        "fleet": "web-app",
+        "repository": "example-org/website",
+        "source_revision": "0000000000000000000000000000000000000001",
+        "generation": "00000000-0000-4000-8000-000000000001",
+        "expires_at": 1800086400.0,
+        "request": null,
+        "launch_reserved": false,
+        "preview_state": "none"
+      }
+    },
+    "approved-for-a-folder": {
+      "about": "Approved for a folder on the computer: `version` 3 and `project_directory`.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/context",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 3,
+        "template": "local-project",
+        "fleet": "web-app",
+        "project_directory": "/home/sam/website",
+        "source_revision": "0000000000000000000000000000000000000001",
+        "generation": "00000000-0000-4000-8000-000000000002",
+        "expires_at": 1800086400.0,
+        "request": null,
+        "launch_reserved": false,
+        "preview_state": "none"
+      }
+    },
+    "a-plan-is-ready": {
+      "about": "A plan waits for its launch, 10 minutes at most. `continuation` is a command for the computer's terminal, not for a person's screen.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/context",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 3,
+        "template": "local-project",
+        "fleet": "web-app",
+        "project_directory": "/home/sam/website",
+        "source_revision": "0000000000000000000000000000000000000001",
+        "generation": "00000000-0000-4000-8000-000000000002",
+        "expires_at": 1800086400.0,
+        "request": {
+          "generation": "00000000-0000-4000-8000-000000000002",
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
+          "source_revision": "0000000000000000000000000000000000000001"
+        },
+        "launch_reserved": false,
+        "preview_state": "ready",
+        "preview": {
+          "version": 3,
+          "generation": "00000000-0000-4000-8000-000000000002",
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
+          "source_revision": "0000000000000000000000000000000000000001",
+          "expires_at": 1800000600.0,
+          "fleets": [
+            "web-app"
+          ],
+          "changes": [],
+          "effects": {
+            "fleet_manifests": {
+              "web-app": "/home/sam/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml"
+            },
+            "fleet_sources": {
+              "web-app": {
+                "fleet": {
+                  "path": "/home/sam/.local/share/claudlobby-browser/data/local/web-app/fleet.yaml",
+                  "sha256": "0000000000000000000000000000000000000000000000000000000000000003"
+                },
+                "projects": {
+                  "path": "/home/sam/.local/share/claudlobby-browser/data/local/web-app/projects.yaml",
+                  "sha256": null
+                }
+              }
+            }
+          },
+          "dispatch": "prepared",
+          "phase": "quiesce",
+          "goal": "Build a small website."
+        },
+        "continuation": "/home/sam/.local/share/claudlobby-browser/install/bin/claudlobby --root /home/sam/.local/share/claudlobby-browser/data host update continue"
+      }
+    },
+    "launched": {
+      "about": "The launch has been used. Ask for its receipt.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/context",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 3,
+        "template": "local-project",
+        "fleet": "web-app",
+        "project_directory": "/home/sam/website",
+        "source_revision": "0000000000000000000000000000000000000001",
+        "generation": "00000000-0000-4000-8000-000000000002",
+        "expires_at": 1800086400.0,
+        "request": {
+          "generation": "00000000-0000-4000-8000-000000000002",
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
+          "source_revision": "0000000000000000000000000000000000000001"
+        },
+        "launch_reserved": true
+      }
+    }
+  }
+}

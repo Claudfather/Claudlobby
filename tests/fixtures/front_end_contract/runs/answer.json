@@ -1,0 +1,233 @@
+{
+  "door": "The website's `answer` run: the computer guide with `answer_request`",
+  "about": "`cards` are the questions the computer put to the person, in order, with everything each one says. It answers one waiting approval. \"Not yet\" needs no card. Linux only.",
+  "command_line": "None from a browser. `claudlobby task permission list` shows what waits.",
+  "guesses": {
+    "cards[].scope.review.verdict": "Read off the first line of the report by the bot named `reviewer`. A report without APPROVE or CHANGES there is `unclear`.",
+    "cards[].scope.lead_words": "What the lead wrote. Show it as the lead's words, never as a fact.",
+    "answer.notified": "True only when the lead's terminal is known to have got the news. False is not \"the lead was not told\"."
+  },
+  "cases": {
+    "said-no-to-the-card": {
+      "about": "The card was closed. The request still waits.",
+      "world": "answers",
+      "request": {
+        "answer_request": {
+          "permission_id": "perm_00000000000000000000000000000002",
+          "decision": "approve"
+        }
+      },
+      "cards": [
+        {
+          "action": "answer_request",
+          "scope": {
+            "alias": "human:sam",
+            "asked_by": "lead",
+            "expires_at": 1800000600.0,
+            "fleet": "web-app",
+            "kind": "merge",
+            "lead_words": "Reviewer approved: the shop page",
+            "limits": "into main on this computer; history kept",
+            "permission_id": "perm_00000000000000000000000000000002",
+            "task": {
+              "id": "wi_00000000000000000000000000000003",
+              "title": "Add the shop page"
+            },
+            "project": "first-project",
+            "branch": "task/shop-page",
+            "commit": "0000000000000000000000000000000000000001",
+            "review": {
+              "state": "found",
+              "by": "reviewer",
+              "verdict": "approve",
+              "text": "APPROVE 0000000000000000000000000000000000000001\nThe page is right and its test passes.",
+              "at": "2027-01-15T07:40:00.123456+00:00"
+            },
+            "copy": null
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "yes-to-a-merge": {
+      "about": "The yes is recorded. Nothing is merged yet: the lead does that next, and it is a third fact.",
+      "world": "answers",
+      "request": {
+        "answer_request": {
+          "permission_id": "perm_00000000000000000000000000000002",
+          "decision": "approve"
+        }
+      },
+      "cards": [
+        {
+          "action": "answer_request",
+          "scope": {
+            "alias": "human:sam",
+            "asked_by": "lead",
+            "expires_at": 1800000600.0,
+            "fleet": "web-app",
+            "kind": "merge",
+            "lead_words": "Reviewer approved: the shop page",
+            "limits": "into main on this computer; history kept",
+            "permission_id": "perm_00000000000000000000000000000002",
+            "task": {
+              "id": "wi_00000000000000000000000000000003",
+              "title": "Add the shop page"
+            },
+            "project": "first-project",
+            "branch": "task/shop-page",
+            "commit": "0000000000000000000000000000000000000001",
+            "review": {
+              "state": "found",
+              "by": "reviewer",
+              "verdict": "approve",
+              "text": "APPROVE 0000000000000000000000000000000000000001\nThe page is right and its test passes.",
+              "at": "2027-01-15T07:40:00.123456+00:00"
+            },
+            "copy": null
+          }
+        }
+      ],
+      "answer": {
+        "state": "answered",
+        "decision": "approve",
+        "notified": false
+      }
+    },
+    "yes-to-something-else": {
+      "about": "Every kind but a merge says what it is about in `target`, and has no review.",
+      "world": "answers",
+      "request": {
+        "answer_request": {
+          "permission_id": "perm_00000000000000000000000000000001",
+          "decision": "approve"
+        }
+      },
+      "cards": [
+        {
+          "action": "answer_request",
+          "scope": {
+            "alias": "human:sam",
+            "asked_by": "lead",
+            "expires_at": 1800000600.0,
+            "fleet": "web-app",
+            "kind": "deploy",
+            "lead_words": "Needed for the release",
+            "limits": "Only this version",
+            "permission_id": "perm_00000000000000000000000000000001",
+            "task": {
+              "id": "wi_00000000000000000000000000000004",
+              "title": "Put the site online"
+            },
+            "target": "the site to the public address"
+          }
+        }
+      ],
+      "answer": {
+        "state": "answered",
+        "decision": "approve",
+        "notified": false
+      }
+    },
+    "not-yet": {
+      "about": "Recorded at once, with no card.",
+      "world": "answers",
+      "request": {
+        "answer_request": {
+          "permission_id": "perm_00000000000000000000000000000005",
+          "decision": "decline"
+        }
+      },
+      "cards": [],
+      "answer": {
+        "state": "answered",
+        "decision": "decline",
+        "notified": false
+      }
+    },
+    "answered-already": {
+      "about": "Somebody answered it before.",
+      "world": "answers",
+      "request": {
+        "answer_request": {
+          "permission_id": "perm_00000000000000000000000000000005",
+          "decision": "approve"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "not_waiting",
+        "data": {}
+      }
+    },
+    "no-such-request": {
+      "about": "No request by that id.",
+      "world": "answers",
+      "request": {
+        "answer_request": {
+          "permission_id": "perm_00000000000000000000000000000006",
+          "decision": "approve"
+        }
+      },
+      "cards": [],
+      "refused": {
+        "code": "request_gone",
+        "data": {}
+      }
+    },
+    "what-the-page-is-asked-and-says": {
+      "about": "The view asks the page with `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`.",
+      "by_hand": "Written from the website's lib/workspace-runs.ts and lib/connected-workspace.ts at 07966110; no computer answers this.",
+      "ask": {
+        "type": "claudfather.workspace.request-run",
+        "version": 1,
+        "run": "answer",
+        "permission_id": "perm_00000000000000000000000000000001",
+        "decision": "approve"
+      },
+      "ended": [
+        {
+          "type": "claudfather.workspace.run-ended",
+          "version": 1,
+          "run": "answer",
+          "outcome": "approved",
+          "reason": null
+        },
+        {
+          "type": "claudfather.workspace.run-ended",
+          "version": 1,
+          "run": "answer",
+          "outcome": "refused",
+          "reason": "not_waiting"
+        }
+      ],
+      "outcomes": [
+        "approved",
+        "declined",
+        "timed_out",
+        "refused",
+        "stopped"
+      ],
+      "reasons": [
+        "not_here",
+        "not_started",
+        "no_team",
+        "request_gone",
+        "not_waiting",
+        "no_alias",
+        "request_unreadable",
+        "branch_moved",
+        "busy",
+        "use_full_guide",
+        "setup_denied",
+        "preview_lapsed",
+        "revision_differs",
+        "installation_changed",
+        "other"
+      ]
+    }
+  }
+}

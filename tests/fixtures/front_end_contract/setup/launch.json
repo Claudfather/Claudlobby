@@ -1,0 +1,33 @@
+{
+  "door": "POST /api/owner/connected/setup/launch",
+  "about": "The older guided setup: start what was planned. Up to 45 seconds. Needs an approval given on the computer first; see setup/context.",
+  "command_line": "claudlobby host update status",
+  "guesses": {},
+  "cases": {
+    "launched": {
+      "about": "Accepted. `state` is the update's own step, not a word for a person. If no answer comes, ask for the receipt; never launch again.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/launch",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000002",
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
+          "source_revision": "0000000000000000000000000000000000000001"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 3,
+        "generation": "00000000-0000-4000-8000-000000000002",
+        "request_id": "00000000-0000-4000-8000-000000000003",
+        "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000002",
+        "source_revision": "0000000000000000000000000000000000000001",
+        "state": "quiesce",
+        "launch_reserved": true,
+        "config_committed": false,
+        "health_errors": {}
+      }
+    }
+  }
+}

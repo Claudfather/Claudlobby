@@ -1,0 +1,118 @@
+{
+  "door": "GET /api/owner/connected/read/equipment?alias=bot:TEAM/BOT",
+  "about": "One bot's parts, and what changed in them.",
+  "command_line": "`claudlobby plane registry --show ALIAS` and `--history ALIAS`.",
+  "guesses": {},
+  "cases": {
+    "a-team-at-work": {
+      "about": "The engineer. Its model changed once, which is the newest entry in `changes`.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/equipment?alias=bot:web-app/engineer",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "alias": "bot:web-app/engineer",
+          "short": "engineer",
+          "model": "opus",
+          "account": "default",
+          "service": "web-app.engineer",
+          "equipment": {
+            "expertise": [
+              "project-team"
+            ],
+            "skills": [
+              "fleet-ops"
+            ],
+            "mcp": [],
+            "integrations": [],
+            "guardrails": [],
+            "protocols": [],
+            "resources": [],
+            "lessons": [],
+            "principles": [],
+            "post_actions": [],
+            "tools": [],
+            "plugins": [],
+            "voice": null
+          },
+          "posture": {
+            "permissions_mode": "acceptEdits",
+            "tool_allow": [],
+            "tool_deny": [],
+            "sandbox": {
+              "enabled": null,
+              "auto_allow_bash": null,
+              "config_hash": "sha256:0000000000000000000000000000000000000000000000000000000000000002"
+            },
+            "permissions_grants": {
+              "count": 0,
+              "hash": "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+            },
+            "hooks": [],
+            "env_keys": [],
+            "rc_enabled": false,
+            "telegram": {
+              "chat_alias": null,
+              "require_mention": true
+            },
+            "git_credentials_profile": null
+          },
+          "org": {
+            "mission": "Write the code.",
+            "reports_to": "lead",
+            "manages": [],
+            "group": null,
+            "scope_hash": null
+          },
+          "schedule": {
+            "briefings": [],
+            "sprint": null
+          },
+          "composed_hashes": {
+            "claude_md": "absent",
+            "bot_conf": "absent",
+            "mcp_json": "absent",
+            "settings_local": "absent"
+          },
+          "vault_rev": null,
+          "last_seen": "2027-01-13T08:00:00+00:00",
+          "versions": 2,
+          "changes": [
+            {
+              "occurred_at": "2027-01-13T08:00:00+00:00",
+              "scan_id": "00000000000000000000000000000047",
+              "kind": "updated",
+              "fields": [
+                "declared_hash",
+                "model"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "no-record-of-that-bot": {
+      "about": "`idle` here means \"nothing recorded\", not a resting bot. The advice is for an operator and names old commands: write your own words.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/equipment?alias=bot:web-app/designer",
+      "status": 200,
+      "answer": {
+        "state": "idle",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "remediation": "no current keyframe for bot:web-app/designer — stage `claudlobby --root <data-root> config plan --release <sealed-release-id>` and activate the returned plan with `claudlobby --root <data-root> host activate <plan-id> --install-directory <native-user-unit-dir>`"
+      }
+    }
+  }
+}

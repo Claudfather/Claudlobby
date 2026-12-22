@@ -1,0 +1,575 @@
+{
+  "door": "POST /api/owner/connected/actions/context, send, receipt",
+  "about": "A person's message to one bot. Ask `context` who can get one, `send` it once under a new request id, and ask `receipt` with the same id until it settles.",
+  "command_line": "`claudlobby message send`; `claudlobby request show REQUEST_ID` for the receipt.",
+  "guesses": {
+    "answer.status": "`delivered` and `recorded` are records. `unknown` is not: nobody can say whether it arrived. Never show it as failed, and never send again under a new id by yourself."
+  },
+  "cases": {
+    "not-allowed": {
+      "about": "Nobody has allowed messages to this team on the computer yet.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/context",
+        "body": {
+          "room": "web-app"
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    },
+    "the-team-is-still-starting": {
+      "about": "The team's start has not finished allowing messages. Ask again in a few seconds.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/context",
+        "body": {
+          "room": "web-app"
+        }
+      },
+      "status": 409,
+      "answer": {
+        "state": "pending",
+        "code": "messages_pending"
+      }
+    },
+    "who-can-get-one": {
+      "about": "The bots that can get a message. Send `scope` back exactly as it came.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/context",
+        "body": {
+          "room": "web-app"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "room": "web-app",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "simulation": false,
+        "recipients": [
+          {
+            "id": "actor_00000000000000000000000000000001",
+            "label": "lead",
+            "lead": true
+          },
+          {
+            "id": "actor_00000000000000000000000000000002",
+            "label": "engineer"
+          }
+        ],
+        "actions": [
+          "message"
+        ],
+        "viewer_actor_uid": "actor_00000000000000000000000000000004"
+      }
+    },
+    "delivered": {
+      "about": "The bot's terminal got exactly these words.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "kind": "message",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": null
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "body": "Please do the contact form first."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "submitted_at": "2027-01-15T08:00:00.000Z",
+        "kind": "message",
+        "request_id": "00000000-0000-4000-8000-000000000001",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000001",
+          "task_id": null
+        },
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "status": "delivered"
+      }
+    },
+    "delivered-receipt": {
+      "about": "Asked again later: the same answer.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/receipt",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "kind": "message",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": null
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "submitted_at": "2027-01-15T08:00:00.000Z",
+        "kind": "message",
+        "request_id": "00000000-0000-4000-8000-000000000001",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000001",
+          "task_id": null
+        },
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "status": "delivered"
+      }
+    },
+    "sent-again-with-other-words": {
+      "about": "The same request id with other words. Nothing new is sent, and the answer is `unknown`.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "kind": "message",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": null
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "body": "Something else."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "submitted_at": "2027-01-15T08:00:00.000Z",
+        "kind": "message",
+        "request_id": "00000000-0000-4000-8000-000000000001",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000001",
+          "task_id": null
+        },
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "status": "unknown"
+      }
+    },
+    "recorded": {
+      "about": "Kept on the computer, and nothing has proved yet that the bot got it. Say \"sent\", not \"delivered\".",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "kind": "message",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": null
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "body": "Please do the contact form first."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "submitted_at": "2027-01-15T08:00:00.000Z",
+        "kind": "message",
+        "request_id": "00000000-0000-4000-8000-000000000002",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000001",
+          "task_id": null
+        },
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "status": "recorded"
+      }
+    },
+    "recorded-receipt": {
+      "about": "Still no proof.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/receipt",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000002",
+          "kind": "message",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": null
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "submitted_at": "2027-01-15T08:00:00.000Z",
+        "kind": "message",
+        "request_id": "00000000-0000-4000-8000-000000000002",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000001",
+          "task_id": null
+        },
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "status": "recorded"
+      }
+    },
+    "unknown": {
+      "about": "THE OUTCOME IS UNKNOWN. The computer started sending and lost sight of it.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "kind": "message",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": null
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "body": "Please do the contact form first."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "submitted_at": "2027-01-15T08:00:00.000Z",
+        "kind": "message",
+        "request_id": "00000000-0000-4000-8000-000000000003",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000001",
+          "task_id": null
+        },
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "status": "unknown"
+      }
+    },
+    "unknown-receipt": {
+      "about": "Still unknown. It may stay so for good; let the person look at the conversation and decide.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/receipt",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000003",
+          "kind": "message",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": null
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "submitted_at": "2027-01-15T08:00:00.000Z",
+        "kind": "message",
+        "request_id": "00000000-0000-4000-8000-000000000003",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000001",
+          "task_id": null
+        },
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "status": "unknown"
+      }
+    },
+    "no-answer-after-it-started": {
+      "about": "The answer was lost after the send. A 503 or 403 on `send` with no `effect` means \"unknown\": ask for the receipt.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000004",
+          "kind": "message",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": null
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "body": "Please do the contact form first."
+        }
+      },
+      "status": 503,
+      "answer": {
+        "state": "unavailable"
+      }
+    },
+    "the-receipt-that-settles-it": {
+      "about": "The receipt for the case above: it had arrived all along.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/receipt",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000004",
+          "kind": "message",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": null
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "submitted_at": "2027-01-15T08:00:00.000Z",
+        "kind": "message",
+        "request_id": "00000000-0000-4000-8000-000000000004",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000001",
+          "task_id": null
+        },
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+        },
+        "status": "delivered"
+      }
+    },
+    "nothing-to-prepare": {
+      "about": "Messages have no `prepare`; only nudges and comments do.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/prepare",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000005",
+          "kind": "message",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": null
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "body": "Please do the contact form first."
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    },
+    "a-field-too-many": {
+      "about": "The fields must be exactly the ones in the sample. A wrong body is 403, not 400.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000005",
+          "kind": "message",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": null
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "body": "Please do the contact form first.",
+          "colour": "blue"
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied",
+        "effect": "not_started"
+      }
+    },
+    "no-session": {
+      "about": "The session is not one this computer knows. `effect` says nothing was sent.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000005",
+          "kind": "message",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": null
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "body": "Please do the contact form first."
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied",
+        "effect": "not_started"
+      }
+    },
+    "an-unknown-operation": {
+      "about": "Only context, prepare, send and receipt exist.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/delete",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000005",
+          "kind": "message",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": null
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z"
+        }
+      },
+      "status": 404,
+      "answer": {
+        "state": "denied"
+      }
+    },
+    "no-longer-allowed": {
+      "about": "Messages were allowed and then taken back. `effect: not_started` is the proof that nothing was sent.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "request_id": "00000000-0000-4000-8000-000000000005",
+          "kind": "message",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": null
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "body": "Please do the contact form first."
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied",
+        "effect": "not_started"
+      }
+    },
+    "the-computer-does-not-answer": {
+      "about": "No answer within 45 seconds of a send. The outcome is unknown: keep the request id, and ask for the receipt when the computer is back.",
+      "by_hand": "No handler runs when a computer is off, asleep or out of reach, so no test can take this answer.",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": "as in delivered"
+      },
+      "status": null,
+      "answer": null
+    }
+  }
+}

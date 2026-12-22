@@ -1,0 +1,105 @@
+{
+  "door": "GET /api/owner/connected/read/trust",
+  "about": "Can the record be believed? Messages set aside, writes still waiting, who may write.",
+  "command_line": "claudlobby plane doctor --json",
+  "guesses": {
+    "answer.data.provisional_actor_suspects": "Names that look like a bot misspelled."
+  },
+  "cases": {
+    "no-team-yet": {
+      "about": "A new computer: nothing has been set up or recorded yet.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/trust",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": null,
+          "last_ingest_at": null
+        },
+        "data": {
+          "quarantined": 0,
+          "quarantine_state": "ok",
+          "quarantine_reasons": [],
+          "staged": {
+            "state": "ok",
+            "pending": 0,
+            "bytes": 0,
+            "oldest_age_s": null,
+            "full": false,
+            "orphaned": 0
+          },
+          "spool_pending": 0,
+          "spool_oldest_at": null,
+          "spool_state": "ok",
+          "emitters": [],
+          "fleets": [],
+          "capture_config": "ok",
+          "provisional_identities": 0,
+          "provisional_actor_suspects": 0
+        }
+      }
+    },
+    "a-team-at-work": {
+      "about": "The web-app team on an ordinary morning. The same records are behind every read's case of this name.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/trust",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "quarantined": 0,
+          "quarantine_state": "ok",
+          "quarantine_reasons": [],
+          "staged": {
+            "state": "ok",
+            "pending": 0,
+            "bytes": 0,
+            "oldest_age_s": null,
+            "full": false,
+            "orphaned": 0
+          },
+          "spool_pending": 0,
+          "spool_oldest_at": null,
+          "spool_state": "ok",
+          "emitters": [
+            {
+              "emitter": "sample",
+              "events": 83,
+              "last_at": "2027-01-15T07:59:00.123456+00:00"
+            },
+            {
+              "emitter": "claudlobby.task-permissions.v1",
+              "events": 1,
+              "last_at": "2027-01-15T07:40:00.123456+00:00"
+            },
+            {
+              "emitter": "claudlobby.tasks.v1",
+              "events": 39,
+              "last_at": "2027-01-15T07:30:00.123456+00:00"
+            }
+          ],
+          "fleets": [
+            {
+              "fleet": "web-app",
+              "comms": 10,
+              "last_comm_at": "2027-01-15T07:58:00.123456+00:00",
+              "capture": "full"
+            }
+          ],
+          "capture_config": "ok",
+          "provisional_identities": 2,
+          "provisional_actor_suspects": 0
+        }
+      }
+    }
+  }
+}

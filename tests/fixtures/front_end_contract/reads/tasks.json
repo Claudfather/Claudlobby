@@ -1,0 +1,803 @@
+{
+  "door": "GET /api/owner/connected/read/tasks?fleet=NAME&cursor=CURSOR",
+  "about": "A team's tasks as cards, newest first, 200 on a page.",
+  "command_line": "`claudlobby task list --state all` (the same states, without the attention fields).",
+  "guesses": {
+    "answer.data.tasks[].attention": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval).",
+    "answer.data.tasks[].attention_reason": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval). `escalated` is a question to you, `permission_pending` an approval; the rest are not waiting on you.",
+    "answer.data.tasks[].attention_since": "Null when only an approval waits; the time is in setup/requests.",
+    "answer.data.tasks[].stale_tier": "Thresholds: `amber` after 6 hours with no word, `red` after 3 days.",
+    "answer.data.tasks[].current_assignment.expected_by": "24 hours after hand-out when nobody set a time, and nothing says which it was.",
+    "answer.data.tasks[].workstream_id": "Made from the task's own id. It groups nothing.",
+    "answer.data.attention_count": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval)."
+  },
+  "cases": {
+    "no-team-yet": {
+      "about": "A new computer: nothing has been set up or recorded yet.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": null,
+          "last_ingest_at": null
+        },
+        "data": {
+          "tasks": [],
+          "attention_count": 0,
+          "issues": [],
+          "issue_count": 0,
+          "issue_limit": 50,
+          "issues_truncated": false,
+          "issue_scope": "fleet",
+          "limit": 200,
+          "truncated": false,
+          "task_page": {
+            "version": 1,
+            "cursor": null,
+            "next_cursor": null
+          }
+        }
+      }
+    },
+    "a-team-with-no-work-yet": {
+      "about": "A team that is set up and has done nothing yet.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 7,
+          "last_ingest_at": "2027-01-15T07:55:00.123456+00:00"
+        },
+        "data": {
+          "tasks": [],
+          "attention_count": 0,
+          "issues": [],
+          "issue_count": 0,
+          "issue_limit": 50,
+          "issues_truncated": false,
+          "issue_scope": "fleet",
+          "limit": 200,
+          "truncated": false,
+          "task_page": {
+            "version": 1,
+            "cursor": null,
+            "next_cursor": null
+          }
+        }
+      }
+    },
+    "the-first-of-two-pages": {
+      "about": "201 tasks. `task_page.next_cursor` is there and `truncated` is true: ask again with that cursor.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 409,
+          "last_ingest_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "data": {
+          "tasks": [
+            {
+              "task_id": "wi_00000000000000000000000000000003",
+              "fleet_uid": "fleet_00000000000000000000000000000001",
+              "fleet": "web-app",
+              "title": "Task 201",
+              "state": "queued",
+              "created_at": "2027-01-15T08:00:00.123456+00:00",
+              "created_by_uid": "actor_00000000000000000000000000000002",
+              "created_by_alias": "bot:web-app/lead",
+              "repo": null,
+              "project_key": "first-project",
+              "workstream_id": "ws_00000000000000000000000000000003",
+              "current_assignment": null,
+              "assignment_count": 0,
+              "assignment_history": [],
+              "last_event": null,
+              "terminal_event": null,
+              "issues": [],
+              "resolved": true,
+              "delivery": null,
+              "attention": false,
+              "attention_reason": [],
+              "attention_since": null,
+              "attention_question": null,
+              "attention_by": null,
+              "attention_act_reason": null,
+              "stale_tier": null,
+              "nudged_at": null,
+              "nudged_by": null
+            },
+            {
+              "task_id": "wi_00000000000000000000000000000004",
+              "fleet_uid": "fleet_00000000000000000000000000000001",
+              "fleet": "web-app",
+              "title": "Task 2",
+              "state": "queued",
+              "created_at": "2027-01-15T08:00:00.123456+00:00",
+              "created_by_uid": "actor_00000000000000000000000000000002",
+              "created_by_alias": "bot:web-app/lead",
+              "repo": null,
+              "project_key": "first-project",
+              "workstream_id": "ws_00000000000000000000000000000004",
+              "current_assignment": null,
+              "assignment_count": 0,
+              "assignment_history": [],
+              "last_event": null,
+              "terminal_event": null,
+              "issues": [],
+              "resolved": true,
+              "delivery": null,
+              "attention": false,
+              "attention_reason": [],
+              "attention_since": null,
+              "attention_question": null,
+              "attention_by": null,
+              "attention_act_reason": null,
+              "stale_tier": null,
+              "nudged_at": null,
+              "nudged_by": null
+            }
+          ],
+          "attention_count": 0,
+          "issues": [],
+          "issue_count": 0,
+          "issue_limit": 50,
+          "issues_truncated": false,
+          "issue_scope": "displayed_tasks",
+          "limit": 200,
+          "truncated": true,
+          "task_page": {
+            "version": 1,
+            "cursor": null,
+            "next_cursor": "the-next-cursor-of-the-page-before"
+          }
+        }
+      },
+      "cut": "The 198 tasks between these two are left out of data.tasks."
+    },
+    "the-second-page": {
+      "about": "The rest of them. `next_cursor` is null, so this is the last page.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks?fleet=web-app&cursor=the-next-cursor-of-the-page-before",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 409,
+          "last_ingest_at": "2027-01-15T08:00:00.123456+00:00"
+        },
+        "data": {
+          "tasks": [
+            {
+              "task_id": "wi_00000000000000000000000000000005",
+              "fleet_uid": "fleet_00000000000000000000000000000001",
+              "fleet": "web-app",
+              "title": "Task 1",
+              "state": "queued",
+              "created_at": "2027-01-15T08:00:00.123456+00:00",
+              "created_by_uid": "actor_00000000000000000000000000000002",
+              "created_by_alias": "bot:web-app/lead",
+              "repo": null,
+              "project_key": "first-project",
+              "workstream_id": "ws_00000000000000000000000000000005",
+              "current_assignment": null,
+              "assignment_count": 0,
+              "assignment_history": [],
+              "last_event": null,
+              "terminal_event": null,
+              "issues": [],
+              "resolved": true,
+              "delivery": null,
+              "attention": false,
+              "attention_reason": [],
+              "attention_since": null,
+              "attention_question": null,
+              "attention_by": null,
+              "attention_act_reason": null,
+              "stale_tier": null,
+              "nudged_at": null,
+              "nudged_by": null
+            }
+          ],
+          "attention_count": 0,
+          "issues": [],
+          "issue_count": 0,
+          "issue_limit": 50,
+          "issues_truncated": false,
+          "issue_scope": "displayed_tasks",
+          "limit": 200,
+          "truncated": false,
+          "task_page": {
+            "version": 1,
+            "cursor": "the-next-cursor-of-the-page-before",
+            "next_cursor": null
+          }
+        }
+      }
+    },
+    "a-team-at-work": {
+      "about": "The web-app team on an ordinary morning. The same records are behind every read's case of this name. One card for each state: queued, waiting for an approval, waiting for an answer, active, blocked, cancelled, failed, overdue, completed. The failed card does not say why; open the task for that.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "tasks": [
+            {
+              "task_id": "wi_00000000000000000000000000000029",
+              "fleet_uid": "fleet_00000000000000000000000000000006",
+              "fleet": "web-app",
+              "title": "Pick a colour for the buttons",
+              "state": "queued",
+              "created_at": "2027-01-15T06:00:00.123456+00:00",
+              "created_by_uid": "actor_00000000000000000000000000000007",
+              "created_by_alias": "bot:web-app/lead",
+              "repo": null,
+              "project_key": "first-project",
+              "workstream_id": "ws_00000000000000000000000000000029",
+              "current_assignment": null,
+              "assignment_count": 0,
+              "assignment_history": [],
+              "last_event": null,
+              "terminal_event": null,
+              "issues": [],
+              "resolved": true,
+              "delivery": null,
+              "attention": false,
+              "attention_reason": [],
+              "attention_since": null,
+              "attention_question": null,
+              "attention_by": null,
+              "attention_act_reason": null,
+              "stale_tier": null,
+              "nudged_at": null,
+              "nudged_by": null
+            },
+            {
+              "task_id": "wi_00000000000000000000000000000032",
+              "fleet_uid": "fleet_00000000000000000000000000000006",
+              "fleet": "web-app",
+              "title": "Add the prices page",
+              "state": "assigned",
+              "created_at": "2027-01-15T05:00:00.123456+00:00",
+              "created_by_uid": "actor_00000000000000000000000000000007",
+              "created_by_alias": "bot:web-app/lead",
+              "repo": null,
+              "project_key": "first-project",
+              "workstream_id": "ws_00000000000000000000000000000032",
+              "current_assignment": {
+                "assignment_id": "asg_00000000000000000000000000000031",
+                "state": "assigned",
+                "assignee_uid": "actor_00000000000000000000000000000030",
+                "assignee_alias": "bot:web-app/reviewer",
+                "assignee_short": "reviewer",
+                "assigned_by_uid": "actor_00000000000000000000000000000007",
+                "assigned_by_alias": "bot:web-app/lead",
+                "expected_by": "2027-01-16T05:01:00+00:00",
+                "occurred_at": "2027-01-15T05:01:00.123456+00:00",
+                "dispatch_message_id": null,
+                "terminal_event": null
+              },
+              "assignment_count": 1,
+              "assignment_history": [
+                {
+                  "assignment_id": "asg_00000000000000000000000000000031",
+                  "state": "assigned",
+                  "assignee_uid": "actor_00000000000000000000000000000030",
+                  "assignee_alias": "bot:web-app/reviewer",
+                  "assignee_short": "reviewer",
+                  "assigned_by_uid": "actor_00000000000000000000000000000007",
+                  "assigned_by_alias": "bot:web-app/lead",
+                  "expected_by": "2027-01-16T05:01:00+00:00",
+                  "occurred_at": "2027-01-15T05:01:00.123456+00:00",
+                  "dispatch_message_id": null,
+                  "terminal_event": null
+                }
+              ],
+              "last_event": null,
+              "terminal_event": null,
+              "issues": [],
+              "resolved": true,
+              "delivery": null,
+              "attention": true,
+              "attention_reason": [
+                "permission_pending"
+              ],
+              "attention_since": null,
+              "attention_question": null,
+              "attention_by": null,
+              "attention_act_reason": null,
+              "stale_tier": null,
+              "nudged_at": null,
+              "nudged_by": null,
+              "permission_pending": 1,
+              "permission_incomplete": false
+            },
+            {
+              "task_id": "wi_00000000000000000000000000000036",
+              "fleet_uid": "fleet_00000000000000000000000000000006",
+              "fleet": "web-app",
+              "title": "List the shop's opening hours",
+              "state": "assigned",
+              "created_at": "2027-01-15T04:00:00.123456+00:00",
+              "created_by_uid": "actor_00000000000000000000000000000007",
+              "created_by_alias": "bot:web-app/lead",
+              "repo": null,
+              "project_key": "first-project",
+              "workstream_id": "ws_00000000000000000000000000000036",
+              "current_assignment": {
+                "assignment_id": "asg_00000000000000000000000000000034",
+                "state": "assigned",
+                "assignee_uid": "actor_00000000000000000000000000000033",
+                "assignee_alias": "bot:web-app/engineer",
+                "assignee_short": "engineer",
+                "assigned_by_uid": "actor_00000000000000000000000000000007",
+                "assigned_by_alias": "bot:web-app/lead",
+                "expected_by": "2027-01-16T04:01:00+00:00",
+                "occurred_at": "2027-01-15T04:01:00.123456+00:00",
+                "dispatch_message_id": null,
+                "terminal_event": null
+              },
+              "assignment_count": 1,
+              "assignment_history": [
+                {
+                  "assignment_id": "asg_00000000000000000000000000000034",
+                  "state": "assigned",
+                  "assignee_uid": "actor_00000000000000000000000000000033",
+                  "assignee_alias": "bot:web-app/engineer",
+                  "assignee_short": "engineer",
+                  "assigned_by_uid": "actor_00000000000000000000000000000007",
+                  "assigned_by_alias": "bot:web-app/lead",
+                  "expected_by": "2027-01-16T04:01:00+00:00",
+                  "occurred_at": "2027-01-15T04:01:00.123456+00:00",
+                  "dispatch_message_id": null,
+                  "terminal_event": null
+                }
+              ],
+              "last_event": {
+                "event": "escalated",
+                "event_id": "ev_00000000000000000000000000000035",
+                "occurred_at": "2027-01-15T07:30:00.123456+00:00",
+                "actor_uid": "actor_00000000000000000000000000000007",
+                "actor_alias": "bot:web-app/lead",
+                "assignment_id": "asg_00000000000000000000000000000034"
+              },
+              "terminal_event": null,
+              "issues": [],
+              "resolved": true,
+              "delivery": null,
+              "attention": true,
+              "attention_reason": [
+                "escalated"
+              ],
+              "attention_since": "2027-01-15T07:30:00.123456+00:00",
+              "attention_question": "Is the shop open on Sundays?",
+              "attention_by": "bot:web-app/lead",
+              "attention_act_reason": null,
+              "stale_tier": null,
+              "nudged_at": null,
+              "nudged_by": null
+            },
+            {
+              "task_id": "wi_00000000000000000000000000000013",
+              "fleet_uid": "fleet_00000000000000000000000000000006",
+              "fleet": "web-app",
+              "title": "Add the contact form",
+              "state": "active",
+              "created_at": "2027-01-15T03:00:00.123456+00:00",
+              "created_by_uid": "actor_00000000000000000000000000000007",
+              "created_by_alias": "bot:web-app/lead",
+              "repo": null,
+              "project_key": "first-project",
+              "workstream_id": "ws_00000000000000000000000000000013",
+              "current_assignment": {
+                "assignment_id": "asg_00000000000000000000000000000014",
+                "state": "active",
+                "assignee_uid": "actor_00000000000000000000000000000033",
+                "assignee_alias": "bot:web-app/engineer",
+                "assignee_short": "engineer",
+                "assigned_by_uid": "actor_00000000000000000000000000000007",
+                "assigned_by_alias": "bot:web-app/lead",
+                "expected_by": "2027-01-15T10:00:00+00:00",
+                "occurred_at": "2027-01-15T03:01:00.123456+00:00",
+                "dispatch_message_id": null,
+                "terminal_event": null
+              },
+              "assignment_count": 1,
+              "assignment_history": [
+                {
+                  "assignment_id": "asg_00000000000000000000000000000014",
+                  "state": "active",
+                  "assignee_uid": "actor_00000000000000000000000000000033",
+                  "assignee_alias": "bot:web-app/engineer",
+                  "assignee_short": "engineer",
+                  "assigned_by_uid": "actor_00000000000000000000000000000007",
+                  "assigned_by_alias": "bot:web-app/lead",
+                  "expected_by": "2027-01-15T10:00:00+00:00",
+                  "occurred_at": "2027-01-15T03:01:00.123456+00:00",
+                  "dispatch_message_id": null,
+                  "terminal_event": null
+                }
+              ],
+              "last_event": {
+                "event": "progress",
+                "event_id": "ev_00000000000000000000000000000037",
+                "occurred_at": "2027-01-15T07:00:00.123456+00:00",
+                "actor_uid": "actor_00000000000000000000000000000033",
+                "actor_alias": "bot:web-app/engineer",
+                "assignment_id": "asg_00000000000000000000000000000014"
+              },
+              "terminal_event": null,
+              "issues": [],
+              "resolved": true,
+              "delivery": null,
+              "attention": false,
+              "attention_reason": [],
+              "attention_since": null,
+              "attention_question": null,
+              "attention_by": null,
+              "attention_act_reason": null,
+              "stale_tier": null,
+              "nudged_at": null,
+              "nudged_by": null
+            },
+            {
+              "task_id": "wi_00000000000000000000000000000017",
+              "fleet_uid": "fleet_00000000000000000000000000000006",
+              "fleet": "web-app",
+              "title": "Connect the card reader",
+              "state": "blocked",
+              "created_at": "2027-01-15T02:00:00.123456+00:00",
+              "created_by_uid": "actor_00000000000000000000000000000007",
+              "created_by_alias": "bot:web-app/lead",
+              "repo": null,
+              "project_key": "first-project",
+              "workstream_id": "ws_00000000000000000000000000000017",
+              "current_assignment": {
+                "assignment_id": "asg_00000000000000000000000000000018",
+                "state": "blocked",
+                "assignee_uid": "actor_00000000000000000000000000000033",
+                "assignee_alias": "bot:web-app/engineer",
+                "assignee_short": "engineer",
+                "assigned_by_uid": "actor_00000000000000000000000000000007",
+                "assigned_by_alias": "bot:web-app/lead",
+                "expected_by": "2027-01-16T02:01:00+00:00",
+                "occurred_at": "2027-01-15T02:01:00.123456+00:00",
+                "dispatch_message_id": null,
+                "terminal_event": null
+              },
+              "assignment_count": 1,
+              "assignment_history": [
+                {
+                  "assignment_id": "asg_00000000000000000000000000000018",
+                  "state": "blocked",
+                  "assignee_uid": "actor_00000000000000000000000000000033",
+                  "assignee_alias": "bot:web-app/engineer",
+                  "assignee_short": "engineer",
+                  "assigned_by_uid": "actor_00000000000000000000000000000007",
+                  "assigned_by_alias": "bot:web-app/lead",
+                  "expected_by": "2027-01-16T02:01:00+00:00",
+                  "occurred_at": "2027-01-15T02:01:00.123456+00:00",
+                  "dispatch_message_id": null,
+                  "terminal_event": null
+                }
+              ],
+              "last_event": {
+                "event": "blocked_waiting",
+                "event_id": "ev_00000000000000000000000000000038",
+                "occurred_at": "2027-01-15T02:30:00.123456+00:00",
+                "actor_uid": "actor_00000000000000000000000000000033",
+                "actor_alias": "bot:web-app/engineer",
+                "assignment_id": "asg_00000000000000000000000000000018"
+              },
+              "terminal_event": null,
+              "issues": [],
+              "resolved": true,
+              "delivery": null,
+              "attention": true,
+              "attention_reason": [
+                "blocked_waiting"
+              ],
+              "attention_since": "2027-01-15T02:30:00.123456+00:00",
+              "attention_question": null,
+              "attention_by": null,
+              "attention_act_reason": null,
+              "stale_tier": null,
+              "nudged_at": null,
+              "nudged_by": null
+            },
+            {
+              "task_id": "wi_00000000000000000000000000000040",
+              "fleet_uid": "fleet_00000000000000000000000000000006",
+              "fleet": "web-app",
+              "title": "Add a guest book",
+              "state": "cancelled",
+              "created_at": "2027-01-14T14:00:00.123456+00:00",
+              "created_by_uid": "actor_00000000000000000000000000000007",
+              "created_by_alias": "bot:web-app/lead",
+              "repo": null,
+              "project_key": "first-project",
+              "workstream_id": "ws_00000000000000000000000000000040",
+              "current_assignment": null,
+              "assignment_count": 0,
+              "assignment_history": [],
+              "last_event": {
+                "event": "cancelled",
+                "event_id": "ev_00000000000000000000000000000039",
+                "occurred_at": "2027-01-14T14:01:00.123456+00:00",
+                "actor_uid": "actor_00000000000000000000000000000007",
+                "actor_alias": "bot:web-app/lead",
+                "assignment_id": null
+              },
+              "terminal_event": {
+                "event": "cancelled",
+                "event_id": "ev_00000000000000000000000000000039",
+                "occurred_at": "2027-01-14T14:01:00.123456+00:00",
+                "actor_uid": "actor_00000000000000000000000000000007",
+                "actor_alias": "bot:web-app/lead",
+                "assignment_id": null
+              },
+              "issues": [],
+              "resolved": true,
+              "delivery": null,
+              "attention": false,
+              "attention_reason": [],
+              "attention_since": null,
+              "attention_question": null,
+              "attention_by": null,
+              "attention_act_reason": null,
+              "stale_tier": null,
+              "nudged_at": null,
+              "nudged_by": null
+            },
+            {
+              "task_id": "wi_00000000000000000000000000000020",
+              "fleet_uid": "fleet_00000000000000000000000000000006",
+              "fleet": "web-app",
+              "title": "Publish the site to the test address",
+              "state": "failed",
+              "created_at": "2027-01-14T12:00:00.123456+00:00",
+              "created_by_uid": "actor_00000000000000000000000000000007",
+              "created_by_alias": "bot:web-app/lead",
+              "repo": null,
+              "project_key": "first-project",
+              "workstream_id": "ws_00000000000000000000000000000020",
+              "current_assignment": null,
+              "assignment_count": 1,
+              "assignment_history": [
+                {
+                  "assignment_id": "asg_00000000000000000000000000000021",
+                  "state": "closed",
+                  "assignee_uid": "actor_00000000000000000000000000000033",
+                  "assignee_alias": "bot:web-app/engineer",
+                  "assignee_short": "engineer",
+                  "assigned_by_uid": "actor_00000000000000000000000000000007",
+                  "assigned_by_alias": "bot:web-app/lead",
+                  "expected_by": "2027-01-15T12:01:00+00:00",
+                  "occurred_at": "2027-01-14T12:01:00.123456+00:00",
+                  "dispatch_message_id": null,
+                  "terminal_event": {
+                    "event": "failed",
+                    "event_id": "ev_00000000000000000000000000000041",
+                    "occurred_at": "2027-01-14T13:00:00.123456+00:00",
+                    "actor_uid": "actor_00000000000000000000000000000033",
+                    "actor_alias": "bot:web-app/engineer",
+                    "assignment_id": "asg_00000000000000000000000000000021"
+                  }
+                }
+              ],
+              "last_event": {
+                "event": "failed",
+                "event_id": "ev_00000000000000000000000000000041",
+                "occurred_at": "2027-01-14T13:00:00.123456+00:00",
+                "actor_uid": "actor_00000000000000000000000000000033",
+                "actor_alias": "bot:web-app/engineer",
+                "assignment_id": "asg_00000000000000000000000000000021"
+              },
+              "terminal_event": {
+                "event": "failed",
+                "event_id": "ev_00000000000000000000000000000041",
+                "occurred_at": "2027-01-14T13:00:00.123456+00:00",
+                "actor_uid": "actor_00000000000000000000000000000033",
+                "actor_alias": "bot:web-app/engineer",
+                "assignment_id": "asg_00000000000000000000000000000021"
+              },
+              "issues": [],
+              "resolved": true,
+              "delivery": null,
+              "attention": false,
+              "attention_reason": [],
+              "attention_since": null,
+              "attention_question": null,
+              "attention_by": null,
+              "attention_act_reason": null,
+              "stale_tier": null,
+              "nudged_at": null,
+              "nudged_by": null
+            },
+            {
+              "task_id": "wi_00000000000000000000000000000044",
+              "fleet_uid": "fleet_00000000000000000000000000000006",
+              "fleet": "web-app",
+              "title": "Shrink the photos",
+              "state": "active",
+              "created_at": "2027-01-14T06:00:00.123456+00:00",
+              "created_by_uid": "actor_00000000000000000000000000000007",
+              "created_by_alias": "bot:web-app/lead",
+              "repo": null,
+              "project_key": "first-project",
+              "workstream_id": "ws_00000000000000000000000000000044",
+              "current_assignment": {
+                "assignment_id": "asg_00000000000000000000000000000042",
+                "state": "active",
+                "assignee_uid": "actor_00000000000000000000000000000033",
+                "assignee_alias": "bot:web-app/engineer",
+                "assignee_short": "engineer",
+                "assigned_by_uid": "actor_00000000000000000000000000000007",
+                "assigned_by_alias": "bot:web-app/lead",
+                "expected_by": "2027-01-14T08:00:00+00:00",
+                "occurred_at": "2027-01-14T06:01:00.123456+00:00",
+                "dispatch_message_id": null,
+                "terminal_event": null
+              },
+              "assignment_count": 1,
+              "assignment_history": [
+                {
+                  "assignment_id": "asg_00000000000000000000000000000042",
+                  "state": "active",
+                  "assignee_uid": "actor_00000000000000000000000000000033",
+                  "assignee_alias": "bot:web-app/engineer",
+                  "assignee_short": "engineer",
+                  "assigned_by_uid": "actor_00000000000000000000000000000007",
+                  "assigned_by_alias": "bot:web-app/lead",
+                  "expected_by": "2027-01-14T08:00:00+00:00",
+                  "occurred_at": "2027-01-14T06:01:00.123456+00:00",
+                  "dispatch_message_id": null,
+                  "terminal_event": null
+                }
+              ],
+              "last_event": {
+                "event": "accepted",
+                "event_id": "ev_00000000000000000000000000000043",
+                "occurred_at": "2027-01-14T06:01:00.123456+00:00",
+                "actor_uid": "actor_00000000000000000000000000000033",
+                "actor_alias": "bot:web-app/engineer",
+                "assignment_id": "asg_00000000000000000000000000000042"
+              },
+              "terminal_event": null,
+              "issues": [],
+              "resolved": true,
+              "delivery": null,
+              "attention": true,
+              "attention_reason": [
+                "overdue"
+              ],
+              "attention_since": "2027-01-14T08:00:00+00:00",
+              "attention_question": null,
+              "attention_by": null,
+              "attention_act_reason": null,
+              "stale_tier": null,
+              "nudged_at": null,
+              "nudged_by": null
+            },
+            {
+              "task_id": "wi_00000000000000000000000000000025",
+              "fleet_uid": "fleet_00000000000000000000000000000006",
+              "fleet": "web-app",
+              "title": "Write the welcome page",
+              "state": "completed",
+              "created_at": "2027-01-14T02:00:00.123456+00:00",
+              "created_by_uid": "actor_00000000000000000000000000000007",
+              "created_by_alias": "bot:web-app/lead",
+              "repo": null,
+              "project_key": "first-project",
+              "workstream_id": "ws_00000000000000000000000000000025",
+              "current_assignment": null,
+              "assignment_count": 1,
+              "assignment_history": [
+                {
+                  "assignment_id": "asg_00000000000000000000000000000027",
+                  "state": "closed",
+                  "assignee_uid": "actor_00000000000000000000000000000033",
+                  "assignee_alias": "bot:web-app/engineer",
+                  "assignee_short": "engineer",
+                  "assigned_by_uid": "actor_00000000000000000000000000000007",
+                  "assigned_by_alias": "bot:web-app/lead",
+                  "expected_by": "2027-01-15T02:01:00+00:00",
+                  "occurred_at": "2027-01-14T02:01:00.123456+00:00",
+                  "dispatch_message_id": null,
+                  "terminal_event": {
+                    "event": "completed",
+                    "event_id": "ev_00000000000000000000000000000045",
+                    "occurred_at": "2027-01-14T05:00:00.123456+00:00",
+                    "actor_uid": "actor_00000000000000000000000000000033",
+                    "actor_alias": "bot:web-app/engineer",
+                    "assignment_id": "asg_00000000000000000000000000000027"
+                  }
+                }
+              ],
+              "last_event": {
+                "event": "completed",
+                "event_id": "ev_00000000000000000000000000000045",
+                "occurred_at": "2027-01-14T05:00:00.123456+00:00",
+                "actor_uid": "actor_00000000000000000000000000000033",
+                "actor_alias": "bot:web-app/engineer",
+                "assignment_id": "asg_00000000000000000000000000000027"
+              },
+              "terminal_event": {
+                "event": "completed",
+                "event_id": "ev_00000000000000000000000000000045",
+                "occurred_at": "2027-01-14T05:00:00.123456+00:00",
+                "actor_uid": "actor_00000000000000000000000000000033",
+                "actor_alias": "bot:web-app/engineer",
+                "assignment_id": "asg_00000000000000000000000000000027"
+              },
+              "issues": [],
+              "resolved": true,
+              "delivery": null,
+              "attention": false,
+              "attention_reason": [],
+              "attention_since": null,
+              "attention_question": null,
+              "attention_by": null,
+              "attention_act_reason": null,
+              "stale_tier": null,
+              "nudged_at": null,
+              "nudged_by": null
+            }
+          ],
+          "attention_count": 4,
+          "issues": [],
+          "issue_count": 0,
+          "issue_limit": 50,
+          "issues_truncated": false,
+          "issue_scope": "displayed_tasks",
+          "limit": 200,
+          "truncated": false,
+          "task_page": {
+            "version": 1,
+            "cursor": null,
+            "next_cursor": null
+          }
+        }
+      }
+    },
+    "a-page-that-lapsed": {
+      "about": "The cursor is from another computer or team, or is not a cursor. Start again from the first page.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks?fleet=web-app&cursor=an-old-cursor",
+      "status": 200,
+      "answer": {
+        "state": "invalid",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "remediation": "Task page no longer matches this host and team; refresh tasks."
+      }
+    }
+  }
+}

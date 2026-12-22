@@ -1,0 +1,246 @@
+{
+  "door": "POST /api/owner/connected/actions/context, prepare, send, receipt",
+  "about": "A push to the team's lead about one open task. The task must be open and still with the same bot. THE WEBSITE CANNOT USE THIS YET: its road to a computer carries messages only.",
+  "command_line": "`claudlobby task nudge`; `claudlobby request show REQUEST_ID` for the receipt.",
+  "guesses": {
+    "answer.status": "`delivered` and `recorded` are records; `unknown` is not, and is never \"failed\"."
+  },
+  "cases": {
+    "not-allowed": {
+      "about": "Nobody has allowed this on the computer. Only its terminal can: `claudlobby host owner allow-actions`.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/context",
+        "body": {
+          "room": "web-app",
+          "kind": "nudge"
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    },
+    "who-can-get-one": {
+      "about": "Always the lead alone.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/context",
+        "body": {
+          "room": "web-app",
+          "kind": "nudge"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 2,
+        "room": "web-app",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000004"
+        },
+        "simulation": false,
+        "recipients": [
+          {
+            "id": "actor_00000000000000000000000000000001",
+            "label": "lead",
+            "lead": true
+          }
+        ],
+        "actions": [
+          "nudge"
+        ],
+        "release_id": null,
+        "source_revision": "0000000000000000000000000000000000000001",
+        "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000003"
+      }
+    },
+    "prepared": {
+      "about": "The same request with `semantic_sha256`, which `send` and `receipt` must carry. Nothing is sent yet.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/prepare",
+        "body": {
+          "version": 2,
+          "request_id": "00000000-0000-4000-8000-000000000006",
+          "kind": "nudge",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000004"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": "wi_00000000000000000000000000000005",
+            "assignment_id": null,
+            "release_id": null,
+            "source_revision": "0000000000000000000000000000000000000001",
+            "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000003"
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "body": "Is this still moving?"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 2,
+        "kind": "nudge",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000004"
+        },
+        "submitted_at": "2027-01-15T08:00:00.000Z",
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000001",
+          "task_id": "wi_00000000000000000000000000000005",
+          "assignment_id": null,
+          "release_id": null,
+          "source_revision": "0000000000000000000000000000000000000001",
+          "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000003"
+        },
+        "semantic_sha256": "0000000000000000000000000000000000000000000000000000000000000005"
+      }
+    },
+    "delivered": {
+      "about": "The lead's terminal got exactly these words.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "version": 2,
+          "kind": "nudge",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000004"
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "request_id": "00000000-0000-4000-8000-000000000006",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": "wi_00000000000000000000000000000005",
+            "assignment_id": null,
+            "release_id": null,
+            "source_revision": "0000000000000000000000000000000000000001",
+            "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000003"
+          },
+          "semantic_sha256": "0000000000000000000000000000000000000000000000000000000000000005",
+          "body": "Is this still moving?"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 2,
+        "submitted_at": "2027-01-15T08:00:00.000Z",
+        "kind": "nudge",
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000001",
+          "task_id": "wi_00000000000000000000000000000005",
+          "assignment_id": null,
+          "release_id": null,
+          "source_revision": "0000000000000000000000000000000000000001",
+          "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000003"
+        },
+        "semantic_sha256": "0000000000000000000000000000000000000000000000000000000000000005",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000004"
+        },
+        "status": "delivered"
+      }
+    },
+    "delivered-receipt": {
+      "about": "Asked again later: the same answer.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/receipt",
+        "body": {
+          "version": 2,
+          "kind": "nudge",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000004"
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "request_id": "00000000-0000-4000-8000-000000000006",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": "wi_00000000000000000000000000000005",
+            "assignment_id": null,
+            "release_id": null,
+            "source_revision": "0000000000000000000000000000000000000001",
+            "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000003"
+          },
+          "semantic_sha256": "0000000000000000000000000000000000000000000000000000000000000005"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 2,
+        "submitted_at": "2027-01-15T08:00:00.000Z",
+        "kind": "nudge",
+        "request_id": "00000000-0000-4000-8000-000000000006",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000001",
+          "task_id": "wi_00000000000000000000000000000005",
+          "assignment_id": null,
+          "release_id": null,
+          "source_revision": "0000000000000000000000000000000000000001",
+          "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000003"
+        },
+        "semantic_sha256": "0000000000000000000000000000000000000000000000000000000000000005",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000004"
+        },
+        "status": "delivered"
+      }
+    },
+    "no-such-task": {
+      "about": "The task is not this team's, or is closed, or moved to another bot. One word for all of them.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/prepare",
+        "body": {
+          "version": 2,
+          "request_id": "00000000-0000-4000-8000-000000000007",
+          "kind": "nudge",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000004"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": "wi_00000000000000000000000000000006",
+            "assignment_id": null,
+            "release_id": null,
+            "source_revision": "0000000000000000000000000000000000000001",
+            "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000003"
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "body": "Is this still moving?"
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    }
+  }
+}

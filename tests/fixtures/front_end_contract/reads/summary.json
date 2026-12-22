@@ -1,0 +1,60 @@
+{
+  "door": "GET /api/owner/connected/read/summary",
+  "about": "Is the computer's record of its teams being kept? Ask it for a health line, not for numbers.",
+  "command_line": "claudlobby plane status --json",
+  "guesses": {},
+  "cases": {
+    "no-team-yet": {
+      "about": "A new computer: nothing has been set up or recorded yet. The recorder is not running, so `daemon_serving` is false.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/summary",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": null,
+          "last_ingest_at": null
+        },
+        "data": {
+          "counts": null,
+          "counts_state": "not_counted",
+          "ingest_socket_present": false,
+          "daemon_serving": false,
+          "spool_files": 0,
+          "spool_oldest_at": null,
+          "spool_state": "ok",
+          "quarantined": 0,
+          "quarantine_state": "ok"
+        }
+      }
+    },
+    "a-team-at-work": {
+      "about": "The recorder runs and nothing waits to be written. `counts` is always null here: nothing is counted for this read.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/summary",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "counts": null,
+          "counts_state": "not_counted",
+          "ingest_socket_present": true,
+          "daemon_serving": true,
+          "spool_files": 0,
+          "spool_oldest_at": null,
+          "spool_state": "ok",
+          "quarantined": 0,
+          "quarantine_state": "ok"
+        }
+      }
+    }
+  }
+}

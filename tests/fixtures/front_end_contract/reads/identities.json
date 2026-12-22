@@ -1,0 +1,95 @@
+{
+  "door": "GET /api/owner/connected/read/identities?fleet=NAME",
+  "about": "Every name the records mention, 200 at most, last seen first.",
+  "command_line": "None. The nearest is `claudlobby plane registry`.",
+  "guesses": {},
+  "cases": {
+    "no-team-yet": {
+      "about": "A new computer: nothing has been set up or recorded yet.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/identities",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": null,
+          "last_ingest_at": null
+        },
+        "data": {
+          "identities": []
+        }
+      }
+    },
+    "a-team-at-work": {
+      "about": "The web-app team on an ordinary morning. The same records are behind every read's case of this name. `provisional` is a name used in a message before any team file declared it, as every person's is.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/identities?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "identities": [
+            {
+              "uid": "fleet_00000000000000000000000000000006",
+              "kind": "fleet",
+              "alias": "web-app",
+              "provisional": 0,
+              "first_seen": "2027-01-12T08:00:00+00:00",
+              "last_seen": "2027-01-15T07:59:00.123456+00:00",
+              "short": "web-app",
+              "fleet": "web-app"
+            },
+            {
+              "uid": "actor_00000000000000000000000000000007",
+              "kind": "actor",
+              "alias": "bot:web-app/lead",
+              "provisional": 0,
+              "first_seen": "2027-01-12T08:00:01+00:00",
+              "last_seen": "2027-01-15T07:58:00.123456+00:00",
+              "short": "lead",
+              "fleet": "web-app"
+            },
+            {
+              "uid": "actor_00000000000000000000000000000046",
+              "kind": "actor",
+              "alias": "human:sam",
+              "provisional": 0,
+              "first_seen": "2027-01-14T02:00:00.123456+00:00",
+              "last_seen": "2027-01-15T07:58:00.123456+00:00",
+              "short": "sam",
+              "fleet": null
+            },
+            {
+              "uid": "actor_00000000000000000000000000000033",
+              "kind": "actor",
+              "alias": "bot:web-app/engineer",
+              "provisional": 0,
+              "first_seen": "2027-01-12T08:00:02+00:00",
+              "last_seen": "2027-01-15T07:52:00.123456+00:00",
+              "short": "engineer",
+              "fleet": "web-app"
+            },
+            {
+              "uid": "actor_00000000000000000000000000000030",
+              "kind": "actor",
+              "alias": "bot:web-app/reviewer",
+              "provisional": 0,
+              "first_seen": "2027-01-12T08:00:03+00:00",
+              "last_seen": "2027-01-15T05:01:00.123456+00:00",
+              "short": "reviewer",
+              "fleet": "web-app"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

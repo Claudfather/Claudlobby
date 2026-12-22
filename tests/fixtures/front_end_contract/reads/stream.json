@@ -1,0 +1,22 @@
+{
+  "door": "GET /api/owner/connected/read/stream?cursor=NUMBER",
+  "about": "A line each time something is recorded, as server-sent events. It says that something changed, never what: read the part again.",
+  "command_line": "None.",
+  "guesses": {},
+  "cases": {
+    "no-team-yet": {
+      "about": "A new computer: nothing has been set up or recorded yet. Asked with `once=1`, which sends one batch and closes. Without it the stream stays open, with a `: ping` when quiet.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/stream?once=1",
+      "status": 200,
+      "text": "retry: 3000\n\n: ping\n\n"
+    },
+    "a-team-at-work": {
+      "about": "Asked from cursor 120, with `once=1`. `id` is the cursor to come back with; a browser sends it by itself as Last-Event-ID.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/stream?cursor=120&once=1",
+      "status": 200,
+      "text": "retry: 3000\n\nid: 123\ndata: {\"rows\": [{\"ingest_seq\": 121, \"family\": \"metric_sample\", \"ingested_at\": \"2027-01-15T07:59:00.123456+00:00\"}, {\"ingest_seq\": 122, \"family\": \"metric_sample\", \"ingested_at\": \"2027-01-15T07:59:00.123456+00:00\"}, {\"ingest_seq\": 123, \"family\": \"metric_sample\", \"ingested_at\": \"2027-01-15T07:59:00.123456+00:00\"}], \"cursor\": 123}\n\n"
+    }
+  }
+}

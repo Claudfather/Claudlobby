@@ -1,0 +1,89 @@
+{
+  "door": "GET /api/owner/connected/read/utilization?fleet=NAME",
+  "about": "How busy each bot has been. `data` is a list, unlike every other read.",
+  "command_line": "claudlobby fleet utilization",
+  "guesses": {
+    "answer.data[].busy_pct_24h": "Added up from heartbeats every few minutes; a gap counts for 10 minutes at most.",
+    "answer.data[].busy_pct_7d": "Added up from heartbeats every few minutes; a gap counts for 10 minutes at most.",
+    "answer.data[].idle_since": "The first idle heartbeat of the last idle stretch.",
+    "answer.data[].last_state": "The last heartbeat's word. The reviewer here is down and still reads IDLE: use presence for now."
+  },
+  "cases": {
+    "no-team-yet": {
+      "about": "A new computer: nothing has been set up or recorded yet.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/utilization",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": null,
+          "last_ingest_at": null
+        },
+        "data": []
+      }
+    },
+    "a-team-with-no-work-yet": {
+      "about": "A team that is set up and has done nothing yet. No heartbeats, so no rows: a bot missing here is not a bot at 0%.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/utilization?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 7,
+          "last_ingest_at": "2027-01-15T07:55:00.123456+00:00"
+        },
+        "data": []
+      }
+    },
+    "a-team-at-work": {
+      "about": "The web-app team on an ordinary morning. The same records are behind every read's case of this name.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/utilization?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": [
+          {
+            "alias": "bot:web-app/engineer",
+            "short": "engineer",
+            "samples": 20,
+            "busy_pct_24h": 58.3,
+            "busy_pct_7d": 58.3,
+            "last_state": "BUSY",
+            "idle_since": null
+          },
+          {
+            "alias": "bot:web-app/lead",
+            "short": "lead",
+            "samples": 20,
+            "busy_pct_24h": 20.8,
+            "busy_pct_7d": 20.8,
+            "last_state": "IDLE",
+            "idle_since": "2027-01-15T06:44:00+00:00"
+          },
+          {
+            "alias": "bot:web-app/reviewer",
+            "short": "reviewer",
+            "samples": 12,
+            "busy_pct_24h": 0.0,
+            "busy_pct_7d": 0.0,
+            "last_state": "IDLE",
+            "idle_since": "2027-01-15T06:24:00+00:00"
+          }
+        ]
+      }
+    }
+  }
+}

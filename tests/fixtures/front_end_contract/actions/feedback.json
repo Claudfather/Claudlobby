@@ -1,0 +1,246 @@
+{
+  "door": "POST /api/owner/connected/actions/context, prepare, send, receipt",
+  "about": "A comment on one task, sent to the team's lead. Finished tasks can have one too. THE WEBSITE CANNOT USE THIS YET: its road to a computer carries messages only.",
+  "command_line": "`claudlobby task feedback`; `claudlobby request show REQUEST_ID` for the receipt.",
+  "guesses": {
+    "answer.status": "`delivered` and `recorded` are records; `unknown` is not, and is never \"failed\"."
+  },
+  "cases": {
+    "not-allowed": {
+      "about": "Nobody has allowed this on the computer. Only its terminal can: `claudlobby host owner allow-actions`.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/context",
+        "body": {
+          "room": "web-app",
+          "kind": "feedback"
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    },
+    "who-can-get-one": {
+      "about": "Always the lead alone.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/context",
+        "body": {
+          "room": "web-app",
+          "kind": "feedback"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 2,
+        "room": "web-app",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000006"
+        },
+        "simulation": false,
+        "recipients": [
+          {
+            "id": "actor_00000000000000000000000000000001",
+            "label": "lead",
+            "lead": true
+          }
+        ],
+        "actions": [
+          "feedback"
+        ],
+        "release_id": null,
+        "source_revision": "0000000000000000000000000000000000000001",
+        "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000003"
+      }
+    },
+    "prepared": {
+      "about": "The same request with `semantic_sha256`, which `send` and `receipt` must carry. Nothing is sent yet.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/prepare",
+        "body": {
+          "version": 2,
+          "request_id": "00000000-0000-4000-8000-000000000008",
+          "kind": "feedback",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000006"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": "wi_00000000000000000000000000000005",
+            "assignment_id": null,
+            "release_id": null,
+            "source_revision": "0000000000000000000000000000000000000001",
+            "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000003"
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "body": "The page reads well. Please use the darker blue."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 2,
+        "kind": "feedback",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000006"
+        },
+        "submitted_at": "2027-01-15T08:00:00.000Z",
+        "request_id": "00000000-0000-4000-8000-000000000008",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000001",
+          "task_id": "wi_00000000000000000000000000000005",
+          "assignment_id": null,
+          "release_id": null,
+          "source_revision": "0000000000000000000000000000000000000001",
+          "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000003"
+        },
+        "semantic_sha256": "0000000000000000000000000000000000000000000000000000000000000007"
+      }
+    },
+    "delivered": {
+      "about": "The lead's terminal got exactly these words.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/send",
+        "body": {
+          "version": 2,
+          "kind": "feedback",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000006"
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "request_id": "00000000-0000-4000-8000-000000000008",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": "wi_00000000000000000000000000000005",
+            "assignment_id": null,
+            "release_id": null,
+            "source_revision": "0000000000000000000000000000000000000001",
+            "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000003"
+          },
+          "semantic_sha256": "0000000000000000000000000000000000000000000000000000000000000007",
+          "body": "The page reads well. Please use the darker blue."
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 2,
+        "submitted_at": "2027-01-15T08:00:00.000Z",
+        "kind": "feedback",
+        "request_id": "00000000-0000-4000-8000-000000000008",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000001",
+          "task_id": "wi_00000000000000000000000000000005",
+          "assignment_id": null,
+          "release_id": null,
+          "source_revision": "0000000000000000000000000000000000000001",
+          "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000003"
+        },
+        "semantic_sha256": "0000000000000000000000000000000000000000000000000000000000000007",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000006"
+        },
+        "status": "delivered"
+      }
+    },
+    "delivered-receipt": {
+      "about": "Asked again later: the same answer.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/receipt",
+        "body": {
+          "version": 2,
+          "kind": "feedback",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000006"
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "request_id": "00000000-0000-4000-8000-000000000008",
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": "wi_00000000000000000000000000000005",
+            "assignment_id": null,
+            "release_id": null,
+            "source_revision": "0000000000000000000000000000000000000001",
+            "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000003"
+          },
+          "semantic_sha256": "0000000000000000000000000000000000000000000000000000000000000007"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "version": 2,
+        "submitted_at": "2027-01-15T08:00:00.000Z",
+        "kind": "feedback",
+        "request_id": "00000000-0000-4000-8000-000000000008",
+        "target": {
+          "recipient": "actor_00000000000000000000000000000001",
+          "task_id": "wi_00000000000000000000000000000005",
+          "assignment_id": null,
+          "release_id": null,
+          "source_revision": "0000000000000000000000000000000000000001",
+          "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000003"
+        },
+        "semantic_sha256": "0000000000000000000000000000000000000000000000000000000000000007",
+        "scope": {
+          "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+          "host": "host_00000000000000000000000000000003",
+          "fleet": "web-app",
+          "viewer": "0000000000000000000000000000000000000000000000000000000000000006"
+        },
+        "status": "delivered"
+      }
+    },
+    "no-such-task": {
+      "about": "The task is not this team's, or is closed, or moved to another bot. One word for all of them.",
+      "world": "actions",
+      "request": {
+        "post": "/api/owner/connected/actions/prepare",
+        "body": {
+          "version": 2,
+          "request_id": "00000000-0000-4000-8000-000000000009",
+          "kind": "feedback",
+          "scope": {
+            "workspace": "0000000000000000000000000000000000000000000000000000000000000002",
+            "host": "host_00000000000000000000000000000003",
+            "fleet": "web-app",
+            "viewer": "0000000000000000000000000000000000000000000000000000000000000006"
+          },
+          "target": {
+            "recipient": "actor_00000000000000000000000000000001",
+            "task_id": "wi_00000000000000000000000000000006",
+            "assignment_id": null,
+            "release_id": null,
+            "source_revision": "0000000000000000000000000000000000000001",
+            "config_fingerprint": "0000000000000000000000000000000000000000000000000000000000000003"
+          },
+          "submitted_at": "2027-01-15T08:00:00.000Z",
+          "body": "The page reads well. Please use the darker blue."
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    }
+  }
+}

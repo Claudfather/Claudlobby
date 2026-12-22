@@ -1,0 +1,151 @@
+{
+  "door": "The website's `link` run: the computer guide with `link_claude: true`",
+  "about": "`cards` are the questions the computer put to the person, in order, with everything each one says. A yes makes the approval that setup/signin then uses. Linux only.",
+  "command_line": "None.",
+  "guesses": {},
+  "cases": {
+    "said-no-to-installing": {
+      "about": "Claude is not on the computer yet, so its install is asked first. Nothing changed.",
+      "world": "link",
+      "request": {
+        "link_claude": true
+      },
+      "cards": [
+        {
+          "action": "install_provider",
+          "scope": {
+            "version": "2.1.325",
+            "platform": "linux-x64"
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "said-no-after-installing": {
+      "about": "Claude was installed and then linking was turned down. `installed_` in front of a reason means that: say the install stays.",
+      "world": "link",
+      "request": {
+        "link_claude": true
+      },
+      "cards": [
+        {
+          "action": "install_provider",
+          "scope": {
+            "version": "2.1.325",
+            "platform": "linux-x64"
+          }
+        },
+        {
+          "action": "link_provider",
+          "scope": {
+            "provider_signin": {
+              "binary": "/home/sam/.local/share/claudlobby-browser/provider-bin/claude",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+              "version": "2.1.325",
+              "home": "/home/sam",
+              "account_directory": "/home/sam/.local/share/claudlobby-browser/provider-profile",
+              "environment": "/home/sam/.local/share/claudlobby-browser/data/.env"
+            },
+            "source_revision": "0000000000000000000000000000000000000001",
+            "unused_seconds": 900,
+            "seconds": 1500
+          }
+        }
+      ],
+      "refused": {
+        "code": "installed_declined",
+        "data": {}
+      }
+    },
+    "said-yes": {
+      "about": "Go on with setup/signin, using `generation`.",
+      "world": "link",
+      "request": {
+        "link_claude": true
+      },
+      "cards": [
+        {
+          "action": "link_provider",
+          "scope": {
+            "provider_signin": {
+              "binary": "/home/sam/.local/share/claudlobby-browser/provider-bin/claude",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+              "version": "2.1.325",
+              "home": "/home/sam",
+              "account_directory": "/home/sam/.local/share/claudlobby-browser/provider-profile",
+              "environment": "/home/sam/.local/share/claudlobby-browser/data/.env"
+            },
+            "source_revision": "0000000000000000000000000000000000000001",
+            "unused_seconds": 900,
+            "seconds": 1500
+          }
+        }
+      ],
+      "answer": {
+        "state": "link_ready",
+        "generation": "00000000-0000-4000-8000-000000000001"
+      }
+    },
+    "linked-already": {
+      "about": "Refused with no card.",
+      "world": "link",
+      "request": {
+        "link_claude": true
+      },
+      "cards": [],
+      "refused": {
+        "code": "already_linked",
+        "data": {}
+      }
+    },
+    "what-the-page-is-asked-and-says": {
+      "about": "The view asks the page with `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`.",
+      "by_hand": "Written from the website's lib/workspace-runs.ts and lib/connected-workspace.ts at 07966110; no computer answers this.",
+      "ask": {
+        "type": "claudfather.workspace.request-run",
+        "version": 1,
+        "run": "link"
+      },
+      "ended": [
+        {
+          "type": "claudfather.workspace.run-ended",
+          "version": 1,
+          "run": "link",
+          "outcome": "approved",
+          "reason": null
+        },
+        {
+          "type": "claudfather.workspace.run-ended",
+          "version": 1,
+          "run": "link",
+          "outcome": "refused",
+          "reason": "busy"
+        }
+      ],
+      "outcomes": [
+        "approved",
+        "declined",
+        "timed_out",
+        "refused",
+        "stopped"
+      ],
+      "reasons": [
+        "revision_differs",
+        "installation_changed",
+        "not_started",
+        "already_linked",
+        "signin_live",
+        "signin_unconfirmed",
+        "busy",
+        "credential_present",
+        "environment_format",
+        "install_failed",
+        "use_full_guide",
+        "other"
+      ]
+    }
+  }
+}

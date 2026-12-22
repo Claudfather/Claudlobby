@@ -1,0 +1,1637 @@
+{
+  "door": "GET /api/owner/connected/read/tasks/TASK_ID?fleet=NAME",
+  "about": "One task with its whole history. The team is required.",
+  "command_line": "claudlobby task show TASK_ID",
+  "guesses": {
+    "answer.data.task.attention": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval).",
+    "answer.data.task.attention_reason": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval).",
+    "answer.data.task.workstream_id": "Made from the task's own id. It groups nothing."
+  },
+  "cases": {
+    "completed": {
+      "about": "Finished. The bot's own report is in `report_threads`.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks/wi_00000000000000000000000000000025?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "task": {
+            "task_id": "wi_00000000000000000000000000000025",
+            "fleet_uid": "fleet_00000000000000000000000000000006",
+            "title": "Write the welcome page",
+            "body": null,
+            "repo": null,
+            "project_key": "first-project",
+            "workstream_id": "ws_00000000000000000000000000000025",
+            "created_by_uid": "actor_00000000000000000000000000000007",
+            "occurred_at": "2027-01-14T02:00:00.123456+00:00",
+            "state": "completed",
+            "fleet": "web-app",
+            "created_by_alias": "bot:web-app/lead",
+            "resolved": true,
+            "current_assignment": null,
+            "assignments": [
+              {
+                "assignment_id": "asg_00000000000000000000000000000027",
+                "task_id": "wi_00000000000000000000000000000025",
+                "assignee_uid": "actor_00000000000000000000000000000033",
+                "assigned_by_uid": "actor_00000000000000000000000000000007",
+                "expected_by": "2027-01-15T02:01:00+00:00",
+                "dispatch_message_id": null,
+                "occurred_at": "2027-01-14T02:01:00.123456+00:00",
+                "state": "closed",
+                "assignee_alias": "bot:web-app/engineer",
+                "assignee_short": "engineer",
+                "assigned_by_alias": "bot:web-app/lead",
+                "assigned_by_short": "lead",
+                "terminal_event": {
+                  "event_id": "ev_00000000000000000000000000000045",
+                  "task_id": "wi_00000000000000000000000000000025",
+                  "assignment_id": "asg_00000000000000000000000000000027",
+                  "event": "completed",
+                  "actor_uid": "actor_00000000000000000000000000000033",
+                  "occurred_at": "2027-01-14T05:00:00.123456+00:00",
+                  "detail": "{\"summary\": \"The welcome page is written and its test passes.\", \"link_source\": \"named\", \"workstream_id\": \"ws_00000000000000000000000000000025\"}",
+                  "deadline": null,
+                  "successor_id": null,
+                  "actor_alias": "bot:web-app/engineer",
+                  "actor_short": "engineer"
+                },
+                "history": [
+                  {
+                    "event_id": "ev_00000000000000000000000000000048",
+                    "task_id": "wi_00000000000000000000000000000025",
+                    "assignment_id": "asg_00000000000000000000000000000027",
+                    "event": "accepted",
+                    "actor_uid": "actor_00000000000000000000000000000033",
+                    "occurred_at": "2027-01-14T02:01:00.123456+00:00",
+                    "detail": "{\"workstream_id\": \"ws_00000000000000000000000000000025\"}",
+                    "deadline": null,
+                    "successor_id": null,
+                    "actor_alias": "bot:web-app/engineer",
+                    "actor_short": "engineer"
+                  },
+                  {
+                    "event_id": "ev_00000000000000000000000000000045",
+                    "task_id": "wi_00000000000000000000000000000025",
+                    "assignment_id": "asg_00000000000000000000000000000027",
+                    "event": "completed",
+                    "actor_uid": "actor_00000000000000000000000000000033",
+                    "occurred_at": "2027-01-14T05:00:00.123456+00:00",
+                    "detail": "{\"summary\": \"The welcome page is written and its test passes.\", \"link_source\": \"named\", \"workstream_id\": \"ws_00000000000000000000000000000025\"}",
+                    "deadline": null,
+                    "successor_id": null,
+                    "actor_alias": "bot:web-app/engineer",
+                    "actor_short": "engineer"
+                  }
+                ],
+                "history_window": {
+                  "total": 2,
+                  "shown": 2,
+                  "limit": 100,
+                  "truncated": false
+                }
+              }
+            ],
+            "history": [
+              {
+                "event_id": "ev_00000000000000000000000000000048",
+                "task_id": "wi_00000000000000000000000000000025",
+                "assignment_id": "asg_00000000000000000000000000000027",
+                "event": "accepted",
+                "actor_uid": "actor_00000000000000000000000000000033",
+                "occurred_at": "2027-01-14T02:01:00.123456+00:00",
+                "detail": "{\"workstream_id\": \"ws_00000000000000000000000000000025\"}",
+                "deadline": null,
+                "successor_id": null,
+                "actor_alias": "bot:web-app/engineer",
+                "actor_short": "engineer"
+              },
+              {
+                "event_id": "ev_00000000000000000000000000000045",
+                "task_id": "wi_00000000000000000000000000000025",
+                "assignment_id": "asg_00000000000000000000000000000027",
+                "event": "completed",
+                "actor_uid": "actor_00000000000000000000000000000033",
+                "occurred_at": "2027-01-14T05:00:00.123456+00:00",
+                "detail": "{\"summary\": \"The welcome page is written and its test passes.\", \"link_source\": \"named\", \"workstream_id\": \"ws_00000000000000000000000000000025\"}",
+                "deadline": null,
+                "successor_id": null,
+                "actor_alias": "bot:web-app/engineer",
+                "actor_short": "engineer"
+              }
+            ],
+            "terminal_event": {
+              "event_id": "ev_00000000000000000000000000000045",
+              "task_id": "wi_00000000000000000000000000000025",
+              "assignment_id": "asg_00000000000000000000000000000027",
+              "event": "completed",
+              "actor_uid": "actor_00000000000000000000000000000033",
+              "occurred_at": "2027-01-14T05:00:00.123456+00:00",
+              "detail": "{\"summary\": \"The welcome page is written and its test passes.\", \"link_source\": \"named\", \"workstream_id\": \"ws_00000000000000000000000000000025\"}",
+              "deadline": null,
+              "successor_id": null,
+              "actor_alias": "bot:web-app/engineer",
+              "actor_short": "engineer"
+            },
+            "issues": [],
+            "display_ids": [],
+            "history_window": {
+              "total": 2,
+              "shown": 2,
+              "limit": 500,
+              "truncated": false
+            },
+            "assignments_window": {
+              "total": 1,
+              "shown": 1,
+              "limit": 100,
+              "truncated": false
+            },
+            "issues_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "display_ids_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "attention": false,
+            "attention_reason": [],
+            "attention_since": null,
+            "attention_question": null,
+            "attention_by": null,
+            "attention_act_reason": null,
+            "permission_pending": 0,
+            "permission_incomplete": false,
+            "delivery": null,
+            "report_threads": [
+              {
+                "key": "wi_00000000000000000000000000000025",
+                "work_item_id": "wi_00000000000000000000000000000025",
+                "messages": [
+                  {
+                    "ingest_seq": 20,
+                    "msg_id": "msg_00000000000000000000000000000028",
+                    "occurred_at": "2027-01-14T05:00:00.123456+00:00",
+                    "sender_alias": "bot:web-app/engineer",
+                    "recipient_alias": "bot:web-app/lead",
+                    "message_class": "report",
+                    "command_type": null,
+                    "privacy": "full",
+                    "body": "{\"format\":\"claudlobby.report\",\"version\":1,\"status\":\"completed\",\"summary\":\"The welcome page is written and its test passes.\",\"reason\":null,\"percent\":null,\"pr_url\":null,\"pr_role\":null,\"artifacts\":[],\"issues\":[],\"skill\":null}",
+                    "body_bytes": 222,
+                    "truncated": 0,
+                    "work_item_id": "wi_00000000000000000000000000000025",
+                    "assignment_id": "asg_00000000000000000000000000000027",
+                    "reply_to_msg_id": null,
+                    "emitter": "claudlobby.tasks.v1",
+                    "recipient_fleet": "web-app",
+                    "sender_fleet": "web-app",
+                    "cross_fleet": false,
+                    "sender_short": "engineer",
+                    "recipient_short": "lead",
+                    "body_words": "The welcome page is written and its test passes.",
+                    "report": {
+                      "state": "captured",
+                      "status": "completed",
+                      "percent": null,
+                      "pr_url": null,
+                      "pr_role": null,
+                      "artifacts": [],
+                      "issues": [],
+                      "skill": null
+                    },
+                    "tx": [],
+                    "delivery": null,
+                    "delivery_state": null
+                  }
+                ],
+                "title": "Write the welcome page",
+                "repo": null,
+                "task_link": {
+                  "task_id": "wi_00000000000000000000000000000025",
+                  "fleet": "web-app",
+                  "fleet_uid": "fleet_00000000000000000000000000000006",
+                  "host_uid": "host_00000000000000000000000000000016"
+                },
+                "task_events": [],
+                "terminal": null,
+                "delivered": false,
+                "cross_fleet": false,
+                "latest_seq": 20
+              }
+            ],
+            "reports_window": {
+              "limit": 8,
+              "truncated": false
+            }
+          },
+          "payload_limit_bytes": 2097152
+        }
+      }
+    },
+    "active": {
+      "about": "Under way, with a progress report of 40%. The percentage is what the bot said.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks/wi_00000000000000000000000000000013?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "task": {
+            "task_id": "wi_00000000000000000000000000000013",
+            "fleet_uid": "fleet_00000000000000000000000000000006",
+            "title": "Add the contact form",
+            "body": null,
+            "repo": null,
+            "project_key": "first-project",
+            "workstream_id": "ws_00000000000000000000000000000013",
+            "created_by_uid": "actor_00000000000000000000000000000007",
+            "occurred_at": "2027-01-15T03:00:00.123456+00:00",
+            "state": "active",
+            "fleet": "web-app",
+            "created_by_alias": "bot:web-app/lead",
+            "resolved": true,
+            "current_assignment": {
+              "assignment_id": "asg_00000000000000000000000000000014",
+              "task_id": "wi_00000000000000000000000000000013",
+              "assignee_uid": "actor_00000000000000000000000000000033",
+              "assigned_by_uid": "actor_00000000000000000000000000000007",
+              "expected_by": "2027-01-15T10:00:00+00:00",
+              "dispatch_message_id": null,
+              "occurred_at": "2027-01-15T03:01:00.123456+00:00",
+              "state": "active",
+              "assignee_alias": "bot:web-app/engineer",
+              "assignee_short": "engineer",
+              "assigned_by_alias": "bot:web-app/lead",
+              "assigned_by_short": "lead",
+              "terminal_event": null,
+              "history": [
+                {
+                  "event_id": "ev_00000000000000000000000000000049",
+                  "task_id": "wi_00000000000000000000000000000013",
+                  "assignment_id": "asg_00000000000000000000000000000014",
+                  "event": "accepted",
+                  "actor_uid": "actor_00000000000000000000000000000033",
+                  "occurred_at": "2027-01-15T03:01:00.123456+00:00",
+                  "detail": "{\"workstream_id\": \"ws_00000000000000000000000000000013\"}",
+                  "deadline": null,
+                  "successor_id": null,
+                  "actor_alias": "bot:web-app/engineer",
+                  "actor_short": "engineer"
+                },
+                {
+                  "event_id": "ev_00000000000000000000000000000037",
+                  "task_id": "wi_00000000000000000000000000000013",
+                  "assignment_id": "asg_00000000000000000000000000000014",
+                  "event": "progress",
+                  "actor_uid": "actor_00000000000000000000000000000033",
+                  "occurred_at": "2027-01-15T07:00:00.123456+00:00",
+                  "detail": "{\"progress\": 40, \"summary\": \"The form sends; checking the address is next.\", \"link_source\": \"named\", \"workstream_id\": \"ws_00000000000000000000000000000013\"}",
+                  "deadline": null,
+                  "successor_id": null,
+                  "actor_alias": "bot:web-app/engineer",
+                  "actor_short": "engineer"
+                }
+              ],
+              "history_window": {
+                "total": 2,
+                "shown": 2,
+                "limit": 100,
+                "truncated": false
+              }
+            },
+            "assignments": [
+              {
+                "assignment_id": "asg_00000000000000000000000000000014",
+                "task_id": "wi_00000000000000000000000000000013",
+                "assignee_uid": "actor_00000000000000000000000000000033",
+                "assigned_by_uid": "actor_00000000000000000000000000000007",
+                "expected_by": "2027-01-15T10:00:00+00:00",
+                "dispatch_message_id": null,
+                "occurred_at": "2027-01-15T03:01:00.123456+00:00",
+                "state": "active",
+                "assignee_alias": "bot:web-app/engineer",
+                "assignee_short": "engineer",
+                "assigned_by_alias": "bot:web-app/lead",
+                "assigned_by_short": "lead",
+                "terminal_event": null,
+                "history": [
+                  {
+                    "event_id": "ev_00000000000000000000000000000049",
+                    "task_id": "wi_00000000000000000000000000000013",
+                    "assignment_id": "asg_00000000000000000000000000000014",
+                    "event": "accepted",
+                    "actor_uid": "actor_00000000000000000000000000000033",
+                    "occurred_at": "2027-01-15T03:01:00.123456+00:00",
+                    "detail": "{\"workstream_id\": \"ws_00000000000000000000000000000013\"}",
+                    "deadline": null,
+                    "successor_id": null,
+                    "actor_alias": "bot:web-app/engineer",
+                    "actor_short": "engineer"
+                  },
+                  {
+                    "event_id": "ev_00000000000000000000000000000037",
+                    "task_id": "wi_00000000000000000000000000000013",
+                    "assignment_id": "asg_00000000000000000000000000000014",
+                    "event": "progress",
+                    "actor_uid": "actor_00000000000000000000000000000033",
+                    "occurred_at": "2027-01-15T07:00:00.123456+00:00",
+                    "detail": "{\"progress\": 40, \"summary\": \"The form sends; checking the address is next.\", \"link_source\": \"named\", \"workstream_id\": \"ws_00000000000000000000000000000013\"}",
+                    "deadline": null,
+                    "successor_id": null,
+                    "actor_alias": "bot:web-app/engineer",
+                    "actor_short": "engineer"
+                  }
+                ],
+                "history_window": {
+                  "total": 2,
+                  "shown": 2,
+                  "limit": 100,
+                  "truncated": false
+                }
+              }
+            ],
+            "history": [
+              {
+                "event_id": "ev_00000000000000000000000000000049",
+                "task_id": "wi_00000000000000000000000000000013",
+                "assignment_id": "asg_00000000000000000000000000000014",
+                "event": "accepted",
+                "actor_uid": "actor_00000000000000000000000000000033",
+                "occurred_at": "2027-01-15T03:01:00.123456+00:00",
+                "detail": "{\"workstream_id\": \"ws_00000000000000000000000000000013\"}",
+                "deadline": null,
+                "successor_id": null,
+                "actor_alias": "bot:web-app/engineer",
+                "actor_short": "engineer"
+              },
+              {
+                "event_id": "ev_00000000000000000000000000000037",
+                "task_id": "wi_00000000000000000000000000000013",
+                "assignment_id": "asg_00000000000000000000000000000014",
+                "event": "progress",
+                "actor_uid": "actor_00000000000000000000000000000033",
+                "occurred_at": "2027-01-15T07:00:00.123456+00:00",
+                "detail": "{\"progress\": 40, \"summary\": \"The form sends; checking the address is next.\", \"link_source\": \"named\", \"workstream_id\": \"ws_00000000000000000000000000000013\"}",
+                "deadline": null,
+                "successor_id": null,
+                "actor_alias": "bot:web-app/engineer",
+                "actor_short": "engineer"
+              }
+            ],
+            "terminal_event": null,
+            "issues": [],
+            "display_ids": [],
+            "history_window": {
+              "total": 2,
+              "shown": 2,
+              "limit": 500,
+              "truncated": false
+            },
+            "assignments_window": {
+              "total": 1,
+              "shown": 1,
+              "limit": 100,
+              "truncated": false
+            },
+            "issues_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "display_ids_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "attention": false,
+            "attention_reason": [],
+            "attention_since": null,
+            "attention_question": null,
+            "attention_by": null,
+            "attention_act_reason": null,
+            "permission_pending": 0,
+            "permission_incomplete": false,
+            "delivery": null,
+            "report_threads": [
+              {
+                "key": "wi_00000000000000000000000000000013",
+                "work_item_id": "wi_00000000000000000000000000000013",
+                "messages": [
+                  {
+                    "ingest_seq": 54,
+                    "msg_id": "msg_00000000000000000000000000000015",
+                    "occurred_at": "2027-01-15T07:00:00.123456+00:00",
+                    "sender_alias": "bot:web-app/engineer",
+                    "recipient_alias": "bot:web-app/lead",
+                    "message_class": "report",
+                    "command_type": null,
+                    "privacy": "full",
+                    "body": "{\"format\":\"claudlobby.report\",\"version\":1,\"status\":\"progress\",\"summary\":\"The form sends; checking the address is next.\",\"reason\":null,\"percent\":40,\"pr_url\":null,\"pr_role\":null,\"artifacts\":[],\"issues\":[],\"skill\":null}",
+                    "body_bytes": 216,
+                    "truncated": 0,
+                    "work_item_id": "wi_00000000000000000000000000000013",
+                    "assignment_id": "asg_00000000000000000000000000000014",
+                    "reply_to_msg_id": null,
+                    "emitter": "claudlobby.tasks.v1",
+                    "recipient_fleet": "web-app",
+                    "sender_fleet": "web-app",
+                    "cross_fleet": false,
+                    "sender_short": "engineer",
+                    "recipient_short": "lead",
+                    "body_words": "The form sends; checking the address is next.",
+                    "report": {
+                      "state": "captured",
+                      "status": "progress",
+                      "percent": 40,
+                      "pr_url": null,
+                      "pr_role": null,
+                      "artifacts": [],
+                      "issues": [],
+                      "skill": null
+                    },
+                    "tx": [],
+                    "delivery": null,
+                    "delivery_state": null
+                  }
+                ],
+                "title": "Add the contact form",
+                "repo": null,
+                "task_link": {
+                  "task_id": "wi_00000000000000000000000000000013",
+                  "fleet": "web-app",
+                  "fleet_uid": "fleet_00000000000000000000000000000006",
+                  "host_uid": "host_00000000000000000000000000000016"
+                },
+                "task_events": [],
+                "terminal": null,
+                "delivered": false,
+                "cross_fleet": false,
+                "latest_seq": 54
+              }
+            ],
+            "reports_window": {
+              "limit": 8,
+              "truncated": false
+            }
+          },
+          "payload_limit_bytes": 2097152
+        }
+      }
+    },
+    "failed": {
+      "about": "Failed. The reason is in the last event's `detail` (JSON inside a string) and in `report_threads`.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks/wi_00000000000000000000000000000020?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "task": {
+            "task_id": "wi_00000000000000000000000000000020",
+            "fleet_uid": "fleet_00000000000000000000000000000006",
+            "title": "Publish the site to the test address",
+            "body": null,
+            "repo": null,
+            "project_key": "first-project",
+            "workstream_id": "ws_00000000000000000000000000000020",
+            "created_by_uid": "actor_00000000000000000000000000000007",
+            "occurred_at": "2027-01-14T12:00:00.123456+00:00",
+            "state": "failed",
+            "fleet": "web-app",
+            "created_by_alias": "bot:web-app/lead",
+            "resolved": true,
+            "current_assignment": null,
+            "assignments": [
+              {
+                "assignment_id": "asg_00000000000000000000000000000021",
+                "task_id": "wi_00000000000000000000000000000020",
+                "assignee_uid": "actor_00000000000000000000000000000033",
+                "assigned_by_uid": "actor_00000000000000000000000000000007",
+                "expected_by": "2027-01-15T12:01:00+00:00",
+                "dispatch_message_id": null,
+                "occurred_at": "2027-01-14T12:01:00.123456+00:00",
+                "state": "closed",
+                "assignee_alias": "bot:web-app/engineer",
+                "assignee_short": "engineer",
+                "assigned_by_alias": "bot:web-app/lead",
+                "assigned_by_short": "lead",
+                "terminal_event": {
+                  "event_id": "ev_00000000000000000000000000000041",
+                  "task_id": "wi_00000000000000000000000000000020",
+                  "assignment_id": "asg_00000000000000000000000000000021",
+                  "event": "failed",
+                  "actor_uid": "actor_00000000000000000000000000000033",
+                  "occurred_at": "2027-01-14T13:00:00.123456+00:00",
+                  "detail": "{\"link_source\": \"named\", \"reason\": \"The test address refused the upload: no permission.\", \"workstream_id\": \"ws_00000000000000000000000000000020\"}",
+                  "deadline": null,
+                  "successor_id": null,
+                  "actor_alias": "bot:web-app/engineer",
+                  "actor_short": "engineer"
+                },
+                "history": [
+                  {
+                    "event_id": "ev_00000000000000000000000000000041",
+                    "task_id": "wi_00000000000000000000000000000020",
+                    "assignment_id": "asg_00000000000000000000000000000021",
+                    "event": "failed",
+                    "actor_uid": "actor_00000000000000000000000000000033",
+                    "occurred_at": "2027-01-14T13:00:00.123456+00:00",
+                    "detail": "{\"link_source\": \"named\", \"reason\": \"The test address refused the upload: no permission.\", \"workstream_id\": \"ws_00000000000000000000000000000020\"}",
+                    "deadline": null,
+                    "successor_id": null,
+                    "actor_alias": "bot:web-app/engineer",
+                    "actor_short": "engineer"
+                  }
+                ],
+                "history_window": {
+                  "total": 1,
+                  "shown": 1,
+                  "limit": 100,
+                  "truncated": false
+                }
+              }
+            ],
+            "history": [
+              {
+                "event_id": "ev_00000000000000000000000000000041",
+                "task_id": "wi_00000000000000000000000000000020",
+                "assignment_id": "asg_00000000000000000000000000000021",
+                "event": "failed",
+                "actor_uid": "actor_00000000000000000000000000000033",
+                "occurred_at": "2027-01-14T13:00:00.123456+00:00",
+                "detail": "{\"link_source\": \"named\", \"reason\": \"The test address refused the upload: no permission.\", \"workstream_id\": \"ws_00000000000000000000000000000020\"}",
+                "deadline": null,
+                "successor_id": null,
+                "actor_alias": "bot:web-app/engineer",
+                "actor_short": "engineer"
+              }
+            ],
+            "terminal_event": {
+              "event_id": "ev_00000000000000000000000000000041",
+              "task_id": "wi_00000000000000000000000000000020",
+              "assignment_id": "asg_00000000000000000000000000000021",
+              "event": "failed",
+              "actor_uid": "actor_00000000000000000000000000000033",
+              "occurred_at": "2027-01-14T13:00:00.123456+00:00",
+              "detail": "{\"link_source\": \"named\", \"reason\": \"The test address refused the upload: no permission.\", \"workstream_id\": \"ws_00000000000000000000000000000020\"}",
+              "deadline": null,
+              "successor_id": null,
+              "actor_alias": "bot:web-app/engineer",
+              "actor_short": "engineer"
+            },
+            "issues": [],
+            "display_ids": [],
+            "history_window": {
+              "total": 1,
+              "shown": 1,
+              "limit": 500,
+              "truncated": false
+            },
+            "assignments_window": {
+              "total": 1,
+              "shown": 1,
+              "limit": 100,
+              "truncated": false
+            },
+            "issues_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "display_ids_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "attention": false,
+            "attention_reason": [],
+            "attention_since": null,
+            "attention_question": null,
+            "attention_by": null,
+            "attention_act_reason": null,
+            "permission_pending": 0,
+            "permission_incomplete": false,
+            "delivery": null,
+            "report_threads": [
+              {
+                "key": "wi_00000000000000000000000000000020",
+                "work_item_id": "wi_00000000000000000000000000000020",
+                "messages": [
+                  {
+                    "ingest_seq": 30,
+                    "msg_id": "msg_00000000000000000000000000000022",
+                    "occurred_at": "2027-01-14T13:00:00.123456+00:00",
+                    "sender_alias": "bot:web-app/engineer",
+                    "recipient_alias": "bot:web-app/lead",
+                    "message_class": "report",
+                    "command_type": null,
+                    "privacy": "full",
+                    "body": "{\"format\":\"claudlobby.report\",\"version\":1,\"status\":\"failed\",\"summary\":null,\"reason\":\"The test address refused the upload: no permission.\",\"percent\":null,\"pr_url\":null,\"pr_role\":null,\"artifacts\":[],\"issues\":[],\"skill\":null}",
+                    "body_bytes": 222,
+                    "truncated": 0,
+                    "work_item_id": "wi_00000000000000000000000000000020",
+                    "assignment_id": "asg_00000000000000000000000000000021",
+                    "reply_to_msg_id": null,
+                    "emitter": "claudlobby.tasks.v1",
+                    "recipient_fleet": "web-app",
+                    "sender_fleet": "web-app",
+                    "cross_fleet": false,
+                    "sender_short": "engineer",
+                    "recipient_short": "lead",
+                    "body_words": "The test address refused the upload: no permission.",
+                    "report": {
+                      "state": "captured",
+                      "status": "failed",
+                      "percent": null,
+                      "pr_url": null,
+                      "pr_role": null,
+                      "artifacts": [],
+                      "issues": [],
+                      "skill": null
+                    },
+                    "tx": [],
+                    "delivery": null,
+                    "delivery_state": null
+                  }
+                ],
+                "title": "Publish the site to the test address",
+                "repo": null,
+                "task_link": {
+                  "task_id": "wi_00000000000000000000000000000020",
+                  "fleet": "web-app",
+                  "fleet_uid": "fleet_00000000000000000000000000000006",
+                  "host_uid": "host_00000000000000000000000000000016"
+                },
+                "task_events": [],
+                "terminal": null,
+                "delivered": false,
+                "cross_fleet": false,
+                "latest_seq": 30
+              }
+            ],
+            "reports_window": {
+              "limit": 8,
+              "truncated": false
+            }
+          },
+          "payload_limit_bytes": 2097152
+        }
+      }
+    },
+    "blocked": {
+      "about": "The bot said it cannot go on, and why. The task stays open.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks/wi_00000000000000000000000000000017?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "task": {
+            "task_id": "wi_00000000000000000000000000000017",
+            "fleet_uid": "fleet_00000000000000000000000000000006",
+            "title": "Connect the card reader",
+            "body": null,
+            "repo": null,
+            "project_key": "first-project",
+            "workstream_id": "ws_00000000000000000000000000000017",
+            "created_by_uid": "actor_00000000000000000000000000000007",
+            "occurred_at": "2027-01-15T02:00:00.123456+00:00",
+            "state": "blocked",
+            "fleet": "web-app",
+            "created_by_alias": "bot:web-app/lead",
+            "resolved": true,
+            "current_assignment": {
+              "assignment_id": "asg_00000000000000000000000000000018",
+              "task_id": "wi_00000000000000000000000000000017",
+              "assignee_uid": "actor_00000000000000000000000000000033",
+              "assigned_by_uid": "actor_00000000000000000000000000000007",
+              "expected_by": "2027-01-16T02:01:00+00:00",
+              "dispatch_message_id": null,
+              "occurred_at": "2027-01-15T02:01:00.123456+00:00",
+              "state": "blocked",
+              "assignee_alias": "bot:web-app/engineer",
+              "assignee_short": "engineer",
+              "assigned_by_alias": "bot:web-app/lead",
+              "assigned_by_short": "lead",
+              "terminal_event": null,
+              "history": [
+                {
+                  "event_id": "ev_00000000000000000000000000000050",
+                  "task_id": "wi_00000000000000000000000000000017",
+                  "assignment_id": "asg_00000000000000000000000000000018",
+                  "event": "accepted",
+                  "actor_uid": "actor_00000000000000000000000000000033",
+                  "occurred_at": "2027-01-15T02:01:00.123456+00:00",
+                  "detail": "{\"workstream_id\": \"ws_00000000000000000000000000000017\"}",
+                  "deadline": null,
+                  "successor_id": null,
+                  "actor_alias": "bot:web-app/engineer",
+                  "actor_short": "engineer"
+                },
+                {
+                  "event_id": "ev_00000000000000000000000000000038",
+                  "task_id": "wi_00000000000000000000000000000017",
+                  "assignment_id": "asg_00000000000000000000000000000018",
+                  "event": "blocked_waiting",
+                  "actor_uid": "actor_00000000000000000000000000000033",
+                  "occurred_at": "2027-01-15T02:30:00.123456+00:00",
+                  "detail": "{\"link_source\": \"named\", \"reason\": \"The card reader's test account is closed.\", \"workstream_id\": \"ws_00000000000000000000000000000017\"}",
+                  "deadline": null,
+                  "successor_id": null,
+                  "actor_alias": "bot:web-app/engineer",
+                  "actor_short": "engineer"
+                }
+              ],
+              "history_window": {
+                "total": 2,
+                "shown": 2,
+                "limit": 100,
+                "truncated": false
+              }
+            },
+            "assignments": [
+              {
+                "assignment_id": "asg_00000000000000000000000000000018",
+                "task_id": "wi_00000000000000000000000000000017",
+                "assignee_uid": "actor_00000000000000000000000000000033",
+                "assigned_by_uid": "actor_00000000000000000000000000000007",
+                "expected_by": "2027-01-16T02:01:00+00:00",
+                "dispatch_message_id": null,
+                "occurred_at": "2027-01-15T02:01:00.123456+00:00",
+                "state": "blocked",
+                "assignee_alias": "bot:web-app/engineer",
+                "assignee_short": "engineer",
+                "assigned_by_alias": "bot:web-app/lead",
+                "assigned_by_short": "lead",
+                "terminal_event": null,
+                "history": [
+                  {
+                    "event_id": "ev_00000000000000000000000000000050",
+                    "task_id": "wi_00000000000000000000000000000017",
+                    "assignment_id": "asg_00000000000000000000000000000018",
+                    "event": "accepted",
+                    "actor_uid": "actor_00000000000000000000000000000033",
+                    "occurred_at": "2027-01-15T02:01:00.123456+00:00",
+                    "detail": "{\"workstream_id\": \"ws_00000000000000000000000000000017\"}",
+                    "deadline": null,
+                    "successor_id": null,
+                    "actor_alias": "bot:web-app/engineer",
+                    "actor_short": "engineer"
+                  },
+                  {
+                    "event_id": "ev_00000000000000000000000000000038",
+                    "task_id": "wi_00000000000000000000000000000017",
+                    "assignment_id": "asg_00000000000000000000000000000018",
+                    "event": "blocked_waiting",
+                    "actor_uid": "actor_00000000000000000000000000000033",
+                    "occurred_at": "2027-01-15T02:30:00.123456+00:00",
+                    "detail": "{\"link_source\": \"named\", \"reason\": \"The card reader's test account is closed.\", \"workstream_id\": \"ws_00000000000000000000000000000017\"}",
+                    "deadline": null,
+                    "successor_id": null,
+                    "actor_alias": "bot:web-app/engineer",
+                    "actor_short": "engineer"
+                  }
+                ],
+                "history_window": {
+                  "total": 2,
+                  "shown": 2,
+                  "limit": 100,
+                  "truncated": false
+                }
+              }
+            ],
+            "history": [
+              {
+                "event_id": "ev_00000000000000000000000000000050",
+                "task_id": "wi_00000000000000000000000000000017",
+                "assignment_id": "asg_00000000000000000000000000000018",
+                "event": "accepted",
+                "actor_uid": "actor_00000000000000000000000000000033",
+                "occurred_at": "2027-01-15T02:01:00.123456+00:00",
+                "detail": "{\"workstream_id\": \"ws_00000000000000000000000000000017\"}",
+                "deadline": null,
+                "successor_id": null,
+                "actor_alias": "bot:web-app/engineer",
+                "actor_short": "engineer"
+              },
+              {
+                "event_id": "ev_00000000000000000000000000000038",
+                "task_id": "wi_00000000000000000000000000000017",
+                "assignment_id": "asg_00000000000000000000000000000018",
+                "event": "blocked_waiting",
+                "actor_uid": "actor_00000000000000000000000000000033",
+                "occurred_at": "2027-01-15T02:30:00.123456+00:00",
+                "detail": "{\"link_source\": \"named\", \"reason\": \"The card reader's test account is closed.\", \"workstream_id\": \"ws_00000000000000000000000000000017\"}",
+                "deadline": null,
+                "successor_id": null,
+                "actor_alias": "bot:web-app/engineer",
+                "actor_short": "engineer"
+              }
+            ],
+            "terminal_event": null,
+            "issues": [],
+            "display_ids": [],
+            "history_window": {
+              "total": 2,
+              "shown": 2,
+              "limit": 500,
+              "truncated": false
+            },
+            "assignments_window": {
+              "total": 1,
+              "shown": 1,
+              "limit": 100,
+              "truncated": false
+            },
+            "issues_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "display_ids_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "attention": true,
+            "attention_reason": [
+              "blocked_waiting"
+            ],
+            "attention_since": "2027-01-15T02:30:00.123456+00:00",
+            "attention_question": null,
+            "attention_by": null,
+            "attention_act_reason": null,
+            "permission_pending": 0,
+            "permission_incomplete": false,
+            "delivery": null,
+            "report_threads": [
+              {
+                "key": "wi_00000000000000000000000000000017",
+                "work_item_id": "wi_00000000000000000000000000000017",
+                "messages": [
+                  {
+                    "ingest_seq": 39,
+                    "msg_id": "msg_00000000000000000000000000000019",
+                    "occurred_at": "2027-01-15T02:30:00.123456+00:00",
+                    "sender_alias": "bot:web-app/engineer",
+                    "recipient_alias": "bot:web-app/lead",
+                    "message_class": "report",
+                    "command_type": null,
+                    "privacy": "full",
+                    "body": "{\"format\":\"claudlobby.report\",\"version\":1,\"status\":\"blocked\",\"summary\":null,\"reason\":\"The card reader's test account is closed.\",\"percent\":null,\"pr_url\":null,\"pr_role\":null,\"artifacts\":[],\"issues\":[],\"skill\":null}",
+                    "body_bytes": 213,
+                    "truncated": 0,
+                    "work_item_id": "wi_00000000000000000000000000000017",
+                    "assignment_id": "asg_00000000000000000000000000000018",
+                    "reply_to_msg_id": null,
+                    "emitter": "claudlobby.tasks.v1",
+                    "recipient_fleet": "web-app",
+                    "sender_fleet": "web-app",
+                    "cross_fleet": false,
+                    "sender_short": "engineer",
+                    "recipient_short": "lead",
+                    "body_words": "The card reader's test account is closed.",
+                    "report": {
+                      "state": "captured",
+                      "status": "blocked",
+                      "percent": null,
+                      "pr_url": null,
+                      "pr_role": null,
+                      "artifacts": [],
+                      "issues": [],
+                      "skill": null
+                    },
+                    "tx": [],
+                    "delivery": null,
+                    "delivery_state": null
+                  }
+                ],
+                "title": "Connect the card reader",
+                "repo": null,
+                "task_link": {
+                  "task_id": "wi_00000000000000000000000000000017",
+                  "fleet": "web-app",
+                  "fleet_uid": "fleet_00000000000000000000000000000006",
+                  "host_uid": "host_00000000000000000000000000000016"
+                },
+                "task_events": [],
+                "terminal": null,
+                "delivered": false,
+                "cross_fleet": false,
+                "latest_seq": 39
+              }
+            ],
+            "reports_window": {
+              "limit": 8,
+              "truncated": false
+            }
+          },
+          "payload_limit_bytes": 2097152
+        }
+      }
+    },
+    "overdue": {
+      "about": "Past its due time and still active. Nothing stopped; the time passed.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks/wi_00000000000000000000000000000044?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "task": {
+            "task_id": "wi_00000000000000000000000000000044",
+            "fleet_uid": "fleet_00000000000000000000000000000006",
+            "title": "Shrink the photos",
+            "body": null,
+            "repo": null,
+            "project_key": "first-project",
+            "workstream_id": "ws_00000000000000000000000000000044",
+            "created_by_uid": "actor_00000000000000000000000000000007",
+            "occurred_at": "2027-01-14T06:00:00.123456+00:00",
+            "state": "active",
+            "fleet": "web-app",
+            "created_by_alias": "bot:web-app/lead",
+            "resolved": true,
+            "current_assignment": {
+              "assignment_id": "asg_00000000000000000000000000000042",
+              "task_id": "wi_00000000000000000000000000000044",
+              "assignee_uid": "actor_00000000000000000000000000000033",
+              "assigned_by_uid": "actor_00000000000000000000000000000007",
+              "expected_by": "2027-01-14T08:00:00+00:00",
+              "dispatch_message_id": null,
+              "occurred_at": "2027-01-14T06:01:00.123456+00:00",
+              "state": "active",
+              "assignee_alias": "bot:web-app/engineer",
+              "assignee_short": "engineer",
+              "assigned_by_alias": "bot:web-app/lead",
+              "assigned_by_short": "lead",
+              "terminal_event": null,
+              "history": [
+                {
+                  "event_id": "ev_00000000000000000000000000000043",
+                  "task_id": "wi_00000000000000000000000000000044",
+                  "assignment_id": "asg_00000000000000000000000000000042",
+                  "event": "accepted",
+                  "actor_uid": "actor_00000000000000000000000000000033",
+                  "occurred_at": "2027-01-14T06:01:00.123456+00:00",
+                  "detail": "{\"workstream_id\": \"ws_00000000000000000000000000000044\"}",
+                  "deadline": null,
+                  "successor_id": null,
+                  "actor_alias": "bot:web-app/engineer",
+                  "actor_short": "engineer"
+                }
+              ],
+              "history_window": {
+                "total": 1,
+                "shown": 1,
+                "limit": 100,
+                "truncated": false
+              }
+            },
+            "assignments": [
+              {
+                "assignment_id": "asg_00000000000000000000000000000042",
+                "task_id": "wi_00000000000000000000000000000044",
+                "assignee_uid": "actor_00000000000000000000000000000033",
+                "assigned_by_uid": "actor_00000000000000000000000000000007",
+                "expected_by": "2027-01-14T08:00:00+00:00",
+                "dispatch_message_id": null,
+                "occurred_at": "2027-01-14T06:01:00.123456+00:00",
+                "state": "active",
+                "assignee_alias": "bot:web-app/engineer",
+                "assignee_short": "engineer",
+                "assigned_by_alias": "bot:web-app/lead",
+                "assigned_by_short": "lead",
+                "terminal_event": null,
+                "history": [
+                  {
+                    "event_id": "ev_00000000000000000000000000000043",
+                    "task_id": "wi_00000000000000000000000000000044",
+                    "assignment_id": "asg_00000000000000000000000000000042",
+                    "event": "accepted",
+                    "actor_uid": "actor_00000000000000000000000000000033",
+                    "occurred_at": "2027-01-14T06:01:00.123456+00:00",
+                    "detail": "{\"workstream_id\": \"ws_00000000000000000000000000000044\"}",
+                    "deadline": null,
+                    "successor_id": null,
+                    "actor_alias": "bot:web-app/engineer",
+                    "actor_short": "engineer"
+                  }
+                ],
+                "history_window": {
+                  "total": 1,
+                  "shown": 1,
+                  "limit": 100,
+                  "truncated": false
+                }
+              }
+            ],
+            "history": [
+              {
+                "event_id": "ev_00000000000000000000000000000043",
+                "task_id": "wi_00000000000000000000000000000044",
+                "assignment_id": "asg_00000000000000000000000000000042",
+                "event": "accepted",
+                "actor_uid": "actor_00000000000000000000000000000033",
+                "occurred_at": "2027-01-14T06:01:00.123456+00:00",
+                "detail": "{\"workstream_id\": \"ws_00000000000000000000000000000044\"}",
+                "deadline": null,
+                "successor_id": null,
+                "actor_alias": "bot:web-app/engineer",
+                "actor_short": "engineer"
+              }
+            ],
+            "terminal_event": null,
+            "issues": [],
+            "display_ids": [],
+            "history_window": {
+              "total": 1,
+              "shown": 1,
+              "limit": 500,
+              "truncated": false
+            },
+            "assignments_window": {
+              "total": 1,
+              "shown": 1,
+              "limit": 100,
+              "truncated": false
+            },
+            "issues_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "display_ids_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "attention": true,
+            "attention_reason": [
+              "overdue"
+            ],
+            "attention_since": "2027-01-14T08:00:00+00:00",
+            "attention_question": null,
+            "attention_by": null,
+            "attention_act_reason": null,
+            "permission_pending": 0,
+            "permission_incomplete": false,
+            "delivery": null,
+            "report_threads": [],
+            "reports_window": {
+              "limit": 8,
+              "truncated": false
+            }
+          },
+          "payload_limit_bytes": 2097152
+        }
+      }
+    },
+    "cancelled": {
+      "about": "Withdrawn by the lead before anybody took it.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks/wi_00000000000000000000000000000040?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "task": {
+            "task_id": "wi_00000000000000000000000000000040",
+            "fleet_uid": "fleet_00000000000000000000000000000006",
+            "title": "Add a guest book",
+            "body": null,
+            "repo": null,
+            "project_key": "first-project",
+            "workstream_id": "ws_00000000000000000000000000000040",
+            "created_by_uid": "actor_00000000000000000000000000000007",
+            "occurred_at": "2027-01-14T14:00:00.123456+00:00",
+            "state": "cancelled",
+            "fleet": "web-app",
+            "created_by_alias": "bot:web-app/lead",
+            "resolved": true,
+            "current_assignment": null,
+            "assignments": [],
+            "history": [
+              {
+                "event_id": "ev_00000000000000000000000000000039",
+                "task_id": "wi_00000000000000000000000000000040",
+                "assignment_id": null,
+                "event": "cancelled",
+                "actor_uid": "actor_00000000000000000000000000000007",
+                "occurred_at": "2027-01-14T14:01:00.123456+00:00",
+                "detail": "{\"reason\": \"Not needed after all.\", \"workstream_id\": \"ws_00000000000000000000000000000040\"}",
+                "deadline": null,
+                "successor_id": null,
+                "actor_alias": "bot:web-app/lead",
+                "actor_short": "lead"
+              }
+            ],
+            "terminal_event": {
+              "event_id": "ev_00000000000000000000000000000039",
+              "task_id": "wi_00000000000000000000000000000040",
+              "assignment_id": null,
+              "event": "cancelled",
+              "actor_uid": "actor_00000000000000000000000000000007",
+              "occurred_at": "2027-01-14T14:01:00.123456+00:00",
+              "detail": "{\"reason\": \"Not needed after all.\", \"workstream_id\": \"ws_00000000000000000000000000000040\"}",
+              "deadline": null,
+              "successor_id": null,
+              "actor_alias": "bot:web-app/lead",
+              "actor_short": "lead"
+            },
+            "issues": [],
+            "display_ids": [],
+            "history_window": {
+              "total": 1,
+              "shown": 1,
+              "limit": 500,
+              "truncated": false
+            },
+            "assignments_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "issues_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "display_ids_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "attention": false,
+            "attention_reason": [],
+            "attention_since": null,
+            "attention_question": null,
+            "attention_by": null,
+            "attention_act_reason": null,
+            "permission_pending": 0,
+            "permission_incomplete": false,
+            "delivery": null,
+            "report_threads": [],
+            "reports_window": {
+              "limit": 8,
+              "truncated": false
+            }
+          },
+          "payload_limit_bytes": 2097152
+        }
+      }
+    },
+    "queued": {
+      "about": "Written down and given to nobody yet: `current_assignment` is null.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks/wi_00000000000000000000000000000029?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "task": {
+            "task_id": "wi_00000000000000000000000000000029",
+            "fleet_uid": "fleet_00000000000000000000000000000006",
+            "title": "Pick a colour for the buttons",
+            "body": null,
+            "repo": null,
+            "project_key": "first-project",
+            "workstream_id": "ws_00000000000000000000000000000029",
+            "created_by_uid": "actor_00000000000000000000000000000007",
+            "occurred_at": "2027-01-15T06:00:00.123456+00:00",
+            "state": "queued",
+            "fleet": "web-app",
+            "created_by_alias": "bot:web-app/lead",
+            "resolved": true,
+            "current_assignment": null,
+            "assignments": [],
+            "history": [],
+            "terminal_event": null,
+            "issues": [],
+            "display_ids": [],
+            "history_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 500,
+              "truncated": false
+            },
+            "assignments_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "issues_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "display_ids_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "attention": false,
+            "attention_reason": [],
+            "attention_since": null,
+            "attention_question": null,
+            "attention_by": null,
+            "attention_act_reason": null,
+            "permission_pending": 0,
+            "permission_incomplete": false,
+            "delivery": null,
+            "report_threads": [],
+            "reports_window": {
+              "limit": 8,
+              "truncated": false
+            }
+          },
+          "payload_limit_bytes": 2097152
+        }
+      }
+    },
+    "question": {
+      "about": "A bot's question waits for the person: `attention_question`, `attention_by`, `attention_since`. The task's state does not change.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks/wi_00000000000000000000000000000036?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "task": {
+            "task_id": "wi_00000000000000000000000000000036",
+            "fleet_uid": "fleet_00000000000000000000000000000006",
+            "title": "List the shop's opening hours",
+            "body": null,
+            "repo": null,
+            "project_key": "first-project",
+            "workstream_id": "ws_00000000000000000000000000000036",
+            "created_by_uid": "actor_00000000000000000000000000000007",
+            "occurred_at": "2027-01-15T04:00:00.123456+00:00",
+            "state": "assigned",
+            "fleet": "web-app",
+            "created_by_alias": "bot:web-app/lead",
+            "resolved": true,
+            "current_assignment": {
+              "assignment_id": "asg_00000000000000000000000000000034",
+              "task_id": "wi_00000000000000000000000000000036",
+              "assignee_uid": "actor_00000000000000000000000000000033",
+              "assigned_by_uid": "actor_00000000000000000000000000000007",
+              "expected_by": "2027-01-16T04:01:00+00:00",
+              "dispatch_message_id": null,
+              "occurred_at": "2027-01-15T04:01:00.123456+00:00",
+              "state": "assigned",
+              "assignee_alias": "bot:web-app/engineer",
+              "assignee_short": "engineer",
+              "assigned_by_alias": "bot:web-app/lead",
+              "assigned_by_short": "lead",
+              "terminal_event": null,
+              "history": [
+                {
+                  "event_id": "ev_00000000000000000000000000000035",
+                  "task_id": "wi_00000000000000000000000000000036",
+                  "assignment_id": "asg_00000000000000000000000000000034",
+                  "event": "escalated",
+                  "actor_uid": "actor_00000000000000000000000000000007",
+                  "occurred_at": "2027-01-15T07:30:00.123456+00:00",
+                  "detail": "{\"question\": \"Is the shop open on Sundays?\", \"by\": \"bot:web-app/lead\", \"workstream_id\": \"ws_00000000000000000000000000000036\"}",
+                  "deadline": null,
+                  "successor_id": null,
+                  "actor_alias": "bot:web-app/lead",
+                  "actor_short": "lead"
+                }
+              ],
+              "history_window": {
+                "total": 1,
+                "shown": 1,
+                "limit": 100,
+                "truncated": false
+              }
+            },
+            "assignments": [
+              {
+                "assignment_id": "asg_00000000000000000000000000000034",
+                "task_id": "wi_00000000000000000000000000000036",
+                "assignee_uid": "actor_00000000000000000000000000000033",
+                "assigned_by_uid": "actor_00000000000000000000000000000007",
+                "expected_by": "2027-01-16T04:01:00+00:00",
+                "dispatch_message_id": null,
+                "occurred_at": "2027-01-15T04:01:00.123456+00:00",
+                "state": "assigned",
+                "assignee_alias": "bot:web-app/engineer",
+                "assignee_short": "engineer",
+                "assigned_by_alias": "bot:web-app/lead",
+                "assigned_by_short": "lead",
+                "terminal_event": null,
+                "history": [
+                  {
+                    "event_id": "ev_00000000000000000000000000000035",
+                    "task_id": "wi_00000000000000000000000000000036",
+                    "assignment_id": "asg_00000000000000000000000000000034",
+                    "event": "escalated",
+                    "actor_uid": "actor_00000000000000000000000000000007",
+                    "occurred_at": "2027-01-15T07:30:00.123456+00:00",
+                    "detail": "{\"question\": \"Is the shop open on Sundays?\", \"by\": \"bot:web-app/lead\", \"workstream_id\": \"ws_00000000000000000000000000000036\"}",
+                    "deadline": null,
+                    "successor_id": null,
+                    "actor_alias": "bot:web-app/lead",
+                    "actor_short": "lead"
+                  }
+                ],
+                "history_window": {
+                  "total": 1,
+                  "shown": 1,
+                  "limit": 100,
+                  "truncated": false
+                }
+              }
+            ],
+            "history": [
+              {
+                "event_id": "ev_00000000000000000000000000000035",
+                "task_id": "wi_00000000000000000000000000000036",
+                "assignment_id": "asg_00000000000000000000000000000034",
+                "event": "escalated",
+                "actor_uid": "actor_00000000000000000000000000000007",
+                "occurred_at": "2027-01-15T07:30:00.123456+00:00",
+                "detail": "{\"question\": \"Is the shop open on Sundays?\", \"by\": \"bot:web-app/lead\", \"workstream_id\": \"ws_00000000000000000000000000000036\"}",
+                "deadline": null,
+                "successor_id": null,
+                "actor_alias": "bot:web-app/lead",
+                "actor_short": "lead"
+              }
+            ],
+            "terminal_event": null,
+            "issues": [],
+            "display_ids": [],
+            "history_window": {
+              "total": 1,
+              "shown": 1,
+              "limit": 500,
+              "truncated": false
+            },
+            "assignments_window": {
+              "total": 1,
+              "shown": 1,
+              "limit": 100,
+              "truncated": false
+            },
+            "issues_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "display_ids_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "attention": true,
+            "attention_reason": [
+              "escalated"
+            ],
+            "attention_since": "2027-01-15T07:30:00.123456+00:00",
+            "attention_question": "Is the shop open on Sundays?",
+            "attention_by": "bot:web-app/lead",
+            "attention_act_reason": null,
+            "permission_pending": 0,
+            "permission_incomplete": false,
+            "delivery": null,
+            "report_threads": [],
+            "reports_window": {
+              "limit": 8,
+              "truncated": false
+            }
+          },
+          "payload_limit_bytes": 2097152
+        }
+      }
+    },
+    "approval": {
+      "about": "An approval waits. This read only counts it (`permission_pending`); setup/requests has its id, and the answer run its card.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks/wi_00000000000000000000000000000032?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "task": {
+            "task_id": "wi_00000000000000000000000000000032",
+            "fleet_uid": "fleet_00000000000000000000000000000006",
+            "title": "Add the prices page",
+            "body": null,
+            "repo": null,
+            "project_key": "first-project",
+            "workstream_id": "ws_00000000000000000000000000000032",
+            "created_by_uid": "actor_00000000000000000000000000000007",
+            "occurred_at": "2027-01-15T05:00:00.123456+00:00",
+            "state": "assigned",
+            "fleet": "web-app",
+            "created_by_alias": "bot:web-app/lead",
+            "resolved": true,
+            "current_assignment": {
+              "assignment_id": "asg_00000000000000000000000000000031",
+              "task_id": "wi_00000000000000000000000000000032",
+              "assignee_uid": "actor_00000000000000000000000000000030",
+              "assigned_by_uid": "actor_00000000000000000000000000000007",
+              "expected_by": "2027-01-16T05:01:00+00:00",
+              "dispatch_message_id": null,
+              "occurred_at": "2027-01-15T05:01:00.123456+00:00",
+              "state": "assigned",
+              "assignee_alias": "bot:web-app/reviewer",
+              "assignee_short": "reviewer",
+              "assigned_by_alias": "bot:web-app/lead",
+              "assigned_by_short": "lead",
+              "terminal_event": null,
+              "history": [],
+              "history_window": {
+                "total": 0,
+                "shown": 0,
+                "limit": 100,
+                "truncated": false
+              }
+            },
+            "assignments": [
+              {
+                "assignment_id": "asg_00000000000000000000000000000031",
+                "task_id": "wi_00000000000000000000000000000032",
+                "assignee_uid": "actor_00000000000000000000000000000030",
+                "assigned_by_uid": "actor_00000000000000000000000000000007",
+                "expected_by": "2027-01-16T05:01:00+00:00",
+                "dispatch_message_id": null,
+                "occurred_at": "2027-01-15T05:01:00.123456+00:00",
+                "state": "assigned",
+                "assignee_alias": "bot:web-app/reviewer",
+                "assignee_short": "reviewer",
+                "assigned_by_alias": "bot:web-app/lead",
+                "assigned_by_short": "lead",
+                "terminal_event": null,
+                "history": [],
+                "history_window": {
+                  "total": 0,
+                  "shown": 0,
+                  "limit": 100,
+                  "truncated": false
+                }
+              }
+            ],
+            "history": [],
+            "terminal_event": null,
+            "issues": [],
+            "display_ids": [],
+            "history_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 500,
+              "truncated": false
+            },
+            "assignments_window": {
+              "total": 1,
+              "shown": 1,
+              "limit": 100,
+              "truncated": false
+            },
+            "issues_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "display_ids_window": {
+              "total": 0,
+              "shown": 0,
+              "limit": 100,
+              "truncated": false
+            },
+            "attention": true,
+            "attention_reason": [
+              "permission_pending"
+            ],
+            "attention_since": null,
+            "attention_question": null,
+            "attention_by": null,
+            "attention_act_reason": null,
+            "permission_pending": 1,
+            "permission_incomplete": false,
+            "delivery": null,
+            "report_threads": [],
+            "reports_window": {
+              "limit": 8,
+              "truncated": false
+            }
+          },
+          "payload_limit_bytes": 2097152
+        }
+      }
+    },
+    "no-such-task": {
+      "about": "No task by that id in this team. The HTTP status is still 200.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks/wi_00000000000000000000000000000051?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "not_found",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "remediation": "No canonical task record exists in this team for this ID."
+      }
+    },
+    "no-team-named": {
+      "about": "Asked without `fleet`. The HTTP status is still 200.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/tasks/wi_00000000000000000000000000000013",
+      "status": 200,
+      "answer": {
+        "state": "unknown",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "remediation": "Select the task's recorded team to read its detail."
+      }
+    }
+  }
+}

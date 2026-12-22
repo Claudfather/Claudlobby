@@ -1,0 +1,181 @@
+{
+  "door": "POST /api/owner/connected/setup/team",
+  "about": "The starter team, before anybody starts it. Needs only the connected session.",
+  "command_line": "None.",
+  "guesses": {},
+  "cases": {
+    "before-anything-starts": {
+      "about": "What a person would get: three bots and what each may do. `line` is ready to show.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/team",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "team": {
+          "state": "not_started",
+          "template": "project-team",
+          "revision": "0000000000000000000000000000000000000001:0000000000000000000000000000000000000000000000000000000000000001",
+          "owner": "You",
+          "can": [
+            "Your lead sends you one first message, asking what to work on.",
+            "Install what the project needs, and run its tests and build.",
+            "Each bot works in its own copy of the project.",
+            "Shares unfinished work with the reviewer.",
+            "Saves each change separately.",
+            "Look things up on the web."
+          ],
+          "asks_first": [
+            "adding work to your project",
+            "deploying",
+            "spending money",
+            "deleting data",
+            "sending a message to anyone outside the team"
+          ],
+          "members": [
+            {
+              "id": "lead",
+              "title": "Lead",
+              "line": "Takes your requests, plans the work, hands it out and reports back to you.",
+              "reports_to": null,
+              "model": "Claude Opus",
+              "shown": [
+                {
+                  "group": "can",
+                  "name": "dispatch",
+                  "line": "Hands work to the engineer and the reviewer, and follows it up."
+                },
+                {
+                  "group": "rules",
+                  "name": "task-scoped-effects",
+                  "line": "Gets your recorded OK before merging, deploying, spending or deleting data."
+                },
+                {
+                  "group": "rules",
+                  "name": "no-push-main",
+                  "line": "Works on its own branch and never pushes straight to main."
+                },
+                {
+                  "group": "rules",
+                  "name": "no-destructive-git",
+                  "line": "Never throws away git history or work without asking you."
+                },
+                {
+                  "group": "rules",
+                  "name": "confirm-before-send",
+                  "line": "Drafts any message for people outside the team and waits for your OK."
+                },
+                {
+                  "group": "rules",
+                  "name": "pii-protection",
+                  "line": "Keeps personal details and secrets out of shared files, chat and logs."
+                },
+                {
+                  "group": "rules",
+                  "name": "no-fabrication",
+                  "line": "Reports what really happened, and never makes up results."
+                }
+              ],
+              "routines": 15
+            },
+            {
+              "id": "engineer",
+              "title": "Engineer",
+              "line": "Does the work in your project: changes files, installs what's needed, runs the tests.",
+              "reports_to": "lead",
+              "model": "Claude Sonnet",
+              "shown": [
+                {
+                  "group": "rules",
+                  "name": "task-scoped-effects",
+                  "line": "Gets your recorded OK before merging, deploying, spending or deleting data."
+                },
+                {
+                  "group": "rules",
+                  "name": "no-push-main",
+                  "line": "Works on its own branch and never pushes straight to main."
+                },
+                {
+                  "group": "rules",
+                  "name": "no-destructive-git",
+                  "line": "Never throws away git history or work without asking you."
+                },
+                {
+                  "group": "rules",
+                  "name": "confirm-before-send",
+                  "line": "Drafts any message for people outside the team and waits for your OK."
+                },
+                {
+                  "group": "rules",
+                  "name": "pii-protection",
+                  "line": "Keeps personal details and secrets out of shared files, chat and logs."
+                },
+                {
+                  "group": "rules",
+                  "name": "no-fabrication",
+                  "line": "Reports what really happened, and never makes up results."
+                }
+              ],
+              "routines": 7
+            },
+            {
+              "id": "reviewer",
+              "title": "Reviewer",
+              "line": "Checks each piece of work on its own before the lead calls it done.",
+              "reports_to": "lead",
+              "model": "Claude Sonnet",
+              "shown": [
+                {
+                  "group": "rules",
+                  "name": "task-scoped-effects",
+                  "line": "Gets your recorded OK before merging, deploying, spending or deleting data."
+                },
+                {
+                  "group": "rules",
+                  "name": "no-push-main",
+                  "line": "Works on its own branch and never pushes straight to main."
+                },
+                {
+                  "group": "rules",
+                  "name": "no-destructive-git",
+                  "line": "Never throws away git history or work without asking you."
+                },
+                {
+                  "group": "rules",
+                  "name": "confirm-before-send",
+                  "line": "Drafts any message for people outside the team and waits for your OK."
+                },
+                {
+                  "group": "rules",
+                  "name": "pii-protection",
+                  "line": "Keeps personal details and secrets out of shared files, chat and logs."
+                },
+                {
+                  "group": "rules",
+                  "name": "no-fabrication",
+                  "line": "Reports what really happened, and never makes up results."
+                }
+              ],
+              "routines": 7
+            }
+          ]
+        }
+      }
+    },
+    "once-something-is-planned": {
+      "about": "Null as soon as anything is planned, starting or set up. For a team that exists use the reads.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/team",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "team": null
+      }
+    }
+  }
+}

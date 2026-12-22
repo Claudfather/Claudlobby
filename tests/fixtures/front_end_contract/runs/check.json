@@ -1,0 +1,163 @@
+{
+  "door": "The website's `check` run: the installer script's `update-status`",
+  "about": "Is there an update, and how is it going? Reads only. `exit` is the command's exit code. The page itself runs it; a view cannot ask for it.",
+  "command_line": "claudlobby host update status",
+  "guesses": {},
+  "cases": {
+    "nothing-installed": {
+      "about": "No Claudlobby on this computer.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": null,
+        "installed_revision": null,
+        "interpreter": null,
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": null,
+        "recorded_revision": null,
+        "schema_version": 1,
+        "setup": null,
+        "state": "absent",
+        "update": null
+      }
+    },
+    "up-to-date": {
+      "about": "`relation` compares it with the version the page knows: `same`, `ahead` or `other`.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "same",
+        "schema_version": 1,
+        "setup": "started",
+        "state": "recorded",
+        "update": null
+      }
+    },
+    "an-update-is-running": {
+      "about": "`runner: entered` is at work. `units` counts restarted services when it is known.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "same",
+        "schema_version": 1,
+        "setup": "started",
+        "state": "recorded",
+        "update": {
+          "dispatched": true,
+          "entered_seconds": null,
+          "failed": false,
+          "health_errors": [],
+          "kind": "update",
+          "maintenance": true,
+          "outcome": null,
+          "pending_seconds": null,
+          "phase": "environment",
+          "refused_edit": false,
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "runner": "entered",
+          "runtime_busy": false,
+          "stage": null,
+          "target": "0000000000000000000000000000000000000003",
+          "unhealthy_units": 0,
+          "units": null,
+          "waiting": false
+        }
+      }
+    },
+    "an-update-left-a-bot-down": {
+      "about": "The update finished and the lead's service did not come up: `failed` is true and `health_errors` names it.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "same",
+        "schema_version": 1,
+        "setup": "started",
+        "state": "recorded",
+        "update": {
+          "dispatched": true,
+          "entered_seconds": null,
+          "failed": true,
+          "health_errors": [
+            "web-app.lead.service"
+          ],
+          "kind": "update",
+          "maintenance": false,
+          "outcome": null,
+          "pending_seconds": null,
+          "phase": "done",
+          "refused_edit": false,
+          "request_id": "00000000-0000-4000-8000-000000000001",
+          "runner": "finished",
+          "runtime_busy": false,
+          "stage": null,
+          "target": "0000000000000000000000000000000000000003",
+          "unhealthy_units": 1,
+          "units": null,
+          "waiting": false
+        }
+      }
+    },
+    "the-page-stops-the-run": {
+      "about": "The same seven for every kind of run, and nothing is tried again by itself. After `offline`, `older` and `unapproved` nothing changed on the computer. The others can also come once the run has begun: read setup/state before offering it again.",
+      "by_hand": "Written from the website's lib/workspace-runs.ts and lib/connected-workspace.ts at 07966110; no computer answers this.",
+      "issues": {
+        "approval": "Tailscale wants a new sign-in, or this browser was never approved.",
+        "otherTab": "Another tab of the website holds the connection.",
+        "session": "The person is signed out of the website.",
+        "offline": "THE COMPUTER DOES NOT ANSWER: Tailscale says it is not online.",
+        "older": "The computer's version is older than the page needs: update first.",
+        "unapproved": "Tailscale asked for an approval of its own, and it was not given.",
+        "failed": "Everything else, and THE COMPUTER DOES NOT ANSWER within 60 seconds though Tailscale says it is online."
+      }
+    }
+  }
+}

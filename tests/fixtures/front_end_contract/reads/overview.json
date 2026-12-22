@@ -1,0 +1,250 @@
+{
+  "door": "GET /api/owner/connected/read/overview",
+  "about": "One row for each team, and one for the computer. The read for a home screen.",
+  "command_line": "None gives all of it. `claudlobby fleet list`, then `claudlobby fleet status` for each team.",
+  "guesses": {
+    "answer.data.default": "The team that was active most recently. Nobody chose it.",
+    "answer.data.fleets[].presence": "Worked out when asked, from the bot's last heartbeat and a look at its terminal. `down` is the same word for a bot somebody stopped and one that crashed; a heartbeat older than 180 seconds reads `stale`.",
+    "answer.data.fleets[].attention": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval). It counts late and blocked work too, so it is not \"waiting for you\".",
+    "answer.data.fleets[].overdue": "Worked out from the due time, which is 24 hours after hand-out when nobody set one.",
+    "answer.data.fleets[].bots": "Counts names seen in messages that no team file declares (`provisional`).",
+    "answer.data.totals.working": "Worked out when asked, from the bot's last heartbeat and a look at its terminal. `down` is the same word for a bot somebody stopped and one that crashed; a heartbeat older than 180 seconds reads `stale`.",
+    "answer.data.host.ingest_lag_state": "A threshold: over 120 seconds since the last record reads `warn`.",
+    "answer.data.host.wal_state": "A threshold: over 4 MiB reads `over`."
+  },
+  "cases": {
+    "no-team-yet": {
+      "about": "A new computer: nothing has been set up or recorded yet. `host.samples` is null until the computer first records its load, memory and disk.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/overview",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": null,
+          "last_ingest_at": null
+        },
+        "data": {
+          "fleets": [],
+          "default": null,
+          "host": {
+            "ingest_socket_present": false,
+            "daemon_serving": false,
+            "spool_files": 0,
+            "spool_oldest_at": null,
+            "spool_state": "ok",
+            "quarantined": 0,
+            "quarantine_state": "ok",
+            "rows": null,
+            "rows_reason": "not_counted",
+            "last_ingest_at": null,
+            "ingest_lag_s": null,
+            "ingest_lag_state": "none",
+            "samples": null,
+            "wal_state": null
+          },
+          "capture_config": "ok",
+          "totals": {
+            "fleets": 0,
+            "bots": 0,
+            "provisional": 0,
+            "working": 0,
+            "attention": 0,
+            "overdue": 0,
+            "live_poll": "ok",
+            "recorder_gaps": []
+          }
+        }
+      }
+    },
+    "a-team-with-no-work-yet": {
+      "about": "A team that is set up and has done nothing yet. Two bots answer and read `unknown` because no heartbeat has come yet; the reviewer's terminal is down. The last record is five minutes old, so `ingest_lag_state` reads `warn`.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/overview",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 7,
+          "last_ingest_at": "2027-01-15T07:55:00.123456+00:00"
+        },
+        "data": {
+          "fleets": [
+            {
+              "alias": "web-app",
+              "uid": "fleet_00000000000000000000000000000001",
+              "bots": 3,
+              "provisional": 0,
+              "presence": {
+                "counts": {
+                  "working": 0,
+                  "idle": 0,
+                  "down": 1,
+                  "stale": 0,
+                  "unknown": 2,
+                  "sampling": 0
+                },
+                "live_poll": "ok"
+              },
+              "open": 0,
+              "open_scope": "assigned_to_fleet_bots",
+              "attention": 0,
+              "overdue": 0,
+              "attention_scope": "owning_fleet_tasks",
+              "attention_truncated": false,
+              "orphaned": null,
+              "orphaned_reason": "no bot directories for this fleet under the view's root — orphan-ness compares a dispatch against the bot's .spawn",
+              "newest_report_at": null,
+              "reports_24h": 0,
+              "unacked": null,
+              "unacked_reason": "no ack recorded — `claudlobby fleet reports ack` has never run for this fleet; run `claudlobby --json fleet reports list --unacknowledged` to get ACK_CURSOR, then `claudlobby fleet reports ack --through ACK_CURSOR --request-id UUID`",
+              "acked_by": null,
+              "acked_at": null,
+              "last_activity_at": "2027-01-15T07:55:00.123456+00:00",
+              "last_comm_at": null,
+              "capture": "full"
+            }
+          ],
+          "default": "web-app",
+          "host": {
+            "ingest_socket_present": true,
+            "daemon_serving": true,
+            "spool_files": 0,
+            "spool_oldest_at": null,
+            "spool_state": "ok",
+            "quarantined": 0,
+            "quarantine_state": "ok",
+            "rows": null,
+            "rows_reason": "not_counted",
+            "last_ingest_at": "2027-01-15T07:55:00.123456+00:00",
+            "ingest_lag_s": 300.0,
+            "ingest_lag_state": "warn",
+            "samples": null,
+            "wal_state": null
+          },
+          "capture_config": "ok",
+          "totals": {
+            "fleets": 1,
+            "bots": 3,
+            "provisional": 0,
+            "working": 0,
+            "attention": 0,
+            "overdue": 0,
+            "live_poll": "ok",
+            "recorder_gaps": []
+          }
+        }
+      }
+    },
+    "a-team-at-work": {
+      "about": "The web-app team on an ordinary morning. The same records are behind every read's case of this name. `null` beside a `_reason` means \"not counted\", never zero.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/overview",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/sam/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "fleets": [
+            {
+              "alias": "web-app",
+              "uid": "fleet_00000000000000000000000000000006",
+              "bots": 3,
+              "provisional": 0,
+              "presence": {
+                "counts": {
+                  "working": 1,
+                  "idle": 1,
+                  "down": 1,
+                  "stale": 0,
+                  "unknown": 0,
+                  "sampling": 0
+                },
+                "live_poll": "ok"
+              },
+              "open": 5,
+              "open_scope": "assigned_to_fleet_bots",
+              "attention": 4,
+              "overdue": 1,
+              "attention_scope": "owning_fleet_tasks",
+              "attention_truncated": false,
+              "orphaned": null,
+              "orphaned_reason": "no bot directories for this fleet under the view's root — orphan-ness compares a dispatch against the bot's .spawn",
+              "newest_report_at": "2027-01-15T07:00:00.123456+00:00",
+              "reports_24h": 3,
+              "unacked": null,
+              "unacked_reason": "no ack recorded — `claudlobby fleet reports ack` has never run for this fleet; run `claudlobby --json fleet reports list --unacknowledged` to get ACK_CURSOR, then `claudlobby fleet reports ack --through ACK_CURSOR --request-id UUID`",
+              "acked_by": null,
+              "acked_at": null,
+              "last_activity_at": "2027-01-15T07:59:00.123456+00:00",
+              "last_comm_at": "2027-01-15T07:58:00+00:00",
+              "capture": "full"
+            }
+          ],
+          "default": "web-app",
+          "host": {
+            "ingest_socket_present": true,
+            "daemon_serving": true,
+            "spool_files": 0,
+            "spool_oldest_at": null,
+            "spool_state": "ok",
+            "quarantined": 0,
+            "quarantine_state": "ok",
+            "rows": null,
+            "rows_reason": "not_counted",
+            "last_ingest_at": "2027-01-15T07:59:00.123456+00:00",
+            "ingest_lag_s": 60.0,
+            "ingest_lag_state": "ok",
+            "samples": {
+              "host.load": {
+                "value": [
+                  0.4,
+                  0.3,
+                  0.3
+                ],
+                "occurred_at": "2027-01-15T07:59:00+00:00"
+              },
+              "host.mem_available_mb": {
+                "value": 5120,
+                "occurred_at": "2027-01-15T07:59:00+00:00"
+              },
+              "host.disk_free_gb": {
+                "value": 81,
+                "occurred_at": "2027-01-15T07:59:00+00:00"
+              },
+              "host.boot_time": {
+                "value": "2027-01-11T07:59:00+00:00",
+                "occurred_at": "2027-01-15T07:59:00+00:00"
+              },
+              "host.plane_wal_bytes": {
+                "value": 4096,
+                "occurred_at": "2027-01-15T07:59:00+00:00"
+              }
+            },
+            "wal_state": "ok"
+          },
+          "capture_config": "ok",
+          "totals": {
+            "fleets": 1,
+            "bots": 3,
+            "provisional": 0,
+            "working": 1,
+            "attention": 4,
+            "overdue": 1,
+            "live_poll": "ok",
+            "recorder_gaps": []
+          }
+        }
+      }
+    }
+  }
+}

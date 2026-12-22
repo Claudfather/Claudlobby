@@ -1,0 +1,160 @@
+{
+  "door": "The website's `update` run: the installer script's `update` and `update-continue`",
+  "about": "Start an update, or go on with one that stopped. The answer comes at once; follow it with a check.",
+  "command_line": "claudlobby host update apply COMMIT, claudlobby host update continue",
+  "guesses": {},
+  "cases": {
+    "nothing-to-update": {
+      "about": "No Claudlobby on this computer.",
+      "world": "updates",
+      "request": {
+        "action": "update",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "expected_installed_revision": "0000000000000000000000000000000000000001",
+          "target_revision": "0000000000000000000000000000000000000002"
+        }
+      },
+      "exit": 4,
+      "answer": {
+        "code": "not_prepared",
+        "operation": "host-update-v1",
+        "schema_version": 1,
+        "state": "refused"
+      }
+    },
+    "already-current": {
+      "about": "It has this version.",
+      "world": "updates",
+      "request": {
+        "action": "update",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "expected_installed_revision": "0000000000000000000000000000000000000003",
+          "target_revision": "0000000000000000000000000000000000000003"
+        }
+      },
+      "exit": 4,
+      "answer": {
+        "code": "already_current",
+        "operation": "host-update-v1",
+        "schema_version": 1,
+        "state": "refused"
+      }
+    },
+    "started": {
+      "about": "Under way. Teams restart.",
+      "world": "updates",
+      "request": {
+        "action": "update",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "expected_installed_revision": "0000000000000000000000000000000000000003",
+          "target_revision": "0000000000000000000000000000000000000004"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "operation": "host-update-v1",
+        "request_id": "00000000-0000-4000-8000-000000000001",
+        "schema_version": 1,
+        "state": "updating",
+        "target": "0000000000000000000000000000000000000004"
+      }
+    },
+    "one-is-running": {
+      "about": "One update at a time.",
+      "world": "updates",
+      "request": {
+        "action": "update",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "expected_installed_revision": "0000000000000000000000000000000000000003",
+          "target_revision": "0000000000000000000000000000000000000004"
+        }
+      },
+      "exit": 4,
+      "answer": {
+        "code": "update_in_progress",
+        "operation": "host-update-v1",
+        "schema_version": 1,
+        "state": "refused"
+      }
+    },
+    "continued": {
+      "about": "Going on with the same request, by its id.",
+      "world": "updates",
+      "request": {
+        "action": "update-continue",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "request_id": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "operation": "host-update-continue-v1",
+        "request_id": "00000000-0000-4000-8000-000000000001",
+        "schema_version": 1,
+        "state": "updating",
+        "target": "0000000000000000000000000000000000000003"
+      }
+    },
+    "nothing-by-that-id": {
+      "about": "The computer's last update is another one.",
+      "world": "updates",
+      "request": {
+        "action": "update-continue",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "request_id": "00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "exit": 4,
+      "answer": {
+        "code": "no_such_request",
+        "operation": "host-update-continue-v1",
+        "schema_version": 1,
+        "state": "refused"
+      }
+    },
+    "what-the-page-is-asked-and-says": {
+      "about": "The view asks the page with `ask`, on a press only, and gets one of `outcomes` back. `ended` has two examples. `reason` is null unless the outcome is `refused`, and is then one of `reasons`. An update only ever ends `stopped`, or `refused` with `other`: the page shows its own update screen.",
+      "by_hand": "Written from the website's lib/workspace-runs.ts and lib/connected-workspace.ts at 07966110; no computer answers this.",
+      "ask": {
+        "type": "claudfather.workspace.request-run",
+        "version": 1,
+        "run": "update"
+      },
+      "ended": [
+        {
+          "type": "claudfather.workspace.run-ended",
+          "version": 1,
+          "run": "update",
+          "outcome": "stopped",
+          "reason": null
+        },
+        {
+          "type": "claudfather.workspace.run-ended",
+          "version": 1,
+          "run": "update",
+          "outcome": "refused",
+          "reason": "other"
+        }
+      ],
+      "outcomes": [
+        "refused",
+        "stopped"
+      ],
+      "reasons": [
+        "other"
+      ]
+    }
+  }
+}
