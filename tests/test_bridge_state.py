@@ -727,3 +727,24 @@ def test_unscoped_call_is_unchanged_by_session_scoping(tmp_path):
         )
     finally:
         _kill_tree(proc)
+
+
+@requires_proc
+@both_os_branches
+@pytest.mark.parametrize("token_env", ["TELEGRAM_BOT_TOKEN", "B1_TG_TOKEN", None])
+@pytest.mark.parametrize("call", ['bridge_state "$2"', 'wait_bridge_ready_state "$2" 0', 'bridge_down_state "$2" 0'])
+def test_measure_a_live_poller_whose_token_is_only_in_its_channel_folder(tmp_path, force_os, token_env, call):
+    bindir = _fake_bins(tmp_path)
+    sd = tmp_path / "state"
+    bot = tmp_path / "bots" / "b1"
+    _write_bot_conf(bot, handle="b1", state_dir=sd, token_env=token_env)
+    sd.mkdir()
+    (sd / ".env").write_text("TELEGRAM_BOT_TOKEN=x\n")
+    proc = _spawn_bridge(bindir, sd)
+    try:
+        r = subprocess.run(["bash", "-c", f'. "$1"; {_os_prefix(force_os)}{call}', "_", str(LIB_COMMON), str(bot)],
+                           env={**os.environ, "HOME": str(tmp_path)}, capture_output=True, text=True, timeout=30)
+        print(f"MEASURE {force_os or 'native'} token_env={token_env} {call.split()[0]} -> {r.stdout.strip()!r} rc={r.returncode}")
+        assert r.stdout.strip() == ("" if "down" in call else "up")
+    finally:
+        _kill_tree(proc)
