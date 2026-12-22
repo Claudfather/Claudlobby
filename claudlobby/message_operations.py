@@ -429,7 +429,8 @@ def _held_for_restart(route: MessageRoute, result: NativeAttemptResult, *, reque
     if marker is None:
         return False
     record = planned_restart.held_record(route, request_id=request_id, message_id=message_id, kind=kind,
-                                         parent_message_id=parent_message_id, body=body.text, marker=marker)
+                                         parent_message_id=parent_message_id, body=body.text, marker=marker,
+                                         transmission_event_id=result.event_id)
     try:
         path = planned_restart.hold(root, record)
     except (OSError, ValueError):
@@ -451,6 +452,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
                  notify: Callable = notify_recording_degraded,
                  clear: Callable = clear_recording_degraded,
                  _report: ReportPayload | None = None,
+                 _held_attempt: str | None = None,
                  provenance: dict | None = None,
                  emitter: str = MESSAGE_EMITTER) -> MessageSendResult:
     """Send once under caller-held runtime admission; inspect or explicitly retry later.
@@ -533,6 +535,14 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
 
     def run(store):
         existing = store.load() if store is not None else None
+        if _held_attempt is not None:
+            # Under this same request lock, consume only the absence that created the hold.
+            # A later reservation is conclusive even if its outcome was never saved.
+            prior = existing.message_attempts[-1] if existing and existing.message_attempts else None
+            if (not require_durable_request or not retry_uncertain or prior is None
+                    or prior.transmission_event_id != _held_attempt or prior.observation is None
+                    or prior.observation.status != "failed" or prior.observation.reason != SESSION_ABSENT):
+                raise ReceiptConflict("held message no longer matches its failed attempt")
         if replay_only and (existing is None or retry_uncertain):
             raise ReceiptConflict("unresolved send requires an existing request and no new transmission")
         if existing is not None:
@@ -672,7 +682,7 @@ def send_message(route: MessageRoute, package: PackageResources, body: MessageBo
         code = ("recording_degraded" if degraded else
                 "submitted" if delivery == "submitted" else "transport_" + delivery)
         # Only a fresh, clean, retained message send is held; a report or a replay never is.
-        if (not degraded and _report is None and reservation.new and store is not None
+        if (not degraded and _report is None and _held_attempt is None and reservation.new and store is not None
                 and _held_for_restart(route, native_result, request_id=request_id, message_id=message_id,
                                       kind=kind, parent_message_id=parent_message_id, body=body,
                                       modes=modes)):

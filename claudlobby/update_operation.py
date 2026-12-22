@@ -31,7 +31,7 @@ from .runtime_versions import SQL_SCHEMA_VERSION
 from .supervision_inventory import _catalog
 from .update_services import (
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
-    quiesce_consumer, mark_session_gone, observe_quiet, restore_consumer, native_state_matches,
+    quiesce_consumer, mark_session_gone, observe_quiet, restore_consumer, bot_session_ready, native_state_matches,
 )
 
 
@@ -433,11 +433,14 @@ def _fleets(root, record, package):
     return managers
 
 
+def _is_restarting(row):
+    """Only a bot that was running before this update can have a restart marker."""
+    return bool(row.get("bot_binding")) and row.get("kind") != "added" and row["disposition"] == "running"
+
+
 def _restarting(record):
-    """The bots this update stops to bring back: those running now, not ones it adds or retires."""
     return [Path(item["intent"]["bot_binding"][0]) for item in record["consumers"].values()
-            if item["intent"]["bot_binding"] and item["intent"].get("kind") != "added"
-            and item["intent"]["disposition"] == "running"]
+            if _is_restarting(item["intent"])]
 
 
 def _mark_restarting(record):
@@ -460,23 +463,40 @@ def _resume_restarted(store, record, package):
     """After every bot is back: clear the markers (so nothing is held again), deliver what was
     held once, in order, and tell each lead in one plain line."""
     from contextlib import suppress
-    from .planned_restart import clear_marker, deliver_held, lead_notice, restart_reason
-    for bot_dir in _restarting(record):
-        with suppress(OSError):
-            clear_marker(bot_dir)
-    try:
-        report = deliver_held(store.root, package)
-    except Exception as exc:
-        print(f"held-messages: delivery did not run ({type(exc).__name__})", file=sys.stderr, flush=True)
-        report = {}
-    for fleet, context in sorted(_fleets(store.root, record, package).items()):
-        outcome = report.get(fleet, {"delivered": [], "undelivered": []})
-        notice = lead_notice(len(outcome["delivered"]), len(outcome["undelivered"]),
-                             reason=restart_reason(record))
+    from .planned_restart import clear_marker, deliver_held, lead_notice, remove_consumed, restart_reason
+    contexts = _fleets(store.root, record, package)
+    if "restart_notices" not in record:
+        for bot_dir in _restarting(record):
+            with suppress(OSError):
+                clear_marker(bot_dir)
+        consumed = {}
+        report = deliver_held(store.root, package, consumed)
+        # Freeze every fleet's counts before removing even one entry. Until
+        # then the queue and the original request receipts can replay the count.
+        record["restart_notices"] = {}
+        for fleet in contexts:
+            outcome = report.get(fleet, {"delivered": [], "undelivered": []})
+            message = lead_notice(len(outcome["delivered"]), len(outcome["undelivered"]),
+                                  reason=restart_reason(record))
+            record["restart_notices"][fleet] = {"message": message, "status": "pending"}
+        if consumed:
+            record["restart_drain"] = consumed
+            store.save(record)
+    if "restart_drain" in record:
+        remove_consumed(store.root, record["restart_drain"])
+        del record["restart_drain"]
+    for fleet, notice in sorted(record["restart_notices"].items()):
+        if notice["status"] != "pending":
+            continue
+        if fleet not in contexts:
+            raise UpdateError("pending restart notice requires its original fleet")
+        # A crash after reservation leaves an unknown attempt. Never send it again.
+        notice["status"] = "unknown"
+        store.save(record)
         try:
-            _notify_lead(context, package, notice, record["request_id"])
+            notice["status"] = _notify_lead(contexts[fleet], package, notice["message"], record["request_id"])
         except Exception as exc:
-            print(f"held-messages: the lead notice was not sent ({type(exc).__name__})", file=sys.stderr, flush=True)
+            print(f"held-messages: lead notice outcome unknown ({type(exc).__name__})", file=sys.stderr, flush=True)
 
 
 def _notify_lead(context, package, notice, request_id):
@@ -487,10 +507,11 @@ def _notify_lead(context, package, notice, request_id):
     from .recording_alerts import _TIER_KEYS, send_fleet_notification
     manager = context.fleet.manager
     tiers = resolve(context.paths, bot_name=manager, fleet_name=context.fleet.name)
-    send_fleet_notification(context, package, _transport(context, manager), message=notice,
-                            event="team_restarted", request_id=request_id, at=datetime.now(timezone.utc),
-                            trusted_tiers={key: tiers[key].value for key in _TIER_KEYS if key in tiers},
-                            channels=("manager",))
+    outcome = send_fleet_notification(context, package, _transport(context, manager), message=notice,
+                                      event="team_restarted", request_id=request_id, at=datetime.now(timezone.utc),
+                                      trusted_tiers={key: tiers[key].value for key in _TIER_KEYS if key in tiers},
+                                      channels=("manager",))
+    return outcome.manager.status
 
 
 def quiesce_operation(store, adapter):
@@ -778,6 +799,8 @@ def restore_operation(store, adapter):
         raise UpdateError("restore requires the exact committed configuration")
     if record["phase"] == "done" and not record.get("health_errors"):
         return record
+    deferred = record["phase"] == "done" or any(item.get("restore") == "done" and _is_restarting(item["intent"])
+                                                for item in record["consumers"].values())
     def order(key):
         row = record["consumers"][key]["intent"]
         return (4 if _schedule(row) else 3 if row["bot_binding"] else 0 if _recorder(row)
@@ -803,12 +826,26 @@ def restore_operation(store, adapter):
             latest["consumers"][key].pop("restore_error", None)
             store.save(latest)
     record = store.load()
-    record["health_errors"] = {key: item["restore_error"] for key, item in record["consumers"].items()
-                               if "restore_error" in item}
-    if not record.get("restarted_notified"):
-        # Once per update, before "done", so a crash here repeats only this step.
+    if deferred and not record.get("restarted_notified"):
+        # A bot restored on an earlier pass may have lost its session since.
+        # Only observe the group here. The original start stays with restore_consumer.
+        for item in record["consumers"].values():
+            if _is_restarting(item["intent"]) and "restore_error" not in item:
+                try:
+                    if not bot_session_ready(item["intent"], adapter):
+                        raise UpdateError("bot session is not ready for held delivery")
+                except (OSError, ValueError, RuntimeError) as exc:
+                    item["restore_error"] = str(exc)
+    # Keep the one delivery attempt for the pass that brings every restarting bot back.
+    # An unrelated error (for example, a timer) can be reconciled after delivery.
+    errors = {key: item["restore_error"] for key, item in record["consumers"].items() if "restore_error" in item}
+    waiting_for_bot = any(_is_restarting(record["consumers"][key]["intent"]) for key in errors)
+    if not waiting_for_bot and not record.get("restarted_notified"):
         _resume_restarted(store, record, getattr(adapter, "package", None))
         record["restarted_notified"] = True
+    # Keep the previous health errors on disk through notice reservations:
+    # an interrupted continuation of a "done" request must remain continuable.
+    record["health_errors"] = errors
     record["phase"] = "done"
     store.save(record)
     return record

@@ -352,6 +352,13 @@ def _wait_bot_readiness(progress, row, adapter, root, installed):
                         str(fence["ceiling"]), fence["token"], row["bot_binding"][2], timeout=fence["ceiling"] + 30)
     if readiness not in {"bridge-ready", "session-ready"}:
         raise UpdateError("bot readiness outcome is unknown; original start remains pending")
+    return bot_session_ready(row, adapter, installed=installed)
+
+
+def bot_session_ready(row, adapter, *, installed=None):
+    """Read the session at its frozen binding without starting or waiting for it."""
+    if installed is None:
+        installed = Path(_file(row))
     return _native(adapter, row, "svc_bot_session_observe", *row["bot_binding"], installed, row["target"]) == "ready"
 
 
