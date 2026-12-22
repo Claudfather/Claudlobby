@@ -45,11 +45,13 @@ fleet:
 
     engineer:
       expertise: [software-engineering]
+      role: engineer
       reports_to: lead
       mission: "Implement the assigned web-app change on a task branch in the approved repository. Use the project's existing frontend, backend and data-model contracts; test the affected behavior and open a PR with evidence. Use the core task permission request/check flow before deployment, new spending or destructive data changes. When the task includes a consequential action, report PR-ready progress instead of assignment completion and keep the assignment open until the lead confirms the action's outcome. Report limitations and linked completion evidence to the lead."
 
     reviewer:
       expertise: [code-review]
+      role: reviewer
       reports_to: lead
       protocols: [review-flow]
       mission: "Independently review the assigned PR and its tests against the approved task and repository scope. Report a clear verdict with evidence and unresolved risks. Do not commit implementation code or merge PRs; return the verdict to the lead."

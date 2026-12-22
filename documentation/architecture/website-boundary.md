@@ -84,10 +84,11 @@ describes the account and document handoff side.
 ### The computer run's link intent
 
 The computer run (`owner-guide-computer-v1`, prelude word `computer`) can be
-asked two things more on a started computer, one per run: a link approval for
+asked one of four things more on a started computer, one per run: a team start
+([below](#a-team-start)), an answer to a waiting permission request, a project
+change ([front-end contract](front-end-contract.md)), or a link approval for
 Claude sign-ins
-([owner-connected-read](owner-connected-read.md#a-link-approval-for-claude-sign-ins)),
-or a team start ([below](#a-team-start)).
+([owner-connected-read](owner-connected-read.md#a-link-approval-for-claude-sign-ins)).
 The client asks only by sending `link_claude: true`, on the prelude's first line
 and on the start; without it both are exactly as before, and the run can ask no
 Claude card. On the first line the key is only ever `true`; on the start it is
@@ -128,8 +129,9 @@ in one step. When Claude turns the new one down the sign-in ends as
 `needs_attention` with `new_signin_refused`; with no answer either way (offline,
 overloaded, an account at its limit) it is `new_signin_untested`. Those, a no, a
 cancel and a timeout leave the saved one, and so does a `.env` that can't take
-the new one: `environment_link` (it is a link, or one file under two names) or
-`environment_changed` (it changed meanwhile). `interrupted` can come after the
+the new one: `environment_link` (it is a link, or one file under two names),
+`environment_changed` (it changed meanwhile) or `environment_busy` (another
+program held it until the sign-in's time was up). `interrupted` can come after the
 swap. Bots that are running keep the sign-in they started
 with, at work or not. A second replacement, or one during an update, is refused
 as any sign-in is. A computer that does not know

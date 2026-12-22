@@ -1,4 +1,14 @@
+---
+title: "#729 Stage-C — A/B comms-eval harness"
+type: plan
+status: completed
+created: 2026-07-24
+updated: 2026-12-22
+---
+
 # #729 Stage-C — A/B comms-eval harness: design checkpoint (WIP)
+
+> **Status, audited 2026-12-22: ✅ COMPLETE.** The scaffold shipped. The scripts are now `harness/ab-comms-eval.sh` and `harness/ab-comms-verdict.py`, and the parser now counts each message once (`claudlobby/transcript_usage.py`), so the parser blocker described below is fixed. A real run is still refused by the script. That follow-on moved from [#729](https://github.com/Claudfather/Claudlobby/issues/729) to [#3295](https://github.com/Claudfather/Claudlobby/issues/3295).
 
 **Status:** BUILT in this PR (was briefly PAUSED 2026-07-24, then resumed at Chris's direction).
 This doc is the design rationale; the locked decisions and the real-run blocker below remain the

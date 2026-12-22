@@ -115,7 +115,7 @@ def test_folder_sync_failure_after_rename_warns_and_keeps_new_file(tmp_path, mon
     assert stat.S_IMODE(env.stat().st_mode) == 0o600
     assert [p.name for p in tmp_path.iterdir()] == [".env"]
     warnings = [r for r in caplog.records if r.name == "claudlobby.dotenv" and r.levelno == logging.WARNING]
-    assert len(warnings) == 1 and str(env) in warnings[0].getMessage()
+    assert [r.getMessage() for r in warnings] == [".env: written, but its folder could not be synced: folder sync failed"]
 
 
 def test_folder_sync_failure_after_create_only_link_warns_and_keeps_config(tmp_path, monkeypatch, caplog):
@@ -144,7 +144,7 @@ def test_folder_sync_failure_after_create_only_link_warns_and_keeps_config(tmp_p
     assert stat.S_IMODE(destination.stat().st_mode) == 0o600
     assert list(tmp_path.iterdir()) == [destination]
     warnings = [r for r in caplog.records if r.name == "claudlobby.dotenv" and r.levelno == logging.WARNING]
-    assert len(warnings) == 1 and str(destination) in warnings[0].getMessage()
+    assert [r.getMessage() for r in warnings] == ["fleet.yaml: written, but its folder could not be synced: folder sync failed"]
 
 
 def _stub():
@@ -166,10 +166,10 @@ def test_scaffold_writes_an_empty_line_and_comments_it_out_once_a_higher_level_h
     env = tmp_path / ".env"
     _scaffold_env_merge(env, "# header", _stub())
     assert env.read_text().splitlines()[-1] == "export NEW_VAR=''"
-    env.write_bytes(b"NAME=caf\xc3\xa9\r\n" + stub.encode() + b"\n")
+    env.write_bytes(b"NAME=caf\xe9\r\n" + stub.encode() + b"\n")  # not UTF-8
     _scaffold_env_merge(env, "# header", _stub(), provided_upstream=frozenset({"NEW_VAR"}))
     first, second = env.read_bytes().splitlines(keepends=True)
-    assert first == b"NAME=caf\xc3\xa9\r\n" and second.startswith(b"# " + stub.encode() + b"   # already set")
+    assert first == b"NAME=caf\xe9\r\n" and second.startswith(b"# " + stub.encode() + b"   # already set")
 
 
 def test_scaffold_preserves_existing_key(tmp_path):

@@ -86,6 +86,8 @@ utilization,equipment,search,grid,presence,trust,stream. No action, root, asset 
 arbitrary added route is exposed. Canonical query/window/ownership/source
 snapshot contracts remain authoritative, including detail beyond the board cap.
 Duplicate/unknown query keys refuse. GET/HEAD remain reads only.
+A `limit`, or `stream`'s `cursor` or `once`, that is empty or not a whole number,
+or `equipment` without `alias`, answers 422 with only `detail` and no `state`.
 
 Native principal verification and exact current owner, token time, binding
 revision/generation/full snapshot and host UID admission bracket private bodies.
@@ -164,8 +166,10 @@ stands, so the client must end it when it sees the change.
 on that computer (`action-context`, `action-send`, `action-receipt`). Over the SSH
 carrier only messages are carried; the HTTPS connection also carries nudges and task
 feedback when the person has approved them. Instruction edits and permission answers
-are refused on these connections even with a grant, and stay on the computer's own
-command line and its direct owner API.
+are refused on these connections even with a grant. Both stay on the computer's
+own command line and its direct owner API; a permission can also be answered
+through a computer run the person confirms
+([front-end contract](front-end-contract.md)).
 
 ## A started computer's parts
 
@@ -176,7 +180,7 @@ SSH route). It is admitted by the
 connected session alone, checked before and after, and it writes nothing. It
 answers
 
-`{"version":1,"revision":<installed source revision>,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked"|"signed_out"|"unknown","link":"available"|"not_here"},"team":{"state":"none","start":{"state":"none"}},"teams":<count>|null,"bots":[],"helper":{"state":"asleep"|"later"}}`
+`{"version":1,"revision":<installed source revision>,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked"|"signed_out"|"unknown","link":"available"|"not_here"},"team":{"state":"none","start":{"state":"none"},"requests_waiting":<count>|null,"projects_change":null},"teams":<count>|null,"bots":[],"helper":{"state":"asleep"|"later"}}`
 
 `revision` is the installed source revision, so a view can tell when the
 computer is behind the website. `computer` is `started` for a computer started with
@@ -261,7 +265,12 @@ names where); `running` once the finish settled, with its `goal`
 started. A view that finds no `start` key is talking to an older core. `helper` is
 `asleep` until Claude is linked, then `later`. Later versions add keys and states
 inside a part and entries in `bots`; `version` stays 1 while nothing is removed
-or renamed.
+or renamed. `team.requests_waiting` counts the team requests waiting for an
+answer (at most 99, `null` when unknown). `team.projects_change` is `null`, or
+`{"state","request_id"}` for a project edit (`changing`, `done`, `failed`,
+`refused`, or `unknown` with no request ID). Two more reads are admitted by the
+connected session alone, `setup/requests` and `setup/projects` (see the
+[front-end contract](front-end-contract.md#setup-operations)).
 
 A renewal of the same session changes nothing in this answer. A refusal, a lost answer,
 an answer a client cannot use, or a computer whose core has no parts read says nothing
@@ -286,7 +295,7 @@ temporary project or cache.
   cannot be read (`launch_unfinished`, the parts read's own rule); or the team
   setup's tables hold a Launch reservation or a prepared request, or cannot be
   read. An approved, unlaunched approval still shows it. Otherwise `team` is
-  `{"state":"not_started","template":"local-project","revision":…,"owner":"You","can":[…],"asks_first":[…],"members":[…]}`.
+  `{"state":"not_started","template":"project-team","revision":…,"owner":"You","can":[…],"asks_first":[…],"members":[…]}`.
   Each member has `id`, `title`, `line`, `reports_to`, `model` in words,
   `shown` (at most 8 parts, each `{"group":"knows"|"can"|"rules","name","line"}`)
   and `routines`, the count of its other parts. `revision` is the installed
@@ -296,17 +305,18 @@ temporary project or cache.
 - **`POST /api/owner/connected/setup/instructions`**, body `{"bot":<id>}` with
   the id matching `^[a-z][a-z0-9-]{0,39}$` (`setup-instructions`). It answers
   `{"version":1,"bot":…,"revision":…,"text":…}`, the bot's composed `CLAUDE.md`
-  as this computer would compose it today, with the goal written as "the first
-  goal you give your team" and the owner's home folder written as `~`, so the
+  as this computer would compose it today, with no goal in its mission,
+  and the owner's home folder written as `~`, so the
   account name is never sent. It is refused (403) where the team read says
   `null` or the bot is not a starter member. An answer whose serialized body would
   pass 256 KiB says `"too_long":true` instead of carrying the text. Composing is
   serialised, one at a time, for both reads. Every hop admits this one answer up to 512 KiB with
   a 45 s wait; every other setup answer keeps 128 KiB.
 
-Both build the fleet from the installed `local-project` template exactly as the
-browser guide does: fleet `web-app`, and the fixed local profile's project folder
-and Claude profile, which need not exist yet. Neither reads an approval. The
+Both build the fleet from the installed `project-team` template as the computer
+run's team start does: fleet `web-app`, a new project under
+`~/claudfather-projects` and the fixed local Claude profile, which need not exist
+yet. Neither reads an approval. The
 words come from core's own table (`claudlobby/plane/team_words.py`): each
 team-level line names the template rule it rests on and is shown only while
 that rule holds, and its tests fail when the starter template changes without
@@ -344,7 +354,7 @@ In order: the owner's grant (`setup_denied`) and the active binding
 owner is not a native one; both final for the run, a new run starts again); the
 installation and active revision (`setup_source_changed`); a retained team
 approval or Launch, by the computer run's own test (`use_full_guide`);
-`start_state` is `started` (`not_started`); the sign-in lease is free
+`start_state` is `started` or `team_added` (`not_started`); the sign-in lease is free
 (`signin_live`, or `signin_unconfirmed` when the lease is held over an attempt
 that has ended). A worker in another process closes its lease a few
 milliseconds after its last row, so a lease held over an ended attempt other
@@ -384,8 +394,8 @@ as today. A new attempt, inside begin's write transaction and in this order:
 the approval is read again and must be the one admitted (a yes that landed
 since replaced it: `setup_denied`); while no attempt has its generation,
 `unused_until` must not have passed (`setup_denied`, as an expired approval);
-`start_state` is `started` (`not_started`; the writer and this are the only
-places a link sign-in reads it); then the current attempt. A current attempt
+`start_state` is `started` or `team_added` (`not_started`; the writer and this are
+the only places a link sign-in reads it); then the current attempt. A current attempt
 that has ended while the sign-in lease is still held (after the same probes
 again as the writer's), or this process's own
 attempt that ended `unknown`/`child_quiet_unproven`, refuses
@@ -457,14 +467,14 @@ revision>}`, taken from the same binding snapshot the action's scope was checked
 against. It records the session that sent the message, not proof that a person
 typed it. A direct owner session and a message sent on the computer record none;
 the same request ID with and without it is the same request. The one other shape,
-`{"carrier": "setup_finish"}`, is accepted but not yet written. `request show`
+`{"carrier": "setup_finish"}`, is written when a setup finish sends the goal. `request show`
 returns the field (and a `provenance` line when present); older receipts have none.
 
 
 ## First-team setup
 
 A connected session is identity evidence. A fresh computer can return
-`setup_only` with the finite `first-team-setup-v1` profile; this is not a dashboard
+`setup_only` with the finite `first-team-setup-v2` profile; this is not a dashboard
 read profile. Every ordinary read/action still requires the bound recorder and its
 existing explicit action grants.
 

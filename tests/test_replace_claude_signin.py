@@ -4,7 +4,11 @@ import dataclasses
 import hashlib
 import json
 import os
+import signal
 import stat
+import subprocess
+import sys
+import threading
 import time
 from types import SimpleNamespace
 from uuid import uuid4
@@ -59,7 +63,8 @@ def test_a_replacing_write_leaves_one_sign_in_and_every_other_line(tmp_path, bef
 @pytest.mark.parametrize("fault, reason", [
     ("sync", None), ("rename", None), ("revoked", "revoked"), ("changed meanwhile", "environment_changed"),
     ("a second name meanwhile", "environment_link"), ("a link meanwhile", "environment_link"),
-    ("a second name", "environment_link"), ("a link", "environment_link"), ("missing", None)])
+    ("a second name", "environment_link"), ("a link", "environment_link"), ("missing", None),
+    ("others may read it meanwhile", "file_binding_changed"), ("an open folder meanwhile", "private_path_changed")])
 def test_a_write_that_fails_changes_nothing_and_keeps_no_copy(tmp_path, monkeypatch, replaces, fault, reason):
     root, env = _env(tmp_path, "export A=1\n" + (SAVED if replaces else ""))
     expected = env.read_text()
@@ -80,6 +85,10 @@ def test_a_write_that_fails_changes_nothing_and_keeps_no_copy(tmp_path, monkeypa
         if fault == "changed meanwhile":
             with env.open("a") as stream:
                 stream.write("export B=2\n")
+        if fault == "others may read it meanwhile":
+            env.chmod(0o644)
+        if fault == "an open folder meanwhile":
+            root.chmod(0o755)
         if fault.endswith("meanwhile"):
             spoil()
 
@@ -100,9 +109,29 @@ def test_a_write_that_fails_changes_nothing_and_keeps_no_copy(tmp_path, monkeypa
 
 def test_a_sign_in_saved_meanwhile_by_another_program_is_not_replaced(tmp_path):
     root, env = _env(tmp_path, "")
-    with pytest.raises(SigninRefused, match="^environment_changed$"):
+    with pytest.raises(SigninRefused, match="^credential_already_present$"):
         store_token(root, NEW, lambda: env.write_text(SAVED))
     assert env.read_text() == SAVED
+
+
+def test_an_empty_file_that_goes_away_meanwhile_is_not_made_again(tmp_path):
+    root, env = _env(tmp_path, "")
+    with pytest.raises(FileNotFoundError):
+        store_token(root, NEW, env.unlink)
+    assert os.listdir(root) == [".env.lock"]
+
+
+@pytest.mark.parametrize("between", ["\r", "\u2028", "\u0085"])
+def test_only_a_newline_ends_a_line(tmp_path, between):
+    """As in a shell: what follows is still the same value, or the same comment."""
+    root, env = _env(tmp_path, f"CLAUDE_CODE_OAUTH_TOKEN=x{between}export B=2\n")
+    with pytest.raises(SigninRefused, match="^environment_format$"):
+        environment_ready(root, replaces=True)
+    env.write_bytes(f"# a{between}CLAUDE_CODE_OAUTH_TOKEN=x\n".encode())
+    environment_ready(root)
+    assert not provider_signin.environment_linked(root)
+    env.write_bytes((SAVED + f"# a{between}b\n").encode())
+    assert provider_signin.environment_linked(root)
 
 
 def test_a_saved_sign_in_still_refuses_without_the_word(tmp_path):
@@ -183,6 +212,68 @@ def test_a_new_sign_in_that_does_not_work_leaves_the_saved_one(replacing, said, 
     ended = _signin_ended(replacing.engine, replacing.approval, replacing.reader, _send_code(replacing))
     assert (ended["state"], ended["reason"]) == ("needs_attention", reason) and "retryable" not in ended
     assert replacing.env.read_bytes() == before and replacing.token not in json.dumps(ended)
+
+
+HOLDS_THE_LOCK = """import fcntl, os, signal, sys
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+print("held", flush=True)
+os.kill(os.getpid(), signal.SIGSTOP)
+"""
+
+
+@pytest.mark.parametrize("then", ["cancel", "shutdown", "the yes runs out", "an update starts",
+                                  "its time is up", "the lock is free"])
+def test_a_stopped_program_that_holds_the_file_never_holds_the_person(replacing, monkeypatch, then):
+    """Another program was stopped while it changed ``.env``. The sign-in waits for it, and only as long as
+    the person, the approval and the computer let it."""
+    link, before = replacing, replacing.env.read_bytes()
+    waits = threading.Event()
+    let_go = link.engine.signin._let_go
+    late = threading.Event()
+    monkeypatch.setattr(link.engine.signin, "_let_go", lambda reader, grant, deadline: (
+        waits.set(), let_go(reader, grant, 0 if late.is_set() else deadline)))
+    holder = subprocess.Popen([sys.executable, "-I", "-c", HOLDS_THE_LOCK, str(link.env) + ".lock"],
+                              stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline() == "held\n"
+        attempt = _send_code(link)
+        assert waits.wait(20), "the save never reached the lock"
+        assert link.engine.signin_status(link.reader, link.approval.generation, attempt)["state"] == "starting", "a read answers"
+        if then == "the lock is free":
+            holder.send_signal(signal.SIGCONT)
+            _signin_until(link.engine, link.approval, link.reader, attempt, "connected")
+            assert link.token in link.env.read_text()
+            return
+        if then in ("the yes runs out", "an update starts", "its time is up"):
+            if then == "the yes runs out":
+                link.clock[0] = link.approval.expires_at + 1
+            elif then == "an update starts":
+                (link.engine.root / "state/update.json").write_text(UPDATING)
+            else:
+                late.set()
+            link.engine.signin._thread.join(timeout=10)
+            assert not link.engine.signin._thread.is_alive()
+        else:
+            answers = []
+            ask = (lambda: link.engine.signin_cancel(link.reader, link.approval.generation, attempt)) if then == "cancel" \
+                else link.engine.signin.shutdown
+            asked = threading.Thread(target=lambda: answers.append(ask()), daemon=True)
+            asked.start()
+            asked.join(timeout=10)
+            assert answers, "the person was left waiting"
+            if then == "cancel":
+                assert answers[0]["state"] == "cancelled"
+        row = _attempts(link.access)[-1]
+        assert (row["state"], row["reason"]) == {
+            "cancel": ("cancelled", "effect_uncertain"), "shutdown": ("cancelled", "service_stopped"),
+            "its time is up": ("needs_attention", "environment_busy"),
+        }.get(then, ("needs_attention", "boundary_or_process_failure"))
+        assert link.env.read_bytes() == before
+    finally:
+        holder.kill()
+        holder.wait()
+        holder.stdout.close()
 
 
 def _in_the_trial(link):

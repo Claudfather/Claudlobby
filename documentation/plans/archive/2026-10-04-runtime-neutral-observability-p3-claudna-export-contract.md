@@ -1,10 +1,10 @@
 ---
 title: "P3 — the export contract Claudlobby consumes: skipped items, the segment object, `entrypoint.json`, the frozen activity layer (clauDNA)"
 type: plan
-status: draft
+status: completed
 owner: chrisrogers37
 created: 2026-10-04
-updated: 2026-10-05
+updated: 2026-12-22
 epic: documentation/plans/2026-10-04-runtime-neutral-observability-plan.md
 spec: Claudfather/clauDNA documentation/specs/2026-09-28-session-store-design.md
 issue: "#2145"
@@ -12,6 +12,8 @@ repos: Claudfather/clauDNA
 ---
 
 # P3 — the export contract Claudlobby consumes: skipped items, the segment object, `entrypoint.json`, the frozen activity layer (clauDNA)
+
+> **Status, audited 2026-12-22: ✅ COMPLETE.** Shipped in [clauDNA#411](https://github.com/Claudfather/clauDNA/pull/411)–[clauDNA#414](https://github.com/Claudfather/clauDNA/pull/414) (0.28.x). Since clauDNA 0.37.0, Codex sessions get no automatic summary.
 
 > **Status:** draft, authored by `/claudna:forge` on 2026-10-04 from epic plan §6 P3 (clauDNA bullets) and its
 > `#### Spec: the clauDNA export contract additions` subsection, plus the `segment` object the

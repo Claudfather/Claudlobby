@@ -189,6 +189,7 @@ WARNING_CATEGORIES: dict[str, str] = {
     "checkin-role": "the checkin protocol is declared on a bot that is not a leaf manager",
     "topology": "reports_to, manages or a team member names a bot this fleet does not have",
     "name-collision": "a bot name is also used by another fleet on this host",
+    "tool-shadowed": "a declared tool renders a file the composer writes into every bot's tools/, or has the name of a program on this computer, which it hides",
     # shared-config isolation (#1665 Layer 0b)
     "isolation-env-read": "a bot with shared-config isolation on is told to read ~/.env itself, a read its own rules deny",
     "isolation-gap": "a bot's shared-config isolation rules fall short of the host roster",
@@ -734,7 +735,12 @@ def _validate_bots(
     # dataclass / MCP-fragment leaves via audit_bot_sources, and the grant paths
     # (which live in the composed settings.local.json allow-list, not on BotConfig)
     # via compose_settings_local — the same pure builder generate raises from (#704).
-    from .composer import _load_bot_fragments, _mcp_deprecation, compose_settings_local
+    from .composer import (
+        GITHUB_SIGNATURE_FILENAME,
+        _load_bot_fragments,
+        _mcp_deprecation,
+        compose_settings_local,
+    )
     from .path_audit import audit_bot_sources
 
     # Findings raised per bot whose cause is shared, emitted once after the
@@ -1209,15 +1215,23 @@ def _validate_bots(
                 )
             else:
                 tool_targets[target] = tool_entry.name
-            # Mirror the generate-time gh-shim collision as a validate error so
-            # `validate` ≡ `generate` (the contract this function stands on): an
-            # App bot composes a tools/gh shim, so a declared tool also
-            # rendering 'gh' would only fail at generate otherwise.
-            if target == "gh" and bot.github_app:
-                report.errors.append(
-                    f"bot '{bot_name}': tool '{tool_entry.name}' renders 'gh', "
-                    "but github_app composes a tools/gh shim — rename the tool "
-                    "or disable github_app for this bot"
+            # Every bot gets these from the composer, which writes over a declared
+            # tool of the same name. tools/ comes first on every bot's PATH, so a
+            # tool with a program's name runs in its place.
+            if target in ("gh", GITHUB_SIGNATURE_FILENAME):
+                report.warn(
+                    "tool-shadowed",
+                    f"bot '{bot_name}': tool '{tool_entry.name}' renders '{target}', which "
+                    f"the composer writes into every bot's tools/, so the tool is not "
+                    "installed — rename it"
+                )
+            elif hidden := tool_resolve.installed_program(target):
+                report.warn(
+                    "tool-shadowed",
+                    f"bot '{bot_name}': tool '{tool_entry.name}' renders '{target}', the name "
+                    f"of {hidden} on this computer; tools/ comes first on the bot's PATH, so "
+                    f"the bot runs the tool where it would run {hidden} — rename it unless "
+                    "that is meant"
                 )
             for var in manifest.get("env") or []:
                 if not _env_has_value(effective_env, var):
@@ -1317,11 +1331,11 @@ def _validate_bots(
                     report.warn(
                         "github-app",
                         f"bot '{bot_name}': {shadow} is set in a .env tier while "
-                        f"github_app is declared — the composed tools/gh shim "
+                        f"github_app is declared — the composed tools/gh wrapper "
                         f"mints only when neither GH_TOKEN nor GITHUB_TOKEN is "
                         f"set, so an ambient value silently makes `gh` run as "
                         f"THAT identity, not the App (the silent operator-"
-                        f"identity substitution the shim exists to stop)"
+                        f"identity substitution the wrapper exists to stop)"
                     )
             if reverse_insteadof_problem:
                 shared.add(

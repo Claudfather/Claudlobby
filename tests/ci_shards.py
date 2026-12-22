@@ -1,15 +1,16 @@
-"""Check that a supported platform's shards ran its collected suite, each test once.
+"""Check that a lane's shards ran its collected suite, each test once.
 
-CI runs each supported platform's suite in TEST_SPLITS shards
-(.github/workflows/test.yml). pytest-split hands each shard a share of the
-collected suite by the times in .test_durations, and the shares add up to the
+CI runs each supported platform's suite, and the Linux harness, in shards
+(.github/workflows/test.yml: TEST_SPLITS, MACOS_TEST_SPLITS, HARNESS_SPLITS).
+pytest-split hands each shard a share of the collected suite by the times in
+.test_durations, or by count where it holds none, and the shares add up to the
 suite only while every shard collects the same tests in the same order. So each
 shard lists the suite it collected, in the step and the environment it runs it
 in, before it runs its share:
 
     .venv/bin/python tests/ci_shards.py ids collection.txt collected.txt
 
-and the platform's gate job, which carries the platform's check name, reads
+and the lane's gate job, which carries the lane's check name, reads
 every shard's list and JUnit report:
 
     python3 tests/ci_shards.py check --lane NAME --splits N shards/
@@ -40,7 +41,7 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 
-# The most tests each platform's suite may skip, counted the way one run of the
+# The most tests each lane's suite may skip, counted the way one run of the
 # whole suite counts them: each test skipped in any shard, and each module
 # skipped at collection once (every shard collects the suite, so every shard
 # reports that module). Each shard's skips can sit under a ceiling that their
@@ -72,6 +73,9 @@ SKIP_CEILINGS = {
     # on Linux only, so the ten cases that run a browser through plain run in
     # tests/test_heavy_slot_render.py run there alone.
     "supported (macos-latest, py3.11)": 194,
+    # The heavy-slot render case that needs a sandboxed Chromium, which the Ubuntu
+    # runner image does not allow.
+    "harness": 1,
 }
 
 # pytest's count line after a --collect-only listing: "9997/10002 tests
@@ -286,21 +290,30 @@ def check(root: Path, lane: str, splits: int, require_passed: list[str]) -> list
 
 
 def merge_durations(root: Path) -> dict[str, float]:
-    """Every shard's durations file, as one: each shard stored the times of
-    exactly the tests it ran (pytest-split's --store-durations
-    --clean-durations), so the files hold disjoint tests.
+    """The time of every test the shards ran, from their JUnit reports: its
+    setup, call and teardown, as pytest-split counts them. Each shard ran its
+    tests in parallel, which pytest-split cannot store times under, and a test
+    beside others takes longer than alone, but only the proportions matter.
 
     A node id holding an @ is left out: the content check, which a pull
     request must pass, reads a user@host in an added line as an address (a
     test's URL with user:password@ is one). A test left out still runs, at the
     average time."""
-    merged = {}
+    merged, untimed = {}, set()
     for path in sorted(p for p in root.iterdir() if p.is_dir()):
-        merged.update(json.loads(_read(path / "durations.json")))
-    # Four decimals keep the file small, and the floor keeps every time above
-    # zero, so that a test timed at under 50 microseconds still weighs something.
+        nodeids = {junit_key(nodeid): nodeid for nodeid in _read(path / "collected.txt").splitlines()}
+        for case in ET.fromstring(_read(path / "pytest-results.xml")).iter("testcase"):
+            nodeid = nodeids.get((case.get("classname", ""), case.get("name", "")))
+            if nodeid is not None and "time" in case.attrib:  # A module skipped at collection is no test.
+                merged[nodeid] = float(case.get("time"))
+        untimed.update(nodeids.values())
+    untimed -= merged.keys()
+    if untimed:
+        raise ShardError(f"no time for {len(untimed)} collected test(s):{_listed(sorted(untimed))}")
+    # The report rounds to a millisecond. The floor keeps every time above zero,
+    # so that a test timed at under half of one still weighs something.
     return {
-        nodeid: max(round(secs, 4), 0.0001)
+        nodeid: max(secs, 0.0001)
         for nodeid, secs in sorted(merged.items())
         if "@" not in nodeid
     }

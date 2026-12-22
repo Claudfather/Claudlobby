@@ -22,7 +22,7 @@ ceiling or deletion selection that the human needs to assess. Never include
 credentials. These fields and the reason are retained in the host's Plane.
 The scope digest covers all three fields; it is not a bearer credential.
 
-`task permission list` lists the requests still waiting for a decision in the selected fleet (permission id, kind, who asked, task, target, when, and for a merge its project and branch; `--json` for the full rows). When some requests could not be read, it says that more may be waiting than are listed (`unread` in `--json`). It reads the same records as the workspace's request list and, like `show`, may be run by a bot or an operator; it has no expiry column because requests do not expire. `task permission show PERMISSION_ID` reads the original scope, requester, task,
+`task permission list` lists the requests still waiting for a decision in the selected fleet (permission id, kind, who asked, task and its title, target; `--json` adds when it was asked and, for a merge, its project and branch). When some requests could not be read, it says that more may be waiting than are listed (`unread` in `--json`). It reads the same records as the workspace's request list and, like `show`, may be run by a bot or an operator; it has no expiry column because requests do not expire. `task permission show PERMISSION_ID` reads the original scope, requester, task,
 assignment and latest decision. A local operator uses
 `task permission approve|decline|revoke PERMISSION_ID --scope-sha256 DIGEST
 --reason TEXT --request-id UUID`. The CLI previews the complete record and
@@ -121,8 +121,8 @@ merged by this command yet.
 ## Host-authorized browser decisions
 
 The computer's direct-owner action endpoint accepts the fixed `permission` kind. The
-website's connected endpoint and the SSH carrier carry messages, nudges and feedback only and
-refuse it. A permission is answered with `task permission` on the computer, or on the website
+website's connected endpoint carries messages, nudges and feedback only, and the SSH carrier only
+messages; both refuse it. A permission is answered with `task permission` on the computer, or on the website
 through a run the person confirms ([the front-end contract](front-end-contract.md)). A local operator must first approve the independent
 `host owner allow-permissions --target-fleet F --actor human:ALIAS` capability
 at a terminal (with separately confirmed `--register-actor` if needed). Read,
@@ -153,17 +153,5 @@ Replay and receipt inspection never resend or fill a crash gap between recording
 and notification. The notice names the record; it is not an execution ticket.
 These endpoints execute no approved effects. All records remain on the host.
 
-The shared task detail panel displays the requested action, target and limits.
-An admitted owner can approve or decline a pending request, or revoke an approved
-request, with an explicit reason and confirmation. The same controls serve direct
-host access and connected workspaces; connected identifiers stay qualified by host.
-
-Before sending, the browser retains the original request UUID and exact intent
-metadata in session storage. The reason stays in memory. An uncertain response
-leaves a **Check receipt** action; inspection never resubmits the decision. A
-recorded approval can show a later revocation. The panel reports the current
-permission state without claiming that the requested action was executed.
-If the decision is recorded but bot notification is still unknown, its saved
-UUID remains available after reload for receipt inspection. A confirmed approval
-can still be revoked while that earlier notification is unconfirmed. Nothing
-automatically resends either notice.
+A confirmed approval can still be revoked while its earlier notice is
+unconfirmed.

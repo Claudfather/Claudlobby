@@ -22,7 +22,7 @@ Review the original request ID, target revision, configuration fingerprint, team
 "$CLI" --root "$DATA" host update continue --json
 ```
 
-If a response is lost, inspect and continue the original operation. Do not rerun fleet setup, invent replacement identifiers, or resend an unknown action. Separately observe `host doctor`, `host status` and a bounded reviewed task; a committed configuration or launch receipt is not proof of useful work or restart durability.
+If a response is lost, inspect and continue the original operation. Do not rerun fleet setup, invent replacement identifiers, or resend an unknown action. Separately observe `host doctor`, `fleet status` and a bounded reviewed task; a committed configuration or launch receipt is not proof of useful work or restart durability.
 
 ## Starting a computer with no team
 

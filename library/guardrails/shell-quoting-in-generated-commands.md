@@ -25,16 +25,14 @@ Two constructs do it, and both are properties of the shell rather than of any to
 
 ## This is a security property, not a formatting nicety
 
-`claudlobby/_runtime_scripts/gh-mention-guard.sh` rewrites `@handle` out of GitHub-bound calls. It uses two *different*
-replacements by surface, and the asymmetry is deliberate: MCP gets `` `handle` `` (safe in a JSON field),
-Bash gets bare `handle` — **never backticks**. Its own comment records why:
+The mention rule rewrites `@handle` to `` `handle` `` in GitHub-bound text. Applied to a Bash command
+string, that rewrite would make the shell EXECUTE the handle: a comment body normally sits inside a
+double-quoted shell string, where a backtick is COMMAND SUBSTITUTION. Verified. The obvious fix for one
+bug was arbitrary code execution, because the rewrite targeted a *string* that was really a *command*.
 
-> A comment body normally sits inside a double-quoted shell string, where a backtick is COMMAND
-> SUBSTITUTION. Verified: the naive backtick rewrite makes the shell EXECUTE the handle, turning a
-> notification bug into arbitrary code execution.
-
-The obvious fix for one bug was arbitrary code execution, because the rewrite targeted a *string* that
-was really a *command*.
+So the rule runs where the text is data: a bot's `tools/gh` wrapper rewrites the text `gh` receives,
+after the shell has parsed the command, and `claudlobby/_runtime_scripts/gh-mention-guard.sh` rewrites
+the JSON fields of the GitHub server's tools.
 
 **Related:** the `!word` rule's tmux application — and the fact that `claudlobby/_runtime_scripts/dispatch.sh` prepends `set +H;`
 for you, so hand-rolled `send-keys` is the exposed path — is in the `dispatch` protocol and
