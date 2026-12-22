@@ -81,7 +81,7 @@ class WorkspaceBootstrapHTTP:
     def __init__(self, access, *, config, authority, verify_principal):
         from .owner_workspace_jwks import WorkspaceKeyset
         # Validate optional dependency readiness/schema without startup network
-        # or initialization; current direct-owner path never constructs this.
+        # or initialization.
         __import__("jwt")  # Explicit optional dependency readiness, not network.
         if type(config) is not WorkspaceBootstrapConfig:
             raise ValueError("explicit workspace bootstrap configuration is required")

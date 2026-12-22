@@ -202,7 +202,7 @@ Build the schema-1 decision JSON in a private UTF-8 file and commit it through
 does not replace the decision writer. Generate and retain one canonical request
 UUID for this decision; a replay with changed content is a conflict.
 For `dispatch`, `project_key` is required and `inputs_seen.considered` must be
-nonempty. For `ask`, `raise.decided` must be true. Every `N|null` below is an
+nonempty, and so must it for `nothing` when `issues_seen` is above 0. For `ask`, `raise.decided` must be true. Every `N|null` below is an
 integer or `null`, never omitted. The rationale names the chosen project and
 tier, worker, observed idle state, and why.
 

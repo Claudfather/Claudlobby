@@ -1001,6 +1001,7 @@ def test_operator_tools_run_only_from_the_operators_own_commands(runtime_tools):
         assert tools[tool] == files, f"{tool} now also runs from {sorted(tools[tool] - files)}: classify it again"
 
 
+@pytest.mark.pin("the commands the Linux scan cannot read", steps="the comments above UNRESOLVED and SHELL_VARIABLES in tests/test_linux_root_contract.py")
 def test_the_commands_the_scan_cannot_read_are_exactly_these(runtime_tools):
     _, unresolved, variables = runtime_tools
     moved = {path: (UNRESOLVED.get(path, 0), unresolved.get(path, 0)) for path in {*UNRESOLVED, *unresolved}
