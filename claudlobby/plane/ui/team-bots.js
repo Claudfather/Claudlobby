@@ -15,7 +15,8 @@ export const ROLES = Object.freeze({
   engineer:Object.freeze(['Engineer', 'Does the work in your project and reports it to the lead.']),
   reviewer:Object.freeze(['Reviewer', 'Checks each piece of work on its own before the lead calls it done.'])});
 export const UNKNOWN_LINE = 'A member of your team.';
-export const MODELS = Object.freeze([['opus', 'Claude Opus'], ['sonnet', 'Claude Sonnet'], ['haiku', 'Claude Haiku']]);
+export const MODELS = Object.freeze([['mythos', 'Claude Mythos'], ['fable', 'Claude Fable'], ['opus', 'Claude Opus'], ['sonnet', 'Claude Sonnet'],
+  ['haiku', 'Claude Haiku']]);
 export const MODEL_DEFAULT = 'Claude';
 export const modelWords = model => MODELS.find(([key]) => String(model ?? '').toLowerCase().includes(key))?.[1] ?? MODEL_DEFAULT;
 const titleCase = id => { const text = id.replace(/[_-]/g, ' ').trim(); return text.slice(0, 1).toUpperCase() + text.slice(1); };
