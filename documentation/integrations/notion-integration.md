@@ -4,7 +4,7 @@ How to connect bots to Notion for task management, project tracking, and kanban 
 
 ## Overview
 
-Each Notion workspace needs its own integration token. `.mcp.json` decides which workspaces a bot's Notion tools use. Every bot is given the fleet `.env`, so a token set there is in every bot's environment; put a token that only one bot should hold in that bot's own `.env`. All bots run as one OS user.
+Each Notion workspace needs its own integration token. `.mcp.json` decides which workspaces a bot's Notion tools use. Every bot is given the fleet `.env`, so a token set there is in every bot's environment; put a token that only one bot should hold in that bot's own `.env`.
 
 ## Setup
 
@@ -57,7 +57,7 @@ The integration can only see pages explicitly shared with it:
 
 ### 4. Restart the Bot
 
-MCP servers are wired up at Claude Code startup, so a new `.mcp.json` needs a restart, not just a reload. The update in step 2 restarts the bot. To restart it again (`$CLI` and `$DATA` as in [Getting started](../getting-started.md)):
+MCP servers are wired up at Claude Code startup, so a new `.mcp.json` needs a restart, not just a reload. The update in step 2 restarts the bot if it was running. To restart it again (use `bot start` if it is stopped; `$CLI` and `$DATA` as in [Getting started](../getting-started.md)):
 
 ```bash
 "$CLI" --root "$DATA" --fleet <fleet> bot restart my-bot

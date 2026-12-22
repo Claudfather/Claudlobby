@@ -301,16 +301,23 @@ For multiple Gmail accounts, each needs a unique port:
 
 ```bash
 # Lock down the .env files: yours, then the data root's (root, fleet and bot).
-# DATA is the data root from Getting started; run this again after setting up a fleet.
+# DATA is the data root from Getting started. Its line is skipped until DATA is
+# set, so run this again after setting up a fleet.
 [ -f ~/.env ] && chmod 600 ~/.env
-find "${DATA:?set DATA to your data root}" -name .env -type f -exec chmod 600 {} +
+[ -n "${DATA:-}" ] && find "$DATA" -name .env -type f -exec chmod 600 {} +
+```
 
-# Disable SSH password auth. First set up a key (from your laptop: ssh-copy-id
-# your-pi-host) and confirm key login works from a second terminal.
+Before turning off password login, set up a key from your laptop: run `ssh-keygen -t ed25519` if you have no key, then `ssh-copy-id <user>@<pi-host>`. Confirm from a second terminal that key login works. Only then turn password login off:
+
+```bash
 echo 'PasswordAuthentication no' | sudo tee /etc/ssh/sshd_config.d/00-claudlobby.conf
 sudo systemctl restart ssh
 sudo sshd -T | grep '^passwordauthentication'   # prints: passwordauthentication no
+```
 
+Then the rest:
+
+```bash
 # Firewall
 sudo apt install -y ufw
 sudo ufw default deny incoming

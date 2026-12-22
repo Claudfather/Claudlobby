@@ -62,7 +62,7 @@ This ensures user-level services start after a reboot/power loss without anyone 
 
 If you already had the GUI Tailscale app installed, **uninstall it first** — it's sandboxed by Apple and can't run the Tailscale SSH server. The brew CLI version is what you want for headless.
 
-> **Keep the app if you will connect to this Mac from the website.** That connection uses macOS Remote Login and asks `/Applications/Tailscale.app/Contents/MacOS/Tailscale` who is calling. The brew and Tailscale SSH route in this guide is for terminal access.
+> **If you will connect to this Mac from the website, keep the app: skip the commands below and Phase 4**, and keep the app installed and signed in, with Remote Login on (1.1). That connection asks `/Applications/Tailscale.app/Contents/MacOS/Tailscale` who is calling. The brew and Tailscale SSH route in this guide is for terminal access.
 
 ```bash
 # stop and remove any existing GUI app first
