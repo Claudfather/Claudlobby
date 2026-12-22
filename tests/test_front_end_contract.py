@@ -684,6 +684,9 @@ def replacement(replacing, profile, monkeypatch):  # noqa: F811
     lead = link.access.root.parent / f"with-a-team/{FLEET}/runtime/bots/lead"
     monkeypatch.setattr("claudlobby.plane.sampler.discover_bot_dirs", lambda root: [(FLEET, "lead", lead)])
     monkeypatch.setenv("HOME", str(link.access.root.parent / "a-home"))
+    # An approval names the home it was given for.
+    link.scope = provider_signin.approved_scope(link.program, link.access.root, link.scope["account_directory"])
+    link.approval = link.engine.signin.link.write(link.scope, replaces=True)
     (lead / "data").mkdir(parents=True)
     (lead / "bot.conf").write_text("BOT_SERVICE=com.example.lead\n")
     (lead / "data/.signed-out").write_text(f"{NOW - 3600}\n")
