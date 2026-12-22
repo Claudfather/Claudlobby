@@ -667,7 +667,7 @@ To arm one canary bot, write the host's list and check it with `python3 "$CLAUDL
 
 ### `bots.<name>.mcp_direct_launch` / `fleet.defaults.mcp_direct_launch` (retired)
 
-This key does nothing now (#3399). Every bot's local MCP servers start through the connector launcher, which runs an exactly pinned `npx` server from the copy `host cache warm` installs under `$CLAUDLOBBY_ROOT/state/mcp/npm/<name>@<version>/`, whichever bot runs it. A fleet file that still sets the key loads, and `config validate` reports it as `retired-key`. Remove it.
+This key does nothing now (#3399). Every bot's local MCP servers start through the connector launcher, which runs an exactly pinned `npx` server, or a dated exact `uvx` pin, from the copy `host cache warm` installs under `$CLAUDLOBBY_ROOT/state/mcp/` (for its fragment's `_resolve_as_of` date when it has one), whichever bot runs it. A fleet file that still sets the key loads, and `config validate` reports it as `retired-key`. Remove it.
 
 How a server starts, what the launcher checks first, and what it reports are in [`library/mcp/README.md`](../library/mcp/README.md#how-a-local-server-starts).
 

@@ -16,6 +16,8 @@ Pins the plan's contracts:
 - The respawn pause throttles a crash loop (observed via elapsed time).
 - #3399, 1a: no path starts the server on GITHUB_PAT. A failed App login
   waits, names the fix once, and never hands the decoy to the child.
+- #3399, 1e: the child is exactly the command the connector launcher hands
+  the wrapper (the dated copy, or npx as of the date); with none, it says so.
 """
 
 import os
@@ -28,6 +30,10 @@ from tests.conftest import _write_exec, booby_trap_git, constructed_env
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WRAPPER = REPO_ROOT / "claudlobby/_runtime_scripts" / "github-app-mcp-wrapper.py"
+
+#: The server command the connector launcher hands the wrapper (#3399, 1e):
+#: here its dated fall back to npx, which the stub on PATH stands in for.
+SERVER = ["npx", "--before=2026-05-09T23:59:59Z", "-y", "@modelcontextprotocol/server-github@2025.4.8"]
 
 
 def _stub_mint(bindir: Path) -> Path:
@@ -71,6 +77,7 @@ def _stub_npx(bindir: Path, behavior: str = "sleep") -> None:
         f"""#!/bin/bash
 printf '%s\\n' "${{GITHUB_PAT:-}}" >> "$STUB_DIR/child-pat.log"
 printf '%s\\n' "$GITHUB_PERSONAL_ACCESS_TOKEN" >> "$STUB_DIR/spawns.log"
+printf '%s\\n' "$*" >> "$STUB_DIR/argv.log"
 case "{behavior}" in
   sleep) printf '%s\\n' "$$" >> "$STUB_DIR/pids.log"; exec sleep 300 ;;
   exit0) exit 0 ;;
@@ -133,7 +140,7 @@ def _wait_for(predicate, timeout=10.0):
 
 def _start(env):
     return subprocess.Popen(
-        ["python3", str(WRAPPER)],
+        ["python3", str(WRAPPER), *SERVER],
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
@@ -157,12 +164,27 @@ class TestOneShot:
         _stub_npx(tmp_path, behavior="exit3")
         env = _env(tmp_path, mint, GITHUB_MCP_ONE_SHOT="1", GITHUB_PAT="ghp_DECOYOWNERTOKEN")
         r = subprocess.run(
-            ["python3", str(WRAPPER)], env=env, capture_output=True, text=True, timeout=30
+            ["python3", str(WRAPPER), *SERVER], env=env, capture_output=True, text=True, timeout=30
         )
         # execvp replaces the wrapper: the child's exit code IS the result.
         assert r.returncode == 3
         assert _spawns(tmp_path) == ["ghs_MINT1"]
         assert _child_pats(tmp_path) == [""], "GITHUB_PAT reached the server"
+        # #3399, 1e: exactly the command the launcher resolved, nothing of its own.
+        assert _log_lines(tmp_path, "argv.log") == [" ".join(SERVER[1:])]
+
+    def test_with_no_server_command_it_says_so_and_mints_nothing(self, tmp_path):
+        """An entry composed before 1e starts the wrapper with no command: it
+        no longer knows a package, so it says what to do instead of guessing."""
+        mint = _stub_mint(tmp_path)
+        _stub_npx(tmp_path)
+        env = _env(tmp_path, mint, GITHUB_MCP_ONE_SHOT="1")
+        r = subprocess.run(
+            ["python3", str(WRAPPER)], env=env, capture_output=True, text=True, timeout=30
+        )
+        assert r.returncode == 2
+        assert "no server command" in r.stderr and "_wrapper" in r.stderr
+        assert _mints(tmp_path) == 0 and _spawns(tmp_path) == []
 
 
 class TestRefreshLoop:

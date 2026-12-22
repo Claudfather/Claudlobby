@@ -653,6 +653,26 @@ else
     debounce_clear "$state_dir" "$fleet" alert_target_refused
 fi
 
+# --- a daily reload that never ends -------------------------------------------
+# reload-fleet.sh records the step it is in. One still running and a day in the
+# same step has missed its next run: a timer starts no second copy of a job that
+# is running, so the job cannot say so itself. Raised once, then daily.
+_reload_stuck_page() { emit_failure_alert "$BOTS_DIR" "reload_failed" "$1"; }
+_reload_stuck=""
+for _rs_f in "$CLAUDLOBBY_ROOT/state/reload-fleet.inflight/$fleet".*[0-9]; do
+    [ "${_rs_f%.*}" = "$CLAUDLOBBY_ROOT/state/reload-fleet.inflight/$fleet" ] || continue  # not a longer name
+    [ -n "$(find "$_rs_f" -mtime +0 2>/dev/null || true)" ] || continue
+    case "$(ps -o args= -p "${_rs_f##*.}" 2>/dev/null || true)" in
+        *reload-fleet*) _reload_stuck="the daily reload (pid ${_rs_f##*.}) has been at one step for over a day: $(sed -n 's/^step=//p' "$_rs_f" 2>/dev/null || true). No daily reload of ${fleet} starts until it ends" ;;
+    esac
+done
+if [ -n "$_reload_stuck" ]; then
+    unset CLAUDLOBBY_JOB_FD
+    debounce_notify "$state_dir" "$fleet" reload_stuck _reload_stuck_page "$_reload_stuck" "" 86400 || true
+else
+    debounce_clear "$state_dir" "$fleet" reload_stuck
+fi
+
 # --- keepalive_silent (#2862): who keepalive has stopped watching ------------
 # Check 5 calls this for every bot. A live, supervised bot (unit installed, not
 # stopped, session up: one keepalive-all ticks) whose data/.observed is older
