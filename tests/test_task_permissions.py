@@ -460,6 +460,15 @@ def test_list_waiting_permissions_skips_a_request_it_cannot_prove(estate):
     assert [item[0] for item in items] == [proven] and more is False and unread is False
 
 
+def test_a_request_whose_reference_is_not_text_does_not_cost_the_others_their_answer(estate):
+    ctx, conn, worker, human, task = _setup(estate)
+    options = dict(root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid, limit=20)
+    odd, proven = _request(worker, task), _request(worker, task)
+    conn.execute("UPDATE events SET source_ref=? WHERE event_id=?", (b"\xff", odd.request_event_id))
+    items, more, unread = permissions.list_waiting_permissions(conn, **options)
+    assert [item[0] for item in items] == [proven] and more is False and unread is True
+
+
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000 file")
 def test_list_waiting_permissions_says_when_it_could_not_read_one(estate):
     """The rest of the list still comes, whether the proof is damaged or cannot be opened."""
@@ -480,21 +489,37 @@ def test_list_waiting_permissions_says_when_it_could_not_read_one(estate):
     assert listed() == ([proven], False, True)
 
 
-def test_the_scan_is_bounded_like_the_task_list(estate, monkeypatch):
+def test_a_list_walks_the_records_the_same_few_times_however_many_requests_there_are(estate):
+    """Nothing indexes the records by request, so a walk for each request would take longer than a read may on
+    a computer with a long record."""
     ctx, conn, worker, human, task = _setup(estate)
-    _request(worker, task)
-    seen = []
-    real = conn.execute
+    options = dict(root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
+    asked = []
 
     class Spy:
         def __getattr__(self, name):
             return getattr(conn, name)
 
         def execute(self, sql, params=()):
-            seen.append(sql)
-            return real(sql, params)
-    permissions.list_waiting_permissions(Spy(), limit=20, root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
-    assert any("LIMIT 1001" in sql for sql in seen)
+            asked.append((sql, params))
+            return conn.execute(sql, params)
+
+    def walks(read):
+        """The reads of the events table that seek neither one event nor the few requests."""
+        asked.clear()
+        read()
+        assert any("LIMIT 1001" in sql for sql, _params in asked)
+        plans = [conn.execute("EXPLAIN QUERY PLAN " + sql, params).fetchall() for sql, params in asked
+                 if sql.startswith("SELECT") and "FROM events" in sql]
+        return sum(not any("event_id=?" in row[-1] or "idx_events_permission_requests" in row[-1] for row in plan)
+                   for plan in plans)
+    waiting = lambda: permissions.list_waiting_permissions(Spy(), limit=20, **options)  # noqa: E731
+    of_task = lambda: permissions.list_task_permissions(Spy(), task.task_id, **options)  # noqa: E731
+    _request(worker, task)
+    one = walks(waiting), walks(of_task)
+    for _ in range(4):
+        _decision(human, _request(worker, task))
+    assert (walks(waiting), walks(of_task)) == one and one[0] == 1
 
 
 def test_older_requests_are_looked_at_once_and_only_for_one_with_no_answer(estate, monkeypatch):

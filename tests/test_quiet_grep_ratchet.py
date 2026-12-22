@@ -29,6 +29,7 @@ fences growth, it does not judge whether a given writer can outlast the pipe.
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -93,7 +94,9 @@ def _current_counts(root: Path = REPO_DIR) -> dict[str, int]:
         base = root / top
         if not base.is_dir():
             continue
-        for path in sorted(base.rglob("*")):
+        # os.walk passes over a directory that vanishes under it: other tests
+        # make and remove their own under tests/, and may run beside this one.
+        for path in sorted(Path(where, name) for where, _, names in os.walk(base) for name in names):
             rel_parts = path.relative_to(root).parts
             if any(part.startswith(".") or part in SKIP_PARTS for part in rel_parts):
                 continue
