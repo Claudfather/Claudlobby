@@ -929,7 +929,8 @@ def test_projects_read_needs_the_session_alone_and_answers_exact_keys(setup_http
         answer=post(client,'projects',token)
         assert answer.status_code==200,answer.text
         body=answer.json()
-        assert set(body)=={'version','teams','local','more'} and body['version']==1 and body['more'] is False
+        assert set(body)=={'version','teams','local','more','unread'} and body['version']==1 and body['more'] is False
+        assert body['unread']==[]
         (team,)=body['teams']
         assert set(team)==TEAM_KEYS and all(set(project)==PROJECT_KEYS for project in team['projects'])
         assert [project['name'] for project in team['projects']]==['shop','site'] and body['local'][0]['teams']==['web-app']

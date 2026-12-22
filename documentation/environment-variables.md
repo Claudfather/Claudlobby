@@ -5,7 +5,7 @@ The compositor writes environment variables to each bot's `bot.conf`. These are 
 ## The env contract: names in git, values in `.env`
 
 **An env var NAME is a contract and belongs in git. Only its VALUE is a secret and belongs in the
-gitignored `.env`.**
+gitignored `.env`.** [The line a value is saved as](env-file-grammar.md) has one form.
 
 This is the rule for every declaration surface in the shared package — `library/mcp/*.json`
 (`${GITHUB_PAT}`, `${NOTION_TOKEN}`), `library/tools/<name>/tool.yaml` (`env: [SIMPLEFIN_ACCESS_URL]`),

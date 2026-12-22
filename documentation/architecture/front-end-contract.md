@@ -192,7 +192,7 @@ digits, `source_revision` 40 or 64, and `bot` is a small letter and then up to 3
 | --- | --- | --- | --- |
 | `state` | `{}` | `requests_waiting` stops at 99, and is null when it can't be counted | none; `host status` comes nearest, for the computer alone |
 | `requests` | `{}` | 20, newest first, then `more`; `unread` names the teams not read in full, and is null when the computer can't tell for any team | `task permission list`, one team at a time |
-| `projects` | `{}` | 20 a team, then the team's own `more`; 50 repositories; 2 seconds of looking in all, 1 for each look, after which a copy reads `unknown`; the last `more` is about the repositories only | none; `project list` comes nearest, without copies or repositories |
+| `projects` | `{}` | 20 a team, then the team's own `more`; 50 repositories; 2 seconds of looking in all, 1 for each look, after which a copy reads `unknown`; the last `more` is about the repositories only; `unread` names the teams that couldn't be read | none; `project list` comes nearest, without copies or repositories |
 | `team` | `{}` | only before a team is started, and before an older guided setup has a plan | none |
 | `instructions` | `bot` | as `team`; 256 KiB for the whole answer, else `too_long: true` | none |
 | `signin-begin`, `signin-status`, `signin-cancel` | `generation`, `attempt_id` | the first try within 15 minutes of the link run's yes, later ones while 50 seconds of its 25 minutes are left; 10 tries, one at a time, 10 minutes each | none |
@@ -333,13 +333,13 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `provider.state`, `provider.link` | `linked`, `not_linked`, `signed_out` (a sign-in is saved and Claude refused it: offer a new one), *`unknown`* (the settings file is there and can't be read: say you can't tell); `available`, `not_here` |
 | `provider.signin.phase` | `approved` (no try yet, and `state` is null), `waiting`, `ended`; there is no `signin` without a link approval |
 | a sign-in's `state` | `starting`, `waiting`, `connected`, `cancelled`, *`needs_attention`*, *`unknown`* |
-| a sign-in's `reason` | null, `effect_uncertain`, *`timeout`*, *`interrupted`*, *`service_stopped`*, *`provider_failed`*, *`child_quiet_unproven`*, *`credential_already_present`*, *`storage_uncertain`*, *`new_signin_refused`* (Claude turned the new sign-in down, and the old one stays), *`new_signin_untested`* (no answer from Claude, and the old one stays), and more for a computer that isn't as it should be: word those by `state` |
+| a sign-in's `reason` | null, `effect_uncertain`, *`timeout`*, *`interrupted`*, *`service_stopped`*, *`provider_failed`*, *`child_quiet_unproven`*, *`credential_already_present`*, *`environment_link`* (`.env` is a link, or one file under two names: make it a file of its own), *`environment_changed`* (it changed while the sign-in was being saved, and nothing was saved), *`environment_format`* (it holds a line that can't be read), *`new_signin_refused`* (Claude turned the new sign-in down, and the old one stays), *`new_signin_untested`* (no answer from Claude, and the old one stays), and more for a computer that isn't as it should be: word those by `state` |
 | `team.state` in `setup/state` | `none`, `launch_unfinished` (a team is being set up, or that stopped before its end or can't be read), *`approved`* (the older guided setup only). A project change doesn't alter it. |
 | `team.state` in `setup/team` | `not_started`; `team` is null once a team is being started, or an older guided setup has a plan |
 | `team.start.state` | `none`, `planning`, `planned`, `launching`, `goal_unsent`, `unfinished`, `running`, `failed`, `unknown` (it can't be read) |
 | `team.start.live` | `up`, `down` (also for a team stopped on purpose), *`sampling`*, *`unknown`* |
 | `team.start.goal.state` | `sent`, `none`, *`not_sent`*, *`unknown`*; the last two carry a `reason` |
-| a project change's `state` | `none` (null in `setup/state`), `changing`, `done`, *`failed`*, *`refused`*; `unknown` in `setup/state` only, when it can't be read |
+| a project change's `state` | `none` (null in `setup/state`), `changing`, `done`, *`failed`*, *`refused`*, *`unknown`* (it can't be read) |
 | a project's `copies` | `made`, `missing`, `other`, `waiting` (a change is still making it), *`unknown`* |
 | a team's `editable` | null, *`bot_projects`*, *`not_a_project_team`*, *`team_file_edited`*: why its projects can't be changed here |
 | a project's `why` | null, `github_project`, *`project_has_bar`*: why it can't be taken off here |
@@ -368,10 +368,9 @@ Nothing here was changed. Each is worth a decision before a screen depends on it
 9. **Approvals are uneven on task cards.** On a card in `tasks`, `permission_pending` is missing, not 0, when there was never a request (`tasks/ID` always has it), and `attention_since` is null when only an approval waits.
 10. **Raw JSON in text fields.** A report's `body`, an event's `detail` and a search `snip` of a report. `body_words` is the readable one.
 11. **A team that is starting looks broken, then refused.** `context` answers 503 and then 403 `denied` until the start allows messages. The 409 `messages_pending`, made for this moment, is only given after the older guided setup.
-12. **`projects` leaves out a team it can't read without a word,** and a change it can't read is `none` there, though `setup/state` says `unknown`.
-13. **`message` differs from the other two.** Its `context` refuses a `kind`, and its times may lack a time zone.
-14. **A `stream` opened with no cursor while the records can't be read** starts from the first record ever written, not from now.
-15. **A failed start gives advice the website can't follow.** Its `line` says "finish it with Update this computer". The website's update run goes on with updates only, and answers `finishing`. `host update continue` on the computer works.
+12. **`message` differs from the other two.** Its `context` refuses a `kind`, and its times may lack a time zone.
+13. **A `stream` opened with no cursor while the records can't be read** starts from the first record ever written, not from now.
+14. **A failed start gives advice the website can't follow.** Its `line` says "finish it with Update this computer". The website's update run goes on with updates only, and answers `finishing`. `host update continue` on the computer works.
 
 ### Out of date in Connected read sessions
 

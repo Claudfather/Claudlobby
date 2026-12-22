@@ -127,8 +127,10 @@ with it, and only after an answer does the new `.env` take the old one's place,
 in one step. When Claude turns the new one down the sign-in ends as
 `needs_attention` with `new_signin_refused`; with no answer either way (offline,
 overloaded, an account at its limit) it is `new_signin_untested`. Those, a no, a
-cancel and a timeout leave the saved one; `storage_uncertain` or `interrupted`
-can come after the swap. Bots that are running keep the sign-in they started
+cancel and a timeout leave the saved one, and so does a `.env` that can't take
+the new one: `environment_link` (it is a link, or one file under two names) or
+`environment_changed` (it changed meanwhile). `interrupted` can come after the
+swap. Bots that are running keep the sign-in they started
 with, at work or not. A second replacement, or one during an update, is refused
 as any sign-in is. A computer that does not know
 the word answers `invalid_request`; it needs an update first.

@@ -153,6 +153,7 @@ def _pulse_roster(paths, prefix, base, *, name, missing_units):
 def _env_tiers(paths, base, fleet):
     """Seed a host-only placeholder, a guarded stub and an explicit empty override (#1226)."""
     from .composer import scaffold_env_files
+    from .dotenv import set_key
 
     home = base / "home"
     if Path.home() != home:
@@ -160,17 +161,18 @@ def _env_tiers(paths, base, fleet):
     worker = paths.bot_runtime("worker")
     worker.mkdir(parents=True, exist_ok=True)
     for tier, directory in (("host", home), ("root", paths.root), ("fleet", paths.fleet_dir), ("bot", worker)):
-        with (directory / ".env").open("x") as output:
-            print(f"export CANARY_TIER_{tier.upper()}={tier}", file=output)
-            print(f"export CANARY_TIER_CONTEST={tier}", file=output)
-            if tier == "host":
-                print("export CANARY_TIER_GUARDED=host\nexport CANARY_TIER_BLANK=host", file=output)
-                print(f"export GITHUB_PAT={HOST_PLACEHOLDER}", file=output)
-            if tier == "fleet":
-                print("export CANARY_TIER_GUARDED=", file=output)
+        env = directory / ".env"
+        env.touch(mode=0o600, exist_ok=False)
+        set_key(env, f"CANARY_TIER_{tier.upper()}", tier)
+        set_key(env, "CANARY_TIER_CONTEST", tier)
+        if tier == "host":
+            set_key(env, "CANARY_TIER_GUARDED", "host")
+            set_key(env, "CANARY_TIER_BLANK", "host")
+            set_key(env, "GITHUB_PAT", HOST_PLACEHOLDER)
+        if tier == "fleet":
+            set_key(env, "CANARY_TIER_GUARDED", "")
     scaffold_env_files(fleet, paths)
-    with (paths.fleet_dir / ".env").open("a") as output:
-        print("export CANARY_TIER_BLANK=", file=output)
+    set_key(paths.fleet_dir / ".env", "CANARY_TIER_BLANK", "")
     # Check the compositor's bytes here. Public explain deliberately omits
     # values, and the scenario independently checks what the worker received.
     resolved = paths.env_resolved("worker")

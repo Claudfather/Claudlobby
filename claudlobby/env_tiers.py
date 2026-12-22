@@ -220,15 +220,23 @@ def _fleet_name_for(paths: Paths) -> str:
     return paths.fleet_name or ""
 
 
+class Cascade(dict):
+    """What `cascade` returns: each name's `Resolution`, and ``files``, every
+    level file there is, one that sets no name or cannot be read included."""
+
+    files: tuple[Path, ...] = ()
+
+
 def cascade(tiers: list[EnvTier]) -> dict[str, Resolution]:
     """Merge the tiers the way the shell does: later assignment wins.
 
     Empty values are assignments and they win. See the module docstring.
     """
-    winner: dict[str, Resolution] = {}
+    winner = Cascade()
     for tier in tiers:
         if not tier.exists or tier.path is None:
             continue
+        winner.files += (tier.path,)
         try:
             parsed = dotenv.read(tier.path)
         except (OSError, UnicodeDecodeError):

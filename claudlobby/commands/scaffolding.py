@@ -18,9 +18,10 @@ def cmd_new_bot(args):
     import yaml
     from ..command_result import CommandFailure, CommandOutput
     from ..context import generated_selectors, load_context, resolve_paths
-    from ..newbot import (FleetYamlEditError, NewBotInputs, env_text_with_token,
-                          insert_bot_stanza, interactive_collect, materialize_voice,
-                          render_stanza, token_env_refusal)
+    from ..dotenv import set_key
+    from ..newbot import (FleetYamlEditError, NewBotInputs, insert_bot_stanza,
+                          interactive_collect, materialize_voice, render_stanza,
+                          token_env_refusal)
     from ..paths import InvalidPathSelector
     from .setup import _write_config
 
@@ -103,11 +104,10 @@ def cmd_new_bot(args):
             if legacy.exists() or legacy.is_symlink():
                 raise CommandFailure("conflict", "fleet voice source already exists at the old voices/ path")
         if inp.telegram_token:
+            set_key(paths.env_file, inp.token_env, inp.telegram_token, check_only=True)
             paths.assert_writable(paths.env_file)
             if paths.env_file.resolve() != paths.env_file:
                 raise CommandFailure("conflict", "fleet token tier is redirected")
-            if paths.env_file.exists() and not paths.env_file.is_file():
-                raise CommandFailure("conflict", "fleet token tier is not a regular file")
         stanza = render_stanza(inp)
         new_text = insert_bot_stanza(paths.fleet_yaml, stanza, team=inp.team)
         yaml.safe_load(new_text)
@@ -133,11 +133,7 @@ def cmd_new_bot(args):
         # or a crash never meets a truncated file, and the token never reaches a file
         # another account can read, even through a descriptor opened earlier.
         if inp.telegram_token:
-            existing = (paths.env_file.read_text(encoding="utf-8", errors="surrogateescape")
-                        if paths.env_file.is_file() else "")
-            _write_config(paths.env_file, env_text_with_token(
-                existing, inp.token_env, inp.telegram_token).encode("utf-8", "surrogateescape"),
-                replace=True, prefix=".env.tmp-")
+            set_key(paths.env_file, inp.token_env, inp.telegram_token)
         _write_config(paths.fleet_yaml, new_text.encode("utf-8"), replace=True)
     except OSError as exc:
         raise CommandFailure("unavailable", "bot source write did not complete; inspect authored files") from exc

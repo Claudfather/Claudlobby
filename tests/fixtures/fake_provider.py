@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import key_checks as kc
+from claudlobby import env_tiers, key_checks as kc
 from claudlobby.config import BotConfig, FleetConfig, TelegramConfig
 from tests.fixtures.provider_status import PAGES
 
@@ -148,6 +148,8 @@ class Estate:
         self.bots: dict[str, BotConfig] = {}
         self.needs: dict[str, list] = {}
         self.levels: dict[str, dict[str, tuple[str, str]]] = {}
+        #: Levels read from a real .env file, as ``sourced`` writes it.
+        self.files: dict[str, dict] = {}
         self.chat = None
         self.pulse = None
         self.table = None
@@ -165,7 +167,20 @@ class Estate:
         directory.mkdir(parents=True, exist_ok=True)
         (directory / ".env").write_text(f"TELEGRAM_BOT_TOKEN={token}\n")
 
+    def sourced(self, bot_id: str, text: str) -> Path:
+        """Give ``bot_id`` one .env level holding ``text``, read as
+        ``env_tiers`` reads it: each value with the file it came from."""
+        env = self.home / f"{bot_id}.env"
+        env.write_text(text)
+        self.sourced_file(bot_id, env)
+        return env
+
+    def sourced_file(self, bot_id: str, env: Path) -> None:
+        self.files[bot_id] = env_tiers.cascade([env_tiers.EnvTier("fleet", env, "present")])
+
     def resolve(self, paths, *, bot_name, fleet_name):
+        if bot_name in self.files:
+            return self.files[bot_name]
         return {name: SimpleNamespace(name=name, value=value, tier=tier)
                 for name, (value, tier) in self.levels[bot_name].items()}
 

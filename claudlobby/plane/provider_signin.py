@@ -35,6 +35,8 @@ import time
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
+from ..command_result import CommandFailure
+from ..dotenv import set_key
 from .owner_access import AccessDenied, AccessUnavailable
 
 # Only this inspected public native artifact is supported. A version string is
@@ -66,12 +68,15 @@ MAX_ATTEMPTS = 10
 # delivered the CLI never had what it needs to mint one. cancelled/effect_uncertain
 # (Cancel, or a conversation that drained) has the same proof: with no code delivered
 # no token can exist, and the worker reaped its child before writing it; a cancel
-# after a code has code_delivered 1. Every other ending keeps the single attempt:
+# after a code has code_delivered 1. cancelled/service_stopped is that same ending when the
+# process running the sign-in was told to stop, as when the tab that began it over SSH
+# closes: the worker reaped its child and wrote the row itself. Every other ending keeps the single attempt:
 # provider_failed and the output refusals would recur; changed files and
-# credential_already_present need the computer; storage_uncertain and environment_*
+# credential_already_present need the computer; environment_*
 # can follow a minted token; boundary_or_process_failure names no cause; unknown
 # (child_quiet_unproven, interrupted) cannot rule out a live child.
-RETRYABLE = frozenset({("needs_attention", "timeout"), ("cancelled", "effect_uncertain")})
+RETRYABLE = frozenset({("needs_attention", "timeout"), ("cancelled", "effect_uncertain"),
+                       ("cancelled", "service_stopped")})
 # A code is taken only while at least this many seconds of the attempt remain, so a
 # late code cannot be cut off mid-exchange by the timeout (a token the provider may
 # have minted but this host never stored); the reported expires_at is that cutoff. An
@@ -406,8 +411,15 @@ def _environment_format(text, *, replaces=False):
         if match[1] == "CLAUDE_CODE_OAUTH_TOKEN" and not replaces: raise SigninRefused("credential_already_present")
 
 
+def _refuse_link(env):
+    """A link, or one file under two names, may be shared: saving would split it, so a person has to look."""
+    info=env.lstat()
+    if stat.S_ISLNK(info.st_mode) or stat.S_ISREG(info.st_mode) and info.st_nlink>1: raise SigninRefused("environment_link")
+
+
 def environment_ready(root, *, replaces=False):
     """Can the sign-in write ``.env``? A saved sign-in line refuses, unless the approval says it is replaced."""
+    _refuse_link(root/".env")
     fd,before=_open_file(root/".env")
     try:
         raw=os.read(fd,65537)
@@ -467,35 +479,6 @@ def environment_linked(root):
     return saved_signin(root)=="linked"
 
 
-_SAVED_SIGNIN = re.compile(r"(?:export )?CLAUDE_CODE_OAUTH_TOKEN=")
-NEW_ENVIRONMENT = ".env.claude-signin"  # a replacing sign-in's new .env, until it takes the old one's name
-
-
-def _replace_environment(parent, text, line, unchanged):
-    """Swap ``.env`` for a copy with ``line`` as its only sign-in, in one rename: a reader, or a crash,
-    finds the whole old file or the whole new one. The caller holds the old file's lock."""
-    kept = "".join(part for part in re.split(r"(?<=\n)", text) if not _SAVED_SIGNIN.match(part))  # bash's lines
-    data = (kept + ("" if not kept or kept.endswith("\n") else "\n") + line).encode("utf-8")
-    try: os.unlink(NEW_ENVIRONMENT, dir_fd=parent)  # left by a crash; the lock means nobody is writing it
-    except FileNotFoundError: pass
-    fd = os.open(NEW_ENVIRONMENT, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=parent)
-    try:
-        try:
-            os.fchmod(fd, 0o600)
-            if os.write(fd, data) != len(data): raise SigninRefused("storage_uncertain")
-            os.fsync(fd)
-            unchanged()  # last, so a change made while this wrote is never overwritten
-            os.rename(NEW_ENVIRONMENT, ".env", src_dir_fd=parent, dst_dir_fd=parent)
-        except BaseException:
-            os.unlink(NEW_ENVIRONMENT, dir_fd=parent)  # it holds a sign-in; the old .env was not touched
-            raise
-        try: os.fsync(parent)
-        except OSError: raise SigninRefused("storage_uncertain") from None
-        if _node(os.fstat(fd)) != _node(os.stat(".env", dir_fd=parent, follow_symlinks=False)):
-            raise SigninRefused("storage_uncertain")
-    finally: os.close(fd)
-
-
 # One short question asked with a replacing sign-in before it is saved, in a folder of its own: no
 # tools, connectors, history or settings of this account take part. Settings an administrator made
 # for the whole computer may still apply, as they do for every bot on it.
@@ -517,52 +500,23 @@ def trial_refusal(code, output):
 
 
 def store_token(root, token, admit, *, replaces=False):
-    """Append exactly one literal token, preserving private routing bytes/inode.
+    """Save the sign-in as the one line that holds it in ``.env``; every other line keeps its bytes and order.
 
-    ``replaces``: the approval was for a new sign-in in place of the saved one, which stays in
-    ``.env`` until this one is written whole; every other line keeps its bytes and order."""
+    ``dotenv.set_key`` writes it in one step: a reader, or a crash, finds the whole old file or the whole new
+    one. ``admit`` is asked last, under that file's lock. ``replaces``: the approval was for a new sign-in in
+    place of the saved one; without it a saved one refuses."""
     if not _TOKEN.fullmatch(token): raise SigninRefused("unsupported_output", refusal_detail("token shape"))
-    _private_directory(root)
-    parent = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    fd = None
-    directory_before=os.fstat(parent)
-    directory_binding=lambda i:(i.st_dev,i.st_ino,i.st_uid,stat.S_IMODE(i.st_mode))
-    try:
-        fd = os.open(".env", os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=parent)
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        before = os.fstat(fd)
-        if (not stat.S_ISREG(before.st_mode) or before.st_uid != os.getuid() or before.st_nlink != 1
-                or stat.S_IMODE(before.st_mode) != 0o600 or before.st_size > 65536
-                or _node(before) != _node(os.stat(".env", dir_fd=parent, follow_symlinks=False))):
-            raise SigninRefused("environment_changed")
-        raw = os.read(fd, 65537)
-        try: text = raw.decode("utf-8")
-        except UnicodeError: raise SigninRefused("environment_format") from None
-        _environment_format(text, replaces=replaces)
+    env = root/".env"
+    def last_check():
+        _private_directory(root)
+        environment_ready(root, replaces=replaces)
         admit()
-        def unchanged():
-            if _node(before) != _node(os.fstat(fd)) or _node(before) != _node(os.stat(".env", dir_fd=parent, follow_symlinks=False)) or directory_binding(directory_before)!=directory_binding(root.lstat()) or directory_binding(directory_before)!=directory_binding(os.fstat(parent)):
-                raise SigninRefused("environment_changed")
-        unchanged()
-        line = "export CLAUDE_CODE_OAUTH_TOKEN='" + token + "'\n"
-        if replaces:
-            _replace_environment(parent, text, line, unchanged)
-            return
-        addition = ("" if not raw or raw.endswith(b"\n") else "\n") + line
-        os.lseek(fd, 0, os.SEEK_END)
-        data = addition.encode("ascii")
-        if os.write(fd, data) != len(data): raise SigninRefused("storage_uncertain")
-        os.fsync(fd)
-        after = os.fstat(fd)
-        if (_node(after) != _node(os.stat(".env", dir_fd=parent, follow_symlinks=False))
-                or (after.st_dev,after.st_ino,after.st_uid,stat.S_IMODE(after.st_mode),after.st_nlink) != (before.st_dev,before.st_ino,before.st_uid,0o600,1)
-                or after.st_size != len(raw)+len(data)
-                or directory_binding(directory_before)!=directory_binding(root.lstat())
-                or directory_binding(directory_before)!=directory_binding(os.fstat(parent))):
-            raise SigninRefused("storage_uncertain")
-    finally:
-        if fd is not None: os.close(fd)
-        os.close(parent)
+    _private_directory(root)
+    environment_ready(root, replaces=replaces)  # a file that is missing or refused gets no lock file beside it
+    try: set_key(env, "CLAUDE_CODE_OAUTH_TOKEN", token, last_check=last_check)
+    except CommandFailure:
+        _refuse_link(env)
+        raise SigninRefused("environment_changed") from None  # its words can name a path
 
 
 ATTEMPT_DIRECTORY = "claude-signin-"  # + attempt ID, under staging(root)
@@ -1108,8 +1062,7 @@ class ProviderSignin:
                         if lease is None:
                             raise AccessDenied("signin_unconfirmed" if current is not None and current['state'] in _TERMINAL
                                                else "signin_original_attempt_required")
-                        # A crash can leave a new sign-in here; with the lease held, nobody is writing one.
-                        (self.store.access.root/NEW_ENVIRONMENT).unlink(missing_ok=True)
+                        # A crash can leave these; with the lease held, nobody is using one.
                         for left in staging(self.store.access.root).glob(_TRIAL_FOLDER+"*"): shutil.rmtree(left,ignore_errors=True)
                     if current is not None:
                         conn.execute("UPDATE setup_provider SET retired=1 WHERE attempt_id=?", (current['attempt_id'],))
