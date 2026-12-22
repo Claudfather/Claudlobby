@@ -159,7 +159,8 @@ def test_a_log_from_earlier_in_the_spawn_second_is_a_previous_sessions(home, bot
     spawn = bot / "data" / ".spawn"
     spawn.touch()
     second = int(time.time()) - 60
-    os.utime(spawn, ns=(second * 10**9 + 625_999_999,) * 2)
+    # Whole microseconds on purpose: a Rust stat can print the last nanoseconds of a millisecond as the next one.
+    os.utime(spawn, ns=(second * 10**9 + 625_999_000,) * 2)
     write_log(home, bot, capture("registered"), epoch=second + 0.5)
     rc, why = _log(home, bot)
     assert rc == 1 and why.startswith(f"no channel MCP log in {log_dir(home, bot)} from the session started at ")

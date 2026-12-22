@@ -4883,8 +4883,9 @@ stat_mtime() {
 }
 
 stat_mtime_ms() {
-    # Print file modification time as epoch seconds with three decimals, cut and
-    # never rounded, as a JavaScript timestamp is (1766402700.625)
+    # Print file modification time as epoch seconds with three decimals, cut to
+    # the millisecond as a JavaScript timestamp is (1766402700.625). A Rust stat
+    # can print the last nanoseconds of a millisecond as the next one.
     local file="${1:?Usage: stat_mtime_ms <file>}"
     if [ "$_OS" = "Darwin" ]; then
         stat -f %.3Fm "$file"
