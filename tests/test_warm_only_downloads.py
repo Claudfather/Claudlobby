@@ -17,7 +17,7 @@ from unittest import mock
 
 import pytest
 
-from claudlobby import mcp_packages
+from claudlobby import mcp_direct, mcp_packages
 from claudlobby.commands.core import cmd_warm_cache
 from tests.conftest import (
     constructed_env,
@@ -189,3 +189,19 @@ def test_a_warm_downloads_what_the_cache_check_counts(fleet: Path, installers: S
     # shell-mcp's copy installed but cannot run, so it is counted in npx's cache.
     assert warm.stdout == ("check-npx-cache: no pinned copy missing; all 3 npx or uvx packages "
                            "resolvable (3 cached, 0 preinstalled) ✓\n")
+
+
+@pytest.mark.parametrize(("printed", "said"), [
+    (("npm error code E404", "npm error 404 Not Found - GET https://registry.npmjs.org/ghost-mcp",
+      "npm error 404 Note that you can also install from a tarball",
+      "npm error A complete log of this run can be found in: /x/debug-0.log"),
+     "npm error code E404; npm error 404 Not Found - GET https://registry.npmjs.org/ghost-mcp"),
+    (("Using CPython 3.12", "  x No solution found when resolving dependencies:",
+      "  `-> Because ghost was not found in the package registry, it cannot be used."),
+     "`-> Because ghost was not found in the package registry, it cannot be used."),
+    ((), "(no output)"),
+])
+def test_a_failed_download_says_why(printed, said):
+    script = "import sys; print(*sys.argv[1:], sep='\\n', file=sys.stderr); sys.exit(1)"
+    assert mcp_direct.download([sys.executable, "-c", script, *printed]) == (
+        "failed", f"{sys.executable} exited 1: {said}")

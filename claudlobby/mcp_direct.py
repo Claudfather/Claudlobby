@@ -163,9 +163,11 @@ def _run(argv: list[str], what: str, cwd: Path | None = None) -> str:
     except OSError as exc:
         return f"{what} could not run: {exc}"
     if proc.returncode != 0:
-        out = (proc.stderr or proc.stdout or "").strip().splitlines()
-        last = out[-1].strip() if out else "(no output)"
-        return f"{what} exited {proc.returncode}: {last}"
+        lines = [t for t in map(str.strip, (proc.stderr or proc.stdout or "").splitlines()) if t]
+        # npm says why in its first lines, and its last only names its log. uv ends with why.
+        npm = [t for t in lines if t.startswith(("npm error", "npm ERR!"))]
+        said = npm[:2] or lines[-1:]
+        return f"{what} exited {proc.returncode}: {'; '.join(said) or '(no output)'}"
     return ""
 
 
