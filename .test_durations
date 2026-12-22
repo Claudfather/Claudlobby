@@ -16303,5 +16303,5 @@
     "tests/test_workstreams_config.py::TestValidator::test_non_int_lease_days_errors": 0.0011,
     "tests/test_workstreams_config.py::TestValidator::test_unknown_key_warns": 0.0015,
     "tests/test_workstreams_config.py::TestValidator::test_valid_block_is_clean": 0.0008,
-    "tests/test_worktree_export.py::test_the_export_is_the_working_tree_not_head": 128.8632
+    "tests/test_worktree_export.py::test_the_export_is_the_working_tree_not_head": 0.029
 }

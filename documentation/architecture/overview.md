@@ -150,23 +150,28 @@ runtime/bots/<name>/
 ```
  1. Voice overlay              inserted after H1 (if voice: set)
  2. Expertise                  library/expertise/<name>.md (concatenated)
- 3. Fleet Mission              from fleet.yaml fleet.mission: field
+ 3. Fleet Mission              from fleet.yaml fleet.mission: field (plus the fleet.mission_file charter or pointer)
  4. Mission                    from fleet.yaml bots.<name>.mission: field
  5. Autonomous Runner          "Your Continuous Job" section (if bot.autonomous_runner: set)
  6. Scope                      from fleet.yaml scope: field
- 7. Shared Documentation       fleet-shared docs index (if shared_docs_path: set)
+ 7. Shared Documentation       Claudron vault guidance (if a vault is wired), else the fleet-shared docs index (if shared_docs_path: set)
  8. Model strategy             from fleet.yaml model_strategy: field
  9. Org structure              auto-generated from reports_to/manages
-10. Fleet roster               auto-generated for managers (from teams)
-11. Projects                   auto-generated for managers (from projects.yaml)
-12. Resources                  library/resources/<each>.md
-13. Integrations               library/integrations/<each>.md (auto-paired with mcp)
-14. Principles                 library/principles/<each>.md
-15. Permissions                library/permissions/<each>.md
-16. Protocols                  library/protocols/<each>.md
-17. Guardrails                 library/guardrails/<each>.md
-18. Lessons                    library/lessons/<each>.md
-19. Post-actions               library/post_actions/<each>.md
+10. System orientation         fixed, every bot
+11. Pasted-text dispatches     fixed, every bot
+12. Commands that need root    workers only
+13. Fleet roster               auto-generated for managers (from teams)
+14. Workstreams                the fleet manager only
+15. Projects                   auto-generated for managers (from projects.yaml, else derived from the bots)
+16. Resources                  library/resources/<each>.md
+17. Integrations               library/integrations/<each>.md (auto-paired with mcp)
+18. Principles                 library/principles/<each>.md
+19. Permissions                library/permissions/<each>.md
+20. Protocols                  library/protocols/<each>.md
+21. Guardrails                 library/guardrails/<each>.md
+22. Lessons                    library/lessons/<each>.md
+23. Post-actions               library/post_actions/<each>.md
+24. Fleet-ops guide            library/skills/fleet-ops, without its frontmatter
 ```
 
 Inspect the generated file to see the instructions the bot receives, then make any intended changes in the matching authored source.

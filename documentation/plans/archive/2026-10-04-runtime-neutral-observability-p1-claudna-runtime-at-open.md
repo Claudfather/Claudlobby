@@ -1,10 +1,10 @@
 ---
 title: "P1 — `agent_cli` at open, `claudna.session/2`, runtime-qualified provenance (clauDNA)"
 type: plan
-status: draft
+status: completed
 owner: chrisrogers37
 created: 2026-10-04
-updated: 2026-10-05
+updated: 2026-12-22
 epic: documentation/plans/2026-10-04-runtime-neutral-observability-plan.md
 spec: Claudfather/clauDNA documentation/specs/2026-09-28-session-store-design.md
 issue: "#2145"
@@ -12,6 +12,8 @@ repos: Claudfather/clauDNA
 ---
 
 # P1 — `agent_cli` at open, `claudna.session/2`, runtime-qualified provenance (clauDNA)
+
+> **Status, audited 2026-12-22: ✅ COMPLETE.** Shipped in [clauDNA#407](https://github.com/Claudfather/clauDNA/pull/407) and released by [clauDNA#408](https://github.com/Claudfather/clauDNA/pull/408) (0.27.0).
 
 > **Status:** draft, authored by `/claudna:forge` on 2026-10-04 from epic plan §6 P1 (the clauDNA bullets)
 > and §10.1 row 3. Code references are to clauDNA `71f983d` (v0.26.0; `main` `d1f70d4` differs only in
