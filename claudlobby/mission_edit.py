@@ -22,7 +22,7 @@ from .paths import Paths
 
 
 class MissionError(ValueError):
-    """A bounded explanation suitable for the CLI and an admitted owner."""
+    """A bounded explanation suitable for the CLI."""
 
 
 class MissionReceiptMissing(MissionError):
@@ -185,6 +185,10 @@ def _renders_mission(proposed, mission, probe, name, paths):
     return True
 
 
+#: The recorded authority of a mission edit: the operator's own command.
+_OPERATOR = "operator"
+
+
 def _review(package, fleet, mission, request_id, authority, target):
     from .composer import compose_claude_md
 
@@ -232,8 +236,8 @@ def _review(package, fleet, mission, request_id, authority, target):
              "request_id": request_id, "review": review}, {**intent, "review": review})
 
 
-def preview_mission(package, fleet, mission, *, authority="operator", target=ENGINEER):
-    return _review(package, fleet, mission, str(uuid4()), authority, target)[0]
+def preview_mission(package, fleet, mission, *, target=ENGINEER):
+    return _review(package, fleet, mission, str(uuid4()), _OPERATOR, target)[0]
 
 
 def mission_status(package, fleet, request_id):
@@ -255,9 +259,8 @@ def _mission_refusal(code, detail=None):
     return MissionError(detail if code == "conflict" else _MISSION_REFUSALS[code])
 
 
-def recompose_mission(package, fleet, mission, request_id, review, *, target=ENGINEER,
-                      authorize=lambda: "operator", guard=nullcontext):
-    """Accept the reviewed source and authority under the updater's single writer lock."""
+def recompose_mission(package, fleet, mission, request_id, review, *, target=ENGINEER):
+    """Accept the reviewed source under the updater's single writer lock."""
     def replay(existing):
         if (mission_target(existing) != target or existing["review"] != review or not isinstance(mission, str)
                 or existing.get("mission_digest") != _digest(mission.encode())):
@@ -272,8 +275,8 @@ def recompose_mission(package, fleet, mission, request_id, review, *, target=ENG
             raise MissionError("This mission is already set.")
         return intent
 
-    return _apply_reviewed(package, fleet, request_id, reviewed=reviewed, replay=replay, authorize=authorize,
-                           guard=guard, owner_process=None, status=mission_status, refuse=_mission_refusal)
+    return _apply_reviewed(package, fleet, request_id, reviewed=reviewed, replay=replay, authorize=lambda: _OPERATOR,
+                           guard=nullcontext, owner_process=False, status=mission_status, refuse=_mission_refusal)
 
 
 def _apply_reviewed(package, fleet, request_id, *, reviewed, replay, authorize, guard, owner_process, status, refuse):
@@ -281,8 +284,8 @@ def _apply_reviewed(package, fleet, request_id, *, reviewed, replay, authorize, 
 
     ``reviewed(authority)`` reviews the current inputs again and returns the frozen intent, or raises.
     ``replay(receipt)`` answers a receipt this request id already has, or raises. ``status`` is the
-    kind's own receipt reader, and ``refuse(code, detail)`` its refusal. ``owner_process`` None means
-    any authority but the operator's demands the enrolled owner process (a mission edit).
+    kind's own receipt reader, and ``refuse(code, detail)`` its refusal. ``owner_process`` demands the
+    enrolled owner process instead of the operator.
     """
     installation = package.installation
     _id(request_id)
@@ -309,8 +312,7 @@ def _apply_reviewed(package, fleet, request_id, *, reviewed, replay, authorize, 
             raise refuse("approval")
         try:
             record = _prepare_update_locked(store, target=package.source_revision, reserve_mission=reserve,
-                                            mission_owner=(authority != "operator" if owner_process is None
-                                                           else owner_process))
+                                            mission_owner=owner_process)
         except MissionConflict as exc:
             raise refuse("conflict", str(exc)) from exc
         _, dispatch = _dispatch_locked(store, record)

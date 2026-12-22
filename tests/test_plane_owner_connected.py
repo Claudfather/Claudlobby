@@ -30,14 +30,12 @@ def admit(store, token, binding, principal=OWNER):
     return store.authorize(token, principal, host_uid=binding.owner.host_uid, operational_origin=ORIGIN)
 
 
-def test_optional_read_never_initializes_and_direct_unchanged(local):
-    access, _, owner, _ = local
-    direct = access.open_session(OWNER)
+def test_optional_read_never_initializes(local):
+    access, *_ = local
     before = access.path.read_bytes()
     with pytest.raises(AccessUnavailable):
         access.connected().begin(OWNER)
     assert before == access.path.read_bytes()
-    assert access.authorize_read(direct.token, OWNER, host_uid=owner.host_uid) == owner
 
 
 def test_no_binding_no_session_and_partial_schema_never_repairs(local):
@@ -53,7 +51,6 @@ def test_no_binding_no_session_and_partial_schema_never_repairs(local):
 
 def test_combined_initialization_prepares_missing_workspace_only_explicitly(local):
     access, _, owner, _ = local
-    direct = access.open_session(OWNER)
     with sqlite3.connect(access.path) as conn:
         for table in ("workspace_metadata", "workspace_challenges", "workspace_bindings"):
             conn.execute(f"DROP TABLE {table}")
@@ -69,7 +66,6 @@ def test_combined_initialization_prepares_missing_workspace_only_explicitly(loca
     after = access.path.read_bytes()
     access.connected().initialize(expected_owner=owner, prepare_workspace=True)
     assert access.path.read_bytes() == after
-    assert access.authorize_read(direct.token, OWNER, host_uid=owner.host_uid) == owner
     assert access.local_action_status().owner == owner
 
 
@@ -92,7 +88,6 @@ def test_combined_initialization_partial_schema_rolls_back(local, partial):
 
 def test_combined_initialization_preserves_retained_authority(connected):
     store, access, workspace, binding, clock = connected
-    direct = access.open_session(OWNER)
     session = store.issue(evidence(store, clock), OWNER)
     challenge = store.begin(OWNER)
     before = access.path.read_bytes()
@@ -101,10 +96,10 @@ def test_combined_initialization_preserves_retained_authority(connected):
     assert workspace.status() == ("active", binding)
     assert admit(store, session.token, binding) == session.admission
     assert store.expected(challenge.expected.nonce, OWNER) == challenge.expected
-    assert access.authorize_read(direct.token, OWNER, host_uid=binding.owner.host_uid) == binding.owner
+    assert access.current_grant() == binding.owner
 
 
-def test_one_use_hash_only_read_credential_no_cookie_or_action_authority(connected):
+def test_one_use_hash_only_read_credential(connected):
     store, access, _, binding, clock = connected
     attestation = evidence(store, clock)
     session = store.issue(attestation, OWNER)
@@ -112,11 +107,7 @@ def test_one_use_hash_only_read_credential_no_cookie_or_action_authority(connect
     with pytest.raises(AccessDenied):
         store.issue(attestation, OWNER)
     with pytest.raises(AccessDenied):
-        access.authorize_read(session.token, OWNER, host_uid=binding.owner.host_uid)
-    with pytest.raises(AccessDenied):
-        access.authorize_message(session.token, OWNER, host_uid=binding.owner.host_uid, fleet_uid="fleet_" + "a"*32)
-    with pytest.raises(AccessDenied):
-        admit(store, access.open_session(OWNER).token, binding)
+        admit(store, attestation.expected.nonce, binding)
     with sqlite3.connect(access.path) as conn:
         row = conn.execute("SELECT digest FROM connected_sessions").fetchone()
         assert row == (_digest(session.token),)
@@ -154,7 +145,6 @@ def test_host_local_rotation_no_assertion_and_logout_only_one_session(connected)
     store, access, _, binding, clock = connected
     first = store.issue(evidence(store, clock), OWNER)
     second = store.issue(evidence(store, clock), OWNER)
-    direct = access.open_session(OWNER)
     clock[0] += 2
     renewed = store.renew(first.token, OWNER, host_uid=binding.owner.host_uid, operational_origin=ORIGIN)
     with pytest.raises(AccessDenied):
@@ -164,7 +154,6 @@ def test_host_local_rotation_no_assertion_and_logout_only_one_session(connected)
     with pytest.raises(AccessDenied):
         admit(store, renewed.token, binding)
     admit(store, second.token, binding)
-    access.authorize_read(direct.token, OWNER, host_uid=binding.owner.host_uid)
 
 
 def test_revoked_generation_and_repaired_owner_cannot_revive(connected):

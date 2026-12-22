@@ -218,7 +218,7 @@ class OwnerConnected:
     def authorize_action(self, kind, token, principal, *, host_uid, fleet_uid, operational_origin):
         """Connected session AND explicit local grant in one read snapshot.
 
-        Fixed kinds only. This never grants, registers, or issues a direct session.
+        Fixed kinds only. This never grants, registers, or issues a session.
         Grants remain native-principal/fleet specific, not workspace specific.
         """
         if kind not in ACTION_DENIALS:

@@ -336,7 +336,7 @@ def _allow_actions(args, paths, store, terminal, *, consent=None):
                     "feedback": "task-linked comments to this fleet's configured lead"}
     for capability in args.capabilities:
         _say(terminal, f"- {capability}: {descriptions[capability]}\n")
-    _say(terminal, "These capabilities may be used through direct owner access or its explicitly bound connected workspace.\n"
+    _say(terminal, "These capabilities may be used only through this owner's explicitly bound connected workspace.\n"
                    "Permission decisions require separate local approval through allow-permissions.\n"
                    "The selected approvals are saved together; matching approvals and prepared requests stay valid.\n")
     if consent is not None and args.capabilities != ("messages",):
@@ -359,8 +359,10 @@ def _allow_action(args, paths, store, terminal, action):
 
     preview = _prepare_action_approval(args, paths, store, terminal)
     _describe_action(terminal, preview)
-    terminal.write("This capability may be used through direct owner access or its explicitly bound connected workspace.\n"
-                   "Workspace approval alone grants no fleet action.\n")
+    terminal.write(("This capability may be used only through this owner's explicitly bound connected workspace.\n"
+                    if action in ("message", "nudge", "feedback") else
+                    "The owner service carries no request that uses this capability.\n")
+                   + "Workspace approval alone grants no fleet action.\n")
     if action == "message":
         terminal.write("Allow ordinary messages only as this actor in this fleet.\n"
                        "This grants no task mutations, replies or permission decisions.\n")
@@ -659,7 +661,7 @@ def _confirm_owner(paths, store, terminal, *, consent=None):
         expires_at=challenge.expires_at)
     grant = store.confirm_pairing(challenge.token, expected_principal=challenge.principal)
     return CommandOutput({"state": "paired", "revision": grant.revision},
-                         lines=("Owner paired. Return to your browser and sign in.",))
+                         lines=("Owner paired. Return to your browser to continue.",))
 
 
 def _revoke_workspace_connector(store, terminal):
@@ -820,11 +822,11 @@ def dispatch(args):
                 if binding is None or not binding.active:
                     raise CommandFailure("conflict", "no retained active workspace binding to revoke")
                 terminal.write(json.dumps(asdict(binding), ensure_ascii=True) + "\n")
-                terminal.write("Revoke only this workspace binding. Direct owner access and fleet grants remain.\n")
+                terminal.write("Revoke only this workspace binding. The pairing and fleet grants remain.\n")
                 _approve(terminal, "REVOKE-WORKSPACE")
                 revoked = workspace.revoke(expected_binding=binding, expected_owner=owner)
                 return CommandOutput({"state": "revoked", "binding": asdict(revoked)},
-                                     lines=("Local workspace binding revoked. Direct owner access remains.",))
+                                     lines=("Local workspace binding revoked. The pairing remains.",))
             if args.owner_action == "bind-source":
                 from ..plane.owner_source import bind_source
 

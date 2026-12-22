@@ -230,7 +230,7 @@ def test_no_setup_grant_or_optional_schema_never_repairs(setup_authority):
     assert access.path.read_bytes()==before
     store.allow(grant)
     assert store.authorize(reader)==grant
-    with pytest.raises(AccessDenied):store.authorize(VerifiedReader(OWNER,access.open_session(OWNER).token))
+    with pytest.raises(AccessDenied):store.authorize(VerifiedReader(OWNER,'A'*43))
 
 
 def test_preview_freezes_one_canonical_original_request_without_dispatch(setup_authority):

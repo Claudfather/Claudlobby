@@ -11,6 +11,7 @@ import pytest
 
 from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.plane.owner_access import AccessDenied, OwnerAccess, PrincipalRef
+from tests.connected_session import OWNER, connect
 from tests.conftest import constructed_env
 
 # The activation fixture temporarily replaces sys.executable with a native stub.
@@ -77,7 +78,7 @@ def test_initialize_pair_revoke_through_actual_cli_terminal(active):
     code, output = _command(root, "initialize", [("Type INITIALIZE", "INITIALIZE")], bootstrap=_RUNTIME_FIXTURE)
     assert code == 0, output
     assert store.current_grant() is None
-    principal = PrincipalRef("test-verifier", "human-001")
+    principal = OWNER
     challenge = store.begin_pairing(principal)
     code, output = _command(root, "confirm", [
         ("Paste the browser pairing code (hidden):", challenge.token),
@@ -86,12 +87,13 @@ def test_initialize_pair_revoke_through_actual_cli_terminal(active):
     assert code == 0, output
     assert principal.subject in output and challenge.token not in output
     assert store.current_grant().principal == principal
-    session = store.open_session(principal)
+    owner = store.current_grant()
+    _, reader, authorization = connect(store, owner)
     code, output = _command(root, "revoke", [("Type REVOKE", "REVOKE")], bootstrap=_RUNTIME_FIXTURE)
     assert code == 0, output
     assert not store.current_grant().active
     with pytest.raises(AccessDenied):
-        store.authorize_read(session.token, principal, host_uid=session.grant.host_uid)
+        authorization.authorize_read(reader.token, principal, host_uid=owner.host_uid)
 
 
 @pytest.mark.skipif(os.name != "posix", reason="owner local console requires a POSIX terminal")

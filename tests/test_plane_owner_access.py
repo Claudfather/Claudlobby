@@ -16,12 +16,12 @@ from claudlobby.plane.ids import ensure_host_uid, read_host_uid
 from claudlobby.plane.owner_access import (
     AccessDenied, AccessUnavailable, MAX_PENDING, MAX_PENDING_PER_PRINCIPAL, MAX_SESSIONS, OwnerAccess,
     OwnerMessageGrant,
-    PAIRING_SECONDS, PrincipalRef, SESSION_SECONDS,
+    PAIRING_SECONDS, PrincipalRef, SESSION_SECONDS, _digest,
 )
 from tests.conftest import constructed_env
+from tests.connected_session import ORIGIN, OWNER, connect, issue, pair, renew
 
-OWNER = PrincipalRef("test-verifier", "human-001")
-OTHER = PrincipalRef("test-verifier", "human-002")
+OTHER = PrincipalRef(OWNER.namespace, "1002")
 FLEET = "fleet_" + "1" * 32
 OTHER_FLEET = "fleet_" + "2" * 32
 ACTOR = "actor_" + "1" * 32
@@ -37,13 +37,18 @@ def access(tmp_path):
     return store, clock
 
 
-def pair(store, principal=OWNER):
-    challenge = store.begin_pairing(principal)
-    return store.confirm_pairing(challenge.token, expected_principal=principal)
+def scope(store, host_uid=None):
+    return dict(host_uid=host_uid or read_host_uid(store.root / "state"), operational_origin=ORIGIN)
 
 
-def admitted(store, session, principal=OWNER):
-    return store.authorize_read(session.token, principal, host_uid=session.grant.host_uid)
+def admitted(store, token, principal=OWNER, *, host_uid=None):
+    return store.connected().authorize(token, principal, **scope(store, host_uid)).owner
+
+
+def action_grant(store, action, token, principal=OWNER, *, host_uid=None, fleet_uid=FLEET):
+    """The grant one connected session may use."""
+    return store.connected().authorize_action(action, token, principal, fleet_uid=fleet_uid,
+                                              **scope(store, host_uid))[1]
 
 
 def allow_messages(store, owner):
@@ -75,23 +80,22 @@ def legacy_mission_grant(store, owner, fleet_uid, actor_uid, actor_alias):
 def test_mission_requires_its_own_revocable_fleet_grant(access):
     store, _ = access
     owner = pair(store)
-    session = store.open_session(OWNER)
-    scope = dict(host_uid=owner.host_uid, fleet_uid=FLEET)
+    token = connect(store, owner).token
     binding = dict(expected_owner=owner, fleet_uid=FLEET, actor_uid=ACTOR, actor_alias=ALIAS)
     allow_messages(store, owner)
     with pytest.raises(AccessDenied, match="mission_not_allowed"):
-        store.authorize_mission(session.token, OWNER, **scope)
+        action_grant(store, "mission", token)
     # The old five-column grant stays narrow until explicit local approval.
     legacy_mission_grant(store, owner, FLEET, ACTOR, ALIAS)
     before = store.path.read_bytes()
-    legacy = store.authorize_mission(session.token, OWNER, **scope)
+    legacy = action_grant(store, "mission", token)
     assert not legacy.all_missions and store.path.read_bytes() == before
     grant = store.allow_mission(**binding)
     assert grant.all_missions and grant.generation != legacy.generation
     assert store.allow_mission(**binding) == grant
-    assert store.authorize_mission(session.token, OWNER, **scope) == grant
+    assert action_grant(store, "mission", token) == grant
     with pytest.raises(AccessDenied):
-        store.authorize_mission(session.token, OWNER, host_uid=owner.host_uid, fleet_uid=OTHER_FLEET)
+        action_grant(store, "mission", token, fleet_uid=OTHER_FLEET)
     store.revoke_mission(expected_owner=owner, fleet_uid=FLEET, expected_grant=grant)
     assert store.allow_mission(**binding).generation != grant.generation
 
@@ -164,12 +168,9 @@ def test_local_confirmation_is_required_and_state_is_separate(access):
     store, _ = access
     challenge = store.begin_pairing(OWNER)
     assert store.current_grant() is None
-    with pytest.raises(AccessDenied, match="owner_not_paired"):
-        store.open_session(OWNER)
     grant = store.confirm_pairing(challenge.token, expected_principal=OWNER)
-    session = store.open_session(OWNER)
     assert grant.active and grant.revision == 1
-    assert admitted(store, session) == grant
+    assert admitted(store, connect(store, grant).token) == grant
     assert not (store.path.parent / "plane.db").exists()
     assert stat.S_IMODE(store.path.stat().st_mode) == 0o600
     assert stat.S_IMODE(store.path.parent.stat().st_mode) == 0o700
@@ -337,116 +338,106 @@ def test_competing_confirmations_have_one_winner(access):
 
 def test_read_requires_token_current_principal_and_target_deployment(access, tmp_path):
     store, _ = access
-    pair(store)
-    session = store.open_session(OWNER)
+    token = connect(store, pair(store)).token
+    connected = store.connected()
     for principal in (OTHER, PrincipalRef("other-verifier", OWNER.subject)):
         with pytest.raises(AccessDenied):
-            admitted(store, session, principal)
+            admitted(store, token, principal)
         with pytest.raises(AccessDenied):
-            store.renew_session(session.token, principal)
+            connected.renew(token, principal, **scope(store))
         with pytest.raises(AccessDenied):
-            store.open_session(principal)
-    with pytest.raises(AccessDenied, match="wrong_deployment"):
-        store.authorize_read(session.token, OWNER, host_uid="host_" + "0" * 32)
+            connected.end(token, principal, **scope(store))
+        with pytest.raises(AccessDenied):
+            connected.begin(principal)
+    with pytest.raises(AccessDenied, match="connected_session_denied"):
+        admitted(store, token, host_uid="host_" + "0" * 32)
+    assert admitted(store, token).active
     other_root = tmp_path / "other"
     ensure_host_uid(other_root / "state")
     other = OwnerAccess.initialize(other_root)
-    other_grant = pair(other)
-    with pytest.raises(AccessDenied, match="session_unavailable"):
-        other.authorize_read(session.token, OWNER, host_uid=other_grant.host_uid)
+    connect(other, pair(other))
+    with pytest.raises(AccessDenied, match="connected_session_denied"):
+        admitted(other, token)
 
 
 @pytest.mark.parametrize("offset", [SESSION_SECONDS, SESSION_SECONDS + 1, -1])
 def test_expired_or_future_session_cannot_read_or_renew(access, offset):
     store, clock = access
-    pair(store)
-    session = store.open_session(OWNER)
+    owner = pair(store)
+    session = connect(store, owner)
     clock[0] += offset
-    with pytest.raises(AccessDenied, match="session_unavailable"):
-        admitted(store, session)
-    with pytest.raises(AccessDenied, match="session_unavailable"):
-        store.renew_session(session.token, OWNER)
+    with pytest.raises(AccessDenied, match="connected_session_denied"):
+        admitted(store, session.token)
+    with pytest.raises(AccessDenied, match="connected_session_denied"):
+        renew(store, session.reader, owner)
 
 
 def test_expired_session_does_not_revoke_pairing(access):
     store, clock = access
     grant = pair(store)
-    old = store.open_session(OWNER)
+    old = connect(store, grant).token
     clock[0] += SESSION_SECONDS
-    fresh = store.open_session(OWNER)
-    assert admitted(store, fresh) == grant
+    assert admitted(store, issue(store).token) == grant
     with pytest.raises(AccessDenied):
         admitted(store, old)
 
 
 def test_renewal_rotates_and_old_token_cannot_be_replayed(access):
     store, clock = access
-    pair(store)
-    old = store.open_session(OWNER)
-    clock[0] += 30
-    new = store.renew_session(old.token, OWNER)
-    assert new.token != old.token and new.expires_at > old.expires_at
-    assert admitted(store, new).active
+    owner = pair(store)
+    old = connect(store, owner).reader
+    clock[0] += SESSION_SECONDS - 1
+    new = renew(store, old, owner)
+    assert new.token != old.token
+    clock[0] += SESSION_SECONDS - 1
+    assert admitted(store, new.token).active
     with pytest.raises(AccessDenied):
-        admitted(store, old)
+        admitted(store, old.token)
     with pytest.raises(AccessDenied):
-        store.renew_session(old.token, OWNER)
+        renew(store, old, owner)
 
 
 def test_concurrent_renewal_cannot_duplicate_session(access):
     store, _ = access
-    pair(store)
-    session = store.open_session(OWNER)
+    owner = pair(store)
+    session = connect(store, owner).reader
     barrier = threading.Barrier(2)
 
-    def renew(_):
+    def attempt(_):
         barrier.wait(timeout=5)
         try:
-            return store.renew_session(session.token, OWNER)
+            return renew(store, session, owner)
         except AccessDenied:
             return None
 
     with ThreadPoolExecutor(2) as pool:
-        results = list(pool.map(renew, range(2)))
+        results = list(pool.map(attempt, range(2)))
     assert len([result for result in results if result is not None]) == 1
     with pytest.raises(AccessDenied):
-        admitted(store, session)
+        admitted(store, session.token)
 
 
-def test_signout_ends_only_its_session_and_not_pairing(access):
-    store, _ = access
-    grant = pair(store)
-    one, two = store.open_session(OWNER), store.open_session(OWNER)
-    with pytest.raises(AccessDenied):
-        store.end_session(two.token, OTHER)
-    store.end_session(one.token, OWNER)
-    with pytest.raises(AccessDenied):
-        admitted(store, one)
-    assert admitted(store, two) == grant
-    assert admitted(store, store.open_session(OWNER)) == grant
-
-
-def test_applied_revoke_blocks_existing_sessions_renewal_and_fresh_login(access):
+def test_applied_revoke_blocks_existing_sessions_renewal_and_new_sessions(access):
     store, clock = access
     grant = pair(store)
-    session = store.open_session(OWNER)
+    session = connect(store, grant)
     reader = OwnerAccess(store.root, clock=lambda: clock[0])
-    assert admitted(reader, session) == grant
+    assert admitted(reader, session.token) == grant
     removed = store.revoke_owner(expected_revision=grant.revision)
     assert not removed.active and removed.revision == grant.revision + 1
     with pytest.raises(AccessDenied):
-        admitted(reader, session)
+        admitted(reader, session.token)
     with pytest.raises(AccessDenied):
-        reader.renew_session(session.token, OWNER)
+        renew(reader, session.reader, grant)
     with pytest.raises(AccessDenied):
-        reader.open_session(OWNER)
+        reader.connected().begin(OWNER)
 
 
 def test_repairing_never_revives_old_credentials_or_stale_revoke(access):
     store, _ = access
     old_challenge = store.begin_pairing(OWNER)
     first = store.confirm_pairing(old_challenge.token, expected_principal=OWNER)
-    old_session = store.open_session(OWNER)
+    old = connect(store, first).token
     store.revoke_owner(expected_revision=first.revision)
     third = pair(store, OTHER)
     assert third.revision == 3
@@ -454,20 +445,50 @@ def test_repairing_never_revives_old_credentials_or_stale_revoke(access):
         store.revoke_owner(expected_revision=first.revision)
     with pytest.raises(AccessDenied):
         store.confirm_pairing(old_challenge.token, expected_principal=OWNER)
-    with pytest.raises(AccessDenied):
-        admitted(store, old_session, OTHER)
-    assert admitted(store, store.open_session(OTHER), OTHER) == third
+    current = connect(store, third).token
+    for principal in (OWNER, OTHER):
+        with pytest.raises(AccessDenied):
+            admitted(store, old, principal)
+    assert admitted(store, current, OTHER) == third
     with sqlite3.connect(store.path) as conn:
         assert conn.execute("SELECT revision, active FROM grants ORDER BY revision").fetchall() == [
             (1, 1), (2, 0), (3, 1),
         ]
 
 
+def test_a_row_in_the_sessions_table_opens_nothing_and_goes_with_the_pairing(access):
+    """Version 1 of the store has this table, so a store may arrive with rows in it."""
+    store, clock = access
+    owner = pair(store)
+    token = "A" * 43
+    with sqlite3.connect(store.path) as conn:
+        conn.execute("INSERT INTO sessions VALUES (?, ?, ?, ?)",
+                     (_digest(token), owner.revision, clock[0], clock[0] + SESSION_SECONDS))
+
+    def rows():
+        with sqlite3.connect(store.path) as conn:
+            return conn.execute("SELECT count(*) FROM sessions").fetchone()[0]
+
+    opened = OwnerAccess.initialize(store.root, clock=lambda: clock[0])
+    opened.validate_storage()
+    assert opened.current_grant() == owner
+    grant = allow_messages(opened, owner)
+    current = connect(opened, owner).token
+    assert action_grant(opened, "message", current) == grant
+    with pytest.raises(AccessDenied, match="connected_session_denied"):
+        admitted(opened, token)
+    with pytest.raises(AccessDenied, match="connected_session_denied"):
+        action_grant(opened, "message", token)
+    assert rows() == 1
+    opened.revoke_owner(expected_revision=owner.revision)
+    assert rows() == 0
+
+
 def test_tokens_are_hashed_and_not_in_reprs_or_errors(access):
     store, _ = access
     challenge = store.begin_pairing(OWNER)
-    store.confirm_pairing(challenge.token, expected_principal=OWNER)
-    session = store.open_session(OWNER)
+    owner = store.confirm_pairing(challenge.token, expected_principal=OWNER)
+    session = connect(store, owner)
     assert challenge.token not in repr(challenge)
     assert session.token not in repr(session)
     for path in store.path.parent.iterdir():
@@ -478,32 +499,31 @@ def test_tokens_are_hashed_and_not_in_reprs_or_errors(access):
         store.confirm_pairing(session.token, expected_principal=OWNER)
     assert session.token not in str(refused.value)
     with pytest.raises(AccessDenied):
-        store.authorize_read(challenge.token, OWNER, host_uid=session.grant.host_uid)
+        admitted(store, challenge.token)
 
 
 def test_admission_reads_do_not_change_authority(access):
     store, _ = access
     grant = pair(store)
-    session = store.open_session(OWNER)
+    token = connect(store, grant).token
     before = store.path.read_bytes()
-    assert admitted(store, session) == grant
+    assert admitted(store, token) == grant
     with pytest.raises(AccessDenied):
-        admitted(store, session, OTHER)
+        admitted(store, token, OTHER)
     assert store.path.read_bytes() == before
 
 
 def test_message_grants_are_absent_until_explicit_local_allow(access):
     store, _ = access
     owner = pair(store)
-    session = store.open_session(OWNER)
+    token = connect(store, owner).token
     before = store.path.read_bytes()
     with pytest.raises(AccessDenied, match="messages_not_allowed"):
-        store.authorize_message(session.token, OWNER, host_uid=owner.host_uid,
-                                fleet_uid=FLEET)
+        action_grant(store, "message", token)
     assert store.path.read_bytes() == before
     with sqlite3.connect(store.path) as conn:
         assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'message_grants'").fetchone() is None
-    assert admitted(store, session) == owner
+    assert admitted(store, token) == owner
 
 
 def test_a_team_s_person_is_the_holder_of_its_message_grant_under_the_paired_owner(access):
@@ -524,25 +544,21 @@ def test_a_team_s_person_is_the_holder_of_its_message_grant_under_the_paired_own
 def test_explicit_message_allow_is_durable_fleet_scoped_and_revocable(access):
     store, clock = access
     owner = pair(store)
-    session = store.open_session(OWNER)
+    token = connect(store, owner).token
     approved = allow_messages(store, owner)
     assert approved == OwnerMessageGrant(owner, FLEET, ACTOR, ALIAS, approved.generation)
     assert len(approved.generation) == 64
     assert allow_messages(store, owner) == approved
     reopened = OwnerAccess(store.root, clock=lambda: clock[0])
-    assert reopened.authorize_message(session.token, OWNER, host_uid=owner.host_uid,
-                                      fleet_uid=FLEET) == approved
+    assert action_grant(reopened, "message", token) == approved
     with pytest.raises(AccessDenied, match="messages_not_allowed"):
-        reopened.authorize_message(session.token, OWNER, host_uid=owner.host_uid,
-                                   fleet_uid=OTHER_FLEET)
+        action_grant(reopened, "message", token, fleet_uid=OTHER_FLEET)
     before = store.path.read_bytes()
-    assert reopened.authorize_message(session.token, OWNER, host_uid=owner.host_uid,
-                                      fleet_uid=FLEET) == approved
+    assert action_grant(reopened, "message", token) == approved
     assert store.path.read_bytes() == before
     store.revoke_messages(expected_owner=owner, fleet_uid=FLEET)
     with pytest.raises(AccessDenied, match="messages_not_allowed"):
-        reopened.authorize_message(session.token, OWNER, host_uid=owner.host_uid,
-                                   fleet_uid=FLEET)
+        action_grant(reopened, "message", token)
     replacement = allow_messages(store, owner)
     assert replacement.generation != approved.generation
     with pytest.raises(AccessDenied, match="message_binding_changed"):
@@ -562,10 +578,10 @@ def legacy_message_grant(store, owner):
 def test_legacy_generation_is_read_only_then_migrated_without_rebinding_other_fleets(access):
     store, _ = access
     owner = pair(store)
-    session = store.open_session(OWNER)
+    token = connect(store, owner).token
     legacy_message_grant(store, owner)
     before = store.path.read_bytes()
-    old = store.authorize_message(session.token, OWNER, host_uid=owner.host_uid, fleet_uid=FLEET)
+    old = action_grant(store, "message", token)
     assert old.generation.startswith("legacy_")
     assert store.local_status() == (owner, (old,))
     assert store.path.read_bytes() == before
@@ -628,8 +644,7 @@ def test_message_binding_is_immutable_until_explicit_revoke(access):
     with pytest.raises(AccessDenied, match="message_binding_changed"):
         store.allow_messages(expected_owner=owner, fleet_uid=FLEET,
                              actor_uid=ACTOR, actor_alias="human:other")
-    assert store.authorize_message(store.open_session(OWNER).token, OWNER,
-                                   host_uid=owner.host_uid, fleet_uid=FLEET) == approved
+    assert store.current_message_grant(expected_owner=owner, fleet_uid=FLEET) == approved
     store.revoke_messages(expected_owner=owner, fleet_uid=FLEET)
     changed = store.allow_messages(expected_owner=owner, fleet_uid=FLEET,
                                    actor_uid=OTHER_ACTOR, actor_alias="human:other")
@@ -654,50 +669,42 @@ def test_competing_message_approvals_cannot_replace_first_binding(access):
         results = list(pool.map(approve, (ACTOR, OTHER_ACTOR)))
     winners = [result for result in results if result is not None]
     assert len(winners) == 1
-    session = store.open_session(OWNER)
-    assert store.authorize_message(session.token, OWNER, host_uid=owner.host_uid,
-                                   fleet_uid=FLEET) == winners[0]
+    assert store.current_message_grant(expected_owner=owner, fleet_uid=FLEET) == winners[0]
 
 
 def test_message_admission_requires_current_session_principal_host_and_fleet(access):
     store, clock = access
     owner = pair(store)
     allow_messages(store, owner)
-    session = store.open_session(OWNER)
+    token = connect(store, owner).token
     for principal in (OTHER, PrincipalRef("other-verifier", OWNER.subject)):
         with pytest.raises(AccessDenied):
-            store.authorize_message(session.token, principal, host_uid=owner.host_uid,
-                                    fleet_uid=FLEET)
-    with pytest.raises(AccessDenied, match="wrong_deployment"):
-        store.authorize_message(session.token, OWNER, host_uid="host_" + "0" * 32,
-                                fleet_uid=FLEET)
+            action_grant(store, "message", token, principal)
+    with pytest.raises(AccessDenied, match="connected_session_denied"):
+        action_grant(store, "message", token, host_uid="host_" + "0" * 32)
     with pytest.raises(AccessDenied, match="messages_not_allowed"):
-        store.authorize_message(session.token, OWNER, host_uid=owner.host_uid,
-                                fleet_uid=OTHER_FLEET)
+        action_grant(store, "message", token, fleet_uid=OTHER_FLEET)
     clock[0] += SESSION_SECONDS
-    with pytest.raises(AccessDenied, match="session_unavailable"):
-        store.authorize_message(session.token, OWNER, host_uid=owner.host_uid,
-                                fleet_uid=FLEET)
+    with pytest.raises(AccessDenied, match="connected_session_denied"):
+        action_grant(store, "message", token)
 
 
 def test_stale_message_approval_and_owner_repairing_do_not_restore_grant(access):
     store, _ = access
     first = pair(store)
     allow_messages(store, first)
-    old_session = store.open_session(OWNER)
+    old = connect(store, first).token
     store.revoke_owner(expected_revision=first.revision)
     with pytest.raises(AccessDenied, match="grant_changed"):
         allow_messages(store, first)
     with pytest.raises(AccessDenied, match="grant_changed"):
         store.revoke_messages(expected_owner=first, fleet_uid=FLEET)
     current = pair(store, OTHER)
-    current_session = store.open_session(OTHER)
+    token = connect(store, current).token
     with pytest.raises(AccessDenied):
-        store.authorize_message(old_session.token, OWNER, host_uid=first.host_uid,
-                                fleet_uid=FLEET)
+        action_grant(store, "message", old)
     with pytest.raises(AccessDenied, match="messages_not_allowed"):
-        store.authorize_message(current_session.token, OTHER, host_uid=current.host_uid,
-                                fleet_uid=FLEET)
+        action_grant(store, "message", token, OTHER)
     with pytest.raises(AccessDenied, match="grant_changed"):
         allow_messages(store, first)
 
@@ -727,9 +734,11 @@ def test_message_approval_rejects_noncanonical_bindings_without_creating_table(
 @pytest.mark.parametrize("bad", ["", "short", " " * 43, "é" * 43, None])
 def test_malformed_credentials_are_refused(access, bad):
     store, _ = access
-    grant = pair(store)
     with pytest.raises(AccessDenied, match="invalid_credential"):
-        store.authorize_read(bad, OWNER, host_uid=grant.host_uid)
+        store.confirm_pairing(bad, expected_principal=OWNER)
+    connect(store, pair(store))
+    with pytest.raises(AccessDenied, match="connected_session_denied"):
+        admitted(store, bad)
 
 
 def test_pairing_capacity_is_shared_between_verified_people(access):
@@ -779,24 +788,26 @@ def test_ephemeral_records_are_bounded_and_expire(access):
     with pytest.raises(AccessDenied, match="pairing_capacity"):
         store.begin_pairing(OWNER)
     clock[0] += PAIRING_SECONDS
-    pair(store)
-    sessions = [store.open_session(OWNER) for _ in range(MAX_SESSIONS)]
-    with pytest.raises(AccessDenied, match="session_capacity"):
-        store.open_session(OWNER)
-    assert admitted(store, store.renew_session(sessions[0].token, OWNER)).active
+    owner = pair(store)
+    first = connect(store, owner).reader
+    for _ in range(MAX_SESSIONS - 1):
+        issue(store)
+    with pytest.raises(AccessUnavailable):
+        issue(store)
+    assert admitted(store, renew(store, first, owner).token).active
     clock[0] += SESSION_SECONDS
-    assert admitted(store, store.open_session(OWNER)).active
+    assert admitted(store, issue(store).token).active
     with sqlite3.connect(store.path) as conn:
         assert conn.execute("SELECT count(*) FROM challenges").fetchone()[0] == 0
-        assert conn.execute("SELECT count(*) FROM sessions").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM connected_sessions").fetchone()[0] == 1
 
 
 def test_initialization_is_idempotent_but_cannot_rebind_copied_state(access, tmp_path):
     store, clock = access
     grant = pair(store)
-    session = store.open_session(OWNER)
+    token = connect(store, grant).token
     again = OwnerAccess.initialize(store.root, clock=lambda: clock[0])
-    assert admitted(again, session) == grant
+    assert admitted(again, token) == grant
     other_root = tmp_path / "other"
     ensure_host_uid(other_root / "state")
     other = OwnerAccess.initialize(other_root)
@@ -810,8 +821,7 @@ def test_initialization_is_idempotent_but_cannot_rebind_copied_state(access, tmp
 @pytest.mark.parametrize("damage", ["missing", "corrupt", "version", "loose", "symlink", "identity"])
 def test_unavailable_authority_fails_closed_without_repair(access, damage):
     store, _ = access
-    pair(store)
-    session = store.open_session(OWNER)
+    token = connect(store, pair(store)).token
     if damage == "missing":
         store.path.unlink()
     elif damage == "corrupt":
@@ -828,7 +838,7 @@ def test_unavailable_authority_fails_closed_without_repair(access, damage):
     else:
         (store.root / "state/host-uid").write_text("host_" + "0" * 32)
     with pytest.raises(AccessUnavailable):
-        admitted(store, session)
+        admitted(store, token)
     if damage == "missing":
         assert not store.path.exists()
     if damage == "loose":
@@ -838,7 +848,7 @@ def test_unavailable_authority_fails_closed_without_repair(access, damage):
 def test_session_survives_separate_processes_and_revoke_is_seen(access):
     store, clock = access
     grant = pair(store)
-    session = store.open_session(OWNER)
+    token = connect(store, grant).token
     program = """
 import json, sys
 from pathlib import Path
@@ -846,8 +856,7 @@ from claudlobby.plane.owner_access import OwnerAccess, PrincipalRef, AccessDenie
 data = json.load(sys.stdin)
 store = OwnerAccess(Path(data['root']), clock=lambda: data['now'])
 try:
-    store.authorize_read(data['token'], PrincipalRef('test-verifier', 'human-001'),
-                         host_uid=data['host'])
+    store.connected().authorize(data['token'], PrincipalRef(*data['principal']), **data['scope'])
 except AccessDenied:
     print('denied')
 else:
@@ -856,10 +865,11 @@ else:
 
     def fresh_process():
         result = subprocess.run([sys.executable, "-c", program], input=json.dumps({
-            "root": str(store.root), "now": clock[0], "host": grant.host_uid, "token": session.token,
+            "root": str(store.root), "now": clock[0], "token": token, "scope": scope(store),
+            "principal": [OWNER.namespace, OWNER.subject],
         }), capture_output=True, text=True, timeout=10, env=constructed_env())
         assert result.returncode == 0, result.stderr
-        assert session.token not in result.stdout + result.stderr
+        assert token not in result.stdout + result.stderr
         return result.stdout.strip()
 
     assert fresh_process() == "admitted"
@@ -932,11 +942,11 @@ def test_nudge_grants_are_independent_durable_generations_without_message_migrat
     from claudlobby.plane.owner_access import OwnerNudgeGrant
     store, clock = access
     owner = pair(store)
-    session = store.open_session(OWNER)
+    token = connect(store, owner).token
     legacy_message_grant(store, owner)
     before = store.path.read_bytes()
     with pytest.raises(AccessDenied, match="nudges_not_allowed"):
-        store.authorize_nudge(session.token, OWNER, host_uid=owner.host_uid, fleet_uid=FLEET)
+        action_grant(store, "nudge", token)
     assert store.local_action_status().nudge_grants == ()
     assert store.path.read_bytes() == before
     options = dict(expected_owner=owner, fleet_uid=FLEET, actor_uid=ACTOR, actor_alias=ALIAS)
@@ -946,24 +956,24 @@ def test_nudge_grants_are_independent_durable_generations_without_message_migrat
     with sqlite3.connect(store.path) as conn:
         assert "generation" not in [row[1] for row in conn.execute("PRAGMA table_info(message_grants)")]
     reopened = OwnerAccess(store.root, clock=lambda: clock[0])
-    assert reopened.authorize_nudge(session.token, OWNER, host_uid=owner.host_uid, fleet_uid=FLEET) == first
+    assert action_grant(reopened, "nudge", token) == first
     assert reopened.local_action_status().nudge_grants == (first,)
     with pytest.raises(AccessDenied, match="nudges_not_allowed"):
-        store.authorize_nudge(session.token, OWNER, host_uid=owner.host_uid, fleet_uid=OTHER_FLEET)
+        action_grant(store, "nudge", token, fleet_uid=OTHER_FLEET)
     with pytest.raises(AccessDenied, match="nudge_binding_changed"):
         store.allow_nudges(**{**options, "actor_uid": OTHER_ACTOR})
     store.revoke_nudges(expected_owner=owner, fleet_uid=FLEET, expected_grant=first)
-    assert store.authorize_message(session.token, OWNER, host_uid=owner.host_uid, fleet_uid=FLEET)
+    assert action_grant(store, "message", token)
     replacement = store.allow_nudges(**options)
     assert replacement.generation != first.generation
     with pytest.raises(AccessDenied, match="nudge_binding_changed"):
         store.revoke_nudges(expected_owner=owner, fleet_uid=FLEET, expected_grant=first)
     assert store.current_nudge_grant(expected_owner=owner, fleet_uid=FLEET) == replacement
     store.revoke_messages(expected_owner=owner, fleet_uid=FLEET)
-    assert store.authorize_nudge(session.token, OWNER, host_uid=owner.host_uid, fleet_uid=FLEET) == replacement
+    assert action_grant(store, "nudge", token) == replacement
     store.revoke_owner(expected_revision=owner.revision)
     with pytest.raises(AccessDenied):
-        store.authorize_nudge(session.token, OWNER, host_uid=owner.host_uid, fleet_uid=FLEET)
+        action_grant(store, "nudge", token)
     current = pair(store)
     with pytest.raises(AccessDenied, match="nudges_not_allowed"):
         store.current_nudge_grant(expected_owner=current, fleet_uid=FLEET)
@@ -973,17 +983,17 @@ def test_nudge_grants_are_independent_durable_generations_without_message_migrat
 def test_nudge_requires_current_reader_and_host(access, change):
     store, clock = access
     owner = pair(store)
-    session = store.open_session(OWNER)
+    session = connect(store, owner).reader
     store.allow_nudges(expected_owner=owner, fleet_uid=FLEET, actor_uid=ACTOR, actor_alias=ALIAS)
     before = store.path.read_bytes()
     if change == "expired":
         clock[0] += SESSION_SECONDS + 1
     elif change == "rotated":
-        store.renew_session(session.token, OWNER)
+        renew(store, session, owner)
         before = store.path.read_bytes()
     with pytest.raises(AccessDenied):
-        store.authorize_nudge(session.token, OTHER if change == "principal" else OWNER,
-            host_uid="foreign-host" if change == "host" else owner.host_uid, fleet_uid=FLEET)
+        action_grant(store, "nudge", session.token, OTHER if change == "principal" else OWNER,
+                     host_uid="foreign-host" if change == "host" else None)
     assert store.path.read_bytes() == before
 
 
@@ -991,11 +1001,11 @@ def test_feedback_grants_are_independent_durable_generations_without_message_mig
     from claudlobby.plane.owner_access import OwnerFeedbackGrant
     store, clock = access
     owner = pair(store)
-    session = store.open_session(OWNER)
+    token = connect(store, owner).token
     legacy_message_grant(store, owner)
     before = store.path.read_bytes()
     with pytest.raises(AccessDenied, match="feedback_not_allowed"):
-        store.authorize_feedback(session.token, OWNER, host_uid=owner.host_uid, fleet_uid=FLEET)
+        action_grant(store, "feedback", token)
     assert store.local_action_status().feedback_grants == ()
     assert store.path.read_bytes() == before
     options = dict(expected_owner=owner, fleet_uid=FLEET, actor_uid=ACTOR, actor_alias=ALIAS)
@@ -1005,24 +1015,24 @@ def test_feedback_grants_are_independent_durable_generations_without_message_mig
     with sqlite3.connect(store.path) as conn:
         assert "generation" not in [row[1] for row in conn.execute("PRAGMA table_info(message_grants)")]
     reopened = OwnerAccess(store.root, clock=lambda: clock[0])
-    assert reopened.authorize_feedback(session.token, OWNER, host_uid=owner.host_uid, fleet_uid=FLEET) == first
+    assert action_grant(reopened, "feedback", token) == first
     assert reopened.local_action_status().feedback_grants == (first,)
     with pytest.raises(AccessDenied, match="feedback_not_allowed"):
-        store.authorize_feedback(session.token, OWNER, host_uid=owner.host_uid, fleet_uid=OTHER_FLEET)
+        action_grant(store, "feedback", token, fleet_uid=OTHER_FLEET)
     with pytest.raises(AccessDenied, match="feedback_binding_changed"):
         store.allow_feedback(**{**options, "actor_uid": OTHER_ACTOR})
     store.revoke_feedback(expected_owner=owner, fleet_uid=FLEET, expected_grant=first)
-    assert store.authorize_message(session.token, OWNER, host_uid=owner.host_uid, fleet_uid=FLEET)
+    assert action_grant(store, "message", token)
     replacement = store.allow_feedback(**options)
     assert replacement.generation != first.generation
     with pytest.raises(AccessDenied, match="feedback_binding_changed"):
         store.revoke_feedback(expected_owner=owner, fleet_uid=FLEET, expected_grant=first)
     assert store.current_feedback_grant(expected_owner=owner, fleet_uid=FLEET) == replacement
     store.revoke_messages(expected_owner=owner, fleet_uid=FLEET)
-    assert store.authorize_feedback(session.token, OWNER, host_uid=owner.host_uid, fleet_uid=FLEET) == replacement
+    assert action_grant(store, "feedback", token) == replacement
     store.revoke_owner(expected_revision=owner.revision)
     with pytest.raises(AccessDenied):
-        store.authorize_feedback(session.token, OWNER, host_uid=owner.host_uid, fleet_uid=FLEET)
+        action_grant(store, "feedback", token)
     current = pair(store)
     with pytest.raises(AccessDenied, match="feedback_not_allowed"):
         store.current_feedback_grant(expected_owner=current, fleet_uid=FLEET)
@@ -1032,15 +1042,15 @@ def test_feedback_grants_are_independent_durable_generations_without_message_mig
 def test_feedback_requires_current_reader_and_host(access, change):
     store, clock = access
     owner = pair(store)
-    session = store.open_session(OWNER)
+    session = connect(store, owner).reader
     store.allow_feedback(expected_owner=owner, fleet_uid=FLEET, actor_uid=ACTOR, actor_alias=ALIAS)
     before = store.path.read_bytes()
     if change == "expired":
         clock[0] += SESSION_SECONDS + 1
     elif change == "rotated":
-        store.renew_session(session.token, OWNER)
+        renew(store, session, owner)
         before = store.path.read_bytes()
     with pytest.raises(AccessDenied):
-        store.authorize_feedback(session.token, OTHER if change == "principal" else OWNER,
-            host_uid="foreign-host" if change == "host" else owner.host_uid, fleet_uid=FLEET)
+        action_grant(store, "feedback", session.token, OTHER if change == "principal" else OWNER,
+                     host_uid="foreign-host" if change == "host" else None)
     assert store.path.read_bytes() == before

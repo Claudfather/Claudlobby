@@ -5,7 +5,8 @@ approved host directly with an opaque credential held in browser memory. It does
 not proxy private data through the website or grant fleet actions. The website owns
 the client and every screen; this page says what the host answers and what the
 [browser side must do](#what-the-browser-side-must-do). Actual device/Serve/browser
-acceptance remains a separate gate. Direct-host Strict cookie access is unchanged.
+acceptance remains a separate gate. These sessions are the only way to read a
+computer's records from a browser.
 
 The host requires an existing native paired owner, effective active local
 workspace binding, matching canonical recorder source and fixed HTTPS issuer/
@@ -66,8 +67,7 @@ binding snapshot. Atomic issue consumes it once and stores a900second session's
 SHA256 digest plus that snapshot. Token is32 random bytes/canonical43char
 base64url, returned only on successful issue/renew, never persisted cleartext.
 Both pending challenges and sessions cap32; stale/expired connected rows can
-be cleaned at issuance. Direct cookie tables remain purpose-separated, so
-neither token can authorize the other's credential door. A connected read
+be cleaned at issuance. A connected read
 session grants no fleet action by itself; separate action doors require the
 existing explicit local grants.
 
@@ -113,7 +113,7 @@ is never replayed; a fresh sign-in (a new challenge and statement) is the way ba
 After a lost renew, a refusal of the old token means that fresh sign-in is needed
 (likewise after a read-only refresh whose replacing issue got no answer). Abandoned sessions expire within their bounded lifetime.
 Logout affects only its connected session, not pairing,
-binding, direct sessions or grants.
+binding, other sessions or grants.
 
 Remote account/membership/reference removal is not instantly known to an offline
 host: enforcement is pending until applied locally or observed by the browser.
@@ -165,7 +165,7 @@ on that computer (`action-context`, `action-send`, `action-receipt`). Over the S
 carrier only messages are carried; the HTTPS connection also carries nudges and task
 feedback when the person has approved them. Instruction edits and permission answers
 are refused on these connections even with a grant, and stay on the computer's own
-command line and its direct owner API.
+command line.
 
 ## A started computer's parts
 
@@ -438,7 +438,7 @@ request receipt, outside the request's intent: `provenance` is `{"carrier":
 "connected", "account": <the binding's subject>, "binding_revision": <its
 revision>}`, taken from the same binding snapshot the action's scope was checked
 against. It records the session that sent the message, not proof that a person
-typed it. A direct owner session and a message sent on the computer record none;
+typed it. A message sent on the computer records none;
 the same request ID with and without it is the same request. The one other shape,
 `{"carrier": "setup_finish"}`, is accepted but not yet written. `request show`
 returns the field (and a `provenance` line when present); older receipts have none.

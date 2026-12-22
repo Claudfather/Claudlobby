@@ -410,6 +410,44 @@ def test_git_permission_cli_binds_full_runtime_across_terminal_approval(active, 
         assert checked['data']['allowed'] and checked['data']['source_revision'] == snapshot['revision']
 
 
+def test_a_notice_prepared_by_an_older_release_is_sent_again_without_a_conflict(active, monkeypatch):
+    """A replay keeps the emitter its receipt recorded, so an update between the two does not stop it."""
+    from claudlobby import application_messages, message_operations, message_payload, operation_context
+    from claudlobby.application_permissions import decide_and_notify_permission
+    from tests.test_message_write_cli import _human
+    from tests.test_plane_owner_messages import native_receiver
+    root, package, snapshot = _git_cli(active, monkeypatch)
+    _human(monkeypatch, package.installation)
+    monkeypatch.setattr(message_operations, 'read_recipient_box', lambda *a, **k: None)
+    monkeypatch.setattr(application_messages, '_RECEIPT_WAIT_S', 0)
+    calls = native_receiver(monkeypatch, received=False)
+    human = operation_context.resolve_task_mutation_context(
+        root=root, fleet='example', operator_alias='human:owner', package=package)
+    task = tasks.admit(human, str(uuid4()), title='Selected work')
+    permission = _request(replace(human, caller=human.bots['manager'], caller_fleet_uid=human.fleet_uid), task)
+    request_id = str(uuid4())
+
+    def decide(**options):
+        return decide_and_notify_permission(human, package, request_id, permission.permission_id,
+            decision='approve', scope_sha256=permission.scope.digest, reason='Reviewed the exact scope.',
+            source_revision=snapshot['revision'], config_fingerprint=snapshot['fingerprint'], **options)[1]
+
+    with monkeypatch.context() as older_release:
+        older_release.setattr(message_payload, 'PERMISSION_NOTICE_EMITTER', message_payload.MESSAGE_EMITTER)
+        assert decide() == 'unknown' and len(calls) == 1
+    conflicts = []
+    deliver = application_messages.deliver_bound_message
+
+    def watch(*args, **kwargs):
+        try:
+            return deliver(*args, **kwargs)
+        except ReceiptConflict as exc:
+            conflicts.append(str(exc))
+            raise
+    monkeypatch.setattr(application_messages, 'deliver_bound_message', watch)
+    assert decide(resend=True) != 'failed' and conflicts == []
+
+
 def test_permission_show_refuses_uninitialized_current_identities(cold, capsys):
     from claudlobby import active_config
     from tests.test_task_write_cli import _call, _counts
