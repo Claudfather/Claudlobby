@@ -279,6 +279,22 @@ def read_fleet_events(root, *, allow_absent=False):
         for row in rows)
 
 
+def replay_staged(root):
+    """Record what the doors under <root> staged, as a daemon's next start does.
+    A door that waits out its one-second deadline stages its batch, and so do the
+    doors in the cooldown that follows. A fixture that stops its daemon beats the
+    replay that would record them, so it calls this before a test reads rows."""
+    if not any((Path(root) / "state/plane/staged").glob("*.batch")):
+        return
+    from claudlobby.plane.daemon import PlaneDaemon
+    daemon = PlaneDaemon(root)
+    try:
+        report = daemon._replay_staged()
+        assert not report.error and not report.quarantined and not report.spooled, report
+    finally:
+        daemon.writer.close()
+
+
 class ScratchPlaneEnv:
     """Couple a recording opt-in to storage and transports owned by pytest."""
 

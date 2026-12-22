@@ -27,6 +27,7 @@ from pathlib import Path
 import pytest
 
 from claudlobby.plane.daemon import PlaneDaemon
+from tests.conftest import replay_staged
 
 REPO = Path(__file__).resolve().parent.parent
 OUT = REPO / "claudlobby/_runtime_scripts" / "plane-telegram-out.sh"
@@ -73,6 +74,7 @@ def _run(script: Path, stdin: str, env: dict) -> subprocess.CompletedProcess:
     finally:
         daemon.stop()
         thread.join(timeout=10)
+        replay_staged(root)
 
 
 def _rows(root: Path, sql: str):

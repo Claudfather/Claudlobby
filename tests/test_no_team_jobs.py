@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from tests.conftest import _write_exec
+from tests.conftest import _write_exec, replay_staged
 from tests.no_team_start import REPO, Case, default_on_jobs
 from tests.test_maintenance_jobs import _native_fixture
 
@@ -88,6 +88,7 @@ def _recorder(root, scratch_plane_env):
         daemon.stop()
         thread.join(timeout=10)
     assert not failed and not thread.is_alive(), failed
+    replay_staged(root)
 
 
 def _events(root):

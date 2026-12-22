@@ -39,6 +39,7 @@ from claudlobby.brief import _alerts_section
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.daemon import PlaneDaemon
 from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
+from tests.conftest import replay_staged
 from tests.plane_fixtures import F, REPO, _cli, _env, _scene, _stdlib_readers, ro as _ro
 from tests.test_plane_lookup import _run as _lookup
 
@@ -92,16 +93,7 @@ def _serving(root, scratch_plane_env):
     finally:
         daemon.stop()
         thread.join(timeout=10)
-        # A client that waited out its one-second deadline staged its batch for
-        # the daemon's next replay, and so did the ones in the cooldown it armed.
-        # Stopping here would beat that replay, so make it once, as a daemon's
-        # next start does. A batch it cannot replay stays staged.
-        if any((Path(root) / "state/plane/staged").glob("*.batch")):
-            after = PlaneDaemon(root, socket_override=sock)
-            try:
-                after._replay_staged()
-            finally:
-                after.writer.close()
+        replay_staged(root)
 
 
 def _door(root, args, *, scratch_plane_env, serve=True, **extra):
