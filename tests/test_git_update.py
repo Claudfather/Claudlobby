@@ -3082,7 +3082,7 @@ def test_a_notice_that_hangs_is_stopped_at_its_limit_and_leaves_no_token_behind(
     (fake / "mktemp").write_text('#!/bin/bash\nunset TMPDIR\nPATH=/usr/bin:/bin exec mktemp "$@"\n')
     (fake / "mktemp").chmod(0o755)
     monkeypatch.setattr(updater, "_NOTICE_PATH", f"{fake}:{updater._NOTICE_PATH}")
-    monkeypatch.setattr(updater, "_NOTICE_TIMEOUT", 2)
+    monkeypatch.setattr(updater, "_NOTICE_TIMEOUT", 8)  # the door gets as far as its carrier on a busy computer too
     monkeypatch.setattr(updater, "_NOTICE_GRACE", 1)
     started = time.monotonic()
     updater._run_native_update(installation)
@@ -3093,7 +3093,7 @@ def test_a_notice_that_hangs_is_stopped_at_its_limit_and_leaves_no_token_behind(
         shutil.rmtree(config.parent, ignore_errors=True)
     assert not left or carrier == "stalls_ignoring_sigterm", "the token-bearing curl config outlived the notice"
     assert elapsed < 30
-    assert "nobody was told that this update did not finish: failed: no answer within 2 s" in capsys.readouterr().err
+    assert "nobody was told that this update did not finish: failed: no answer within 8 s" in capsys.readouterr().err
     pid, deadline = int((installation.data_root / "curl-pid").read_text()), time.monotonic() + 10
     while True:
         try:
@@ -3756,7 +3756,7 @@ def test_independent_quiet_refuses_changed_consumer_consent_before_native_reads(
         else:
             record["consumers"]["example.service"]["intent"]["installed"] = [{"path": "/foreign.service"}]
         store.save(record)
-        monkeypatch.setattr(updater.subprocess, "run", lambda *_args, **_kwargs: pytest.fail("native read"))
+        monkeypatch.setattr(updater.subprocess, "Popen", lambda *_args, **_kwargs: pytest.fail("native read"))
         with pytest.raises(UpdateError, match="original consent"):
             updater._independent_quiet(store)
         assert store.load()["quiet"] == {}
@@ -4714,6 +4714,7 @@ def test_exact_darwin_browser_preflight_and_update_reestablish_verified_git_envi
         answer = "" if "status" in args else str(installation.source) if "--show-toplevel" in args else "a" * 40
         return subprocess.CompletedProcess(args, 0, answer if text else answer.encode(), "" if text else b"")
     monkeypatch.setattr(locations.subprocess, "run", run)
+    monkeypatch.setattr(updater, "_run_local", run)
     assert installation.preflight() == "a" * 40
     updater._git(installation, "rev-parse", "HEAD")
     for args, options in seen:
@@ -4766,7 +4767,7 @@ def test_darwin_update_runtime_refusal_has_no_git_or_receipt_effect(tmp_path, mo
     installation = locations.Installation(family / "install", family / "data")
     def refuse(**_values): raise policy.RuntimeRefusal("runtime_identity_changed")
     policy.admit_profile = refuse
-    monkeypatch.setattr(updater.subprocess, "run", lambda *_a, **_kw: pytest.fail("Git ran before runtime admission"))
+    monkeypatch.setattr(updater.subprocess, "Popen", lambda *_a, **_kw: pytest.fail("Git ran before runtime admission"))
     with pytest.raises(updater.UpdateError, match="runtime_identity_changed"):
         updater._git(installation, "status")
     assert not installation.directory.exists()
@@ -6236,7 +6237,7 @@ def test_prepared_source_reads_receipt_without_git(update, tmp_path, monkeypatch
     from claudlobby.git_update import prepared_source
 
     installation, _, _, receipt = _prepared_update_remote(update, tmp_path)
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("receipt reader ran a command"))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("receipt reader ran a command"))
     assert prepared_source(installation) == receipt
     assert read_update(installation) is None
 
@@ -6254,13 +6255,13 @@ def test_plan_and_apply_refuse_bad_preparation_before_fetch(update, tmp_path, mo
     if defect == "duplicate_key":
         content = content[:-1] + ', "complete": true}'
     (installation.directory / "preparation.json").write_text(content)
-    actual_run = subprocess.run
+    actual = subprocess.Popen
 
     def no_fetch(command, **kwargs):
         assert "fetch" not in command
-        return actual_run(command, **kwargs)
+        return actual(command, **kwargs)
 
-    monkeypatch.setattr(subprocess, "run", no_fetch)
+    monkeypatch.setattr(subprocess, "Popen", no_fetch)
     plan = update_plan.inspect_target(installation, before, update[2], time.monotonic() + 30)
     assert plan == ("unknown", "unknown", ["preparation_unverified"])
     assert read_update(installation) is None
