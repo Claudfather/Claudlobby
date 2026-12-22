@@ -403,7 +403,7 @@ class TokenScreen:
 
 
 def _environment_format(text, *, replaces=False):
-    if any(ord(c)<32 and c not in "\r\n" for c in text): raise SigninRefused("environment_format")
+    if any(ord(c)<32 and c not in "\r\n" for c in text) or re.search(r"\r(?!\n)",text): raise SigninRefused("environment_format")
     for line in text.splitlines():
         if not line.strip() or line.lstrip().startswith("#"): continue
         match = re.fullmatch(r"(?:export )?([A-Za-z_][A-Za-z0-9_]*)=(?:'[^'\r\n]*'|\"[^\"$`\\\r\n]*\"|[^\s'\"`$\\;|&()<>#\r\n]*)", line)
@@ -474,18 +474,19 @@ def trial_refusal(code, output):
     return "new_signin_refused" if result.get("api_error_status") in (401,403) else "new_signin_untested"
 
 
-def store_token(root, token, admit, *, replaces=False):
+def store_token(root, token, admit, replaces=False):
     """Save the sign-in as the one line that holds it in ``.env``; every other line keeps its bytes and order.
 
     ``dotenv.set_key`` writes it in one step: a reader, or a crash, finds the whole old file or the whole new
-    one. ``admit`` is asked last, under that file's lock. ``replaces``: the approval was for a new sign-in in
+    one. ``admit`` is asked under that file's lock, and then the file and its folder are looked at once more.
+    ``replaces``: the approval was for a new sign-in in
     place of the saved one; without it a saved one refuses."""
     if not _TOKEN.fullmatch(token): raise SigninRefused("unsupported_output", refusal_detail("token shape"))
     env = root/".env"
     def last_check():
+        admit()
         _private_directory(root)
         environment_ready(root, replaces=replaces)
-        admit()
     _private_directory(root)
     environment_ready(root, replaces=replaces)  # a file that is missing or refused gets no lock file beside it
     try: set_key(env, "CLAUDE_CODE_OAUTH_TOKEN", token, last_check=last_check)
@@ -1267,8 +1268,7 @@ class ProviderSignin:
                         if _node(staged_info)!=_node(os.fstat(staged_fd)) or _node(staged_info)!=_node(staged.lstat()):
                             raise SigninRefused("unsupported_provider")
                         with self._runtime(reader,grant):
-                            store_token(self.store.access.root,token,lambda:self._admit(reader,grant),
-                                        replaces=self._replaces(grant))
+                            store_token(self.store.access.root,token,lambda:self._admit(reader,grant),self._replaces(grant))
                         # An admitted completed commit remains true even if a
                         # cancellation is accepted immediately after this lock.
                         token=None;state,reason="connected",None

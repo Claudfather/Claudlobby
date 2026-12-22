@@ -59,7 +59,8 @@ def test_a_replacing_write_leaves_one_sign_in_and_every_other_line(tmp_path, bef
 @pytest.mark.parametrize("fault, reason", [
     ("sync", None), ("rename", None), ("revoked", "revoked"), ("changed meanwhile", "environment_changed"),
     ("a second name meanwhile", "environment_link"), ("a link meanwhile", "environment_link"),
-    ("a second name", "environment_link"), ("a link", "environment_link"), ("missing", None)])
+    ("a second name", "environment_link"), ("a link", "environment_link"), ("missing", None),
+    ("others may read it meanwhile", "file_binding_changed"), ("an open folder meanwhile", "private_path_changed")])
 def test_a_write_that_fails_changes_nothing_and_keeps_no_copy(tmp_path, monkeypatch, replaces, fault, reason):
     root, env = _env(tmp_path, "export A=1\n" + (SAVED if replaces else ""))
     expected = env.read_text()
@@ -80,6 +81,10 @@ def test_a_write_that_fails_changes_nothing_and_keeps_no_copy(tmp_path, monkeypa
         if fault == "changed meanwhile":
             with env.open("a") as stream:
                 stream.write("export B=2\n")
+        if fault == "others may read it meanwhile":
+            env.chmod(0o644)
+        if fault == "an open folder meanwhile":
+            root.chmod(0o755)
         if fault.endswith("meanwhile"):
             spoil()
 
@@ -100,9 +105,22 @@ def test_a_write_that_fails_changes_nothing_and_keeps_no_copy(tmp_path, monkeypa
 
 def test_a_sign_in_saved_meanwhile_by_another_program_is_not_replaced(tmp_path):
     root, env = _env(tmp_path, "")
-    with pytest.raises(SigninRefused, match="^environment_changed$"):
+    with pytest.raises(SigninRefused, match="^credential_already_present$"):
         store_token(root, NEW, lambda: env.write_text(SAVED))
     assert env.read_text() == SAVED
+
+
+def test_an_empty_file_that_goes_away_meanwhile_is_not_made_again(tmp_path):
+    root, env = _env(tmp_path, "")
+    with pytest.raises(FileNotFoundError):
+        store_token(root, NEW, env.unlink)
+    assert os.listdir(root) == [".env.lock"]
+
+
+def test_a_lone_carriage_return_is_a_line_that_cannot_be_read(tmp_path):
+    root, _env_file = _env(tmp_path, "CLAUDE_CODE_OAUTH_TOKEN=x\rexport B=2\n")
+    with pytest.raises(SigninRefused, match="^environment_format$"):
+        environment_ready(root, replaces=True)
 
 
 def test_a_saved_sign_in_still_refuses_without_the_word(tmp_path):
