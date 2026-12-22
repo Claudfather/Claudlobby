@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from tests.conftest import _write_exec, replay_staged
+from tests.conftest import _write_exec, replay_staged, socket_misses
 from tests.no_team_start import REPO, Case, default_on_jobs
 from tests.test_maintenance_jobs import _native_fixture
 
@@ -69,6 +69,7 @@ def _recorder(root, scratch_plane_env):
     socket = scratch_plane_env.socket_dir() / "s"
     daemon = PlaneDaemon(root, socket_override=socket, drain_interval=0.2)
     failed = []
+    before = len(socket_misses(root))
 
     def serve():
         try:
@@ -88,7 +89,7 @@ def _recorder(root, scratch_plane_env):
         daemon.stop()
         thread.join(timeout=10)
     assert not failed and not thread.is_alive(), failed
-    replay_staged(root)
+    replay_staged(root, served_after=before)
 
 
 def _events(root):
@@ -126,7 +127,6 @@ def _run_host_scripts(case, tmp_path, scratch_plane_env, test_cli, jobs):
             }
             results[name] = subprocess.run(["bash", str(native / script), *args], env=env,
                                            capture_output=True, text=True, timeout=120)
-        time.sleep(0.5)  # one drain interval past the last emit
     assert not capture.exists() or not capture.read_text().strip()
     return results, _events(case.root)[before:]
 
