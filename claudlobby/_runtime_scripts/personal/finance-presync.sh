@@ -8,6 +8,10 @@
 
 set -euo pipefail
 
+# Source env vars (API keys, etc.) first, so the address set below is the one used
+# shellcheck source=/dev/null
+[ -f ~/.env ] && . ~/.env
+
 API_BASE="https://api.example.com"
 api_host="${API_BASE#*://}"
 case "${api_host%%[/:?#]*}" in
@@ -20,10 +24,6 @@ esac
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib-common.sh
 . "$LIB_DIR/lib-common.sh"
-
-# Source env vars (API keys, etc.)
-# shellcheck source=/dev/null
-[ -f ~/.env ] && . ~/.env
 
 SNAPSHOT_DIR="$(dirname "$0")/data/snapshots"
 mkdir -p "$SNAPSHOT_DIR"

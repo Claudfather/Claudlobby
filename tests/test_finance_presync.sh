@@ -3,12 +3,13 @@
 # until API_BASE is set.
 #
 # As shipped, API_BASE is a reserved example host, and the script must stop
-# before it loads lib-common.sh or ~/.env and before it makes a folder. It stops
-# by the host name, so an example host with a path still stops, and a copy with
-# every example address replaced goes on. A copy that goes on must make both
-# requests. Each case runs a copy in a temp tree, with a throwaway HOME and a
-# stand-in curl first on PATH, so nothing is sent and nothing is written in the
-# checkout.
+# before it loads lib-common.sh and before it makes a folder. It stops by the
+# host name, so an example host with a path still stops, and a copy with every
+# example address replaced goes on. A copy that goes on must make both
+# requests. ~/.env is loaded before the address is set, so a line for API_BASE
+# there changes nothing. Each case runs a copy in a temp tree, with a throwaway
+# HOME and a stand-in curl first on PATH, so nothing is sent and nothing is
+# written in the checkout.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -38,10 +39,11 @@ mkdir -p "$WORK/bin"
 printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$*" >> "$CURL_LOG"' > "$WORK/bin/curl"
 chmod +x "$WORK/bin/curl"
 
-# new_home DIR: a HOME whose .env leaves a marker when it is loaded.
+# new_home DIR [FIRST [LAST]]: a HOME whose .env leaves a marker when it is
+# loaded. FIRST and LAST are lines of that file, before and after the marker's.
 new_home() {
     mkdir -p "$1"
-    printf '%s\n' ': > "$HOME/env-was-loaded"' > "$1/.env"
+    printf '%s\n' "${2:-}" ': > "$HOME/env-was-loaded"' "${3:-}" > "$1/.env"
 }
 
 # run_in HOME SCRIPT: run SCRIPT as cron would. The proxy settings point at a
@@ -52,13 +54,14 @@ run_in() {
         "$2" > "$1/out" 2> "$1/err"
 }
 
-# run_copy NAME EDIT: a copy of the runtime scripts in $WORK/NAME, its script
-# changed by the sed program EDIT, run with a HOME of its own. Sets rc.
+# run_copy NAME EDIT [FIRST [LAST]]: a copy of the runtime scripts in
+# $WORK/NAME, its script changed by the sed program EDIT, run with a HOME of its
+# own (new_home DIR FIRST LAST). Sets rc.
 run_copy() {
     cp -Rp "$LIB_DIR" "$WORK/$1"
     rm -rf "$WORK/$1/personal/data"
     sed "$2" "$SHIPPED" > "$WORK/$1/personal/finance-presync.sh"
-    new_home "$WORK/$1-home"
+    new_home "$WORK/$1-home" "${3:-}" "${4:-}"
     rc=0; run_in "$WORK/$1-home" "$WORK/$1/personal/finance-presync.sh" || rc=$?
 }
 
@@ -74,7 +77,7 @@ assert_eq "stderr is one line" 1 "$(lines '' "$WORK/a-home/err")"
 assert_eq "the line names the file and the variable" 1 \
     "$(lines 'finance-presync\.sh.*API_BASE' "$WORK/a-home/err")"
 assert_eq "lib-common.sh is not loaded" no "$(present "$WORK/a-home/lib-was-loaded")"
-assert_eq "~/.env is not loaded" no "$(present "$WORK/a-home/env-was-loaded")"
+assert_eq "~/.env is loaded" yes "$(present "$WORK/a-home/env-was-loaded")"
 assert_eq "curl is not called" no "$(present "$WORK/a-home/curl.log")"
 assert_eq "no folder is made" "$before" \
     "$(find "$WORK/a" "$WORK/a-home" -type d | LC_ALL=C sort)"
@@ -93,7 +96,7 @@ assert_eq "the snapshot folder is made" yes "$(present "$WORK/b/personal/data/sn
 echo "=== with a path after the example host, it still stops ==="
 run_copy c 's|^API_BASE=.*|API_BASE="https://api.example.com/v2"|'
 assert_eq "it ends non-zero" yes "$([ "$rc" -ne 0 ] && echo yes || echo no)"
-assert_eq "~/.env is not loaded" no "$(present "$WORK/c-home/env-was-loaded")"
+assert_eq "~/.env is loaded" yes "$(present "$WORK/c-home/env-was-loaded")"
 assert_eq "curl is not called" no "$(present "$WORK/c-home/curl.log")"
 
 echo "=== with every example address replaced, it goes on ==="
@@ -101,6 +104,27 @@ run_copy d 's|https://api\.example\.com|https://stub.invalid|g'
 assert_eq "it ends zero" 0 "$rc"
 assert_eq "both requests go to the new address" 2 \
     "$(lines 'https://stub\.invalid/v1/' "$WORK/d-home/curl.log")"
+
+echo "=== with API_BASE in ~/.env too, both requests use the address set in the file ==="
+for place in first last; do
+    first="" last=""
+    if [ "$place" = first ]; then first='API_BASE="https://other.invalid"'
+    else last='API_BASE="https://other.invalid"'; fi
+    run_copy "e-$place" 's|^API_BASE=.*|API_BASE="https://stub.invalid"|' "$first" "$last"
+    assert_eq "$place line: it ends zero" 0 "$rc"
+    assert_eq "$place line: ~/.env is loaded" yes "$(present "$WORK/e-$place-home/env-was-loaded")"
+    assert_eq "$place line: both requests go to the script's address" 2 \
+        "$(lines 'https://stub\.invalid/v1/' "$WORK/e-$place-home/curl.log")"
+    assert_eq "$place line: none goes to the other address" 0 \
+        "$(lines 'other\.invalid' "$WORK/e-$place-home/curl.log")"
+done
+
+echo "=== as shipped, with API_BASE in ~/.env, it still stops ==="
+run_copy f '' 'API_BASE="https://other.invalid"'
+assert_eq "it ends non-zero" yes "$([ "$rc" -ne 0 ] && echo yes || echo no)"
+assert_eq "the line names the file and the variable" 1 \
+    "$(lines 'finance-presync\.sh.*API_BASE' "$WORK/f-home/err")"
+assert_eq "curl is not called" no "$(present "$WORK/f-home/curl.log")"
 
 echo
 echo "=== $PASS passed, $FAIL failed, $TOTAL total ==="
