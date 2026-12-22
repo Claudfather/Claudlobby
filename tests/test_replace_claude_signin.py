@@ -1,5 +1,6 @@
 """A new Claude sign-in in place of the one saved in ``.env``: asked for by name, said on the card, and
 the saved one stays until the new one has worked once. Only the provider is synthetic."""
+import dataclasses
 import hashlib
 import json
 import os
@@ -20,7 +21,7 @@ from tests.test_owner_computer_run import Channel, LinkComputer, _link_rows
 from tests.test_owner_stdio import (  # noqa: F401  (fixtures)
     _dispatch_computer, fixed_profile, pipes, read_frame, start, wire)
 from tests.test_plane_owner_setup import (  # noqa: F401  (fixtures, and the helpers they come with)
-    _link_row, _signin_ended, _signin_until, link_signin, setup_authority, team_setup)
+    _attempts, _link_row, _signin_ended, _signin_until, link_signin, setup_authority, team_setup)
 
 OLD, NEW = "sk-ant-oat01-" + "o" * 80, "sk-ant-oat01-" + "n" * 80
 SAVED = f"export CLAUDE_CODE_OAUTH_TOKEN='{OLD}'\n"
@@ -177,14 +178,68 @@ def test_a_new_sign_in_that_does_not_work_leaves_the_saved_one(replacing, said, 
     assert replacing.env.read_bytes() == before and replacing.token not in json.dumps(ended)
 
 
+def _in_the_trial(link):
+    """A replacement whose new sign-in is being tried, by a Claude that doesn't answer."""
+    link.answer("wait")
+    attempt = _send_code(link)
+    for _ in range(600):
+        if link.program.with_name("trial-seen").exists():
+            return attempt
+        time.sleep(0.05)
+    raise AssertionError("the trial never started")
+
+
+UPDATING = json.dumps({"schema": 1, "phase": "quiesce", "maintenance": True})
+
+
+@pytest.mark.parametrize("change", ["an update starts", "the yes runs out"])
+def test_a_trial_stops_when_the_computer_no_longer_allows_it(replacing, change):
+    before = replacing.env.read_bytes()
+    _in_the_trial(replacing)
+    if change == "an update starts":
+        (replacing.engine.root / "state/update.json").write_text(UPDATING)
+    else:
+        replacing.clock[0] = replacing.approval.expires_at + 1
+    replacing.engine.signin._thread.join(30)
+    assert not replacing.engine.signin._thread.is_alive()
+    row = _attempts(replacing.access)[-1]
+    assert (row["state"], row["reason"]) == ("needs_attention", "boundary_or_process_failure")
+    assert replacing.env.read_bytes() == before
+    assert not list(provider_signin.staging(replacing.access.root).iterdir())
+
+
+def test_a_replacement_during_an_update_is_refused_and_starts_nothing(replacing):
+    from claudlobby.installation import InstallationError
+    before = replacing.env.read_bytes()
+    (replacing.engine.root / "state/update.json").write_text(UPDATING)
+    with pytest.raises(InstallationError):
+        _begin(replacing, replacing.approval.generation)
+    assert replacing.engine.signin._thread is None and _attempts(replacing.access) == []
+    assert replacing.env.read_bytes() == before
+
+
+def test_a_trial_with_no_answer_ends_as_untested(replacing, monkeypatch):
+    before = replacing.env.read_bytes()
+    monkeypatch.setattr(provider_signin, "TRIAL_SECONDS", 1)
+    replacing.answer("wait")
+    ended = _signin_ended(replacing.engine, replacing.approval, replacing.reader, _send_code(replacing))
+    assert ended["reason"] == "new_signin_untested" and replacing.env.read_bytes() == before
+
+
+def test_the_last_code_leaves_time_for_the_trial(replacing):
+    signin, approval = replacing.engine.signin, replacing.approval
+    held = provider_signin.CODE_MARGIN + provider_signin.TRIAL_SECONDS
+    waiting = _signin_until(replacing.engine, approval, replacing.reader, _begin(replacing, approval.generation), "waiting")
+    assert waiting["expires_at"] == int(replacing.clock[0] + provider_signin.SECONDS - held)
+    replacing.clock[0] = approval.expires_at - held - provider_signin.MIN_CODE_WINDOW
+    assert signin._room(approval)
+    replacing.clock[0] += 1
+    assert not signin._room(approval) and signin._room(dataclasses.replace(approval, replaces=False))
+
+
 def test_a_cancel_during_the_trial_leaves_the_saved_one(replacing):
     before = replacing.env.read_bytes()
-    replacing.answer("wait")
-    attempt = _send_code(replacing)
-    for _ in range(600):
-        if replacing.program.with_name("trial-seen").exists():
-            break
-        time.sleep(0.05)
+    attempt = _in_the_trial(replacing)
     replacing.engine.signin_cancel(replacing.reader, replacing.approval.generation, attempt)
     ended = _signin_ended(replacing.engine, replacing.approval, replacing.reader, attempt)
     assert ended["state"] == "cancelled" and replacing.env.read_bytes() == before
@@ -200,7 +255,9 @@ def test_a_second_replacement_is_refused_while_one_runs(replacing):
         replacing.engine.signin.link.write(replacing.scope, replaces=True)  # another run
 
 
-def test_the_saved_sign_in_stays_until_the_new_one_has_worked(replacing):
+def test_the_saved_sign_in_stays_until_the_new_one_has_worked(replacing, monkeypatch):
+    for name in ("XDG_CONFIG_HOME", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"):
+        monkeypatch.setenv(name, "of-this-account")
     link, approval = replacing, replacing.approval
     first = _begin(link, approval.generation)
     _signin_until(link.engine, approval, link.reader, first, "waiting")
@@ -210,14 +267,18 @@ def test_the_saved_sign_in_stays_until_the_new_one_has_worked(replacing):
     assert link.env.read_text() == "export ROUTE=private\n" + SAVED
     left = link.access.root / provider_signin.NEW_ENVIRONMENT
     left.write_text("left by a crash")
+    folder = provider_signin.staging(link.access.root) / "claude-trial-left"
+    folder.mkdir()
     second = _begin(link, approval.generation)
-    assert not left.exists()
+    assert not left.exists() and not folder.exists()
     _signin_until(link.engine, approval, link.reader, second, "waiting")
     link.engine.signin_code(link.reader, approval.generation, second, CODE)
     _signin_until(link.engine, approval, link.reader, second, "connected")
     assert link.env.read_text() == f"export ROUTE=private\nexport CLAUDE_CODE_OAUTH_TOKEN='{link.token}'\n"
     arguments, environment, folder, kept = link.seen()
     assert environment["CLAUDE_CODE_OAUTH_TOKEN"] == link.token and link.token not in json.dumps(arguments)
+    assert arguments == list(provider_signin._TRIAL)
+    assert "of-this-account" not in environment.values() and environment["CLAUDE_CODE_MAX_RETRIES"] == "1"
     assert SAVED in kept, "the trial runs while the old one is still saved"
     assert environment["CLAUDE_CONFIG_DIR"] == environment["HOME"] != link.scope["home"]
     assert os.path.realpath(folder) == os.path.realpath(environment["HOME"]) and not os.path.exists(folder)
