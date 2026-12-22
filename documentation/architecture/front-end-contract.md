@@ -76,7 +76,7 @@ seconds, 10 of them for the records, and 8 run at once on a computer; the ninth 
 `fleet` left out, empty or `all` means the whole computer, except where the table says otherwise. A `limit`
 out of range becomes the nearest one allowed. The website's road to a computer is stricter: a value has at most
 8,192 characters, `limit` and `stream`'s `cursor` are plain digits, 16 at most and with no zero in front, and
-`once` is 0 or 1. It takes answers up to 8 MiB.
+`once` is 0 or 1. Over SSH it carries a read's answer up to 2 MiB.
 
 | Read | Takes | Limits | The same on the command line |
 | --- | --- | --- | --- |
@@ -105,8 +105,8 @@ Commands start with `claudlobby`. Most share the records and not the exact shape
 `Last-Event-ID` header when that is digits, else after `cursor`, else from now. First comes `retry: 3000`, then an
 `id` with `data` for new records, or `: ping` when it has none to send. An `event: source` says that the records
 can't be read, once for each kind of failure, and again if it comes back after a good look. The next `data` means they can be; a ping can mean either. With `once`
-other than 0 it closes after one round. The website's road closes it after 5 minutes: open it again with the last
-`id`.
+other than 0 it closes after one round. Over SSH it is closed after 5 minutes or 8 MiB. Whatever ended it,
+open it again with the last `id`.
 
 **A message in `channel` can carry `recheck`,** and no example has one. It is on the computer's own requests to
 the lead for news of late tasks. Its `state` is `sent`, `not_sent` or `unknown` (no proof either way, never
@@ -125,7 +125,7 @@ Look at the HTTP status, then at `state`. A `state` other than `ok` can come wit
 | 200 | `unreadable` | The records took too long. Asking again may work. `presence` still sends `data` then, with `recorded_unavailable: true`. |
 | 200 or 503 | `unavailable` | The answer can't be given now. |
 | 400 | `invalid_request` | A read or a query key that doesn't exist, or a task id that isn't one. |
-| 422 | no `state`, only `detail` | A `limit`, or `stream`'s `cursor` or `once`, that is empty or not a number, or `equipment` without `alias`. The `cursor` of `tasks` is any text; a wrong one is the 200 `invalid` above. |
+| 422 | no `state`, only `detail` | A `limit`, or `stream`'s `cursor` or `once`, that is empty or not a whole number, or `equipment` without `alias`. The `cursor` of `tasks` is any text; a wrong one is the 200 `invalid` above. |
 | 403 | `denied` | No session, or another website. Connect again. |
 | 405 | `denied` | Not a GET or a HEAD. The OPTIONS a browser sends first is answered, here and for the POSTs below. |
 
@@ -214,13 +214,14 @@ ever approved, and `projects` on a computer that was never started. An approval 
 out is a 403, and a started computer with no team answers `projects` with empty lists.
 
 **After a yes, watch `state`.** `team.start.state` goes from `launching` to `running`: the computer allows messages
-and sends the goal, if there is one, by itself. `running` only says that this is over. `team.start.goal.state` says what
-became of the goal, `team.start.live` whether the bots are up, and the message `context` whether a person can write.
-`goal_unsent`, or `unfinished` when there was no goal, means that the team is up and
-nobody is finishing the start. Offer one more team run then, **with no `goal`**: its card sends the goal the computer
-kept, and a goal in that run is refused as `team_exists`. Only `failed` is an ending, and `planning` and `planned`
-come before the yes. `team.projects_change.state` goes from `changing` to `done`, `failed` or `refused`. An approval in `requests` holds no reason, scope or
-review: those are only on the card of an answer run.
+and sends the goal, if there is one, by itself. `running` only says that this is over. `team.start.goal.state` says
+what became of the goal, `team.start.live` whether any bot is up, and the message `context` whether a person can
+write. `goal_unsent`, or `unfinished` when there was no goal, means that the bots were started and nobody is
+finishing the start. Offer one more team run then, **with no `goal`**: its card sends the goal the computer kept, and
+a goal in that run is refused as `team_exists`. Only `failed` is an ending, and no run from the website goes on from
+it: `host update continue` on the computer can. `planning` and `planned` come before the yes.
+`team.projects_change.state` goes from `changing` to `done`, `failed` or `refused`. An approval in `requests` holds
+no reason, scope or review: those are only on the card of an answer run.
 
 ## Runs
 
@@ -254,7 +255,7 @@ or are one look at something that moves. Every example file lists its own under 
 | Field | What it really is |
 | --- | --- |
 | `presence`, and the counts made from it | The last heartbeat and a look at the terminal. `down` can't tell stopped from crashed. |
-| `team.start.live` | A look at the terminals. `team.start.state: running` only means the start finished. |
+| `team.start.live` | A look at the terminals: `up` when one of the team's is. `team.start.state: running` only means the start finished. |
 | `provider.state: linked` | A sign-in line is saved. Nobody checked that Claude still takes it. |
 | `attention`, `attention_reason`, `stale_tier`, `overdue` | Rules over times. Only `escalated` and `permission_pending` wait for the person. |
 | `default` team | The one with the newest message, or the first by name. Nobody chose it. |
@@ -280,7 +281,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 
 | Field | Values |
 | --- | --- |
-| a task's `state` | `queued`, `assigned`, `active`, `blocked`, `completed`, `failed`, `cancelled` |
+| a task's `state` | `queued`, `assigned`, `active`, `blocked`, `completed`, `failed`, `cancelled`; *null* on a card in `tasks` whose records can't be made out, which then has only `task_id`, `state`, `resolved`, `issues`, `attention`, `attention_reason` and `current_assignment` |
 | an assignment's `state` | `assigned`, `active`, `blocked`, `closed` |
 | `attention_reason`, for the person | `escalated` (a question), `permission_pending` (an approval) |
 | `attention_reason`, for information | `overdue`, `blocked_waiting`, *`permission_unavailable`* (not every approval can be read), *`send_failed`*, *`never_activated`* (sent, and the bot didn't start), *`nudged`* (pushed, and still quiet), *`stale_task`* (no word for hours) |
@@ -299,6 +300,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `provider.state`, `provider.link` | `linked`, `not_linked`; `available`, `not_here` |
 | `provider.signin.phase` | `approved` (no try yet, and `state` is null), `waiting`, `ended`; there is no `signin` without a link approval |
 | a sign-in's `state` | `starting`, `waiting`, `connected`, `cancelled`, *`needs_attention`*, *`unknown`* |
+| a sign-in's `reason` | null, `effect_uncertain`, *`timeout`*, *`interrupted`*, *`service_stopped`*, *`provider_failed`*, *`child_quiet_unproven`*, *`credential_already_present`*, *`storage_uncertain`*, and more for a computer that isn't as it should be: word those by `state` |
 | `team.state` in `setup/state` | `none`, `launch_unfinished` (a team is being set up, or that stopped before its end or can't be read), *`approved`* (the older guided setup only). A project change doesn't alter it. |
 | `team.state` in `setup/team` | `not_started`; `team` is null once a team is being started, or an older guided setup has a plan |
 | `team.start.state` | `none`, `planning`, `planned`, `launching`, `goal_unsent`, `unfinished`, `running`, `failed` |
@@ -313,6 +315,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `preview_state` | `none`, `ready`, *`preparing`*, *`expired`*, *`failed`*; left out after a launch, and when the plan can't be shown |
 | an update's `phase`, and `launch` and `receipt`'s `state` | `quiesce`, `environment`, `done`, *`prepare`*, *`git`*, *`publish`*, *`migrate`*, *`commit`*, *`restore`*; for `launch` and `receipt` also *`unknown`* |
 | `state` and `relation` of an update or a check | `absent`, `recorded`, `updating`, `refused`, *`unavailable`*; `same`, *`ahead`* (the version asked about is an older one the computer already contains), *`other`*, null when nothing is installed |
+| `update.kind`, `runner`, `outcome` in a check | `update`, *`start`*, *`first_team`*, *`addition`* (a team's start); `entered`, `finished`, *`pending`*, *`none`*; null, *`finished`*, *`unfinished`*, *`refused`* |
 | why an update is refused | `not_prepared`, `already_current`, `update_in_progress`, `no_such_request`, *`existing_installation`*, *`installed_changed`*, *`not_forward`*, *`needs_reset`*, *`nothing_to_continue`*, *`not_continuable`* |
 | `exit` | `0` answered, *`2`* not well formed, `4` refused, *`6`* the computer can't say |
 
@@ -336,6 +339,7 @@ Nothing here was changed. Each is worth a decision before a screen depends on it
 14. **A team's 21st project is left out of `projects` without a sign.** `more` counts only the computer's repositories.
 15. **`message` differs from the other two.** Its `context` refuses a `kind`, and its times may lack a time zone.
 16. **A `stream` opened with no cursor while the records can't be read** starts from the first record ever written, not from now.
+17. **A failed start gives advice the website can't follow.** Its `line` says "finish it with Update this computer". The website's update run goes on with updates only, and answers `finishing`. `host update continue` on the computer works.
 
 ### Out of date in Connected read sessions
 

@@ -202,7 +202,7 @@
       }
     },
     "said-no-with-no-goal": {
-      "about": "Started with no goal: the lead then asks what to work on, which is one more line in `can`.",
+      "about": "The card of a start with no goal, and a no. The lead would ask what to work on, which is one more line in `can`.",
       "world": "team",
       "request": {
         "start_team": {}
@@ -575,7 +575,7 @@
       }
     },
     "the-last-start-failed": {
-      "about": "The last start failed. An update run finishes it.",
+      "about": "The last start failed. `claudlobby host update continue`, on the computer, goes on with it. No run from the website does today: its update run ends as `said`, `finishing`.",
       "world": "team",
       "request": {
         "start_team": {

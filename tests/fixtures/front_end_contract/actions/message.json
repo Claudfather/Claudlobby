@@ -261,7 +261,7 @@
       }
     },
     "unknown": {
-      "about": "THE OUTCOME IS UNKNOWN. The computer started sending and lost sight of it.",
+      "about": "THE OUTCOME IS UNKNOWN. The computer went to send it and can't say what became of it. In the test the send breaks before anything leaves; a screen can't tell.",
       "world": "actions",
       "request": {
         "post": "/api/owner/connected/actions/send",

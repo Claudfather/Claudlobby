@@ -316,8 +316,7 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
     with connected(quiet, profile, PANES) as read:
         ask(read, "a-team-with-no-work-yet", "overview", *(name + here for name in (
             "channel", "tasks", "utilization", "presence")))
-        for number in range(201):
-            team.act(tasks.admit, "lead", title=f"Task {number + 1}", project_key="first-project")
+        made = [team.act(tasks.admit, "lead", title=f"Task {number + 1}", project_key="first-project").task_id for number in range(201)]
         first = read("tasks" + here)
         after = first.json()["data"]["task_page"]["next_cursor"]
         samples.say(after, "the-next-cursor-of-the-page-before")
@@ -325,7 +324,8 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
 
         def short(answer):
             left, cards = answer["data"]["tasks"], answer["data"]["tasks"] + rest  # both pages: every task, once
-            assert len(left) == 200 and [card["title"] for card in cards] == [f"Task {number}" for number in range(201, 0, -1)]
+            assert len(left) == 200 and [(card["title"], card["task_id"]) for card in cards] == [
+                (f"Task {number}", made[number - 1]) for number in range(201, 0, -1)]
             alike = [numbered({}, {**card, "title": ""}) for card in cards]
             assert not [line for card in alike for line in difference(alike[0], card)], "a card between is not like these"
             found = [ids(card) for card in cards]
@@ -883,10 +883,10 @@ def updates(local_install_source, tmp_path):  # noqa: F811
         samples.add("runs/" + file, case, request={"action": action, "input": {"schema_version": 1, "expected_uid": 1000, **asked}},
                     exit=result.returncode, answer=answer)
 
-    bare = tmp_path / "bare"
+    bare = tmp_path / "bare"  # the website always names its own version, as ``compare_revision``
     (bare / "account").mkdir(parents=True, mode=0o700)
     (bare / "account").chmod(0o700)
-    run("check", "nothing-installed", bare, bare / "account", "update-status")
+    run("check", "nothing-installed", bare, bare / "account", "update-status", compare_revision=revision)
     run("update", "nothing-to-update", bare, bare / "account", "update", expected_installed_revision="a" * 40,
         target_revision="b" * 40)
     home, family = host._prepared(tmp_path, local_install_source, setup="started")

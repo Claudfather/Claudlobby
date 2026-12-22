@@ -276,7 +276,7 @@
       }
     },
     "a-start-that-failed": {
-      "about": "The start failed. `line` is a sentence for the person.",
+      "about": "The start failed. `line` is the computer's own sentence, and its advice is wrong for the website: an update run there does not go on with a start. `claudlobby host update continue`, on the computer, does.",
       "world": "team",
       "request": {
         "post": "/api/owner/connected/setup/state",
@@ -418,7 +418,7 @@
       }
     },
     "a-plan-waits-for-a-yes": {
-      "about": "The plan is ready and its card waits for the person, 10 minutes at most. A no takes it back to `none`.",
+      "about": "A plan is kept, 10 minutes at most. Its card lapses after 5, so there may be none on screen any more. A no takes it back to `none`.",
       "world": "team",
       "request": {
         "post": "/api/owner/connected/setup/state",

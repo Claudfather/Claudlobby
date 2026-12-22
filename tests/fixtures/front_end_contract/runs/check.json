@@ -1,17 +1,18 @@
 {
   "door": "The website's `check` run: the installer script's `update-status`",
-  "about": "Is there an update, and how is it going? Reads only. The installer's records here are staged by the test. `exit` is the command's exit code. The page itself runs it; a view cannot ask for it.",
+  "about": "Is there an update, and how is it going? Reads only. The installer's records here are staged by the test. `exit` is the command's exit code. The page itself runs it; a view cannot ask for it. The website always sends `compare_revision`, its own version; without it there is no `relation`.",
   "command_line": "claudlobby host update status",
   "guesses": {},
   "cases": {
     "nothing-installed": {
-      "about": "No Claudlobby on this computer.",
+      "about": "No Claudlobby on this computer: everything about it is null.",
       "world": "updates",
       "request": {
         "action": "update-status",
         "input": {
           "schema_version": 1,
-          "expected_uid": 1000
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000003"
         }
       },
       "exit": 0,
@@ -22,6 +23,7 @@
         "operation": "host-update-status-v1",
         "receipt_is_ancestor": null,
         "recorded_revision": null,
+        "relation": null,
         "schema_version": 1,
         "setup": null,
         "state": "absent",

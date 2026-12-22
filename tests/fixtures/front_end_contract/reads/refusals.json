@@ -80,7 +80,7 @@
       }
     },
     "a-write": {
-      "about": "A read asked with POST. GET and HEAD are the only two allowed.",
+      "about": "A read asked with POST. Only GET and HEAD are allowed, beside the OPTIONS a browser sends first.",
       "world": "reads",
       "request": "POST /api/owner/connected/read/tasks",
       "status": 405,
