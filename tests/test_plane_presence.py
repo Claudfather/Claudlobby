@@ -96,6 +96,14 @@ def test_a_refused_sign_in_is_said_of_every_bot_that_is_not_down(heartbeat, live
         presence, "2026-09-02T11:00:00Z" if presence == "signed_out" else None)
 
 
+@pytest.mark.parametrize("live, steps, says", [
+    ("up", {BOT: "running"}, "running"), ("up", {BOT: "none"}, "none"), ("up", {}, "cant_tell"),
+    ("sampling", {BOT: "running"}, "running"), ("down", {BOT: "running"}, "none")])
+def test_a_step_is_said_beside_the_verdict_and_never_changes_it(live, steps, says):
+    (r,) = derive_presence([_hb(BOT, "IDLE")], [_pane("f", "erlich", live)], now=NOW, steps=steps)
+    assert (r.step, r.presence) == (says, "down" if live == "down" else "idle")
+
+
 def test_a_quiet_recording_is_stale_not_its_last_guess():
     """Up per the live poll, but the recorded half went dark past the
     horizon — render stale, never the stale BUSY/IDLE verdict."""

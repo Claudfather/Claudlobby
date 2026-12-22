@@ -282,6 +282,12 @@ or are one look at something that moves. Every example file lists its own under 
 sign-in has ended is `idle` until then. It ends by itself after the bot's next turn that works. An account that reached
 its limit is not signed out: it is never `signed_out`.
 
+**In the middle of a step.** `step` in `presence` is `running`, `none` or `cant_tell`, from the bot's own marks at that
+moment, so it can differ from `presence`, which follows a heartbeat that is up to minutes old. Count the `cant_tell` bots
+apart, and say "nobody is in the middle of a step" only when every bot is `none`. A bot that isn't running is `none`. A
+command the bot left running in the background doesn't count here. If somebody pressed Escape in the bot's own window, it
+reads `running` until its next step ends. A computer that doesn't send the field can't tell.
+
 **Stopped or crashed.** `stopped_since` is the time in UTC and `stopped_by` is the computer's own name for whoever
 asked, such as `operator` or `bot:web-app/lead`: never show it as a person's name. Both are null unless `presence` is
 `stopped`. A bot whose stop is only half done, or that was started again since, is `down` when it isn't running. When the
@@ -314,6 +320,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | a message's `recheck.state` | *`sent`*, *`not_sent`*, *`unknown`*; most messages have no `recheck` |
 | a message's `report.state` | `captured`; *`withheld`*, *`truncated`*, *`legacy`*, *`invalid`*, *`unsupported`*: its words can't be shown, or only in part |
 | `presence`'s `live` | `up`, `down`, *`sampling`* |
+| `presence`'s `step` | `running`, `none`, `cant_tell` |
 | a check-in's `action` | `ask`, `nothing`, *`dispatch`* |
 | `live_poll` in `overview` | `ok`, *`degraded`*, *`unavailable`* |
 | `checkins_state` in `channel` | `ok`, *`unavailable`*: the check-ins can't all be read |
