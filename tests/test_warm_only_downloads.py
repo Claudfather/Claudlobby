@@ -306,8 +306,8 @@ def test_an_install_removes_the_folders_of_killed_ones_beside_it_and_no_other(fl
     ended = subprocess.Popen(["true"])
     ended.wait()
     beside = fleet / f"state/mcp/uv/{AS_OF}"
-    kept = [f".running@1.0.pid{os.getpid()}.abcd1234", ".other@1.0.0.abcd1234", "installed@1.0"]
-    for name in (*kept, f".killed@1.0.pid{ended.pid}.abcd1234"):
+    kept = [f".running-1.0.pid{os.getpid()}.abcd1234", ".other-1.0.0.abcd1234", "installed-1.0"]
+    for name in (*kept, f".killed-1.0.pid{ended.pid}.abcd1234"):
         (beside / name / "part").mkdir(parents=True)
     with mock.patch.dict(os.environ, {"PATH": installers.path, "UV_CACHE_DIR": str(installers.base / "uvcache")}):
         assert cmd_warm_cache(warm_cache_args(fleet)) == 0
