@@ -30,14 +30,12 @@
 #   check.form, check.json
 #                 the body of a POST. A key goes in a form only where the
 #                 provider takes it nowhere else.
-#   check.only    {NAME: [address, ...]}: the addresses NAME may hold. The key
-#                 is sent nowhere else, and NAME is at fault.
 #   check.instead {NAME: "METHOD URL"}: where a level sets NAME, the key lives
 #                 at that address (a provider run on the fleet's own
 #                 computer), and only this request is made.
-#   check.known   {NAME: [value, ...]}: the values of NAME this row can place.
-#                 Any other names an address the row does not know: the key is
-#                 not sent, and reads unknown.
+#   check.only    {NAME: [value, ...]}: the values of NAME this row knows. Any
+#                 other names an address it does not: the key is not sent, and
+#                 reads unknown.
 #   check.means   what a works answer means, where the request alone could
 #                 be read as more.
 #   check.reads   other values the check needs that no request names.
@@ -340,7 +338,7 @@ posthog:
       # pointed at another proxy than PostHog Cloud's leaves the key's home
       # unknown.
       instead: {POSTHOG_BASE_URL: "GET ${POSTHOG_BASE_URL}/api/projects/"}
-      known: {POSTHOG_HOST: [mcp.posthog.com, mcp-eu.posthog.com]}
+      only: {POSTHOG_HOST: [mcp.posthog.com, mcp-eu.posthog.com]}
       send: {Authorization: "Bearer ${POSTHOG_API_KEY}"}
       # PostHog also answers 403 for reasons other than a missing scope, such
       # as a key limited to some projects, which its pages do not describe.

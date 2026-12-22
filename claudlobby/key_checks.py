@@ -1,10 +1,11 @@
 """The one module that contacts a provider to test a key (#3400).
 
 Everything that decides whether a key works is here: the table of checks in
-``key_checks.yaml`` and its five kinds of request (``http``, ``graphql``,
-``google``, ``snowflake`` and ``github``), each bot's Telegram token, the provider status pages, and the
-choice of the bot that sends the fleet's alerts. ``key_problems`` records what this module
-answers and decides who hears about it; ``credential_check`` runs both.
+``key_checks.yaml`` and its kinds of request (``http``, ``graphql``,
+``google``, ``snowflake`` and ``github``), each bot's Telegram token, the
+provider status pages, and the choice of the bot that sends the fleet's alerts.
+``key_problems`` records what this module answers and decides who hears about
+it; ``credential_check`` runs both.
 ``plan_fleet`` plans every request without sending one, which is how
 ``host doctor --live`` names the addresses before it asks.
 
@@ -424,10 +425,10 @@ def _expand(text: str, values: dict[str, str]) -> str:
 
 def _optional(row: Row) -> list[str]:
     """The values the check reads where a level sets them: ``${NAME:-default}``,
-    and the names under ``instead`` and ``known``."""
+    and the names under ``instead`` and ``only``."""
     check = row.check
     return [*(m[1] for m in _VALUE.finditer(str(check)) if m[2] is not None),
-            *(check.get("instead") or {}), *(check.get("known") or {})]
+            *(check.get("instead") or {}), *(check.get("only") or {})]
 
 
 def _placeholders(row: Row) -> list[str]:
@@ -448,22 +449,17 @@ def _request_url(check: dict, values: dict[str, str]) -> tuple[str, str]:
 
 def _requests(check: dict, values: dict[str, str]) -> dict[str, str] | Answer:
     """The requests a row makes with these values, by region ("" for a row
-    with one), or the answer when it makes none. A value under ``only`` may
-    name only the addresses listed there. Where a level sets a value under
-    ``instead``, the key lives at that address, and only it is asked. A value
-    under ``known`` names an address the row can place, or the key is sent
-    nowhere: no answer from the regions it knows would say anything of it."""
-    for name, allowed in (check.get("only") or {}).items():
-        if values.get(name, allowed[0]).rstrip("/") not in allowed:
-            return Answer("unknown", f"{name} may only be {' or '.join(allowed)}, so the key was not sent",
-                          at_fault=name)
+    with one), or the answer when it makes none. Where a level sets a value
+    under ``instead``, the key lives at that address, and only it is asked. A
+    value under ``only`` names an address the row knows, or the key is sent
+    nowhere: no answer from the addresses it knows would say anything of it."""
     for name, request in (check.get("instead") or {}).items():
         if values.get(name):
             return {"": request}
-    for name, known in (check.get("known") or {}).items():
-        if values.get(name, known[0]) not in known:
-            return Answer("unknown", f"{name} names an address this check does not know, so the key "
-                                     "was not sent")
+    for name, known in (check.get("only") or {}).items():
+        if values.get(name, known[0]).rstrip("/") not in known:
+            return Answer("unknown", f"{name} names an address this check does not know ({' or '.join(known)}), "
+                                     "so the key was not sent")
     request = check["request"]
     return dict(request) if isinstance(request, dict) else {"": request}
 

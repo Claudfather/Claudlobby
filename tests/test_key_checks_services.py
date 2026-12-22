@@ -492,7 +492,7 @@ def test_gitguardian_is_asked_at_the_address_the_bot_uses(service, fake):  # noq
 def test_the_gitguardian_key_is_sent_to_no_other_host(service, fake):  # noqa: F811
     case = BY_KEY["GITGUARDIAN_API_KEY"]
     found = one(service(case, GITGUARDIAN_API_URL=f"{fake.base}/elsewhere"), case.key)
-    assert (found.result, found.at_fault) == ("unknown", "GITGUARDIAN_API_URL")
+    assert found.result == "unknown" and "GITGUARDIAN_API_URL names an address" in found.detail
     assert fake.seen == []
 
 
