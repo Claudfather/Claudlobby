@@ -2375,19 +2375,35 @@ def test_the_dispatch_after_a_killed_run_records_its_one_event(update, monkeypat
 def test_the_updaters_local_commands_run_to_their_end(update, monkeypatch):
     """#3529: a slow computer is not a broken checkout. Every Git command shares one set of flags."""
     from claudlobby import git_update as updater
-    from claudlobby.installation import _GIT_FLAGS, _managed_git_flags, checkout_revision
+    from claudlobby.installation import _GIT_FLAGS, _managed_git_flags
     installation, _, _, _ = update
     run, seen = subprocess.run, []
     def record(command, **options):
         seen.append((command, options))
         return run(command, **options)
     monkeypatch.setattr(subprocess, "run", record)
-    checkout_revision(installation.source, clean=True)
+    updater._head(installation)
     updater._git(installation, "rev-parse", "HEAD")
     updater.run_dependency_command([sys.executable, "-c", ""])
-    assert len(seen) == 6 and not any("timeout" in options for _, options in seen)
+    assert len(seen) == 6 and not any(options.get("timeout") for _, options in seen)
     assert all(tuple(command[1:len(_GIT_FLAGS) + 1]) == _GIT_FLAGS for command, _ in seen[:5])
     assert "core.fsmonitor=false" in _GIT_FLAGS and tuple(_managed_git_flags()[:len(_GIT_FLAGS)]) == _GIT_FLAGS
+
+
+def test_an_ordinary_command_ends_a_stuck_git_after_15_s(update, monkeypatch):
+    """#3529: it holds the runtime lock while it runs, and the updater waits for that lock."""
+    from claudlobby.installation import InstallationError
+    from claudlobby.resources import get_resources
+    installation, _, _, _ = update
+    limits = []
+    def stuck(command, **options):
+        limits.append(options.get("timeout"))
+        raise subprocess.TimeoutExpired(command, options.get("timeout"))
+    monkeypatch.setattr(subprocess, "run", stuck)
+    for check in (installation.preflight, lambda: get_resources(installation=installation)):
+        with pytest.raises(InstallationError, match="^explicit installation Git checkout is unavailable$"):
+            check()
+    assert limits == [15, 15]
 
 
 def test_a_reason_in_several_lines_is_kept_whole(update):

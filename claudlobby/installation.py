@@ -850,8 +850,12 @@ def _inspect_git(command, env, deadline):
 
 
 def checkout_revision(checkout: Path, *, clean: bool = False, _run_git=None, _installation=None,
-                      _inspection_deadline=None) -> str:
-    """Read only this explicit Git worktree; dirty scans are update preflight."""
+                      _inspection_deadline=None, limit=15) -> str:
+    """Read only this explicit Git worktree; dirty scans are update preflight.
+
+    `limit` is the seconds each Git command may take. An ordinary command holds the runtime lock, which the
+    updater waits for, so a stuck Git must end there. Only the updater's own checks take None, for no limit.
+    """
     checkout = _path(checkout)
     # Only the exact account-derived source opts into managed Darwin tools.
     account = pwd.getpwuid(os.geteuid()) if platform.system() == "Darwin" else None
@@ -872,8 +876,7 @@ def checkout_revision(checkout: Path, *, clean: bool = False, _run_git=None, _in
                        else ["git", *_GIT_FLAGS])
             command.extend(["-C", str(checkout), *args])
             if _run_git is None and _inspection_deadline is None:
-                # No time limit: these read local files, and a slow computer is not a broken checkout (#3529).
-                result = subprocess.run(command, env=env, capture_output=True, text=True, check=True)
+                result = subprocess.run(command, env=env, capture_output=True, text=True, check=True, timeout=limit)
             else:
                 result = (_inspect_git(command, env, _inspection_deadline) if _inspection_deadline is not None
                           else _run_git(command))
@@ -940,10 +943,10 @@ class Installation:
         return self.source / "claudlobby/_runtime_scripts"
 
     def preflight(self, *, expected_revision: str | None = None, _run_git=None,
-                  _inspection_deadline=None) -> str:
+                  _inspection_deadline=None, limit=15) -> str:
         """Verify the managed checkout before effects; never repair local edits."""
         revision = checkout_revision(self.source, clean=True, _run_git=_run_git, _installation=self,
-                                     _inspection_deadline=_inspection_deadline)
+                                     _inspection_deadline=_inspection_deadline, limit=limit)
         if expected_revision is not None and expected_revision != revision:
             raise InstallationError("managed source revision differs from the expected revision")
         return revision

@@ -219,7 +219,8 @@ def _git(installation, *args, check=True):
 
 def _head(installation):
     try:
-        return installation.preflight()
+        # No time limit: these read local files, and a slow computer is not a broken checkout (#3529).
+        return installation.preflight(limit=None)
     except ValueError as exc:
         raise UpdateError(str(exc)) from exc
 
