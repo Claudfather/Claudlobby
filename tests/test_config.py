@@ -981,7 +981,7 @@ class TestGitCredentialsParsing:
     tested here because each one exists to stop config that would otherwise
     compose successfully and then silently not work.
 
-    Spec: documentation/plans/2026-07-27-per-org-git-credential-routing.md
+    Spec: documentation/plans/archive/2026-07-27-per-org-git-credential-routing.md
     """
 
     def _load(self, root, body: str):
