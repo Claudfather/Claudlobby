@@ -486,8 +486,8 @@ SWITCHES: tuple[Switch, ...] = (
                    "half of the check (is the package pinned?) is unconditional "
                    "and needs no flag",
         what="ask the real package manager whether each MCP fragment's declared "
-             "package resolves, by running the EXACT argv the fragment would "
-             "run — a missing one is a DEAD server that reports nothing (#1058)",
+             "package resolves, by downloading it — a missing one is a DEAD "
+             "server that reports nothing (#1058)",
     ),
     Switch(
         key="vault-sync",

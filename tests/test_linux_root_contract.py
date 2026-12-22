@@ -841,7 +841,7 @@ TOOLS = {
         "systemd-run", "tail", "tee", "touch", "tr", "uname", "uniq", "uptime", "wc")},
     **{name: "darwin" for name in ("/bin/launchctl", "/usr/bin/plutil", "/usr/sbin/lsof", "gtimeout", "launchctl",
                                    "md5", "pagesize", "shasum", "sw_vers", "vm_stat")},
-    **{name: "user" for name in ("claude", "claudron", "npm", "npx", "uv")},
+    **{name: "user" for name in ("claude", "claudron", "npm", "uv")},
     "bwrap": "refuses",
     "vcgencmd": "hardware",
     "ssh": "operator",
@@ -869,13 +869,17 @@ CONSUMERS = {"python3-venv": ("claudlobby/git_update.py", '"-m", "venv"'),
 # the tool it runs classified above.
 UNRESOLVED = {
     "claudlobby/_runtime_scripts/bot-subreaper.py": 1, "claudlobby/_runtime_scripts/compact-guard.py": 2,
-    # the server's own command, from the composed entry: npx, node or its global binary
+    # the server's own command, from the composed entry: npx, uvx, node, its global
+    # binary or a uv copy's Python, or (with --wrapper) the wrapper script
     "claudlobby/_runtime_scripts/connector-launch.py": 1,
-    "claudlobby/_runtime_scripts/github-app-mcp-wrapper.py": 2,
+    # the mint CLI, and the server command the launcher hands it (#3399, 1e),
+    # node on its copy or npx: at the one-shot exec and at each of spawn_child's
+    # three callers, which pass it down
+    "claudlobby/_runtime_scripts/github-app-mcp-wrapper.py": 5,
     "claudlobby/_runtime_scripts/heavy-slot-managed.py": 4, "claudlobby/_runtime_scripts/heavy-slot.py": 3,
     "claudlobby/bootstrap.py": 1,
     "claudlobby/canary.py": 2,  # the canary installation's own Claudlobby launcher, not a tool root installs
-    "claudlobby/commands/core.py": 1, "claudlobby/commands/host_github_app.py": 2,
+    "claudlobby/commands/host_github_app.py": 2,
     "claudlobby/commands/host_owner.py": 1, "claudlobby/commands/host_owner_setup.py": 5,
     "claudlobby/commands/runtime_read.py": 1, "claudlobby/commands/setup.py": 1, "claudlobby/composer.py": 1,
     "claudlobby/conformance.py": 1, "claudlobby/doctor.py": 1,

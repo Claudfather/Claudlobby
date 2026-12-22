@@ -56,5 +56,6 @@
       "GSC_SKIP_OAUTH": "true",
       "GSC_ALLOW_DESTRUCTIVE": "false"
     }
-  }
+  },
+  "_resolve_as_of": "2026-12-15"
 }
