@@ -31,6 +31,7 @@ from tests.test_plane_workspace_assertion import profile
 ALIVE = "/owner"
 WORKSPACE = "/api/owner/workspace/"
 #: The only addresses that answer without a session: why, and everything such an answer holds.
+#: (A browser's question before it asks, a preflight, is answered with no content at all.)
 STARTS = {
     ALIVE: ("one fixed line, the same for everybody", None),
     pairing.PATH: ("asks to pair; the yes at the computer's terminal pairs",
@@ -121,17 +122,18 @@ def assert_refused(answer, *asked):
             {"state": "denied", "remediation": "A current owner read session is required."}), (*asked, answer.text)
 
 
+@pytest.mark.parametrize("key", [{}, {"Authorization": "Bearer " + OLD_TOKEN}], ids=["no key", "an invented key"])
 @pytest.mark.parametrize("mode", ["workspace", "pairing", "neither"])
-def test_no_address_serves_the_paired_person_without_a_session(paired, mode):
+def test_no_address_serves_the_paired_person_without_a_session(paired, mode, key):
     store, apps = paired
     app = apps[mode]
     before = store.path.read_bytes()
     everywhere = {address: method for each in apps.values() for address, method in addresses(each).items()}
     assert STARTS.keys() <= everywhere.keys()
-    # The website's own addresses start a connection only where it is configured, and a person who
-    # is already paired cannot ask to pair.
-    starts = STARTS.keys() - {pairing.PATH} if mode == "workspace" else {ALIVE}
-    with TestClient(app, base_url=HOST, headers=WEBSITE) as client:
+    # The website's own addresses start a connection only where it is configured, and only for a
+    # request that brings no key. A person who is already paired cannot ask to pair.
+    starts = STARTS.keys() - {pairing.PATH} if mode == "workspace" and not key else {ALIVE}
+    with TestClient(app, base_url=HOST, headers={**WEBSITE, **key}) as client:
         for address, own in everywhere.items():
             if address in starts:
                 continue
@@ -142,7 +144,30 @@ def test_no_address_serves_the_paired_person_without_a_session(paired, mode):
                     assert answer.status_code == 403, (method, address)
         for address in view_addresses(app):
             for path in (address, reads.PREFIX + "read/" + address.removeprefix("/api/")):
-                assert_refused(client.get(path), "GET", path)
+                answer = client.get(path)
+                assert_refused(answer, "GET", path)
+                assert answer.status_code == 403, path
+    assert store.path.read_bytes() == before
+
+
+@pytest.mark.parametrize("mode", ["workspace", "pairing", "neither"])
+def test_a_preflight_says_how_to_ask_and_nothing_else(paired, mode):
+    store, apps = paired
+    before = store.path.read_bytes()
+    everywhere = {address: method for each in apps.values() for address, method in addresses(each).items()}
+    with TestClient(apps[mode], base_url=HOST, headers={"Origin": ORIGIN}) as client:
+        for address, own in everywhere.items():
+            if address == ALIVE:
+                continue
+            fields = (["authorization"] if own == "GET" else
+                      ["content-type", "x-claudlobby-owner"] + ([] if address in STARTS else ["authorization"]))
+            answer = client.options(address, headers={"Access-Control-Request-Method": own,
+                                                      "Access-Control-Request-Headers": ", ".join(fields)})
+            assert "set-cookie" not in answer.headers and "location" not in answer.headers, address
+            if mode == "workspace" and address != pairing.PATH:
+                assert (answer.status_code, answer.content) == (204, b""), address
+            else:
+                assert_refused(answer, "OPTIONS", address)
     assert store.path.read_bytes() == before
 
 

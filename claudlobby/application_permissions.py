@@ -54,7 +54,7 @@ def inspect_permission_notification(ctx, request_id, permission, decision):
 
 def decide_and_notify_permission(ctx, package, request_id, permission_id, *, decision,
                                  scope_sha256, reason, release_id=None, source_revision=None,
-                                 config_fingerprint=None, admit_read=None, resend=False):
+                                 config_fingerprint=None, resend=False):
     """Canonical decision first, then one durable notice to its original requester.
 
     The caller holds runtime admission and authenticates the human. A replay or
@@ -68,7 +68,7 @@ def decide_and_notify_permission(ctx, package, request_id, permission_id, *, dec
     runtime = permission_runtime_fields(release_id=release_id, source_revision=source_revision,
                                         config_fingerprint=config_fingerprint)
     result = decide_permission(ctx, request_id, permission_id, decision=decision,
-        scope_sha256=scope_sha256, reason=reason, **runtime, admit_read=admit_read)
+        scope_sha256=scope_sha256, reason=reason, **runtime)
     # ``resend``: a replay of the caller's own earlier decision whose notice may never have been sent. The
     # notice has a fixed request id of its own, so sending it again is the same durable request, never a second one.
     if not result.replayed or resend and inspect_permission_notification(

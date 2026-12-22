@@ -337,7 +337,7 @@ def _allow_actions(args, paths, store, terminal, *, consent=None):
     for capability in args.capabilities:
         _say(terminal, f"- {capability}: {descriptions[capability]}\n")
     _say(terminal, "These capabilities may be used only through this owner's explicitly bound connected workspace.\n"
-                   "Permission decisions require separate local approval through allow-permissions.\n"
+                   "Permission decisions are not among these capabilities.\n"
                    "The selected approvals are saved together; matching approvals and prepared requests stay valid.\n")
     if consent is not None and args.capabilities != ("messages",):
         raise CommandFailure("invalid_argument", "guided consent supports ordinary messages only")

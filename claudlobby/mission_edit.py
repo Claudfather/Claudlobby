@@ -276,16 +276,15 @@ def recompose_mission(package, fleet, mission, request_id, review, *, target=ENG
         return intent
 
     return _apply_reviewed(package, fleet, request_id, reviewed=reviewed, replay=replay, authorize=lambda: _OPERATOR,
-                           guard=nullcontext, owner_process=False, status=mission_status, refuse=_mission_refusal)
+                           guard=nullcontext, status=mission_status, refuse=_mission_refusal)
 
 
-def _apply_reviewed(package, fleet, request_id, *, reviewed, replay, authorize, guard, owner_process, status, refuse):
+def _apply_reviewed(package, fleet, request_id, *, reviewed, replay, authorize, guard, status, refuse):
     """Reserve and dispatch one reviewed one-team declaration edit under the updater's single writer lock.
 
     ``reviewed(authority)`` reviews the current inputs again and returns the frozen intent, or raises.
     ``replay(receipt)`` answers a receipt this request id already has, or raises. ``status`` is the
-    kind's own receipt reader, and ``refuse(code, detail)`` its refusal. ``owner_process`` demands the
-    enrolled owner process instead of the operator.
+    kind's own receipt reader, and ``refuse(code, detail)`` its refusal.
     """
     installation = package.installation
     _id(request_id)
@@ -311,8 +310,7 @@ def _apply_reviewed(package, fleet, request_id, *, reviewed, replay, authorize, 
                     return
             raise refuse("approval")
         try:
-            record = _prepare_update_locked(store, target=package.source_revision, reserve_mission=reserve,
-                                            mission_owner=owner_process)
+            record = _prepare_update_locked(store, target=package.source_revision, reserve_mission=reserve)
         except MissionConflict as exc:
             raise refuse("conflict", str(exc)) from exc
         _, dispatch = _dispatch_locked(store, record)
