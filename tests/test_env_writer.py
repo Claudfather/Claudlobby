@@ -62,9 +62,10 @@ ODD = b"# KEY=not this one\n\n  indented words\nKEY_TWO=2\nMY_KEY=3\n# export KE
 
 @pytest.mark.parametrize("old", [
     b"export KEY='fake-old-key'\n", b"KEY=fake-old-key\n", b'  export  KEY = "fake old key"\n', b"KEY=fake$old\\`key;\n",
+    b'KEY = "FAKEBASE64=="\n', b"KEY= 'FAKEPART=fake'\n",
     b"KEY=\n", b"KEY=fake-old-key # rotated in March\n", b"KEY=fake-old-key\r\n", b"KEY=<your-token>\n",
     b"KEY=https://h/db?a=1&b=2&orgId=3\n", b"KEY= fake-old-key\n",
-], ids=["written", "no-export", "spaced", "shell-characters", "empty", "comment", "carriage-return", "placeholder", "address",
+], ids=["written", "no-export", "spaced", "shell-characters", "quoted-base64", "quoted-name", "empty", "comment", "carriage-return", "placeholder", "address",
         "space"])
 def test_a_key_is_replaced_in_place_and_no_other_byte_changes(tmp_path, old):
     env = _env(tmp_path, b"FIRST=1\n" + old + ODD + b"LAST=no newline")
@@ -236,6 +237,7 @@ def test_a_row_that_is_not_the_keys_own_line_is_named_and_left_alone(tmp_path, c
     ("KEY=fake|OTHER=b", "OTHER"), ("export KEY='fake'&&export OTHER=b # both", "OTHER"), ("KEY= OTHER=b", "OTHER"),
     ("OTHER=(b)KEY=fake", "OTHER"), ("export OTHER=b KEY=fake", "OTHER"), ("OTHER=b&&KEY=fake", "OTHER"), ("KEY=fake&&OTHER=b&&THIRD+=c", "OTHER and THIRD"),
     ("KEY=https://h/db?a=1&OTHER=b", "OTHER"), ("KEY=fake&&other=b", "another name"), ("KEY=fake&other=b", "another name"),
+    ("KEY=https://h/?a=1&b=2&&other=b", "another name"), ("KEY=fake&&OTHER[0]=b", "OTHER"), ("KEY= FAKEBASE32==", "another name"),
     ("KEY=fake?&&other=b", "another name"), ("KEY=\"fake?\"&other=b", "another name"), ("KEY= FAKEBASE32=", "another name"),
 ])
 def test_a_line_that_sets_another_name_too_is_kept_and_names_it(tmp_path, line, names):
@@ -252,7 +254,8 @@ def test_a_shell_does_read_another_name_from_such_a_line(tmp_path, line):
     folder.mkdir()
     (folder / "0.line").write_text(line + "\n")
     found = {shell: _read_by(shell, folder).get("0.line", ["", ""])[1] for shell in SHELLS}
-    assert "b" in found.values() or "zsh" not in SHELLS, found
+    only_zsh = "a|" in line or "(a)" in line
+    assert "b" in found.values() or only_zsh and "zsh" not in SHELLS, found
 
 
 def test_a_row_below_a_statement_that_goes_on_is_told_where_that_one_starts(tmp_path):
@@ -286,7 +289,7 @@ def test_a_result_that_still_sets_the_key_elsewhere_is_never_written(tmp_path, m
 
 
 @pytest.mark.parametrize("strange", ["for reference see the wiki", "it is = strange", "fi", "}", ")", "{", "if", "<<<", "export",
-                                     "!", "1=2", "\\", "=", "a'b'c\\'", "case x in", "\x0c", "OTHER=b &", "OTHER=(a", "it's"])
+                                     "!", "1=2", "\\", "=", "a'b'c\\'", "case x in", "\x0c", "OTHER=b &", "OTHER=(a", "it's", "export OTHER='f(x)KEY=1'"])
 def test_a_strange_line_never_stops_the_replacement_of_a_key_above_it(tmp_path, strange):
     env = _env(tmp_path, f"KEY=old\n{strange}\n")
     set_key(env, "KEY", NEW)
@@ -378,13 +381,15 @@ TAKEN_BY_A_SHELL = {"bash": "DIRSTACK RANDOM", "zsh": "COLUMNS ERRNO FUNCNEST HI
                                                   "TRY_BLOCK_INTERRUPT USERNAME WATCH ZSH_EVAL_CONTEXT ZSH_SUBSHELL"}
 
 
-@pytest.mark.parametrize("shell", [shell for shell in TAKEN_BY_A_SHELL if shutil.which(shell)])
+@pytest.mark.parametrize("shell", TAKEN_BY_A_SHELL)
 def test_a_name_that_a_shell_keeps_for_itself_is_reserved(tmp_path, shell):
     """A session would not find the saved value under it."""
     for name in TAKEN_BY_A_SHELL[shell].split():
+        assert name in _refusal(set_key, tmp_path / ".env", name, NEW, check_only=True)
+        if not shutil.which(shell):
+            continue
         found = subprocess.run([shell, "-c", f"export {name}='{NEW}'; env"], env=constructed_env(), capture_output=True, text=True)
         assert f"{name}={NEW}" not in found.stdout.splitlines(), name
-        assert name in _refusal(set_key, tmp_path / ".env", name, NEW, check_only=True)
 
 
 def test_a_reserved_name_is_refused_and_can_be_removed(tmp_path):

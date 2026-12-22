@@ -4,4 +4,4 @@ Saving or removing a key leaves a `.env` line alone when it sets another name to
 
 More names that a shell keeps for itself cannot name a key: `COLUMNS`, `DIRSTACK`, `ERRNO`, `FUNCNEST`, `HISTCHARS`, `HISTSIZE`, `KEYBOARD_HACK`, `KEYTIMEOUT`, `LINES`, `LISTMAX`, `MAILCHECK`, `RANDOM`, `SAVEHIST`, `SHLVL`, `TRY_BLOCK_ERROR`, `TRY_BLOCK_INTERRUPT`, `USERNAME`, `WATCH`, `ZSH_EVAL_CONTEXT` and `ZSH_SUBSHELL`.
 
-The launch checks a `.env` line byte by byte, so a line with a byte that is not UTF-8 is read, or refused for `;`, `|`, a backtick or `$(`, in the same way in every locale.
+The launch checks a `.env` line as bytes. An update that cannot read a `.env` file, because it is not UTF-8, names the file and the line.

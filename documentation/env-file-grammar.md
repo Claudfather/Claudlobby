@@ -41,7 +41,8 @@ These are left as they are, with a message that names the line and says what to 
 
 - a row that sets another name too, such as `KEY=a&&OTHER=b`, `KEY=a; OTHER=b` or `KEY= OTHER=b`.
   The message gives the other name, so neither key is lost. Put each on a line of its own. In an
-  address, a capital name after `&` counts as another name: put quotes around that address
+  address, a capital name after `&` counts as another name: put quotes around that address. A
+  name set inside the value, as in `KEY=${OTHER:=b}`, is not noticed
 - any other row that starts like `KEY=` or `export KEY=`: one that does something else too, one
   whose value goes on in the next row, and one that is part of another name's value or of a
   here-document

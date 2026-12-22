@@ -53,7 +53,13 @@ def read(path: Path) -> dict[str, str]:
     ``'it'"'"'s'``). Returns {} if the file doesn't exist. Lines that
     start with `#` or have no `=` are skipped silently.
     """
-    return parse(path.read_text()) if path.is_file() else {}
+    if not path.is_file():
+        return {}
+    try:
+        return parse(path.read_text())
+    except UnicodeDecodeError as exc:  # the same error, with the file and the line in it
+        row = exc.object.count(b"\n", 0, exc.start) + 1
+        raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end, f"{exc.reason}, in line {row} of {path}") from None
 
 
 def parse(text: str) -> dict[str, str]:
@@ -476,8 +482,9 @@ def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
 
     begins = re.compile(rf"\s*(?:export\s+)?{name}\s*=")
     whole = re.compile(begins.pattern + _ONE_VALUE)
-    address = re.compile(begins.pattern + r"[^\s&'\"]*\?[^&]*&(?!&)")
-    sets = re.compile(rf"(?:^|\)|\$\{{){name}(?:\[[^]]*\])?[:+]?=")
+    address = re.compile(begins.pattern + r"[^\s&'\"]*\?(?!\S*&&)[^&]*&")
+    sets = re.compile(rf"(?:^|\$\{{){name}(?:\[[^]]*\])?[:+]?=")
+    after_list = re.compile(rf"\){name}(?:\[[^]]*\])?\+?=")  # zsh reads two names in `OTHER=(a)KEY=b`
     holds = re.compile(rf"(?<!\w){name}(?!\w)")
     after: list[str] = []
     placed, blocks, within, left = not line, 0, 0, ""
@@ -485,7 +492,7 @@ def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
         blocks = max(0, blocks + sum(1 if _OPENS.fullmatch(word) else -(word in _CLOSES) for word in words))
         several = left or "\n" in text[:-1]
         plain = [re.sub(r"\$?[\"']|\\", "", word) for word in words]
-        others = [] if several else [found for found in map(_SETS.match, plain) if found and found[1] != name]
+        others = [] if several else [found for found in map(_SETS.match, words) if found and found[1] != name]
         if address.match(text):  # there `&b=2` is one more part of the value
             others = [found for found in others if _NAME.fullmatch(found[1])]
         if whole.fullmatch(text) and not several and not others:
@@ -497,7 +504,9 @@ def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
         for number, one in enumerate(text.split("\n"), row):
             if several and holds.search(one) or any(map(begins.match, one.splitlines())):
                 raise tangled(number, row, others)
-        if any(map(sets.search, plain)) or name in plain and {"for", "printf", "read", "unset"} & set(plain):
+        unquoted = [re.sub(r"'[^']*'|\"[^\"]*\"", "", word) for word in words]
+        if (any(map(sets.search, plain)) or any(map(after_list.search, unquoted))
+                or name in plain and {"for", "printf", "read", "unset"} & set(plain)):
             raise tangled(row, row, others)
         if within and not blocks:  # the block around that line is whole: an `if`, a function
             raise tangled(within, within, [])
