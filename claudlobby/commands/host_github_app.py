@@ -6,11 +6,12 @@ import os
 from pathlib import Path
 import subprocess
 
+from ..caller_markers import BOT_SESSION, carries
 from ..command_result import CommandFailure, CommandOutput
 
 
 def _operator_shell() -> None:
-    if any(name in os.environ for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE")):
+    if carries(BOT_SESSION):
         raise CommandFailure("conflict", "GitHub App host commands require an operator shell")
 
 

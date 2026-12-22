@@ -74,6 +74,7 @@ claudlobby/
   diff.py             — Drift detection and promotion
   dotenv.py           — .env file handling
   paths.py            — Path resolution helpers
+  caller_markers.py   — The environment names that tell a bot, a timer and an operator's shell apart, one list per meaning
   doctor.py           — Pre-flight fleet health diagnostic
   freshbox.py         — Fresh-box self-containment audit (#644 P4): over-grant/orphan + under-grant + Tier-A composed-not-inherited; deny-by-default rungs (#703): denied source values, externals report + unused-declaration WARN, fleet-tier .env guard, rendered tools/ (backs `claudlobby config validate --runtime`)
   bootstrap.py        — Stdlib managed Git preparation from explicit trusted remote/ref and independent interpreter; freezes the commit, creates final source/environment paths, verifies hash-locked dependencies and installs stable launcher/updater entries without native or fleet activation. `host setup` reuses this owner.

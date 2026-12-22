@@ -21,6 +21,7 @@ import time
 from urllib.parse import urlencode
 from uuid import uuid4
 
+from ..caller_markers import ANY_FLEET_SETTING, carries
 from ..stdio_json import unique_object, wire
 from .owner_stdio import StdioRefused
 
@@ -778,8 +779,7 @@ def _pending_cancel(channel, carrier):
 
 def _selectors(args):
     """Reject inherited selectors before input, environment scrubbing or reads."""
-    from .host_owner import _GENERATED
-    if any(name in os.environ for name in _GENERATED):
+    if carries(ANY_FLEET_SETTING):
         raise StdioRefused('operator_required')
     if (args.root is None or getattr(args, 'fleet', None) or getattr(args, 'seed', None)
             or getattr(args, 'json', False) or getattr(args, 'stdio', False) is not True

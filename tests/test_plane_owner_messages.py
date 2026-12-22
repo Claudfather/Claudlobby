@@ -16,13 +16,14 @@ import pytest
 
 from claudlobby import message_operations, operation_context
 from claudlobby.activation_state import ActivationError
+from claudlobby.caller_markers import ANY_FLEET_SETTING
 from claudlobby.command_result import CommandFailure
 from claudlobby.message_payload import MessagePayloadError
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.db import db_file
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.owner_access import AccessDenied, OwnerAccess, PrincipalRef, VerifiedReader
-from claudlobby.plane.owner_messages import OwnerMessages, _GENERATED_ENV
+from claudlobby.plane.owner_messages import OwnerMessages
 from claudlobby.request_queries import RequestNotFoundError
 from claudlobby.request_receipts import ReceiptConflict, RequestStore
 from claudlobby.recording_alerts import ChannelOutcome, RecordingAlertOutcome
@@ -164,7 +165,7 @@ def test_invalid_authority_or_binding_has_no_effect(gateway, monkeypatch, failur
     assert not list((adapter.root / "state/requests").glob("*/*.json"))
 
 
-@pytest.mark.parametrize("carrier", _GENERATED_ENV)
+@pytest.mark.parametrize("carrier", (*ANY_FLEET_SETTING, "CLAUDLOBBY_ROOT", "CLAUDLOBBY_RELEASE_ID"))
 def test_generated_environment_never_overrides_owner(gateway, monkeypatch, carrier):
     adapter, reader, _, _, options = gateway
     calls = native_receiver(monkeypatch)

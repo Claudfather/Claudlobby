@@ -18,6 +18,7 @@ import subprocess
 import time
 
 from .activation_state import ActivationRefusal
+from .caller_markers import ANY_FLEET_SETTING, carries
 from .host_job_operations import job_effect_lock, _bind_git_job
 from .runtime_admission import RuntimeIdentity, mutation_admission
 from .supervision_inventory import Adapter, FileSnapshot, _darwin_print
@@ -201,9 +202,7 @@ def _owner_socket(current, service, admission):
             or unit.phase != "producers" or unit.mode != "exec"
             or str(service.working_directory) != str(installation.data_root)
             or any(env.get(key) != value for key, value in expected.items())
-            or any(key in env for key in ("BOT_ID", "BOT_DIR", "BOT_NAME", "BOT_SERVICE",
-                                         "FLEET_ROOT", "FLEET_NAME", "CLAUDLOBBY_FLEET",
-                                         "CLAUDLOBBY_TIMER_CONTEXT"))):
+            or carries(ANY_FLEET_SETTING, env)):
         raise JobStopError("owner execution does not bind the current installation")
     options = dict(zip(unit.command[6::2], unit.command[7::2]))
     config = {key: options.get("--" + key.replace("_", "-")) for key in (
