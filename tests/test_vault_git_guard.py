@@ -66,9 +66,8 @@ def _decision(out: str) -> str | None:
     return json.loads(out)["hookSpecificOutput"]["permissionDecision"]
 
 
-# --- the acceptance rows, through the REAL hook -----------------------------
-
 def _check_bash(vault, cwd, command, expected):
+    """One Bash call through the real hook. expected None means exact empty stdout."""
     rc, out = _run({"tool_name": "Bash", "cwd": cwd,
                     "tool_input": {"command": command}}, vault)
     assert rc == 0
@@ -77,6 +76,8 @@ def _check_bash(vault, cwd, command, expected):
     else:
         assert _decision(out) == expected
 
+
+# --- the acceptance rows, through the REAL hook -----------------------------
 
 class TestTheHookEndToEnd:
     def test_checkout_inside_the_vault_is_denied(self, tree):
@@ -133,25 +134,31 @@ class TestTheHookEndToEnd:
         _check_bash(None, vault, "git reset --hard", None)
 
     @pytest.mark.parametrize("cwd, command, expected", [
+        # Flags that aim the command; --git-dir does not move the working tree.
         ("project", "git --git-dir={vault}/.git checkout main", "deny"),
         ("project", "git --work-tree {vault} reset --hard", "deny"),
         ("vault", "git --git-dir={project}/.git reset --hard", "deny"),
         ("project", "git --git-dir={project}/.git reset --hard", None),
+        # Pull is only ever a fast-forward.
         ("vault", "git pull", "deny"),
         ("vault", "git pull --rebase", "deny"),
         ("vault", "git pull --ff-only", None),
         ("project", "git pull --rebase", None),
+        # --work-tree moves the tree, not the git directory.
         ("vault", "git --work-tree={project} checkout main", "deny"),
         ("project", "git --work-tree={project} checkout main", None),
         ("vault", "git --work-tree={project} --git-dir={project}/.git checkout main", None),
+        # An unmodelled flag refuses everywhere, deliberately with no allow twin.
         ("vault", "git --some-future-flag checkout main", "deny"),
         ("project", "git --some-future-flag checkout main", "deny"),
         ("vault", "git --no-pager log", None),
         ("project", "git --super-prefix foo/ --git-dir={vault}/.git reset --hard", "deny"),
+        # The environment is a second channel for scope.
         ("project", "GIT_DIR={vault}/.git git reset --hard", "deny"),
         ("project", "GIT_WORK_TREE={vault} git checkout main", "deny"),
         ("project", "GIT_DIR={project}/.git git reset --hard", None),
         ("project", "GIT_DIR={vault}/.git git status", None),
+        # Separators and compositions that reach the vault.
         ("project", "cd {vault}; git reset --hard", "deny"),
         ("vault", "cd {project}; git reset --hard", None),
         ("project", "export GIT_WORK_TREE={vault}; git checkout main", "deny"),
@@ -167,7 +174,7 @@ class TestTheHookEndToEnd:
     def test_effective_repository_through_the_hook(self, tree, cwd, command, expected):
         # The command is hook input only. None means leave the tool call untouched.
         vault, project = tree
-        (Path(vault) / ".git").mkdir()
+        (Path(vault) / ".git").mkdir()  # the vault must look like a repository
         paths = {"vault": vault, "project": project}
         _check_bash(vault, paths[cwd], command.format(**paths), expected)
 
