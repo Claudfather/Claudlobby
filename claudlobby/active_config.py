@@ -311,6 +311,18 @@ def publish_current_config(snapshot: dict, *, installation: Installation,
         temporary.unlink(missing_ok=True)
 
 
+def config_absent(root: Path) -> bool:
+    """Whether no committed configuration is there at all, for a reader that ``read_current_config``
+    refused: a computer nothing was committed on, not one whose configuration cannot be read."""
+    try:
+        os.lstat(_snapshot_path(root))
+    except FileNotFoundError:
+        return True
+    except (PlanError, OSError, ValueError):
+        pass
+    return False
+
+
 def read_current_config(root: Path, *, installation: Installation, revision: str | None = None,
                         max_bytes: int | None = None) -> dict:
     """Read only committed effective inputs; never repair from authored sources."""
