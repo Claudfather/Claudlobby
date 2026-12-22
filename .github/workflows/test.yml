@@ -278,10 +278,6 @@ jobs:
             cat collection.txt collection-stderr.txt
           fi
           if [ "$result" -eq 0 ]; then
-            cp .test_durations durations.json
-            result=$?
-          fi
-          if [ "$result" -eq 0 ]; then
             # Four workers (the runner has four cores), with a short base as on
             # macOS below. pytest-split cannot store durations under xdist, so
             # the gate reads each test's time from this shard's JUnit report.
@@ -289,7 +285,7 @@ jobs:
               --maxfail=20 --junitxml=pytest-results.xml \
               -m "not quarantine and not harness" \
               --splits "$TEST_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
-              --durations-path durations.json 2>&1 | tee pytest.log
+              --durations-path .test_durations 2>&1 | tee pytest.log
             result=${PIPESTATUS[0]}
           fi
           printf '%s\n' "$result" > pytest.rc
@@ -444,19 +440,14 @@ jobs:
             cat collection.txt collection-stderr.txt
           fi
           if [ "$result" -eq 0 ]; then
-            cp .test_durations durations.json
-            result=$?
-          fi
-          if [ "$result" -eq 0 ]; then
             # Three workers (the runner has three cores). xdist nests each
             # worker's temp dirs one level deeper (popen-gwN), which pushes Unix
             # socket paths past macOS's 104-byte limit, so the base stays short.
-            # durations.json is the committed file; the Linux gate measures the times.
             .venv/bin/python -m pytest -v -n 3 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
               --maxfail=20 --junitxml=pytest-results.xml \
               -m "not quarantine and not harness" \
               --splits "$MACOS_TEST_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
-              --durations-path durations.json 2>&1 | tee pytest.log
+              --durations-path .test_durations 2>&1 | tee pytest.log
             result=${PIPESTATUS[0]}
           fi
           printf '%s\n' "$result" > pytest.rc
@@ -532,6 +523,9 @@ jobs:
     runs-on: ubuntu-latest
     # On #3543 pytest finished in 49m37s, then the 50-minute job expired.
     # Allow time for setup and artifact upload around the full serial run.
+    # It stays serial: the canaries share the runner's one systemd user manager,
+    # and a forecast read while another canary's units start or stop answers
+    # observation_changed, as it should (seen at -n 2 on 2026-12-22).
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

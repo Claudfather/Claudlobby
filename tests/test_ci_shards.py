@@ -407,6 +407,24 @@ def test_the_merged_durations_are_every_shards_times(tmp_path):
     assert text == json.dumps(json.loads(text), sort_keys=True, indent=4) + "\n"
 
 
+@pytest.mark.parametrize("report,problem", [
+    ('<testsuites><testcase classname="tests.t" name="a" time="0.100"/></testsuites>', "tests/t.py::b"),
+    ('<testsuites><testcase classname="tests.t" name="a" time="0.100"/>'
+     '<testcase classname="tests.t" name="b"/></testsuites>', "tests/t.py::b"),
+    (None, "uploaded no pytest-results.xml"),
+], ids=["test-missing", "time-missing", "no-report"])
+def test_a_collected_test_with_no_time_is_refused(report, problem, tmp_path, capsys):
+    shard = tmp_path / "d-shard-1"
+    shard.mkdir()
+    (shard / "collected.txt").write_text("tests/t.py::a\ntests/t.py::b\n")
+    if report is not None:
+        (shard / "pytest-results.xml").write_text(report)
+    out = tmp_path / ".test_durations"
+    assert ci_shards.main(["durations", str(tmp_path), str(out)]) == 1
+    assert problem in capsys.readouterr().err
+    assert not out.exists()
+
+
 def test_the_committed_durations_are_pytest_split_input():
     durations = json.loads(DURATIONS.read_text())
     assert isinstance(durations, dict) and durations

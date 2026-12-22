@@ -809,7 +809,8 @@ def test_only_the_shards_run_tests_in_parallel_under_a_short_base():
     Linux, three on macOS. Its worker temp dirs nest one level deeper, past the
     Unix socket path limit (104 bytes on macOS, 108 on Linux) unless --basetemp
     is short. pytest-split cannot store durations then, so the Linux gate reads
-    the times that refresh .test_durations from its shards' JUnit reports."""
+    the times that refresh .test_durations from its shards' JUnit reports. Every
+    other job is serial: the harness's canaries share one service manager."""
     for lane, workers in ((MACOS_SHARDS, "3"), (UBUNTU_SHARDS, "4")):
         run = _run_argvs(_shard_step(lane)["run"])[1]
         assert run[run.index("-n") + 1] == workers, run
@@ -817,6 +818,9 @@ def test_only_the_shards_run_tests_in_parallel_under_a_short_base():
         assert "--store-durations" not in run, run
     addopts = [line for line in CONFIG.read_text().splitlines() if line.startswith("addopts")]
     assert not any(" -n" in line for line in addopts), addopts  # local runs stay serial
+    for lane in set(_jobs_running_pytest()) - {MACOS_SHARDS, UBUNTU_SHARDS}:
+        for argv in _pytest_argvs(lane):
+            assert not any(arg.startswith(("-n", "--numprocesses")) for arg in argv), (lane, argv)
     for lane, gate in ((MACOS_SHARDS, "supported-macos"), (UBUNTU_SHARDS, "supported-ubuntu")):
         runs = " ".join(s.get("run", "") for s in _workflow("test.yml")["jobs"][gate]["steps"])
         assert ("ci_shards.py durations" in runs) is (lane == UBUNTU_SHARDS), gate

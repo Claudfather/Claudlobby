@@ -295,13 +295,17 @@ def merge_durations(root: Path) -> dict[str, float]:
     request must pass, reads a user@host in an added line as an address (a
     test's URL with user:password@ is one). A test left out still runs, at the
     average time."""
-    merged = {}
+    merged, untimed = {}, set()
     for path in sorted(p for p in root.iterdir() if p.is_dir()):
         nodeids = {junit_key(nodeid): nodeid for nodeid in _read(path / "collected.txt").splitlines()}
-        for case in ET.parse(path / "pytest-results.xml").iter("testcase"):
+        for case in ET.fromstring(_read(path / "pytest-results.xml")).iter("testcase"):
             nodeid = nodeids.get((case.get("classname", ""), case.get("name", "")))
-            if nodeid is not None:  # A module skipped at collection is no test.
-                merged[nodeid] = float(case.get("time", 0))
+            if nodeid is not None and "time" in case.attrib:  # A module skipped at collection is no test.
+                merged[nodeid] = float(case.get("time"))
+        untimed.update(nodeids.values())
+    untimed -= merged.keys()
+    if untimed:
+        raise ShardError(f"no time for {len(untimed)} collected test(s):{_listed(sorted(untimed))}")
     # The report rounds to a millisecond. The floor keeps every time above zero,
     # so that a test timed at under half of one still weighs something.
     return {
