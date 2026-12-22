@@ -94,13 +94,14 @@ Redirect, read `$?`, then grep the file. Same `${PIPESTATUS[0]}` trap as
 exactly one CI lane, chosen by its markers (pinned by `tests/test_ci_lanes.py`). On a pull
 request, `test.yml` runs `-m "not quarantine and not harness"` on each supported platform, Linux
 with Python 3.10 and macOS with Python 3.11, in shards (below); a `harness` job runs the
-validation harness (`@pytest.mark.harness`) beside them, on Linux with Python 3.11 and on macOS;
+validation harness (`@pytest.mark.harness`) beside them, on Linux with Python 3.11 (in two
+shards behind a gate; below) and on macOS;
 the macOS jobs follow the PR rules below;
 and `quarantine.yml` runs every test marked `@pytest.mark.quarantine(issue=<N>)`. The `pytest`
 job runs the shards' selection on Linux with Python 3.11, on push to main only. The `[vault]`
 tests skip in the shards and in `pytest`, and run in conformance's `vault-tests`. Fix a flaky
 test when its cause is clear and small. Otherwise quarantine it: it leaves the required lanes
-(the shards, both `harness` jobs, `pytest`, conformance's `vault-tests`) but still runs on every
+(the shards, both platforms' harness, `pytest`, conformance's `vault-tests`) but still runs on every
 PR and push to main, in a check nothing should require. Collection refuses a quarantine that
 names no tracking issue. Never `--deselect` or `-k` a test out of a workflow: a node id that
 stops matching deselects nothing and says so nowhere. The suite still runs everything locally,

@@ -806,7 +806,7 @@ def test_a_shard_step_lists_and_runs_its_suite_in_one_environment(
             shutil.rmtree(scratch)
 
 
-def test_only_the_shards_run_tests_in_parallel_under_a_short_base():
+def test_only_the_supported_shards_run_tests_in_parallel_under_a_short_base():
     """A shard runs one test per core of its runner (pytest-xdist): four on
     Linux, three on macOS. Its worker temp dirs nest one level deeper, past the
     Unix socket path limit (104 bytes on macOS, 108 on Linux) unless --basetemp

@@ -1,15 +1,16 @@
-"""Check that a supported platform's shards ran its collected suite, each test once.
+"""Check that a lane's shards ran its collected suite, each test once.
 
-CI runs each supported platform's suite in TEST_SPLITS shards
-(.github/workflows/test.yml). pytest-split hands each shard a share of the
-collected suite by the times in .test_durations, and the shares add up to the
+CI runs each supported platform's suite, and the Linux harness, in shards
+(.github/workflows/test.yml: TEST_SPLITS, MACOS_TEST_SPLITS, HARNESS_SPLITS).
+pytest-split hands each shard a share of the collected suite by the times in
+.test_durations, or by count where it holds none, and the shares add up to the
 suite only while every shard collects the same tests in the same order. So each
 shard lists the suite it collected, in the step and the environment it runs it
 in, before it runs its share:
 
     .venv/bin/python tests/ci_shards.py ids collection.txt collected.txt
 
-and the platform's gate job, which carries the platform's check name, reads
+and the lane's gate job, which carries the lane's check name, reads
 every shard's list and JUnit report:
 
     python3 tests/ci_shards.py check --lane NAME --splits N shards/
@@ -40,7 +41,7 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 
-# The most tests each platform's suite may skip, counted the way one run of the
+# The most tests each lane's suite may skip, counted the way one run of the
 # whole suite counts them: each test skipped in any shard, and each module
 # skipped at collection once (every shard collects the suite, so every shard
 # reports that module). Each shard's skips can sit under a ceiling that their
