@@ -65,6 +65,12 @@ claudlobby fleet start  # enroll and start the selected fleet's bots
 claudlobby fleet reconcile  # audit the fleet's supervision state
 claudlobby fleet status  # fleet health dashboard
 claudlobby bot status <name>  # one bot in detail
+claudlobby bot capabilities <name>  # one bot's effective skills, plugins and other equipment
+claudlobby bot automation status <name>  # a runner's state; pause, resume and record change it
+claudlobby host env tiers [--bot <name>]  # which .env files are read, without their values
+claudlobby host job show <job>  # one host job's effective settings
+claudlobby host channels check  # computer-wide channel-plugin approvals; "approve" writes them
+claudlobby plane schema  # JSON Schemas of the plane's event envelope and families
 claudlobby host doctor [--switches] [--live]  # pre-flight diagnostic; --switches: every switch and its arming line; --live: test the fleet's keys now instead of reading the key check's record
 claudlobby host spec  # the host's facts with their sources, and what its OS can enforce; changes nothing
 claudlobby host credentials reconcile  # declared vs stored vs equipped credentials
@@ -75,7 +81,12 @@ claudlobby fleet reports ack --through <ACK_CURSOR> --request-id <UUID>  # expli
 claudlobby fleet uptime  # per-bot uptime, MTBR, restart rate
 claudlobby fleet compactions record [--dry-run]  # record new compactions and first calls; --dry-run prints them, records nothing
 claudlobby event list  # the fleet's events (rc 3 when the plane cannot answer)
+claudlobby event show EVENT_ID  # one event
+claudlobby message reply MESSAGE_ID --text TEXT --request-id UUID  # reply to a recorded message
+claudlobby --fleet F fleet move --system NAME  # only before the first update: move a fleet folder into a system folder
 claudlobby workstream list  # the fleet's workstream registry
+claudlobby workstream show ID  # one workstream
+claudlobby workstream <open|progress|renew|block|unblock|close|prune> ...  # change it; each takes --request-id
 claudlobby brief --bot <name> [--json] # one read door over fleet state for a bot
 claudlobby host cache warm  # pre-download npx + uvx MCP packages
 claudlobby bot move <bot> --to <fleet> # refuses today: Git roster changes are not yet supported
