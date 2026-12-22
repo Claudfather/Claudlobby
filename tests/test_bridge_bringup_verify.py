@@ -9,15 +9,16 @@ deterministically, without a live bridge or a real escalation. The dark-poller t
 checks both gate settings against a private Plane with the real alert path.
 """
 
+import json
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from tests.conftest import read_fleet_events
 from tests.fixtures.channel_mcp_log import capture, write_log
 from tests.plane_fixtures import F, plane_root
-from tests.test_fleet_pulse_usage_limit import _events
 from tests.test_plane_events_door import _door_env, _serving
 
 LIB_COMMON = Path(__file__).resolve().parent.parent / "claudlobby/_runtime_scripts" / "lib-common.sh"
@@ -118,7 +119,8 @@ def test_dark_poller_alert_matches_the_heal_setting(tmp_path, scratch_plane_env,
             capture_output=True, text=True, timeout=20, env=env, check=True,
         )
     assert result.stdout.splitlines() == ["no_bridge", "missing:no_bridge"], result.stderr
-    [(_, alert)] = _events(root, "bridge_down")
+    rows = [json.loads(line) for line in read_fleet_events(root).splitlines()]
+    [alert] = [row for row in rows if row["type"] == "bridge_down"]
     reason = alert["data"]["reason"]
     assert "b1 Telegram bridge down at bring-up" in reason
     if heal == "1":
