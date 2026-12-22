@@ -292,16 +292,16 @@ class _Session:
     def github_page(self) -> dict:
         return {"url": self.endpoints.github_status, "component": "API Requests"}
 
-    def level(self, path) -> tuple[dict[str, str], list[str]]:
-        """A level file's lines by name (``dotenv.written``) and in order;
-        none when it cannot be read."""
+    def level(self, path) -> tuple[dict[str, str], list[str] | None]:
+        """A level file's lines by name (``dotenv.written``) and in order,
+        None when it cannot be read."""
         with self._lock:
             found = self._levels.get(str(path))
         if found is None:
             try:
                 found = dotenv.written(Path(path)), Path(path).read_bytes().decode().split("\n")
             except (OSError, UnicodeDecodeError):
-                found = {}, []
+                found = {}, None
             with self._lock:
                 self._levels[str(path)] = found
         return found
@@ -542,7 +542,7 @@ def _http_check(session: _Session, row: Row, values: dict[str, str]) -> Answer:
     reply = session.fetch(method, url, headers, body)
     host = _host(url) or "the provider"
     page = check.get("status_page")
-    answer = _judge(session, check, reply, page)
+    answer = _judge(session, check, reply, page, values)
     if answer is not None and answer.result == "rejected":
         answer = _refused(check, reply, answer)
     if answer is not None:
@@ -610,7 +610,8 @@ def _at(doc: Any, path: str) -> Any:
     return doc
 
 
-def _judge(session: _Session, check: dict, reply: _Reply, page: dict | None) -> Answer | None:
+def _judge(session: _Session, check: dict, reply: _Reply, page: dict | None,
+           values: dict[str, str]) -> Answer | None:
     """The answer to a reply that did not succeed, or None for one that did:
     by the provider's own error code where the row says what the code means,
     else by the HTTP status."""
@@ -715,7 +716,7 @@ def _google(session: _Session, row: Row, values: dict[str, str]) -> Answer:
     doc = reply.json()
     if "reasonable timeframe" in str(_at(doc, "error_description")):
         return Answer("unknown", "Google refused the time in the signed request: this computer's clock is wrong")
-    answer = _judge(session, {"error": "error", "codes": _GOOGLE_REFUSALS}, reply, None)
+    answer = _judge(session, {"error": "error", "codes": _GOOGLE_REFUSALS}, reply, None, {})
     if answer is not None:
         return replace(answer, detail=f"Google, asking for an access token: {answer.detail}")
     token = _at(doc, "access_token")
@@ -1016,6 +1017,11 @@ _OTHERWISE = (("[\x00-\x1f]", "holds a control character, such as a carriage ret
               ("", "is written in a form a shell may read otherwise"))
 
 
+#: A level line that sets at most the one name it begins with.
+_PLAIN = re.compile(r"[ \t]*(?:#.*|(?:export +)?[A-Za-z_][A-Za-z0-9_]*=.*|export(?: +[A-Za-z_][A-Za-z0-9_]*)+[ \t]*"
+                    r"|set [-+].*)?\r?")
+
+
 def _may_set(line: str, name: str) -> bool:
     """Whether a level line may set ``name`` where ``dotenv.read`` does not
     see it: it sources another file, or sets the name after something else."""
@@ -1024,18 +1030,23 @@ def _may_set(line: str, name: str) -> bool:
     return bool(re.search(rf"(?:^|[;&|])[ \t]*(?:\.|source)[ \t]+\S|(?<![\w$]){name}=", line))
 
 
-def _set_unseen(session: _Session, values: dict, name: str) -> Answer | None:
-    """``unknown`` when a line in any level file may set ``name`` where
-    ``dotenv.read`` does not see it (``_may_set``): then it is never missing."""
+def _set_unseen(session: _Session, values: dict, name: str, may_set: Callable[[str, str], bool]) -> Answer | None:
+    """``unknown`` when a level file cannot be read, or a line in one may set
+    ``name`` where ``dotenv.read`` does not see it."""
     for path in getattr(values, "files", ()):
-        if any(_may_set(line, name) for line in session.level(path)[1]):
+        lines = session.level(path)[1]
+        if lines is None:
+            return Answer("unknown", f"{path} is not text this check can read, and may set {name}")
+        if any(may_set(line, name) for line in lines):
             return Answer("unknown", f"a line in {path} may set {name} in a form this check cannot read")
     return None
 
 
 def _none(session: _Session, values: dict, name: str) -> Answer:
-    """The answer for a name no level gives a value, as far as can be seen."""
-    return _set_unseen(session, values, name) or _missing(values.get(name), name)
+    """The answer for a name no level gives a value: ``missing``, a definite
+    answer, only when every line of every level is one that cannot set it."""
+    return (_set_unseen(session, values, name, lambda line, n: _may_set(line, n) or not _PLAIN.fullmatch(line))
+            or _missing(values.get(name), name))
 
 
 def _bot_value(session: _Session, values: dict, name: str, *, exported: bool = True) -> str | Answer:
@@ -1050,7 +1061,7 @@ def _bot_value(session: _Session, values: dict, name: str, *, exported: bool = T
     ``export`` reaches a bot that reads ``name`` from its environment
     (``exported``) only if another line exports the name."""
     res = values.get(name)
-    if (unseen := _set_unseen(session, values, name)) is not None:
+    if (unseen := _set_unseen(session, values, name, _may_set)) is not None:
         return unseen
     if unset(res):
         return _none(session, values, name)

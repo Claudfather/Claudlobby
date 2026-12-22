@@ -221,8 +221,8 @@ def _fleet_name_for(paths: Paths) -> str:
 
 
 class Cascade(dict):
-    """What `cascade` returns: each name's `Resolution`, and ``files``, the level
-    files it read, one that sets no name included."""
+    """What `cascade` returns: each name's `Resolution`, and ``files``, every
+    level file there is, one that sets no name or cannot be read included."""
 
     files: tuple[Path, ...] = ()
 
@@ -236,6 +236,7 @@ def cascade(tiers: list[EnvTier]) -> dict[str, Resolution]:
     for tier in tiers:
         if not tier.exists or tier.path is None:
             continue
+        winner.files += (tier.path,)
         try:
             parsed = dotenv.read(tier.path)
         except (OSError, UnicodeDecodeError):
@@ -243,7 +244,6 @@ def cascade(tiers: list[EnvTier]) -> dict[str, Resolution]:
             # skipping is the same direction _upstream_env_names already takes.
             _log.warning("could not read env tier %s, skipping", tier.path)
             continue
-        winner.files += (tier.path,)
         for name, value in parsed.items():
             prior = winner.get(name)
             winner[name] = Resolution(

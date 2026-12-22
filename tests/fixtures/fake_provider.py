@@ -172,8 +172,11 @@ class Estate:
         ``env_tiers`` reads it: each value with the file it came from."""
         env = self.home / f"{bot_id}.env"
         env.write_text(text)
-        self.files[bot_id] = env_tiers.cascade([env_tiers.EnvTier("fleet", env, "present")])
+        self.sourced_file(bot_id, env)
         return env
+
+    def sourced_file(self, bot_id: str, env: Path) -> None:
+        self.files[bot_id] = env_tiers.cascade([env_tiers.EnvTier("fleet", env, "present")])
 
     def resolve(self, paths, *, bot_name, fleet_name):
         if bot_name in self.files:

@@ -882,6 +882,24 @@ def test_a_line_the_levels_reader_skips_leaves_the_key_unknown(sourced, estate, 
     assert "xoxb" not in found.detail and fake.seen == []
 
 
+@pytest.mark.parametrize("line", ["if [ -f more.env ]; then . more.env; fi", 'eval "$(cat more.env)"',
+                                  "load_my_keys", "# caf\u00e9".encode("latin-1")])
+def test_a_missing_key_is_never_called_missing_beside_a_line_that_may_set_it(sourced, estate, fake, line):  # noqa: F811
+    case = BY_KEY["SLACK_TOKEN"]
+    sourced(case, SLACK_TOKEN=None)
+    level = estate.home / "manager.env"
+    level.write_bytes(b"OTHER=1\n" + (line if isinstance(line, bytes) else line.encode()) + b"\n")
+    estate.sourced_file("manager", level)
+    found = one(estate.check(), case.key)
+    assert (found.result, found.failing) == ("unknown", False), found.detail
+
+
+def test_a_key_no_level_can_be_setting_is_missing(sourced, fake):  # noqa: F811
+    lines = "# a comment\n\nset -a\nexport OTHER='1'\nTHIRD=\"x y\"\nexport OTHER THIRD\n"
+    found = one(sourced(BY_KEY["SLACK_TOKEN"], SLACK_TOKEN=None, extra=lines), "SLACK_TOKEN")
+    assert (found.result, found.failing) == ("missing", True), found.detail
+
+
 def test_an_inline_key_written_over_several_lines_is_never_sent(sourced, fake, pem):  # noqa: F811
     case = BY_KEY["SNOWFLAKE_PRIVATE_KEY"]
     found = one(sourced(case, SNOWFLAKE_PRIVATE_KEY=f'"{pem.read_text().strip()}"'), case.key)

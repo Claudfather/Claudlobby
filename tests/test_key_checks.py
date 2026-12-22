@@ -136,7 +136,7 @@ class TestSixResults:
         assert answer.detail == "Not checked: no check is written for this key"
 
     def test_another_value_at_fault_is_named(self, estate, fake):
-        fake.on("GET", "/example/projects/99", status=404)
+        fake.on("GET", "/example/projects/99", status=404, body={"error": "no such project"})
         estate.add("manager", decl("TOKEN", "integration/example"),
                    decl("PROJECT", "integration/example", secret=False),
                    levels={"TOKEN": ("tok-123456", "fleet"), "PROJECT": ("99", "fleet")})
