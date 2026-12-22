@@ -83,7 +83,7 @@ fi
 touch "$LOCKFILE"
 ```
 
-The lock outlives this Bash call. Remove it with `rm -f` as your last act, on every way out of this procedure.
+The lock outlives this Bash call. Once you have created it, remove it with `rm -f` as your last act, on every way out. Never remove it when you exit because another run holds it.
 
 Before picking or dispatching work, read the selected bot's canonical runner
 eligibility. Use the generated `BOT_ID`; do not guess another bot or read an
@@ -338,7 +338,7 @@ Currently `report`, `report_and_pause`, `silent`. To add (e.g., `escalate` that 
 | Mistake | Fix |
 |---|---|
 | Running the main skill subagent and then parsing prose instead of the JSON block | The JSON block is the LAST fenced ```json block. Parse only that. Reject runs that don't have one |
-| Forgetting to release the lockfile if the procedure exits early | `rm -f` it on every way out; a `trap` fires when its one Bash call ends |
+| Forgetting to release the lockfile if the procedure exits early | `rm -f` the lock you created on every way out; a `trap` fires when its one Bash call ends |
 | Bypassing the risk classifier for skills that don't have a work item (e.g., `/claudna:audit tech-debt`) | The classifier doesn't apply when there is no picked work item. Skip it for non-picker configs |
 | Running pre-hooks AFTER the main skill | Pre-hooks run BEFORE; post-hooks after. The names are not arbitrary |
 | Posting verbose JSON to Telegram | Post the `summary` field only. JSON is for the orchestrator, not the human |

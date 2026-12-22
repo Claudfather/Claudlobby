@@ -21,7 +21,7 @@ size.
 
 ## Step 1 — Get the input
 
-Run `/fleet-digest $1 $2`. Reason over its output and nothing else.
+Run `/fleet-digest <days, default 7> <your fleet name from claudlobby --json context show>`. Reason over its output and nothing else.
 
 If it reports an empty window or all rows skipped, **that is your result**:
 carry its coverage explanation and stop. In particular, print its
