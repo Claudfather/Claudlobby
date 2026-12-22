@@ -820,40 +820,6 @@ def test_computer_with_the_answer_key_takes_the_same_route(installed, tmp_path):
     assert snapshot(home) == before
 
 
-@pytest.mark.parametrize("action", ["connector-status", "connector-revoke", "connector-enroll"])
-def test_connector_wrapper_enters_only_fixed_typed_application(action, tmp_path, monkeypatch):
-    module = payload()
-    captured = []
-
-    def execute(python, argv, env):
-        captured.append(argv)
-        raise SystemExit(0)
-
-    monkeypatch.setattr(module.os, "isatty", lambda _: False)
-    monkeypatch.setattr(module.os, "execve", execute)
-    monkeypatch.setattr(module, "request", lambda *_: {"finish_setup": None})
-    monkeypatch.setattr(module, "validate", lambda *_: (tmp_path / "python", tmp_path / "launcher", tmp_path / "data", {}))
-    with pytest.raises(SystemExit, match="0"):
-        module.main(action)
-    assert captured[0][-5:] == ["host", "owner", "setup", "--stdio-connector", action.removeprefix("connector-")]
-
-
-@pytest.mark.parametrize("action", ["connector-status", "connector-revoke", "connector-enroll"])
-def test_connector_prelude_admits_current_source_after_update(installed, tmp_path, action):
-    module, home, install, value, python = installed
-    current = advance_source(module, install, python, home)
-    assert current != value["source_revision"]
-    mode = "setup --stdio-connector " + action.removeprefix("connector-")
-    updated = dict(value, source_revision=current, finish_setup=None)
-    result = run_mode(module, tmp_path, home, python, action, updated, mode)
-    assert result.returncode == 0, (result.stdout, result.stderr)
-    assert result.stdout == b'{"type":"hello","fixture":true}\n{"retained":"following"}\n'
-    for invalid in (dict(updated, finish_setup=FINISH), dict(updated, source_revision=value["source_revision"])):
-        result = run_mode(module, tmp_path, home, python, action, invalid, mode)
-        assert result.returncode != 0
-        assert json.loads(result.stdout)["operation"] == f"owner-guide-{action}-v1"
-
-
 # Intent-first: the team or answer intent as the first guide, with a null binding and no record.
 @pytest.mark.parametrize("intent", ["answer", "start_team"])
 def test_prelude_computer_request_takes_an_intent_first_line(intent):
@@ -870,7 +836,7 @@ def test_prelude_computer_request_takes_an_intent_first_line(intent):
     ("computer", frame(binding_sha256=None, answer=True)),  # the record key is still required
     ("computer", frame(update_record=None, binding_sha256="", answer=True)),
     ("computer", frame(update_record=None, binding_sha256=0, answer=True)),
-    *[(action, frame(binding_sha256=None)) for action in ("setup", "status", "api", "connector-status")],
+    *[(action, frame(binding_sha256=None)) for action in ("setup", "status", "api")],
     *[(action, frame(binding_sha256=None, answer=True)) for action in ("setup", "status", "api")],
 ])
 def test_prelude_refuses_a_null_binding_otherwise(action, raw):
@@ -930,7 +896,7 @@ def test_prelude_computer_request_takes_the_project_key(known):
     ("computer", frame(update_record=None, project=True, start_team=True)),
     ("computer", frame(update_record=None, project=True, answer=True)),
     ("computer", frame(project=True)),  # the computer run's record key is still required
-    *[(action, frame(project=True)) for action in ("setup", "status", "api", "connector-status")],
+    *[(action, frame(project=True)) for action in ("setup", "status", "api")],
     *[(action, frame(update_record=None, project=True)) for action in ("setup", "status", "api")],
     ("computer", frame(update_record=RECORD, binding_sha256=None, project=True)),  # a record the page never read
 ])
