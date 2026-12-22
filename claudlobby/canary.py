@@ -372,7 +372,7 @@ def _stop_bot(canary, adapter, publication, native, bot, file):
     # Only an exact pre-effect refusal permits a second stop.
     for delay in (1, None):
         try:
-            canary.command("--fleet", FLEET, "bot", "stop", bot)
+            canary.command("--fleet", FLEET, "bot", "stop", bot, "--now")
             return
         except _Refusal as exc:
             if native.manager != "Darwin" or delay is None or not exc.transient_bot_inventory(bot, file.name):

@@ -4,11 +4,11 @@
   "command_line": "None gives all of it. The nearest are `claudlobby fleet list` (the teams in the saved configuration), then `claudlobby fleet status` for each team.",
   "guesses": {
     "answer.data.default": "A choice for display: the team whose last message, sent or received, is newest. A tie, or no messages at all, goes by the alphabet. Nobody chose it.",
-    "answer.data.fleets[].presence": "Worked out when asked, from the bot's last heartbeat and a look at its terminal. `down` is the same word for a bot somebody stopped and one that crashed; a heartbeat older than 180 seconds, unless the computer is set otherwise, reads `stale`.",
+    "answer.data.fleets[].presence": "Worked out when asked, from the bot's last heartbeat, a look at its terminal and the computer's record of a stop. `signed_out` comes from what Claude answered the bot last; `stopped` was asked for and `down` was not; a heartbeat older than 180 seconds, unless the computer is set otherwise, reads `stale`.",
     "answer.data.fleets[].attention": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval). It counts late and blocked work too, so it is not \"waiting for you\".",
     "answer.data.fleets[].overdue": "Worked out when asked, from each open task's recorded due time.",
     "answer.data.fleets[].bots": "Counts names seen in messages that no team file declares (`provisional`).",
-    "answer.data.totals.working": "Worked out when asked, from the bot's last heartbeat and a look at its terminal. `down` is the same word for a bot somebody stopped and one that crashed; a heartbeat older than 180 seconds, unless the computer is set otherwise, reads `stale`.",
+    "answer.data.totals.working": "Worked out when asked, from the bot's last heartbeat, a look at its terminal and the computer's record of a stop. `signed_out` comes from what Claude answered the bot last; `stopped` was asked for and `down` was not; a heartbeat older than 180 seconds, unless the computer is set otherwise, reads `stale`.",
     "answer.data.host.ingest_lag_state": "A threshold: over 120 seconds since the last record reads `warn`.",
     "answer.data.host.wal_state": "A threshold: over 4 MiB reads `over`."
   },
@@ -83,6 +83,8 @@
                 "counts": {
                   "working": 0,
                   "idle": 0,
+                  "signed_out": 0,
+                  "stopped": 0,
                   "down": 1,
                   "stale": 0,
                   "unknown": 2,
@@ -164,6 +166,8 @@
                 "counts": {
                   "working": 1,
                   "idle": 1,
+                  "signed_out": 0,
+                  "stopped": 0,
                   "down": 1,
                   "stale": 0,
                   "unknown": 0,
