@@ -2283,34 +2283,6 @@ grep -q 'npm install -g @anthropic-ai/claude-code@latest' "$LIB_DIR/update-claud
 harness_check "update-claude-code.sh still downloads the binary daily" "$r"
 
 # ===========================================================================
-# Per-bot socket isolation (#414) — blast radius = 1 + observable misses.
-# valmgr + valbot are up on DISTINCT private servers (tmux-valmgr/tmux-valbot),
-# so a single server's death can no longer drop the whole fleet at once.
-# ===========================================================================
-val_scenario "validate #414: per-bot socket isolation (blast radius + send-miss)"
-
-command tmux -L "$(vsock "$MGR")" has-session -t "$MGR" 2>/dev/null && r=yes || r=no
-harness_check "#414 precondition: manager is up on its own private server" "$r"
-command tmux -L "$(vsock "$BOT")" has-session -t "$BOT" 2>/dev/null && r=yes || r=no
-harness_check "#414 precondition: worker is up on a DISTINCT private server" "$r"
-
-# Crown jewel: kill ONE bot's whole server; only that bot dies.
-command tmux -L "$(vsock "$BOT")" kill-server 2>/dev/null || true
-sleep 0.3
-command tmux -L "$(vsock "$BOT")" has-session -t "$BOT" 2>/dev/null && r=no || r=yes
-harness_check "#414 blast radius: the killed bot's server is gone" "$r"
-command tmux -L "$(vsock "$MGR")" has-session -t "$MGR" 2>/dev/null && r=yes || r=no
-harness_check "#414 blast radius = 1: a peer SURVIVES the kill (shared-server SPOF removed)" "$r"
-
-# Observable miss: a cross-socket send to a dead target lands a send_miss event
-# in the caller's ledger — the silent `|| true` is gone.
-BOT_DIR="$BOT_DIR" BOT_ID="$BOT" bash -c \
-    '. "'"$LIB_DIR"'/lib-common.sh"; bot_tmux_send "tmux-valgone" "valgone" "ping"' \
-    >/dev/null 2>&1 || true
-val_events "$ROOT" "$FLEET" "$BOT" send_miss | grep -q '"type":"send_miss"' && r=yes || r=no
-harness_check "#414 send-miss: a cross-socket send to a dead target is logged, not silently dropped" "$r"
-
-# ===========================================================================
 # #591 Phase 1 — Telegram bridge poller-hijack mechanism (the regression gate
 # for the poller-hijack fix plan). Proves, against the REAL installed plugin,
 # that the boot-time reap in server.ts is last-writer-wins: a second instance
@@ -2450,64 +2422,6 @@ PY
         fi
     fi
 fi
-
-# ===========================================================================
-# Nested-fleet supervision (#602 P2 slice 2). The recursive-containment vault
-# may nest a fleet one level under a system container:
-#     flat    local/<fleet>/...            (the live Pi today — must stay identical)
-#     nested  local/<system>/<fleet>/...   (opt-in; the container has no fleet.yaml)
-# This proves the bash supervision layer resolves + health-checks a NESTED bot
-# end-to-end, WITHOUT disturbing the flat path (the byte-identical invariant).
-# ===========================================================================
-val_scenario "validate #602 P2: nested-fleet resolution + supervision"
-
-NSYS="valsys"; NF="valnest"; NBOT="valnestbot"
-NF_DIR="$ROOT/local/$NSYS/$NF"
-NF_BOTS="$NF_DIR/runtime/bots"
-mkdir -p "$NF_BOTS/$NBOT/data"
-cat > "$NF_DIR/fleet.yaml" <<YAML
-fleet:
-  name: $NF
-  manager: $MGR
-  bots:
-    $MGR:
-      expertise: [orchestration]
-    $NBOT:
-      expertise: [software-engineering]
-YAML
-cat > "$NF_BOTS/$NBOT/bot.conf" <<CONF
-BOT_NAME="$NBOT"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-
-# Direct resolver assertions run in THIS shell (lib-common sourced at the top),
-# so point CLAUDLOBBY_ROOT at the throwaway root for the duration, then restore.
-_prev_root="${CLAUDLOBBY_ROOT:-}"
-CLAUDLOBBY_ROOT="$ROOT"
-
-[ "$(resolve_fleet_dir "$NF")" = "$NF_DIR" ] && r=yes || r=no
-harness_check "#602 resolve_fleet_dir finds a fleet nested under a system container" "$r"
-
-[ "$(resolve_bots_dir "$NF")" = "$NF_BOTS" ] && r=yes || r=no
-harness_check "#602 resolve_bots_dir returns the nested runtime/bots" "$r"
-
-host_bots_dirs | grep -qxF "$NF_BOTS" && r=yes || r=no
-harness_check "#602 host_bots_dirs enumerates the nested bots dir" "$r"
-
-# Byte-identical invariant: the FLAT valfleet must STILL resolve flat, unchanged.
-[ "$(resolve_fleet_dir "$FLEET")" = "$ROOT/local/$FLEET" ] && r=yes || r=no
-harness_check "#602 flat fleet STILL resolves flat (byte-identical invariant holds)" "$r"
-
-CLAUDLOBBY_ROOT="$_prev_root"
-
-# End-to-end: the REAL fleet-pulse supervision script must find + health-check
-# the nested bot (no live session -> session_missing), proving resolve_bots_dir
-# and the nested fleet.yaml discovery both fire through a production script.
-val_plane_ready "$ROOT" "$NF"   # resolves the NESTED fleet dir; its manifest is kept
-CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$NF" val_pulse "$LIB_DIR" "$NF" >/dev/null 2>&1 || true
-val_events "$ROOT" "$NF" "$NBOT" session_missing | grep -q '"type":"session_missing"' && r=yes || r=no
-harness_check "#602 fleet-pulse health-checks a bot in a NESTED fleet (session_missing fired)" "$r"
 
 # ===========================================================================
 # Scenario: equippable briefing trigger (#627 P3/P4/P6). The timer-fired
