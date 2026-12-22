@@ -72,6 +72,9 @@ SKIP_CEILINGS = {
     # on Linux only, so the ten cases that run a browser through plain run in
     # tests/test_heavy_slot_render.py run there alone.
     "supported (macos-latest, py3.11)": 194,
+    # The heavy-slot render case that needs a sandboxed Chromium, which the Ubuntu
+    # runner image does not allow.
+    "harness": 1,
 }
 
 # pytest's count line after a --collect-only listing: "9997/10002 tests

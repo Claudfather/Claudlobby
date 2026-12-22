@@ -30,6 +30,8 @@ env:
   # and a full run holds three, the two shards and harness-macos.
   TEST_SPLITS: "4"
   MACOS_TEST_SPLITS: "2"
+  # The Linux harness, one test at a time in each of its shards.
+  HARNESS_SPLITS: "2"
   # GitHub discards each runner, so a passed session leaves its temporary files
   # for that instead of deleting them one by one (tests/conftest.py). The pytest
   # job still deletes them.
@@ -519,15 +521,25 @@ jobs:
             --require-passed 'test_native_bridge_startup_failure_reaps_tree[pre-yield]' \
             shards
 
-  harness:
+  harness-shard:
+    name: harness shard ${{ matrix.group }}
     runs-on: ubuntu-latest
-    # On #3543 pytest finished in 49m37s, then the 50-minute job expired.
-    # Allow time for setup and artifact upload around the full serial run.
-    # It stays serial: the canaries share the runner's one systemd user manager,
-    # and a forecast read while another canary's units start or stop answers
-    # observation_changed, as it should (seen at -n 2 on 2026-12-22).
+    # A shard runs about half the harness, which took a median of 47 minutes and
+    # up to 53 in one job. It stays serial: the canaries share the runner's one
+    # systemd user manager, and a forecast read while another canary's units
+    # start or stop answers observation_changed, as it should (seen at -n 2 on
+    # 2026-12-22). A runner of its own is what keeps one shard out of the other.
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2]
+    env:
+      PYTHONHASHSEED: "0"
+      TEST_GROUP: ${{ matrix.group }}
     steps:
+      - name: Check the matrix covers HARNESS_SPLITS
+        run: test "${{ strategy.job-total }}" = "$HARNESS_SPLITS"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -541,32 +553,75 @@ jobs:
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - name: Prepare installed resources in disposable checkout
         run: .venv/bin/python tests/prepare_resources.py --disposable-checkout "$GITHUB_WORKSPACE"
-      - name: Run the existing validation harness
+      - name: Run this shard of the existing validation harness
         run: |
           printf 'running\n' > pytest.status
           test_scratch="$(mktemp -d)"
           mkdir -p "$test_scratch"/{home,tmp,config,cache,state,data}
-          set +e
-          env HOME="$test_scratch/home" TMPDIR="$test_scratch/tmp" \
+          # Exported once, so that the listing and the run see one environment.
+          export HOME="$test_scratch/home" TMPDIR="$test_scratch/tmp" \
             XDG_CONFIG_HOME="$test_scratch/config" XDG_CACHE_HOME="$test_scratch/cache" \
             XDG_STATE_HOME="$test_scratch/state" XDG_DATA_HOME="$test_scratch/data" \
-            PLANE_EMIT_DISABLED=1 \
-            .venv/bin/python -m pytest -v -m "harness and not quarantine" \
-            --junitxml=pytest-results.xml 2>&1 | tee pytest.log
-          result=${PIPESTATUS[0]}
+            PLANE_EMIT_DISABLED=1
+          set +e
+          .venv/bin/python -m pytest --collect-only --verbosity=-1 \
+            -m "harness and not quarantine" > collection.txt 2> collection-stderr.txt
+          result=$?
+          if [ "$result" -eq 0 ]; then
+            .venv/bin/python tests/ci_shards.py ids collection.txt collected.txt
+            result=$?
+          else
+            cat collection.txt collection-stderr.txt
+          fi
+          if [ "$result" -eq 0 ]; then
+            # .test_durations holds no harness test, so the shards share them by count.
+            .venv/bin/python -m pytest -v --junitxml=pytest-results.xml \
+              -m "harness and not quarantine" \
+              --splits "$HARNESS_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
+              2>&1 | tee pytest.log
+            result=${PIPESTATUS[0]}
+          fi
           printf '%s\n' "$result" > pytest.rc
           printf 'completed (exit %s)\n' "$result" > pytest.status
           exit "$result"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: pytest-harness-ubuntu-latest-py3.11
+          name: pytest-harness-ubuntu-latest-py3.11-shard-${{ matrix.group }}
           path: |
             pytest.log
             pytest.rc
             pytest.status
             pytest-results.xml
+            collection.txt
+            collection-stderr.txt
+            collected.txt
           if-no-files-found: error
+          overwrite: true
+
+  harness:
+    name: harness
+    needs: [harness-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require every shard to have passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "harness-shard: $RESULTS"
+          [ -n "$RESULTS" ] || exit 1
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pytest-harness-ubuntu-latest-py3.11-shard-*
+          path: shards
+      - name: Require the shards to have run the collected harness, each test once
+        run: |
+          python3 tests/ci_shards.py check --lane harness \
+            --splits "$HARNESS_SPLITS" shards
 
   # The macOS harness follows the shards' scheduling rule but runs separately.
   harness-macos:

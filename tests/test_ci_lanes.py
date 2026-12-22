@@ -61,7 +61,7 @@ QUARANTINE_POLICY = REPO / "tests" / "quarantine_policy.py"
 
 # (workflow file, job id) for each lane.
 PYTEST = ("test.yml", "pytest")
-HARNESS = ("test.yml", "harness")
+HARNESS = ("test.yml", "harness-shard")
 HARNESS_MACOS = ("test.yml", "harness-macos")
 UBUNTU_SHARDS = ("test.yml", "supported-ubuntu-shard")
 MACOS_SHARDS = ("test.yml", "supported-macos-shard")
@@ -73,9 +73,10 @@ REQUIRED = (PYTEST, HARNESS, HARNESS_MACOS, UBUNTU_SHARDS, MACOS_SHARDS, VAULT)
 GATES = {
     UBUNTU_SHARDS: ("supported-ubuntu", "supported (ubuntu-latest, py3.10)"),
     MACOS_SHARDS: ("supported-macos", "supported (macos-latest, py3.11)"),
+    HARNESS: ("harness", "harness"),
 }
 # The env var holding each lane's shard count: macOS has fewer shards than Linux.
-SPLITS_ENV = {UBUNTU_SHARDS: "TEST_SPLITS", MACOS_SHARDS: "MACOS_TEST_SPLITS"}
+SPLITS_ENV = {UBUNTU_SHARDS: "TEST_SPLITS", MACOS_SHARDS: "MACOS_TEST_SPLITS", HARNESS: "HARNESS_SPLITS"}
 # The tests side of each run: the full-suite lane, the harness lane and the
 # quarantine lane that one event runs for one platform when the lane runs.
 SIDES = {
@@ -761,7 +762,8 @@ def test_a_shard_step_lists_and_runs_its_suite_in_one_environment(
     (tmp_path / ".test_durations").write_text("{}\n")
     log = tmp_path / "invocations.jsonl"
     env = {
-        "PATH": os.environ["PATH"], "TMPDIR": str(tmp_path), "TEST_SPLITS": "4", "MACOS_TEST_SPLITS": "4", "TEST_GROUP": "2",
+        "PATH": os.environ["PATH"], "TMPDIR": str(tmp_path), "TEST_SPLITS": "4", "MACOS_TEST_SPLITS": "4",
+        "HARNESS_SPLITS": "4", "TEST_GROUP": "2",
         "STAND_IN_LOG": str(log), "STAND_IN_LISTING": listing,
         "STAND_IN_LISTING_RC": str(listing_rc), "STAND_IN_RC": str(run_rc or 0),
     }
@@ -793,7 +795,7 @@ def test_a_shard_step_lists_and_runs_its_suite_in_one_environment(
             assert listed["env"] == ran["env"]
             assert (tmp_path / "collected.txt").read_text() == listing.split("\n\n")[0] + "\n"
     finally:
-        if ran is not None:
+        if ran is not None and "--basetemp" in ran["argv"]:
             base = Path(ran["argv"][ran["argv"].index("--basetemp") + 1])
             if base.parent == Path("/tmp") and base.name.startswith("pt."):
                 shutil.rmtree(base, ignore_errors=True)

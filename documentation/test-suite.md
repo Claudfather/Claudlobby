@@ -150,6 +150,11 @@ uuid, the time) needs explicit `ids=`, or the shards' listings disagree. To run 
 ran, with the `dev` extra installed: `PYTHONHASHSEED=0 pytest -m "not quarantine and not
 harness" --splits 4 --group 3 --splitting-algorithm least_duration`.
 
+The Linux harness runs the same way, in `HARNESS_SPLITS` (two) jobs, `harness shard 1` and `shard 2`,
+behind a gate named `harness`. Each runs one test at a time on a runner of its own, because the
+canaries on one computer share its systemd user manager and can disturb one another. The two share
+the tests by count: `.test_durations` holds none of them. The macOS harness is still one job.
+
 **Refreshing `.test_durations`.** A test missing from it gets the average time, so stale times
 make the shards uneven but never skip a test. The file's times are macOS's, from before
 the macOS shards ran under xdist (which cannot store times). The artifact now holds the times in the
