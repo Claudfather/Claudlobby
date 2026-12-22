@@ -86,7 +86,7 @@ class TestTheNewFailureMode:
         conn = w.connection()
         os.unlink(db_path(tmp_path))
         assert w._is_stale()
-        with pytest.raises(PendingMigrationError, match="initialize"):
+        with pytest.raises(PendingMigrationError, match="only the first managed set-up or a backup restore"):
             w.connection()
         assert not db_path(tmp_path).exists()
         # Closing an unlinked SQLite inode can retain its old WAL/SHM. Move
