@@ -187,6 +187,7 @@ def test_main_passes_namespace_to_only_selected_handler_and_returns_its_result(t
     "env-migrate", "data-migrate", "cron-migrate", "memory-migrate",
     "lessons-migrate", "plane import-workstreams",
     "migration env", "migration data", "migration cron",
+    "migration memory", "migration lessons",
 ))
 def test_retired_converter_spellings_are_not_aliases(old, tmp_path):
     result = _run(PARSE, *old.split(), "--help", tmp_path=tmp_path)
