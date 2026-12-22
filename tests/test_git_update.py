@@ -5219,7 +5219,7 @@ def _inspection_fixture(update, tmp_path):
     install_updater(installation, interpreter=python)
     package = installation.source / "claudlobby"
     for name in ("git_update", "update_entry", "update_plan", "command_result", "reference_hints",
-                 "paths", "stop_record", "supervision_inventory"):
+                 "paths", "stop_record", "stdio_json", "supervision_inventory"):
         shutil.copy2(Path(__file__).parents[1] / "claudlobby" / (name + ".py"), package)
     (package / "commands").mkdir()
     (package / "commands/operator_context.py").write_text("""
