@@ -334,7 +334,7 @@ def test_foreground_cli_read_revoke_and_restart_over_real_unix_socket(tmp_path, 
         assert request(socket_path, "/owner", headers=host)[0] == 200
         assert request(socket_path, summary, headers={**host, "Origin": ORIGIN})[0] == 403
         assert request(socket_path, summary, headers=signed)[0] == 200
-        assert request(socket_path, summary, headers={**signed, "X-Forwarded-For": "100.64.0.43"})[0] == 403
+        assert request(socket_path, summary, headers={**signed, "X-Forwarded-For": "192.0.2.11"})[0] == 403
         assert request(socket_path, summary, headers={**signed, "Tailscale-Funnel-Request": "?1"})[0] == 403
     with running_server(tmp_path, socket_path, binary, **serving):
         assert request(socket_path, summary, headers=signed)[0] == 200
