@@ -356,7 +356,7 @@ def test_push_says_which_failures_the_base_has_too(tl, branch, tmp_path, capsys,
     failed = ["tests/test_new.py::test_b", "tests/test_old.py::test_a", "tests/test_old.py::test_c", "tests/test_old.py::test_added"]
     base = tl.Base("origin/main", "uv", run, {"PATH": f"{run / 'export'}/.venv/bin:/bin"}, execute, None)
     tl.say_what_the_base_fails(base, failed, 60)
-    assert ran[0][-3:] == [tl.KEEP_LESS[-1], *failed[1:3]]  # a test the base lacks is not asked for
+    assert tl.KEEP_LESS[-1] in ran[0] and ran[0][-3:] == ["--tb=no", *failed[1:3]]  # a test the base lacks is not asked for
     out = capsys.readouterr().out
     assert all(line in out for line in says), out
     tl.say_what_the_base_fails(tl.Base("origin/main", "uv", run, {"PATH": ""}, None, None), failed, 5)  # no time left: starts nothing
@@ -385,9 +385,9 @@ def test_on_runs_the_named_tests_on_that_commit(tl, branch, tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("theirs, seconds, says, same", [
-    ({"tests/test_old.py": "ImportError: cannot import name 'gone'"}, 60, "fails on origin/main too, for the same reason: tests/test_old.py", True),
-    ({"tests/test_old.py": "SyntaxError: invalid syntax"}, 60, "2 of them are this branch's doing", False),
-    ({}, 60, "2 of them are this branch's doing", False),
+    ({"tests/test_old.py": "ImportError: cannot import name 'gone'"}, 60, "either, with the same error. Its tests did not run", True),
+    ({"tests/test_old.py": "SyntaxError: invalid syntax"}, 60, "either, but the error is another one", False),
+    ({}, 60, "tests/test_old.py loads on origin/main: look at this branch", False),
     (None, 60, "Nothing is known about origin/main. To see if", False),  # its tree could not be made or asked
     ({}, 5, "python3 bin/test-local.py --on origin/main tests/test_old.py", False),
 ], ids=["same", "another-reason", "loads-there", "no-answer", "no-time"])
@@ -396,31 +396,32 @@ def test_push_says_which_files_do_not_load_and_if_the_base_has_that_too(tl, bran
     branch({"tests/test_old.py": "def test_a(): ...\n"})
     _git(tl.REPO, "update-ref", "refs/remotes/origin/main", "HEAD")
     asked = []
-    monkeypatch.setattr(tl.Base, "pytest", lambda _self, args, _seconds: asked.append(args) or (None if theirs is None else 1))
+    monkeypatch.setattr(tl.Base, "pytest", lambda _self, args, _seconds, **_options: asked.append(args) or (None if theirs is None else 1))
     monkeypatch.setattr(tl, "unloaded", lambda _export: theirs)
     base = tl.Base("origin/main", "uv", tmp_path, {"PATH": ""}, None, None)
     broken = {"tests/test_new.py": "NameError: x", "tests/test_old.py": "ImportError: cannot import name 'gone'"}
     assert tl.not_loading_there_either(base, broken, seconds) == (["tests/test_old.py"] if same else [])
     assert asked == ([["--collect-only", "tests/test_old.py"]] if seconds > 20 else [])
-    out = capsys.readouterr().out
-    assert says in out and "  tests/test_old.py: ImportError: cannot import name 'gone'" in out
-    assert "  tests/test_new.py: NameError: x" in out
+    assert says in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("pin_fails, there_too, code, result", [
-    (False, True, 1, 0), (False, False, 1, 1), (True, True, 1, 1), (False, True, 137, 137), (False, True, None, 1),
-], ids=["not-ours", "ours", "a-pin-too", "killed", "cut-off"])
+@pytest.mark.parametrize("pin_fails, there_too, code, slow_cut, result", [
+    (False, True, 1, False, 0), (False, True, 1, True, 0), (False, False, 1, False, 1), (True, True, 1, False, 1),
+    (False, True, 137, False, 137), (False, True, None, False, 1),
+], ids=["not-ours", "not-ours-slow-cut-off", "ours", "a-pin-too", "killed", "cut-off"])
 def test_a_file_that_does_not_load_refuses_unless_the_base_has_that_too(tl, tmp_path, monkeypatch, capsys,
-                                                                       pin_fails, there_too, code, result):
+                                                                       pin_fails, there_too, code, slow_cut, result):
     ran = []
 
     def run(cmd, cwd, env=None, check=False, limit=None):
         if "pytest" not in cmd:
             return subprocess.CompletedProcess(cmd, 0)
         ran.append(cmd)
+        if len(ran) == 3 and slow_cut:
+            raise subprocess.TimeoutExpired(cmd, limit)
         if len(ran) > 1:
             return subprocess.CompletedProcess(cmd, 0)
-        tl._noter(cwd).with_suffix(".unloaded").write_text("tests/test_quick.py\tImportError: x\n")
+        tl._noter(cwd).with_suffix(".unloaded").write_text(json.dumps(["tests/test_quick.py", "E   ImportError: x"]) + "\n")
         tl._noter(cwd).with_suffix(".failed").write_text("tests/test_quick.py\n" + "tests/test_pin.py::test_a\n" * pin_fails)
         if code is None:
             raise subprocess.TimeoutExpired(cmd, limit)
@@ -442,7 +443,9 @@ def test_a_file_that_does_not_load_refuses_unless_the_base_has_that_too(tl, tmp_
     assert "tests/test_b.py" in ran[1] and "tests/test_quick.py" not in ran[1]
     assert len(ran) == (3 if result == 0 else 2)  # the slow ones run only while nothing has failed
     assert compared == ["tests/test_pin.py::test_a"] * pin_fails
-    assert ("Push it." in capsys.readouterr().out) is (result == 0)
+    out = capsys.readouterr().out
+    assert "1 test file(s) do NOT load:\n  tests/test_quick.py: ImportError: x\n" in out
+    assert "Push it." not in out and ("nothing found in what ran" in out) is (result == 0)  # that file's tests did not run
 
 
 @pytest.mark.parametrize("rc, quick", [(0, ["tests/test_quick.py"]), (0, []), (1, ["tests/test_quick.py"])])
@@ -479,8 +482,42 @@ def test_push_with_little_disk_runs_the_pins_and_says_what_it_left_out(tl, tmp_p
 def test_the_reason_a_file_does_not_load_names_no_tree(tl, tmp_path):
     notes = tl._noter(tmp_path / "export").with_suffix(".unloaded")
     notes.parent.mkdir(parents=True)
-    notes.write_text(f"tests/test_a.py\tImportError: no 'x' from 'tests.b' ({tmp_path}/export/tests/b.py)\n")
-    assert tl.unloaded(tmp_path / "export") == {"tests/test_a.py": "ImportError: no 'x' from 'tests.b' (tests/b.py)"}
+    notes.write_text(json.dumps(["tests/test_a.py", f"E   ImportError: no <X at 0x10b> from ({tmp_path}/export/tests/b.py)"]) + "\n")
+    assert tl.unloaded(tmp_path / "export") == {"tests/test_a.py": "E   ImportError: no <X at > from (tests/b.py)"}
+
+
+@pytest.mark.parametrize("ours, theirs, same", [
+    ({"test_v.py": "import helper\ndef test_a(: ...\n", "helper.py": "x = 1\n"},
+     {"test_v.py": "import helper\ndef test_a(): ...\n", "helper.py": "def x(: ...\n"}, False),  # both end in "SyntaxError: ..."
+    ({"test_v.py": "raise ValueError('first line\\nand more')\n"}, {"test_v.py": "raise ValueError('first line\\nand more')\n"}, True),
+    ({"test_v.py": "raise ValueError(object())\n"}, {"test_v.py": "raise ValueError(object())\n"}, True),
+], ids=["another-file-at-fault", "two-lines", "an-address"])
+def test_two_load_errors_are_the_same_only_if_all_pytest_said_is(tl, tmp_path, ours, theirs, same):
+    """Real pytest on both trees, as --push asks it."""
+    def execute(cmd, cwd, env, limit, **options):
+        return subprocess.run([sys.executable, *cmd[1:]], cwd=cwd, timeout=60, **options,
+                              env=constructed_env(PYTHONPATH=tl._noter(cwd).parent))
+
+    base = tl.Base("main", None, tmp_path, {"PATH": ""}, execute, None)
+    base.made = True
+    _write(tmp_path / "export", {**ours, "pytest.ini": "[pytest]\n"})
+    _write(tmp_path / "base", {**theirs, "pytest.ini": "[pytest]\n"})
+    tl.run_tests(tmp_path / "export", ["-q", "--continue-on-collection-errors"], 60, execute, None)
+    base.pytest(["--collect-only", "test_v.py"], 60, stdout=subprocess.DEVNULL)
+    assert (tl.unloaded(tmp_path / "export") == tl.unloaded(tmp_path / "base")) is same
+    assert tl.unloaded(tmp_path / "export")
+
+
+def test_a_base_tree_that_cannot_be_made_is_tried_once(tl, tmp_path):
+    asked = []
+
+    def execute(cmd, **_options):
+        asked.append(cmd)
+        raise subprocess.CalledProcessError(1, cmd)
+
+    base = tl.Base("main", "uv", tmp_path, {"PATH": ""}, execute, None)
+    assert base.pytest([], 60) is base.pytest([], 60) is None
+    assert len(asked) == 1
 
 
 def test_a_test_with_no_known_time_counts_as_long_as_the_others_in_its_file(tl, branch, monkeypatch):
@@ -520,8 +557,9 @@ def test_a_failure_is_known_even_if_its_run_is_stopped(tl, tmp_path):
     env = constructed_env(PYTHONPATH=here)
     assert tl.run_tests(tmp_path, ["-q", "-n", "2", "--continue-on-collection-errors"], 60, execute, env) is None
     assert tl.failed_tests(tmp_path) == ["test_it.py::test_bad", "test_unread.py", "test_wrong.py"]
-    assert tl.unloaded(tmp_path) == {"test_unread.py": "ModuleNotFoundError: No module named 'no_such_module'",
-                                     "test_wrong.py": "In test_wrong.py::test_x: function uses no argument 'a'"}
+    assert {name: tl._in_a_line(said) for name, said in tl.unloaded(tmp_path).items()} == {
+        "test_unread.py": "ModuleNotFoundError: No module named 'no_such_module'",
+        "test_wrong.py": "In test_wrong.py::test_x: function uses no argument 'a'"}
 
 
 def test_push_says_what_no_check_here_covers(tl, branch, capsys):
