@@ -294,6 +294,18 @@ def _token_under_the_plugins_own_name(sd, bot):
 PLUGINS_OWN_TOKEN = [_token_in_the_channel_folder, _token_under_the_plugins_own_name]
 
 
+@pytest.mark.parametrize("token_env", ["TELEGRAM_BOT_TOKEN", "B1_TG_TOKEN", None])
+@pytest.mark.parametrize("place", PLUGINS_OWN_TOKEN)
+def test_a_token_the_plugin_finds_itself_is_not_no_token(tmp_path, token_env, place):
+    """What the next test asks of a live bridge on Linux, asked on every host without one:
+    the bot is down, and not for want of a token."""
+    sd = tmp_path / "state"
+    bot = tmp_path / "bots" / "b1"
+    _write_bot_conf(bot, handle="b1", state_dir=sd, token_env=token_env)
+    place(sd, bot)
+    assert _bridge_state(bot, tmp_path) == ("no_bridge", 1)
+
+
 @requires_proc
 @both_os_branches
 @pytest.mark.parametrize("token_env", ["TELEGRAM_BOT_TOKEN", "B1_TG_TOKEN", None])

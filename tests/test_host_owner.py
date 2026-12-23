@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 
+from claudlobby import application_messages
 from claudlobby.__main__ import main
 from claudlobby.commands import host_owner
 from claudlobby.plane.ids import ensure_host_uid
@@ -905,6 +906,7 @@ def test_card_finish_registers_the_name_and_sends_the_goal_through_the_local_pat
     assert card.receipt(ids["fleet_uid"], request_id) is None
     calls, checked = [], []
     _native(monkeypatch, calls)
+    monkeypatch.setattr(application_messages, "_RECEIPT_WAIT_S", 0)  # none will come
     def refuse(ctx, route):
         raise _Halt("revoked")
     with pytest.raises(_Halt):

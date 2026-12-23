@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from claudlobby import directory_observations as directory
+from claudlobby import directory_observations as directory, stop_record
 from claudlobby.active_config import load_active_context
 from claudlobby.paths import Paths
 from claudlobby.plane.db import db_file
@@ -68,6 +68,25 @@ def test_a_bot_claude_refused_reads_signed_out_while_its_session_is_up(published
         data.mkdir(parents=True, exist_ok=True)
         (data / ".signed-out").write_text("1791578400\n")
     assert [row["activity"] for row in directory.observe_bots(selected)["items"]] == ["signed_out", "down"]
+
+
+def test_a_bot_stopped_on_purpose_reads_stopped_not_down(published, monkeypatch):
+    _, selected, _ = published
+    monkeypatch.setattr(stop_record, "unit_installed", lambda label: label != "com.example.worker")
+    bots = {bot: selected.contexts[0].paths.bot_runtime(bot) for bot in ("manager", "worker")}
+    for bot_dir in bots.values():  # the manager's session is up, whatever its record says
+        stop_record.write_stop(bot_dir, by="human:operator", reason=None, request_id="r1", now=1791578400)
+
+    def activities():
+        return [row["activity"] for row in directory.observe_bots(selected)["items"]]
+    assert activities() == ["unknown", "stopped"]
+    stop_record.record_path(bots["worker"]).write_text("damaged")
+    assert activities() == ["unknown", "unknown"]
+    stop_record.write_stop(bots["worker"], by="human:operator", reason=None, request_id="r1", now=1791578400)
+    monkeypatch.setattr(stop_record, "unit_installed", lambda label: True)  # started since, and down
+    assert activities() == ["unknown", "down"]
+    monkeypatch.setattr(stop_record, "unit_installed", Mock(side_effect=PermissionError))
+    assert activities() == ["unknown", "unknown"]
 
 
 def test_direct_session_observations_survive_missing_plane_and_keep_orphans(published):
