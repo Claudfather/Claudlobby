@@ -108,18 +108,21 @@ class Hub:
         return {sha: status[0] for sha, status in self.painted.items()}
 
 
-def _calls():
+def _calls(lag):
     hub = Hub()
+    hub.LAG = lag
     hub.play()
     return hub.calls
 
 
+@pytest.mark.parametrize("lag", [2, 20], ids=["ends at once", "ends slowly"])
 @pytest.mark.parametrize("gap", [0, 1, 2, 5])
-def test_a_merge_at_any_moment_leaves_one_run_at_a_time_and_none_missing(gap):
+def test_a_merge_at_any_moment_leaves_one_run_at_a_time_and_none_missing(gap, lag):
     """Two merges, `gap` calls apart, at every moment of a run's start and end. `Hub.start`
     refuses a second run beside one that is going or waiting, which GitHub would cancel."""
-    for at in range(_calls() + 1):
+    for at in range(_calls(lag) + 1):
         hub = Hub(merges=[at, at + gap])
+        hub.LAG = lag
         hub.play()
         # A merge after the last look is a look of its own.
         while hub.merges:
