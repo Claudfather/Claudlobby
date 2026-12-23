@@ -707,6 +707,23 @@ def test_a_bot_that_was_asked_to_stop_is_published_and_left_down(tmp_path, monke
     assert not {"svc_activation_start", "svc_activation_resume"} & {name for name, _ in native.calls[before:]}
 
 
+@pytest.mark.parametrize("retry", [False, True])
+def test_a_bot_this_update_parked_and_that_was_asked_to_stop_is_put_back_and_left_down(tmp_path, monkeypatch, retry):
+    """The unit is parked under the intent as it was frozen, when the bot ran."""
+    row = intent(tmp_path)
+    row.update(bot_binding=[str(tmp_path), "example", str(tmp_path / "tmux")], disposition="running",
+               saved_native="enabled loaded active", restore_native="enabled loaded active")
+    key, store, native = row["target"], Store(tmp_path, row), Native()
+    declarations(monkeypatch, row)
+    monkeypatch.setattr(services, "assert_quiescent", lambda *_, **__: SimpleNamespace(details={}))
+    native.state, native.session = "enabled loaded active", "ready"
+    services.quiesce_consumer(store, key, native)
+    assert not Path(services._file(row)).exists()
+    store.record["consumers"][key].update(stop_asked=True, **({"restore": "files"} if retry else {}))
+    assert services.restore_consumer(store, key, native, {"data_root": str(tmp_path)})["restore"] == "done"
+    assert Path(services._file(row)).is_file() and native.state == "enabled loaded inactive"
+
+
 def test_a_retry_does_not_publish_a_bot_whose_stop_was_carried_out_since(tmp_path, monkeypatch):
     from claudlobby.stop_record import write_stop
     row = intent(tmp_path)
