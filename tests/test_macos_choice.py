@@ -41,7 +41,9 @@ FILES = {
     "tests/test_a.py": "from claudlobby import (\n    config,\n)\nfrom claudlobby.plane import status, time\n",
     "tests/test_b.py": "import claudlobby.plane.time\nfrom tests.test_config import helper\nimport tests.conftest\n",
     "tests/test_c.py": "import time\n# the time, and what is named here\n'examples/a/fleet.yaml'\n",
-    "tests/test_d.py": "'lib-x.sh'\nfrom tests import prepared\n", "tests/test_lib_x.py": "",
+    "tests/test_d.py": "SCRIPTS / 'lib-x.sh', SCRIPTS / 'read-x.py'\nfrom tests import prepared\n", "tests/test_lib_x.py": "",
+    "claudlobby/_runtime_scripts/read-x.py": "", "tests/test_read_x.py": "",
+    "tests/test_harness_config.py": "from claudlobby import config\n@pytest.mark.harness\ndef test_it(): pass\n",
 }
 
 
@@ -60,25 +62,46 @@ def small(tmp_path, monkeypatch):
     return rule
 
 
+E, P, U, S = macos_choice.EXACT, macos_choice.PREFIX, macos_choice.USES, macos_choice.SPARE
+
+
 @pytest.mark.parametrize("path,expected", [
-    ("claudlobby/config.py", {"test_config": 0, "test_config_staging": 1}),  # and not test_a, which only uses it
-    ("claudlobby/plane/time.py", {"test_a": 2, "test_b": 2}),  # and not test_c, which has the word
-    ("claudlobby/_runtime_scripts/lib-x.sh", {"test_lib_x": 0, "test_d": 2}),
-    ("claudlobby/named.py", {"test_c": 2}),  # nothing uses it, so its name must do
-    ("examples/a/fleet.yaml", {"test_c": 2}), ("examples/b/fleet.yaml", {"test_c": 2}),
-    ("tests/prepared.py", {"test_d": 2}), ("tests/test_config.py", {"test_b": 2}),
-    ("claudlobby/lonely.py", None), ("tests/conftest.py", None),  # nearly every test uses conftest.py
+    ("claudlobby/config.py", {"test_config": E, "test_config_staging": P, "test_a": S}),
+    ("claudlobby/plane/time.py", {"test_a": U, "test_b": U}),  # and not test_c, which has the word
+    ("claudlobby/_runtime_scripts/lib-x.sh", {"test_lib_x": E, "test_d": U}),
+    ("claudlobby/_runtime_scripts/read-x.py", {"test_read_x": E, "test_d": U}),
+    ("claudlobby/named.py", {"test_c": U}),  # nothing uses it, so its name must do
+    ("examples/a/fleet.yaml", {"test_c": U}), ("examples/b/fleet.yaml", {"test_c": U}),
+    ("tests/prepared.py", {"test_d": U}), ("tests/test_config.py", {"test_b": U}),
+    ("claudlobby/lonely.py", {}), ("tests/conftest.py", {}),  # nearly every test uses conftest.py
 ])
 def test_the_test_files_of_a_changed_file(small, path, expected):
-    step, untested = macos_choice.candidates([path], small)
-    assert step == {f"tests/{name}.py": at for name, at in (expected or {}).items()}
-    assert untested == ([] if expected else [path])
+    assert macos_choice.candidates([path], small) == {path: {f"tests/{name}.py": at for name, at in expected.items()}}
+
+
+def test_a_changed_file_whose_own_test_does_not_fit_gets_those_that_use_it(small, monkeypatch):
+    path, minutes = "claudlobby/config.py", {"tests/test_config.py": 100, "tests/test_config_staging.py": 100, "tests/test_a.py": 1}
+    monkeypatch.setattr(macos_choice, "MAC_ONLY", ())
+    monkeypatch.setattr(macos_choice, "_average_test", lambda: 1)
+    monkeypatch.setattr(small, "known_seconds", lambda names: {name: 60 * minutes.get(name, 1) for name in names})
+    choice = macos_choice.choose([path, "claudlobby/lonely.py"])
+    assert (choice["named"], choice["nothing"]) == (["tests/test_a.py"], [])
+    assert choice["dropped"] == ["tests/test_config.py", "tests/test_config_staging.py"]
+    minutes["tests/test_a.py"] = 100
+    choice = macos_choice.choose([path, "claudlobby/lonely.py"])
+    assert (choice["named"], choice["nothing"], choice["untested"]) == ([], [path], ["claudlobby/lonely.py"])
+    said = macos_choice.described(choice)
+    assert f"No test runs here for these changed files, because theirs did not fit: {path}" in said
+    assert "No test runs here for these changed files, because none was found: claudlobby/lonely.py" in said
+    minutes.update({"tests/test_config.py": 1})  # its own fits, so the file that only uses it is not even named
+    choice = macos_choice.choose([path])
+    assert (choice["named"], choice["dropped"]) == (["tests/test_config.py"], ["tests/test_config_staging.py"])
 
 
 def _timed(monkeypatch, minutes, step=(), changed_tests=()):
     """Times of its own: each file with its minutes on one worker. The ceiling holds 18 of them."""
     monkeypatch.setattr(macos_choice, "MAC_ONLY", ())
-    monkeypatch.setattr(macos_choice, "candidates", lambda _paths, _rule: (dict(step), []))
+    monkeypatch.setattr(macos_choice, "candidates", lambda _paths, _rule: {name: {name: at} for name, at in dict(step).items()})
     monkeypatch.setattr(macos_choice, "expected_seconds", lambda names, _rule: {n: minutes[n] * 60 for n in names})
     monkeypatch.setattr(macos_choice, "changed_tests", lambda name, _base: {
         test: taken * 60 for test, taken in dict(changed_tests).items() if test.startswith(name)})
@@ -103,14 +126,19 @@ def test_a_changed_test_file_that_does_not_fit_runs_its_changed_tests(monkeypatc
     assert (choice["parts"], choice["parts_left"]) == ([f"{own}::test_a", f"{own}::test_b"], [f"{own}::test_slow"])
     assert macos_choice.selected(choice) == [other, f"{own}::test_a", f"{own}::test_b"]
     said = "\n".join(macos_choice.described(choice))
-    assert f"too long for this job: {own}" in said and f"did not fit: {own}::test_slow" in said
+    assert f"which did not fit: {own}" in said and f"tests that did not fit: {own}::test_slow" in said
+    assert choice["nothing"] == []
+    _timed(monkeypatch, {own: 200, other: 9}, {other: 0})  # only a helper in it changed
+    assert macos_choice.choose([own])["nothing"] == [own]
 
 
 def test_the_changed_tests_of_a_file_are_those_whose_own_code_changed(tmp_path, monkeypatch):
     name = "tests/test_long.py"
     before = "import a\ndef helper(): return 1\ndef test_same(): helper()\ndef test_other(): pass\nclass TestIt:\n    def test_in(self): pass\n"
     now = ("import b\ndef helper(): return 2\n# a comment\ndef test_same():\n    helper()\n@pytest.mark.parametrize('n', [1, 2])\n"
-           "def test_other(n): pass\nclass TestIt:\n    def test_in(self): return\nasync def test_new(): pass\n")
+           "def test_other(n): pass\nclass TestIt:\n    def test_in(self): return\nasync def test_new(): pass\n"
+           "class Base:\n    def test_inherited(self): pass\n@pytest.mark.harness\ndef test_canary(): pass\n"
+           "@pytest.mark.quarantine(issue=1)\ndef test_flaky(): pass\n")
     (tmp_path / "tests").mkdir(); (tmp_path / name).write_text(now)
     (tmp_path / ".test_durations").write_text(json.dumps({f"{name}::test_other[1]": 2, f"{name}::test_other[2]": 4, f"{name}::TestIt::test_in": 3}))
     monkeypatch.setattr(macos_choice, "REPO", tmp_path)
@@ -144,7 +172,7 @@ def test_a_file_never_timed_counts_as_so_many_average_tests(monkeypatch, tmp_pat
     names = {"tests/test_old.py", "tests/test_new.py"}
     assert macos_choice.expected_seconds(names, rule) == {"tests/test_old.py": 6.0, "tests/test_new.py": 6.0}
     monkeypatch.setattr(macos_choice, "_test_local", lambda: rule)
-    monkeypatch.setattr(macos_choice, "candidates", lambda _paths, _rule: ({}, []))
+    monkeypatch.setattr(macos_choice, "candidates", lambda _paths, _rule: {})
     monkeypatch.setattr(macos_choice, "MAC_ONLY", ())
     choice = macos_choice.choose(sorted(names))
     assert choice["untimed"] == ["tests/test_new.py"]
@@ -174,7 +202,7 @@ def test_the_docs_paths_are_the_rollout_checks():
 def test_no_harness_test_runs_here_and_the_log_names_the_files_of_changed_ones():
     canary = "tests/scenarios/test_canary.py"
     choice = macos_choice.choose([canary])
-    assert choice["harness"] == [canary]
+    assert choice["harness"] == [canary] and choice["changed"] == choice["cut"] == []
     assert f"Left to the nightly, the harness tests of: {canary}" in macos_choice.described(choice)
     text = (REPO / ".github/workflows/macos-changes.yml").read_text()
     assert text.count('-m "not quarantine and not harness"') == 2 and "harness.txt" not in text
@@ -187,7 +215,8 @@ def test_no_harness_test_runs_here_and_the_log_names_the_files_of_changed_ones()
 # #3461's in tests/test_update_job.py, was a harness test, which the nightly runs.
 @pytest.mark.parametrize("name", ["tests/test_config_staging.py", "tests/test_git_update.py"], ids=["3491", "3562"])
 def test_what_caught_the_last_failures_on_macos_is_still_chosen(name):
-    assert name in macos_choice.selected(macos_choice.choose([name]))
+    choice = macos_choice.choose([name])
+    assert name in choice["changed"] + choice["cut"]  # whole, or its changed tests once it takes too long
 
 
 def test_a_deleted_test_file_is_not_run_and_a_missing_one_is_refused_by_name():
@@ -278,7 +307,7 @@ def _results(root, outcomes, rc=0, part="suite", listed=None):
 
 GREEN = dict.fromkeys([*ONLY, DARWIN, OWN], "passed")
 CHOICE = {"run": True, "changed": ["tests/test_own.py"], "tests": ["tests/test_own.py"], "named": [], "parts": [], "cut": [],
-          "parts_left": [], "dropped": [], "untested": [], "untimed": [], "minutes": 1, "harness": []}
+          "parts_left": [], "dropped": [], "untested": [], "nothing": [], "untimed": [], "minutes": 1, "harness": []}
 
 
 def test_a_run_of_every_chosen_test_passes(tmp_path, merge):
@@ -300,6 +329,18 @@ def test_a_run_that_leaves_something_out_is_red(tmp_path, change, said):
     results = _results(tmp_path, change.pop("outcomes", GREEN), **change)
     with pytest.raises((macos_choice.ChoiceError, ci_shards.ShardError), match=said):
         macos_choice.check(CHOICE, results, "HEAD")
+
+
+def test_a_new_skip_in_a_file_that_did_not_fit_counts_too(tmp_path, merge):
+    name = "tests/test_own.py"
+    ceiling = 'SKIP_CEILINGS = {"supported (macos-latest, py3.11)": %d}\n' % (
+        ci_shards.SKIP_CEILINGS["supported (macos-latest, py3.11)"])
+    before = "def test_own(): pass\n"
+    merge({name: before + "def test_added(): pass\n"}, on_fork={name: before, "tests/ci_shards.py": ceiling})
+    choice = {**CHOICE, "changed": [], "cut": [name], "parts": [f"{name}::test_added"]}
+    results = _results(tmp_path, {**GREEN, f"{name}::test_added": "skipped"})
+    with pytest.raises(macos_choice.ChoiceError, match="by 1 .*test_added"):
+        macos_choice.check(choice, results, "HEAD^1")
 
 
 @pytest.mark.parametrize("raised,passes", [(0, False), (1, False), (2, True)])

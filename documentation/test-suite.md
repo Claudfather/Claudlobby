@@ -191,15 +191,16 @@ the shortest first within each step, until they are full:
 1. the tests that only a Mac can run (`MAC_ONLY`);
 2. the test files the PR changes; of one that does not fit, the tests whose own code changed;
 3. the test files that belong to a changed file by name: for `config.py`, `test_config.py` and then `test_config_*.py`;
-4. for a changed file without a test file of exactly its name, and for every shell script, the test files that use
-   it: they import it or give its file name. When there are none, those with its name anywhere in them.
+4. the test files that use a changed file: they import it or give its file name. Only for a file in
+   `_runtime_scripts`, or one whose test file of exactly its name does not exist or fit. When there are none, those with
+   its name anywhere in them.
 
-The log names what is left to the nightly, and the changed files for which it found no test. `conftest.py` counts as
+The log names what is left to the nightly, and the changed files for which no test runs. `conftest.py` counts as
 one of these, because nearly every test uses it. A file with no recorded time counts as an average test for each it holds, and the log
 names it. The job stops the tests after 15 minutes, and says that it was the limit and not a failed test. No harness test runs
 here: none has a recorded time, and the canary's take about 50 minutes. The check `changed tests (macos-latest, py3.11)` is green only when every
 chosen test ran, or when none was needed. It is red when the changed files can't be told, when the
-macOS job did not finish, and when the PR adds tests that skip on macOS without raising the ceiling.
+macOS job did not finish, and when tests that the PR adds, and that ran here, skip on macOS without raising the ceiling.
 
 A PR that changes only `documentation/**`, `changelog.d/**` or a `.md` file at the top of the
 repository starts no macOS job.
@@ -304,7 +305,7 @@ the tests by count: `.test_durations` holds none of them. The macOS harness is s
 make the shards uneven but never skip a test. The file's times come from the Linux shards'
 JUnit reports, last on 2026-12-23. xdist cannot store times, and tests that are quick on Linux but slow on macOS
 can end up in one macOS shard, so compare both platforms' shards after a refresh. A PR's macOS job also keeps
-its 20 minutes by these times: the staler they are, the longer it runs. Judge drift over several green runs, not one:
+its six minutes by these times: the staler they are, the longer it runs. Judge drift over several green runs, not one:
 runner speed alone moves a shard a long way (with the same tests, one macOS shard took 10
 minutes in one run and 16 in the next). When the macOS shards stay more than about a quarter
 apart run after run, take the `test-durations` artifact of a green `tests` run (the

@@ -8,8 +8,9 @@ order, until LIMIT_MINUTES are full:
 1. MAC_ONLY, the tests no Linux job can run,
 2. the test files the pull request changes; of one that does not fit, its changed tests,
 3. the test files that belong to a changed file by name: test_config.py, then test_config_*.py,
-4. for a changed file without a test file of exactly its name, and for a shell script, the test
-   files that use it: they import it or give its file name. Failing that, those with its name anywhere.
+4. the test files that use a changed file: they import it or give its file name. Only for a file in
+   `_runtime_scripts`, or one whose test file of exactly its name does not exist or fit. Failing
+   that, those with its name anywhere.
 
 Within each step the shortest go first, and one that does not fit is passed over. The log names what is left to the nightly. No harness test
 runs here: none has a recorded time, and the canary's take 50 minutes.
@@ -41,7 +42,10 @@ from tests import ci_shards  # noqa: E402
 
 LIMIT_MINUTES = 6  # by the recorded times, which are Linux's: up to 10 on a Mac (2026-12-23)
 STOP_MINUTES = 15  # macos-changes.yml stops the tests then: some took longer than their recorded times
-EXACT, PREFIX, USES = range(3)  # why a test file runs for a changed file, in the order they go in
+# Why a test file runs for a changed file, in the order they go in. SPARE: it uses a file that has a
+# test file of exactly its name, so it runs only when that one does not fit.
+EXACT, PREFIX, USES, SPARE = range(4)
+SAMPLES = ("tests/test_linux_choice.py", "tests/test_macos_choice.py")  # they hold paths as examples
 LANE = "supported (macos-latest, py3.11)"  # the whole macOS suite's gate, and its skip ceiling
 WORKERS = 3  # one per core of GitHub's macOS runner, as macos-changes.yml starts them
 # A change to these alone starts no macOS job, nor does one to a text at the top of the
@@ -140,18 +144,30 @@ def _average_test():
 
 
 def _tests_in(source):
-    """Each test in a file's source by its name for pytest, with its code."""
+    """Each test in a file's source by its name for pytest, with its code. Not those that the
+    suite leaves out, as marked `harness` or `quarantine`."""
     found = {}
 
+    def left_out(marks):
+        return any(re.search(r"\bmark\.(harness|quarantine)\b", ast.unparse(mark)) for mark in marks)
+
     def look(body, inside=""):
+        if left_out(node.value for node in body if isinstance(node, ast.Assign) and "pytestmark" in map(ast.unparse, node.targets)):
+            return
         for node in body:
-            if isinstance(node, ast.ClassDef):
+            if left_out(getattr(node, "decorator_list", [])):
+                continue
+            if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
                 look(node.body, f"{inside}{node.name}::")
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
                 found[inside + node.name] = ast.unparse(node)
 
     look(ast.parse(source).body)
     return found
+
+
+def _is_harness_only(source):
+    return "mark.harness" in source and not _tests_in(source)
 
 
 def _before(name, base):
@@ -181,17 +197,17 @@ def own_test_files(path, names):
 
 
 def _uses(path):
-    """What a test file holds that uses this one: a Python module's import or path, any other's file name."""
+    """What a test file holds that uses this one: its file name, or a Python module's import."""
     file = Path(path)
+    ways = [re.escape("/".join(file.parts[-2:]))]
     if path.endswith(".py"):
         module = path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
         package, _, last = module.rpartition(".")
-        ways = [rf"{re.escape(module)}(?!\w)", re.escape("/".join(file.parts[-2:]))]
+        ways += [rf"{re.escape(module)}(?!\w)"]
         if package:
             ways.append(rf"from {re.escape(package)} import (?:\([^)]*|[^\n(]*)\b{re.escape(last)}\b")
-    else:
-        # A name that many folders have says nothing without its folder.
-        ways = [re.escape("/".join(file.parts[-2:]) if file.name in _shared_names(REPO) else file.name)]
+    if file.name not in _shared_names(REPO):  # a name that many folders have says nothing without its folder
+        ways.append(re.escape(file.name))
     return re.compile(r"(?<![\w.-])(?:%s)(?!\w)" % "|".join(ways))
 
 
@@ -202,26 +218,26 @@ def _shared_names(_repo):
 
 
 def candidates(paths, rule):
-    """(the test files to run besides the changed ones, in their order: each with its step; the
-    changed files that get none, `conftest.py` and the like among them, which nearly every test uses)."""
+    """For each changed file its test files, and why each runs. A changed test file's are those that
+    import helpers from it. `conftest.py` and the like get none: nearly every test uses them."""
     texts = {name: _text(name) for name in _git("ls-files", "tests").decode().splitlines()
              if rule._is_test_file(name) and (REPO / name).is_file()}
-    step, untested = {}, []
+    texts = {name: text for name, text in texts.items() if not _is_harness_only(text)}
+    found = {}
     for path in paths:
         if docs_only([path]):
             continue
-        is_test, common = rule._is_test_file(path), rule._called(path) in rule.COMMON_NAMES
-        found = {} if is_test else own_test_files(path, texts)
-        if not common and (EXACT not in found.values() or path.endswith(".sh")):
-            pattern = _uses(path)  # of a test file too: others import helpers from it
-            found = {name: USES for name, text in texts.items() if pattern.search(text)} | found
-        if not is_test:
-            found = found or dict.fromkeys(rule.related_test_files([path]), USES)
-            if not found:
-                untested.append(path)
-        for name, at in found.items():
-            step[name] = min(at, step.get(name, at))
-    return step, untested
+        is_test = rule._is_test_file(path)
+        mine = {} if is_test else own_test_files(path, texts)
+        if rule._called(path) not in rule.COMMON_NAMES:
+            pattern = _uses(path)
+            # The scripts are where macOS differs most, and other scripts run them too.
+            at = SPARE if EXACT in mine.values() and "/_runtime_scripts/" not in path else USES
+            mine = {name: at for name, text in texts.items() if name not in SAMPLES and pattern.search(text)} | mine
+        if not mine and not is_test:
+            mine = dict.fromkeys(set(rule.related_test_files([path])) & texts.keys(), USES)
+        found[path] = mine
+    return found
 
 
 def choose(paths, base="HEAD^1"):
@@ -231,10 +247,12 @@ def choose(paths, base="HEAD^1"):
     rule = _test_local()
     tests = [path for path in paths if rule._is_test_file(path)]
     changed = [path for path in tests if (REPO / path).is_file()]
-    step, untested = candidates(paths, rule)
-    named = step.keys() - set(changed)
-    seconds = expected_seconds({*changed, *named}, rule)
-    untimed = sorted(seconds.keys() - rule.known_seconds(seconds.keys()).keys())
+    here = [name for name in changed if not _is_harness_only(_text(name))]
+    found, step = candidates(paths, rule), {}
+    for mine in found.values():
+        for name in mine.keys() - set(changed):
+            step[name] = min(mine[name], step.get(name, SPARE))
+    seconds = expected_seconds({*here, *step}, rule)
     alone = expected_seconds({test for test in MAC_ONLY if "::" not in test}, rule)
     left = LIMIT_MINUTES * 60 * WORKERS - sum(alone.get(test, _average_test()) for test in MAC_ONLY)
 
@@ -247,14 +265,25 @@ def choose(paths, base="HEAD^1"):
             left -= times[name] if times[name] <= left else 0
         return sorted(fit), sorted(not_fit)
 
-    step = {name: at for name, at in step.items() if name in named}
-    whole, cut = fitting(changed, seconds)
+    def without_a_test():
+        """The changed files that have test files, of which none runs."""
+        run = {*whole, *named, *(test.split("::")[0] for test in parts)}
+        return [path for path, mine in found.items() if path not in tests and mine and not run & mine.keys()]
+
+    whole, cut = fitting(here, seconds)
     times = {test: taken for name in cut for test, taken in changed_tests(name, base).items()}
     parts, parts_left = fitting(times, times)
-    others, dropped = fitting(named, seconds)
-    return {"run": True, "changed": whole, "cut": cut, "parts": parts, "parts_left": parts_left, "named": others,
-            "dropped": dropped, "tests": tests, "untested": untested, "untimed": untimed,
-            "harness": [name for name in changed if has_harness_tests(name)],
+    named, dropped = fitting([name for name, at in step.items() if at != SPARE], seconds)
+    # A changed file whose own test file did not fit gets those that use it instead.
+    spare = {name for path in without_a_test() for name, at in found[path].items() if at == SPARE and name in step}
+    more, more_dropped = fitting(spare - set(named) - set(dropped), seconds)
+    named, dropped = sorted(named + more), sorted(dropped + more_dropped)
+    considered = {*here, *named, *dropped}
+    return {"run": True, "changed": whole, "cut": cut, "parts": parts, "parts_left": parts_left, "named": named,
+            "dropped": dropped, "tests": tests, "harness": [name for name in changed if has_harness_tests(name)],
+            "untested": [path for path, mine in found.items() if path not in tests and not mine],
+            "nothing": without_a_test() + [name for name in cut if not any(test.startswith(f"{name}::") for test in parts)],
+            "untimed": sorted(considered - rule.known_seconds(considered).keys()),
             "minutes": round(LIMIT_MINUTES - left / 60 / WORKERS, 1)}
 
 
@@ -265,11 +294,12 @@ def described(choice):
              f"files, {len(choice['named'])} test file(s) of the other changed files, and the tests only a Mac can run: "
              f"{choice['minutes']} of at most {LIMIT_MINUTES} minutes by the recorded times."]
     for said, names in (
-        ("Left to the nightly, except the tests in them that changed: these changed test files, too long for this job", choice["cut"]),
+        ("Left to the nightly, except the tests in them that changed: these changed test files, which did not fit", choice["cut"]),
         ("Left to the nightly, changed tests that did not fit", choice["parts_left"]),
         ("Left to the nightly, test files of the other changed files that did not fit", choice["dropped"]),
         ("Left to the nightly, the harness tests of", choice["harness"]),
-        ("No test file was found for these changed files, so no test here was chosen for them", choice["untested"]),
+        ("No test runs here for these changed files, because theirs did not fit", choice["nothing"]),
+        ("No test runs here for these changed files, because none was found", choice["untested"]),
         ("No recorded time, so counted as average tests", choice["untimed"]),
     ):
         if names:
