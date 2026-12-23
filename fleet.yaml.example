@@ -56,7 +56,7 @@ fleet:
 
   defaults:
     model: opus
-    effort: max
+    effort: xhigh
     # agent_cli: claude                        # claude | codex — codex waits for the execution adapter (#2149)
     account: default
     prompt_suggestions: false                # disable autocomplete suggestions (headless bots don't need them)

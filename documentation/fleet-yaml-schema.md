@@ -1353,7 +1353,7 @@ fleet:
 
   defaults:
     model: opus
-    effort: max
+    effort: xhigh
     guardrails: [no-push-main, no-destructive-git, pii-protection]
     protocols: [report-back, context-management, telegram-routing]
 
