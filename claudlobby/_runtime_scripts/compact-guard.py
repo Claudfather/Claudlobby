@@ -22,8 +22,7 @@ guards about the request, takes a request away, and reads the proof.
       (``new_session_since_request``); or, for a request made at a close (``by``
       names an ``assignment:``), the context is under the floor the close itself
       asked at (``below_floor``: ``compact_request.close_floor``,
-      ``COMPACT_AT_CLOSE_TOKENS``, default 250000). The closed assignment's own
-      messages are no delivery: a manager's report on its own work is to itself.
+      ``COMPACT_AT_CLOSE_TOKENS``, default 250000).
     - ``skip``: not now, and the request stays. A composed PreCompact hook would
       refuse the first compaction (``precompact_hook_refuses``, hook ``claudron``
       where the Claudron session loop is on and the engine its hook names reports
@@ -60,7 +59,7 @@ keepalive runs it as `python3 -S -E`.
 
 Test seams: COMPACT_GUARD_NOW (epoch seconds for the clock),
 COMPACT_GUARD_DELIVERIES (a JSON file, a list of {"msg_id", "occurred_at"},
-and maybe "assignment_id", read in place of the plane), COMPACT_GUARD_VERSION_TIMEOUT_S.
+read in place of the plane), COMPACT_GUARD_VERSION_TIMEOUT_S.
 """
 
 from __future__ import annotations
@@ -132,19 +131,19 @@ def _iso(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, timezone.utc).isoformat()
 
 
-def deliveries_since(root: str, fleet: str, bot: str, since: int, closed: str = "") -> list:
+def deliveries_since(root: str, fleet: str, bot: str, since: int) -> list:
     """The assignment deliveries recorded to the bot after ``since``, oldest
     first, at most 5: each a communication that names an assignment and the
-    bot as its recipient. ``closed`` is the assignment whose close asked: its own
-    messages are left out, since a manager that closes its own assignment sends
-    the report to itself. Raises when the plane cannot answer."""
+    bot as its recipient, with the ``command_type`` ``task`` that only
+    `assignment deliver` writes. A report, a nudge, a comment and the overdue
+    digest name an assignment too and go to the manager: none is a delivery.
+    Raises when the plane cannot answer."""
     seam = os.environ.get("COMPACT_GUARD_DELIVERIES")
     if seam:
         with open(seam, encoding="utf-8") as fh:
             rows = json.load(fh)
         return [r for r in rows if datetime.fromisoformat(
-            r["occurred_at"].replace("Z", "+00:00")).timestamp() > since
-            and r.get("assignment_id") != (closed or "-")][:5]
+            r["occurred_at"].replace("Z", "+00:00")).timestamp() > since][:5]
     readers = _plane_readers()
     conn = readers.connect(root)
     try:
@@ -154,10 +153,10 @@ def deliveries_since(root: str, fleet: str, bot: str, since: int, closed: str = 
             return []
         uids = entry["uids"]
         sql = ("SELECT msg_id, occurred_at FROM communications"
-               " WHERE assignment_id IS NOT NULL AND assignment_id <> ? AND occurred_at > ?"
+               " WHERE assignment_id IS NOT NULL AND command_type = 'task' AND occurred_at > ?"
                " AND recipient_uid IN (" + ",".join("?" * len(uids)) + ")"
                " ORDER BY occurred_at LIMIT 5")
-        rows = conn.execute(sql, (closed, readers.since_form(_iso(since)), *uids)).fetchall()
+        rows = conn.execute(sql, (readers.since_form(_iso(since)), *uids)).fetchall()
     finally:
         conn.close()
     return [{"msg_id": msg, "occurred_at": at} for msg, at in rows]
@@ -302,10 +301,8 @@ def check(args) -> int:
     readings["age_s"] = int(now - epoch)
     if now - epoch >= MAX_AGE_S:
         return ends("drop", "request_expired")
-    by = str(request.get("by") or "")
-    closed = by[len(cr.CLOSE_BY):] if by.startswith(cr.CLOSE_BY) else ""
     try:
-        found = deliveries_since(args.root, args.fleet, args.bot, epoch, closed)
+        found = deliveries_since(args.root, args.fleet, args.bot, epoch)
     except Exception as exc:  # noqa: BLE001 - an unread plane is named, never clear
         readings["deliveries"] = {"read": "unread", "error": f"{type(exc).__name__}: {exc}"[:300]}
         return ends("skip", "plane_unread")
@@ -322,7 +319,7 @@ def check(args) -> int:
         return ends("drop", "compacted_since_request")
     if since["session_after"]:
         return ends("drop", "new_session_since_request")
-    if closed:
+    if str(request.get("by") or "").startswith(cr.CLOSE_BY):
         live = tu.context_in(transcripts)
         readings["context"] = {"tokens": live["tokens"], "at": live["at"], "reason": live["reason"]}
         readings["floor"] = cr.close_floor()

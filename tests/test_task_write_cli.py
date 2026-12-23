@@ -883,20 +883,25 @@ def test_a_refused_row_or_file_leaves_the_report_committed(closing, monkeypatch)
     assert closing.request() is None
 
 
-def test_a_managers_close_of_its_own_work_is_not_a_delivery_to_it(closing):
-    """The manager's report goes to itself and names the closed assignment, in the
-    second the request is made: the guard leaves it out, and still sees a new one."""
-    assignment = closing.assigned("manager")
+def test_a_report_to_the_manager_does_not_drop_the_request_of_its_own_close(closing):
+    """The manager's report on its own work goes to itself and names the closed
+    assignment, in the second the request is made; a worker's report comes later.
+    Neither is a delivery (#3765), so the request stands."""
+    assignment, workers = closing.assigned("manager"), closing.assigned("worker")
     closing.context(300_000)
+    closing.bot("manager")
     assert closing.report("complete", assignment)["compaction_request"] == "requested"
     path = closing.root / "runtime/bots/manager/data/.compact-request"
     saved = json.loads(path.read_text())
-    saved["requested_epoch"] -= 5  # the report is then after the request, whatever the second
+    saved["requested_epoch"] -= 5  # the reports are then after the request, whatever the second
     path.write_text(json.dumps(saved, sort_keys=True) + "\n")
     assert closing.guard("manager")[0] == ["go", "-"]
-    # The same report counts for a request that no close of that assignment made.
-    path.write_text(json.dumps({**saved, "by": "bot:example/manager"}, sort_keys=True) + "\n")
-    assert closing.guard("manager")[0] == ["drop", "delivered_since_request"]
+    closing.bot("worker")
+    closing.report("complete", workers)
+    with sqlite3.connect(db_file(closing.root)) as conn:  # both reports did reach the manager
+        assert {row[0] for row in conn.execute(
+            "SELECT assignment_id FROM communications WHERE assignment_id IS NOT NULL")} >= {assignment, workers}
+    assert closing.guard("manager")[0] == ["go", "-"]
 
 
 def test_the_floor_is_one_value_for_the_close_and_the_guard(monkeypatch):

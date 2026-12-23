@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -23,7 +24,7 @@ import pytest
 
 import claudlobby.composer as comp
 from claudlobby.config import BotConfig, FleetConfig, GithubAppConfig, McpEntry
-from claudlobby.plane.daemon import PlaneDaemon
+from claudlobby.plane.daemon import PlaneDaemon, probe_daemon
 from tests.conftest import _write_exec, constructed_env, load_lib_module, make_paths
 from tests.plane_fixtures import _dispatch
 from tests.plane_setup import initialize_plane
@@ -35,6 +36,7 @@ FLEET = "f"
 MARK = re.compile(r"<!-- claudlobby:(gp_[0-9a-f]{32}) -->")
 ENDS = re.compile(r"\n\n— Laura, worker\n<!-- claudlobby:gp_[0-9a-f]{32} -->\Z")
 TEXT = "The reader drops the last line.\n\nSee `reader.py`."
+PATIENCE_S = 30  # how long a test waits for a record that will come
 
 
 def fleet_of(bot: BotConfig, manager: str = "lead") -> FleetConfig:
@@ -114,7 +116,7 @@ class Bot:
 
     def wait_for(self, event: str, count: int = 1) -> list[dict]:
         """The rows of one kind, once the process that writes them has finished."""
-        end = time.monotonic() + 30
+        end = time.monotonic() + PATIENCE_S
         while len(rows := self.rows(event)) < count and time.monotonic() < end:
             time.sleep(0.05)
         assert len(rows) == count, (event, rows)
@@ -134,6 +136,16 @@ class Plane:
         while not self.socket.exists() and time.monotonic() < end:
             time.sleep(0.02)
         assert self.socket.exists(), "the test's Plane daemon did not start"
+
+    def before_each_answer(self, wait) -> None:
+        """Make a running Plane slow: it calls ``wait`` before it reads each request."""
+        handle = self.daemon._handle
+
+        def late(conn):
+            wait()
+            return handle(conn)
+
+        self.daemon._handle = late
 
     def stop(self) -> None:
         if self.daemon:
@@ -156,7 +168,13 @@ def stopped_plane(tmp_path, scratch_plane_env):
 
 @pytest.fixture
 def plane(stopped_plane):
+    """A running Plane that may take its time. A bot's record gets one second, which a
+    busy runner can outlast, and these tests are about what is recorded. A test about a
+    slow or absent Plane starts from ``stopped_plane``, which keeps the bot's limit."""
     stopped_plane.start()
+    stopped_plane.env |= dict.fromkeys((
+        "PLANE_SOCKET_DEADLINE_HOOK_S", "PLANE_SOCKET_DEADLINE_BACKGROUND_S",
+        "FLEET_EVENT_EMIT_TIMEOUT_S"), str(PATIENCE_S))  # the last is for what gh-post.sh reports
     return stopped_plane
 
 
@@ -412,6 +430,37 @@ def test_with_the_plane_stopped_the_post_goes_out_signed_and_its_record_waits(tm
     assert bot.posts()[0]["login"] == login
     stopped_plane.start()
     assert bot.wait_for("github_post")[0]["id"] == MARK.findall(bot.posts()[0]["body"])[0]
+    bot.wait_for("github_post_sent")
+
+
+def test_a_plane_slower_than_a_bot_waits_gets_the_record_later(tmp_path, stopped_plane):
+    bot, held, answers = Bot(tmp_path, stopped_plane.env), threading.Event(), threading.Event()
+    stopped_plane.start()
+    stopped_plane.before_each_answer(lambda: held.set() or answers.wait())
+    try:
+        # It answers one request at a time, so one that never ends holds the bot's too,
+        # and it cannot pick up the waiting record meanwhile.
+        with socket.socket(socket.AF_UNIX) as first:
+            first.connect(str(stopped_plane.socket))
+            assert held.wait(PATIENCE_S)
+        p = bot.gh("issue", "create", "-t", "T", "-b", "x")
+        assert bot.rows("github_post") == []
+    finally:
+        answers.set()
+    assert p.returncode == 0 and ENDS.search(bot.posts()[0]["body"])
+    assert p.stderr == "gh: this post's record is not on the Plane: it waits on this computer until the Plane is back\n"
+    bot.wait_for("github_post_sent")
+    # The post's record arrives twice, from the waiting ones and from the held request.
+    # The Plane takes requests in turn, so an answer now means that it has read both.
+    assert probe_daemon(stopped_plane.socket, PATIENCE_S)
+    assert [row["id"] for row in bot.rows("github_post")] == MARK.findall(bot.posts()[0]["body"])
+
+
+def test_the_other_tests_wait_for_a_plane_that_slow(bot, plane):
+    plane.before_each_answer(lambda: time.sleep(1.5))
+    p = bot.gh("issue", "create", "-t", "T", "-b", "x")
+    assert p.returncode == 0 and p.stderr == "", p.stderr
+    assert len(bot.rows("github_post")) == 1
     bot.wait_for("github_post_sent")
 
 
