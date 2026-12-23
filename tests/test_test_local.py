@@ -365,6 +365,29 @@ def test_push_says_which_failures_the_base_has_too(tl, branch, tmp_path, capsys,
     assert "--on origin/main tests/test_old.py::test_a tests/test_old.py::test_c" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("failed, theirs, unknown", [
+    (["test_a[new]", "test_b"], [], []), (["test_a[new]", "test_c[old]"], ["test_c[old]"], []), (["TestNew::test_a"], [], []),
+    ([f"test_c[{n}]" for n in range(25)], [], [f"test_c[{n}]" for n in range(20, 25)]),
+], ids=["a-new-case", "a-new-case-and-the-bases", "in-a-new-class", "many"])
+def test_a_case_the_base_lacks_does_not_hide_the_others(tl, branch, tmp_path, failed, theirs, unknown):
+    """Real pytest, which runs nothing when it is asked for a case that isn't there."""
+    text = ("import pytest\n@pytest.mark.parametrize('x', ['old'])\ndef test_a(x): ...\ndef test_b(): ...\n"
+            "@pytest.mark.parametrize('x', ['old'])\ndef test_c(x): assert False\n")
+    branch({"tests/test_v.py": text})
+    _git(tl.REPO, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def execute(cmd, cwd, env, limit, **options):
+        return subprocess.run([sys.executable, *cmd[1:]], cwd=cwd, timeout=60, **options,
+                              env=constructed_env(PYTHONPATH=tl._noter(cwd).parent))
+
+    base = tl.Base("origin/main", None, tmp_path, {"PATH": ""}, execute, None)
+    base.made = tl.COMMITTED_ONLY = True
+    _write(tmp_path / "base", {"tests/test_v.py": text, "pytest.ini": "[pytest]\n"})
+    names = [f"tests/test_v.py::{name}" for name in failed]
+    assert tl.say_what_the_base_fails(base, names, 60) == [f"tests/test_v.py::{name}" for name in theirs]
+    assert base.unknown == [f"tests/test_v.py::{name}" for name in unknown]
+
+
 def test_on_runs_the_named_tests_on_that_commit(tl, branch, tmp_path, monkeypatch):
     branch({"claudlobby/thing.py": "a = 2\n"})
     ran, real = [], subprocess.run
@@ -602,8 +625,7 @@ def test_the_hook_refuses_only_what_this_branch_does_wrong(tl, tmp_path, monkeyp
 
 def test_the_hook_refuses_at_once_for_a_text_check(tl, monkeypatch, capsys):
     monkeypatch.setattr(tl, "push_text", lambda *_args: False)
-    monkeypatch.setattr(tl, "quick_test_files", lambda _base: ([], [], [], {}, 0))
-    monkeypatch.setattr(tl.shutil, "which", lambda _name: None)  # a later step that breaks doesn't lose it
+    monkeypatch.setattr(tl, "quick_test_files", lambda _base: {}["x"])  # a later step that breaks doesn't lose it
     assert tl.main(["--push", "--hook"]) == tl.REFUSED
     assert "not ready to push" in capsys.readouterr().out
 

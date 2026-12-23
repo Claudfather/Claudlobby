@@ -41,8 +41,8 @@ push. With less than 1.7 GB of free disk it runs only the pinned lists, and says
 worktrees; `remove` takes it away. It tests the last commit and refuses only for something that commit does wrong. It
 names what the base branch fails too or may fail, and what it had no time for. When it can't do its work (no Python,
 under 2 GB of free disk, a crash, too little time) it says so and lets the push through. `git push --no-verify` skips
-it. It takes three minutes at most, so give a push that long. For a branch on another unmerged branch, once:
-`git config branch.<name>.pushBase <that branch>`.
+it. It takes three minutes at most, so give a push that long, and don't cut its output with `head`, which ends the
+check. For a branch on another unmerged branch, once: `git config branch.<name>.pushBase <that branch>`.
 
 A branch that sits on another unmerged branch adds `--base <that branch>`, and its pull request opens with the same
 base. Opened against `main`, it also shows the lower branch's changelog note, and *Changelog fragment* fails. Its base

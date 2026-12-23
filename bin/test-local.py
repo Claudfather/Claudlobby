@@ -342,10 +342,10 @@ def _export_commit(ref, dest, execute):
 
 
 def _on_the_base(ref, node):
-    """Whether REF has this test, by its function's or class's name; one this branch adds can't fail there."""
-    name, _, test = node.partition("::")
+    """Whether REF has this test, by its function's and class's names; one this branch adds can't fail there."""
+    name, *names = node.split("[")[0].split("::")
     shown = subprocess.run(["git", "-C", str(REPO), "show", f"{ref}:{name}"], capture_output=True, text=True, encoding="utf-8")
-    return shown.returncode == 0 and (not test or re.search(rf"\b(?:def|class) {test.split('[')[0].split('::')[-1]}\b", shown.stdout))
+    return shown.returncode == 0 and all(re.search(rf"\b(?:def|class) {test}\b", shown.stdout) for test in names)
 
 
 class Base:
@@ -415,8 +415,13 @@ def say_what_the_base_fails(base, failed, seconds):
         print(f"test-local: {base.ask(there)}")
         base.unknown += there
         return []
+    if there[20:]:  # one certain finding is enough, and too many would leave no answer in time
+        print(f"  {len(there) - 20} more failed. {base.ask(there[20:])}")
+        base.unknown += there[20:]
+        there = there[:20]
     print(f"test-local: running {len(there)} failed test(s) on {base.ref} too", flush=True)
-    rc = base.pytest(["--tb=no", *there], seconds)
+    # Whole tests: for a case it doesn't have, pytest would run nothing at all.
+    rc = base.pytest(["--tb=no", *dict.fromkeys(node.split("[")[0] for node in there)], seconds)
     seen = failed_tests(base.export)
     both = [node for node in there if node in seen or node.split("::")[0] in seen]
     for node in both:
@@ -525,13 +530,13 @@ def main(argv):
         COMMITTED_ONLY = asked.hook
         try:
             text_holds = push_text(asked.base, asked.body and asked.body.read_text(encoding="utf-8"), asked.branch)
+            if asked.hook and not text_holds:  # it is refused anyway: say so at once
+                print("test-local: not ready to push: see above.")
+                return REFUSED
             quick, new, slow, related, more = quick_test_files(asked.base)
         except (OSError, subprocess.CalledProcessError) as error:
             print(f"test-local: {error}", file=sys.stderr)
             return 3
-        if asked.hook and not text_holds:  # it is refused anyway: say so at once
-            print("test-local: not ready to push: see above.")
-            return REFUSED
     elif pins and argv != ["--pins"]:
         print("test-local: --pins takes no other argument", file=sys.stderr)
         return 4  # pytest's usage error
