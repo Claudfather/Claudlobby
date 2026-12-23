@@ -9,8 +9,9 @@ from uuid import uuid4
 
 import pytest
 
-from claudlobby import assignment_delivery, context, message_operations, operation_context, task_operations
+from claudlobby import application_messages, assignment_delivery, context, message_operations, operation_context, task_operations
 from claudlobby.__main__ import main
+from claudlobby.commands import assignment_delivery as deliver_command
 from claudlobby.message_queries import MessageIdentity, ReceiptObservation
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.db import db_file
@@ -18,6 +19,13 @@ from claudlobby.plane.ids import mint_msg_id
 from claudlobby.recording_alerts import ChannelOutcome, RecordingAlertOutcome
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401 — short private committed runtime root
 from tests.test_task_read_cli import active  # noqa: F401 — active private Plane fixture
+
+
+@pytest.fixture(autouse=True)
+def no_receipt_to_wait_for(monkeypatch):
+    """No bot runs here to confirm anything, so a send only looks once."""
+    monkeypatch.setattr(application_messages, "_RECEIPT_WAIT_S", 0)
+    monkeypatch.setattr(deliver_command, "_RECEIPT_WAIT_S", 0)
 
 
 def _generated(monkeypatch, root, installation, *, bot="manager"):
@@ -663,7 +671,6 @@ def test_assignment_deliver_text_preserves_distinct_worker_and_reviewer_handoffs
 ):
     from hashlib import sha256
 
-    from claudlobby.commands import assignment_delivery as deliver_command
     from claudlobby.plane.emit_api import emit_batch
     from claudlobby.report_payload import ReportPayload
 
@@ -683,7 +690,6 @@ def test_assignment_deliver_text_preserves_distinct_worker_and_reviewer_handoffs
         return real(*args, transport=transport, **kwargs)
 
     monkeypatch.setattr(assignment_delivery, "deliver", injected)
-    monkeypatch.setattr(deliver_command, "_RECEIPT_WAIT_S", 0)
     monkeypatch.setattr(message_operations, "read_recipient_box", lambda *_: None)
     monkeypatch.setattr(message_operations, "repair_held_delivery", lambda *_, first, **__: (None, first))
 
@@ -798,7 +804,6 @@ def test_assignment_show_names_its_delivery_attempts_and_receipt(active, monkeyp
     committed: its message, request, attempts and the receiver's newest receipt.
     A re-delivery under a new request becomes the delivery it names. Read by an
     ID prefix (#2380), it answers the same, with the prefix note last."""
-    from claudlobby.commands import assignment_delivery as deliver_command
     from claudlobby.plane.emit_api import emit_batch
     root, host = active
     _generated(monkeypatch, root, host.installation)
@@ -809,7 +814,6 @@ def test_assignment_show_names_its_delivery_attempts_and_receipt(active, monkeyp
         return real(*args, transport=lambda *_, **__: TransportOutcome(
             "submitted", "sha256:" + "a" * 64, 99, 0), **kwargs)
     monkeypatch.setattr(assignment_delivery, "deliver", injected)
-    monkeypatch.setattr(deliver_command, "_RECEIPT_WAIT_S", 0)
     body = tmp_path / "assignment.txt"
     body.write_text("Private assignment delivery", encoding="utf-8")
     request_id = str(uuid4())
