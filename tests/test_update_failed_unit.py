@@ -332,7 +332,7 @@ def restore(store, key, *_):
     record = store.load()
     row = record["consumers"][key]
     if row["intent"]["bot_binding"]:
-        time.sleep(90 if key in hangs else 0.7)
+        time.sleep(90 if key in hangs else 0.3)
         raise services.UpdateError("it did not report ready")
     services._assert_after_services(record, row["intent"])
     row["restore"] = "done"
@@ -344,20 +344,22 @@ operation._resume_restarted = lambda *_: None
 Path(sys.argv[2]).touch()
 operation.restore_operation(Store(), None)
 """
-FOUR = [f"com.example.acme.{name}.service" for name in ("ada", "bea", "cleo", "dora")]
+NAMES = [f"bot-{number:02}" for number in range(12)]
+TWELVE = [f"com.example.acme.{name}.service" for name in NAMES]
 JOBS = ["com.example.acme.keepalive.timer", "com.example.birch.fleet-pulse.timer"]
 
 
 @pytest.fixture
 def watched(tmp_path, monkeypatch):
-    """Run the restore of a record under a watch that is shorter than the four bots take together."""
+    """Run the restore of a record under a watch that is shorter than the twelve bots take together (3.6 s). Each takes
+    0.3 s of it, so a busy computer may stand still for 3 s and no bot is taken for a hanging one."""
     path, began = tmp_path / "update.json", tmp_path / "began"
     monkeypatch.setattr(updater, "_STAGE_POLL", 0.05)
-    monkeypatch.setattr(updater, "_STAGE_TIMEOUT", 2.2)
+    monkeypatch.setattr(updater, "_STAGE_TIMEOUT", 3.3)
     _limit_starts_at(monkeypatch, began)
 
     def run(row, *hangs):
-        rows = [bot(name, **row) for name in ("ada", "bea", "cleo", "dora")]
+        rows = [bot(name, **row) for name in NAMES]
         rows += [unit(key, team=key.split(".")[2]) for key in JOBS]
         path.write_text(json.dumps({"phase": "restore", "config_committed": True, "candidate_config": {}, "target": "a" * 40,
                                     "request_id": REQUEST, "consumers": dict(rows), "runner_progress": AT_WORK}))
@@ -377,15 +379,15 @@ def watched(tmp_path, monkeypatch):
 def test_bots_that_never_report_ready_end_no_restore_and_every_timed_job_is_on(watched, row):
     ended, record = watched(row)
     assert ended, "each bot's own wait is over in time, so the restore goes on to its end"
-    assert record["phase"] == "done" and sorted(record["health_errors"]) == FOUR
+    assert record["phase"] == "done" and sorted(record["health_errors"]) == TWELVE
     assert [record["consumers"][key]["restore"] for key in JOBS] == ["done", "done"]
-    assert updater._unit_progress(record, "restore") == {"done": 2, "total": 6}
+    assert updater._unit_progress(record, "restore") == {"done": 2, "total": 14}
 
 
 def test_a_restore_that_hangs_in_one_bot_is_ended(watched):
-    ended, record = watched({"restore": None}, FOUR[1])
+    ended, record = watched({"restore": None}, TWELVE[1])
     assert ended is None and record["phase"] == "restore"
-    assert [key for key, row in record["consumers"].items() if row.get("tried") == RUN] == FOUR[:1]
+    assert [key for key, row in record["consumers"].items() if row.get("tried") == RUN] == TWELVE[:1]
 
 
 def test_a_continue_that_is_cut_off_leaves_a_true_list_of_what_is_down(monkeypatch):
