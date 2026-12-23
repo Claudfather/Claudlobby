@@ -363,6 +363,27 @@ def _start_cause(row, starts):
     return (row["bot_binding"][0], "update") if row["bot_binding"] and starts else ()
 
 
+class NoTelegramToken(UpdateError):
+    """The bot answered that it is up without the bridge its configuration asks for."""
+
+
+def service_is_back(adapter, progress):
+    """Does the service manager have this unit again, unmasked and loaded, though its restore failed (#2737)?
+
+    From then on the system starts a bot by itself, whatever became of the update's own start.
+    """
+    row = progress["intent"]
+    if progress.get("restore") != "pending":  # never asked of the service manager
+        return False
+    added = row.get("kind") == "added"
+    try:
+        observed = _native(adapter, row, "svc_inventory_state", row["destination"] if added else _file(row),
+                           row["target"])
+    except RuntimeEvidenceError:
+        return False
+    return observed.split()[1] == ("loaded" if added else row["restore_native"].split()[1])
+
+
 def _wait_bot_readiness(progress, row, adapter, root, installed):
     """Observe the original fenced start using the shared lifecycle's full budget."""
     fence = progress.get("readiness")
@@ -372,6 +393,8 @@ def _wait_bot_readiness(progress, row, adapter, root, installed):
         raise UpdateError("original bot readiness fence is unavailable; start remains pending")
     readiness = _native(adapter, row, "svc_activation_bot_ready", root, row["bot_binding"][0],
                         str(fence["ceiling"]), fence["token"], row["bot_binding"][2], timeout=fence["ceiling"] + 30)
+    if readiness == "no-token":
+        raise NoTelegramToken("bot has no Telegram bot token; its original start remains pending")
     if readiness not in {"bridge-ready", "session-ready"}:
         raise UpdateError("bot readiness outcome is unknown; original start remains pending")
     return _native(adapter, row, "svc_bot_session_observe", *row["bot_binding"], installed, row["target"]) == "ready"

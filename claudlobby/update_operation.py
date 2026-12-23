@@ -23,8 +23,9 @@ from .activation_identity import (read_registry_identity_bindings, identity_bind
 from .config_install import prepare_publication, apply_publication, verify_authored_publication
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
-from .git_update import (MissionConflict, UpdateError, _git, _head, _sync, added_bot, changed_words, record_progress_wait,
-                         assert_conversion_retired, record_coverage, replaced_record, unconsented_candidate, undivided)
+from .git_update import (MissionConflict, UpdateError, _git, _head, _sync, added_bot, changed_words, failed_words,
+                         record_progress_wait, assert_conversion_retired, record_coverage, replaced_record,
+                         unconsented_candidate, undivided)
 from .installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
@@ -33,7 +34,7 @@ from .update_services import (
     bots_that_went_down,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, mark_session_gone, observe_quiet, restore_consumer, native_state_matches,
-    STARTED_SINCE,
+    NoTelegramToken, service_is_back, STARTED_SINCE,
 )
 
 
@@ -486,8 +487,8 @@ def _mark_restarting(record):
 
 
 def _resume_restarted(store, record, package):
-    """After every bot is back: clear the markers (so nothing is held again), deliver what was
-    held once, in order, and tell each lead in one plain line."""
+    """After every bot was tried: clear the markers (so nothing is held again), deliver what was
+    held once, in order, and tell each lead in one plain line, which names the team's bots that are not back."""
     from contextlib import suppress
     from .planned_restart import clear_marker, deliver_held, lead_notice, restart_reason
     for bot_dir in _restarting(record):
@@ -501,7 +502,7 @@ def _resume_restarted(store, record, package):
     for fleet, context in sorted(_fleets(store.root, record, package).items()):
         outcome = report.get(fleet, {"delivered": [], "undelivered": []})
         notice = lead_notice(len(outcome["delivered"]), len(outcome["undelivered"]),
-                             reason=restart_reason(record))
+                             reason=restart_reason(record), down=" ".join(failed_words(record, team=fleet)))
         try:
             _notify_lead(context, package, notice, record["request_id"])
         except Exception as exc:
@@ -901,11 +902,14 @@ def _restore_one(store, key, adapter, current, progress):
             retire_planned_checkpoint(Path(progress["intent"]["bot_binding"][0]), proof)
     except (OSError, ValueError, RuntimeError) as exc:
         latest = store.load()
-        latest["consumers"][key]["restore_error"] = str(exc)
+        # What a person is told is made from these two, and never from the error's text (git_update.failed_words).
+        latest["consumers"][key].update(restore_error=str(exc), no_token=isinstance(exc, NoTelegramToken),
+                                        service_back=service_is_back(adapter, latest["consumers"][key]))
         store.save(latest)
     else:
         latest = store.load()
-        latest["consumers"][key].pop("restore_error", None)
+        for said in ("restore_error", "no_token", "service_back"):
+            latest["consumers"][key].pop(said, None)
         store.save(latest)
 
 

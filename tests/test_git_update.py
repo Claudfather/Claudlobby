@@ -1654,7 +1654,9 @@ def test_schedule_pause_notice_groups_once_across_attempts_but_keeps_each_incide
     updater._run_native_update(installation)
     first, second = [row[-1] for row in _posted(installation)]
     assert "incident 2" in first and "planned pause for 2 schedules" in first and "sample.timer" not in first
-    assert "restore failed" in second and "planned pause" not in second
+    assert "lead (team studio) stays stopped, but its service could not be put back" in second
+    assert "planned pause" not in second
+    assert "restore failed" not in second, "an error's own text stays in the record"
     assert all(f"host update continue --expected-request {record['request_id']}" in text for text in (first, second))
     with UpdateStore(installation) as store:
         record = store.load()
@@ -1770,23 +1772,27 @@ def test_an_update_job_that_ends_unfinished_tells_the_alert_chat_once(update, mo
     chat, state, token, text = posted[0]
     # The pair resolve_alert_target found for a host-scoped alert; tg-post reads the token itself.
     assert (chat, state, token) == (CHAT, str(channel), "<none>")
+    assert "posted that this update did not finish (scan:bot:worker)" in stderr
+    again = f"claudlobby host update continue --expected-request {record['request_id']} from a shell outside any bot session."
+    if ending == "health_error":  # it did finish, with a unit down: that comes first (#2737)
+        assert text == ("FLEET ALERT: The service example of this computer could not start: its service could not be put "
+                        f"back. Everything else is back, with its checks and alerts. Put that right, then run: {again} "
+                        f"Every detail: claudlobby host update status --full (root {installation.data_root}).")
+        assert "The service example of this computer could not start" in stderr, "the run's own last line says it too"
+        return
     assert text.startswith(f"FLEET ALERT: host update {record['request_id']} did not finish "
                            f"(root {installation.data_root}, phase {record['phase']}): ")
-    assert text.endswith("read claudlobby host update status, then run claudlobby host update continue "
-                         f"--expected-request {record['request_id']} from a shell outside any bot session.")
-    assert "posted that this update did not finish (scan:bot:worker)" in stderr
+    assert text.endswith(f"read claudlobby host update status, then run {again}")
     if ending == "interrupted":
         assert record["stage_error"] == {"stage": "restore", "detail":
             "restoring example.service\ninterrupted: no unit finished within 3 s; the stage process was stopped"}
         assert ("application stage restore interrupted; continue the same operation "
                 "(interrupted: no unit finished within 3 s; the stage process was stopped)") in text
-    elif ending == "cannot_start":
+    else:
         assert record["stage_error"]["stage"] == "restore"
         assert record["stage_error"]["detail"].startswith("interrupted: the stage process could not run: ")
         assert ("application stage restore interrupted; continue the same operation "
                 "(interrupted: the stage process could not run: ") in text
-    else:
-        assert "1 unit(s) reported a health error; example.service: unit failed to start" in text
 
 
 def _lines(*lines):
@@ -2307,7 +2313,7 @@ def test_a_run_that_returns_but_cannot_save_its_outcome_still_tells_and_raises(u
     record = read_update(installation)
     assert "job_outcome" not in record and record["job_dispatch"]["state"] == "entered"
     (posted,) = _posted(installation)
-    assert "1 unit(s) reported a health error" in posted[3]
+    assert "The service example of this computer could not start" in posted[3]
     assert "this run's outcome was not recorded: OSError" in capsys.readouterr().err
 
 
@@ -2602,7 +2608,10 @@ def test_a_run_that_left_a_unit_down_is_one_plane_event(update, monkeypatch):
                         lambda *args: (told.append(len(_posted(installation))), record_event(*args)))
     updater._run_native_update(installation)
     assert told == [1]  # the alert goes out first: the computer may be shutting down
-    assert [event["reason"] for event in _events(installation)] == ["The update left 1 unit unhealthy: example.service"]
+    # In the words of the alert and of status, and without the error's own text.
+    assert [event["reason"] for event in _events(installation)] == [
+        "The service example of this computer could not start: its service could not be put back. Everything else is "
+        "back, with its checks and alerts. Put that right, then run: claudlobby host update continue"]
 
 
 @pytest.mark.parametrize("silenced", [False, True], ids=["no-door", "silenced"])
@@ -5428,6 +5437,10 @@ def test_progress_evidence_is_bound_to_dispatch_outcome_and_health():
     frame = _frame(record, "inactive")
     assert frame["state"] == "health_issues" and frame["units"]["done"] == 2
     assert frame["schedules"]["restored"] == 0 and "PRIVATE" not in json.dumps(frame)
+    # The line of a progress read opens with what is down, and says the way on once (#2737).
+    line = updater._progress_text(frame)
+    assert line.startswith("The timed job sample of team studio is off: ") and line.count("host update continue") == 1
+    assert "health error" in line and "PRIVATE" not in line
     display = updater._browser_status_v2(record, frame)["progress"]
     assert display["state"] == "health_issues" and display["next"] == "repair"
     assert display["unhealthy_units"] == 1 and "sample.timer" not in json.dumps(display)
