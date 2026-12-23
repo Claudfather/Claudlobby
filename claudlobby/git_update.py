@@ -2657,9 +2657,19 @@ def _discard_candidate_checkout(store, record):
         _git(store.installation, "worktree", "remove", "--force", "--force", str(source), check=False)
 
 
+def _replaced_record(store, request_id):
+    """Where the finished update an addition replaces waits until the addition's preparation finishes."""
+    return store.state / f"update-before-{request_id}.json"
+
+
+def _drop_replaced(store):
+    for path in store.state.glob("update-before-*.json"):
+        path.unlink(missing_ok=True)
+
+
 def clear_unfinalized_addition(store, *, admitted=False):
     """Under the held lock, clear an addition whose preparation did not finish; returns the
-    record that stands (None once one is cleared).
+    record that stands: the finished update it had replaced, or None when that was not kept.
 
     A team file that no committed configuration lists fails every render, so each entry that prepares
     an update runs this first. There is something to clear only after the current application's
@@ -2682,11 +2692,15 @@ def clear_unfinalized_addition(store, *, admitted=False):
         aside = _clear_team_file(Path(name), digest, record["request_id"])
         if aside is not None:
             kept.append(str(aside))
-    (store.state / "update.json").unlink()
+    replaced = _replaced_record(store, record["request_id"])
+    if replaced.is_file():
+        os.replace(replaced, store.state / "update.json")
+    else:
+        (store.state / "update.json").unlink()
     _sync(store.state)
     if kept:
         _say("update: a changed team file was kept at " + ", ".join(kept))
-    return None
+    return store.load()
 
 
 def _clear_quietly(store):
@@ -2927,7 +2941,14 @@ def start_addition(installation, *, files, previous_config, settings, package=No
             inputs = require_live(package, current)
         if record is not None:
             _application_stage(store, "retire-render")
-        store.prepare_target(_head(installation), request_id=str(uuid.uuid4()), addition_scope=scope)
+        request_id = str(uuid.uuid4())
+        _drop_replaced(store)
+        if record is not None:
+            finished, kept = store.state / "update.json", _replaced_record(store, request_id)
+            written = finished.stat()
+            _write(kept, finished.read_bytes())
+            os.utime(kept, ns=(written.st_atime_ns, written.st_mtime_ns))  # when it was saved is read from the file
+        store.prepare_target(_head(installation), request_id=request_id, addition_scope=scope)
         try:
             record = store.load()
             if recorded is not None:
@@ -2949,6 +2970,7 @@ def start_addition(installation, *, files, previous_config, settings, package=No
             if detail:
                 raise UpdateError(f"the new team could not be prepared: {detail}") from exc
             raise
+        _drop_replaced(store)
         observed, dispatch = _dispatch_locked(store, record)
         if dispatch is None:
             return {"update": store.load(), "job": observed}
