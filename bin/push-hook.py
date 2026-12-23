@@ -112,7 +112,7 @@ def unchecked(why):
 
 def check(command, env):
     """Run test-local.py for at most LIMIT seconds. Its exit code, or None when stopped."""
-    with subprocess.Popen(command, cwd=REPO, env=env, stdin=subprocess.DEVNULL, stdout=sys.stderr) as child:
+    with subprocess.Popen(command, cwd=REPO, env=env, stdin=subprocess.DEVNULL, stdout=2) as child:
         try:
             return child.wait(LIMIT)
         except BaseException as stopped:
