@@ -24,7 +24,7 @@ from .config_install import prepare_publication, apply_publication, verify_autho
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
 from .git_update import (MissionConflict, UpdateError, _git, _head, _sync, record_progress_wait,
-                         assert_conversion_retired, record_coverage, unconsented_candidate)
+                         assert_conversion_retired, record_coverage, unconsented_candidate, undivided)
 from .installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
@@ -528,7 +528,8 @@ def quiesce_operation(store, adapter):
         if (row.get("kind") != "added" and row["bot_binding"] and row["disposition"] == "running"
                 and progress.get("stop") is None and not mark_session_gone(store, key, adapter)):
             _checkpoint(store, key, adapter)
-        quiesce_consumer(store, key, adapter)
+        with undivided():
+            quiesce_consumer(store, key, adapter)
     return store.load()
 
 
@@ -619,36 +620,33 @@ def _initialize_database(store):
 
 
 def _initialize_identities(store, rendered):
-    """A pending scan is re-observed, never blindly sent again after interruption."""
+    """Register the new teams' names; after an interruption, register them again.
+
+    The only writer was this step, under the update lock with every recorder stopped, and it has
+    ended. The names alone don't prove that its scan finished (the rest of the team's entries come
+    after them), so it is sent whole again: the registry writes no second row for an unchanged entry."""
     from .resources import get_resources
-    from .operation_context import OperationContextError
-    from .activation_state import ActivationError
     from .plane.registry_emit import RegistryScanError
     from .plane.ids import ensure_host_uid
     record = store.load()
     progress = record["initialization"].get("registry")
     if progress is not None and progress.get("state") == "complete":
         return
-    package = get_resources(installation=store.installation)
-    if progress is None:
-        # Existing owner preparation may already own the host UID. The canonical
-        # minter validates/preserves it; this coordinator never creates IDs itself.
-        ensure_host_uid(store.root / "state")
-        record["initialization"]["registry"] = {"state": "pending"}
-        store.save(record)
-        try:
-            rows = scan_registry(rendered, package=package)
-        except RegistryScanError as exc:
-            record = store.load()
-            record["initialization"]["registry"]["summary"] = exc.summary
+    package = get_resources(installation=store.installation, limit=None)
+    # Existing owner preparation may already own the host UID. The canonical
+    # minter validates/preserves it; this coordinator never creates IDs itself.
+    ensure_host_uid(store.root / "state")
+    record["initialization"]["registry"] = {"state": "pending"}
+    try:
+        with undivided():
             store.save(record)
-            raise
-        identities = identity_bindings_from_registry(rendered, rows, package=package)
-    else:
-        try:
-            identities = read_registry_identity_bindings(rendered, package=package)
-        except (ActivationError, OperationContextError) as exc:
-            raise UpdateError("initial registry scan remains unverified; original unknown scan is not resent") from exc
+            rows = scan_registry(rendered, package=package)
+    except RegistryScanError as exc:
+        record = store.load()
+        record["initialization"]["registry"]["summary"] = exc.summary
+        store.save(record)
+        raise
+    identities = identity_bindings_from_registry(rendered, rows, package=package)
     candidate = snapshot_from_plan(rendered, store.installation, record["target"], identities=identities,
                                    supervision=record["candidate_config"]["supervision"])
     # Identity capture alone may refine the prepared snapshot after schema creation.
@@ -770,6 +768,25 @@ def publish_operation(store):
     return record
 
 
+def _restore_one(store, key, adapter, current, progress):
+    try:
+        # A bot this update left paused stays a health error until it runs
+        # again or its stop is recorded, so every pass reads it again (#2699).
+        if progress.get("restore") != "done" or progress["intent"].get("preserved_mask"):
+            restore_consumer(store, key, adapter, current)
+        if progress.get("checkpoint") is not None:
+            from .bot_operations import retire_planned_checkpoint
+            retire_planned_checkpoint(Path(progress["intent"]["bot_binding"][0]), progress["checkpoint"])
+    except (OSError, ValueError, RuntimeError) as exc:
+        latest = store.load()
+        latest["consumers"][key]["restore_error"] = str(exc)
+        store.save(latest)
+    else:
+        latest = store.load()
+        latest["consumers"][key].pop("restore_error", None)
+        store.save(latest)
+
+
 def restore_operation(store, adapter):
     """Record per-consumer health without revoking the committed cutover."""
     record = _operation(store, "restore", "done")
@@ -786,22 +803,8 @@ def restore_operation(store, adapter):
         progress = store.load()["consumers"][key]
         if progress.get("restore") == "done" and not progress.get("restore_error"):
             continue
-        try:
-            # A bot this update left paused stays a health error until it runs
-            # again or its stop is recorded, so every pass reads it again (#2699).
-            if progress.get("restore") != "done" or progress["intent"].get("preserved_mask"):
-                restore_consumer(store, key, adapter, current)
-            if progress.get("checkpoint") is not None:
-                from .bot_operations import retire_planned_checkpoint
-                retire_planned_checkpoint(Path(progress["intent"]["bot_binding"][0]), progress["checkpoint"])
-        except (OSError, ValueError, RuntimeError) as exc:
-            latest = store.load()
-            latest["consumers"][key]["restore_error"] = str(exc)
-            store.save(latest)
-        else:
-            latest = store.load()
-            latest["consumers"][key].pop("restore_error", None)
-            store.save(latest)
+        with undivided():
+            _restore_one(store, key, adapter, current, progress)
     record = store.load()
     record["health_errors"] = {key: item["restore_error"] for key, item in record["consumers"].items()
                                if "restore_error" in item}

@@ -550,6 +550,8 @@ class TestComposeSettingsLocal:
                              "Bash(claudlobby --json bot stop worker --now)",
                              "Bash(claudlobby --json bot stop worker --now --reason *)"]
         assert not any("--now" in g for g in worker_grants)
+        assert "Bash(claudlobby --json bot stop worker --cancel)" in lead_grants
+        assert not any("stop" in g and "--cancel" in g for g in worker_grants)
         assert "Bash(claudlobby --json fleet notify --level * --event * --message *)" in lead_grants
         assert "Bash(claudlobby --json bot handoff lead)" not in lead_grants
         assert "Bash(claudlobby --json bot restart worker)" in worker_grants

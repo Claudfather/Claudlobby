@@ -3056,6 +3056,7 @@ def _resolve_fleet_ops_grants(bot: BotConfig, fleet: FleetConfig) -> list[str]:
             grants.append(f"Bash(claudlobby --json bot stop {target} --reason *)")
             grants.append(f"Bash(claudlobby --json bot stop {target} --now)")
             grants.append(f"Bash(claudlobby --json bot stop {target} --now --reason *)")
+            grants.append(f"Bash(claudlobby --json bot stop {target} --cancel)")
             grants.append(f"Bash(claudlobby --json bot restart {target} --ceiling *)")
             grants.append(f"Bash(claudlobby --json bot restart {target} --fresh)")
     # Any generated bot can request only its own restart: continuing its session,

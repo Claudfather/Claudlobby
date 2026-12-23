@@ -162,6 +162,9 @@ rr_process_fleet() {
         if ! svc_is_registered "$bot_dir"; then
             echo "$(ts_iso) SKIP (de-enrolled): $bot_id" >> "$LOG"; SKIPPED=$((SKIPPED + 1)); continue
         fi
+        if bot_is_stopping "$bot_dir"; then
+            echo "$(ts_iso) SKIP (stopping): $bot_id" >> "$LOG"; SKIPPED=$((SKIPPED + 1)); continue
+        fi
         if [ "$SKIP_HEALTHY" -eq 1 ]; then
             state="$(bridge_state "$bot_dir" 2>/dev/null || true)"
             if [ "$state" = "up" ]; then
@@ -175,6 +178,8 @@ rr_process_fleet() {
         if CLAUDLOBBY_START_CAUSE=rolling claudlobby_cli --root "$CLAUDLOBBY_ROOT" --fleet "$fleet" \
                 bot restart "$bot_id" --ceiling "$ceiling" --json >> "$LOG" 2>&1; then
             echo "$(ts_iso) READY: $bot_id" >> "$LOG"; RESTARTED=$((RESTARTED + 1))
+        elif bot_is_stopping "$bot_dir"; then # the stop came while it waited to restart
+            echo "$(ts_iso) SKIP (stopping): $bot_id" >> "$LOG"; SKIPPED=$((SKIPPED + 1))
         else
             # A failed canonical restart may be native or readiness failure.
             # Preserve the cache diagnostic for a bridge that cannot come up:

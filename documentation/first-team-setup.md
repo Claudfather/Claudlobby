@@ -361,10 +361,10 @@ provider consent or local authority.
 The person starts the sign-in from the website's setup, opens the Claude link and approves
 at the provider. If Claude gives a code, it goes back through that setup directly to this
 computer, never through the website server, by the moment the answer names in
-`expires_at`: the host's last moment for a code, 20 seconds before the attempt's own
+`expires_at`: the host's last moment for a code, 20 seconds (80 when it replaces a saved sign-in) before the attempt's own
 deadline, so a code is never cut off while it is exchanged. A later code is refused, and
 with no code sent the sign-in ends then and can be retried. A sign-in is not started when
-the setup approval has less than 50 seconds left. Linked means the token was
+the setup approval has less than 50 seconds left (110 when it replaces a saved sign-in). Linked means the token was
 stored in this host's private routing file; it does not mean bots started or
 passed native readiness. Preview and Launch keep their separate approvals.
 
@@ -388,7 +388,7 @@ readiness still require an authorized real trial; synthetic tests are not those
 observations.
 
 Two endings can be retried from the browser, only before the code reached the
-Claude CLI and while the setup approval has at least 50 seconds left: an attempt
+Claude CLI and while the setup approval has at least 50 seconds left (110 for a replacement): an attempt
 that timed out (no code by its paste-by time), and one that was
 cancelled (by the person, or by a lost connection that closed the sign-in). The
 host records that a code was delivered before it types the code, so a restart
