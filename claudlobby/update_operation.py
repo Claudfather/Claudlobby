@@ -19,7 +19,7 @@ from pathlib import Path
 
 from .active_config import context_from_plan, read_current_config, snapshot_from_plan, publish_current_config
 from .activation_identity import (read_registry_identity_bindings, identity_bindings_from_registry,
-                                  preflight_registry_scan, scan_registry)
+                                  preflight_registry_scan, require_registered, scan_registry)
 from .config_install import prepare_publication, apply_publication, verify_authored_publication
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
@@ -209,6 +209,16 @@ def _prepare_initial_unit_directory(directory, manager, directories):
         raise UpdateError("initial native directory could not be safely prepared") from exc
 
 
+def _added_fleets(record, rendered, current):
+    """The teams this record's addition brings: exactly its approved files, and none that is committed."""
+    manifests = record["addition_scope"]["manifests"]
+    added = {name for name, path in rendered.effects["fleet_manifests"].items() if path in manifests}
+    if len(added) != len(manifests) or added & set(current["fleets"]) or (
+            set(rendered.fleets) != added | set(current["fleets"])):
+        raise UpdateError("an addition brings only its own new teams beside the committed ones")
+    return sorted(added)
+
+
 def prepare_operation(store, rendered, adapter, install_directory, interpreter, request_id, *, initialize=False):
     """Prepare immutable inputs/dependencies; explicit initialization writes no schema here."""
     store._assert_locked()
@@ -236,17 +246,18 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         raise UpdateError('sealed conversion cannot initialize existing storage')
     addition = existing is not None and existing.get("addition_scope") is not None
     if initialize or addition:
-        # A first install, or the first team on a computer started with no team: no identities exist
-        # yet. They are scanned at publication (_initialize_identities); an empty roster has none.
+        # A first install, or a new team: its identities do not exist yet. They are scanned at
+        # publication (_initialize_identities); an empty roster has none. Until then the candidate
+        # binds none, and the committed teams' are proven unchanged here and again there.
         if initialize:
             _fresh_root(store)
-            current = None
+            current, added = None, rendered.fleets
         else:
             current = read_current_config(store.root, installation=store.installation)
-            if current["fleets"] or current["identities"] is not None:
-                raise UpdateError("an addition adds the first team to a computer started with no team")
+            added = _added_fleets(existing, rendered, current)
+            require_registered(rendered, current["identities"], package=adapter.package)
         preflight_registry_scan(context_from_plan(rendered, fleet, package=adapter.package)
-                                for fleet in rendered.fleets)
+                                for fleet in added)
         identities = None
     elif baseline is not None:
         current = None
@@ -284,7 +295,7 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         from .mission_edit import check_candidate
         check_candidate(current, candidate, rendered, existing["mission_edit"])
     validate_candidate_consumers(current, candidate, platform.system(), baseline=baseline)
-    if current is not None and current["identities"] != candidate["identities"]:
+    if not addition and current is not None and current["identities"] != candidate["identities"]:
         raise UpdateError("identity changes require an explicit configuration scope")
     schema = _schema(store, rendered.revision, initialize=True) if initialize else _schema(store, rendered.revision)
     previous = current["fingerprint"] if current is not None else None
@@ -619,12 +630,15 @@ def _initialize_database(store):
         raise UpdateError("initialized Plane schema changed")
 
 
-def _initialize_identities(store, rendered):
+def _initialize_identities(store, rendered, *, current=None):
     """Register the new teams' names; after an interruption, register them again.
 
     The only writer was this step, under the update lock with every recorder stopped, and it has
     ended. The names alone don't prove that its scan finished (the rest of the team's entries come
-    after them), so it is sent whole again: the registry writes no second row for an unchanged entry."""
+    after them), so it is sent whole again: the registry writes no second row for an unchanged entry.
+
+    ``current`` is the committed configuration an addition builds on: only the new teams are
+    registered, and every other team must keep exactly the identities it has."""
     from .resources import get_resources
     from .plane.registry_emit import RegistryScanError
     from .plane.ids import ensure_host_uid
@@ -640,13 +654,23 @@ def _initialize_identities(store, rendered):
     try:
         with undivided():
             store.save(record)
-            rows = scan_registry(rendered, package=package)
+            if current is None:
+                rows = scan_registry(rendered, package=package)
+            else:
+                scan_registry(rendered, package=package, fleets=_added_fleets(record, rendered, current))
     except RegistryScanError as exc:
         record = store.load()
         record["initialization"]["registry"]["summary"] = exc.summary
         store.save(record)
         raise
-    identities = identity_bindings_from_registry(rendered, rows, package=package)
+    if current is None:
+        identities = identity_bindings_from_registry(rendered, rows, package=package)
+    else:
+        identities = read_registry_identity_bindings(rendered, package=package)
+    if current is not None and current["identities"] is not None:
+        kept = {name: item for name, item in identities["fleets"].items() if name in current["fleets"]}
+        if {**identities, "fleets": kept} != current["identities"]:
+            raise UpdateError("registering the new team changed another team's identities")
     candidate = snapshot_from_plan(rendered, store.installation, record["target"], identities=identities,
                                    supervision=record["candidate_config"]["supervision"])
     # Identity capture alone may refine the prepared snapshot after schema creation.
@@ -749,10 +773,15 @@ def publish_operation(store):
         _initialize_identities(store, rendered)
         record = store.load()
     elif record.get("addition_scope") is not None:
-        # The started computer's database exists: only the new team's identities are scanned.
+        # This computer's database exists: only the new team's identities are scanned.
         record.setdefault("initialization", {})
         store.save(record)
-        _initialize_identities(store, rendered)
+        current = None
+        if record["initialization"].get("registry", {}).get("state") != "complete":
+            current = read_current_config(store.root, installation=store.installation)
+            if current["fingerprint"] != record["previous_config"]:
+                raise UpdateError("effective configuration changed before the new team was registered")
+        _initialize_identities(store, rendered, current=current)
         record = store.load()
     interpreter = Path(record["host_interpreter"])
     restore_private_modes(store.installation)
