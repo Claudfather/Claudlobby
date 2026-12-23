@@ -1,4 +1,4 @@
-"""Main's full runs start one after another, and each commit says what was tested.
+"""Main's Linux runs start one after another, and each commit says what was tested.
 
 `Hub` stands in for GitHub: it keeps main, its runs and its statuses, and lets a merge
 land before any single call that a look makes. Looks run one at a time and none is
@@ -6,6 +6,7 @@ dropped, as main-tests.yml's concurrency asks of GitHub (tests/test_ci_lanes.py)
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 import subprocess
 
@@ -19,6 +20,10 @@ def _run(number, sha, conclusion="success", event="workflow_dispatch"):
             "status": "completed" if conclusion else "in_progress", "conclusion": conclusion, "run_attempt": 1}
 
 
+def _nightly(created, commit="c", kind="nightly"):
+    return {"display_title": f"{kind} tests of {commit}", "created_at": created}
+
+
 class Hub:
     """`real` are the runs as they are, `listed` as GitHub's list has them, which is later."""
 
@@ -30,6 +35,8 @@ class Hub:
         self.painted = {"c0": ("pending", "", "")}  # not the first commit ever looked at
         self.merges, self.results = sorted(merges), list(results)
         self.looks, self.calls, self.later, self.asked = [None], 0, [], set()
+        self.nightlies, self.time = [], datetime(2026, 12, 24, 2, tzinfo=timezone.utc)
+        self.nightlies.append(_nightly("2026-12-23T03:10:00Z"))  # last night's
 
     def _call(self):
         self.calls += 1
@@ -67,6 +74,18 @@ class Hub:
     def set_status(self, sha, *status):
         self._call()
         self.painted[sha] = status
+
+    def now(self):
+        return self.time
+
+    def release_runs(self):
+        self._call()
+        return [dict(run) for run in self.nightlies]
+
+    def start_nightly(self, commit):
+        self._call()
+        run = _nightly(self.time.strftime("%Y-%m-%dT%H:%M:%SZ"), commit)
+        self.later.append((self.calls + self.LIST_LAG, lambda: self.nightlies.append(run)))
 
     def start(self):
         self._call()
@@ -228,7 +247,7 @@ def test_a_green_run_covers_the_commits_before_it_and_a_red_one_covers_none():
     assert {sha: status[0] for sha, status in before.items()} == {"c": "failure", "b": "pending", "a": "success",
                                                                 "d": "pending", "e": "pending"}
     after = _colours(commits, [*first, _run(3, "e")], before)
-    assert after["d"] == after["b"] == ("success", "Covered by the full run of e.", "run/3")
+    assert after["d"] == after["b"] == ("success", "Covered by the Linux run of e.", "run/3")
     assert after["c"] == before["c"] and after["a"] == before["a"]  # each keeps its own run's result
 
 
@@ -251,7 +270,7 @@ def test_a_commit_that_was_cut_off_says_so():
 
 def test_commits_from_before_the_first_status_get_none_and_old_results_stay():
     assert set(_colours(["b", "a"], [])) == {"b"}
-    old = {"a": ("failure", "The full run of this commit failed.", "run/older-than-listed")}
+    old = {"a": ("failure", "The Linux run of this commit failed.", "run/older-than-listed")}
     assert _colours(["b", "a"], [], old)["a"] == old["a"]
 
 
@@ -284,7 +303,66 @@ def test_what_is_sent_to_github(monkeypatch):
     assert sent[-1][0][2].endswith("/workflows/test.yml/dispatches") and sent[-1][1] == {"ref": "main"}
     hub.set_status(sha, "success", "text", "run/1")
     assert sent[-1][0][2] == f"repos/owner/name/statuses/{sha}"
-    assert sent[-1][1] == {"state": "success", "description": "text", "context": "full tests on main",
+    assert sent[-1][1] == {"state": "success", "description": "text", "context": "linux tests on main",
                            "target_url": "run/1"}
     assert all(len(status[1]) <= 140 for status in (
         _colours(["a" * 40, "b"], [_run(1, "a" * 40)], {"b": ("pending", "", "")}).values()))
+
+
+# --- the nightly ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("now,runs,due", [
+    ("2026-12-24T02:59:00Z", [("2026-12-23T03:10:00Z", "nightly")], False),
+    ("2026-12-24T03:00:00Z", [("2026-12-23T03:10:00Z", "nightly")], True),
+    ("2026-12-24T03:00:00Z", [("2026-12-23T03:10:00Z", "nightly"), ("2026-12-24T03:00:00Z", "nightly")], False),
+    ("2026-12-24T13:00:00Z", [("2026-12-23T03:10:00Z", "nightly")], True),  # nothing looked in the dark
+    ("2026-12-24T13:00:00Z", [("2026-12-24T04:00:00Z", "release")], True),
+    ("2026-12-24T01:00:00Z", [("2026-12-22T12:00:00Z", "nightly")], True),  # the night before had none at all
+    ("2026-12-24T01:00:00Z", [], True),
+], ids=["evening", "night", "it-has-started", "morning", "a-release-run-is-none", "a-night-without", "the-first"])
+def test_a_nightly_is_due_once_a_night(now, runs, due):
+    now = datetime.strptime(now, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    assert main_runs.nightly_due(now, [_nightly(created, kind=kind) for created, kind in runs]) is due
+
+
+def test_the_looks_of_a_night_start_one_nightly_on_the_newest_commit():
+    hub = Hub()
+    hub.play()
+    assert len(hub.nightlies) == 1  # it is evening
+    hub.merge()
+    hub.time += timedelta(hours=2)
+    hub.looks *= 3  # GitHub lists a new run only some calls after its start
+    hub.play()
+    assert [run["display_title"] for run in hub.nightlies[1:]] == ["nightly tests of c1"]
+    hub.time += timedelta(days=1)
+    hub.looks = [None]
+    hub.play()  # nothing was merged, and the night still has its run
+    assert [run["display_title"] for run in hub.nightlies[2:]] == ["nightly tests of c1"]
+
+
+def test_a_nightly_that_cannot_be_started_keeps_no_run_and_no_status_back():
+    hub, start = Hub(), Hub.start_nightly
+    hub.time += timedelta(hours=2)
+    hub.start_nightly = lambda _commit: _error()
+    with pytest.raises(subprocess.CalledProcessError):  # the look is red, so somebody can see it
+        main_runs.look(hub)
+    assert len(hub.real) == 1 and hub.colours() == {"c0": "pending"}
+    hub.start_nightly = lambda commit: start(hub, commit)
+    main_runs.look(hub)
+    assert len(hub.nightlies) == 2
+
+
+def test_what_starts_a_nightly_on_github(monkeypatch):
+    sent = []
+
+    def gh(command, input=None, **_):
+        sent.append((command[2], json.loads(input) if input else None))
+        return subprocess.CompletedProcess(command, 0, stdout='{"workflow_runs": []}')
+
+    monkeypatch.setattr(main_runs.subprocess, "run", gh)
+    hub = main_runs.GitHub("owner/name")
+    assert hub.release_runs() == []
+    hub.start_nightly("a" * 40)
+    assert "/workflows/release-tests.yml/runs" in sent[0][0]
+    assert sent[1] == ("repos/owner/name/actions/workflows/release-tests.yml/dispatches",
+                       {"ref": "main", "inputs": {"commit": "a" * 40, "nightly": "true"}})

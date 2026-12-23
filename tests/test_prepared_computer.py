@@ -138,6 +138,8 @@ def _held(folder):
 
 @pytest.mark.parametrize("name", STATES)
 def test_a_computer_put_back_equals_one_freshly_prepared(monkeypatch, name):
+    # The copy may be from an earlier test that ran under the usual 022. The shared setup puts this one back.
+    os.umask(0o077)
     with freshly_prepared(), monkeypatch.context() as patch:
         fresh, held = _computer(STATES[name](patch)), _held(live())
         # Where this fails, a record holds what a copy changes: `put_back` has to write it anew, or not copy the state.
