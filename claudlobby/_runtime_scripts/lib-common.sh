@@ -1126,8 +1126,9 @@ plane_emit_loss() {
 # Only rewrites when something would actually be dropped, so the common call
 # costs one awk and no write.
 plane_emit_loss_rotate() {
-    local f="$1" cutoff tmp
-    cutoff=$(( $(date +%s 2>/dev/null || printf 0) - ${PLANE_LOSS_WINDOW_S:-86400} ))
+    local f="$1" cutoff tmp window="${PLANE_LOSS_WINDOW_S:-86400}"
+    case "$window" in ''|*[!0-9]*) window=86400 ;; esac
+    cutoff=$(( $(date +%s 2>/dev/null || printf 0) - 10#$window ))
     [ "$cutoff" -gt 0 ] || return 0
     awk -F'\t' -v c="$cutoff" '$1 < c { n++ } END { exit(n ? 0 : 1) }' "$f" 2>/dev/null || return 0
     tmp="$f.$$"
@@ -2721,8 +2722,11 @@ emit_fleet_event() {
     printf -v _detail '{"source":"%s","legacy_ts":"%s","data":%s}' "$_src" "$ts" "$data_json"
     printf -v _batch '{"events":[{"event_type":"system","emitter":"%s","source_ref":"fleet-events:sha:%s","fleet":"%s","occurred_at":"%s","payload":{"event":"%s","subject_kind":"%s","subject":"%s","data":%s}}]}' \
         "$_src" "$_key" "$_fleet" "$_utc" "$event_type" "$_kind" "$(json_escape "$_subj")" "$_detail"
+    local _bound="${FLEET_EVENT_EMIT_TIMEOUT_S:-10}"
+    case "$_bound" in ''|*[!0-9]*) _bound=10 ;; esac
+    _bound=$((10#$_bound))
     # stderr passes through: a failed or reaped emission is DISCLOSED, that is the contract
-    plane_emit_bounded emit_fleet_event "${FLEET_EVENT_EMIT_TIMEOUT_S:-10}" "$_batch"
+    plane_emit_bounded emit_fleet_event "$_bound" "$_batch"
     FLEET_EVENT_RC="$PLANE_EMIT_LAST_RC"
     PLANE_EMIT_LAST_RC="$_outer_rc"
     return 0
@@ -3134,6 +3138,7 @@ _pane_send_payload() {
     # this runs inside startup and watchdog paths, and a typo in an env file
     # must not be able to strand a bot.
     case "$max" in ''|*[!0-9]*) max=$_PANE_SEND_CHUNK_BYTES_DEFAULT ;; esac
+    max=$((10#$max))
     if [ "$max" -le 0 ]; then
         # The pre-#1493 shape, including the absent -l. The probe's control arm
         # has to exercise the primitive as production ran it; a control that

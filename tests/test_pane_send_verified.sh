@@ -991,6 +991,11 @@ r=$(run_send "$payload2500" "${BIG_SENT[@]}")
 assert_eq "a malformed cap falls back to the default (7 chunks at 400)" "7" "$(chunk_count)"
 unset PANE_SEND_CHUNK_BYTES
 
+# The cap is read in base 10: 090 is 90 bytes, so 200 bytes go as 90, 89 and 21.
+r=$(PANE_SEND_CHUNK_BYTES=090 run_send "${payload2500:0:200}" "${BIG_SENT[@]}") || true
+assert_eq "PANE_SEND_CHUNK_BYTES=090: three chunks and one Enter" "4" "$r"
+assert_eq "PANE_SEND_CHUNK_BYTES=090: the first chunk is 90 bytes" "90" "$(chunk_bytes "$CHUNK_DIR/001" 2>/dev/null)"
+
 # A malformed SETTLE must not be able to strand a bot either, and this one is
 # sharper than the cap: `sleep` rejects its argument with a non-zero status, and
 # `[ "$idx" -eq 0 ] || sleep "$settle"` is a compound whose failure ABORTS the
