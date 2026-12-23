@@ -140,7 +140,7 @@ def _wait_samples(root: Path, n: int = 1, timeout: float = 20.0):
 @pytest.mark.parametrize("case", ["enabled", "off", "no-token"])
 def test_dark_bridge_restart_budget(tmp_path, scratch_plane_env, case):
     """#453. Real idle pane, private Plane and recording service managers."""
-    from tests.conftest import read_fleet_events
+    from claudlobby.plane.db import connect_ro
     from tests.test_plane_events_door import _serving
     from tests.test_vault_sync import _manager_box
 
@@ -163,22 +163,22 @@ def test_dark_bridge_restart_budget(tmp_path, scratch_plane_env, case):
           _serving(tmp_path, scratch_plane_env) as socket):
         env.update(TMUX_BIN=shutil.which("tmux"), TMUX_TMPDIR=str(sockets), PLANE_SOCKET=str(socket))
         counts = [1, 2, 2, 2] if case == "enabled" else [0]
-        for total in counts:
+        expected = ["poller dark, bounce attempt 1/2", "poller dark, bounce attempt 2/2",
+                    "budget exhausted (2/2), escalated"] if case == "enabled" else []
+        for tick, total in enumerate(counts, 1):
             result = _tick(lib, bot, env)
             assert result.returncode == 0, result.stderr
             calls = restarts.read_text().splitlines() if restarts.exists() else []
             assert calls == ["started"] * total
+            with connect_ro(db_path(tmp_path)) as conn:
+                heals = conn.execute("SELECT subject_alias, detail FROM events "
+                                     "WHERE event = 'bridge_heal' ORDER BY ingest_seq").fetchall()
+            assert [(bot_id, json.loads(detail)["data"]["detail"]) for bot_id, detail in heals] == [
+                ("bot:kfleet/b1", detail) for detail in expected[:tick]]
+            assert (bot / "data/.bridge-heal-escalated").is_file() == (tick >= 3)
     states = [json.loads(row["value"])["state"] for row in _wait_samples(tmp_path) if row["metric"] == "bot.heartbeat"]
     # Consecutive ticks can share an in-flight heartbeat writer.
     assert set(states) == {"IDLE"}
-    rows = [json.loads(line) for line in read_fleet_events(tmp_path).splitlines()]
-    heals = [row["data"]["detail"] for row in rows if row["type"] == "bridge_heal"]
-    assert (bot / "data/.bridge-heal-escalated").exists() == (case == "enabled")
-    if case == "enabled":
-        assert heals == ["poller dark, bounce attempt 1/2", "poller dark, bounce attempt 2/2",
-                         "budget exhausted (2/2), escalated"]
-    else:
-        assert not heals
 
 
 def test_idle_tick_records_the_heartbeat_only(tmp_path, *, scratch_plane_env):
