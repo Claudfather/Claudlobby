@@ -10,6 +10,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import importlib.util
+import json
 import os
 import select
 import signal
@@ -169,6 +170,119 @@ def test_the_file_pins_leaves_out_exists_and_every_pin_names_its_list_and_steps(
     assert marks
     for mark in marks:
         assert len(mark.args) == 1 and [word.arg for word in mark.keywords] == ["steps"], ast.unparse(mark)
+
+
+GOOD_NOTE = "### Fixed — a thing (#1)\n\nWhy.\n"
+
+
+@pytest.fixture
+def branch(tl, tmp_path, monkeypatch):
+    """A repository on branch fix/a, one commit past origin/main, with this checkout's checkers."""
+    repo = tmp_path / "repo"
+    checkers = ("bin/changelog.py", ".github/actions/content-check/content_check.py",
+                ".github/content-check-allow.txt", ".github/workflows/verify-rollout.yml",
+                ".github/workflows/rollout-check.yml")
+    _write(repo, {name: (REPO / name).read_text(encoding="utf-8") for name in checkers})
+    _write(repo, {"changelog.d/README.md": "x\n", "CHANGELOG.md": "## [Unreleased]\n", "claudlobby/thing.py": "a = 1\n",
+                  "tests/ci_shards.py": "LIMIT = 1\n"})
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "checkout", "-q", "-b", "fix/a")
+    monkeypatch.setattr(tl, "REPO", repo)
+
+    def commit(files):
+        _write(repo, files)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "work")
+    return commit
+
+
+@pytest.mark.parametrize("files, body, says", [
+    ({"changelog.d/fix-a.md": GOOD_NOTE}, None, None),
+    ({"claudlobby/thing.py": "a = 2\n"}, None, "adds no changelog entry"),
+    ({"claudlobby/thing.py": "a = 2\n"}, "Changelog: none — a rename\n\n## Harness\nN/A: a rename\n\n## Rollout check\n"
+     "- **Observe:** it runs\n- **Control:** it did not\n- **When:** today\n- **Who:** me\n", None),
+    ({"changelog.d/fix-a.md": GOOD_NOTE}, "Words.", 'no "## Harness" section'),
+    ({"changelog.d/fix-a.md": GOOD_NOTE}, "## Harness\nN/A: docs\n## Rollout check\nN/A: docs-only\n", None),
+    ({"changelog.d/fix-a.md": GOOD_NOTE, "claudlobby/thing.py": "a = 2\n"},
+     "## Harness\nN/A: docs\n## Rollout check\nN/A: docs-only\n", "outside docs-paths"),
+    ({"changelog.d/fix-a.md": GOOD_NOTE, "claudlobby/thing.py": "a = '/ho" "me/marta/x'\n"}, None, "home-path"),
+], ids=["note", "no-note", "opted-out", "no-sections", "docs-only", "not-docs-only", "home-folder"])
+def test_push_says_what_githubs_checks_would_say_of_the_last_commit(tl, branch, capsys, files, body, says):
+    branch(files)
+    assert tl.push_text("main", body) is (says is None)
+    out = capsys.readouterr().out
+    assert says is None or says in out, out
+    assert ("would fail" in out) is (says is not None)
+
+
+def test_push_judges_a_stacked_branch_against_the_branch_below_it(tl, branch, capsys):
+    branch({"changelog.d/fix-a.md": GOOD_NOTE})
+    _git(tl.REPO, "update-ref", "refs/remotes/origin/fix/a", "HEAD")
+    _git(tl.REPO, "checkout", "-q", "-b", "fix/b")
+    branch({"changelog.d/fix-b.md": GOOD_NOTE})
+    assert tl.push_text("main", None) is False
+    assert "--base <that branch>" in capsys.readouterr().out
+    assert tl.push_text("fix/a", None) is True
+
+
+def test_push_notes_a_new_skip_unless_the_limits_move_too(tl, branch):
+    branch({"tests/test_new.py": "import pytest\n@pytest.mark.skipif(True, reason='x')\ndef test_a(): ...\n"})
+    assert tl.new_skips("main") == ["tests/test_new.py"]
+    branch({"tests/ci_shards.py": "LIMIT = 2\n"})
+    assert tl.new_skips("main") == []
+
+
+def test_push_picks_changed_tests_then_related_ones_and_counts_the_rest(tl, branch, monkeypatch):
+    monkeypatch.setattr(tl, "PUSH_SECONDS", 10)
+    branch({
+        "claudlobby/thing.py": "a = 2\n",
+        "tests/test_changed.py": "def helper(): ...\n",
+        "tests/test_imports_a_changed_test.py": "from tests.test_changed import helper\n",
+        "tests/test_names_it.py": "from claudlobby import thing\n",
+        "tests/test_too_slow.py": "from claudlobby import thing\n",
+        "tests/test_other.py": "something = 1\n",
+        ".test_durations": "{}",
+    })
+    _git(tl.REPO, "update-ref", "refs/remotes/origin/main", "HEAD")
+    branch({
+        "claudlobby/thing.py": "a = 3\n", "tests/test_changed.py": "def helper(): return 1\n", "tests/test_new.py": "x = 1\n",
+        ".test_durations": json.dumps({"tests/test_changed.py::test_a": 4, "tests/test_changed.py::test_b": 2,
+                                       "tests/test_names_it.py::test_a": 1, "tests/test_imports_a_changed_test.py::test_a": 2,
+                                       "tests/test_too_slow.py::test_a": 9, "tests/test_other.py::test_a": 0}),
+    })
+    assert tl.quick_test_files("main") == (
+        ["tests/test_changed.py", "tests/test_names_it.py", "tests/test_imports_a_changed_test.py"],
+        ["tests/test_new.py"], 1)
+
+
+@pytest.mark.parametrize("text, pin_rc, quick_rc, result", [
+    (True, 0, 0, 0), (False, 0, 0, 1), (True, 1, 0, 1), (True, 0, 1, 1), (True, 0, 5, 0), (True, 0, 2, 2), (True, 2, 0, 2),
+])
+def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys, text, pin_rc, quick_rc, result):
+    ran = []
+
+    def run(cmd, cwd, env=None, check=False):
+        if "pytest" not in cmd:
+            return subprocess.CompletedProcess(cmd, 0)
+        ran.append(cmd)
+        return subprocess.CompletedProcess(cmd, pin_rc if len(ran) == 1 else quick_rc)
+
+    monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body: text)
+    monkeypatch.setattr(tl, "quick_test_files", lambda _base: (["tests/test_quick.py"], ["tests/test_slow.py"], 3))
+    monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
+    monkeypatch.setattr(tl, "_run_whole_group", run)
+    monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
+    monkeypatch.setattr(tl.signal, "signal", lambda *_args: None)
+    assert tl.main(["--push"]) == result
+    assert "pin" in ran[0] and ran[1][-1] == "tests/test_quick.py"
+    out = capsys.readouterr().out
+    assert "python3 bin/test-local.py tests/test_slow.py" in out and "3 slower test file(s)" in out
+    assert ("Push it." in out) is (result == 0)
+    assert list(tmp_path.glob("tl-*")) == []
 
 
 @pytest.mark.parametrize("stop", ["INT", "TERM"])
