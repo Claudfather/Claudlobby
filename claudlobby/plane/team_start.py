@@ -565,7 +565,8 @@ def team_added(root, installation, record):
 
     True with no team approval or Launch of today's guide retained, and either the update record is
     a start's addition handed to the updater (in flight, failed or done), or the committed
-    configuration lists teams and a handed start named every one. An addition never handed to the
+    configuration lists a team that a handed start named (others may have been added since, at the
+    terminal). An addition never handed to the
     updater never counts. Anything unreadable is False.
     """
     from .owner_access import OwnerAccess
@@ -585,7 +586,7 @@ def team_added(root, installation, record):
         if record is not None and record.get("addition_scope") is not None and any(
                 start["request_id"] == record["request_id"] for start in handed):
             return True
-        return bool(fleets) and fleets <= {start["payload"]["fleet"] for start in handed}
+        return not fleets.isdisjoint(start["payload"]["fleet"] for start in handed)
     except (AccessDenied, AccessUnavailable, OSError, ValueError, KeyError, TypeError):
         return False
 

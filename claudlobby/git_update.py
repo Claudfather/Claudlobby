@@ -672,6 +672,8 @@ def _validate(installation, record):
                 or record["before"] != record["target"] or record.get("conversion_scope") or record.get("initialization_scope")
                 or record.get("addition_scope") is not None):
             raise ValueError()
+        if "settled_before" in record and (type(record["settled_before"]) is not bool or mission is None):
+            raise ValueError()
         if refused and (mission is None or record["phase"] != "done" or record.get("config_committed")
                 or any(record.get(key) is not None for key in ("candidate_render", "render_retirement", "publication"))
                 or not unconsented_candidate({**record, "phase": "prepare"})):
@@ -810,6 +812,23 @@ def healthy_done(record):
             and record.get("stage_error") is None)
 
 
+def settled_update(record):
+    """Whether the computer is as its last clean update left it: ``record`` is ``healthy_done``, or a
+    mission or project change that was refused before it changed anything, prepared over a record that
+    was itself settled at the installed revision (``settled_before``). A refused change without that
+    mark is not settled: it says nothing about the record it replaced. The stage that refused it,
+    ``render`` or ``prepare``, keeps its reason as the record's stage error; any other is not settled."""
+    if healthy_done(record):
+        return True
+    if not isinstance(record, dict):
+        return False
+    error = record.get("stage_error")
+    return (record.get("mission_refused") is True and record.get("settled_before") is True
+            and record.get("phase") == "done" and record.get("maintenance") is False
+            and record.get("health_errors") == {}
+            and (error is None or isinstance(error, dict) and error.get("stage") in {"render", "prepare"}))
+
+
 class UpdateStore:
     """One process lock and current operation; native proof belongs to its caller."""
     def __init__(self, installation, *, wait=False):
@@ -855,7 +874,7 @@ class UpdateStore:
         if current is not None and current["phase"] == "done" and record["phase"] == "prepare" and current.get("health_errors"):
             raise UpdateError("prior consumer health/unknown-effect evidence must be reconciled")
         if current is not None and not (current["phase"] == "done" and record["phase"] == "prepare"):
-            if current.get("mission_edit") != record.get("mission_edit"):
+            if any(current.get(key) != record.get(key) for key in ("mission_edit", "settled_before")):
                 raise UpdateError("frozen mission edit changed")
             if (current.get("conversion_scope") != record.get("conversion_scope")
                     or current.get("initialization_scope") != record.get("initialization_scope")
@@ -889,8 +908,12 @@ class UpdateStore:
         return self.finalize_prepare(config_fingerprint=config_fingerprint, scope=scope)
 
     def prepare_target(self, target_commit, *, request_id, lock_path="requirements-runtime.lock",
-                       initialization_scope=None, conversion_scope=None, addition_scope=None, mission_edit=None):
-        """Freeze Git/dependency inputs before candidate environment and rendering."""
+                       initialization_scope=None, conversion_scope=None, addition_scope=None, mission_edit=None,
+                       settled_before=True):
+        """Freeze Git/dependency inputs before candidate environment and rendering.
+
+        ``settled_before=False``: the caller read the record this one replaces as not settled, before it
+        cleaned up after it. It can only take the mission edit's ``settled_before`` mark away."""
         self._assert_locked()
         current = self.load()
         if sum(scope is not None for scope in (initialization_scope, conversion_scope, addition_scope, mission_edit)) > 1:
@@ -929,6 +952,9 @@ class UpdateStore:
                                    "prepared": old_lock == new_lock, "receipt_sha256": None}}
         if mission_edit is not None:
             record["mission_edit"] = mission_edit
+            # This record replaces ``current``: keep whether it was settled here (``settled_update``).
+            record["settled_before"] = (settled_before is True and settled_update(current)
+                                        and current["target"] == before)
         if conversion_scope is not None:
             record["conversion_scope"] = conversion_scope
         if initialization_scope is not None:
@@ -2759,6 +2785,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 intent['conversion_scope'] = _conversion_scope(authorized['conversion_scope'])
             reservation = reserve_mission() if reserve_mission else nullcontext({"request_id": str(uuid.uuid4())})
             with reservation as request:
+                intent["settled_before"] = settled_update(record)  # as found, before its render is retired
                 if record is not None:
                     _application_stage(store, "retire-render")
                 store.prepare_target(target, **request, **intent)
@@ -2806,16 +2833,31 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
     return _run_dispatched(installation, dispatch, dispatched_request_id)
 
 
-def _check_addition(store, settings):
+def _refusal_detail(store):
+    """Why the operation's own stage refused, as `_stage_reason` tells it; empty when no stage did."""
+    try:
+        record = store.load() or {}
+    except (UpdateError, OSError):
+        return ""
+    return _stage_reason(record, (record.get("stage_error") or {}).get("detail"))
+
+
+def _check_addition(store, settings, inputs):
     """The unfinalized render against the plan: the installed revision, exactly the approved team
-    files, and the host settings file every render reads (``host_override_path``), whose sha256 the
-    plan read (None for absent). Any difference raises AdditionLapsed."""
+    files beside the committed teams, everything those teams are made from as it was when it was
+    last seen live (``inputs``, ``published_state.require_live``), and the host settings file every
+    render reads (``host_override_path``), whose sha256 the plan read (None for absent). An edit to
+    a committed team is named (ChangesNotLive); any other difference raises AdditionLapsed."""
+    from .active_config import read_current_config
     from .config import host_override_path
     from .config_plan import read_rendered
+    from .published_state import require_same_inputs
     record = store.load()
     rendered = read_rendered(store.root, record["candidate_render"])
-    frozen = {item["fleet"]["path"]: item["fleet"]["sha256"]
-              for item in rendered.effects.get("fleet_sources", {}).values()}
+    sources = rendered.effects.get("fleet_sources", {})
+    committed = read_current_config(store.root, installation=store.installation)["fleets"]
+    require_same_inputs(inputs, rendered, {name: item["manifest"] for name, item in committed.items()})
+    frozen = {item["fleet"]["path"]: item["fleet"]["sha256"] for name, item in sources.items() if name not in committed}
     if rendered.revision != record["target"] or frozen != record["addition_scope"]["manifests"]:
         raise AdditionLapsed("the team's render differs from its plan; nothing was started")
     node = rendered.inputs.get(str(host_override_path()), {}).get("state", {}).get("node", {})
@@ -2825,14 +2867,16 @@ def _check_addition(store, settings):
         raise AdditionLapsed("a setting the plan read has changed; nothing was started")
 
 
-def start_addition(installation, *, files, previous_config, settings, recorded=None, checked=None):
-    """Add the first team to a computer started with no team, record first, checked against its plan.
+def start_addition(installation, *, files, previous_config, settings, package=None, recorded=None, checked=None):
+    """Add new teams to this computer, beside any it has: record first, checked against the plan.
 
     ``files`` maps each new team's exact absolute ``fleet.yaml`` path to the exact bytes the person
     approved; ``previous_config`` is the committed configuration's fingerprint the plan was made on;
     ``settings`` is the sha256 of the host settings file the plan read, None for absent, which the
     render's own read must match. The plan binds these inputs, not a render: a render needs the team
-    file in place, and two renders of the same inputs differ by the time each composes.
+    file in place, and two renders of the same inputs differ by the time each composes. With teams
+    already here, everything of theirs must be live first (``published_state.require_live``, which
+    renders them with the caller's installed ``package``), so no other edit goes out with the new team.
 
     The operator gate admits the caller before anything, clearing included. The record exists before
     any team file, and ``recorded(record)`` lets the caller keep its own record of the start keyed on
@@ -2855,13 +2899,17 @@ def start_addition(installation, *, files, previous_config, settings, recorded=N
         if _pending(record):
             raise UpdateError("an addition requires no pending update operation; continue that one first")
         current = read_current_config(store.root, installation=installation)
-        if current["fleets"]:
-            raise UpdateError("an addition adds the first team to a computer started with no team")
         if current["fingerprint"] != previous_config:
             # The committed configuration changes only under this lock: nothing is written.
             raise AdditionLapsed("this computer's configuration changed since the plan; nothing was started")
         if any(os.path.lexists(path) for path in files):
             raise UpdateError("a team file the addition would write already exists; nothing was changed")
+        inputs = {}
+        if current["fleets"]:
+            from .published_state import require_live
+            if package is None or package.installation != installation:
+                raise UpdateError("an addition beside other teams requires this installation's package")
+            inputs = require_live(package, current)
         if record is not None:
             _application_stage(store, "retire-render")
         store.prepare_target(_head(installation), request_id=str(uuid.uuid4()), addition_scope=scope)
@@ -2872,7 +2920,7 @@ def start_addition(installation, *, files, previous_config, settings, recorded=N
             for path, content in files.items():
                 _write_team_file(Path(path), content, record["request_id"])
             prepare_candidate_render(store, interpreter=Path(authorized["interpreter"]))
-            _check_addition(store, settings)
+            _check_addition(store, settings, inputs)
             if checked is not None:
                 checked()
             prepare_application_operation(store, install_directory=Path(authorized["directory"]),
@@ -2880,8 +2928,11 @@ def start_addition(installation, *, files, previous_config, settings, recorded=N
             record = store.load()
             if record["phase"] != "quiesce" or not record.get("finalized", True):
                 raise UpdateError("the addition did not finalize; nothing was started")
-        except BaseException:
+        except BaseException as exc:
+            detail = _refusal_detail(store)  # clearing drops the record that holds it
             _clear_quietly(store)  # only an addition whose preparation did not finish is ever cleared
+            if type(exc) is UpdateError and detail:
+                raise UpdateError(f"the new team could not be prepared: {detail}") from exc
             raise
         observed, dispatch = _dispatch_locked(store, record)
         if dispatch is None:
