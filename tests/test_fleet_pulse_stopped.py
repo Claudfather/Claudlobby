@@ -36,6 +36,7 @@ from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.fleet_events import fleet_event_request
 from tests.plane_fixtures import F, plane_root, ro
 from tests.test_fleet_pulse_events_plane import _pulse, _pulse_lib, _summary
+from tests.test_message_transport import _private_recipient
 
 pytestmark = [
     pytest.mark.skipif(shutil.which("tmux") is None, reason="fleet-pulse needs tmux"),
@@ -277,18 +278,25 @@ def test_a_unit_that_dies_on_its_own_is_one_service_down_carrying_the_session(
     tmp_path, *, scratch_plane_env
 ):
     f = Fleet(tmp_path)
-    f.bot("d", unit="failed")
-    f.sweep(scratch_plane_env)
-    f.sweep(scratch_plane_env)
+    bot = f.bot("d", unit="failed")
+    # A missing manager also sets the debounce marker. Check the submitted alert.
+    with _private_recipient("t2243-") as (_, _, log, manager, _):
+        with (bot / "bot.conf").open("a") as conf:
+            conf.write(f"MANAGER_TMUX={manager.session}\nMANAGER_TMUX_SOCKET={manager.socket}\n")
+        for _ in range(2):
+            f.sweep(scratch_plane_env, TMUX_TMPDIR=str(manager.tmux_tmpdir))
+        submissions = log.read_text().splitlines() if log.exists() else []
+
     rows = f.rows("d", "service_down", at_least=2)
     assert len(rows) == 2, rows  # one row every sweep
     assert {
         (_detail_data(r).get("state"), _detail_data(r).get("session")) for r in rows
     } == {("failed", "missing")}, rows
     assert f.rows("d", "session_missing") == []  # the same fault, said once
-    assert f.markers("d") == ["service_alerted"], f.markers(
-        "d"
-    )  # one push for the episode
+    assert f.markers("d") == ["service_alerted"]
+    assert len(submissions) == 1, submissions
+    assert submissions[0].startswith("[FLEET-PULSE] d service_down ")
+    assert "state=failed" in submissions[0]
 
 
 def test_an_active_unit_whose_session_is_gone_is_still_session_missing(
