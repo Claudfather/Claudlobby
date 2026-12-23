@@ -140,7 +140,7 @@ def own_compaction_lines(result) -> tuple[str, ...]:
 def dispatch(args) -> CommandOutput:
     from ..activation_state import ActivationError
     from ..bot_operations import (BotLifecycleError, HandoffDirectoryRefused, HandoffRequestRefused,
-                                  SessionStillExiting, check_handoff, control_bot, handoff_bot,
+                                  SessionStillExiting, TelegramTokenMissing, check_handoff, control_bot, handoff_bot,
                                   set_bot_running)
     from ..compact_request import CompactRequestResult
     from ..config_plan import PlanError
@@ -195,6 +195,16 @@ def dispatch(args) -> CommandOutput:
             flags = ((f"--ceiling {ceiling}",) if ceiling is not None else ()) + (
                 ("--fresh",) if getattr(args, "fresh", False) else ())
             raise still_exiting_failure(exc, action, args.bot_id, reason, data, flags) from exc
+        if isinstance(exc, TelegramTokenMissing):
+            data.update(native_outcome="unknown", release_id=exc.release_id, target=exc.target)
+            raise CommandFailure(
+                "unavailable", f"{exc}, so no Telegram message can reach it", data=data,
+                release_id=exc.release_id,
+                hint=(f"in {exc.env_file}, give the token to the variable that telegram.token_env names "
+                      f"for {args.bot_id} in fleet.yaml, in place of its empty line if there is one "
+                      "(with no token_env there, choose a name for it, and once the token is in place add it "
+                      "to fleet.yaml and use host update apply); then run "
+                      f"bot stop {args.bot_id} --now and bot start {args.bot_id}")) from exc
         if exc.effect_attempted:
             data["native_outcome"] = "unknown"
             data["release_id"] = exc.release_id
