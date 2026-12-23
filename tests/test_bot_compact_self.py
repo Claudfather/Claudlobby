@@ -104,11 +104,10 @@ def test_carry_on_for_another_bot_is_refused_in_plain_words(worker, monkeypatch)
 
 
 def test_carry_on_does_not_go_with_cancel(worker):
-    worker.call("bot", "compact", "worker", "--request-id", RID1, use_root=False)
-    refused = worker.call("bot", "compact", "worker", "--cancel", "--carry-on", "--request-id", RID3, expected=2,
-                          use_root=False)
-    assert "not allowed with" in refused["error"]["message"]
-    assert _record(worker)["request_id"] == RID1
+    worker.call("bot", "compact", "worker", "--request-id", RID1, "--carry-on", use_root=False)
+    with pytest.raises(SystemExit) as refused:
+        worker.call("bot", "compact", "worker", "--request-id", RID3, "--carry-on", "--cancel", use_root=False)
+    assert refused.value.code == 2 and _record(worker)["request_id"] == RID1
 
 
 @pytest.mark.parametrize("outcome,carry_on,said", [
