@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import NamedTuple
 
-from .git_update import UpdateError
+from .git_update import UpdateError, _say
 
 #: Generated files that differ without an edit: a stamp carries its compose time, and a Telegram
 #: access file is also written by its running bot.
@@ -22,6 +23,14 @@ class ChangesNotLive(UpdateError):
                 else f"The team {self.names[0]} changed and isn't live yet." if len(self.names) == 1
                 else f"These teams changed and aren't live yet: {', '.join(self.names)}.")
         super().__init__(what + " Update this computer first, then try again.")
+
+
+class Live(NamedTuple):
+    """What ``require_live`` rendered the committed teams from: the state of each file it read, and the render,
+    which keeps the switches it took from the ``.env`` levels."""
+    inputs: dict
+    render: object
+    package: object
 
 
 def _read(path):
@@ -60,17 +69,19 @@ def require_live(package, snapshot):
     exists: then nothing may differ, and no list of allowed differences is needed. An ``.env`` value
     counts only where it reaches a rendered file: a bot reads the rest at every start anyway.
     """
-    from .config_plan import PlanError
+    from .config_plan import LevelUnopened, PlanError
     from .projects_edit import _render
 
     changed = changed_teams(snapshot)
     if changed:
         raise ChangesNotLive(changed)
     if not snapshot["fleets"]:
-        return {}
+        return None
     item = next(iter(snapshot["fleets"].values()))
     try:
         builder = _render(package, snapshot, Path(item["manifest"]), item["fleet"].encode())
+    except LevelUnopened:
+        raise  # not a change: no bot could start with that `.env` file
     except PlanError as exc:
         # A team file nobody added, or an input that no longer composes.
         raise ChangesNotLive() from exc
@@ -87,7 +98,7 @@ def require_live(package, snapshot):
     if published != now:
         raise ChangesNotLive(targets=sorted(target for target in published.keys() | now.keys()
                                             if published.get(target) != now.get(target)))
-    return _own_inputs(package, builder.inputs)
+    return Live(_own_inputs(package, builder.inputs), builder, package)
 
 
 def _own_inputs(package, inputs):
@@ -98,12 +109,30 @@ def _own_inputs(package, inputs):
             if not Path(path).is_relative_to(source) and Path(path).name not in _ALWAYS_DIFFER}
 
 
+def _moved_switches(live):
+    """The ``.env`` file of each switch that says something else since ``live``, or the switch no file sets now.
+    Levels that cannot be compared hold nothing up, as in any update, except a file that cannot be opened."""
+    from .config_plan import LevelUnopened
+    from .config_staging import changed_switches
+    try:
+        return {row["file"] or row["switch"] for row in changed_switches(live.render, live.package)}
+    except LevelUnopened:
+        raise
+    except (OSError, ValueError, RuntimeError) as exc:
+        _say("update: the switches in the .env files could not be compared with the ones in use, so the start goes "
+             f"on: {exc}")
+        return set()
+
+
 def require_same_inputs(before, rendered, manifests):
     """Refuse a render that read any of ``before`` (``require_live``'s answer) in another state: someone
     edited it since. Connector downloads can come in between, so that can be many minutes.
+    A switch in an ``.env`` file counts as such a file does, and a key there never does.
     ``manifests`` maps each committed team to its file, to name the team an edit belongs to."""
-    changed = sorted(path for path, state in before.items()
-                     if json.loads(json.dumps(rendered.inputs.get(path))) != state)
+    if not before:
+        return
+    changed = sorted({path for path, state in before.inputs.items()
+                      if json.loads(json.dumps(rendered.inputs.get(path))) != state} | _moved_switches(before))
     if changed:
         raise ChangesNotLive(sorted(name for name, manifest in manifests.items()
                                     if any(Path(path).is_relative_to(Path(manifest).parent) for path in changed)),
