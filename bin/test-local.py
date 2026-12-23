@@ -120,8 +120,8 @@ PUSH_SECONDS = 80
 # --push stops its tests when this many seconds have passed.
 PUSH_LIMIT = 105
 # --push runs only the pinned tests with less free disk than this (MB): what a run took at its
-# peak when measured, about 400, and 1000 to spare.
-PUSH_DISK = 1400
+# peak when measured, 637, and 1000 to spare.
+PUSH_DISK = 1700
 # --push: a passed test's files go at once, which keeps the disk it needs small.
 KEEP_LESS = ("-o", "tmp_path_retention_policy=failed")
 SKIP = re.compile(r"^\+.*\b(?:mark\.skip(?:if)?\b|(?:pytest\.skip|importorskip)\()")

@@ -32,7 +32,7 @@ it could not finish, with the command that runs them. It says when an added line
 though it misses a skip marker that is only reused. When tests fail and time is left, it runs them on the base branch
 too and says which fail there, so you know a fault that is not yours. Otherwise it prints the `--on` command that does.
 A test file that doesn't load there either, with the same error, is named and doesn't refuse the push.
-With less than 1.4 GB of free disk it runs only the pinned lists, and says so.
+With less than 1.7 GB of free disk it runs only the pinned lists, and says so.
 It is no full run: it leaves out `harness` and `quarantine` tests, and it can't show what only Linux or only a Mac does.
 
 A branch that sits on another unmerged branch adds `--base <that branch>`, and its pull request opens with the same
