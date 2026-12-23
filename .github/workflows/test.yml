@@ -270,7 +270,9 @@ jobs:
             # Four workers (the runner has four cores), with a short base as on
             # macOS below. pytest-split cannot store durations under xdist, so
             # the gate reads each test's time from this shard's JUnit report.
-            .venv/bin/python -m pytest -v -n 4 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
+            # Tests are handed out one at a time: in larger blocks, one worker
+            # ends with a block of slow tests while the others have none left.
+            .venv/bin/python -m pytest -v -n 4 --maxschedchunk=1 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
               --maxfail=20 --junitxml=pytest-results.xml \
               -m "not quarantine and not harness" \
               --splits "$TEST_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
@@ -433,7 +435,8 @@ jobs:
             # Three workers (the runner has three cores). xdist nests each
             # worker's temp dirs one level deeper (popen-gwN), which pushes Unix
             # socket paths past macOS's 104-byte limit, so the base stays short.
-            .venv/bin/python -m pytest -v -n 3 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
+            # Tests are handed out one at a time, as on Linux.
+            .venv/bin/python -m pytest -v -n 3 --maxschedchunk=1 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
               --maxfail=20 --junitxml=pytest-results.xml \
               -m "not quarantine and not harness" \
               --splits "$MACOS_TEST_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
