@@ -404,7 +404,7 @@ def interactive_collect(paths: Paths) -> NewBotInputs:
 
     mission = _ask("Mission (one-paragraph charter)")
     model = _ask("Model (opus/sonnet/haiku)", default="opus") or None
-    effort = _ask("Effort (max/default)", default="max") or None
+    effort = _ask("Effort (low/medium/high/xhigh/max)", default="xhigh") or None
     account = _ask("Account key (default/work/etc)", default="default")
 
     print()
