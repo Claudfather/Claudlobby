@@ -40,7 +40,7 @@ from pathlib import Path
 import re
 import subprocess
 from time import monotonic
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import unquote
 
 from . import dotenv, env_tiers, key_problems, session_environment, stop_request
@@ -58,6 +58,8 @@ NEW, OLD, OWN, ANOTHER, NONE = "new", "old", "own", "another", "none"
 UNSEEN, STOPPED = "not_known", "not_running"
 #: Where a bot's own value comes from when it is neither its ``.env`` nor its part of fleet.yaml.
 SETTINGS = "settings"
+#: The places that win over the levels every bot of a fleet reads, where a line is the bot's own.
+OF_A_BOT = ("bot", *env_tiers.IN_FLEET_YAML, SETTINGS)
 #: The files of Claude's own that can give a connector a value. A connector has it from its start on, as its bot does.
 _CLAUDES = ("settings.json", "settings.local.json", "managed-settings.json", ".claude.json", ".config.json")
 #: A session that does not answer in this time was not seen. It is there for one that hangs.
@@ -267,6 +269,26 @@ def _shell_stops_at(path: Path, name: str) -> int | None:
     return int(found[1]) if found and int(found[1]) < upto else 0
 
 
+class Look:
+    """One look at the running bots: what each one's Claude was started with, held in memory only and only while the
+    look lasts, since each bot's other keys are in it too. Every bot of this installation, or those of one fleet.
+
+    Each session is asked for its process again at the end (``missed``): a bot that restarted meanwhile was not seen.
+    """
+
+    def __init__(self, *scope):
+        self.contexts, self._sessions = _sessions(*scope)
+        self._first = _processes(self._sessions)
+        self.had = {who: process and session_environment.read(process) for who, process in self._first.items()}
+
+    def missed(self) -> dict[tuple[str, str], str | None]:
+        """Each bot looked at, by fleet and bot: None when it was seen, else ``STOPPED`` or ``UNSEEN``."""
+        now = _processes(self._sessions)
+        return {who: None if self.had[who] and now[who] == self._first[who] else
+                STOPPED if session == "absent" and not (now[who] or self._first[who]) else UNSEEN
+                for who, (session, _process) in self._sessions.items()}
+
+
 @dataclass
 class KeyChange:
     """One key at the fleet level: what saving it touches, and then what came of it."""
@@ -410,31 +432,24 @@ class KeyChange:
         restart, or have its stop taken back meanwhile.
 
         The stops come first. One leaves the record only after its session is gone, so a stop that ends
-        between the two is seen as a bot that is not running, never as one that runs on. Each session is asked
-        for its process again at the end: a bot that restarted meanwhile was not seen.
+        between the two is seen as a bot that is not running, never as one that runs on.
         """
         paths, seen = self.context.paths, {}
         self.stopping = frozenset(bot for bot in self.users if _is_stopping(paths.root, paths.bot_runtime(bot)))
-        contexts, sessions = _sessions(paths.root)
-        first = _processes(sessions)
-        # Each bot's other keys are in here too, so nothing but this look has it.
-        had = {who: process and session_environment.read(process) for who, process in first.items()}
+        look = Look(paths.root)
         if self.changed_at is None:
             # A bot with a value of its own says nothing of the one that is saved here.
-            self.old |= {(had.get((self.fleet, bot)) or {}).get(self.name, "") for bot in (*self.bots, *self.blank)} - {""}
+            self.old |= {(look.had.get((self.fleet, bot)) or {}).get(self.name, "") for bot in (*self.bots, *self.blank)} - {""}
         old = self.others
-        self.written, self.unreadable = written_in(start_files(contexts or (self.context,)), old, self.is_key)
-        now = _processes(sessions)
-        for who, (session, _process) in sessions.items():
+        self.written, self.unreadable = written_in(start_files(look.contexts or (self.context,)), old, self.is_key)
+        for who, missed in look.missed().items():
             bot = who[1] if who[0] == self.fleet else None
-            if had[who] and now[who] == first[who]:
-                one = what_it_has(had[who], self.name, self.value, old, self.is_key, self.own_values.get(bot))
-                if self.source.get(bot) == SETTINGS and one.has != OLD:
-                    # Claude puts that file's value over the session's, which so does not show what a connector gets.
-                    one = Seen(OWN if bot in self.own else NONE, one.old_in)
-                seen[who] = one
-            else:
-                seen[who] = Seen(STOPPED if session == "absent" and not (now[who] or first[who]) else UNSEEN)
+            one = Seen(missed) if missed else what_it_has(look.had[who], self.name, self.value, old, self.is_key,
+                                                          self.own_values.get(bot))
+            if not missed and self.source.get(bot) == SETTINGS and one.has != OLD:
+                # Claude puts that file's value over the session's, which so does not show what a connector gets.
+                one = Seen(OWN if bot in self.own else NONE, one.old_in)
+            seen[who] = one
         self.seen = seen
 
     def saw(self, bot: str) -> Seen:
@@ -499,41 +514,27 @@ class KeyChange:
 
     def _report(self) -> None:
         """Record the test's answer. That ends the key's open problem and tells its bots."""
-        missed = []
-
         def deliver(context, bot: str, text: str) -> str:
             if self.works:
                 text += " If your session began before the key was saved, it gets the new one when it next starts."
-            said = key_problems._deliver(context, bot, text)
-            if said.startswith((f"{bot}: failed", f"{bot}: not sent")):
-                missed.append(bot)
-            return said
-
-        def notify(context, check, event: str, text: str) -> str:
-            with redirect_stderr(io.StringIO()):  # its lines are for a job's log, and this is a person's screen
-                said = key_problems._notify(context, check, event, text)
-            if "manager failed" in said or "not sent" in said:
-                missed.append(context.fleet.manager)
-            if "telegram failed" in said:  # and not "unconfigured": then there is no chat to reach
-                missed.append("the Telegram chat")
-            return said
+            return key_problems._deliver(context, bot, text)
 
         again = f"Once the Plane is back, `claudlobby --fleet {self.fleet} host credentials check` records it."
         try:
-            report = key_problems.report(self.context, self.check, notify=notify, deliver=deliver)
+            report = key_problems.report(self.context, self.check, notify=quiet_notify, deliver=deliver, saved=False)
         except Exception as exc:  # noqa: BLE001 - as above
             self.gaps.append(f"The test's answer was not recorded ({type(exc).__name__}). {again}")
             return
         if why := report.record_unusable or report.unrecorded:
             self.gaps.append(f"The test's answer was not recorded: {why}. {again}")
-        if missed:
+        if missed := unreached(report.sent, self.context.fleet.manager):
             self.gaps.append(f"The message about this key did not reach {', '.join(missed)}.")
 
     def is_back(self, bot: str) -> bool:
         return self.restarted.get(bot, "never asked for") is None
 
     def restart_command(self, bot: str) -> str:
-        return f"claudlobby --fleet {self.fleet} bot restart {bot}"
+        return restart_command(self.fleet, bot)
 
     def restart(self, bot: str) -> None:
         """Restart ``bot``, and keep in ``restarted`` what came of it."""
@@ -550,6 +551,31 @@ class KeyChange:
             self.restarted[bot] = None
 
 
+def restart_command(fleet: str, bot: str) -> str:
+    return f"claudlobby --fleet {fleet} bot restart {bot}"
+
+
+def quiet_notify(context, check, event: str, text: str) -> str:
+    """``key_problems._notify`` without its lines for a job's log: this is a person's screen."""
+    with redirect_stderr(io.StringIO()):
+        return key_problems._notify(context, check, event, text)
+
+
+def unreached(sent, manager: str) -> list[str]:
+    """Whom the messages about a key did not reach, by what their carriers said (``key_problems.Report.sent``)."""
+    missed = []
+    for said in sent:
+        who, _, how = said.partition(": ")
+        if who not in (*key_problems.EVENTS, key_problems.UNUSABLE):
+            missed += [who] if how.startswith(("failed", "not sent")) else []
+            continue
+        if "manager failed" in how or "not sent" in how:
+            missed.append(manager)
+        if "telegram failed" in how:  # and not "unconfigured": then there is no chat to reach
+            missed.append("the Telegram chat")
+    return missed
+
+
 def _is_stopping(root: Path, bot_dir: Path) -> bool:
     """Whether a stop is on record for the bot, one that cannot be read included: ``bot restart`` refuses both."""
     try:
@@ -558,14 +584,14 @@ def _is_stopping(root: Path, bot_dir: Path) -> bool:
         return False  # its restart then says why it is refused
 
 
-def _sessions(root: Path) -> tuple[tuple, dict]:
-    """The applied teams of this installation, and each of their bots' sessions with the call that asks for the
-    process in it (``observe_sessions``). Both are empty when that cannot be read."""
+def _sessions(root: Path, fleet: str | None = None) -> tuple[tuple, dict]:
+    """The applied teams of this installation, or ``fleet`` alone, and each of their bots' sessions with the call that
+    asks for the process in it (``observe_sessions``). Both are empty when that cannot be read."""
     from .directory import published_directory
     from .directory_observations import observe_sessions
 
     try:
-        found = published_directory(root)
+        found = published_directory(root, fleet)
         return found.contexts, observe_sessions(found, monotonic() + _LOOK_S)
     except Exception:  # noqa: BLE001 - a session that cannot be seen is one that may run
         return (), {}
@@ -586,15 +612,68 @@ def _told(found: env_tiers.Resolution) -> str | None:
 def _own_line(context, bot: str, name: str, found) -> tuple[str, str, str | None] | None:
     """The line of its own that ``bot`` has for ``name``: which place it is in, that place in words, and its value,
     None when that cannot be told. ``found`` is what the bot resolves it to."""
-    line, settings = None, context.fleet.bots[bot]
-    if found is not None and found.tier == "bot":
-        line = "bot", str(found.path), _told(found)
-    elif found is not None and found.tier in env_tiers.IN_FLEET_YAML:
-        line = found.tier, f"the {env_tiers.place(found.tier, bot, context.paths.fleet_yaml)}", found.value
-    for path in _settings_files(settings, context.fleet, context.paths):
-        if (given := _settings_env(path).get(name)) is not None:
-            line = SETTINGS, str(path), str(given)
-    return line
+    line = next(iter(lines_giving(context, bot, name, found)), None)
+    if line is None or line.level not in OF_A_BOT:
+        return None
+    if line.level == SETTINGS:
+        return SETTINGS, str(line.file), in_settings(context, bot, name)[1]
+    if line.level == "bot":
+        return "bot", str(line.file), _told(found)
+    return line.level, f"the {env_tiers.place(line.level, bot, line.file)}", found.value
+
+
+class Line(NamedTuple):
+    """A line that gives a bot a value for one name: where it is, and whether it is empty. Never the value."""
+
+    level: str
+    #: None for a line of a wider level that does not win.
+    file: Path | None
+    empty: bool
+    #: The bot, for a line that no other one can have.
+    owner: str = ""
+
+
+def lines_giving(context, bot: str, name: str, found) -> list[Line]:
+    """Every line that gives ``bot`` a value for ``name``, the one that wins first: a Claude settings file's, then
+    fleet.yaml's, then those of its levels. ``found`` is what the bot resolves the last two to."""
+    paths = context.paths
+    lines = [Line(SETTINGS, path, not given) for path, given in _in_settings(context, bot, name)]
+    if found is None:
+        return lines
+    own = {**dict.fromkeys(env_tiers.IN_FLEET_YAML, paths.fleet_yaml), "bot": paths.bot_runtime(bot) / ".env"}
+    for level, has_value in reversed(found.assignments or ((found.tier, bool(found.value)),)):
+        if level == "root" and lines and lines[-1].level == "fleet" and paths.fleet_config_dir == paths.root:
+            continue  # a fleet in the installation's own folder has one file for both
+        file = found.path if level == found.tier and found.path else own.get(level)
+        lines.append(Line(level, file, not has_value, bot if level in own else ""))
+    return lines
+
+
+def _in_settings(context, bot: str, name: str) -> list[tuple[Path, str]]:
+    """The Claude settings files that give ``bot`` a value for ``name``, the one that wins first, each with that."""
+    files = _settings_files(context.fleet.bots[bot], context.fleet, context.paths)
+    return [(path, str(given)) for path in reversed(files) if (given := _settings_env(path).get(name)) is not None]
+
+
+def in_settings(context, bot: str, name: str) -> tuple[Path, str] | None:
+    """The Claude settings file that gives ``bot`` a value for ``name``, the one that wins, and that value."""
+    return next(iter(_in_settings(context, bot, name)), None)
+
+
+def bots_using(plan, name: str, done: str, besides=()) -> list[str]:
+    """The bots that use ``name``, by a ``FleetPlan``. A name that none uses is refused, without being repeated since
+    it may be a value typed in the wrong place; ``done`` is what so was not done. The refusal names the keys that they
+    do use, with those of ``besides``."""
+    reads = plan.reads
+    if users := [bot for bot in sorted(reads) if name in reads[bot]]:
+        return users
+    known = sorted({need.name for needs in plan.needs.values() for need in needs}.union(besides))
+    unread = sorted({tool for needs in plan.needs.values() for tool in getattr(needs, "unread", {})})
+    raise CommandFailure(
+        "not_found", f"no bot of {plan.fleet.name} reads a key by that name, so nothing was {done}",
+        hint=(f"its bots read {', '.join(known) or 'no key'}. A connector just added to fleet.yaml counts "
+              "once that is applied with claudlobby host update apply")
+        + (f". Which keys these tools read cannot be told: {', '.join(unread)}" if unread else ""))
 
 
 def begin_set(*, root: Path, fleet: str | None, name: str) -> KeyChange:
@@ -613,17 +692,8 @@ def begin_set(*, root: Path, fleet: str | None, name: str) -> KeyChange:
     for bot, (needs, _values) in declared.items():
         for why in getattr(needs, "unread", {}).values():
             raise DeclarationsUnreadable(bot, ValueError(why))
-    reads: dict[str, set[str]] = {bot: {need.name for need in needs} for bot, (needs, _values) in declared.items()}
-    targets = plan_fleet(paths, config, declared=declared).targets
-    for target in targets:
-        reads[target.bot].update(target.reads)
-    users = [bot for bot in sorted(reads) if name in reads[bot]]
-    if not users:
-        known = sorted({need.name for needs, _values in declared.values() for need in needs})
-        raise CommandFailure(
-            "not_found", f"no bot of {config.name} reads a key by that name, so nothing was changed",
-            hint=(f"its bots read {', '.join(known) or 'no key'}. A connector just added to fleet.yaml counts "
-                  "once that is applied with claudlobby host update apply"))
+    plan = plan_fleet(paths, config, declared=declared)
+    targets, reads, users = plan.targets, plan.reads, bots_using(plan, name, "changed")
     for target in targets:
         if target.service == "telegram":  # its token goes to the channel by that name, which is none to save it under
             reads[target.bot].add(TELEGRAM_PLUGIN_TOKEN_VAR)
@@ -671,11 +741,19 @@ def _unread(path: Path, name: str, stops: int, other: str) -> CommandFailure:
     the bot would run with the other level's value while every check reads this one. With no such
     value, the first reading stands and nothing is wrong.
     """
-    what = (f"line {stops} of {path} stops a bot's shell from reading the lines below it" if stops else
-            f"something in {path}, above the line for {name}, has no end, such as an if or a brace, and stops a bot's "
-            "shell from reading that line")
+    what, repair = stopped_shell(path, name, stops)
     return CommandFailure(
         "conflict", f"{what}, so the bots would run with the {other} level's {name}, not the one saved here; "
-                    "nothing was changed",
-        hint="put single quotes around the value on that line, or delete the line, then run the command again" if stops
-        else "end it, or delete it, then run the command again")
+                    "nothing was changed", hint=f"{repair}; then run the command again")
+
+
+def stopped_shell(path: Path, name: str, stops: int) -> tuple[str, str]:
+    """What ``_shell_stops_at`` found, in words, and what repairs it. An empty line below it takes nothing away until a
+    shell reaches it, so whatever key that is for, it goes first."""
+    first = "first delete each line below {} that has a name and no value, unless that is meant to take the key away; then "
+    if stops:
+        return (f"line {stops} of {path} stops a bot's shell from reading the lines below it",
+                first.format(f"line {stops}") + f"put single quotes around the value on line {stops}, or delete line {stops} "
+                "if no bot needs it")
+    return (f"something in {path}, above the line for {name}, has no end, such as an if or a brace, and stops a bot's "
+            "shell from reading that line", first.format("it") + "end it, or delete it")

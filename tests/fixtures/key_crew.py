@@ -1,15 +1,18 @@
 """A fleet whose keys `connector keys` can change (#3401): real level files, the real level resolver
 and a real Plane under one temporary folder, with the fake provider of ``fake_provider`` in place of
-the real ones. Replaced: the applied configuration's scope, the native sessions with what each one's
-Claude has, the restart, and the carriers of messages. Every key is made up.
+the real ones. Replaced: the applied configuration's scope and its admission, the native sessions with what
+each one's Claude has, the restart, and the carriers of messages. Every key is made up.
 
 Run as a program, it runs one command line in this process, so a test can hold its terminal.
 """
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from copy import copy
 from functools import partial
+from importlib import import_module
+from inspect import signature
 from itertools import count
 import json
 import os
@@ -32,6 +35,19 @@ KEY = "LINEAR_API_KEY"
 OLD_KEY = "lin-made-up-old-key-0001"
 NEW_KEY = "lin-made-up-new-key-7q9z"
 BEFORE = f"# keys\nOTHER=kept  # a comment\n{key_line(KEY, OLD_KEY)}\nLAST=1\n"
+
+
+def like(target: str, fake):
+    """``fake`` for the function at ``target``, which refuses each call that the real one does not take."""
+    module, _, name = target.rpartition(".")
+    takes = signature(getattr(import_module(module), name))
+
+    def stands_in(*given, **named):
+        takes.bind(*given, **named)
+        return fake(*given, **named)
+
+    stands_in.__signature__ = takes  # for another one that is made like this
+    return stands_in
 
 
 class Crew:
@@ -58,22 +74,36 @@ class Crew:
         self.slow_restart = folder / "slow-restart"
         self.refuses: dict[str, Exception] = {}
         self.told: list[tuple[str, str]] = []
+        self.gh = None                                     # this computer's gh, which signs in to GitHub
 
-        provider = SimpleNamespace(base=base)
-        patch("claudlobby.credentials.declared_by_bot", lambda name, *_a, **_k: list(self.needs[name]))
-        patch("claudlobby.connector_changes.resolve_operation_scope",
-              lambda **_k: (self.contexts[0], None))
-        patch("claudlobby.connector_changes.plan_fleet", partial(
-            key_checks.plan_fleet, endpoints=endpoints(provider), table=table(provider), gh=None))
-        patch("claudlobby.connector_changes._sessions", lambda *_a: (tuple(self.contexts), {
+        provider, real_plan = SimpleNamespace(base=base), key_checks.plan_fleet
+
+        def stand_in(target: str, fake) -> None:
+            patch(target, like(target, fake))
+
+        def plan(paths, fleet, **more):
+            return real_plan(paths, fleet, endpoints=endpoints(provider), table=table(provider), gh=self.gh, **more)
+
+        stand_in("claudlobby.credentials.declared_by_bot", lambda name, *_a, **_k: copy(self.needs[name]))
+        for module in ("connector_changes", "key_listing", "credential_check"):
+            stand_in(f"claudlobby.{module}.resolve_operation_scope", lambda **_k: (self.contexts[0], None))
+        for module in ("connector_changes", "key_listing", "key_checks"):
+            stand_in(f"claudlobby.{module}.plan_fleet", plan)
+        stand_in("claudlobby.credential_check.mutation_admission", lambda *_a, **_k: nullcontext(SimpleNamespace(
+            snapshot={"fleets": {}}, release_id="r-made-up")))
+        for done in ("bound_runtime_release", "native_environment", "_source_changed"):
+            stand_in(f"claudlobby.credential_check.{done}", lambda *_a, **_k: None)
+        stand_in("claudlobby.credential_check.runtime_release_id", lambda _release: "r-made-up")
+        stand_in("claudlobby.credential_check.runtime_provenance", lambda _release: {})
+        stand_in("claudlobby.connector_changes._sessions", lambda *_a: (tuple(self.contexts), {
             who: (session, partial(self.process.get, who)) for who, session in self.sessions.items()}))
-        patch("claudlobby.connector_changes.managed_settings_path", lambda: self.home / "managed-settings.json")
-        patch("claudlobby.session_environment.read", lambda process: self.variables.get(process))
-        patch("claudlobby.bot_operations.set_bot_running", self._restart)
-        patch("claudlobby.key_problems._deliver", lambda _c, name, text: self.told.append((name, text)) or name)
-        patch("claudlobby.key_problems._notify", lambda _c, _f, event, text: self.told.append((event, text)) or event)
-        patch("claudlobby.commands.operator_context.require_operator_context", lambda *_a, **_k: None)
-        patch("claudlobby.context.get_resources", lambda: self.paths.package)
+        stand_in("claudlobby.connector_changes.managed_settings_path", lambda: self.home / "managed-settings.json")
+        stand_in("claudlobby.session_environment.read", lambda process: self.variables.get(process))
+        stand_in("claudlobby.bot_operations.set_bot_running", self._restart)
+        stand_in("claudlobby.key_problems._deliver", lambda _c, name, text: self.told.append((name, text)) or name)
+        stand_in("claudlobby.key_problems._notify", lambda _c, _f, event, text: self.told.append((event, text)) or event)
+        stand_in("claudlobby.commands.operator_context.require_operator_context", lambda *_a, **_k: None)
+        stand_in("claudlobby.context.get_resources", lambda: self.paths.package)
         if not self.level.exists():
             self.level.write_text(BEFORE)
         for name in self.needs:
@@ -167,8 +197,6 @@ def scripted(answers, seen: list[str]):
 
 
 def _set(target: str, value) -> None:
-    from importlib import import_module
-
     module, _, name = target.rpartition(".")
     setattr(import_module(module), name, value)
 

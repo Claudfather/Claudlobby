@@ -1,13 +1,13 @@
 # Supported-platform testing
 
 The default suite runs on three GitHub-hosted platforms: Ubuntu with Python
-3.10 (the declared Python minimum) on every pull request and in main's full runs, as
-`supported (ubuntu-latest, py3.10)`; macOS with Python 3.11 on ready PRs with
-changes outside the docs-only paths, on PRs with the `macos-on-draft` label,
-and on main in every full run and every night,
-as `supported (macos-latest, py3.11)`
-([PR rules](test-suite.md)); and Ubuntu with
-Python 3.11 as `pytest`, on main only, in every full run and every night (#1945). Each supported
+3.10 (the declared Python minimum) on every pull request, in main's Linux runs and in release runs, as
+`supported (ubuntu-latest, py3.10)`, where a change to documents alone runs only [their tests](test-suite.md); macOS with Python 3.11 on PRs with the
+`macos-on-draft` label and in release runs, of which the nightly is one,
+as `supported (macos-latest, py3.11)`; and Ubuntu with
+Python 3.11 as `pytest`, on main only, in its Linux runs and in release runs (#1945). Any other ready PR runs only
+the macOS tests of what it changes, as `changed tests (macos-latest, py3.11)`
+([what that proves](test-suite.md)). Each supported
 platform's suite runs in shards (six on Linux, each running four tests at a time, and two on macOS, each running three),
 behind a gate job that carries its check name ([test-suite.md](test-suite.md)).
 These platforms do not expand our support promise.
@@ -58,12 +58,11 @@ operator approval. On a pull request `pytest` is skipped (it runs on
 main), and each `supported` name is a gate job over its platform's shards: a
 rule that requires a check names the gate, never a shard. When the macOS
 lane skips, or its run is cancelled before the shards finish, its gate appears under `matrix.macos-ci-not-selected`. A required check
-reads a skipped job as met, and a run creates its gate job only once its
-shards have finished: a skipped result under the gate's own name would stand
-on the commit for the whole macOS run after a draft is marked ready. Under
-another name, a rule that requires `supported (macos-latest, py3.11)` waits
-until a run that ran macOS has judged the commit. A rule that requires that
-name on every PR would also require macOS on a docs-only PR. Removing a lane later
+reads a skipped job as met: a skipped result under the gate's own name would say that the
+whole suite passed on macOS. The gate of a PR's own macOS job works the same way and shows as
+`matrix.macos-changes-not-run` on a draft. No rule for every
+PR can require either name: a labeled PR gets the whole suite's, and any other PR gets `changed tests
+(macos-latest, py3.11)`, which also reports when no macOS job is needed. Removing a lane later
 requires updating its required-check rule together with the workflow so a
 nonexistent check does not block every merge.
 

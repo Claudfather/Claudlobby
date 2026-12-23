@@ -58,7 +58,7 @@ def computer_signed_out(root: Path, bot_dirs) -> dict | None:
     def on_it(bot_dir):
         return not any(_signs_in(folder, own=folder != root and folder != Path.home()) for folder in _settings(bot_dir))
     refused = [(bot_dir, found) for bot_dir in bots if (found := signed_out(bot_dir)) is not None
-               and saved < _refused_session(bot_dir) and on_it(bot_dir)]
+               and _began_after(bot_dir, saved) and on_it(bot_dir)]
     answered = max((_time(bot_dir / "data/.last-tool-call") for bot_dir in bots if refused
                     # a settings file saved since it started may have held the sign-in it still runs on
                     and max(saved, *(_time(folder / ".env") for folder in _settings(bot_dir)))
@@ -111,6 +111,25 @@ def _refused_session(bot_dir: Path) -> int:
         return 0
     started = _time(bot_dir / "data/.spawn")
     return started if started < _time(bot_dir / "data" / RECORD_NAME) else 0
+
+
+def _began_after(bot_dir: Path, saved: int) -> bool:
+    """Whether the session Claude refused last started after a file was ``saved``. False too when its start is not known."""
+    return saved < _refused_session(bot_dir)
+
+
+def refused_session(bot_dir: Path, besides=()) -> tuple[bool, list[Path] | None]:
+    """The session Claude refused last, for a reader who knows what the bot's sign-in is now: whether it is the bot's
+    newest one, and each file saved since it started that can have given it another sign-in, the newest first: the
+    ``.env`` files the bot starts from, and those ``besides``. None for a session whose start is not known. A file that
+    was deleted since cannot be seen here."""
+    bot_dir = Path(bot_dir).absolute()
+    started = _refused_session(bot_dir)
+    if not started:
+        return False, None
+    files = {folder / ".env" for folder in _settings(bot_dir)}.union(besides)
+    return started == _time(bot_dir / "data/.spawn"), sorted(
+        (path for path in files if not _began_after(bot_dir, _time(path))), key=lambda path: (-_time(path), path))
 
 
 def signed_out(bot_dir: Path) -> dict | None:

@@ -1,6 +1,7 @@
 """Bounded session and heartbeat observations on disposable installations."""
 
 from datetime import datetime, timedelta, timezone
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -11,11 +12,14 @@ from unittest.mock import Mock
 import pytest
 
 from claudlobby import directory_observations as directory, stop_record
+from claudlobby.__main__ import main as cli
 from claudlobby.active_config import load_active_context
 from claudlobby.paths import Paths
 from claudlobby.plane.db import db_file
 from claudlobby.supervision_inventory import Adapter, InventoryError
 from tests.fixtures.current_runtime import current_runtime, tmp_path  # noqa: F401
+from tests.fixtures.fake_provider import endpoints, fake, table  # noqa: F401 - one is a fixture
+from tests.test_session_key import claude, start  # noqa: F401 - fixtures
 from tests.test_status import _land_heartbeats
 
 
@@ -134,6 +138,94 @@ def test_a_key_change_gets_every_teams_sessions_and_asks_for_their_processes_eac
     assert process() == 0
     selected.check.side_effect = ValueError("generation changed")
     assert connector_changes._sessions(root) == ((), {})
+
+
+LINEAR, OLD_KEY, NEW_KEY = "LINEAR_API_KEY", "lin-made-up-old-key-0001", "lin-made-up-new-key-7q9z"
+
+
+@pytest.fixture
+def sessions(published, monkeypatch, claude, start):  # noqa: F811
+    """A Claude for each bot, started with the variables given: real processes of this test's own, and nothing but the
+    supervisor's adapter replaced, which is asked for each bot's session and the process in it."""
+    from claudlobby import connector_changes
+
+    root, _, native = published
+    processes = {}
+
+    def session_process(_self, bot_dir: Path, label: str, tmpdir: str) -> int | None:
+        assert label == f"com.example.{bot_dir.name}" and Path(tmpdir).is_absolute()
+        return processes.get(bot_dir.name)
+
+    monkeypatch.setattr(Adapter, "session_process", session_process)
+    monkeypatch.setattr(connector_changes, "_LOOK_S", directory.LOCAL_SECONDS)
+    (root / ".env").write_text(f"{LINEAR}={NEW_KEY}\n")
+
+    def begins(bot, **variables):
+        native.observations[bot] = "ready"
+        processes[bot] = start(claude, "-c", "input()", **variables).pid
+    return root, begins
+
+
+NEEDS_A_KEY = pytest.mark.parametrize("current_runtime", [{"worker": "testing], mcp: [linear"}], indirect=True)
+
+
+@NEEDS_A_KEY
+def test_the_listed_keys_are_looked_for_in_the_sessions_of_an_installation(sessions, capsys):
+    root, begins = sessions
+
+    def worker() -> tuple:
+        assert cli(["--root", str(root), "--fleet", "example", "connector", "keys", "list", "--json"]) == 0
+        row, = [row for row in json.loads(capsys.readouterr().out)["data"]["keys"] if row["key"] == LINEAR]
+        assert (row["level"], row["file"]) == ("fleet", str(root / ".env"))
+        bot, = row["bots"]
+        return bot["bot"], bot["runs_with"], bot["restart"]
+
+    assert worker() == ("worker", "not_running", None)
+    begins("worker", **{LINEAR: NEW_KEY})
+    assert worker() == ("worker", "current", None)
+    begins("worker", **{LINEAR: OLD_KEY})
+    assert worker() == ("worker", "another", "claudlobby --fleet example bot restart worker")
+    begins("worker")
+    assert worker()[1] == "none"
+
+
+@NEEDS_A_KEY
+def test_a_key_change_looks_for_the_key_in_the_sessions_of_an_installation(sessions):
+    from claudlobby.connector_changes import NEW, OLD, begin_set
+
+    root, begins = sessions
+    begins("worker", **{LINEAR: OLD_KEY})
+    begins("manager", OTHER=OLD_KEY)
+    (root / ".env").write_text(f"{LINEAR}={OLD_KEY}\n")
+    change = begin_set(root=root, fleet="example", name=LINEAR)
+    change.value = NEW_KEY
+    change.look()
+    assert (change.saw("worker").has, change.saw("worker").old_in, change.late("worker")) == (OLD, (LINEAR,), True)
+    assert change.saw("manager").old_in == ("OTHER",)  # a bot that does not use it is looked at too
+    begins("worker", **{LINEAR: NEW_KEY})
+    change.look()
+    assert (change.saw("worker").has, change.late("worker")) == (NEW, False)
+
+
+@NEEDS_A_KEY
+def test_a_key_of_an_installation_is_tested_and_the_answer_recorded(sessions, fake, monkeypatch, capsys):  # noqa: F811
+    """Only the address of the provider is another one."""
+    from claudlobby import key_checks
+
+    root, _ = sessions
+    plan = key_checks.plan_fleet
+
+    def asks_the_fake(paths, fleet, *, declared=None):
+        return plan(paths, fleet, endpoints=endpoints(fake), table=table(fake), gh=None, declared=declared)
+
+    monkeypatch.setattr(key_checks, "plan_fleet", asks_the_fake)
+    fake.on("GET", "/linear/viewer", body={"ok": True})
+    here = ["--root", str(root), "--fleet", "example", "connector", "keys"]
+    assert cli([*here, "list", "--bot", "worker"]) == 0 and "never tested" in capsys.readouterr().out
+    assert cli([*here, "test", LINEAR]) == 0
+    assert capsys.readouterr().out == f"{LINEAR}\n  From       the team\n  Test       works\n  Used by    worker\n"
+    assert [seen.headers["authorization"] for seen in fake.seen] == [NEW_KEY]
+    assert cli([*here, "list", "--bot", "worker"]) == 0 and "  Last test  works (" in capsys.readouterr().out
 
 
 def test_stopped_socket_needs_quiet_proof_and_changed_generation_refuses(published):
