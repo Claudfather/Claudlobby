@@ -1163,8 +1163,8 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
                                             if candidates or cursor else None)
             except TaskStateError as exc:  # one team's: its tasks come as unresolved, and an issue names it
                 unreadable[uid] = exc
-        if unreadable and not snapshots:
-            raise next(iter(unreadable.values()))
+        if unreadable and (fleet is not None or unreadable.keys() == fleet_names.keys()):
+            raise next(iter(unreadable.values()))  # the one team asked for, or every team there is
         escalations = {item.task_id: item for snapshot in snapshots.values()
                        for item in task_escalations_from_snapshot(snapshot).items}
         tasks = [task for snapshot in snapshots.values() for task in snapshot.tasks
