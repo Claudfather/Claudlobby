@@ -50,7 +50,7 @@ def _command(root, action, dialogue, *, args=(), bootstrap=None, on_prompt=None)
                     prompt, answer = pending.pop(0)
                     if on_prompt is not None:
                         on_prompt(prompt)
-                    os.write(fd, (answer + "\n").encode())
+                    os.write(fd, (answer + "\n").encode(errors="surrogateescape"))
             done, status_value = os.waitpid(pid, os.WNOHANG)
             if done:
                 status = status_value

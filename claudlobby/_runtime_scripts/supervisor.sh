@@ -624,6 +624,10 @@ svc_refused() {
     [ -f "$1/data/.signed-out" ] && [ ! "$1/data/.last-tool-call" -nt "$1/data/.signed-out" ]
 }
 
+# What Claude Code counts under the box while a command or a helper runs in the
+# background ("1 shell", "2 background tasks").
+_SVC_BACKGROUND_RE='(^|[^0-9])[0-9]+ ((background )?(shell|agent|task|monitor|command)s?|[a-z]+ still running)([^a-z]|$)'
+
 # svc_refused_box_empty <bot_dir> <pane_text>
 # Is a bot Claude refused at an empty box, with nothing running? Its box holds a
 # hint ("Once fixed, send a message"), not the bare prompt pane_is_idle looks
@@ -636,19 +640,118 @@ svc_refused() {
 # pane helpers, so load that first.
 svc_refused_box_empty() {
     local data="$1/data" text="$2" region
-    local running='(^|[^0-9])[0-9]+ ((background )?(shell|agent|task|monitor|command)s?|[a-z]+ still running)([^a-z]|$)'
     svc_refused "$1" && [ -f "$data/.turn-ended" ] && [ ! -e "$data/.turn-open" ] || return 1
     _pane_utf8_locale || return 1
     local -x LC_ALL="$_PANE_UTF8_LOCALE"
     region=$(pane_input_region "$text")
     [ -n "$region" ] || return 1
     if pane_is_busy "$text" || pane_is_menu "$text" || pane_is_held "$text" || pane_box_end_held "$text"; then return 1; fi
-    if [[ "$text" == *'Press up to edit queued messages'* ]] || [[ "$region" =~ $running ]] \
+    if [[ "$text" == *'Press up to edit queued messages'* ]] || [[ "$region" =~ $_SVC_BACKGROUND_RE ]] \
         || [[ "$region" =~ '· '[0-9]+' '[a-z] ]]; then
         return 1
     fi
     grep -qE '^[[:space:]]*─' <<<"$(sed -n 2p <<<"$region")" || return 1
     grep -qE '^[[:space:]]*(❯|>)' <<<"$region"
+}
+
+# svc_stop_look <bot_dir> <label> <tmpdir>
+# The look a stop takes before it stops a bot that may be in the middle of a step
+# (claudlobby/bot_stop.py). Prints `none` when nothing is running, or the one thing
+# the stop waits for: step, queued_message, background_command (then a tab and the
+# program's name, when one is known), compaction, unsent_message, unreadable_screen.
+#
+# The turn marks decide, and the screen can only add a reason to wait: a hint in the
+# box, a menu, a refused sign-in and a usage limit are all bots doing nothing, and a
+# stop that insisted on an idle screen would wait on them for ever. A session that is
+# gone runs nothing, whatever its marks say.
+#
+# The stop is on record before this runs, and every Claudlobby sender checks for it
+# under the pane's send lock (lib-common.sh), so once this has held that lock, no
+# message of ours can start a turn behind it.
+svc_stop_look() (
+    local bot_dir="$1" expected="$2" tmpdir="$3" session said ended settle wait out rc=0
+    case "$bot_dir:$tmpdir" in /*:/*) ;; *) return 3 ;; esac
+    case "$expected" in ''|*[!a-zA-Z0-9_.-]*) return 3 ;; esac
+    export TMUX_TMPDIR="$tmpdir"
+    . "$_SUPERVISOR_LIB_DIR/lib-common.sh" || return 3
+    [ "$(tmux_socket_for_bot "$bot_dir")" = "$expected" ] || return 3
+    session=$(tmux_session_name "$bot_dir") || return 3
+    if ! said=$(bot_tmux "$expected" has-session -t "=$session" 2>&1); then
+        case "$said" in
+            *'no server running'*|*"can't find session"*|*'No such file or directory'*) printf 'none\n' ;;
+            *) printf 'unreadable_screen\n' ;;
+        esac
+        return 0
+    fi
+    # Between a turn's end and the start of one queued behind it there can be a moment
+    # with no mark: let it pass, as compact_tick does. A bot that never had a turn, or
+    # whose mark is in the future, waits for nothing.
+    settle="${COMPACT_TURN_SETTLE_S:-10}"
+    case "$settle" in ''|*[!0-9]*) settle=10 ;; esac
+    ended=$(stat_mtime "$bot_dir/data/.turn-ended" 2>/dev/null) || ended=0
+    wait=$(( ended + settle - $(date +%s) ))
+    if [ "$wait" -gt 0 ] && [ "$wait" -le "$settle" ] && [ ! -e "$bot_dir/data/.turn-open" ]; then
+        sleep "$wait"
+    fi
+    out=$(_pane_with_send_lock look 5 "$expected" "$session" _svc_stop_look_locked "$bot_dir" "$expected" "$session") || rc=$?
+    case "$rc" in
+        0) printf '%s\n' "$out" ;;
+        75) printf 'unsent_message\n' ;; # a sender is typing into the box now
+        *) return 3 ;;
+    esac
+)
+
+_svc_stop_look_locked() {
+    local bot_dir="$1" socket="$2" session="$3" frame region fleet pid
+    fleet=$(bot_conf_get "$bot_dir" FLEET_NAME "${FLEET_NAME:-}")
+    if compaction_lease_left "$fleet" "$session" >/dev/null 2>&1; then printf 'compaction'; return 0; fi
+    if [ -e "$bot_dir/data/.turn-open" ]; then printf 'step'; return 0; fi
+    frame=$(pane_capture "$socket" "=$session:" 2>/dev/null) || frame=""
+    if [ -z "${frame//[[:space:]]/}" ]; then printf 'unreadable_screen'; return 0; fi
+    if LC_ALL=C grep -qE $'^([\xc2-\xdf][\x80-\xbf]|[\xe0-\xef][\x80-\xbf]{2}|[\xf0-\xf4][\x80-\xbf]{3}) +Compacting conversation' <<<"$frame"; then
+        printf 'compaction'; return 0
+    fi
+    # The second test is an activity line of several words, as a task's own name gives
+    # it, told from an answer by its elapsed time.
+    if pane_is_busy "$frame" || LC_ALL=C grep -qE $'^[\xc2-\xf4][\x80-\xbf]+ +[^ ].*\xe2\x80\xa6 \\((running |[0-9]+[hms])' <<<"$frame"; then
+        printf 'step'; return 0
+    fi
+    region=$(pane_input_region "$frame")
+    case "${region%%$'\n'*}" in
+        *'Press up to edit queued messages'*) printf 'queued_message'; return 0 ;;
+    esac
+    if pane_is_held "$frame" || pane_box_end_held "$frame"; then printf 'unsent_message'; return 0; fi
+    # Under the box only: a hint in it may count tasks too.
+    case "$region" in *$'\n'*) region="${region#*$'\n'}" ;; *) region="" ;; esac
+    if [[ "$region" =~ $_SVC_BACKGROUND_RE ]]; then
+        pid=$(bot_tmux "$socket" list-panes -t "=$session:" -F '#{pane_pid}' 2>/dev/null) || pid=""
+        printf 'background_command\t%s' "$(svc_background_name "$pid")"
+        return 0
+    fi
+    printf 'none'
+}
+
+# svc_background_name <pane_pid>
+# The name of the program a bot left running in the background, or nothing when that
+# is not one name. Claude Code runs a command in a shell that loads its own snapshot
+# file; the program is that shell's child. Only the name is printed, never the
+# arguments, which can hold a secret: some programs put them in their title, so it is
+# the first word. A path with a space in it may be a folder name or a path and its
+# arguments: nobody can tell, so that program has no name.
+svc_background_name() {
+    case "$1" in ''|*[!0-9]*) return 0 ;; esac
+    { ps -axwwo pid=,ppid=,args= && echo '--' && ps -axo pid=,comm=; } 2>/dev/null | LC_ALL=C awk -v root="$1" '
+        $0 == "--" { names = 1; next }
+        !names { up[$1] = $2; if (index($0, "/shell-snapshots/")) shell[$1] = 1; next }
+        { pid = $1; sub(/^ *[0-9]+ +/, ""); sub(/ +$/, ""); if (/^\/.* /) $0 = ""; sub(/ .*/, ""); sub(/^.*\//, ""); name[pid] = $0 }
+        END {
+            for (pid in up) {
+                if (!(up[pid] in shell) || pid in shell) continue
+                for (at = pid; at in up && at != root && at > 1; at = up[at]) ;
+                if (at == root && name[pid] ~ /^[A-Za-z0-9._+-]+$/ && length(name[pid]) <= 64 && !seen[name[pid]]++) { n++; one = name[pid] }
+            }
+            if (n == 1) printf "%s", one
+        }' || true
 }
 
 # Exact native-session generation; hooks additionally prove their nearest
@@ -1454,7 +1557,7 @@ svc_activation_bot_fence() (
 svc_activation_bot_ready() (
     export CLAUDLOBBY_ROOT="$1"
     local bot_dir="$2" ceiling="$3" token="$4" tmpdir="${5:-}" declared_tmpdir socket session outcome=channel handle
-    local started="$SECONDS" confirmation cli
+    local started="$SECONDS" confirmation cli status
     case "$bot_dir:$tmpdir" in /*:/*) ;; *) return 3 ;; esac
     case "$ceiling" in ''|*[!0-9]*) return 3 ;; esac
     [ -n "$token" ] || return 3
@@ -1468,7 +1571,12 @@ svc_activation_bot_ready() (
     elif bot_expects_no_token "$bot_dir"; then
         outcome=expected_no_token
     fi
-    wait_bridge_ready "$bot_dir" "$ceiling" "$token" "$outcome" || return $?
+    wait_bridge_ready "$bot_dir" "$ceiling" "$token" "$outcome" || {
+        status=$?
+        # Answered, and not ready: the caller names the missing token to the person.
+        [ "$WAIT_BRIDGE_READY_OUTCOME" != no_token ] || { printf 'no-token\n'; return 0; }
+        return "$status"
+    }
     socket=$(tmux_socket_for_bot "$bot_dir") || return 3
     [ -n "$socket" ] || return 3
     session=$(tmux_session_name "$bot_dir") || return 3

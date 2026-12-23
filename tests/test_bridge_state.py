@@ -199,6 +199,20 @@ def test_no_token_when_token_absent_everywhere(tmp_path, monkeypatch):
     assert _bridge_state(bot, tmp_path) == ("no_token", 1)
 
 
+def test_a_token_of_the_caller_is_not_the_bots(tmp_path, monkeypatch):
+    sd = tmp_path / "state"
+    sd.mkdir()
+    (tmp_path / "other").mkdir()
+    (tmp_path / "other" / ".env").write_text("TELEGRAM_BOT_TOKEN=x\n")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "x")
+    monkeypatch.setenv("TELEGRAM_STATE_DIR", str(tmp_path / "other"))
+    bot = tmp_path / "bots" / "b1"
+    for state_dir in (sd, None):
+        for token_env in ("B1_TG_TOKEN", "TELEGRAM_BOT_TOKEN", None):
+            _write_bot_conf(bot, handle="b1", state_dir=state_dir, token_env=token_env)
+            assert _bridge_state(bot, tmp_path) == ("no_token", 1)
+
+
 def test_c1_token_in_env_not_bot_conf_reads_no_bridge(tmp_path):
     """C1 (critical): token VALUE only in the bot .env. bridge_state must
     source_env_tiered → token resolves → NOT no_token. Bridge is down (no
@@ -264,6 +278,48 @@ def test_up_when_claude_is_grandparent_via_bun_shim(tmp_path, force_os):
         out, rc = _bridge_state(bot, tmp_path, force_os=force_os)
         assert out == "up", f"got {out!r}"
         assert rc == 0
+    finally:
+        _kill_tree(proc)
+
+
+def _token_in_the_channel_folder(sd, bot):
+    sd.mkdir()
+    (sd / ".env").write_text("TELEGRAM_BOT_TOKEN=x\n")
+
+
+def _token_under_the_plugins_own_name(sd, bot):
+    (bot / ".env").write_text("TELEGRAM_BOT_TOKEN=x\n")
+
+
+PLUGINS_OWN_TOKEN = [_token_in_the_channel_folder, _token_under_the_plugins_own_name]
+
+
+@pytest.mark.parametrize("token_env", ["TELEGRAM_BOT_TOKEN", "B1_TG_TOKEN", None])
+@pytest.mark.parametrize("place", PLUGINS_OWN_TOKEN)
+def test_a_token_the_plugin_finds_itself_is_not_no_token(tmp_path, token_env, place):
+    """What the next test asks of a live bridge on Linux, asked on every host without one:
+    the bot is down, and not for want of a token."""
+    sd = tmp_path / "state"
+    bot = tmp_path / "bots" / "b1"
+    _write_bot_conf(bot, handle="b1", state_dir=sd, token_env=token_env)
+    place(sd, bot)
+    assert _bridge_state(bot, tmp_path) == ("no_bridge", 1)
+
+
+@requires_proc
+@both_os_branches
+@pytest.mark.parametrize("token_env", ["TELEGRAM_BOT_TOKEN", "B1_TG_TOKEN", None])
+@pytest.mark.parametrize("place", PLUGINS_OWN_TOKEN)
+def test_up_when_the_plugin_found_its_token_itself(tmp_path, force_os, token_env, place):
+    """start-bot.sh leaves these two places to the plugin: a bot whose token is only
+    there works, and must not read no_token."""
+    sd = tmp_path / "state"
+    bot = tmp_path / "bots" / "b1"
+    _write_bot_conf(bot, handle="b1", state_dir=sd, token_env=token_env)
+    place(sd, bot)
+    proc = _spawn_bridge(_fake_bins(tmp_path), sd)
+    try:
+        assert _bridge_state(bot, tmp_path, force_os=force_os) == ("up", 0)
     finally:
         _kill_tree(proc)
 

@@ -496,6 +496,17 @@ def _preserved_mask_quiet(row, adapter):
 _PAUSED = "paused, runtime mask preserved; installed publication withheld"
 
 
+def _bot_runs(adapter, row, installed, key):
+    """Does this bot run with a ready session, and what was read."""
+    state = _native(adapter, row, "svc_inventory_state", installed, key)
+    # launchd's job ends once it has launched the session, which lives on.
+    if state.split()[1:] != ["loaded", "active"] and not (
+            row["manager"] == "Darwin" and state == "unchanged loaded inactive"):
+        return False, state
+    session = _native(adapter, row, "svc_bot_session_observe", *row["bot_binding"], installed, key)
+    return session == "ready", f"{state}, session {session}"
+
+
 def _paused_bot_decided(store, key, adapter):
     """A bot this update left paused is a health error until someone decides (#2699).
 
@@ -514,10 +525,7 @@ def _paused_bot_decided(store, key, adapter):
         installed = row["preserved_mask"]["installed_path"]
         running = False
         try:
-            state = _native(adapter, row, "svc_inventory_state", installed, key)
-            if state.split()[1:] == ["loaded", "active"]:
-                session = _native(adapter, row, "svc_bot_session_observe", *row["bot_binding"], installed, key)
-                running, state = session == "ready", f"{state}, session {session}"
+            running, state = _bot_runs(adapter, row, installed, key)
         except RuntimeEvidenceError as exc:
             state = f"unreadable, {exc}"
         if not running:
@@ -700,8 +708,37 @@ def quiesce_consumer(store, key, adapter):
     return progress
 
 
+#: The outcome of a bot that was asked to stop, and that somebody started before the restore ended.
+STARTED_SINCE = "started again since"
+
+
 def restore_consumer(store, key, adapter, current_snapshot):
     record, progress, row = _row(store, key)
+    asked, retry = progress.get("stop_asked"), progress.get("restore") in ("files", "pending")
+    # Until the unit is back on Linux, a missing file means that this update parked it.
+    back = retry and row["disposition"] == "running" and (
+        row["manager"] == "Darwin" or progress.get("publication_complete"))
+    if row["bot_binding"] and row["installed"] and (asked or back):
+        from .stop_record import read_stop
+        from .stop_request import request_path
+        installed, stopped = Path(_file(row)), read_stop(Path(row["bot_binding"][0])) is not None
+        if (stopped and not (installed.exists() or installed.is_symlink())
+                and _native(adapter, row, "svc_inventory_state", installed, key)
+                in {"not-found not-found inactive", "unchanged unloaded inactive"}):
+            # The stop has been carried out since: publishing the unit again would revive the bot.
+            # The record alone proves nothing, as a stop writes it first; a unit this update
+            # parked still has its mask, and has to be put back for the stop to end.
+            progress.update(restore="done", stop_asked=True)
+            store.save(record)
+            return progress
+        if (asked and retry and not stopped and not request_path(store.root, row["bot_binding"][1]).exists()
+                and _bot_runs(adapter, row, installed, key)[0]):
+            # Somebody has started the bot since: it runs, so nothing is left to restore.
+            progress.update(restore="done", outcome=STARTED_SINCE)
+            store.save(record)
+            return progress
+    if asked:  # restored as a bot that was stopped before (update_operation.py)
+        row = {**row, "disposition": "stopped"}
     if row.get("kind") == "added":
         return _restore_added(store, record, progress, row, adapter, current_snapshot)
     if row.get("preserved_mask"):
@@ -736,7 +773,8 @@ def restore_consumer(store, key, adapter, current_snapshot):
             or getattr(declaration, "bot", row["declaration"].get("bot")) != row["declaration"].get("bot")):
         raise UpdateError("restored consumer binding differs from committed configuration")
     source = Path(_file(row))
-    parked = _park_path(store, row)
+    # Parked under the frozen intent, which ``row`` may no longer equal (``stop_asked`` above).
+    parked = _park_path(store, progress["intent"])
     if progress.get("restore") is None:
         progress["restore"] = "files"
         store.save(record)

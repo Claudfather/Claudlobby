@@ -23,7 +23,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 import pytest
 
-from claudlobby import application_messages, git_projects, message_operations, task_operations as tasks
+from claudlobby import application_messages, git_projects, message_operations, stop_request, task_operations as tasks
 from claudlobby import task_permissions as permissions
 from claudlobby.checkin_contract import DELTA_COUNTS
 from claudlobby.checkin_operations import validate_content
@@ -304,7 +304,7 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
     initialize_plane(new)
     ensure_host_uid(new / "state")
     with connected(new, profile, []) as read:
-        ask(read, "no-team-yet", "summary", "overview", "fleets", "channel", "tasks", "identities", "inventory", "org",
+        ask(read, "no-team-yet", "summary", "overview", "fleets", "channel", "tasks", "waiting", "identities", "inventory", "org",
             "utilization", "search?q=form", "grid", "presence", "trust", "stream?once=1")
 
     recorder = tmp_path / "recorder"  # from here on the computer's recorder is running
@@ -352,7 +352,7 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
     last = team.conn.execute("SELECT max(ingest_seq) FROM ingest_ledger").fetchone()[0]
     panes = list(PANES)
     with connected(busy, profile, panes) as read:
-        ask(read, "a-team-at-work", "summary", "overview", "fleets", *(name + here for name in (
+        ask(read, "a-team-at-work", "summary", "overview", "fleets", "waiting", *(name + here for name in (
             "channel", "tasks", "identities", "inventory", "org", "utilization", "grid", "presence")),
             "equipment?alias=bot:web-app/engineer", "search?q=form&fleet=web-app", "trust", f"stream?cursor={last - 3}&once=1")
         for state in ("completed", "active", "failed", "blocked", "overdue", "cancelled", "queued", "question", "approval"):
@@ -392,7 +392,24 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         ended.touch()
         os.utime(ended, (NOW - 600, NOW - 600))
         ask(read, "a-team-in-the-middle-of-a-step", "presence" + here)
+        label, asked = "com.example.sample.engineer", (NOW - 240) * 10**9
+        (busy / "state").mkdir(exist_ok=True)
+        # Its turn is over and a command it started runs on: a turn still open would come first.
         (marks / "engineer/data/.turn-open").unlink()
+        over = marks / "engineer/data/.turn-ended"
+        over.touch()
+        os.utime(over, (NOW - 60, NOW - 60))
+        panes[:] = [{**pane, "lines": "> ", "no_turn": True} if pane["bot"] == "engineer" else pane for pane in PANES]
+        stop_request.ask(busy, label, request_id="1", fleet=FLEET, bot="engineer", mode="after_step",
+                         by="operator", now_ns=asked)
+        stop_request.looked(busy, label, request_id="1", waits_for="background_command", waits_on="npm",
+                            now_ns=(NOW - 20) * 10**9)
+        ask(read, "a-bot-that-is-stopping", "presence" + here)
+        stop_request.request_path(busy, label).write_text("{")
+        ask(read, "a-bot-whose-stop-cannot-be-read", "presence" + here)
+        stop_request.cancel(busy, label, by="operator")
+        over.unlink()
+        panes[:] = PANES
         refused = marks / "engineer/data/.signed-out"
         refused.write_text(f"{NOW - 1200}\n")
         ask(read, "a-bot-signed-out-of-claude", "presence" + here)
@@ -403,6 +420,9 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
             write_stop(busy / "local" / FLEET / "runtime/bots" / bot, by="operator", reason="Back on Monday.",
                        request_id=f"stop-{number}", now=NOW - 3600 + number)
         ask(read, "a-team-stopped-on-purpose", "presence" + here)
+        proof = json.loads(team.conn.execute("SELECT detail FROM events WHERE event='permission_requested'").fetchone()[0])
+        (busy / "state/requests" / team.bot["lead"].fleet_uid / f"{proof['operation_request_id']}.json").write_text("{")
+        ask(read, "a-team-it-cannot-read-in-full", "waiting")
         db_file(busy).rename(busy / "moved.db")
         refuse("the-records-cannot-be-read", "tasks" + here)
     team.conn.close()

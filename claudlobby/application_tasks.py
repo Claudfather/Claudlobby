@@ -10,6 +10,8 @@ from .command_result import CommandFailure
 from .request_ids import canonical_request_id
 from .task_operations import UNSPECIFIED_ASSIGNMENT
 
+_RECEIPT_WAIT_S = 10
+
 
 def _reference(value: str, field: str) -> str:
     # The scoped task reader identifies wrong-kind and historical references
@@ -96,7 +98,7 @@ def _committed_notification(ctx, route, package, result, envelope, *, send_on_re
                   or (data["transport"] == "unknown" and native_returncode == 3))
                  and (not result.replayed or send_on_replay))
         observed = observe_receipt(ctx, result.message_id, destination=route.peer.alias,
-                                   wait=10 if waits else 0)
+                                   wait=_RECEIPT_WAIT_S if waits else 0)
         if waits and allow_enter_repair:
             repair, observed = repair_held_delivery(
                 route, package, result.message_id, first=observed, box_before=box_before,
