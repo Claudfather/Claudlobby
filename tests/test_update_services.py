@@ -847,6 +847,67 @@ def test_a_retry_accepts_a_bot_that_somebody_started_after_its_stop(tmp_path, mo
     assert not {"svc_activation_resume", "svc_activation_start"} & {name for name, _ in native.calls}
 
 
+@pytest.mark.parametrize("manager, added, tried", [("Linux", False, None), ("Linux", False, "files"),
+                                                  ("Darwin", False, "files"), ("Darwin", True, "files")])
+def test_a_retry_takes_a_bot_that_somebody_started_as_it_runs(tmp_path, monkeypatch, manager, added, tried):
+    """#2737: the update never came to start it, and `bot start` did. A readiness mark set after that start is never
+    answered, so every `continue` would say that the bot did not report ready."""
+    import plistlib
+    from claudlobby import update_operation
+    row = added_intent(tmp_path, monkeypatch)[0] if added else intent(tmp_path)
+    source = Path(row["declaration"]["source"])
+    if manager == "Darwin":
+        source.write_bytes(plistlib.dumps({"RunAtLoad": True, "ProgramArguments": ["/bin/true"]}))
+        monkeypatch.setattr(services, "_darwin", lambda *_: None)
+    content, up = source.read_bytes(), {"Linux": "enabled loaded active", "Darwin": "unchanged loaded inactive"}[manager]
+    row.update(manager=manager, bot_binding=[str(tmp_path), "example", str(tmp_path / "tmux")], disposition="running",
+               saved_native=up, restore_native=up)
+    if added:
+        row.update(run_at_load=True, candidate={"sha256": hashlib.sha256(content).hexdigest(),
+            "mode": source.stat().st_mode & 0o777, "content": {"base64": base64.b64encode(content).decode()}})
+        Path(row["destination"]).write_bytes(content)
+        Path(row["destination"]).chmod(source.stat().st_mode & 0o777)
+    else:
+        declarations(monkeypatch, row)
+    key, store, native = row["target"], Store(tmp_path, row), Native()
+    # The session that `bot start` brought up is not the one the update saved.
+    store.record["consumers"][key].update(restore=tried, restore_error="failed before", service_back=False, checkpoint={
+        "kind": "native-session-v1", "session": {"session_id": "old"}})
+    native.state, native.session = up, "ready"
+    update_operation._restore_one(store, key, native, {"data_root": str(tmp_path)}, store.load()["consumers"][key])
+    now = store.record["consumers"][key]
+    assert (now["restore"], now.get("outcome"), now.get("restore_error")) == ("done", services.STARTED_SINCE, None)
+    assert not {"svc_activation_bot_fence", "svc_activation_start"} & {name for name, _ in native.calls}
+    # The pause's mask is taken away, and the call names no start of the update's own.
+    assert [args[3:] for name, args in native.calls if name == "svc_activation_resume"] == [()]
+
+
+def test_a_start_that_is_cut_off_leaves_nothing_of_what_the_try_before_it_read(tmp_path, monkeypatch):
+    """#2737: the unit is loaded and starting by then, so it is no longer true that its service is not back."""
+    from claudlobby import git_update, update_operation
+    from claudlobby.installation import bots_not_put_back
+
+    class Cut(BaseException):
+        pass
+
+    def cut(*_args):
+        raise Cut()
+    row = intent(tmp_path)
+    row.update(bot_binding=[str(tmp_path), "example", str(tmp_path / "tmux")], disposition="running",
+               saved_native="enabled loaded active", restore_native="enabled loaded active")
+    key, store, native = row["target"], Store(tmp_path, row), Native()
+    declarations(monkeypatch, row)
+    store.record["consumers"][key].update(restore="files", restore_error="failed before", service_back=False)
+    store.record.update(phase="done", health_errors={key: "failed before"})
+    assert bots_not_put_back(store.record) == {str(tmp_path)}
+    monkeypatch.setattr(services, "_prepare_bot_readiness", lambda *_: None)
+    monkeypatch.setattr(services, "_wait_bot_readiness", cut)
+    with pytest.raises(Cut):
+        update_operation._restore_one(store, key, native, {"data_root": str(tmp_path)}, store.load()["consumers"][key])
+    assert native.state == "enabled loaded active" and bots_not_put_back(store.record) == frozenset()
+    assert "the reason is in claudlobby host update status --full" in git_update.unhealthy_words(store.record)
+
+
 @pytest.mark.parametrize("asked", [False, True])
 def test_a_retry_accepts_a_bot_that_somebody_stopped_after_it_did_not_come_back(tmp_path, monkeypatch, asked):
     from claudlobby import update_operation

@@ -38,6 +38,7 @@ HARNESS = (
     "claudlobby/canary*.py",
     "claudlobby/commands/canary.py",
     "claudlobby/_runtime_scripts/heavy-slot-managed.py",
+    "claudlobby/update_services.py",  # a harness test starts real timers through it
     "tests/conftest.py",  # its fixtures run around every harness test
     "tests/fixtures/channel-mcp-log/*",
     "tests/fixtures/input-box-stub.py",

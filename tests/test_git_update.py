@@ -1654,7 +1654,9 @@ def test_schedule_pause_notice_groups_once_across_attempts_but_keeps_each_incide
     updater._run_native_update(installation)
     first, second = [row[-1] for row in _posted(installation)]
     assert "incident 2" in first and "planned pause for 2 schedules" in first and "sample.timer" not in first
-    assert "restore failed" in second and "planned pause" not in second
+    assert "lead (team studio) stays stopped, but its service could not be put back" in second
+    assert "planned pause" not in second
+    assert "restore failed" not in second, "an error's own text stays in the record"
     assert all(f"host update continue --expected-request {record['request_id']}" in text for text in (first, second))
     with UpdateStore(installation) as store:
         record = store.load()
@@ -1770,23 +1772,27 @@ def test_an_update_job_that_ends_unfinished_tells_the_alert_chat_once(update, mo
     chat, state, token, text = posted[0]
     # The pair resolve_alert_target found for a host-scoped alert; tg-post reads the token itself.
     assert (chat, state, token) == (CHAT, str(channel), "<none>")
+    assert "posted that this update did not finish (scan:bot:worker)" in stderr
+    again = f"claudlobby host update continue --expected-request {record['request_id']} from a shell outside any bot session."
+    if ending == "health_error":  # it did finish, with a unit down: that comes first (#2737)
+        assert text == ("FLEET ALERT: The service example of this computer could not start: its service could not be put "
+                        f"back. Everything else is back, with its checks and alerts. Put that right, then run: {again} "
+                        f"Every detail: claudlobby host update status --full (root {installation.data_root}).")
+        assert "The service example of this computer could not start" in stderr, "the run's own last line says it too"
+        return
     assert text.startswith(f"FLEET ALERT: host update {record['request_id']} did not finish "
                            f"(root {installation.data_root}, phase {record['phase']}): ")
-    assert text.endswith("read claudlobby host update status, then run claudlobby host update continue "
-                         f"--expected-request {record['request_id']} from a shell outside any bot session.")
-    assert "posted that this update did not finish (scan:bot:worker)" in stderr
+    assert text.endswith(f"read claudlobby host update status, then run {again}")
     if ending == "interrupted":
         assert record["stage_error"] == {"stage": "restore", "detail":
             "restoring example.service\ninterrupted: no unit finished within 3 s; the stage process was stopped"}
         assert ("application stage restore interrupted; continue the same operation "
                 "(interrupted: no unit finished within 3 s; the stage process was stopped)") in text
-    elif ending == "cannot_start":
+    else:
         assert record["stage_error"]["stage"] == "restore"
         assert record["stage_error"]["detail"].startswith("interrupted: the stage process could not run: ")
         assert ("application stage restore interrupted; continue the same operation "
                 "(interrupted: the stage process could not run: ") in text
-    else:
-        assert "1 unit(s) reported a health error; example.service: unit failed to start" in text
 
 
 def _lines(*lines):
@@ -1824,22 +1830,17 @@ def test_a_quiesce_that_keeps_stopping_units_runs_past_the_stage_limit(update, m
         assert "stage_error" not in store.load()
 
 
-def test_a_restore_failing_every_unit_is_stopped_at_the_limit(update, monkeypatch, tmp_path):
-    """#2734: a unit with a restore error has not finished, and saving is not progress.
-
-    Its three failures end by 0.9 s, and 1.0 s after them it would reach `reached`:
-    past a 1.5 s limit counted from its start, but 0.5 s before the limit a stage
-    that counted those failures as finished would set from the last of them.
-    """
+def test_a_restore_failing_one_unit_again_and_again_is_stopped_at_the_limit(update, monkeypatch, tmp_path):
+    """#2737: a unit that failed counts once a run, so neither its next failure nor a save is progress (#2734)."""
     from claudlobby import git_update as updater
     reached = tmp_path / "reached-the-end"
-    restore = _lines('for unit in sorted(record["consumers"]):',
-                     "    time.sleep(0.3)",
-                     '    record["consumers"][unit].update(restore="done", restore_error="unit failed")',
+    restore = _lines("from .git_update import this_run",
+                     'unit = sorted(record["consumers"])[0]',
+                     "for _again in range(60):",
+                     '    record["consumers"][unit].update(restore="pending", restore_error="unit failed", tried=this_run(record))',
                      "    store.save(record)",
-                     "time.sleep(1.0)",
-                     f"pathlib.Path({str(reached)!r}).touch()",
-                     HANG)
+                     "    time.sleep(0.2)",
+                     f"pathlib.Path({str(reached)!r}).touch()")
     installation, _ = _notice_job(update, monkeypatch, restore, units=UNITS)
     monkeypatch.setattr(updater, "_STAGE_TIMEOUT", 1.5)
     with pytest.raises(UpdateError, match="^application stage restore interrupted; continue the same operation$"):
@@ -2306,8 +2307,9 @@ def test_a_run_that_returns_but_cannot_save_its_outcome_still_tells_and_raises(u
         updater._run_native_update(installation)
     record = read_update(installation)
     assert "job_outcome" not in record and record["job_dispatch"]["state"] == "entered"
-    (posted,) = _posted(installation)
-    assert "1 unit(s) reported a health error" in posted[3]
+    (posted,), (event,) = _posted(installation), _events(installation)
+    for words in (posted[3], event["reason"]):
+        assert "The service example of this computer could not start" in words
     assert "this run's outcome was not recorded: OSError" in capsys.readouterr().err
 
 
@@ -2602,7 +2604,10 @@ def test_a_run_that_left_a_unit_down_is_one_plane_event(update, monkeypatch):
                         lambda *args: (told.append(len(_posted(installation))), record_event(*args)))
     updater._run_native_update(installation)
     assert told == [1]  # the alert goes out first: the computer may be shutting down
-    assert [event["reason"] for event in _events(installation)] == ["The update left 1 unit unhealthy: example.service"]
+    # In the words of the alert and of status, and without the error's own text.
+    assert [event["reason"] for event in _events(installation)] == [
+        "The service example of this computer could not start: its service could not be put back. Everything else is "
+        "back, with its checks and alerts. Put that right, then run: claudlobby host update continue"]
 
 
 @pytest.mark.parametrize("silenced", [False, True], ids=["no-door", "silenced"])
@@ -3332,14 +3337,9 @@ def test_a_notice_that_hangs_is_stopped_at_its_limit_and_leaves_no_token_behind(
                                                                                 carrier):
     """#2702, #2715: the notice's time limit holds, and stopping it leaves no token-bearing file.
 
-    The real tg-post.sh writes its curl config, which holds the token, into
-    lib-common's scratch directory, which its EXIT trap removes; a SIGKILL skips
-    that trap. macOS's mktemp puts that directory where it likes, whatever TMPDIR
-    says, and so does the stand-in here, so no private TMPDIR can catch it. The
-    door gets SIGTERM first, and SIGKILL after a grace for whatever ignores it.
-    A carrier that ignores SIGTERM is promised only that it ends: the bash
-    waiting on it may run its trap only once it ends, which on macOS's bash 3.2
-    was after the SIGKILL.
+    The real tg-post.sh hands curl the address, which holds the token, through a
+    pipe, so there is no file to leave. The door gets SIGTERM first, and SIGKILL
+    after a grace for whatever ignores it.
     """
     from claudlobby import git_update as updater
     installation, _ = _notice_job(update, monkeypatch, FINISHED_UNHEALTHY, real_carrier=True)
@@ -3348,25 +3348,20 @@ def test_a_notice_that_hangs_is_stopped_at_its_limit_and_leaves_no_token_behind(
     (fake / "curl").write_text(
         "#!/bin/bash\n"
         "while [ $# -gt 0 ]; do\n"
-        '  case "$1" in --config) printf "%s\\n" "$2" > "$CLAUDLOBBY_ROOT/curl-config"; shift 2 ;; *) shift ;; esac\n'
+        '  case "$1" in --config) [ -p "$2" ] && echo pipe > "$CLAUDLOBBY_ROOT/curl-config"; shift 2 ;; *) shift ;; esac\n'
         "done\n"
         'printf "%s\\n" "$$" > "$CLAUDLOBBY_ROOT/curl-pid"\n'
         + ("trap '' TERM\n" if carrier == "stalls_ignoring_sigterm" else "")
         + "exec sleep 60\n")
     (fake / "curl").chmod(0o755)
-    (fake / "mktemp").write_text('#!/bin/bash\nunset TMPDIR\nPATH=/usr/bin:/bin exec mktemp "$@"\n')
-    (fake / "mktemp").chmod(0o755)
     monkeypatch.setattr(updater, "_NOTICE_PATH", f"{fake}:{updater._NOTICE_PATH}")
     monkeypatch.setattr(updater, "_NOTICE_TIMEOUT", 8)  # the door gets as far as its carrier on a busy computer too
     monkeypatch.setattr(updater, "_NOTICE_GRACE", 1)
     started = time.monotonic()
     updater._run_native_update(installation)
     elapsed = time.monotonic() - started
-    config = Path((installation.data_root / "curl-config").read_text().strip())
-    left = config.exists()
-    if left:  # remove what a kill leaves, the fixture's token included
-        shutil.rmtree(config.parent, ignore_errors=True)
-    assert not left or carrier == "stalls_ignoring_sigterm", "the token-bearing curl config outlived the notice"
+    config = installation.data_root / "curl-config"
+    assert config.exists() and config.read_text() == "pipe\n", "the carrier got the token in a file"
     assert elapsed < 30
     assert "nobody was told that this update did not finish: failed: no answer within 8 s" in capsys.readouterr().err
     pid, deadline = int((installation.data_root / "curl-pid").read_text()), time.monotonic() + 10
@@ -5436,6 +5431,10 @@ def test_progress_evidence_is_bound_to_dispatch_outcome_and_health():
     frame = _frame(record, "inactive")
     assert frame["state"] == "health_issues" and frame["units"]["done"] == 2
     assert frame["schedules"]["restored"] == 0 and "PRIVATE" not in json.dumps(frame)
+    # The line of a progress read opens with what is down, and says the way on once (#2737).
+    line = updater._progress_text(frame)
+    assert line.startswith("The timed job sample of team studio is off: ") and line.count("host update continue") == 1
+    assert "health error" in line and "PRIVATE" not in line
     display = updater._browser_status_v2(record, frame)["progress"]
     assert display["state"] == "health_issues" and display["next"] == "repair"
     assert display["unhealthy_units"] == 1 and "sample.timer" not in json.dumps(display)
@@ -5629,7 +5628,8 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
             if not timer:
                 jobs[name] = row
             consumers[key] = {"intent": dict(target=key, manager=manager, installed=[{}], scheduled=not timer,
-                declaration=dict(source=source, fleet="studio"), bot_binding=None, restore_native="enabled loaded active")}
+                declaration=dict(source=source, fleet="studio", service=service), bot_binding=None,
+                restore_native="enabled loaded active")}
             if added and name == "keepalive":
                 intent = consumers[key]["intent"]
                 del intent["restore_native"]
@@ -5666,13 +5666,23 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
         return path
 
     assert native._job_observation(installation, jobs["keepalive"], snapshot, dict(record, phase="restore")) is None
-    # Health repair stays in done while its schedules are still being restored.
-    repair = dict(record, health_errors={"schedule": "not restored"})
+    # Health repair stays in done. A job whose own schedule is not back leaves no result, and every other does (#2737).
+    schedule = "keepalive.timer" if manager == "Linux" else "gui/123/keepalive"
+    repair = deepcopy(dict(record, health_errors={schedule: "not restored"}))
+    repair["consumers"][schedule]["restore_error"] = "not restored"
     assert native._job_observation(installation, jobs["keepalive"], snapshot, repair) is None
+    os.close(native._job_observation(installation, jobs["fleet-pulse"], snapshot, repair))
+    native.recovery_file(root, jobs["fleet-pulse"]).unlink()
     assert all(item == dict(expected=1, verified=0, empty=0) for item in counts().values())
     observe("keepalive", b"lead\ndone\n")
     assert {job: item["verified"] for job, item in counts().items()} == {
         "keepalive": 1, "fleet-pulse": 0, "session-export": 0}
+    # A daily job that ran before `continue` need not run again: an earlier entry's result counts, a later one's not.
+    for (attempt, entry), verified in {(2, 2): 1, (1, 9): 1, (2, 4): 0, (3, 1): 0}.items():
+        facts = {**record["runner_progress"], "attempt": attempt, "entry_seq": entry}
+        observe("keepalive", b"lead\ndone\n", runner_progress=facts, health_errors={"other.service": "down"})
+        assert counts()["keepalive"]["verified"] == verified, (attempt, entry)
+    observe("keepalive", b"lead\ndone\n")
     # A failed lookup cannot establish that a stopped bot has no unit.
     (root / "units").touch()
     assert counts()["keepalive"]["verified"] == 0
@@ -5810,6 +5820,23 @@ def test_progress_reconciliation_advances_on_an_actual_repair_without_rewinding_
     assert "health errors" not in updater._progress_text(frame)
     assert frame["units"]["done"] == 3 and frame["since_unit_s"] == 15
     assert updater._browser_status_v2(record, frame)["progress"]["unhealthy_units"] is None
+
+
+def test_progress_counts_a_failed_unit_as_work_and_not_as_done(monkeypatch):
+    """#2737: the stage's watch goes on past it, so the record's clock must too, or the frame calls the run stuck."""
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record.update(phase="restore", git_complete=True, config_committed=True)
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 100, "monotonic": 10})
+    updater._begin_progress(record, entering=True)
+    before = deepcopy(record)
+    done = _frame(record)["units"]
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 130, "monotonic": 40})
+    record["consumers"]["lead.service"].update(restore="pending", restore_error="PRIVATE", tried=updater.this_run(record))
+    updater._save_progress(before, record, updater._entry_identity(before))
+    frame = _frame(record)
+    assert frame["units"] == done and frame["since_unit_s"] == frame["stage_inactive_s"] == 15
+    assert "Last unit done or given up 15s ago." in updater._progress_text(frame)
 
 
 @pytest.mark.parametrize("defect", ["stage_after_outcome", "unit_after_outcome", "wrong_advance",

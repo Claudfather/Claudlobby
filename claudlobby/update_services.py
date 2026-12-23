@@ -16,7 +16,7 @@ import stat
 import tempfile
 
 from .config_units import current_git_declarations, staged_git_declarations
-from .git_update import UpdateError, _sync, healthy_done, record_coverage
+from .git_update import UpdateError, _sync, healthy_done, record_coverage, this_run
 from .supervision_inventory import (
     FileSnapshot, collect_enrollment, is_unit_template, read_settled, validate_darwin_unit,
     _environment, _darwin_source, _catalog, _wanted_by, _enablement,
@@ -363,6 +363,30 @@ def _start_cause(row, starts):
     return (row["bot_binding"][0], "update") if row["bot_binding"] and starts else ()
 
 
+class NoTelegramToken(UpdateError):
+    """The bot answered that it is up without the bridge its configuration asks for."""
+
+
+def service_is_back(adapter, progress):
+    """Does the service manager have this unit again, unmasked and loaded, though its restore failed (#2737)?
+
+    From then on the system starts a bot by itself, whatever became of the update's own start. None when that cannot
+    be told, as of a unit that systemd itself cannot load (`bad-setting`, `error`). Then nothing is claimed, and such a
+    bot stays watched: an alert too many, never one too few. It is asked while another error is being saved, so
+    nothing that goes wrong here may end the restore.
+    """
+    row = progress["intent"]
+    if progress.get("restore") != "pending":  # never asked of the service manager
+        return False
+    added = row.get("kind") == "added"
+    try:
+        observed = _native(adapter, row, "svc_inventory_state", row["destination"] if added else _file(row),
+                           row["target"])
+        return observed.split()[1] == ("loaded" if added else row["restore_native"].split()[1])
+    except Exception:
+        return None
+
+
 def _wait_bot_readiness(progress, row, adapter, root, installed):
     """Observe the original fenced start using the shared lifecycle's full budget."""
     fence = progress.get("readiness")
@@ -372,6 +396,8 @@ def _wait_bot_readiness(progress, row, adapter, root, installed):
         raise UpdateError("original bot readiness fence is unavailable; start remains pending")
     readiness = _native(adapter, row, "svc_activation_bot_ready", root, row["bot_binding"][0],
                         str(fence["ceiling"]), fence["token"], row["bot_binding"][2], timeout=fence["ceiling"] + 30)
+    if readiness == "no-token":
+        raise NoTelegramToken("bot has no Telegram bot token; its original start remains pending")
     if readiness not in {"bridge-ready", "session-ready"}:
         raise UpdateError("bot readiness outcome is unknown; original start remains pending")
     return _native(adapter, row, "svc_bot_session_observe", *row["bot_binding"], installed, row["target"]) == "ready"
@@ -771,6 +797,46 @@ def quiesce_consumer(store, key, adapter):
 STARTED_SINCE = "started again since"
 
 
+def _assert_after_services(record, row):
+    """A schedule starts once this run has tried every service, whether each came back or not (#2737).
+
+    One bot that cannot start would otherwise keep every team's watchdog, checks and alerts off. A run that was cut
+    off before a service was tried still starts none. On Linux a timer also waits for the service that it starts.
+    """
+    run = this_run(record)
+    for key, other in record["consumers"].items():
+        if other.get("restore") == "done" or key.endswith(".timer") or (
+                other["intent"]["manager"] == "Darwin" and other["intent"]["scheduled"]):
+            continue
+        if other.get("tried") != run:
+            raise UpdateError("restore services before schedules")
+        if row["target"].endswith(".timer") and key == row["declaration"].get("service"):
+            raise UpdateError(f"the service this timer starts is not back: {key}")
+
+
+def _start_pending(store, record, progress):
+    """From here on the unit may be loaded and starting. What an earlier try read of it no longer stands."""
+    progress["restore"] = "pending"
+    progress.pop("service_back", None)
+    store.save(record)
+
+
+def _started_since(store, record, progress, row, adapter, installed, observed):
+    """Does this bot run again, by `bot start` or after a reboot, though no try came to start it itself (#2737)?
+
+    It is taken as it runs. A readiness mark written now would come after that start, so nothing would ever answer it,
+    and every `continue` would report a running bot as not ready.
+    """
+    if observed.split()[1] != "loaded" or not _bot_runs(adapter, row, installed, row["target"])[0]:
+        return False
+    # On Linux the installed file hides a mask that the update's own pause left (supervisor.sh,
+    # svc_activation_clear_runtime_mask). This takes it away, and starts nothing that runs.
+    _native(adapter, row, "svc_activation_resume", installed, row["target"], observed)
+    progress.update(restore="done", outcome=STARTED_SINCE)
+    store.save(record)
+    return True
+
+
 def restore_consumer(store, key, adapter, current_snapshot):
     record, progress, row = _row(store, key)
     asked, retry = progress.get("stop_asked"), progress.get("restore") in ("files", "pending")
@@ -818,11 +884,7 @@ def restore_consumer(store, key, adapter, current_snapshot):
         store.save(record)
         return progress
     if key.endswith(".timer") or row["manager"] == "Darwin" and row["scheduled"]:
-        for other_key, other in record["consumers"].items():
-            intent = other["intent"]
-            if not (other_key.endswith(".timer") or intent["manager"] == "Darwin" and intent["scheduled"]):
-                if other.get("restore") != "done":
-                    raise UpdateError("restore services before schedules")
+        _assert_after_services(record, row)
     declarations = current_git_declarations(current_snapshot, row["manager"])
     declaration = next((item for item in declarations if str(item.source) == row["declaration"]["source"]), None)
     if (declaration is None or str(declaration.working_directory) != row["declaration"]["working_directory"]
@@ -915,13 +977,14 @@ def restore_consumer(store, key, adapter, current_snapshot):
     if progress["restore"] == "files":
         _darwin(adapter, restored)
         if row["bot_binding"] and row["disposition"] == "running":
+            if _started_since(store, record, progress, row, adapter, source, observed):
+                return progress
             _prepare_bot_readiness(store, record, progress, row, adapter, current_snapshot["data_root"])
         if held:
             _hold_start(adapter, row, held)
             record_coverage(record, "hold_loaded", key)
         record_coverage(record, "resuming", key)
-        progress["restore"] = "pending"
-        store.save(record)
+        _start_pending(store, record, progress)
         # The resume starts a running bot on Linux (its unit saved active) and
         # on launchd when the definition launches at load.
         running = bool(row["bot_binding"]) and row["disposition"] == "running"
@@ -1201,9 +1264,7 @@ def _restore_added(store, record, progress, row, adapter, snapshot):
         store.save(record)
         return progress
     if row["target"].endswith(".timer") or row["manager"] == "Darwin" and row["scheduled"]:
-        if any(other.get("restore") != "done" for key, other in record["consumers"].items()
-               if key != row["target"] and not (key.endswith(".timer") or other["intent"]["manager"] == "Darwin" and other["intent"]["scheduled"])):
-            raise UpdateError("restore services before new schedules")
+        _assert_after_services(record, row)
     if progress.get("restore") is None:
         observe_added_absence(row, adapter)
         progress["restore"] = "files"
@@ -1252,9 +1313,10 @@ def _restore_added(store, record, progress, row, adapter, snapshot):
     should_start = row["enabled"] and not (row["manager"] == "Linux" and row["scheduled"] and source.suffix != ".timer")
     if progress["restore"] == "files":
         if row["bot_binding"] and should_start:
+            if _started_since(store, record, progress, row, adapter, installed, observed):
+                return progress
             _prepare_bot_readiness(store, record, progress, row, adapter, snapshot["data_root"])
-        progress["restore"] = "pending"
-        store.save(record)
+        _start_pending(store, record, progress)
         if row["manager"] == "Darwin" and row["enabled"]:
             _native(adapter, row, "svc_activation_resume", installed, row["target"], "unchanged loaded inactive",
                     *_start_cause(row, should_start and row["run_at_load"]),

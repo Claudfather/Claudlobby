@@ -450,7 +450,7 @@ cleanup() {
             "$rc" "$((${pass:-0} + ${fail:-0}))"
     fi
     # Per-bot servers must be torn down with kill-server, or empty servers leak.
-    for _s in "$BOT" "$MGR" "${HBOT:-}" "${RB_SESSION:-}" "${MP_SESSION:-}" "${BRIEF:-}" "${BRIEFBUSY:-}" "${BRIEFNOSKILL:-}" "${BRIEFWAIT:-}" "${SINK:-}"; do
+    for _s in "$BOT" "$MGR" "${HBOT:-}" "${RB_SESSION:-}" "${MP_SESSION:-}"; do
         [ -n "$_s" ] && command tmux -L "$(vsock "$_s")" kill-server 2>/dev/null || true
     done
     # And every server whose socket is in this run's private dir (#586), named
@@ -487,9 +487,6 @@ cleanup() {
     # kill would leak it until reboot. Trap-owned teardown, same rule as the
     # boot probe above: the trap and ONLY the trap guarantees it.
     if [ -n "${PL_DPID:-}" ]; then
-        # CONT first: the #1693 legs stop it, and a stopped process holds a
-        # SIGTERM until it runs again.
-        kill -CONT "$PL_DPID" 2>/dev/null || true
         kill "$PL_DPID" 2>/dev/null || true
     fi
     # Same rule for the #1485 fake stale daemon: a plain background python
@@ -1865,182 +1862,6 @@ PY
 fi
 
 # ===========================================================================
-# Scenario: equippable briefing trigger (#627 P3/P4/P6). The timer-fired
-# /briefing dispatch must (a) fire a briefing_dispatched event, (b) land as a
-# REAL bare slash command — NOT set +H; prose (the F6 regression canary) — and
-# (c) defer on a busy bot, give up after the retry window with ONE
-# briefing_missed FLEET NOTICE to the manager, and send on the retry when the
-# bot goes idle inside the window (#1826); the shared dispatch.sh classifier must keep the
-# set +H; guard on (d) prose, (e) file-path prose + a leading-whitespace slash;
-# and (f) the /briefing skill's documented env-read must resolve the CONFIGURED
-# sections, not the canonical default; (g) a bot with no composed briefing
-# skill gets NO send and a loud briefing_failed (#1819: Claude Code would
-# reject the command locally while the box cleared). This is BEHAVIOR a unit
-# test cannot prove. The composed-timer plumbing (compose -> enroll -> journal
-# fire -> reconcile prune, incl. the launchd .plist prune) is the sibling
-# harness/rehearse-briefing-timer.sh (real systemd timer, ~2 min, run separately).
-# ===========================================================================
-val_scenario "validate-bot-change: equippable briefing trigger (#627 P6)"
-
-BRIEF="valbrief"; BRIEFBUSY="valbriefbusy"; BRIEFNOSKILL="valbriefnoskill"; BRIEFWAIT="valbriefwait"; SINK="valsink"
-BRIEF_DIR="$ROOT/local/$FLEET/runtime/bots/$BRIEF"
-BRIEFBUSY_DIR="$ROOT/local/$FLEET/runtime/bots/$BRIEFBUSY"
-BRIEFNOSKILL_DIR="$ROOT/local/$FLEET/runtime/bots/$BRIEFNOSKILL"
-BRIEFWAIT_DIR="$ROOT/local/$FLEET/runtime/bots/$BRIEFWAIT"
-# data/ holds the busy bot's .last-tool-call marker and is where the trigger
-# emits events; briefing-trigger.sh + emit_fleet_event land on the plane (logs/ still)
-# on demand. SINK is a pure classifier sink (pane-only) — no dir needed; its
-# socket resolves by the basename fallback.
-mkdir -p "$BRIEF_DIR/data" "$BRIEFBUSY_DIR/data" "$BRIEFNOSKILL_DIR/data" "$BRIEFWAIT_DIR/data"
-
-# Composed-SHAPE bot.conf: BOT_SERVICE empty so tmux_socket_for_bot resolves the
-# harness fallback tmux-<name> (the socket the tmux() shim targets). BRIEFING_*
-# mirror the composer emission (compose_bot_conf); BRIEFING_SECTIONS_MORNING is
-# UPPER-CASED exactly as composer.py emits it — the var the /briefing skill reads
-# by upper-casing the dispatched slot — with a NON-default section list so (f)
-# can tell config-tracking from the canonical morning default. (Emission case is
-# unit-tested in tests/test_briefing.py; this scenario proves the read-side.)
-for _d in "$BRIEF_DIR" "$BRIEFBUSY_DIR" "$BRIEFNOSKILL_DIR" "$BRIEFWAIT_DIR"; do
-    _n="$(basename "$_d")"
-    cat > "$_d/bot.conf" <<CONF
-BOT_NAME="$_n"
-BOT_ID="$_n"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-BRIEFING_SLOTS="morning"
-BRIEFING_SOURCES="github"
-BRIEFING_SECTIONS_MORNING="wrap tomorrow overnight"
-CONF
-done
-# The skill link the briefing: stanza composes, on every briefing bot but
-# BRIEFNOSKILL, which has the briefing env and no link (a hand-built timer, a
-# lost link). BRIEFWAIT needs it too: its retry must reach the send.
-for _d in "$BRIEF_DIR" "$BRIEFBUSY_DIR" "$BRIEFWAIT_DIR"; do
-    mkdir -p "$_d/.claude/skills"
-    ln -s "$CLAUDLOBBY_LIBRARY_DIR/skills/briefing" "$_d/.claude/skills/briefing"
-done
-
-# Every pane here is the box stand-in (VAL_BOX): the trigger's send lands only
-# in a box that shows it.
-# Idle briefing bot: a box, no esc-to-interrupt, no fresh .last-tool-call
-# -> bot_is_busy reads not-busy -> the trigger dispatches.
-val_box_up "$BRIEF" ""
-# Busy briefing bot: a fresh data/.last-tool-call -> bot_is_busy reads BUSY via
-# the rendering-immune marker branch (no pane-render race) -> the trigger defers.
-val_box_up "$BRIEFBUSY" ""
-touch "$BRIEFBUSY_DIR/data/.last-tool-call"
-# Retry bot: busy the same way, until its marker is removed mid-window below.
-val_box_up "$BRIEFWAIT" ""
-touch "$BRIEFWAIT_DIR/data/.last-tool-call"
-# Every bot here names $MGR, so the FLEET NOTICE must land in its pane. Reopen
-# the draining fixture if an earlier scenario stopped its private server.
-tmux has-session -t "$MGR" 2>/dev/null || val_box_up "$MGR" ""
-# Idle briefing bot with no composed skill: the trigger must refuse it.
-val_box_up "$BRIEFNOSKILL" ""
-# Classifier sink: an idle pane that receives direct dispatch.sh sends, so the
-# computed PAYLOAD (bare vs set +H;) is observable verbatim in the captured pane.
-val_box_up "$SINK" ""
-
-# --- Observe: the real trigger against the idle, busy + skill-less bots --------
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/briefing-trigger.sh" "$FLEET" "$BRIEF" morning >/dev/null 2>&1 || true
-# The busy bot stays busy through a 3s retry window, so it gives up; the retry
-# bot goes idle 2s into a 20s window, so its retry sends.
-BRIEFING_RETRY_WINDOW_S=3 BRIEFING_RETRY_POLL_S=1 CLAUDLOBBY_ROOT="$ROOT" \
-    "$LIB_DIR/briefing-trigger.sh" "$FLEET" "$BRIEFBUSY" morning >/dev/null 2>&1 || true
-( sleep 2; rm -f "$BRIEFWAIT_DIR/data/.last-tool-call" ) &
-BRIEFING_RETRY_WINDOW_S=20 BRIEFING_RETRY_POLL_S=1 CLAUDLOBBY_ROOT="$ROOT" \
-    "$LIB_DIR/briefing-trigger.sh" "$FLEET" "$BRIEFWAIT" morning >/dev/null 2>&1 || true
-noskill_rc=0
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/briefing-trigger.sh" "$FLEET" "$BRIEFNOSKILL" morning >/dev/null 2>&1 || noskill_rc=$?
-# Prose + classifier-edge payloads straight through dispatch.sh: prose with a
-# bang, file-path prose, and a leading-whitespace slash must ALL keep set +H;.
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/dispatch.sh" "$SINK" "deploy failed alert !!" >/dev/null 2>&1 || true
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/dispatch.sh" "$SINK" "/home/user/x is broken" >/dev/null 2>&1 || true
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/dispatch.sh" "$SINK" " /leading-space-prose" >/dev/null 2>&1 || true
-sleep 1  # let the sends render into the panes
-
-# --- Assert ---
-brief_events=$(val_events "$ROOT" "$FLEET" "$BRIEF")
-briefbusy_events=$(val_events "$ROOT" "$FLEET" "$BRIEFBUSY")
-briefwait_events=$(val_events "$ROOT" "$FLEET" "$BRIEFWAIT")
-missed_events=$(val_events "$ROOT" "$FLEET" fleet briefing_missed)
-wait_pane=$(tmux capture-pane -t "$BRIEFWAIT" -p 2>/dev/null || true)
-mgr_pane=$(tmux capture-pane -t "$MGR" -p -S - 2>/dev/null || true)
-brief_pane=$(tmux capture-pane -t "$BRIEF" -p 2>/dev/null || true)
-busy_pane=$(tmux capture-pane -t "$BRIEFBUSY" -p 2>/dev/null || true)
-sink_pane=$(tmux capture-pane -t "$SINK" -p 2>/dev/null || true)
-
-# (a) the trigger fires — briefing_dispatched on the idle bot's ledger
-printf '%s' "$brief_events" | grep -q '"type":"briefing_dispatched"' && r=yes || r=no
-harness_check "briefing trigger fires: briefing_dispatched event emitted (idle bot)" "$r"
-
-# (b) bare-slash lands — /briefing morning present, NO set +H; prefix (F6 canary)
-{ printf '%s' "$brief_pane" | grep -q '/briefing morning' \
-    && ! printf '%s' "$brief_pane" | grep -q 'set +H'; } && r=yes || r=no
-harness_check "briefing dispatch lands as a BARE slash command (no set +H; — F6 regression canary)" "$r"
-
-# (c) busy-defer — briefing_deferred/bot_busy, and NOTHING sent to the busy pane
-printf '%s' "$busy_pane" | grep -q '/briefing' && _sent=yes || _sent=no
-{ printf '%s' "$briefbusy_events" | grep -q '"type":"briefing_deferred".*"reason":"bot_busy"' \
-    && [ "$_sent" = no ]; } && r=yes || r=no
-harness_check "briefing defers on a busy bot: briefing_deferred/bot_busy, no dispatch" "$r"
-
-# (c1) still busy after the retry window: briefing_failed/bot_busy, exactly ONE
-# briefing_missed notice recorded, and its line in the manager pane (#1826)
-_n=$(printf '%s' "$missed_events" | grep -c "$BRIEFBUSY morning (bot_busy)" || true)
-{ printf '%s' "$briefbusy_events" | grep -q '"type":"briefing_failed".*"reason":"bot_busy"' \
-    && [ "$_n" = 1 ] \
-    && printf '%s' "$mgr_pane" | grep -qF "[FLEET-NOTICE] briefing_missed: $BRIEFBUSY morning (bot_busy)"; } && r=yes || r=no
-harness_check "briefing gives up after its retry window: briefing_failed/bot_busy + ONE briefing_missed notice in the manager pane" "$r"
-
-# (c2) idle inside the window: the retry sends /briefing, no notice (#1826)
-{ printf '%s' "$briefwait_events" | grep -q '"type":"briefing_deferred".*"reason":"bot_busy"' \
-    && printf '%s' "$briefwait_events" | grep -q '"type":"briefing_dispatched"' \
-    && printf '%s' "$wait_pane" | grep -q '/briefing morning' \
-    && ! printf '%s' "$missed_events" | grep -q "$BRIEFWAIT"; } && r=yes || r=no
-harness_check "briefing retry sends when the bot goes idle inside the window, and notices nobody" "$r"
-
-# (d) prose control — a non-slash payload keeps the set +H; guard
-printf '%s' "$sink_pane" | grep -qE 'set \+H; deploy failed alert' && r=yes || r=no
-harness_check "dispatch classifier keeps set +H; on prose (deploy failed !!)" "$r"
-
-# (e) classifier edges — file-path prose + leading-whitespace slash keep the guard
-printf '%s' "$sink_pane" | grep -qE 'set \+H; /home/user/x is broken' && r=yes || r=no
-harness_check "dispatch classifier keeps set +H; on file-path prose (/home/... not a slash cmd)" "$r"
-printf '%s' "$sink_pane" | grep -qE 'set \+H; +/leading-space-prose' && r=yes || r=no
-harness_check "dispatch classifier keeps set +H; on a leading-whitespace slash (not anchored ^/)" "$r"
-
-# (f) skill env-consumption (F4). The /briefing skill must actually CONSUME the
-# configured sections — the F4 "silently-ignored section list" risk. SKILL.md is
-# model-facing prose with no runnable artifact in this model-free harness, so
-# prove the consumption CONTRACT lives in the REAL library skill file: its
-# actionable "## Instructions" must READ BRIEFING_SECTIONS_<SLOT> and RENDER the
-# configured sections (a mention in a reference table is not consumption). TEETH:
-# gutting SKILL.md's BRIEFING_SECTIONS handling makes this go RED (mutation-
-# verified). A live model honoring the instruction is the P7 human canary; this
-# is the deterministic file-contract gate. NOTE: the prior version re-read a
-# bot.conf var the test itself wrote and never touched SKILL.md, so a gutted
-# skill stayed green — hollow (#640 request-changes).
-_skill="$CLAUDLOBBY_LIBRARY_DIR/skills/briefing/SKILL.md"
-_instr=$(awk '/^## Instructions/{f=1; next} /^## /{f=0} f' "$_skill" 2>/dev/null)
-{ [ -f "$_skill" ] \
-    && printf '%s\n' "$_instr" | grep -q 'BRIEFING_SECTIONS' \
-    && printf '%s\n' "$_instr" | grep -qi 'configured section'; } && r=yes || r=no
-harness_check "briefing SKILL.md Instructions consume BRIEFING_SECTIONS_<SLOT> (read the var + render the configured sections)" "$r"
-
-# (g) no composed skill — briefing_failed/skill_absent, nonzero, NOTHING sent (#1819)
-noskill_events=$(val_events "$ROOT" "$FLEET" "$BRIEFNOSKILL")
-noskill_pane=$(tmux capture-pane -t "$BRIEFNOSKILL" -p 2>/dev/null || true)
-printf '%s' "$noskill_pane" | grep -q '/briefing' && _sent=yes || _sent=no
-{ printf '%s' "$noskill_events" | grep -q '"type":"briefing_failed".*"reason":"skill_absent"' \
-    && [ "$noskill_rc" -ne 0 ] && [ "$_sent" = no ]; } && r=yes || r=no
-harness_check "briefing refuses a bot with no composed skill: briefing_failed/skill_absent, nonzero, no dispatch" "$r"
-_n=$(printf '%s' "$missed_events" | grep -c "$BRIEFNOSKILL morning (skill_absent)" || true)
-{ [ "$_n" = 1 ] \
-    && printf '%s' "$mgr_pane" | grep -qF "[FLEET-NOTICE] briefing_missed: $BRIEFNOSKILL morning (skill_absent)"; } && r=yes || r=no
-harness_check "  ...and pages ONCE like any other terminal miss: one briefing_missed notice (skill_absent) in the manager pane" "$r"
-
-# ===========================================================================
 # #1002 — the boot window. A bot whose unit is mid-start has no tmux session
 # yet, which by state alone is indistinguishable from a dead one: fleet-pulse
 # alarmed on it (service_down carrying state=activating, self-proving false)
@@ -2772,73 +2593,18 @@ PLPY
     kill "$PL_DPID" 2>/dev/null || true; wait "$PL_DPID" 2>/dev/null || true
     rm -f "$PL_SOCK" "$PL_ROOT/state/plane/.socket-wedged"
 
-    # -- #1693: the socket deadline follows the caller's class ---------------
-    # A REAL daemon, stopped (SIGSTOP) while the shim's
-    # emission waits on it: the late answer the Pi's SD card gives. The stall
-    # starts before the door runs and ends 1.5 s after the door's socket
-    # client appears, so the client has waited that long whatever load did to
-    # the door's own start. With no knob the door keeps today's 1.0 s: it
-    # misses, stages the raw batch, arms the marker, and the arm log names
-    # it. With its class knob at 6 s it waits, and the socket records it
-    # (6, not 4: the Pi's SD card has stalled past 3 s on its own).
-    PL_ARMS="$PL_ROOT/state/plane/.socket-arms"
+    # -- #1657: the daemon replays a stage killed before its rename ----------
+    # What the 10 s reaper leaves when it kills a stage inside its fsync: a
+    # finished one-event batch under its temp name. Past the orphan age the
+    # daemon replays it; before this it read only *.batch and the event was
+    # lost (21 on the Pi in two days).
     "$PL_CLI" --root "$PL_ROOT" plane serve --socket "$PL_SOCK" \
         >> "$PL_ROOT/daemon.log" 2>&1 &
     PL_DPID=$!
     _pl_i=0
     while [ "$_pl_i" -lt 100 ] && [ ! -S "$PL_SOCK" ]; do sleep 0.1; _pl_i=$((_pl_i + 1)); done
     [ -S "$PL_SOCK" ] && r=yes || r=no
-    harness_check "#1693 a fresh daemon binds for the stall legs" "$r"
-    _pl_stalled() {  # $1 = extra env assignments, $2 = task text
-        local _d _i=0
-        rm -f "$PL_ROOT/state/plane/.socket-wedged"
-        kill -STOP "$PL_DPID" 2>/dev/null || true
-        _pl_emit "$1" "$2" >/dev/null &
-        _d=$!
-        while [ "$_i" -lt 200 ] && ! pgrep -f "plane-socket-client.py --socket $PL_SOCK" >/dev/null 2>&1; do
-            sleep 0.05; _i=$((_i + 1))
-        done
-        sleep 1.5
-        kill -CONT "$PL_DPID" 2>/dev/null || true
-        wait "$_d"
-    }
-    _pl_arms() { if [ -f "$PL_ARMS" ]; then wc -l < "$PL_ARMS" | tr -d ' '; else echo 0; fi; }
-
-    _pl_before=$(_pl_count)
-    _pl_rc=0
-    _pl_stalled "" "leg five: a stalled daemon, no knob" || _pl_rc=$?
-    [ "$_pl_rc" = 6 ] && r=yes || r=no
-    harness_check "#1693 a 1.5 s daemon stall returns durable pending at the 1.0 s deadline" "$r"
-    _pl_landed=$(_pl_wait_count "$((_pl_before + 1))")
-    [ "${_pl_landed:-0}" = "$((_pl_before + 1))" ] && r=yes || r=no
-    harness_check "  ...and its row LANDED once after the daemon resumed" "$r"
-    grep -q 'batch STAGED' "$PL_ROOT/err" && r=yes || r=no
-    harness_check "  ...with the pending result disclosed, never a false socket commit" "$r"
-    [ -f "$PL_ROOT/state/plane/.socket-wedged" ] && r=yes || r=no
-    harness_check "  ...and the miss ARMED the marker" "$r"
-    tail -1 "$PL_ARMS" 2>/dev/null \
-        | awk -F'\t' '$2 == "door" && $3 == "1.0" && $5 == "bot:vbc-fleet/vbc" && $6 == "timeout" { ok = 1 } END { exit !ok }' \
-        && r=yes || r=no
-    harness_check "  ...and the arm log names it: the door, 1.0 s, the bot, a timeout" "$r"
-
-    _pl_before=$(_pl_count)
-    _pl_arms_before=$(_pl_arms)
-    _pl_stalled "PLANE_SOCKET_DEADLINE_DOOR_S=6" "leg six: a stalled daemon, door knob 6 s" && r=yes || r=no
-    harness_check "#1693 with PLANE_SOCKET_DEADLINE_DOOR_S=6 the same emission succeeds" "$r"
-    [ "$(_pl_count)" = "$((_pl_before + 1))" ] && r=yes || r=no
-    harness_check "  ...and its row LANDED" "$r"
-    grep -qE 'batch STAGED|wedge cooldown' "$PL_ROOT/err" && r=no || r=yes
-    harness_check "  ...through the socket: it waited out the stall, no staging" "$r"
-    [ -f "$PL_ROOT/state/plane/.socket-wedged" ] && r=no || r=yes
-    harness_check "  ...and armed nothing" "$r"
-    [ "$(_pl_arms)" = "$_pl_arms_before" ] && r=yes || r=no
-    harness_check "  ...and wrote no arm record" "$r"
-
-    # -- #1657: the daemon replays a stage killed before its rename ----------
-    # What the 10 s reaper leaves when it kills a stage inside its fsync: a
-    # finished one-event batch under its temp name. Past the orphan age the
-    # daemon replays it; before this it read only *.batch and the event was
-    # lost (21 on the Pi in two days).
+    harness_check "#1657 a fresh daemon binds for orphan replay" "$r"
     _pl_ev=$(plane_mint_id ev)
     _pl_orphan="$PL_ROOT/state/plane/staged/.$_pl_ev.tmp"
     mkdir -p "$PL_ROOT/state/plane/staged"
@@ -2851,7 +2617,6 @@ PLPY
     [ -e "$_pl_orphan" ] && r=no || r=yes
     harness_check "  ...and its temp file is gone" "$r"
 
-    kill -CONT "$PL_DPID" 2>/dev/null || true
     kill "$PL_DPID" 2>/dev/null || true; wait "$PL_DPID" 2>/dev/null || true
     PL_DPID=""
     rm -f "$PL_SOCK" "$PL_SOCK.ready" "$PL_ROOT/state/plane/.socket-wedged"

@@ -20,6 +20,14 @@ from pathlib import Path
 
 import pytest
 
+from tests.test_credential_echo_guard import (
+    LONGER,
+    REFUSAL,
+    SHORT_AND_LONG,
+    _beside_a_quick_decider,
+    _file_size_limit_zero,
+)
+
 REPO = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO / "claudlobby" / "_runtime_scripts"
 HOOK = SCRIPTS / "public-write-guard.sh"
@@ -77,16 +85,17 @@ def env(tmp_path):
     }
 
 
-def run(env, tool, tool_input, cwd):
+def run(env, tool, tool_input, cwd, hook=HOOK, before=None):
     payload = json.dumps({"tool_name": tool, "tool_input": tool_input, "cwd": str(cwd)})
     p = subprocess.run(
-        ["bash", str(HOOK)],
+        ["bash", str(hook)],
         input=payload,
         capture_output=True,
         text=True,
         env=env,
         cwd=cwd,
         timeout=60,
+        preexec_fn=before,
     )
     assert p.returncode == 0, p.stderr
     if (
@@ -154,6 +163,20 @@ def test_mcp_writer_to_a_public_repo_is_refused(env, tmp_path):
     )
     assert verdict == "deny" and "pub-org/pub-repo, which is public" in why
     assert "Zephyr" not in why  # the refusal never echoes the listed text
+
+
+@SHORT_AND_LONG
+def test_a_refusal_is_printed_for_a_short_and_a_long_text(env, tmp_path, more, rules):
+    # The events file is the tests' own: on a host the hook records on the plane.
+    env = {k: v for k, v in env.items() if k != "PUBLIC_WRITE_GUARD_EVENTS_FILE"} | rules
+    assert run(env, "mcp__github__create_issue", issue("pub-org", "pub-repo", HIT + more), tmp_path,
+               before=_file_size_limit_zero)[0] == "deny"
+
+
+def test_an_answer_counts_when_its_input_was_not_read_to_the_end(env, tmp_path):
+    lone = _beside_a_quick_decider(tmp_path, HOOK, "public-write-guard.py", REFUSAL)
+    assert run(env, "mcp__github__create_issue", issue("pub-org", "pub-repo", LONGER), tmp_path,
+               hook=lone) == ("deny", "why")
 
 
 def test_mcp_writer_to_a_private_repo_passes(env, tmp_path):

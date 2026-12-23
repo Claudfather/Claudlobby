@@ -288,6 +288,10 @@ r=$(printf '%s\n' "$stuck" | tail -3 | grep -qF '/claudna:session resume --auto'
 assert_eq "tail -3 does NOT reach the input line (the dead pre-#763 verify)" "no" "$r"
 r=$(pane_holds_unsubmitted "$stuck" '/claudna:session resume --auto' && echo yes || echo no)
 assert_eq "region-anchored verify DOES reach the input line" "yes" "$r"
+# #2484: before bash 5.1 (BASH_COMPAT=5.0) a here-document is a temporary file.
+r=$(trap '' XFSZ; ulimit -S -f 0; BASH_COMPAT=5.0
+    pane_holds_unsubmitted "$stuck" '/claudna:session resume --auto' && echo yes || echo no)
+assert_eq "... also when no byte gets into a file" "yes" "$r"
 
 # A submitted message is echoed into the transcript with the same glyph, so the
 # anchor must take the LAST glyph line. A tail deep enough to reach the input

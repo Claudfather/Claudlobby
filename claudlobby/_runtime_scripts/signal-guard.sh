@@ -25,7 +25,7 @@ PLANE_EMIT_CLASS=hook   # a live Claude Code turn waits on its plane record: its
 
 _allow() { exit 0; }   # no decision — normal permission flow applies
 
-# --- zero-fork prefilters ----------------------------------------------------
+# --- prefilters, zero-fork up to 1,000 characters ----------------------------
 # A payload naming none of kill, pkill, killall, skill or fuser cannot send a
 # signal through any form the decider judges. Quotes and backslashes are
 # stripped first, so a name split by quoting (k'ill', p"k"ill) or by a line
@@ -33,9 +33,19 @@ _allow() { exit 0; }   # no decision — normal permission flow applies
 # word skills (a directory every bot names) is dropped, since no signal verb
 # is a part of it. An ANSI-C string can spell a name in escapes,
 # so a payload holding one goes to the decider whatever it names. The strip
-# runs on bytes: a quote byte never occurs inside a UTF-8 sequence.
+# runs on bytes: a quote byte never occurs inside a UTF-8 sequence. One sed
+# strips a payload of over 1,000 characters; bash strips a shorter one, and a
+# longer one when sed cannot.
 payload="$(cat)"
-_bare_payload() { local LC_ALL=C; _bare="${payload//\\\\\\n/}"; _bare="${_bare//[\"\'\\]/}"; _bare="${_bare//[sS]kills/}"; }
+_bare_payload() {
+    local LC_ALL=C
+    _bare=
+    [ "${#payload}" -le 1000 ] ||
+        _bare="$(printf '%s' "$payload" | LC_ALL=C sed -e 's/\\\\\\n//g' -e "s/[\"'\\\\]//g" -e 's/[sS]kills//g')" ||
+        _bare=
+    [ -z "$_bare" ] || return 0
+    _bare="${payload//\\\\\\n/}"; _bare="${_bare//[\"\'\\]/}"; _bare="${_bare//[sS]kills/}"
+}
 _bare_payload
 case "$_bare" in
 *kill*|*fuser*) ;;
@@ -79,6 +89,11 @@ _deny() { # <reason> — print the refusal; the caller then records it and exits
         '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
 }
 
+_feed() { # <text> <command...> — the command reads the text through a pipe; its own status counts
+    printf '%s\n' "$1" | "${@:2}"
+    return "${PIPESTATUS[1]}"
+}
+
 command -v jq >/dev/null 2>&1 || _bail "jq not available"
 PY_BIN="$(command -v python3 || true)"
 [ -n "$PY_BIN" ] || _bail "python3 not available"
@@ -86,12 +101,16 @@ DECIDER="$LIB_DIR/signal-decide.py"
 [ -r "$DECIDER" ] || _bail "signal-decide.py missing"
 
 # One jq for both fields: another tool's call has no command to judge.
-cmd="$(jq -r 'if .tool_name == "Bash" then .tool_input.command // empty else empty end' <<<"$payload" 2>/dev/null)" \
+cmd="$(_feed "$payload" jq -r 'if .tool_name == "Bash" then .tool_input.command // empty else empty end' 2>/dev/null)" \
     || _bail "unparseable hook payload"
 [ -n "$cmd" ] || _allow
 
-verdict="$("$PY_BIN" "$DECIDER" <<<"$cmd" 2>/dev/null)" || _bail "decider failed"
-IFS=$'\t' read -r kind kinds reason <<<"$verdict"
+verdict="$(_feed "$cmd" "$PY_BIN" "$DECIDER" 2>/dev/null)" || _bail "decider failed"
+# kind, kinds, reason, with tabs between. The tabs added here leave a missing field empty.
+rest="$verdict"$'\t\t'
+kind="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+kinds="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+reason="${rest%%$'\t'*}"
 
 case "$kind" in
 allow) _allow ;;

@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import constructed_env, read_fleet_events
-from tests.test_credential_echo_guard import _env_with_no_temp_folder
+from tests.test_credential_echo_guard import SHORT_AND_LONG, _env_with_no_temp_folder, _file_size_limit_zero
 from tests.test_plane_events_door import _serving
 
 REPO = Path(__file__).resolve().parent.parent
@@ -206,6 +206,18 @@ class TestTheHookEndToEnd:
                            capture_output=True, text=True, timeout=60,
                            input=json.dumps({"tool_name": "Bash", "cwd": vault,
                                              "tool_input": {"command": "git checkout -b x"}}))
+        assert p.returncode == 0, (p.returncode, p.stderr)
+        assert _decision(p.stdout) == "deny", p.stdout
+
+    @SHORT_AND_LONG
+    def test_a_refusal_is_printed_for_a_short_and_a_long_command(self, tree, more, rules):
+        vault, _ = tree
+        p = subprocess.run(["bash", str(GUARD)],
+                           env=constructed_env(CLAUDRON_VAULT_PATH=vault, **rules),
+                           capture_output=True, text=True, timeout=60,
+                           preexec_fn=_file_size_limit_zero,
+                           input=json.dumps({"tool_name": "Bash", "cwd": vault,
+                                             "tool_input": {"command": "git checkout -b x" + more}}))
         assert p.returncode == 0, (p.returncode, p.stderr)
         assert _decision(p.stdout) == "deny", p.stdout
 
