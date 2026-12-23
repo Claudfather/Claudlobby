@@ -10,9 +10,10 @@ end-to-end harness is marked ``harness`` and runs in a job of its own on each
 platform.
 
 A pull request runs the rest of the suite on Linux with Python 3.10, in shards
-that pytest-split divides it into. The macOS Python 3.11 lane runs on ready PRs
-with changes outside the docs-only paths, on PRs with the ``macos-on-draft``
-label, and on main in every full run and every night.
+that pytest-split divides it into. The macOS Python 3.11 lane runs on PRs with the
+``macos-on-draft`` label, and on main in every full run and every night. Any other
+ready PR runs the macOS tests of what it changes (macos-changes.yml,
+tests/test_macos_choice.py).
 ``pytest``, Linux with Python 3.11, runs on main
 only (#1945): in shards in a full run, whole in one process at night. Each platform's gate job carries the platform's check
 name and passes only when its shards ran the suite they collected, each test
@@ -31,9 +32,9 @@ expression rather than by reading the expressions:
 - an empty quarantine is a green lane, not a red one;
 - every shard lists the suite it collected in the step and environment it runs
   it in, and each gate waits for every shard and passes only when each passed;
-- the macOS lane skips an unlabeled draft or a PR with a verified docs-only
-  diff, marking a draft ready starts a run, and the gate a skipped lane
-  leaves behind does not carry the gate's check name;
+- the macOS lane skips a PR without the label, marking a draft ready repeats
+  none of its Linux jobs, and the gate a skipped lane leaves behind does not
+  carry the gate's check name;
 - main's full runs take turns, and only a failed nightly run files an issue.
 """
 
@@ -66,7 +67,8 @@ UBUNTU_SHARDS = ("test.yml", "supported-ubuntu-shard")
 MACOS_SHARDS = ("test.yml", "supported-macos-shard")
 VAULT = ("conformance.yml", "vault-tests")
 QUARANTINE = ("quarantine.yml", "quarantine")
-REQUIRED = (PYTEST, HARNESS, HARNESS_MACOS, UBUNTU_SHARDS, MACOS_SHARDS, VAULT)
+MACOS_CHANGES = ("macos-changes.yml", "macos")  # one job: chosen tests, then a changed harness
+REQUIRED = (PYTEST, HARNESS, HARNESS_MACOS, UBUNTU_SHARDS, MACOS_SHARDS, VAULT, MACOS_CHANGES)
 
 # Each sharded lane's gate: its job id, and the check name the merge gate reads.
 GATES = {
@@ -168,9 +170,8 @@ def _pytest_argvs(lane):
     return [argv for step in _steps(lane) for argv in _run_argvs(step.get("run", ""))]
 
 
-def _expression(lane):
-    """The -m expression a lane runs. Every pytest invocation in the job carries
-    one, and the same one: a shard lists its suite with the selection it runs."""
+def _expressions(lane):
+    """The -m expression of every pytest invocation in the job: each carries one."""
     argvs = _pytest_argvs(lane)
     assert argvs, f"{lane}: runs no pytest"
     expressions = set()
@@ -179,6 +180,12 @@ def _expression(lane):
             f"{lane} runs pytest with no -m, so it runs quarantined tests too: {argv}"
         )
         expressions.add(argv[argv.index("-m") + 1])
+    return expressions
+
+
+def _expression(lane):
+    """The one -m expression a lane runs: a shard lists its suite with the selection it runs."""
+    expressions = _expressions(lane)
     assert len(expressions) == 1, f"{lane} selects differently in one job: {expressions}"
     return expressions.pop()
 
@@ -258,9 +265,19 @@ def test_every_other_job_that_runs_pytest_leaves_quarantine_out(tmp_path):
     probe = _probe_dir(tmp_path)
     quarantined = {"test_quarantined", "test_quarantined_harness", "test_quarantined_vault"}
     for lane in jobs:
-        proc, selected = _collect(probe, _expression(lane))
-        assert proc.returncode in (0, 5), (lane, proc.stdout, proc.stderr)
-        assert not selected & quarantined, (lane, selected)
+        for expression in _expressions(lane):
+            proc, selected = _collect(probe, expression)
+            assert proc.returncode in (0, 5), (lane, proc.stdout, proc.stderr)
+            assert not selected & quarantined, (lane, selected)
+
+
+def test_the_macos_job_of_a_change_selects_as_the_whole_macos_lane():
+    """The chosen tests as its shards run them, and a changed harness as its harness job does."""
+    argvs = _pytest_argvs(MACOS_CHANGES)
+    assert [(argv[argv.index("-m") + 1], argv[argv.index("-m") + 2]) for argv in argvs] == [
+        *[(_expression(MACOS_SHARDS), "@suite.txt")] * 2, *[(_expression(HARNESS_MACOS), "@harness.txt")] * 2]
+    for listing, run in (argvs[:2], argvs[2:]):
+        assert listing[:2] == ["--collect-only", "--verbosity=-1"] and "--collect-only" not in run
 
 
 def test_the_vault_lane_leaves_quarantine_out(tmp_path):
@@ -388,16 +405,12 @@ def _shard_step(lane):
     return steps[0]
 
 
-MACOS_SCOPE = "macos-scope"
 MACOS_LABEL = "contains(github.event.pull_request.labels.*.name, 'macos-on-draft')"
-MACOS_RUNS = (
-    f"{MACOS_LABEL} || (github.event.pull_request.draft != true && "
-    f"needs.{MACOS_SCOPE}.outputs.docs-only != 'true')"
-)
+MACOS_RUNS = f"github.event_name != 'pull_request' || {MACOS_LABEL}"
 # The `if` of each job of the macOS lane: its shards, its harness and its gate.
 MACOS_LANE = {
-    MACOS_SHARDS[1]: f"${{{{ !cancelled() && ({MACOS_RUNS}) }}}}",
-    HARNESS_MACOS[1]: f"${{{{ !cancelled() && ({MACOS_RUNS}) }}}}",
+    MACOS_SHARDS[1]: MACOS_RUNS,
+    HARNESS_MACOS[1]: MACOS_RUNS,
     GATES[MACOS_SHARDS][0]: f"${{{{ !cancelled() && ({MACOS_RUNS}) }}}}",
 }
 # The matrix key that gives the macOS gate job its name. GitHub shows a job its
@@ -414,7 +427,7 @@ def test_the_linux_311_lane_runs_on_main_only():
     assert jobs[PYTEST[1]]["if"] == "github.event_name != 'pull_request'"
     others = {
         job: spec.get("if") for job, spec in jobs.items()
-        if job not in {PYTEST[1], GATES[PYTEST][0], "report", "next", MACOS_SCOPE, *MACOS_LANE}
+        if job not in {PYTEST[1], GATES[PYTEST][0], "report", "next", *MACOS_LANE}
     }
     assert set(others.values()) <= {None, "${{ !cancelled() }}"}, others
 
@@ -469,133 +482,24 @@ def test_the_linux_311_lane_fails_on_files_it_cannot_delete(tmp_path, fake_rc, l
     assert left is (step_rc != 0)
 
 
-def test_only_the_macos_lane_depends_on_pr_scope():
+def test_only_the_macos_lane_depends_on_the_label():
     jobs = _workflow("test.yml")["jobs"]
     assert {job: jobs[job].get("if") for job in MACOS_LANE} == MACOS_LANE
-    assert jobs[MACOS_SCOPE]["if"] == (
-        "github.event_name == 'pull_request' && "
-        f"github.event.pull_request.draft != true && !{MACOS_LABEL}"
-    )  # skipped on main, where its unset output leaves macOS on: every full run tests it
     on_macos = {
         job for job, spec in jobs.items()
         if str(spec.get("runs-on", "")).startswith("macos")
     }
     assert on_macos | {GATES[MACOS_SHARDS][0]} == set(MACOS_LANE), on_macos
-    for job in on_macos:
-        assert jobs[job]["needs"] == [MACOS_SCOPE]
     elsewhere = [
         job for job, spec in jobs.items()
-        if job not in {MACOS_SCOPE, *MACOS_LANE}
-        and ("draft" in str(spec.get("if", "")) or MACOS_SCOPE in spec.get("needs", []))
+        if job not in MACOS_LANE and "draft" in str(spec.get("if", ""))
     ]
     assert not elsewhere, elsewhere
 
 
-def _macos_scope_step():
-    return next(
-        step for step in _workflow("test.yml")["jobs"][MACOS_SCOPE]["steps"]
-        if step.get("id") == "scope"
-    )
-
-
-def test_macos_docs_paths_match_the_rollout_check():
-    rollout = _workflow("rollout-check.yml")["jobs"]["rollout-check"]
-    assert _macos_scope_step()["env"]["DOCS_PATHS"] == rollout["with"]["docs-paths"]
-
-
-@pytest.mark.parametrize(
-    "changes,base_advances,wrong_sha,docs_only",
-    [
-        pytest.param({
-            "README.md": "readme", "CHANGELOG.md": "changelog",
-            "changelog.d/entry.md": "entry", "documentation/nested/with\nnewline.md": "doc",
-            "documentation/old.md": None,
-        }, False, None, True, id="all-docs-paths"),
-        pytest.param({"README.md": "readme"}, True, None, True, id="base-advanced-docs-only"),
-        pytest.param({
-            "README.md": "readme", "src.py": "updated code",
-        }, True, None, False, id="base-already-has-pr-code-edit"),
-        pytest.param({
-            "README.md": "readme", "PROJECT_MISSION.md": "mission",
-        }, False, None, False, id="root-agent-instructions"),
-        pytest.param({
-            "README.md": "readme", "library/skills/bootstrap/SKILL.md": "skill",
-        }, False, None, False, id="shipped-skill"),
-        pytest.param({
-            "documentation/old.md": None, "new.py": "old doc",
-        }, False, None, False, id="rename-out-of-docs"),
-        pytest.param({
-            "src.py": None, "documentation/new.md": "old code",
-        }, False, None, False, id="rename-into-docs"),
-        pytest.param({}, False, None, False, id="empty"),
-        pytest.param({"README.md": "readme"}, False, "GITHUB_SHA", False, id="wrong-checkout"),
-        pytest.param({"README.md": "readme"}, False, "PR_HEAD", False, id="wrong-head"),
-        pytest.param({
-            **{f"documentation/{i:03}.md": "doc" for i in range(301)}, "zz.py": "code",
-        }, False, None, False, id="code-past-path-filter-limit"),
-    ],
-)
-def test_macos_scope_checks_the_complete_pr_diff(tmp_path, changes, base_advances, wrong_sha, docs_only):
-    checkout = tmp_path / "checkout"
-    checkout.mkdir()
-    env = {
-        "HOME": str(tmp_path),
-        "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_AUTHOR_NAME": "CI Test",
-        "GIT_AUTHOR_EMAIL": "ci@example.invalid",
-        "GIT_COMMITTER_NAME": "CI Test",
-        "GIT_COMMITTER_EMAIL": "ci@example.invalid",
-    }
-
-    def git(*args):
-        return subprocess.check_output(["git", *args], cwd=checkout, env=env, text=True).strip()
-
-    git("init", "-q")
-    (checkout / "documentation").mkdir()
-    (checkout / "documentation" / "old.md").write_text("old doc")
-    (checkout / "src.py").write_text("old code")
-    git("add", "-A")
-    git("commit", "-qm", "Base")
-    base = git("rev-parse", "HEAD")
-    for name, contents in changes.items():
-        path = checkout / name
-        if contents is None:
-            path.unlink()
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(contents)
-    git("add", "-A")
-    git("commit", "-qm", "PR head", "--allow-empty")
-    head = git("rev-parse", "HEAD")
-    git("checkout", "--detach", "-q", base)
-    if base_advances:
-        (checkout / "src.py").write_text("updated code")
-        git("add", "src.py")
-        git("commit", "-qm", "Independent base edit")
-    git("merge", "--no-ff", "-qm", "PR test merge", head)
-
-    step = _macos_scope_step()
-    output = tmp_path / "output"
-    output.touch()
-    env.update({
-        "GITHUB_SHA": git("rev-parse", "HEAD"), "PR_HEAD": head,
-        "GITHUB_OUTPUT": str(output), "DOCS_PATHS": step["env"]["DOCS_PATHS"],
-    })
-    if wrong_sha is not None:
-        env[wrong_sha] = "0" * 40
-    subprocess.run(
-        ["/bin/bash", "-e", "-o", "pipefail", "-c", step["run"]],
-        cwd=checkout, env=env, check=True,
-    )
-    assert output.read_text() == ("docs-only=true\n" if docs_only else "")
-
-
 def test_a_skipped_macos_gate_does_not_carry_the_gates_check_name():
-    """A run creates its gate job only once the shards have finished. After a
-    draft is marked ready, the draft run's skipped gate is therefore the only
-    result on the commit for as long as the new run's macOS shards take, and a
-    required check reads a skipped job as met. So the gate's name is not
+    """A pull request without the label skips this lane, and a required check reads
+    a skipped job as met: it would say the whole suite passed on macOS. So the gate's name is not
     written on the job: it is the one value of a matrix, which GitHub expands
     only for a job that runs. A skipped gate shows as the matrix key, and
     nothing called by the gate's check name exists on a commit until a run that
@@ -611,17 +515,16 @@ def test_a_skipped_macos_gate_does_not_carry_the_gates_check_name():
     assert _workflow("test.yml")["jobs"][linux_id]["name"] == linux_name
 
 
-def test_marking_a_draft_ready_starts_a_run():
-    """Nothing else starts a run when the draft flag changes: without
-    ready_for_review a pull request opened as a draft would reach review with
-    no macOS run on its head. The rest are the event's defaults, and no push
+def test_marking_a_draft_ready_repeats_no_linux_job():
+    """The draft's last push already ran them; macos-changes.yml, which does start then, runs the
+    macOS tests (test_macos_choice.py). These are the event's defaults, and no push
     starts a run: main-tests.yml starts main's. `labeled` is not among them: the label is read
     when a run starts, and a run started by any label would put a skipped
     result over a green one."""
     doc = _workflow("test.yml")
     triggers = doc.get("on", doc.get(True))  # YAML 1.1 reads a bare `on` as true
     assert set(triggers["pull_request"]["types"]) == {
-        "opened", "synchronize", "reopened", "ready_for_review",
+        "opened", "synchronize", "reopened",
     }
     assert set(triggers) == {"workflow_dispatch", "pull_request", "schedule"}
     assert triggers["schedule"] == [{"cron": "23 7 * * *"}]
@@ -759,19 +662,21 @@ def test_looks_for_the_next_full_run_take_turns_and_none_is_dropped():
     assert look["run"] == 'python3 tests/main_runs.py "$AFTER"'
 
 
-def test_closing_a_pull_request_stops_its_tests_run_and_no_other():
-    """The stop works only while both workflows name one group: were either
+def test_closing_a_pull_request_stops_its_test_runs_and_no_other():
+    """The stop works only while it names the groups of the two workflows: were one
     renamed alone, nothing would be cancelled and nothing would say so."""
-    stop = "stop-tests-on-close.yml"
-    for number in (7, 8):  # and no other run has a pull request's group (the test above)
-        assert (_concurrency_group(stop, "pull_request", number, 100)
-                == _concurrency_group("test.yml", "pull_request", number, 200))
-    doc = _workflow(stop)
-    assert doc["concurrency"]["cancel-in-progress"] is True
+    doc = _workflow("stop-tests-on-close.yml")
+    (job,) = doc["jobs"].values()
+    assert job["concurrency"]["cancel-in-progress"] is True and "concurrency" not in doc
+    stopped = {
+        job["concurrency"]["group"].replace("${{ matrix.workflow }}", name)
+        .replace("${{ github.event.pull_request.number }}", "7") for name in job["strategy"]["matrix"]["workflow"]}
+    # And no other run has a pull request's group (the test above).
+    assert stopped == {_concurrency_group(name, "pull_request", 7, 200) for name in ("test.yml", "macos-changes.yml")}
+    assert _workflow("macos-changes.yml")["concurrency"]["cancel-in-progress"] is True
     assert doc[True] == {"pull_request": {"types": ["closed"]}}  # YAML reads `on` as true
     # It holds no permission and runs nothing from the pull request.
     assert doc["permissions"] == {}
-    (job,) = doc["jobs"].values()
     assert "permissions" not in job and "if" not in job
     (step,) = job["steps"]
     assert set(step) == {"run"} and step["run"].startswith("echo ") and "${{" not in step["run"]
@@ -913,8 +818,8 @@ def test_only_the_full_suite_lanes_run_tests_in_parallel_under_a_short_base():
     runs four on a push and one process at night, the only run of the whole suite in
     one process. Every other job is serial: the harness's canaries share one service
     manager."""
-    for lane, workers in ((MACOS_SHARDS, "3"), (UBUNTU_SHARDS, "4")):
-        run = _run_argvs(_shard_step(lane)["run"])[1]
+    changes, changed_harness = _pytest_argvs(MACOS_CHANGES)[1::2]
+    for run, workers in ((_pytest_argvs(MACOS_SHARDS)[1], "3"), (_pytest_argvs(UBUNTU_SHARDS)[1], "4"), (changes, "3")):
         assert run[run.index("-n") + 1] == workers, run
         assert "/tmp/pt." in run[run.index("--basetemp") + 1], run
         assert "--store-durations" not in run, run
@@ -926,8 +831,9 @@ def test_only_the_full_suite_lanes_run_tests_in_parallel_under_a_short_base():
     assert _job(PYTEST)["env"]["TEST_WORKERS"] == "${{ github.event_name == 'schedule' && '0' || '4' }}"
     addopts = [line for line in CONFIG.read_text().splitlines() if line.startswith("addopts")]
     assert not any(" -n" in line for line in addopts), addopts  # local runs stay serial
-    for lane in set(_jobs_running_pytest()) - {MACOS_SHARDS, UBUNTU_SHARDS, PYTEST}:
-        for argv in _pytest_argvs(lane):
+    parallel = {MACOS_SHARDS, UBUNTU_SHARDS, PYTEST, MACOS_CHANGES}
+    for lane in (set(_jobs_running_pytest()) - parallel) | {MACOS_CHANGES}:
+        for argv in [changed_harness] if lane == MACOS_CHANGES else _pytest_argvs(lane):
             assert not any(arg.startswith(("-n", "--numprocesses")) for arg in argv), (lane, argv)
     for lane, gate in ((MACOS_SHARDS, "supported-macos"), (UBUNTU_SHARDS, "supported-ubuntu")):
         runs = " ".join(s.get("run", "") for s in _workflow("test.yml")["jobs"][gate]["steps"])
@@ -942,10 +848,9 @@ def test_each_gate_carries_its_check_name_and_waits_for_every_shard(lane):
     # (test_a_skipped_macos_gate_does_not_carry_the_gates_check_name).
     if gate_id in MACOS_LANE:
         assert gate["strategy"]["matrix"][MACOS_GATE_NAME_KEY] == [check_name]
-        assert gate["needs"] == [MACOS_SCOPE, lane[1]]
     else:
         assert gate["name"] == check_name
-        assert gate["needs"] == [lane[1]]
+    assert gate["needs"] == [lane[1]]
     # !cancelled(), so a failed or timed-out shard never skips it: a skipped job
     # reports success. GitHub marks a cancelled run's gate cancelled; under
     # always() it ran and read as a failure. The macOS gate skips with its shards
