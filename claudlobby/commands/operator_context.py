@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import subprocess
 
 from ..command_result import CommandFailure
 
@@ -30,7 +31,9 @@ def require_operator_context(root: str | Path | None = None, *, settle_s: float 
     (``CatalogChanged``: services and timers a Launch or a services restart just started
     are still loading, perhaps with per-unit issues that are the same movement) proves
     nothing either way, so it is read again, whole, after a growing wait; the last
-    refusal, which names the units that appeared or went, then stands (``read_settled``).
+    refusal, which names the units that appeared or went, then stands (``read_settled``),
+    with a hint to run the command again. On a Mac any job that comes or goes counts,
+    and a new process or exit status of a declared one.
 
     A whole read refused only because loaded jobs could not be observed
     (``UnobservableLoadedJobs``, which a Mac can raise while Spotlight indexes) is also
@@ -57,7 +60,13 @@ def require_operator_context(root: str | Path | None = None, *, settle_s: float 
     def read():
         nonlocal reads
         reads += 1
-        return _read_operator_context(root)
+        try:
+            return _read_operator_context(root)
+        except subprocess.TimeoutExpired as exc:
+            raise CommandFailure(
+                "unavailable", "operator ancestry could not be verified: this computer's service manager "
+                               f"gave no answer within {exc.timeout:g} seconds",
+                hint="the computer may be very busy: run the command again") from exc
 
     deadline = inventory.clock() + (inventory.SETTLE_S if settle_s is None else settle_s)
     window = None
@@ -70,6 +79,11 @@ def require_operator_context(root: str | Path | None = None, *, settle_s: float 
         except CommandFailure as failure:
             unobservable = failure.__cause__
             if not isinstance(unobservable, inventory.UnobservableLoadedJobs):
+                if inventory._moved(failure):
+                    raise CommandFailure(
+                        failure.error.code, failure.error.message, data=failure.data,
+                        hint=f"services or apps kept starting or stopping during the check ({reads} "
+                             f"{'read' if reads == 1 else 'reads'}): run the command again") from unobservable
                 raise
             now = inventory.clock()
             if window is None:
@@ -87,7 +101,12 @@ def require_operator_context(root: str | Path | None = None, *, settle_s: float 
 
 
 def _read_operator_context(root, *, adapter=None):
-    """One whole read of the gate."""
+    """One whole read of the gate, with an adapter of its own unless the caller brings one.
+
+    Its own adapter reads a Mac's launchd jobs in groups, as the update forecast does
+    (``batch_launchd``): the same questions and parsers, a few processes, and one fresh job
+    list for the ancestry questions. Linux already answers in a few processes and keeps that way.
+    """
     if any(name in os.environ for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE")):
         raise CommandFailure("conflict", "operation requires an operator shell outside generated bot context")
     if root is None:
@@ -107,12 +126,15 @@ def _read_operator_context(root, *, adapter=None):
             return  # Cold authoring has no current consumers; execution still requires Git.
         from ..active_config import read_current_config
         snapshot = read_current_config(root_path, installation=installation, revision=package.source_revision)
-        if adapter is None:
+        own = adapter is None
+        if own:
             adapter = Adapter(package)
         catalog = adapter.read("svc_inventory_catalog")
         manager, _, _, _, _ = _catalog(catalog)
         one_pass = getattr(adapter, "one_pass", None)
         if one_pass is not None:
+            if own:
+                adapter.batch_launchd = manager == "Darwin"
             adapter = one_pass(catalog)  # the same reads, in a few processes
         declarations = current_git_declarations(snapshot, manager)
         inventory = collect_enrollment(root_path, declarations, adapter=adapter).require_complete()
