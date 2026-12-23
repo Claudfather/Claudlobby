@@ -1347,13 +1347,12 @@ def _team_waiting(conn: sqlite3.Connection, uid: str, alias: str, raised: set, *
         return {"kind": kind, "fleet": alias, "fleet_uid": uid, "task_id": task.task_id,
                 "task_title": body_words(task.title), "asked_at": asked_at, "asked_by_uid": asked_by_uid, **extra}
 
-    def doubtful(task):  # unfinished, and its history does not add up: what it asked may still wait, and nobody can tell
-        return bool(task.blockers) and task.terminal_event is None
-
+    # A task has no state while it is unfinished and its history does not add up. What it asked may still wait.
+    missed = missed or any(task.state is None for task in snapshot.tasks)
     rows = []
     for permission, asked_at in requests:
         task, scope = snapshot.get(permission.task_id), permission.scope
-        if task is None or doubtful(task):
+        if task is None:
             missed = True
         elif asks_for_open_work(task, permission):
             merge = parse_merge_target(scope.target)
@@ -1363,7 +1362,6 @@ def _team_waiting(conn: sqlite3.Connection, uid: str, alias: str, raised: set, *
     for item in task_escalations_from_snapshot(snapshot).items:
         rows.append(row("question", snapshot.get(item.task_id), item.occurred_at, item.actor_uid,
                         event_id=item.event_id, question=item.question))
-    missed = missed or any(doubtful(task) for task in snapshot.tasks if task.task_id in raised)
     return rows, more, missed
 
 
