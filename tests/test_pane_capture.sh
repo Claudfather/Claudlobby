@@ -132,6 +132,11 @@ same 'no capture at all: a failure' 1 "$?"
 # #2484: before bash 5.1 (BASH_COMPAT=5.0) a here-string is a temporary file.
 same 'no byte gets into a file: the hint is marked all the same' "$(pane_capture sock target)" \
     "$(trap '' XFSZ; ulimit -S -f 0; BASH_COMPAT=5.0; pane_capture sock target)"
+same '... and the busy and the idle look give the same answers' 'busy busy idle' \
+    "$(trap '' XFSZ; ulimit -S -f 0; BASH_COMPAT=5.0
+       pane_is_busy 'esc to interrupt' && printf 'busy '
+       pane_is_busy '✻ Transmogrifying…' && printf 'busy '
+       pane_is_idle '❯ ' && printf 'idle')"
 
 echo "=== a real tmux ==="
 if command -v tmux >/dev/null 2>&1; then

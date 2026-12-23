@@ -4327,11 +4327,12 @@ pane_is_idle() {
     if [ -n "${KEEPALIVE_IDLE_PATTERNS:-}" ]; then
         _idle_pattern="$_idle_pattern|$KEEPALIVE_IDLE_PATTERNS"
     fi
-    # A here-string, never a pipe into grep (#2428, #2863). grep -q exits at its
-    # first match; the pane lines still to be written then met a closed pipe, and
-    # under pipefail that failure read the match as a miss: an idle screen read
-    # as not idle.
-    grep -qE "$_idle_pattern" <<<"$text"
+    # Never a pipe into grep (#2428, #2863). grep -q exits at its first match; the
+    # pane lines still to be written then met a closed pipe, and under pipefail
+    # that failure read the match as a miss: an idle screen read as not idle. A
+    # process substitution's status is never asked. Not a here-string either: it
+    # can need a file (see first_bot_with_conf_any_fleet).
+    grep -qE "$_idle_pattern" < <(printf '%s\n' "$text" 2>/dev/null)
 }
 
 # Base busy-detection regex — single source of truth for keepalive.sh
@@ -4373,12 +4374,10 @@ pane_is_busy() {
     if [ -n "${KEEPALIVE_BUSY_PATTERNS:-}" ]; then
         _busy_pattern="$_busy_pattern|$KEEPALIVE_BUSY_PATTERNS"
     fi
-    # Here-strings, never a pipe into grep (#2428). grep -q exits at its first
-    # match; the pane lines still to be written then met a closed pipe, and
-    # under pipefail that failure read the match as a miss: a running turn
-    # read as not busy.
-    grep -qE "$_busy_pattern" <<<"$text" && return 0
-    LC_ALL=C grep -qE "$_BUSY_ACTIVITY_LINE_RE" <<<"$text"
+    # The text comes as in pane_is_idle, and for the same reasons. Behind a pipe
+    # into grep (#2428) a running turn read as not busy.
+    grep -qE "$_busy_pattern" < <(printf '%s\n' "$text" 2>/dev/null) && return 0
+    LC_ALL=C grep -qE "$_BUSY_ACTIVITY_LINE_RE" < <(printf '%s\n' "$text" 2>/dev/null)
 }
 
 # The awk of pane_capture: takes the codes of an attributes capture out, and puts
