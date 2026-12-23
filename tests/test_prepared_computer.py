@@ -234,6 +234,24 @@ def test_a_failed_tests_computer_is_kept(monkeypatch):
         prepared_computer._Copies.failed -= 1
 
 
+@pytest.mark.parametrize("place", ["beside the one put back", "under a name of its own", "a change time"])
+def test_another_number_of_a_file_in_a_record_is_found(monkeypatch, place):
+    """Only `publication.rows[].identity` is left out of the search."""
+    case = _in_use(None, monkeypatch)
+    path, = records(live())
+    record, info = json.loads(path.read_bytes()), (case.root / "local").lstat()
+    assert _held(live()) == []
+    if place == "beside the one put back":
+        record["publication"]["identity"] = [info.st_dev, info.st_ino]
+    elif place == "under a name of its own":
+        record["lock"] = {"inode": info.st_ino}
+    else:
+        record["seen"] = info.st_ctime_ns
+    path.write_text(json.dumps(record))
+    held = _held(live())
+    assert held and all(found.startswith("persistent-data/state/update.json holds ") for found in held)
+
+
 def test_the_search_for_file_numbers_tells_them_from_digests():
     record = {"quiet": {"unit": {"identity": "a524301b"}}, "rows": [{"identity": [16777232, 57]}], "lock": {"inode": 9}}
     assert _file_numbers(record) == ["identity", "identity", "inode"]
