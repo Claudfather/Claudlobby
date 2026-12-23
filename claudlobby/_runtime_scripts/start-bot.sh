@@ -268,6 +268,13 @@ case "$_native_mode" in fresh) _native_flag=--session-id ;; resume) _native_flag
 case "$_native_session_id" in ''|*[!a-f0-9-]*) exit 3 ;; esac
 CLAUDE_FLAGS="${CLAUDE_FLAGS:-} $_native_flag $_native_session_id --system-prompt-snapshot off"
 
+# A fresh session's first input is this start's own: the resume command, then the startup
+# prompt, once Telegram is up. Until both are in, this file has the message door wait, for
+# as long as the process it names is running (message_transport.py, _await_start).
+_starting="$CLAUDLOBBY_ROOT/state/pane-send/$TMUX_SOCKET--$TMUX_SESSION.starting"
+[ "$_native_mode" = resume ] ||
+    { mkdir -p "${_starting%/*}" && printf '%s\n' "$$" >"$_starting"; } 2>/dev/null || true
+
 # Kill any prior session — expected to fail on first boot or after clean shutdown
 bot_tmux "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
 
@@ -681,6 +688,9 @@ if [ "$_native_mode" = fresh ]; then
 else
     printf '%s NATIVE RESUME — exact session, current composition; no startup/model restore injection\n' "$(ts_iso)" >> "$LOG"
 fi
+
+# The start's own input is in, so messages may follow.
+rm -f "${_starting:-}" 2>/dev/null || true
 
 # Mark bot as idle in fleet-state — non-fatal if helper is missing or fails
 [ -x "$LIB_DIR/fleet-state-update.sh" ] && "$LIB_DIR/fleet-state-update.sh" "$BOT_NAME" "idle" || true
