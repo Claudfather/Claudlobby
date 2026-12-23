@@ -664,13 +664,15 @@ def receipt(ctx: TaskOperationContext, message_id: str, *, destination: str | No
             wait: float = 0) -> ReceiptObservation:
     """Wait for final byte integrity, never just a receipt and never a send.
 
-    No-history is immediate. Qualified destinations retain their fleet; a bare
+    A recipient that never confirmed one may be about to confirm its first, so
+    no-history is final only once the wait is over (at once without one).
+    Qualified destinations retain their fleet; a bare
     destination resolves within the already selected fleet, including on reads.
     """
     _message_id(message_id)
     _seconds(wait, 0, "wait")
     deadline = time.monotonic() + wait
-    message = None
+    message = known = None
     since = _recorded_instant(ctx, message_id)
     while True:
         queued = queued_transmission_proof(ctx.root, message_id, written_after=since)
@@ -693,7 +695,10 @@ def receipt(ctx: TaskOperationContext, message_id: str, *, destination: str | No
                 message = observed
                 proof = conn.execute(DELIVERY_STATUS_SQL.format(ph="?"), (message_id,)).fetchone()
                 received = proof["received_ingest_seq"] is not None
-                history = received or bool(conn.execute(RECEIPT_HISTORY_SQL, (message_id,)).fetchone()[0])
+                if not received and known is None:
+                    # Once per wait, as of the first look: with no history it reads every transmission on record.
+                    known = bool(conn.execute(RECEIPT_HISTORY_SQL, (message_id,)).fetchone()[0])
+                history = received or known
         except MessageUnavailableError as exc:
             return ReceiptObservation(message_id, str(ctx.root), message.sender if message else None,
                 message.destination if message else None, "unavailable", "unknown", 6, "unavailable", str(exc))
@@ -701,23 +706,24 @@ def receipt(ctx: TaskOperationContext, message_id: str, *, destination: str | No
         observation, verdict = _proof_state(proof, history=history, queued=queued.state)
         if observation == "pending":
             observation = "unavailable"
+        over = time.monotonic() >= deadline
         if verdict in ("delivered", "truncated", "altered"):
             code = None if verdict == "delivered" else "receipt_mismatch"
             reason = None if code is None else f"receipt {message_id} is {verdict}; delivery not verified"
             exit_code = 0 if code is None else 10
         elif observation == "unavailable":
-            if time.monotonic() < deadline:
+            if not over:
                 time.sleep(min(0.25, max(0, deadline - time.monotonic())))
                 continue
             code, exit_code = "unavailable", 6
             reason = ("transmission proof for this message is staged (pending Plane ingest); "
                       "not yet queryable" if queued.state == "pending" else
                       f"{queued.reason}; receipt absence is unproven")
-        elif observation == "no_history":
+        elif observation == "no_history" and over:
             code, exit_code = "receipt_unobservable", 9
             reason = (f"no receipt history for {message.destination.alias} under {ctx.root}; "
                       "hook may be inactive or lookup context may not reach it")
-        elif time.monotonic() >= deadline:
+        elif over:
             code, exit_code = "timeout", 8
             reason = f"final receipt integrity not observed within {wait}s"
         else:

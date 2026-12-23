@@ -129,6 +129,7 @@ bot_tmux() {
 
 @pytest.mark.parametrize("stdout, attempted", [("", False), ("effect-attempted\n", True)])
 def test_disenroll_native_phase_is_reported_honestly(stdout, attempted, tmp_path, monkeypatch):
+    from claudlobby import bot_stop
     from claudlobby.command_result import CommandFailure
     from claudlobby.commands import bot_runtime
 
@@ -144,10 +145,10 @@ def test_disenroll_native_phase_is_reported_honestly(stdout, attempted, tmp_path
     assert ("after beginning" if attempted else "before a native effect") in str(error.value)
 
     monkeypatch.setattr(context, "resolve_paths", lambda **kwargs: SimpleNamespace(root=tmp_path))
-    monkeypatch.setattr(bot_operations, "set_bot_running", lambda **kwargs: (_ for _ in ()).throw(
+    monkeypatch.setattr(bot_stop, "stop_bot", lambda **kwargs: (_ for _ in ()).throw(
         bot_operations.BotLifecycleError(str(error.value), effect_attempted=attempted,
                                          unavailable=True, release_id="selected", target="gui/501/worker")))
-    args = SimpleNamespace(seed=False, bot_id="worker", public_command="bot.stop",
+    args = SimpleNamespace(seed=False, bot_id="worker", public_command="bot.stop", now=True, carry_out=False,
                            ceiling=None, fleet="example", root=tmp_path)
     with pytest.raises(CommandFailure) as public:
         bot_runtime.dispatch(args)
@@ -605,6 +606,7 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
             self.enroll_needs_s = 0
             self.native_pid = 4242
             self.native_idle = True
+            self.look = "none"  # what a stop's look finds running (bot_stop.py)
             self.cgroup_members = 0  # processes left in the unit's cgroup after a stop (#2981)
 
         def call(self, function, *args, timeout=30):
@@ -644,6 +646,8 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
                     # timestamp. Explicit native capture witnessed this write.
                     now = datetime.now(timezone.utc) + timedelta(minutes=7)
                     handoff.write_text(f"---\nlast_updated: {now:%Y-%m-%dT%H:%M:%SZ}\n---\ncontext\n")
+            elif function == "svc_stop_look":
+                value = self.look() if callable(self.look) else self.look
             elif function == "svc_bot_control_exact":
                 assert args[:2] == (root / "runtime/bots/worker", "com.example.worker")
                 assert Path(args[2]).is_absolute()

@@ -672,6 +672,8 @@ def _validate(installation, record):
                 or record["before"] != record["target"] or record.get("conversion_scope") or record.get("initialization_scope")
                 or record.get("addition_scope") is not None):
             raise ValueError()
+        if "settled_before" in record and (type(record["settled_before"]) is not bool or mission is None):
+            raise ValueError()
         if refused and (mission is None or record["phase"] != "done" or record.get("config_committed")
                 or any(record.get(key) is not None for key in ("candidate_render", "render_retirement", "publication"))
                 or not unconsented_candidate({**record, "phase": "prepare"})):
@@ -810,6 +812,23 @@ def healthy_done(record):
             and record.get("stage_error") is None)
 
 
+def settled_update(record):
+    """Whether the computer is as its last clean update left it: ``record`` is ``healthy_done``, or a
+    mission or project change that was refused before it changed anything, prepared over a record that
+    was itself settled at the installed revision (``settled_before``). A refused change without that
+    mark is not settled: it says nothing about the record it replaced. The stage that refused it,
+    ``render`` or ``prepare``, keeps its reason as the record's stage error; any other is not settled."""
+    if healthy_done(record):
+        return True
+    if not isinstance(record, dict):
+        return False
+    error = record.get("stage_error")
+    return (record.get("mission_refused") is True and record.get("settled_before") is True
+            and record.get("phase") == "done" and record.get("maintenance") is False
+            and record.get("health_errors") == {}
+            and (error is None or isinstance(error, dict) and error.get("stage") in {"render", "prepare"}))
+
+
 class UpdateStore:
     """One process lock and current operation; native proof belongs to its caller."""
     def __init__(self, installation, *, wait=False):
@@ -855,7 +874,7 @@ class UpdateStore:
         if current is not None and current["phase"] == "done" and record["phase"] == "prepare" and current.get("health_errors"):
             raise UpdateError("prior consumer health/unknown-effect evidence must be reconciled")
         if current is not None and not (current["phase"] == "done" and record["phase"] == "prepare"):
-            if current.get("mission_edit") != record.get("mission_edit"):
+            if any(current.get(key) != record.get(key) for key in ("mission_edit", "settled_before")):
                 raise UpdateError("frozen mission edit changed")
             if (current.get("conversion_scope") != record.get("conversion_scope")
                     or current.get("initialization_scope") != record.get("initialization_scope")
@@ -889,8 +908,12 @@ class UpdateStore:
         return self.finalize_prepare(config_fingerprint=config_fingerprint, scope=scope)
 
     def prepare_target(self, target_commit, *, request_id, lock_path="requirements-runtime.lock",
-                       initialization_scope=None, conversion_scope=None, addition_scope=None, mission_edit=None):
-        """Freeze Git/dependency inputs before candidate environment and rendering."""
+                       initialization_scope=None, conversion_scope=None, addition_scope=None, mission_edit=None,
+                       settled_before=True):
+        """Freeze Git/dependency inputs before candidate environment and rendering.
+
+        ``settled_before=False``: the caller read the record this one replaces as not settled, before it
+        cleaned up after it. It can only take the mission edit's ``settled_before`` mark away."""
         self._assert_locked()
         current = self.load()
         if sum(scope is not None for scope in (initialization_scope, conversion_scope, addition_scope, mission_edit)) > 1:
@@ -929,6 +952,9 @@ class UpdateStore:
                                    "prepared": old_lock == new_lock, "receipt_sha256": None}}
         if mission_edit is not None:
             record["mission_edit"] = mission_edit
+            # This record replaces ``current``: keep whether it was settled here (``settled_update``).
+            record["settled_before"] = (settled_before is True and settled_update(current)
+                                        and current["target"] == before)
         if conversion_scope is not None:
             record["conversion_scope"] = conversion_scope
         if initialization_scope is not None:
@@ -1351,7 +1377,7 @@ def _process_rows():
         return None
     rows = {}
     for pid, parent, days, clock, state, program in re.findall(
-            r"^ *(\d+) +(\d+) +(?:(\d+)-)?([\d:]+) +(\S+) +(.*)$", listed, re.MULTILINE):
+            r"^ *(\d+) +(\d+) +(?:(-?\d+)-)?(-?\d+(?::-?\d+)*) +(\S+) +(.*)$", listed, re.MULTILINE):
         seconds = 0
         for part in clock.split(":"):
             seconds = seconds * 60 + int(part)
@@ -1411,13 +1437,17 @@ def job_now(installation, record):
     rows, now = _process_rows(), _point()
     if rows is None:
         return {}
-    # A reboot restarts the monotonic clock, and a process younger than the entry only reuses the number.
     ran = now["monotonic"] - entered["monotonic"]
-    if ran < 0 or pid not in rows or rows[pid][1] + 2 < ran:
+    gone = ran < 0 or pid not in rows  # a reboot restarts the monotonic clock
+    if not gone and (facts.get("birth") is None or _runner_birth(pid, 10) != facts["birth"]):
+        # Not proved to be the runner. Younger than the entry, it only reuses the number. Its age alone proves
+        # nothing: on a Mac a clock that was set back makes the runner itself look younger.
+        gone = rows[pid][1] + 2 < ran
+        if not gone:
+            return {}
+    if gone:
         # A run saves its outcome before it ends, so a record still without one never gets it.
         return {"stopped": _ended_silently(record)} if _pending(record) and read_update(installation) == record else {}
-    if _runner_birth(pid, 10) != facts.get("birth"):
-        return {}
     command, safe = _job_command(rows, pid), True
     message = (f"The updater's job is running, in {record['phase']}" if _pending(record)
                else "The update is done and the updater's job is cleaning up")
@@ -2755,6 +2785,7 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 intent['conversion_scope'] = _conversion_scope(authorized['conversion_scope'])
             reservation = reserve_mission() if reserve_mission else nullcontext({"request_id": str(uuid.uuid4())})
             with reservation as request:
+                intent["settled_before"] = settled_update(record)  # as found, before its render is retired
                 if record is not None:
                     _application_stage(store, "retire-render")
                 store.prepare_target(target, **request, **intent)

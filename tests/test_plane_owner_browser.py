@@ -40,6 +40,8 @@ STARTS = {
         {"version", "state", "issuer", "host_uid", "nonce", "operational_origin", "expires_at"}),
     WORKSPACE + "stage": ("brings that signed statement; the yes at the computer's terminal links",
         {"version", "state", "expires_at"}),
+    WORKSPACE + "link": ("asks whether the account and workspace it names are the linked ones",
+        {"version", "state", "issuer", "host_uid"}),
     reads.PREFIX + "challenge": ("asks for a session, which the website has to sign for",
         {"version", "state", "nonce", "issuer", "host_uid", "operational_origin", "binding_revision",
          "binding_generation", "expires_at"}),
@@ -174,6 +176,8 @@ def test_starting_a_connection_gives_nothing_until_the_website_signs(http):
     app, access, *_ = http
     access.connected().initialize(expected_owner=access.current_grant())
     unlinked = access.workspace().status()
+    subject, workspace = (http[4][3][name] for name in ("sub", "workspace_id"))
+    mine, someone_else = ({"subject": subject, "workspace_id": workspace}, {"subject": workspace, "workspace_id": workspace})
     foreign = (*http[:4], (Ed25519PrivateKey.generate(), *http[4][1:]))
 
     def start(address, body, status):
@@ -190,13 +194,17 @@ def test_starting_a_connection_gives_nothing_until_the_website_signs(http):
             start(address, {"nonce": asked["nonce"], "assertion": statement}, 403)
 
     with TestClient(app, base_url=HOST, headers=WEBSITE) as client:
+        assert start(WORKSPACE + "link", mine, 200)["state"] == "not_linked"
         link = start(WORKSPACE + "challenge", {}, 202)
         refuses_other_statements(WORKSPACE + "stage", link, link_assertion)
         staged = start(WORKSPACE + "stage", {"nonce": link["nonce"], "assertion": link_assertion(http, link)}, 202)
         assert staged["state"] == "awaiting_local_approval" and access.workspace().status() == unlinked
         start(reads.PREFIX + "challenge", {}, 403)  # No session until the yes at the computer's terminal:
+        assert start(WORKSPACE + "link", mine, 200)["state"] == "not_linked"
         access.workspace().confirm(expected_proposal=access.workspace().inspect(link["nonce"]))
         start(WORKSPACE + "challenge", {}, 403)  # A linked computer takes no second link.
+        assert start(WORKSPACE + "link", mine, 200)["state"] == "linked"
+        assert start(WORKSPACE + "link", someone_else, 200)["state"] == "other_link"
         session = start(reads.PREFIX + "challenge", {}, 202)
         refuses_other_statements(reads.PREFIX + "issue", session, assertion)
         assert sessions(access) == (0, 0)
@@ -226,7 +234,7 @@ def test_the_ssh_carrier_sends_only_the_start_of_a_connection_without_a_session(
         else:
             with pytest.raises(ValueError, match="invalid owner token"):
                 ssh.operation_request(operation, payload, None, None)
-    assert sent == STARTS.keys() - {ALIVE}
+    assert sent == STARTS.keys() - {ALIVE, WORKSPACE + "link"}  # It doesn't carry that question yet.
 
 
 @pytest.mark.parametrize("mode", ["workspace", "pairing", "neither"])

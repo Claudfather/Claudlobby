@@ -13,6 +13,8 @@ from ..stdio_json import unique_object
 from .ids import ID_PATTERNS
 
 PURPOSE = "claudfather-workspace-host-bootstrap-v1"
+# How far this computer's clock may be from the website's when it reads the time a note was signed.
+LEEWAY_SECONDS = 5
 _CLAIMS = frozenset({"iss", "sub", "workspace_id", "host_uid", "nonce",
                      "operational_origin", "aud", "purpose", "iat", "nbf", "exp", "jti"})
 _REQUIRED_CLAIMS = sorted(_CLAIMS)
@@ -181,7 +183,7 @@ def verify_workspace_assertion(
         claims = jwt.decode_complete(
             assertion, key, algorithms=["EdDSA"], issuer=expected.issuer,
             audience=f"urn:claudfather:host:{expected.host_uid}:workspace-read-bootstrap:v1",
-            options={"require": _REQUIRED_CLAIMS, "strict_aud": True}, leeway=5,
+            options={"require": _REQUIRED_CLAIMS, "strict_aud": True}, leeway=LEEWAY_SECONDS,
         )["payload"]
         if (set(claims) != _CLAIMS or claims["purpose"] != PURPOSE
                 or claims["host_uid"] != expected.host_uid

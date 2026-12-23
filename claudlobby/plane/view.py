@@ -71,6 +71,7 @@ else:
     _IMPORT_ERROR = None
 
 from ..stop_record import deliberate_stop
+from ..stop_request import on_record as stop_on_record
 from ..turn_marks import turn_marks
 from ..source_state import (
     SOURCE_ABSENT,
@@ -1637,8 +1638,8 @@ def _live_panes(sampler) -> tuple[list, bool]:
 def _bot_records(root: Path, live: list, bot_dirs: dict | None = None) -> dict:
     """What each bot's own folder says beyond its heartbeat, by alias, as
     `derive_presence` takes it: a Claude sign-in that was refused, its turn marks,
-    and for a pane the live poll found dead the stop door's record, which tells stopped
-    from crashed."""
+    a stop that waits for its step to end, and for a pane the live poll found dead the
+    stop door's record, which tells stopped from crashed."""
     if bot_dirs is None:
         bot_dirs = {(fleet, bot): path for fleet, bot, path in discover_bot_dirs(root)}
     out = {f"bot:{fleet}/{bot}": record for (fleet, bot), path in bot_dirs.items()
@@ -1655,7 +1656,9 @@ def _bot_records(root: Path, live: list, bot_dirs: dict | None = None) -> dict:
             if stop is not None:
                 found[f"bot:{pane['fleet']}/{pane['bot']}"] = stop
     marks = {f"bot:{fleet}/{bot}": turn_marks(path) for (fleet, bot), path in bot_dirs.items()}
-    return {"stops": found, "signed_out": out, "marks": marks}
+    stopping = {f"bot:{fleet}/{bot}": stop for (fleet, bot), path in bot_dirs.items()
+                if (stop := stop_on_record(root, path)) is not None}
+    return {"stops": found, "signed_out": out, "marks": marks, "stopping": stopping}
 
 
 def _heartbeat_rows(conn: sqlite3.Connection) -> list[dict]:
@@ -1768,12 +1771,13 @@ def _spawn_epoch(bot_dir: Path) -> int | None:
     """Mtime of `<bot_dir>/data/.spawn` — start-bot.sh touches it on EVERY
     start, so it dates the current incarnation of the session — the same
     reading as `dispatch-overdue.py`'s `_spawn_epoch` (a stdlib script every
-    consumer shells, so it is mirrored, not imported); None = unreadable,
+    consumer shells, so it is mirrored, not imported); None = no such file,
     and the matcher's rule for that is "not an orphan" (the row stays
-    overdue), never a guess."""
+    overdue), never a guess. Raises OSError when nobody can tell, where
+    the script answers None."""
     try:
         return int((bot_dir / "data" / ".spawn").stat().st_mtime)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
 
 
@@ -1806,7 +1810,8 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
     * `orphaned` — the watchdog's split (#835): an id'd overdue dispatch
       older than the bot's `.spawn` was lost to a restart. It needs the
       bot's DIRECTORY, so a fleet with none under the view's root reports
-      None + a reason (UNKNOWN is not zero — #1014's rule).
+      None + a reason (UNKNOWN is not zero — #1014's rule). So does one
+      whose overdue dispatch went to a bot whose folder nobody can open.
     * `newest_report_at` / `reports_24h` — `report`-class communications
       on the room axis (sent by the fleet OR to it).
     * `unacked` — the same axis past the fleet's newest ack (chunk K:
@@ -1835,8 +1840,9 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
         capture, capture_state = {}, "malformed"
     recorded = phase("heartbeat", lambda: _heartbeat_rows(conn))
     stale_after = _stale_after_s()
+    shut: set = set()
     bot_dirs = phase("bot_directories", lambda: {
-        (fl, b): d for fl, b, d in discover_bot_dirs(root)})
+        (fl, b): d for fl, b, d in discover_bot_dirs(root, shut=shut)})
     records = phase("bot_directories", lambda: _bot_records(root, live, bot_dirs))
     actors = phase("fleet_actors", lambda: _fleet_actors(conn))
     pr = phase("reader_module", lambda: _plane_readers(paths))
@@ -1868,8 +1874,10 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
         orphaned: int | None = 0
         orphaned_reason = None
         fleet_dirs = {b: d for (fl_, b), d in bot_dirs.items() if fl_ == alias}
+        fleet_shut = {b for fl_, b in shut if fl_ == alias}
         if not fleet_dirs:
             orphaned, orphaned_reason = None, (
+                "none of this fleet's bot folders can be opened" if fleet_shut else
                 "no bot directories for this fleet under the view's root —"
                 " orphan-ness compares a dispatch against the bot's .spawn")
         else:
@@ -1880,8 +1888,17 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
                 # id-less one closes on ANY later terminal report)
                 idd = bool(ref) and ref.startswith("dispatch-log:") \
                     and not ref.startswith("dispatch-log:sha:")
-                bot_dir = fleet_dirs.get(_short(alias_of.get(uid)) or "")
-                spawn = _spawn_epoch(bot_dir) if bot_dir else None
+                bot = _short(alias_of.get(uid)) or ""
+                bot_dir = fleet_dirs.get(bot)
+                try:
+                    spawn = _spawn_epoch(bot_dir) if bot_dir else None
+                    unopened = bot_dir is None and bot in fleet_shut
+                except OSError:  # its data folder
+                    spawn, unopened = None, True
+                if idd and unopened:
+                    orphaned, orphaned_reason = None, (
+                        f"{bot}'s folder can't be opened, so nobody can tell whether a restart lost its dispatches")
+                    break
                 da = _epoch(occurred)
                 # whole seconds on both sides, the matcher's comparison: a
                 # restart in the dispatch's own second is not an orphan
