@@ -2450,10 +2450,11 @@ def test_a_done_record_with_health_errors_is_continued(tmp_path, monkeypatch):
     monkeypatch.setattr(operation, "restore_consumer", restore)
     finished = case.start()
     request = finished["request_id"]
-    assert finished["phase"] == "done" and finished["health_errors"][LASTING].startswith("fixture:")
-    # Core's own rule: a schedule is restored only after every service is.
-    assert all(key.endswith(".timer") and line == "restore services before new schedules"
-               for key, line in finished["health_errors"].items() if key != LASTING)
+    # Every other service was tried, so the schedules started all the same (#2737).
+    assert finished["phase"] == "done" and list(finished["health_errors"]) == [LASTING]
+    assert finished["health_errors"][LASTING].startswith("fixture:")
+    timers = [key for key in finished["consumers"] if key.endswith(".timer")]
+    assert timers and all(case.native.states[key].endswith(" active") for key in timers)
     later, _ = _recorded_source(case, tmp_path)
     script = _script()
     code, status = _as_the_script_runs(case, monkeypatch, "status", "--full", "--json")
