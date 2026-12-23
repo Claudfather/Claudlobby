@@ -629,6 +629,16 @@ def mark_session_gone(store, key, adapter):
     return True
 
 
+def _stop_carried_out(adapter, row, key):
+    """Has a stop taken this bot's unit away? The stop's record alone proves nothing, as a stop writes
+    it first, and a unit this update parked still has its mask."""
+    from .stop_record import read_stop
+    installed = Path(_file(row))
+    return (read_stop(Path(row["bot_binding"][0])) is not None and not os.path.lexists(installed)
+            and _native(adapter, row, "svc_inventory_state", installed, key)
+            in {"not-found not-found inactive", "unchanged unloaded inactive"})
+
+
 def quiesce_consumer(store, key, adapter):
     record, progress, row = _row(store, key)
     if row.get("kind") == "added":
@@ -644,6 +654,15 @@ def quiesce_consumer(store, key, adapter):
         return progress
     if not row["installed"]:
         progress["stop"] = "done"
+        store.save(record)
+        return progress
+    if (row["bot_binding"] and row["disposition"] == "running" and progress.get("stop") is None
+            and not row.get("legacy_parked") and not os.path.lexists(_park_path(store, row))
+            and _stop_carried_out(adapter, row, key)):
+        # Stopped after this update noted that it ran: it is quiet, and the restore leaves it down.
+        observe_quiet(store, key, adapter)
+        record, progress, row = _row(store, key)
+        progress.update(stop="done", stop_asked=True, session_gone=True)
         store.save(record)
         return progress
     _check(row["generated"])
@@ -721,18 +740,15 @@ def restore_consumer(store, key, adapter, current_snapshot):
     if row["bot_binding"] and row["installed"] and (asked or back):
         from .stop_record import read_stop
         from .stop_request import request_path
-        installed, stopped = Path(_file(row)), read_stop(Path(row["bot_binding"][0])) is not None
-        if (stopped and not (installed.exists() or installed.is_symlink())
-                and _native(adapter, row, "svc_inventory_state", installed, key)
-                in {"not-found not-found inactive", "unchanged unloaded inactive"}):
-            # The stop has been carried out since: publishing the unit again would revive the bot.
-            # The record alone proves nothing, as a stop writes it first; a unit this update
-            # parked still has its mask, and has to be put back for the stop to end.
+        if _stop_carried_out(adapter, row, key):
+            # Publishing the unit again would revive the bot. One that is only parked has to be put
+            # back for its stop to end.
             progress.update(restore="done", stop_asked=True)
             store.save(record)
             return progress
-        if (asked and retry and not stopped and not request_path(store.root, row["bot_binding"][1]).exists()
-                and _bot_runs(adapter, row, installed, key)[0]):
+        if (asked and retry and read_stop(Path(row["bot_binding"][0])) is None
+                and not request_path(store.root, row["bot_binding"][1]).exists()
+                and _bot_runs(adapter, row, Path(_file(row)), key)[0]):
             # Somebody has started the bot since: it runs, so nothing is left to restore.
             progress.update(restore="done", outcome=STARTED_SINCE)
             store.save(record)

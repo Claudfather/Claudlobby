@@ -324,3 +324,23 @@ def test_an_ordinary_update_still_refuses_a_bot_nobody_added(tmp_path, monkeypat
     with pytest.raises(Exception, match="identity changes require an explicit configuration scope"):
         updater.apply_or_continue(case.installation)
     assert _config(case) == before and os.path.exists(path)
+
+
+@pytest.mark.parametrize("bot", ["engineer", "lead"])
+def test_a_bot_stopped_after_the_update_looked_stays_down_and_the_update_goes_on(tmp_path, monkeypatch, bot):
+    """The update notes which bots run, then prepares for minutes, and nothing holds a stop back meanwhile."""
+    from claudlobby.stop_record import read_stop, write_stop
+    case = _in_use(tmp_path, monkeypatch)
+    _start(case, _second(case))
+    folder = next(Path(unit["working_directory"]) for unit in _config(case)["units"]
+                  if unit["scope"] == "bot" and unit["bot"] == bot)
+    # What `bot stop` leaves, with --now or without.
+    unit = f"com.claudlobby.web-app.{bot}.service"
+    (case.directory / unit).unlink()
+    case.native.states[unit] = "not-found not-found inactive"
+    write_stop(folder, by="operator", reason=None, request_id="one")
+    assert case.run_job()["phase"] == "done"
+    assert not (case.directory / unit).exists() and not case.native.states[unit].endswith(" active")
+    assert read_stop(folder) is not None
+    assert all(case.native.states[f"com.claudlobby.{fleet}.{name}.service"].endswith(" active")
+               for fleet, name in _bots(case) - {("web-app", bot)})
