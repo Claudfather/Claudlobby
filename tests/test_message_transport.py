@@ -480,7 +480,8 @@ def test_overlapping_chunked_sends_to_one_pane(shared):
                 if shared:
                     env["PANE_SEND_CHUNK_SETTLE_S"] = "0.5"
                 else:
-                    # Hold A at its first chunk until B has checked the input box.
+                    # This one-shot hook holds A after its first chunk until
+                    # B has checked the input box.
                     native("set-hook", "-g", "after-send-keys",
                            "set-hook -gu after-send-keys ; wait-for b-finished")
             else:
