@@ -362,10 +362,11 @@ jobs:
       ${{ !cancelled() && (contains(github.event.pull_request.labels.*.name, 'macos-on-draft') ||
       (github.event.pull_request.draft != true && needs.macos-scope.outputs.docs-only != 'true')) }}
     runs-on: macos-latest
-    # Each xdist shard runs half the suite: 38 to 41 minutes on 2026-12-22, and a
-    # day and 58 more minutes of tests later one took 49 and the other was cut
-    # off at the 50-minute limit with 19 tests left. The rest is for a slow runner.
-    timeout-minutes: 70
+    # Each xdist shard runs half the suite: 38 to 41 minutes on 2026-12-22, and 62
+    # to 63 a day later on a runner of the same speed, after 97 minutes of new
+    # tests for the two halves' six workers. The rest is for a slow runner, and
+    # costs nothing: main's run waits for `pytest` as long.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
