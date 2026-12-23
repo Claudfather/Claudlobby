@@ -69,7 +69,7 @@ class Computer:
             files[name].parent.mkdir(parents=True, exist_ok=True)
             files[name].write_text(json.dumps({"fleet": {
                 "name": name, "service_prefix": f"com.example.{name}", "manager": "lead", "system_defaults": False,
-                "bots": {"lead": {"model": model}, "engineer": {}}}}))
+                "bots": {"lead": {"expertise": ["example"], "model": model}, "engineer": {"expertise": ["example"]}}}}))
         shutil.rmtree(self.root / "state/update-work/render", ignore_errors=True)  # the update before this one's
         builder = ConfigPlanBuilder(self.root, fleets=tuple(sorted(files)), effects={
             "fleet_manifests": {name: str(path) for name, path in files.items()},
