@@ -650,7 +650,8 @@ def main(argv):
                     unfinished = True
                     print(f"  Changed and NOT finished. Run them: python3 bin/test-local.py {shlex.join(slow)}")
             if more:
-                print(f"  {more} other test file(s) that name a changed file were not run: they are slower, or were never timed.")
+                print(f"  {more} other test file(s) that name a changed file were not run: "
+                      f"they don't fit in {PUSH_SECONDS} s of quick tests, or were never timed.")
             failed = [node for node in failed_tests(export) if node not in broken]
             if rc and failed:
                 say_what_the_base_fails(base, failed, left() if free >= PUSH_DISK else 0)
