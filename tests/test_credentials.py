@@ -598,7 +598,7 @@ def test_public_credential_check_reports_each_key_and_fails_on_a_problem(estate,
 
 
 def test_the_fix_line_a_problem_message_gives_is_a_command_that_runs(estate, monkeypatch, capsys):
-    """A manager told "then run `claudlobby ...`" runs exactly that. On a
+    """A person told "run `claudlobby ...`" runs exactly that. On a
     canary the first form, with ``--fleet`` after the command, was refused as
     command syntax (exit 2), so the line is run here through the real parser."""
     import re
@@ -606,16 +606,19 @@ def test_the_fix_line_a_problem_message_gives_is_a_command_that_runs(estate, mon
 
     from claudlobby import context
     from claudlobby.__main__ import main
-    from claudlobby import credential_check
+    from claudlobby.command_result import CommandOutput
+    from claudlobby.commands import connector_keys
 
     root, _fleet_dir, _fleet, paths = estate
     monkeypatch.setattr(context, "get_resources", lambda: paths.package)
-    monkeypatch.setattr(credential_check, "check_credentials", lambda **kwargs: _checked(failing=True))
+    asked = []
+    monkeypatch.setattr(connector_keys, "dispatch", lambda args: (
+        asked.append((args.public_command, args.fleet, args.name)) or CommandOutput({}, lines=("asked",))))
     texts = [n.text for n in _checked(failing=True).report.notices]
     commands = [c for text in texts for c in re.findall(r"`(claudlobby [^`]+)`", text)]
-    assert commands == ["claudlobby --fleet t host credentials check"]
-    assert main(["--root", str(root), *shlex.split(commands[0])[1:]]) == 4
-    assert "rejected         ACME_TOKEN (fleet)" in capsys.readouterr().out
+    assert commands == ["claudlobby --fleet t connector keys set ACME_TOKEN"]
+    assert main(["--root", str(root), *shlex.split(commands[0])[1:]]) == 0
+    assert asked == [("connector.keys.set", "t", "ACME_TOKEN")] and "asked" in capsys.readouterr().out
 
 
 def test_an_unusable_record_says_where_its_message_went(estate, monkeypatch, capsys):

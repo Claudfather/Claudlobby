@@ -82,7 +82,7 @@ def test_one_message_opens_a_problem_and_24_hourly_runs_send_no_more(run):
         run(dead, at(hours=hour))
     assert run.events() == ["key_problem_opened"]
     assert "Bots: worker" in run.sent[0][1] and "LINEAR_API_KEY (fleet)" in run.sent[0][1]
-    assert "To fix: set LINEAR_API_KEY in the fleet .env" in run.sent[0][1]
+    assert "`claudlobby --fleet f connector keys set LINEAR_API_KEY`" in run.sent[0][1]
     # The worker that needs it is told to pause, once.
     assert [bot for bot, _ in run.delivered] == ["worker"]
 
@@ -231,7 +231,7 @@ def test_another_value_at_fault_opens_a_problem_naming_it(run):
     run(check(row(key="POSTHOG_API_KEY", result="works", at_fault="POSTHOG_PROJECT_ID",
                   detail="The key works. POSTHOG_PROJECT_ID was not found (HTTP 404)")), at())
     (event, text), = run.sent
-    assert event == "key_problem_opened" and "To fix: correct POSTHOG_PROJECT_ID" in text
+    assert event == "key_problem_opened" and "connector keys set POSTHOG_PROJECT_ID`" in text
 
 
 def test_every_answer_is_a_sample_with_names_and_never_a_value(run):
@@ -401,7 +401,7 @@ def test_open_problems_returns_only_open_ones_oldest_first(run):
     with ro(run.root) as conn:
         problems = kp.open_problems(conn, FLEET)
     assert [p["key"] for p in problems] == ["B"]
-    assert problems[0]["fix"].startswith("set B in the fleet .env")
+    assert "connector keys set B`" in problems[0]["fix"]
     assert problems[0]["bots"] == ["worker"]
 
 

@@ -900,8 +900,7 @@ def test_key_problems_reach_the_manager_and_each_bot_they_name(paths: Paths):
     text = format_brief(alex)
     assert "KEY PROBLEMS — keys a bot needs that do not work (1)" in text
     assert "  LINEAR_API_KEY (fleet): rejected since 2026-12-01 09:30:00; bots: alex" in text
-    assert ("    To fix: set LINEAR_API_KEY in the fleet .env, then run "
-            "`claudlobby --fleet test-fleet host credentials check`") in text
+    assert "    To fix: run `claudlobby --fleet test-fleet connector keys set LINEAR_API_KEY`" in text
 
 
 def test_no_open_key_problem_shows_no_section(paths: Paths):
