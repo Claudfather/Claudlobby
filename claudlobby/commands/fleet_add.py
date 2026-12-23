@@ -9,6 +9,8 @@ from ..command_result import CommandFailure, CommandOutput
 
 def _lines(plan):
     yield f"Team {plan['team']}, led by {plan['lead']}."
+    if plan["mission"]:
+        yield f"Mission: {' '.join(plan['mission'].split())}"
     for bot in plan["bots"]:
         yield f"  {bot['name']}: {', '.join(bot['expertise'])}"
     if plan["restart"]:
