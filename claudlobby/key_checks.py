@@ -203,6 +203,9 @@ class FleetCheck:
     route: AlertRoute | None
     requests: int
     seconds: float
+    #: False for a run cut to one key (``FleetPlan.only``): a key or a bot it
+    #: has no answer for was not asked about, and nothing follows for it.
+    whole: bool = True
 
 
 @dataclass(frozen=True)
@@ -964,6 +967,8 @@ class _Target:
     part_of: str | None = None
     #: The addresses its request may contact, the provider's status page included.
     hosts: tuple[str, ...] = ()
+    #: The other values its check reads, set or not.
+    reads: tuple[str, ...] = ()
 
     @property
     def pending(self) -> bool:
@@ -1124,7 +1129,8 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
                     reads: list[tuple[str, str]], values: dict) -> _Target:
     """The target for one declared key with a row."""
     res = values.get(decl.name)
-    target = _Target(bot_id, decl.name, row.service, _level(res))
+    target = _Target(bot_id, decl.name, row.service, _level(res),
+                     reads=(*(name for name, _short in reads), *_optional(row)))
     key = _bot_value(session, values, decl.name)
     if isinstance(key, Answer) and key.result == "missing":
         detail = key.detail
@@ -1254,6 +1260,15 @@ def _alert_chat(fleet, manager_values: dict) -> tuple[str, str | None, str | Non
     return (own, None, None) if own else None
 
 
+def _manager_tiers(manager_values: dict) -> dict[str, str]:
+    """What every fleet notification hands the alert sender: the manager's own
+    level values."""
+    from .recording_alerts import _TIER_KEYS
+
+    return {key: manager_values[key].value for key in _TIER_KEYS
+            if manager_values.get(key) is not None}
+
+
 def _alert_route(session: _Session, fleet, telegram: dict[str, tuple[str, Answer | None]],
                  manager_values: dict) -> AlertRoute | None:
     """The chat the fleet's alerts go to, the bot that sends them, and whether
@@ -1262,10 +1277,7 @@ def _alert_route(session: _Session, fleet, telegram: dict[str, tuple[str, Answer
     Otherwise the sender is the first bot ``fleet_alert_sender`` could pick
     whose token works (#3127), so a broken token cannot silence the message
     about itself; the key check's own messages go out as that bot."""
-    from .recording_alerts import _TIER_KEYS
-
-    tiers = {key: manager_values[key].value for key in _TIER_KEYS
-             if manager_values.get(key) is not None}
+    tiers = _manager_tiers(manager_values)
     found = _alert_chat(fleet, manager_values)
     if found is None:
         return None  # no chat anywhere: there is nothing to send to
@@ -1322,6 +1334,16 @@ class FleetPlan:
     telegram: dict[str, tuple[str, _Target]] = field(repr=False)
     manager_values: dict = field(repr=False)
     started: float
+    whole: bool = True
+
+    def only(self, name: str, bots) -> FleetPlan:
+        """This plan cut to what the value ``name`` can change for ``bots``: its
+        own test, and that of each key whose check reads it. The alert chat is
+        not asked; the run's messages go where every fleet notification goes."""
+        main = {(t.bot, t.part_of or t.key) for t in self.targets
+                if t.bot in bots and name in (t.key, *t.reads)}
+        return replace(self, whole=False, targets=[
+            t for t in self.targets if (t.bot, t.part_of or t.key) in main])
 
     @property
     def hosts(self) -> tuple[str, ...]:
@@ -1380,13 +1402,15 @@ class FleetPlan:
                                      target.checked, target.part_of, answer.choices))
         telegram = {bot: (token, t.answer or answers.get(t.signature))
                     for bot, (token, t) in self.telegram.items()}
-        route = _alert_route(session, fleet, telegram, self.manager_values)
+        route = (_alert_route(session, fleet, telegram, self.manager_values) if self.whole
+                 else AlertRoute("", None, _manager_tiers(self.manager_values)))
         if route is not None and route.answer is not None:
             answer = route.answer
             detail = f"sent as {route.sender}: {answer.detail}" if route.sender else answer.detail
             results.append(KeyResult(fleet.manager, ALERT_CHAT, "telegram", "computer", answer.result,
                                      detail, answer.at_fault))
-        return FleetCheck(tuple(results), route, session.requests, time.monotonic() - self.started)
+        return FleetCheck(tuple(results), route, session.requests, time.monotonic() - self.started,
+                          self.whole)
 
 
 def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),

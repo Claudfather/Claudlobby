@@ -35,8 +35,8 @@ def alert_row(result, detail):
     return KeyResult("manager", ALERT_CHAT, "telegram", "computer", result, detail)
 
 
-def check(*rows, route=None):
-    return FleetCheck(tuple(rows), route, len(rows), 0.1)
+def check(*rows, route=None, whole=True):
+    return FleetCheck(tuple(rows), route, len(rows), 0.1, whole)
 
 
 class Run:
@@ -133,6 +133,32 @@ def test_a_closed_problem_is_not_told_to_a_bot_the_fleet_no_longer_has(run):
     run(check(), at(hours=1))
     assert run.events() == ["key_problem_opened", "key_problem_recovered"]
     assert run.delivered == []
+
+
+def test_a_run_cut_to_one_key_leaves_every_other_problem_open(run):
+    """Saving one key tests that key alone. What it did not ask about, another key or the same key
+    as another bot has it, is not over because this run is silent about it."""
+    run(check(row(result="rejected"), row(key="RAILWAY_TOKEN", service="railway", result="rejected"),
+              row(bot="tester", level="bot", result="rejected")), at())
+    run(check(row(result="works"), whole=False), at(hours=1))
+    assert run.events()[3:] == ["key_problem_recovered"] and "LINEAR_API_KEY (fleet)" in run.sent[-1][1]
+    with ro(run.root) as conn:
+        assert {p["problem"] for p in kp.open_problems(conn, FLEET)} == {"RAILWAY_TOKEN@fleet", "LINEAR_API_KEY@bot:tester"}
+
+
+def test_a_run_cut_to_one_key_ends_a_problem_only_for_all_its_bots(run):
+    run(check(row(result="rejected"), row(bot="writer", result="rejected")), at())
+    run(check(row(result="works"), whole=False), at(hours=1))
+    assert run.events() == ["key_problem_opened"]
+    run(check(row(result="works"), row(bot="writer"), whole=False), at(hours=2))
+    assert run.events() == ["key_problem_opened", "key_problem_recovered"]
+
+
+def test_a_key_saved_where_none_was_ends_the_problem_that_it_was_missing(run):
+    """Missing at every level is a problem of its own (``KEY@``), which the saved key ends."""
+    run(check(row(level="", result="missing"), row(bot="writer", level="", result="missing")), at())
+    run(check(row(), row(bot="writer"), whole=False), at(hours=1))
+    assert run.events() == ["key_problem_opened", "key_problem_recovered"]
 
 
 def test_no_answer_neither_opens_nor_ends_a_problem(run):
@@ -249,6 +275,16 @@ class TestTheLastRun:
         assert found.at == at(hours=1)
         assert set(found.results) == set(newest.results) and len(found.results) == 5
         assert kp.group_results(found.results) == list(job.groups)
+
+    def test_a_key_tested_alone_since_has_its_newer_answer_and_the_others_keep_theirs(self, run):
+        run(check(row(result="rejected"), row(bot="writer", key="RAILWAY_TOKEN", service="railway")), at())
+        run(check(row(result="works"), whole=False), at(hours=1))
+        found = kp.last_run(run.root, FLEET)
+        assert found.at == at()  # the last time every key was asked about
+        assert {(r.bot, r.key): r.result for r in found.results} == {
+            ("worker", "LINEAR_API_KEY"): "works", ("writer", "RAILWAY_TOKEN"): "works"}
+        run(check(row(result="rejected")), at(hours=2))
+        assert [r.result for r in kp.last_run(run.root, FLEET).results] == ["rejected"]
 
     @staticmethod
     def _write(root, *values, now):
