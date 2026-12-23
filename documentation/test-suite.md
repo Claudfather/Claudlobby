@@ -178,7 +178,7 @@ file (the rule of `bin/test-local.py --push`), and the tests that only a Mac can
 When these add up to more than 20 minutes by the recorded times, the files that only name a changed
 file go, the longest first, and one line of the log names them. Changed test files always run, however
 long they take. A file with no recorded time counts as an average test for each it holds, and the log
-names it. The job stops the tests after 40 minutes, or twice the estimate when that is longer, and says
+names it. The job stops the tests after 40 minutes, or twice the estimate when that is longer (95 at most), and says
 that it was the limit and not a failed test. The harness runs only when the PR changes a file with harness tests. That takes about
 50 minutes for the canary's. The check `changed tests (macos-latest, py3.11)` is green only when every
 chosen test ran, or when none was needed. It is red when the changed files can't be told, when the

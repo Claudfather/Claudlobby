@@ -38,6 +38,7 @@ from tests import ci_shards  # noqa: E402
 
 LIMIT_MINUTES = 20
 STOP_MINUTES = 40  # the slowest runners took half as long again as the recorded times
+STOP_AT_MOST = 95  # with the harness's 75 this fits in the job's own limit, which says nothing
 LANE = "supported (macos-latest, py3.11)"  # the whole macOS suite's gate, and its skip ceiling
 WORKERS = 3  # one per core of GitHub's macOS runner, as macos-changes.yml starts them
 # A change to these alone starts no macOS job, nor does one to a text at the top of the
@@ -141,7 +142,7 @@ def choose(paths):
     named = [name for name in named if name not in dropped]
     minutes = round(LIMIT_MINUTES - left / 60 / WORKERS, 1)
     return {"run": True, "changed": changed, "named": named, "dropped": dropped, "tests": tests,
-            "untimed": sorted(untimed), "minutes": minutes, "stop_after": max(STOP_MINUTES, round(2 * minutes)),
+            "untimed": sorted(untimed), "minutes": minutes, "stop_after": min(max(STOP_MINUTES, round(2 * minutes)), STOP_AT_MOST),
             "harness": [name for name in changed if has_harness_tests(name)]}
 
 
@@ -174,15 +175,27 @@ def _skips_allowed(commit):
     return module["SKIP_CEILINGS"][LANE]
 
 
+def _may_skip(source):
+    """The test functions of a file that skip somewhere, as far as its code shows."""
+    tree = ast.parse(source)
+    whole = any(isinstance(node, ast.Assign) and "pytestmark" in map(ast.unparse, node.targets)
+                and "skip" in ast.unparse(node.value) for node in tree.body)
+    # A decorator of the file's own, such as `linux_only`, may hold the skip.
+    return {node.name for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and (whole or "skip" in ast.unparse(node)
+                 or any(not ast.unparse(mark).startswith("pytest.") for mark in node.decorator_list))}
+
+
 def uncounted_skips(choice, results, base):
     """Tests this change adds that skip on a Mac, unless the change raises the ceiling for them. Only main
     runs the whole suite there, so without this a forgotten one would turn main red. A test that moved is
-    not new, and one that took the place of another may skip as that one did."""
+    not new, and one that took the place of a skipping one may skip as that one did."""
     names = _test_local().TEST.findall
-    old, now = set(), set()
+    old, now, skipping = set(), set(), set()
     for path in choice["tests"]:
         shown = subprocess.run(["git", "-C", str(REPO), "show", f"{base}:{path}"], capture_output=True, text=True)
         old.update(names(shown.stdout))
+        skipping |= _may_skip(shown.stdout) & old
         if path in choice["changed"]:
             now.update(names((REPO / path).read_text(encoding="utf-8")))
     collected = (results / "collected.txt").read_text(encoding="utf-8").splitlines()
@@ -198,7 +211,7 @@ def uncounted_skips(choice, results, base):
             functions = set(names((REPO / modules[key[1]]).read_text(encoding="utf-8")))
             if functions and functions.isdisjoint(old):
                 new[modules[key[1]]] = functions
-    if len(set().union(*new.values())) <= len(old - now):
+    if len(set().union(*new.values())) <= len(skipping - now):
         return []
     return [] if len(new) <= ci_shards.SKIP_CEILINGS[LANE] - _skips_allowed(base) else sorted(new)
 

@@ -59,7 +59,9 @@ def test_a_changed_test_file_stays_however_long_it_is(monkeypatch):
     _timed(monkeypatch, {own: 200, other: 1}, [other])
     choice = macos_choice.choose([own])
     assert (choice["changed"], choice["named"], choice["dropped"]) == ([own], [], [other])
-    assert choice["stop_after"] == 133  # its 67 minutes are no reason to be cut off at 40
+    assert choice["stop_after"] == macos_choice.STOP_AT_MOST  # its 67 minutes are no reason to be cut off at 40
+    (harness,) = [step for step in JOBS["macos"]["steps"] if "harness.txt" in step.get("run", "")]
+    assert macos_choice.STOP_AT_MOST + int(harness["env"]["STOP_AFTER"]) + 10 <= JOBS["macos"]["timeout-minutes"]
 
 
 def test_a_change_to_the_updater_stays_under_the_limit(monkeypatch):
@@ -275,15 +277,25 @@ def test_a_new_skip_on_macos_needs_its_ceiling_raised(tmp_path, merge, monkeypat
         macos_choice.check(CHOICE, new, "HEAD^1")
 
 
-@pytest.mark.parametrize("name", ["test_kept", "test_renamed"])
-def test_a_test_that_moved_or_took_anothers_place_is_no_new_skip(tmp_path, merge, name):
+SKIPS = '@pytest.mark.skipif(sys.platform == "darwin", reason="Linux only")\n'
+
+
+@pytest.mark.parametrize("before,name,counts", [
+    ("", "test_kept", False), (SKIPS, "test_renamed", False), ("@linux_only\n", "test_renamed", False),
+    ("", "test_renamed", True), ("@pytest.mark.parametrize('a', [1])\n", "test_renamed", True),
+], ids=["moved", "renamed", "renamed-own-mark", "an-ordinary-one-went", "a-parametrized-one-went"])
+def test_only_a_moved_test_or_one_in_place_of_a_skipping_one_is_no_new_skip(tmp_path, merge, before, name, counts):
     ceiling = 'SKIP_CEILINGS = {"supported (macos-latest, py3.11)": %d}\n' % (
         ci_shards.SKIP_CEILINGS["supported (macos-latest, py3.11)"])
     merge({"tests/test_old.py": None, "tests/test_own.py": f"def {name}(): pass\n"},
-          on_fork={"tests/test_old.py": "def test_kept(): pass\n", "tests/ci_shards.py": ceiling})
+          on_fork={"tests/test_old.py": f"{before}def test_kept(): pass\n", "tests/ci_shards.py": ceiling})
     choice = {**CHOICE, "tests": ["tests/test_old.py", "tests/test_own.py"]}
     results = _results(tmp_path, {**GREEN, f"tests/test_own.py::{name}": "skipped"})
-    assert macos_choice.check(choice, results, "HEAD^1")
+    if counts:
+        with pytest.raises(macos_choice.ChoiceError, match=name):
+            macos_choice.check(choice, results, "HEAD^1")
+    else:
+        assert macos_choice.check(choice, results, "HEAD^1")
 
 
 def test_a_new_file_skipped_whole_needs_the_ceiling_too(tmp_path, merge):
