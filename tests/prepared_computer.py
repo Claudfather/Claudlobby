@@ -5,13 +5,14 @@ test to ask for a state prepares it (`put_back`'s `build`); it is then copied as
 one included, gets it from the copy.
 
 - **One folder.** Records, units and the launcher hold absolute paths, so a state is prepared and put back at the
-  same path, `live()`. Before it is emptied for the next test, nothing may still use it (`_in_the_way`).
+  same path, `live()`. Before it is emptied for the next test, nothing may still use it (`_in_the_way`). On a Mac
+  that does not see a process that knows the folder only from its environment. A failed test's computer is kept.
 - **Files.** Every put-back computer has the names, kinds, modes, times and bytes the copy was taken with; the
   copy itself is checked again at the end of the process (`saved_copies_unchanged`).
 - **Git.** A copied file has another inode, so Git's index would take each for changed and read it again. The
   index is refreshed, and keeps its own time, on which Git and the updater both rely.
 - **Folder numbers.** A finished update's record keeps the inode of each folder it made, and a copy gets another,
-  so `named_folders` are written into the record anew. The test below looks for any other number of this kind.
+  so `named_folders`, true when the copy is taken, are written into the record anew. The test below looks for any other number of this kind.
 - **Memory.** `Case.again` gives each test its own unit table and lists, and sets the stand-ins with that test's
   own monkeypatch.
 
@@ -20,7 +21,7 @@ tests/test_prepared_computer.py compares a computer put back with one freshly pr
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import gc
 import hashlib
 import json
@@ -30,6 +31,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -42,10 +44,17 @@ class _Copies:
     folder = None  # set while a session's `saved_copies_unchanged` stands
     kept: dict = {}  # name: (case, listing)
     prepare = False  # while `freshly_prepared` stands
+    session = None  # the running pytest session
+    failed = 0  # how many tests had failed when a computer was last put back
+    user = None  # the test that it was put back for
+
+
+#: How long something that is just ending may still use the folder, and how many failed tests' computers are kept.
+_SETTLE_S, _FAILED_KEPT = 5, 3
 
 
 @pytest.fixture(scope="session", autouse=True)
-def saved_copies_unchanged(tmp_path_factory):
+def saved_copies_unchanged(tmp_path_factory, request):
     """Import this into each test file that puts a computer back. It fails the run if a test changed a copy.
 
     Every importing file has its own fixture of this name; the first makes the folder, and the last to end checks.
@@ -53,13 +62,17 @@ def saved_copies_unchanged(tmp_path_factory):
     if _Copies.folder is not None:
         yield
         return
-    _Copies.folder, _Copies.kept = tmp_path_factory.mktemp("prepared"), {}
+    _Copies.folder, _Copies.kept, _Copies.session = tmp_path_factory.mktemp("prepared"), {}, request.session
     yield
     try:
-        for name, (_, listing) in _Copies.kept.items():
-            same(listing, listed(_copy(name)), f"the saved copy {name!r}")
+        check_copies()
     finally:
-        _Copies.folder, _Copies.kept = None, {}
+        _Copies.folder, _Copies.kept, _Copies.session = None, {}, None
+
+
+def check_copies():
+    for name, (_, listing) in _Copies.kept.items():
+        same(listing, listed(_copy(name)), f"the saved copy {name!r}")
 
 
 def live() -> Path:
@@ -119,16 +132,35 @@ def records(folder) -> list[Path]:
         folder.glob("persistent-data/state/update-before-*.json"))
 
 
-def _name_folders_anew(folder):
+def folder_number(row) -> list[int]:
+    made = os.lstat(row["target"])
+    return [made.st_dev, made.st_ino]
+
+
+def numbered_truly(folder, case):
+    """Every named folder's number is that folder's own. A wrong one must be seen here: `put_back` would mend it."""
+    for record in [*(json.loads(path.read_bytes()) for path in records(folder)), *_remembered(case)]:
+        for row in named_folders(record):
+            assert row["identity"] == folder_number(row), f"the record names another folder than {row['target']}"
+
+
+def _remembered(case) -> list[dict]:
+    """The records that a test's preparation read and keeps on its Case."""
+    return [record for record in getattr(case, "stopped", []) if isinstance(record, dict)]
+
+
+def _name_folders_anew(folder, case):
     for path in records(folder):
         content, times = path.read_bytes(), path.stat()
         record = json.loads(content)
         assert _written(record) == content, f"{path.name} is no longer written as this helper writes it"
         for row in named_folders(record):
-            made = os.lstat(row["target"])
-            row["identity"] = [made.st_dev, made.st_ino]
+            row["identity"] = folder_number(row)
         path.write_bytes(_written(record))
         os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
+    for record in _remembered(case):
+        for row in named_folders(record):
+            row["identity"] = folder_number(row)
 
 
 def _written(record) -> bytes:
@@ -143,14 +175,22 @@ def _in_the_way(folder) -> list[str]:
     where, found = str(folder.resolve()), []
     if sys.platform == "linux":
         for process in Path("/proc").glob("[0-9]*"):
-            try:
+            used = []
+            # Each on its own: a process may end, or close a file, between two looks. Listing this process's own
+            # files always names one that is closed again.
+            with suppress(OSError):
                 if process.stat().st_uid != os.getuid():
                     continue
-                used = [os.readlink(link) for link in (process / "cwd", *(process / "fd").iterdir())]
-                command = (process / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
-            except OSError:
-                continue  # it ended meanwhile
-            found += [f"process {process.name} ({command.strip()}): {path}" for path in {*used, command} if where in path]
+                used = [process / "cwd", *(process / "fd").iterdir()]
+            for link in used:
+                with suppress(OSError):
+                    if where in (path := os.readlink(link)):
+                        found.append(f"process {process.name}: {path}")
+            for words in ("cmdline", "environ"):
+                with suppress(OSError):
+                    text = (process / words).read_bytes().replace(b"\0", b" ").decode(errors="replace")
+                    if where in text:
+                        found.append(f"process {process.name}: its {words} names it")
         return found
     rows = subprocess.run(["/usr/sbin/lsof", "-nPw", "-u", str(os.getuid()), "-Fpn"], capture_output=True, text=True,
                           errors="replace").stdout.splitlines()
@@ -166,21 +206,47 @@ def _in_the_way(folder) -> list[str]:
     return found + [f"process {row.strip()}" for row in commands if where in row]
 
 
+def _at_rest(folder):
+    """Fail unless nothing uses `folder` any more. What is just ending gets a moment."""
+    if not (left := _in_the_way(folder)):
+        return
+    gc.collect()  # a connection that nothing refers to any more is closed by this
+    until = time.monotonic() + _SETTLE_S
+    while left := _in_the_way(folder):
+        if time.monotonic() >= until:
+            pytest.fail(f"something still uses {folder}, last put back for {_Copies.user}:\n" + "\n".join(left),
+                        pytrace=False)
+        time.sleep(0.1)
+
+
 def _emptied():
     """The live folder, gone, after proof that nothing of the test before can still write there."""
     folder = live()
-    if _in_the_way(folder):
-        gc.collect()  # a connection that nothing refers to any more is closed by this
-        left = _in_the_way(folder)
-        if left:
-            pytest.fail(f"something still uses {folder}, so no computer can be put back there:\n" + "\n".join(left),
-                        pytrace=False)
+    _at_rest(folder)
     if folder.exists():
-        shutil.rmtree(folder)
+        kept = _Copies.folder / f"failed-{_Copies.session.testsfailed}"
+        if _Copies.failed < _Copies.session.testsfailed <= _FAILED_KEPT and not kept.exists():
+            os.rename(folder, kept)  # to be read; the paths inside still name `folder`
+            (kept / "last put back for").write_text(f"{_Copies.user}\n")
+        else:
+            shutil.rmtree(folder)
+    _Copies.failed, _Copies.user = _Copies.session.testsfailed, os.environ.get("PYTEST_CURRENT_TEST")
     # What the renderer remembers by path belongs to the computer that was here.
     composer._host_boot_rung_bases.cache_clear()
     composer._brief_cli_probe.cache_clear()
     return folder
+
+
+def _keep(name, case):
+    """Take the copy of the computer just prepared, at rest and true to itself."""
+    _at_rest(live())
+    numbered_truly(live(), case)
+    listing, part = listed(live()), _copy(name).with_name("part")
+    shutil.rmtree(part, ignore_errors=True)  # of a copy that could not be finished
+    shutil.copytree(live(), part, symlinks=True)
+    same(listing, listed(part), f"the copy just taken of {name!r}")
+    os.rename(part, _copy(name))
+    _Copies.kept[name] = case, listing
 
 
 def put_back(name, build, monkeypatch):
@@ -193,13 +259,13 @@ def put_back(name, build, monkeypatch):
     if name not in _Copies.kept:
         with pytest.MonkeyPatch.context() as patch:
             case = build(_emptied(), patch).again()
-        shutil.copytree(live(), _copy(name), symlinks=True)
-        _Copies.kept[name] = case, listed(live())
+        _keep(name, case)
     case, listing = _Copies.kept[name]
     folder = _emptied()
     shutil.copytree(_copy(name), folder, symlinks=True)
     same(listing, listed(folder), f"the computer put back as {name!r}")
-    _name_folders_anew(folder)
+    case = case.again()
+    _name_folders_anew(folder, case)
     for checkout, index in checkouts(folder).items():
         times = index.stat()
         subprocess.run(["git", "-C", checkout, "update-index", "-q", "--refresh"], check=True, capture_output=True)
