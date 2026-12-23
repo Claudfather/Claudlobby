@@ -412,34 +412,50 @@ def test_the_plan_tells_running_stopping_and_stopped_bots_apart(tmp_path, monkey
     stop_request.ask(case.root, tmux_socket_for_bot(folders["reviewer"]), request_id="one", fleet="web-app",
                      bot="reviewer", mode=stop_request.AFTER_STEP, by="operator")
     plan = _command(case, tmp_path, monkeypatch)
-    assert plan.data["restart"] == ["web-app/lead", "web-app/reviewer"]  # as a screen reads it
+    assert plan.data["restart"] == ["web-app/lead"]  # as a screen reads it
     assert (plan.data["stopping"], plan.data["stopped"]) == (["web-app/reviewer"], ["web-app/engineer"])
     named = [line for line in plan.lines if "web-app/" in line]  # and as a person does
-    assert named == ["  web-app/lead", "  web-app/reviewer (asked to stop: it stops again once it is back)",
+    assert named == ["  web-app/lead", "  web-app/reviewer (asked to stop: it stays down)",
                      "Stopped now, and stays stopped: web-app/engineer"]
-    assert plan.data["review"] == before.data["review"]  # a stop after the plan doesn't undo it
+    # The plan read before those stops isn't what would happen now.
+    _refused("plan_changed", start_team, _package(case), _file(case), before.data["review"])
+    # The stop that was still waiting comes through: nothing the person read changes.
+    monkeypatch.setattr(team_add, "read_stop",
+                        lambda bot_dir: None if bot_dir == folders["lead"] else {"by": "operator"})
+    assert _command(case, tmp_path, monkeypatch).data["review"] == plan.data["review"]
 
 
-def test_a_bot_that_is_stopping_is_named_and_stays_stopping(tmp_path, monkeypatch):
+@pytest.mark.parametrize("asked", [["engineer"], ["engineer", "reviewer", "lead"]], ids=["one bot", "the whole team"])
+def test_a_bot_that_is_stopping_is_named_and_stays_down(tmp_path, monkeypatch, asked):
     from claudlobby import stop_request
     from claudlobby.paths import tmux_socket_for_bot
     case = _in_use(tmp_path, monkeypatch)
-    folder = next(Path(unit["working_directory"]) for unit in _config(case)["units"]
-                  if unit["scope"] == "bot" and unit["bot"] == "engineer")
-    label = tmux_socket_for_bot(folder)
+    labels = {unit["bot"]: tmux_socket_for_bot(Path(unit["working_directory"])) for unit in _config(case)["units"]
+              if unit["scope"] == "bot" and unit["platform"] == "Linux"}
     review = _command(case, tmp_path, monkeypatch).data["review"]
-    asked = stop_request.ask(case.root, label, request_id="one", fleet="web-app", bot="engineer",
-                             mode=stop_request.AFTER_STEP, by="operator")
+    for bot in asked:  # as `bot stop` and `fleet stop` do: the lead waits for its team
+        stop_request.ask(case.root, labels[bot], request_id="one", fleet="web-app", bot=bot,
+                         mode=stop_request.AFTER_STEP, by="operator", team=bot == "lead")
     plan = _command(case, tmp_path, monkeypatch)
-    assert plan.data["stopping"] == ["web-app/engineer"] and plan.data["restart"] == FIRST
-    assert "  web-app/engineer (asked to stop: it stops again once it is back)" in plan.lines
-    assert "  web-app/lead" in plan.lines
-    # Asked after the plan was read, it does not undo the plan.
-    assert plan.data["review"] == review
-    _command(case, tmp_path, monkeypatch, start=review)
+    named = sorted(f"web-app/{bot}" for bot in asked)
+    assert plan.data["stopping"] == named and plan.data["restart"] == sorted(set(FIRST) - set(named))
+    for name in FIRST:
+        assert f"  {name}" + (" (asked to stop: it stays down)" if name in named else "") in plan.lines
+    # Asked after the plan was read, it undoes that plan: who restarts isn't what the person read.
+    with pytest.raises(CommandFailure, match="again"):
+        _command(case, tmp_path, monkeypatch, start=review)
+    _command(case, tmp_path, monkeypatch, start=plan.data["review"])
     assert case.run_job()["phase"] == "done" and len(_bots(case)) == 6
-    # Still there for the every-minute job to carry out.
-    assert stop_request.read_request(case.root, label) == asked
+    down = {name for name in FIRST + ["docs-site/engineer", "docs-site/lead", "docs-site/reviewer"]
+            if not case.native.states[f"com.claudlobby.{name.replace('/', '.')}.service"].endswith(" active")}
+    assert down == set(named)
+    # Down is not enough: the update ended well, and each unit is back for its stop to finish.
+    assert not updater.read_update(case.installation).get("health_errors")
+    assert all((case.directory / f"com.claudlobby.{name.replace('/', '.')}.service").is_file() for name in named)
+    # Each stop has begun, so nothing takes it back and the every-minute job finishes it.
+    for bot, label in labels.items():
+        standing = stop_request.read_request(case.root, label)
+        assert (standing is not None and standing.begun) if bot in asked else standing is None
 
 
 def test_a_team_added_at_the_terminal_leaves_setup_as_it_was(tmp_path, monkeypatch):

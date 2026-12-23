@@ -896,6 +896,7 @@ def test_a_fleet_with_no_requires_composes_exactly_the_declared_grants(fleet_dir
         "Bash(claudlobby --json fleet stop --workers)",
         "Bash(claudlobby --json fleet restart --workers)",
         "Bash(claudlobby --json fleet stop --workers --now)",
+        "Bash(claudlobby --json fleet stop --workers --cancel)",
         "Bash(claudlobby --json bot session worker-1)",
         "Bash(claudlobby --json bot logs worker-1)",
         "Bash(claudlobby --json bot logs worker-1 --lines *)",

@@ -81,7 +81,7 @@
           "files": {
             "SKILL.md": "2457beb7794b04c89b2a287dbcc11f39528b1d0bc78e851da51f4d158998a526",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "7ac3fc29621956d25627aabf55f8817467385d11a55b851fb3693dbce8a059e3",
+            "command-reference.md": "2bd0382a434f0f5418482e7f3f878f469fb49c3d2195ebbf5abcfcc04db73633",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
             "merge-policy-reference.md": "8edb5925d424519350c323eea5644a7b39c8c338bab0eed900f0052c84ee89be",
@@ -234,6 +234,7 @@
           "Bash(claudlobby --json fleet restart --workers)",
           "Bash(claudlobby --json fleet start --workers)",
           "Bash(claudlobby --json fleet status)",
+          "Bash(claudlobby --json fleet stop --workers --cancel)",
           "Bash(claudlobby --json fleet stop --workers --now)",
           "Bash(claudlobby --json fleet stop --workers)",
           "Bash(claudlobby --json fleet uptime *)",
@@ -439,7 +440,7 @@
           "files": {
             "SKILL.md": "2457beb7794b04c89b2a287dbcc11f39528b1d0bc78e851da51f4d158998a526",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "7ac3fc29621956d25627aabf55f8817467385d11a55b851fb3693dbce8a059e3",
+            "command-reference.md": "2bd0382a434f0f5418482e7f3f878f469fb49c3d2195ebbf5abcfcc04db73633",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
             "merge-policy-reference.md": "8edb5925d424519350c323eea5644a7b39c8c338bab0eed900f0052c84ee89be",
