@@ -72,9 +72,14 @@ _bail() { # <reason> — fail open, but leave a breadcrumb
     exit 0
 }
 
+_feed() { # <text> <command...> — the command reads the text through a pipe; its own status counts
+    printf '%s\n' "$1" | "${@:2}"
+    return "${PIPESTATUS[1]}"
+}
+
 [ -n "$SLOT_DIR" ] || _bail "no absolute CLAUDLOBBY_ROOT data directory"
 PY_BIN="$(command -v python3 || true)"
 [ -n "$PY_BIN" ] || _bail "python3 not available"
-out="$("$PY_BIN" "$LIB_DIR/heavy-slot.py" hook <<<"$payload")" || _bail "decider failed"
+out="$(_feed "$payload" "$PY_BIN" "$LIB_DIR/heavy-slot.py" hook)" || _bail "decider failed"
 [ -z "$out" ] || printf '%s\n' "$out"
 exit 0

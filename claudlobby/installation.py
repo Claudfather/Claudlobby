@@ -1188,6 +1188,24 @@ def _committed_unit(installation, target, environment, *, directory=None):
         raise InstallationError("native command or context differs from committed configuration") from exc
 
 
+def bots_not_put_back(update):
+    """The folders of the bots whose service the restore of `update` could not put back (#2737).
+
+    Their unit is missing, masked or not loaded until a `host update continue` puts it back. A start of theirs can
+    only fail, so the watchdog and the pulse leave them alone. One whose service is back is not among them, whether or
+    not its start worked, nor one of which that is not known, nor one that the update found paused, which is watched as
+    before it. A record that cannot be read this way holds no bot: an alert too many, never one too few.
+    """
+    try:
+        if not update or update["phase"] not in {"restore", "done"}:
+            return frozenset()
+        return frozenset(item["intent"]["bot_binding"][0] for item in update["consumers"].values()
+                         if item["intent"].get("bot_binding") and item.get("restore") != "done"
+                         and (item.get("restore") != "pending" or item.get("service_back") is False))
+    except (AttributeError, IndexError, KeyError, TypeError):
+        return frozenset()
+
+
 def _native_shell(installation, arguments, environment):
     """Private inherited-fd boundary for startup/watchdog, not an action grant.
 
@@ -1224,7 +1242,7 @@ def _native_shell(installation, arguments, environment):
         _, operation, directory, label, fleet, native = values
         fd = _native_lock(installation, inherited=fd)
         try:
-            _check_maintenance(installation, native=True)
+            update = _check_maintenance(installation, native=True)
             if (operation not in {"start-bot", "keepalive"} or native != str(installation.native)
                     or environment.get("CLAUDLOBBY_NATIVE_DIR") != native):
                 raise ValueError()
@@ -1254,6 +1272,10 @@ def _native_shell(installation, arguments, environment):
                     "kind": "file", "mode": stat.S_IMODE(configuration.stat().st_mode),
                     "sha256": hashlib.sha256(configuration.read_bytes()).hexdigest()}):
                 raise ValueError()
+            # The watchdog only, never start-bot: the updater's own start of a bot comes here as start-bot, while the
+            # record still says that its service is not back.
+            if operation == "keepalive" and str(directory) in bots_not_put_back(update):
+                raise FencedError("the update has not put this bot's service back: claudlobby host update status")
             return 0
         except BaseException:
             fcntl.flock(fd, fcntl.LOCK_UN)
@@ -1338,12 +1360,25 @@ def job_descriptor(env):
     return None
 
 
+def _schedule_is_back(row, update):
+    """Whether `update` put back the schedule that starts this unit, whatever else it left down (#2737)."""
+    name = Path(row["source"]).name
+    for key, item in update["consumers"].items():
+        declaration = item["intent"].get("declaration") or {}
+        if (declaration.get("source") == row["source"] if item["intent"]["manager"] == "Darwin"
+                else key.endswith(".timer") and declaration.get("service") == name):
+            return item.get("restore") == "done" and "restore_error" not in item
+    return False
+
+
 def _job_observation(installation, row, snapshot, update):
     """One replaceable observation per unit. Late writes go to the old inode.
     No observation can grant admission or turn a skipped tick into work.
     """
-    # Health repair keeps phase done until all restore attempts finish.
-    if not update or update["phase"] != "done" or update.get("health_errors") != {} or not recovery_job(installation, row):
+    # Health repair keeps phase done until all restore attempts finish. The jobs run meanwhile, and a daily one may
+    # not run again before somebody looks: it is the job's own schedule that has to be back.
+    if (not update or update["phase"] != "done" or not recovery_job(installation, row)
+            or update.get("health_errors") != {} and not _schedule_is_back(row, update)):
         return None
     facts = update["runner_progress"]
     header = [update["request_id"], facts["attempt"], facts["entry_seq"],
