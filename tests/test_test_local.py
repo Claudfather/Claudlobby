@@ -279,13 +279,15 @@ def test_push_picks_changed_tests_then_related_ones_and_counts_the_rest(tl, bran
 @pytest.mark.parametrize("text, codes, result", [
     (True, [0, 0, 0], 0), (False, [0, 0, 0], 1), (True, [1, 0], 1), (True, [0, 1], 1), (True, [0, 5, 5], 0),
     (True, [0, 2], 2), (True, [2, 0], 2), (True, [0, 0, 1], 1), (True, [0, 0, None], 0), (True, [0, 0, 2], 2),
-    (True, [-9, 0], 137), (True, [0, -11], 139), (True, [None, 0], 1), (True, [0, None], 1),
+    (True, [-9, 0], 137), (True, [0, -11], 139), (True, [None, 0, 0], 0), (True, [0, None, 0], 0),
     (True, [0, 0, "failed, then stopped"], 1), (True, [0, 0, "failed, then 2"], 1), (True, ["failed, then stopped", None], 1), (True, ["failed, then 137", 0], 137),
+    (True, [0, "failed, then stopped"], 1),
 ], ids=["all-hold", "text", "pins", "quick", "nothing-selected", "quick-broken", "pins-broken", "slow", "slow-unfinished", "slow-broken",
-        "pins-killed", "quick-killed", "pins-unfinished", "quick-unfinished", "slow-failed-then-stopped", "slow-failed", "pins-failed-quick-unfinished", "pins-failed-then-killed"])
+        "pins-killed", "quick-killed", "pins-unfinished", "quick-unfinished", "slow-failed-then-stopped", "slow-failed", "pins-failed-quick-unfinished", "pins-failed-then-killed",
+        "quick-failed-then-stopped"])
 def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys, text, codes, result):
     """One code per pytest run: the pins, the quick files, then the new or slow ones only while nothing has failed.
-    None is a run stopped at its limit. One that saw a failure first still counts as failed."""
+    None is a run stopped at its limit: unfinished, not failed. One that saw a failure first still counts as failed."""
     ran = []
 
     def run(cmd, cwd, env=None, check=False, limit=None):
@@ -315,16 +317,51 @@ def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys
     assert len(ran) == len(codes)
     assert "pin" in ran[0] and "tests/test_quick.py" in ran[1] and all("tests/test_slow.py" in cmd for cmd in ran[2:])
     out = capsys.readouterr().out
-    finished = len(codes) == 3 and codes[2] in (0, 5)  # not cut off, and not stopped at a failure
+    cut = (None, "failed, then stopped")  # the ways a run ends at its limit
+    finished = len(codes) == 3 and codes[2] in (0, 5)  # the slow ones: not cut off, and not stopped at a failure
+    all_ran = finished and None not in codes
     saw_a_failure = any(isinstance(code, str) for code in codes)
-    assert ("Quick tests NOT finished. Run them: python3 bin/test-local.py tests/test_quick.py" in out) is (codes[1] is None)
+    assert ("Quick tests NOT finished. Run them: python3 bin/test-local.py tests/test_quick.py" in out) is (codes[1] in cut)
+    assert [line.endswith("python3 bin/test-local.py --pins") for line in out.splitlines()
+            if "the pinned lists did NOT finish" in line] == [True] * (codes[0] in cut)
     assert asked == ([("origin/main", ["tests/test_slow.py::test_a"])] if saw_a_failure else [])
     assert ("  failed: tests/test_slow.py::test_a" in out) is ("failed, then stopped" in codes)
     assert ("NOT finished. Run them: python3 bin/test-local.py tests/test_slow.py" in out) is not finished
     assert "3 other test file(s) that name a changed file were not run" in out
-    assert ("Push it." in out) is (result == 0 and finished)
-    assert ("nothing found in what ran" in out) is (result == 0 and not finished)
+    assert ("Push it." in out) is (result == 0 and all_ran)
+    assert ("nothing found in what ran" in out) is (result == 0 and not all_ran)
+    assert ("not ready to push" in out) is (result != 0)
     assert list(tmp_path.glob("tl-*")) == []
+
+
+@pytest.mark.parametrize("seconds", [30, 300])
+def test_push_limit_gives_the_tests_that_long(tl, tmp_path, monkeypatch, seconds):
+    now, limits = [0.0], []
+
+    def run(cmd, cwd, env=None, check=False, limit=None):
+        if "pytest" in cmd:
+            limits.append(limit)
+            now[0] += 10
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
+    monkeypatch.setattr(tl, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep))
+    monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6))
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body, _branch: True)
+    monkeypatch.setattr(tl, "quick_test_files", lambda _base: (["tests/test_quick.py"], [], [], {}, 0))
+    monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
+    monkeypatch.setattr(tl, "_run_whole_group", run)
+    monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
+    monkeypatch.setattr(tl.signal, "signal", lambda *_args: None)
+    assert tl.main(["--push", "--limit", str(seconds)]) == 0
+    assert limits == [seconds, seconds - 10]  # the pins, then the quick file
+
+
+def test_push_limit_is_not_for_the_hook(tl, capsys):
+    with pytest.raises(SystemExit) as refused:
+        tl.main(["--push", "--hook", "--limit", "300"])
+    assert refused.value.code == 2
+    assert "not allowed with argument" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("rc, kept, says", [

@@ -2,7 +2,7 @@
 """test-local: run a few core tests the way documentation/test-suite.md asks.
 
     python3 bin/test-local.py [PYTEST ARGS...]
-    python3 bin/test-local.py --push [--base BRANCH] [--body FILE] [--hook [--branch NAME]]
+    python3 bin/test-local.py --push [--base BRANCH] [--body FILE] [--limit SECONDS | --hook [--branch NAME]]
     python3 bin/test-local.py --pins
     python3 bin/test-local.py --on REF TESTS...
 
@@ -29,6 +29,9 @@ Commit first: the first two read the last commit. For a branch that sits on anot
 unmerged branch, name that one with --base, and open the pull request with the same base.
 --body FILE also checks a pull request's description. Tests it leaves out are named or
 counted, never passed over in silence. With little free disk it runs only the pinned ones.
+A part that runs out of time is unfinished, not failed. On a slow computer --limit SECONDS
+gives the tests longer; --hook takes none, as bin/push-hook.py stops it at its own time,
+and --pins has no time limit.
 
 --push --hook is what bin/push-hook.py runs by itself before a push. It tests the last commit
 alone, stops when the text checks find something, and gives the base branch more time to be
@@ -131,7 +134,7 @@ PUSH_SECONDS = 80
 # --push: the part of the time still left that changed test files with no known time may take,
 # so that a slow one leaves some to the files that name a changed one.
 NEW_SHARE = 2 / 3
-# --push stops its tests when this many seconds have passed.
+# --push stops its tests when this many seconds, or --limit's, have passed.
 PUSH_LIMIT = 105
 # --hook: until when the base branch may be compared. bin/push-hook.py stops it all at 165.
 HOOK_LIMIT = 145
@@ -530,9 +533,13 @@ def main(argv):
         options.add_argument("--push", action="store_true")
         options.add_argument("--base", default="main")
         options.add_argument("--body", type=Path)
-        options.add_argument("--hook", action="store_true")
+        how_long = options.add_mutually_exclusive_group()
+        how_long.add_argument("--hook", action="store_true")
+        how_long.add_argument("--limit", type=int, metavar="SECONDS",
+                              help=f"stop the tests SECONDS after the start, not {PUSH_LIMIT}; not with --hook")
         options.add_argument("--branch", help="its name on GitHub, when this checkout calls it otherwise")
         asked = options.parse_args(argv)
+        push_limit = PUSH_LIMIT if asked.limit is None else asked.limit
         global COMMITTED_ONLY
         COMMITTED_ONLY = asked.hook
         try:
@@ -591,7 +598,7 @@ def main(argv):
         # Agents' shells often set this and GitHub doesn't: a test can depend on the files it keeps away.
         env.pop("PYTHONDONTWRITEBYTECODE", None)
         def left():
-            return PUSH_LIMIT - (time.monotonic() - started)
+            return push_limit - (time.monotonic() - started)
 
         def left_to_compare():
             if free < PUSH_DISK:
@@ -624,12 +631,13 @@ def main(argv):
                 None: "the pinned lists did NOT finish in time",
             }.get(None if cut else rc, f"the check did not finish (exit {rc})")
             print(
-                f"test-local: {result}. Not covered: {PINS_LEFT_OUT[0]} ({PINS_LEFT_OUT[1]}). CI runs the full suite.",
+                f"test-local: {result}. Not covered: {PINS_LEFT_OUT[0]} ({PINS_LEFT_OUT[1]}). CI runs the full suite."
+                + (" To run the pinned lists alone: python3 bin/test-local.py --pins" if cut else ""),
                 flush=True,
             )
             if not push:
                 return rc
-            rc = 1 if rc is None else rc
+            rc = 0 if rc is None else rc  # cut with no failure seen: unfinished, not failed
             free = shutil.disk_usage(shared).free // 10**6
             base = Base(f"origin/{asked.base}", uv, run, env, execute, step_env)
             broken = unloaded(export)
@@ -652,10 +660,10 @@ def main(argv):
                 quick = new = []
             if quick:
                 code, cut = part_of_push(*options, *quick)
-                if cut:  # most need half this time, so this is no pass
+                if cut:
                     print(f"  Quick tests NOT finished. Run them: python3 bin/test-local.py {shlex.join(quick)}")
-                    unfinished, code = True, 1
-                codes.append(code)
+                    unfinished = True
+                codes.append(code or 0)
                 print(f"test-local: started {len(quick)} changed test file(s) known to be quick.", flush=True)
             if new:
                 code, limit = None, left() * (NEW_SHARE if related else 1)
