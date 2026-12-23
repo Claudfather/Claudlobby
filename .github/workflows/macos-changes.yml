@@ -1,0 +1,217 @@
+name: macos-changes
+
+# The one macOS job of a ready pull request: the tests of what it changes, and those only
+# a Mac can run (tests/macos_choice.py). Main's full runs hold the whole suite on macOS, and
+# so does test.yml for a pull request with the macos-on-draft label. Apart from
+# test.yml, so that marking a draft ready repeats none of its Linux jobs.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# A push cancels the run for the commit it replaced, and so does closing the pull
+# request (stop-tests-on-close.yml).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CLAUDLOBBY_TEST_DISPOSABLE_HOST: "1"
+
+jobs:
+  choose:
+    name: Choose the macOS tests of this change
+    # With the label, test.yml runs the whole suite on macOS instead. It does not start
+    # when a draft is marked ready, so that is no reason to stay away then.
+    if: >-
+      github.event.pull_request.draft != true && (github.event.action == 'ready_for_review' ||
+      !contains(github.event.pull_request.labels.*.name, 'macos-on-draft'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      run: ${{ steps.earlier.outputs.run || steps.choice.outputs.run }}
+      harness: ${{ steps.choice.outputs.harness }}
+      choice: ${{ steps.choice.outputs.choice }}
+    steps:
+      - name: Look for a green result this commit already has
+        id: earlier
+        if: github.event.action == 'ready_for_review'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        # This workflow's own result, or the whole suite's from test.yml. No answer means
+        # that the tests run.
+        run: |
+          for check in 'changed tests (macos-latest, py3.11)' 'supported (macos-latest, py3.11)'; do
+            green="$(gh api --method GET "repos/$GH_REPO/commits/$PR_HEAD/check-runs" \
+              -f check_name="$check" -f filter=all \
+              --jq '[.check_runs[] | select(.conclusion == "success")] | length')" || green=0
+            if [ "$green" -gt 0 ]; then
+              echo "This commit already passed: $check."
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # The merge base needs full history.
+          persist-credentials: false
+      - name: Choose the tests
+        id: choice
+        if: steps.earlier.outputs.run != 'false'
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash # With pipefail, so that tee does not hide a failure.
+        run: python3 tests/macos_choice.py choose | tee -a "$GITHUB_STEP_SUMMARY"
+
+  macos:
+    name: Run the macOS tests of this change
+    needs: [choose]
+    if: needs.choose.outputs.run == 'true'
+    runs-on: macos-latest
+    # The choice is kept to 20 minutes of tests, but a changed test file always runs. The
+    # longest are the canary's harness, 50 minutes on 2026-12-23, and tests/test_git_update.py.
+    timeout-minutes: 100
+    env:
+      PYTHONHASHSEED: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history: tests/test_env_cascade.py reads an older start-bot.sh
+          # from it, and skips on a shallow clone.
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install macOS prerequisites
+        run: |
+          for tool in tmux jq node; do
+            command -v "$tool" >/dev/null || brew install "$tool"
+          done
+          command -v gtimeout >/dev/null || brew install coreutils
+          gtimeout --version
+      - name: Install isolated package and report tool versions
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -e '.[dev]'
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+          .venv/bin/python --version
+          command -v tmux jq node bash
+          tmux -V
+          jq --version
+          node --version
+          /bin/bash --version
+      - name: Prepare installed resources for editable test imports
+        run: .venv/bin/python tests/prepare_resources.py --disposable-checkout "$GITHUB_WORKSPACE"
+      - name: Write the chosen tests down
+        env:
+          CHOICE: ${{ needs.choose.outputs.choice }}
+        run: .venv/bin/python tests/macos_choice.py lists
+      - name: Run the chosen tests
+        env:
+          CLAUDLOBBY_CI_NATIVE_SMOKE: '1'
+        run: |
+          out="suite/part-shard-1"; mkdir -p "$out"
+          test_scratch="$(mktemp -d)"
+          mkdir -p "$test_scratch"/{home,tmp,config,cache,state,data}
+          # Exported once, so that the listing and the run see one environment.
+          export HOME="$test_scratch/home" TMPDIR="$test_scratch/tmp" \
+            XDG_CONFIG_HOME="$test_scratch/config" XDG_CACHE_HOME="$test_scratch/cache" \
+            XDG_STATE_HOME="$test_scratch/state" XDG_DATA_HOME="$test_scratch/data" \
+            PLANE_EMIT_DISABLED=1
+          set +e
+          .venv/bin/python -m pytest --collect-only --verbosity=-1 \
+            -m "not quarantine and not harness" @suite.txt > "$out/collection.txt" 2>&1 \
+            && .venv/bin/python tests/ci_shards.py ids "$out/collection.txt" "$out/collected.txt"
+          result=$?
+          if [ "$result" -eq 0 ]; then
+            # One worker per core and a short base, as in test.yml's macOS shards.
+            .venv/bin/python -m pytest -v -n 3 --maxschedchunk=1 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
+              --maxfail=20 --junitxml="$out/pytest-results.xml" \
+              -m "not quarantine and not harness" @suite.txt 2>&1 | tee "$out/pytest.log"
+            result=${PIPESTATUS[0]}
+          else
+            cat "$out/collection.txt"
+          fi
+          printf '%s\n' "$result" > "$out/pytest.rc"
+          exit "$result"
+      - name: Run the harness tests of the changed files
+        if: ${{ !cancelled() && needs.choose.outputs.harness == 'true' }}
+        run: |
+          out="harness/part-shard-1"; mkdir -p "$out"
+          test_scratch="$(mktemp -d)"
+          mkdir -p "$test_scratch"/{home,tmp,config,cache,state,data}
+          export HOME="$test_scratch/home" TMPDIR="$test_scratch/tmp" \
+            XDG_CONFIG_HOME="$test_scratch/config" XDG_CACHE_HOME="$test_scratch/cache" \
+            XDG_STATE_HOME="$test_scratch/state" XDG_DATA_HOME="$test_scratch/data" \
+            PLANE_EMIT_DISABLED=1
+          set +e
+          .venv/bin/python -m pytest --collect-only --verbosity=-1 \
+            -m "harness and not quarantine" @harness.txt > "$out/collection.txt" 2>&1 \
+            && .venv/bin/python tests/ci_shards.py ids "$out/collection.txt" "$out/collected.txt"
+          result=$?
+          if [ "$result" -eq 0 ]; then
+            # One at a time, as everywhere: the canaries share the computer's service manager.
+            .venv/bin/python -m pytest -v --junitxml="$out/pytest-results.xml" \
+              -m "harness and not quarantine" @harness.txt 2>&1 | tee "$out/pytest.log"
+            result=${PIPESTATUS[0]}
+          else
+            cat "$out/collection.txt"
+          fi
+          printf '%s\n' "$result" > "$out/pytest.rc"
+          exit "$result"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pytest-macos-changes
+          path: |
+            suite.txt
+            suite
+            harness
+          if-no-files-found: error
+          overwrite: true
+
+  # Green only when the choice was made and every chosen test ran, or when it says that
+  # none is needed. A draft has no result: GitHub names a skipped job by its matrix key, so
+  # nothing called by this check's name exists until a run has judged the commit.
+  changed-tests:
+    name: ${{ matrix.macos-changes-not-run }}
+    needs: [choose, macos]
+    if: >-
+      ${{ !cancelled() && github.event.pull_request.draft != true && (github.event.action == 'ready_for_review' ||
+      !contains(github.event.pull_request.labels.*.name, 'macos-on-draft')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        macos-changes-not-run: ['changed tests (macos-latest, py3.11)']
+    steps:
+      - name: Require the choice, and the macOS job when it asked for one
+        env:
+          CHOOSE: ${{ needs.choose.result }}
+          RUN: ${{ needs.choose.outputs.run }}
+          MACOS: ${{ needs.macos.result }}
+        run: |
+          echo "choice: $CHOOSE, macOS needed: $RUN, macOS job: $MACOS"
+          [ "$CHOOSE" = success ] || exit 1
+          [ "$RUN" = false ] || { [ "$RUN" = true ] && [ "$MACOS" = success ]; }
+      - uses: actions/checkout@v4
+        if: needs.choose.outputs.run == 'true'
+        with:
+          fetch-depth: 2 # The base's skip ceiling is read too.
+      - uses: actions/download-artifact@v4
+        if: needs.choose.outputs.run == 'true'
+        with:
+          name: pytest-macos-changes
+          path: results
+      - name: Require that every chosen test ran
+        if: needs.choose.outputs.run == 'true'
+        env:
+          CHOICE: ${{ needs.choose.outputs.choice }}
+        run: python3 tests/macos_choice.py check results

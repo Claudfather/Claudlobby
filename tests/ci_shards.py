@@ -54,6 +54,9 @@ import xml.etree.ElementTree as ET
 #
 # Linux skips the same tests on 3.10 and 3.11, and a pull request runs only 3.10:
 # one number, so that raising it there cannot leave main's 3.11 behind.
+#
+# A new test that skips on Linux because it needs a Mac also goes into
+# MAC_ONLY in tests/macos_choice.py: no pull request runs it otherwise.
 _LINUX_SKIPS = 34
 SKIP_CEILINGS = {
     # 34: 17, +16 Darwin-only BSD-stat/Bash-3.2 cases (8 + 3 + 4 + 1), and +1
@@ -218,12 +221,14 @@ def _same_suite(lists: dict[int, list[str]]) -> list[str]:
     return suite
 
 
-def check(root: Path, lane: str, splits: int, require_passed: list[str]) -> list[str]:
+def check(root: Path, lane: str, splits: int, require_passed: list[str], *, whole: bool = True) -> list[str]:
     """What the shards in root show, as lines for the job log; raises
-    ShardError naming every problem found."""
-    if lane not in SKIP_CEILINGS:
+    ShardError naming every problem found. With `whole` false the lane ran a
+    chosen part of the suite (tests/macos_choice.py): a ceiling counts the skips
+    of a whole suite, so none applies."""
+    if whole and lane not in SKIP_CEILINGS:
         raise ShardError(f"no skip ceiling for {lane!r}; SKIP_CEILINGS has {sorted(SKIP_CEILINGS)}")
-    ceiling = SKIP_CEILINGS[lane]
+    ceiling = SKIP_CEILINGS[lane] if whole else None
     shards = _shards(root, splits)
     for group, path in shards.items():
         rc = _read(path / "pytest.rc").strip()
@@ -269,7 +274,7 @@ def check(root: Path, lane: str, splits: int, require_passed: list[str]) -> list
         problems.append(f"{len(twice)} test(s) ran in more than one shard:{_listed(twice)}")
     if partial:
         problems.append(f"module(s) skipped at collection in some shards only:{_listed(partial)}")
-    if len(skipped) > ceiling:
+    if whole and len(skipped) > ceiling:
         problems.append(
             f"{len(skipped)} tests skipped across the {splits} shards, over the ceiling of "
             f"{ceiling} for {lane} (SKIP_CEILINGS in tests/ci_shards.py). A skip is a test that "
@@ -290,8 +295,8 @@ def check(root: Path, lane: str, splits: int, require_passed: list[str]) -> list
         mine = [outcome for key, outcome, _ in cases if key in keys]
         lines.append(f"  shard {group}: {len(mine)} ran, {mine.count('skipped')} skipped")
     lines.append("Every collected test ran in exactly one shard.")
-    lines.append(f"Skipped: {len(skipped)} (ceiling {ceiling}).")
-    if len(skipped) < ceiling:
+    lines.append(f"Skipped: {len(skipped)}" + (f" (ceiling {ceiling})." if whole else "."))
+    if whole and len(skipped) < ceiling:
         lines.append(
             f"::notice::{lane} skips {len(skipped)} tests, under its ceiling of {ceiling}: "
             f"lower its entry in SKIP_CEILINGS (tests/ci_shards.py) to {len(skipped)}."

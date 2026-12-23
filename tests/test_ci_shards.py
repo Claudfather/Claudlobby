@@ -350,6 +350,14 @@ def test_a_lane_with_no_ceiling_is_refused(shards):
         ci_shards.check(shards / "out", "a lane nobody named", SPLITS, [])
 
 
+def test_a_chosen_part_of_the_suite_has_no_ceiling_and_every_other_check(copy):
+    lines = ci_shards.check(copy, "a chosen part", SPLITS, [], whole=False)
+    assert f"Skipped: {SKIPS}." in lines and not any("::notice::" in line for line in lines)
+    (copy / "pytest-probe-shard-1" / "pytest.rc").write_text("1\n")
+    with pytest.raises(ci_shards.ShardError, match="exited 1"):
+        ci_shards.check(copy, "a chosen part", SPLITS, [], whole=False)
+
+
 def test_required_evidence_passes_once_it_ran_once_and_passed(shards, ceiling):
     assert "Ran once and passed: test_params[a b]" in _check(shards / "out", "test_params[a b]")
 
