@@ -51,7 +51,7 @@ fleet:
       token_env: <env-var-name>
       require_mention: true | false
     sandbox:                            # sandbox network/filesystem allowlists
-      enabled: true | false             # omit/None = inherit global settings.json
+      enabled: true | false             # omitted = defaults.sandbox.enabled, else false
       auto_allow_bash: true | false
       network_allowed_domains: [<list>]
       filesystem_allow_write: [<list>]
@@ -130,7 +130,7 @@ fleet:
       prompt_suggestions: true | false    # OPTIONAL — autocomplete suggestions (default: false)
       channels: [<list>]                  # OPTIONAL — channel plugins (default: [plugin:telegram@...])
       extra_flags: [<string>, ...]        # OPTIONAL — additional Claude CLI flags
-      claudna_version: <string>           # OPTIONAL — pin clauDNA plugin version
+      claudna_version: <string>           # OPTIONAL — version hint exported as CLAUDNA_VERSION; does not pin the plugin
       claudron_vault_path: <string>       # OPTIONAL — Claudron vault path for this bot
       claudron_session_loop: true | false # OPTIONAL — tri-state; default follows claudron_vault_path presence
       claudosseum_tenant_id: <string>     # OPTIONAL — Claudosseum telemetry tenant
@@ -175,7 +175,7 @@ The top of the goal hierarchy (fleet mission → project mission → the work it
 
 Declares Claude Code plugins that all bots in the fleet should have installed and enabled.
 
-**Defaults:** `claudna@Claudfather` is installed by default on every fleet with its marketplace pre-registered. No `plugins:` section needed for the baseline.
+**Defaults:** `claudna@Claudfather` and `superpowers@claude-plugins-official` are installed by default on every fleet with their marketplaces pre-registered. No `plugins:` section needed for the baseline.
 
 ```yaml
 # Minimal — defaults apply automatically, just add extras:
@@ -197,7 +197,7 @@ plugins:
 
 **`marketplaces`** — Third-party marketplace registrations, merged with defaults. The official Anthropic marketplace is built in and doesn't need a declaration. Each entry maps a marketplace name to a source descriptor (the nested `source` key is the Claude Code marketplace schema — `github`, `url`, `git`, or `local` types). The declared name must match the `name` field in the repo's `.claude-plugin/marketplace.json`: Claude Code registers marketplaces under that name, and both the start-time known-check and `plugin@name` pins in `additional` resolve through it.
 
-**`include_defaults`** — Boolean (default `true`). Set to `false` to disable the built-in default plugins and marketplaces. Unusual — the validator warns when this is set.
+**`include_defaults`** — Boolean (default `true`). Set to `false` to disable the built-in default plugins and marketplaces. It leaves out both default plugins; to keep one, list it under `additional` and its marketplace under `marketplaces`. Unusual — the validator warns when this is set.
 
 **`startup_policy`** — `manage` (default) keeps normal startup marketplace registration and plugin installation/update. `verify-existing` retains selected plugin enablement but refuses startup unless the selected account already has readable installed artifacts for every required plugin. It performs no startup marketplace/plugin maintenance, disables automatic plugin sync and omits marketplace provisioning from bot settings. To prevent scheduled refresh as well, set `defaults.jobs.reload-fleet.enroll: false`; this policy does not change other account or Claude Code behavior. The first-team template uses both settings and requires its plugins to be installed beforehand.
 
@@ -296,7 +296,7 @@ Opt a fleet **out** of an on-by-default job the same way, with `enroll: false`.
 
 Under an on-by-default rule the stamp matters most for the `0`: an off switch that cannot reach the door is not an off switch. Only an exact `0` disarms; an empty assignment (`export FLAG=`) wins at its tier but is not a `0`, so the door stays on. A disarmed door no-ops **loudly** in its log — a silent skip reads exactly like a broken timer.
 
-Host-scoped switches (`plane-daemon`, `plane-view`, `plane-prune`, `plane-expire`, `plane-host-probe`, `update-siblings`) are **not** reachable from `fleet.yaml` — host jobs bypass the fleet defaults merge. See [`system-yaml-schema.md`'s Defaults section](system-yaml-schema.md#defaults-the-rule).
+Host-scoped switches (`plane-daemon`, `plane-view`, `plane-owner`, `plane-prune`, `plane-expire`, `plane-host-probe`, `update-siblings`, `vault-sync`, `boot-capture`) are **not** reachable from `fleet.yaml` — host jobs bypass the fleet defaults merge. See [`system-yaml-schema.md`'s Defaults section](system-yaml-schema.md#defaults-the-rule).
 
 ### `fleet.manager` and `fleet.teams`
 
@@ -381,7 +381,7 @@ fleet:
     lease_days: 14    # lease length in days before a workstream needs renewal (default: 14)
 ```
 
-Both values emit into every bot's `bot.conf` (`WORKSTREAM_MAX_ACTIVE`, `WORKSTREAM_LEASE_DAYS`) and govern the `claudlobby workstream` operation's open/renew checks. Parsed by `config.py` (`_coerce_workstreams`); the validator warns on non-positive values or unknown keys. See `advanced-patterns.md` for the workstream lifecycle.
+Both values emit into every bot's `bot.conf` (`WORKSTREAM_MAX_ACTIVE`, `WORKSTREAM_LEASE_DAYS`) and govern the `claudlobby workstream` operation's open/renew checks. Parsed by `config.py` (`_coerce_workstreams`); the validator errors on a non-positive or non-integer value and warns on an unknown key. See `advanced-patterns.md` for the workstream lifecycle.
 
 ### `bots.<name>.expertise`
 
@@ -597,7 +597,7 @@ silently never match. A declared var that is unset in every `.env` tier is a `va
 (not an error): a missing token is an operator gap, and generation still succeeds.
 
 Full root cause and the open design forks:
-[`plans/2026-07-27-per-org-git-credential-routing.md`](plans/2026-07-27-per-org-git-credential-routing.md).
+[`plans/archive/2026-07-27-per-org-git-credential-routing.md`](plans/archive/2026-07-27-per-org-git-credential-routing.md).
 
 ### `bots.<name>.model_strategy`
 
@@ -800,7 +800,7 @@ observability:
 
 `pulse_interval` also sets the `fleet-pulse` timer's cadence. A whole number of minutes that divides an hour (60, 120, 180, 240, 300, 360, 600, 720, 900, 1200, 1800 or 3600) keeps the pulse anchored in this fleet's slot on the host. Any other value runs it on `OnUnitActiveSec=` with a slot for its first run only, and that slot lasts only until the copies drift back together; on a four-fleet host, 60 s copies did so within minutes to an hour.
 
-The three threshold fields are optional integers with sensible defaults. `bridge_heal` is a boolean. Can be set in `defaults:` to apply fleet-wide; bot-level overrides (a per-bot `bridge_heal: false` opts a bot out of a fleet default-on). The validator warns if `pulse_interval` is `<= 0` or greater than `3600` (1 hour), if `reap_days` is `<= 0` or greater than `365`, and if `bridge_heal_max_attempts` is outside `1..10`. There is currently no validation on `activity_stuck_threshold` or `dispatch_deadline`.
+The three threshold fields are optional integers with sensible defaults. `bridge_heal` is a boolean. Can be set in `defaults:` to apply fleet-wide; bot-level overrides (a per-bot `bridge_heal: false` opts a bot out of a fleet default-on). The validator warns if `pulse_interval` is `<= 0` or greater than `3600` (1 hour), if the retired `reap_days` is set at all, and if `bridge_heal_max_attempts` is outside `1..10`. There is currently no validation on `activity_stuck_threshold` or `dispatch_deadline`.
 
 **`bridge_heal` must be set here, not via a `.env` tier.** The keepalive watchdog (`claudlobby/_runtime_scripts/keepalive.sh`) loads `bot.conf` only — it never sources the fleet `.env` tiers (those reach the bot's `claude` session via `start-bot.sh`, not the supervisor). Setting `OBSERVABILITY_BRIDGE_HEAL` in `defaults.env` (silently dropped) or a fleet `.env` file leaves keepalive's gate closed and the heal a no-op. This structured field is the one path that composes into every `bot.conf`, where keepalive's per-tick read picks it up. `bridge_heal` emits as the shell boolean `1`/`0` that the gate (`[ "${OBSERVABILITY_BRIDGE_HEAL:-0}" = "1" ]`) expects.
 
@@ -891,7 +891,7 @@ The compositor transforms the flat fleet.yaml format into Claude Code's nested m
 
 Sandbox network and filesystem allowlists, written to `settings.local.json`. Merged with defaults (lists unioned, bools overridden).
 
-- `enabled` — turn the sandbox layer on or off for this bot. Omitting it (or `None`) inherits the global `settings.json` sandbox setting; `true`/`false` overrides it per-bot.
+- `enabled` — turn the sandbox layer on or off for this bot. Omitted (or `None`), it takes `defaults.sandbox.enabled`; if neither sets it, it is `false`, and the global `settings.json` setting is not inherited.
 - `network_allowed_domains` — hostnames the bot may access (e.g., `api.github.com`, `"*.anthropic.com"`)
 - `filesystem_allow_write` — additional writable paths beyond the bot directory
 - `auto_allow_bash` — skip Bash tool permission prompts when running in sandbox mode
@@ -1165,23 +1165,23 @@ Configures a bot to run a skill autonomously on a schedule. When set, the compos
 ```yaml
 autonomous_runner:
   skill: "sweep"                # required — skill name to run
-  cadence: "every 4h"           # required — execution frequency
+  cadence: "4h"                 # required — execution frequency, <N><m|h|d>
   target_repo: "my-org/my-repo" # required — target repository
   args: "--label bug"           # optional — additional arguments passed to the skill
   picker:                       # optional — how to select work items
     type: "github_issues"       # picker type (default: "github_issues")
-    label: "bug"                # filter label (default: null)
+    label: "bug"                # filter label (default: null; required when type is github_issues)
     state: "open"               # issue state filter (default: "open")
     score_by: "recency"         # scoring strategy (default: "recency")
   bypass:                       # optional — risk-based bypass config
     risk_classifier: "structural_vs_mechanical"  # classifier name (default)
     block_on: ["structural"]    # risk levels that block execution (default)
-    on_bypass: "comment_and_label"  # action when bypassed (default)
-  pre_hooks: []                 # optional — commands to run before skill execution
-  post_hooks: []                # optional — commands to run after skill execution
+    on_bypass: "comment_and_label"  # default; or comment_only, exit_silent
+  pre_hooks: []                 # optional — /claudna: skills to run before skill execution
+  post_hooks: []                # optional — /claudna: skills to run after skill execution
   on_outcome:                   # optional — routing based on skill outcome
-    success: "report-back completed"
-    failure: "report-back failed"
+    completed: "report"           # keys: completed, bypassed, needs_input, blocked, partial
+    blocked: "report_and_pause"   # actions: report, report_and_pause, silent
 ```
 
 All sub-fields except `skill`, `cadence`, and `target_repo` are optional with sensible defaults. Cannot be set in `defaults:` — must be per-bot (each bot's autonomous schedule is unique).
@@ -1248,7 +1248,7 @@ The generator assembles `runtime/bots/<name>/CLAUDE.md` in this exact order:
 
 1. **Expertise** — concatenated. First file's H1 titles the bot; subsequent files' H1s are stripped and bodies append.
 2. **Voice overlay** — injected after the H1 line and the first blank line.
-3. **Mission** — `## Mission` section with the paragraph from `fleet.yaml`.
+3. **Mission** — `## Fleet Mission` (from `fleet.mission`, plus the charter or a pointer to it) when set, then `## Mission` with `bots.<name>.mission`.
 4. **Autonomous Runner** — `## Autonomous Runner — Your Continuous Job` section if `autonomous_runner:` is set.
 5. **Scope** — `## Scope` section if `scope:` is set.
 6. **Shared Documentation** — `## Shared Documentation` section when the fleet has a shared docs directory configured.
@@ -1257,7 +1257,7 @@ The generator assembles `runtime/bots/<name>/CLAUDE.md` in this exact order:
 9. **System orientation** — `## System orientation`, the same short text on every bot: what the plane is, the doors a bot reads and writes through (only doors every role is granted), and `bot show` for what it has at hand (#2331). Fixed in `templates/claude.md.j2`; its size and its grants are pinned by `tests/test_system_orientation.py`.
 10. **Dispatches framed as pasted text** — `## Dispatches framed as pasted text`, the verify-then-trust check for a framed dispatch, on every bot. Fixed in the template.
 11. **Commands that need root** — `## Commands that need root`, on a worker only (a bot its fleet does not name as manager): the commands its settings deny and what to do when the deny refuses one (#2464). Fixed in the template; its size, its remedy's commands and its reach are pinned by `tests/test_worker_root_steps.py`.
-12. **Team roster** — `## Fleet You Manage` table for managers (auto-generated from `teams`).
+12. **Team roster** — `## Fleet You Manage` table for managers (auto-generated from `teams`), then, for the fleet manager, `## Workstreams` and `## Projects` (when the fleet has projects).
 13. **Resources** — `## Resources` section, each `library/resources/<name>.md` concatenated.
 14. **Integrations** — `## Integrations` section (auto-paired with mcp by default).
 15. **Principles** — `## Principles` section.
@@ -1265,7 +1265,7 @@ The generator assembles `runtime/bots/<name>/CLAUDE.md` in this exact order:
 17. **Protocols** — `## Protocols` section.
 18. **Guardrails** — `## Guardrails` section.
 19. **Lessons** — `## Lessons` section.
-20. **Post-actions** — `## Post-actions` section.
+20. **Post-actions** — `## Post-actions` section, followed by the effective `fleet-ops` guide body.
 
 The result is a single CLAUDE.md you can read top-to-bottom. Each section's origin is obvious from the markdown headers.
 
@@ -1428,8 +1428,7 @@ runs, and no one at a bot's pane runs it (#941). A vault-wired bot whose session
 composes Claudron's own `hook pre-compact` entry still meets that hook's prompt on its first
 compaction in a session; this knob does not reach it.
 
-Harvest needs **Claudron >= 0.8.0 on the host first (PR 6a)**. The current install
-pin is older: `config validate` warns `claudna-harvest-pin` until that separate bump.
+Harvest needs **Claudron >= 0.8.0 on the host first (PR 6a)**.
 Move assignments of these variables out of `.env` tiers and `env:` into `claudna:`;
 `claudna-env` warns because tier values are overridden by composition while bot
 `env:` is emitted afterwards and overrides the mapping. The state-root invariant

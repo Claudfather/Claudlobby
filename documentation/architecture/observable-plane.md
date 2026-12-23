@@ -11,7 +11,7 @@ outright with the F18 closure (R1: no door writes a file any more).
 
 Design of record: `documentation/plans/2026-08-18-observable-plane-design-v2.md`
 (the forks F1–F18 are LOCKED there; this page describes what shipped). The
-cutover walk is `documentation/plans/2026-09-02-plane-cutover-f18-design-walk.md`.
+cutover walk is `documentation/plans/archive/2026-09-02-plane-cutover-f18-design-walk.md`.
 The local reads' runbook:
 `documentation/runbooks/plane-view.md`. Every screen belongs to the website; what a
 screen can read and do is listed in [the front-end contract](front-end-contract.md).
@@ -832,7 +832,7 @@ unreachable plane refuses, never an empty answer.** The recorded
 `cutover_declared`, `legacy_write_retired` and `shadow_parity_*` rows on a
 host that lived through the transition stay registered so they still classify;
 nothing emits or reads them. The per-chunk design record is the CHANGELOG and
-the walk in `documentation/plans/2026-09-02-plane-cutover-f18-design-walk.md`.
+the walk in `documentation/plans/archive/2026-09-02-plane-cutover-f18-design-walk.md`.
 
 ## Operations
 
@@ -1320,8 +1320,10 @@ read-only one). Owner sessions rotate on the host through the existing endpoint;
 read-only session is replaced with a fresh website statement. When to renew or
 reconnect is the website client's decision, within these limits:
 
-- Only an unexpired session renews. Each reconnect is a fresh challenge and website
-  statement, never a replay.
+- Only an unexpired session renews, and only for 30 days from its sign-in. Each
+  reconnect is a fresh challenge and website statement, never a replay.
+- A refused renewal alone does not show that the person is refused. The client may
+  keep using the session until it ends, and can make a fresh connection at any time.
 - Renewal rotates the credential, so it waits for an action, a setup call or a
   Claude sign-in that is still using the old one; its answer would be lost.
 - A renewal whose answer was lost may have rotated the credential away. A computer

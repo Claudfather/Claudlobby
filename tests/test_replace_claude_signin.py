@@ -15,9 +15,11 @@ from uuid import uuid4
 
 import pytest
 
+from claudlobby.command_result import CommandFailure
 from claudlobby.commands import host_owner_setup as guide
 from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import StdioRefused
+from claudlobby.dotenv import set_key
 from claudlobby.plane import provider_signin
 from claudlobby.plane.owner_access import AccessDenied
 from claudlobby.plane.provider_signin import LinkStore, SigninRefused, environment_ready, store_token
@@ -50,7 +52,7 @@ NEW_LINE = f"export CLAUDE_CODE_OAUTH_TOKEN='{NEW}'\n"
     ("CLAUDE_CODE_OAUTH_TOKEN=", NEW_LINE),
     ("export A=1", "export A=1\n" + NEW_LINE),
     ("# one\r\n" + SAVED + "# two\r\n", "# one\r\n" + NEW_LINE + "# two\r\n"),
-    ("# one\u2028CLAUDE_CODE_OAUTH_TOKEN=x\nexport A=1\n", "# one\u2028CLAUDE_CODE_OAUTH_TOKEN=x\nexport A=1\n" + NEW_LINE),
+    ("# one\u2028two\nexport A=1\n", "# one\u2028two\nexport A=1\n" + NEW_LINE),
 ])
 def test_a_replacing_write_leaves_one_sign_in_and_every_other_line(tmp_path, before, after):
     root, env = _env(tmp_path, before)
@@ -123,13 +125,18 @@ def test_an_empty_file_that_goes_away_meanwhile_is_not_made_again(tmp_path):
 
 @pytest.mark.parametrize("between", ["\r", "\u2028", "\u0085"])
 def test_only_a_newline_ends_a_line(tmp_path, between):
-    """As in a shell: what follows is still the same value, or the same comment."""
+    """As in a shell: what follows is still the same value, or the same comment. The writer refuses a sign-in line
+    hidden there, so the check before anybody signs in does too."""
     root, env = _env(tmp_path, f"CLAUDE_CODE_OAUTH_TOKEN=x{between}export B=2\n")
     with pytest.raises(SigninRefused, match="^environment_format$"):
         environment_ready(root, replaces=True)
-    env.write_bytes(f"# a{between}CLAUDE_CODE_OAUTH_TOKEN=x\n".encode())
-    environment_ready(root)
-    assert not provider_signin.environment_linked(root)
+    for hidden in (f"# a{between}CLAUDE_CODE_OAUTH_TOKEN=x\n", f"A='b{between}export CLAUDE_CODE_OAUTH_TOKEN=x'\n"):
+        env.write_bytes(hidden.encode())
+        with pytest.raises(SigninRefused, match="^environment_format$"):
+            environment_ready(root)
+        with pytest.raises(CommandFailure):
+            set_key(env, "CLAUDE_CODE_OAUTH_TOKEN", NEW)
+        assert not provider_signin.environment_linked(root)
     env.write_bytes((SAVED + f"# a{between}b\n").encode())
     assert provider_signin.environment_linked(root)
 
@@ -157,16 +164,24 @@ def test_only_an_answer_from_claude_counts(code, output, refusal):
     assert provider_signin.trial_refusal(code, output.encode()) == refusal
 
 
+STAYS = "import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);print('here',flush=True);time.sleep(600)"
+
+
 # The sign-in itself, through its real worker and a terminal.
 @pytest.fixture
 def replacing(link_signin, monkeypatch):  # noqa: F811
     """``link_signin`` with a provider that also answers the trial, with what ``replacing.answer`` writes."""
     link, says = link_signin, link_signin.program.with_name("trial-says")
+    leaves = link.program.with_name("trial-leaves")
     seen = link.program.with_name("trial-seen")
     text = link.program.read_text()
     assert text.count("tty.setraw(0)\n") == 1
     link.program.write_text(text.replace("tty.setraw(0)\n", f"""if sys.argv[1]=='-p':
-    import json,time
+    import json,subprocess,time
+    if os.path.exists({str(leaves)!r}):
+        left=subprocess.Popen([sys.executable,'-c',{STAYS!r}],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE)
+        left.stdout.readline()
+        with open({str(leaves)!r},'w') as file: file.write(str(left.pid))
     kept=open({str(link.env)!r}).read()
     json.dump([sys.argv[1:],dict(os.environ),os.getcwd(),kept],open({str(seen)!r},'w'))
     said=open({str(says)!r}).read()
@@ -342,6 +357,35 @@ def test_a_cancel_during_the_trial_leaves_the_saved_one(replacing):
     ended = _signin_ended(replacing.engine, replacing.approval, replacing.reader, attempt)
     assert ended["state"] == "cancelled" and replacing.env.read_bytes() == before
     assert not list(provider_signin.staging(replacing.access.root).iterdir())
+
+
+@pytest.mark.parametrize("said, state", [
+    ('{"type":"result","is_error":false}', "connected"),
+    ('{"type":"result","is_error":true,"api_error_status":401}', "needs_attention"), ("wait", "cancelled")])
+def test_nothing_the_trial_started_outlives_it(replacing, said, state):
+    """It holds the new sign-in too, and here it ignores a polite end."""
+    if said != "wait" and not hasattr(os, "waitid"):
+        pytest.skip("this Mac's Python cannot see an exit without reaping it; the sign-in runs on Linux")
+    replacing.answer(said)
+    left, seen = (replacing.program.with_name(name) for name in ("trial-leaves", "trial-seen"))
+    left.touch()
+    attempt = _send_code(replacing)
+    if said == "wait":
+        until = time.monotonic() + 30
+        while not (seen.exists() and seen.stat().st_size) and time.monotonic() < until:
+            time.sleep(0.05)
+        replacing.engine.signin_cancel(replacing.reader, replacing.approval.generation, attempt)
+    replacing.engine.signin._thread.join(30)
+    assert _signin_ended(replacing.engine, replacing.approval, replacing.reader, attempt)["state"] == state
+    pid, until = int(left.read_text()), time.monotonic() + 10
+    while time.monotonic() < until:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    os.kill(pid, signal.SIGKILL)
+    pytest.fail("a process with the new sign-in was left running")
 
 
 def test_a_second_replacement_is_refused_while_one_runs(replacing):

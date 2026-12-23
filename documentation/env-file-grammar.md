@@ -34,14 +34,18 @@ others go. A name that is not there yet goes on the last line.
 
 A line that sets the name is one row: the name, `=`, and one value. It may have `export` before it,
 spaces before it or around `=`, and a comment or a lone `;` at its end, which goes with it. Outside
-quotes the value holds no space, `;`, `|`, backtick or `$(`. So `KEY=<your-token>` and
-`KEY=https://example.com/?a=1&b=2` are such lines.
+quotes the value holds no space, `;`, `|`, backtick or `$(`, and does not begin with `(`. So
+`KEY=<your-token>` and `KEY=https://example.com/?a=1&b=2` are such lines.
 
 These are left as they are, with a message that names the line and says what to change:
 
-- any other row that starts like `KEY=` or `export KEY=`: one that does something else too
-  (`KEY=a; OTHER=b` or `KEY= OTHER=b`), one whose value goes on in the next row, and one that is
-  part of another name's value or of a here-document
+- a row that sets another name too, such as `KEY=a&&OTHER=b`, `KEY=a; OTHER=b` or `KEY= OTHER=b`.
+  The message gives the other name, so neither key is lost. Put each on a line of its own. In an
+  address, a capital name after `&` counts as another name: put quotes around that address. A
+  name set inside the value, as in `KEY=${OTHER:=b}`, is not noticed
+- any other row that starts like `KEY=` or `export KEY=`: one that does something else too, one
+  whose value goes on in the next row, and one that is part of another name's value or of a
+  here-document
 - a row that changes the name in another way: `export OTHER=b KEY=a`, `KEY+=x`, `unset KEY`,
   `read KEY`, `for KEY in`, `printf -v KEY`, `${KEY:=x}`, or a line inside an `if` or a function. A
   word that only looks so, as in `echo KEY=x`, counts too

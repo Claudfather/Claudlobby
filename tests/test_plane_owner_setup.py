@@ -420,7 +420,7 @@ def test_context_says_failed_once_no_preview_runs_here_and_offers_a_command_only
 def test_an_unreadable_lease_reads_preparing_up_to_the_bound_and_a_held_one_past_it(setup_authority,monkeypatch):
     from claudlobby import git_update
     from claudlobby.plane import owner_setup
-    assert owner_setup.preparing_seconds()==3*git_update._STAGE_TIMEOUT+300  # authorize, render, prepare, plus Git and file steps
+    assert owner_setup.preparing_seconds()==7*git_update._STAGE_TIMEOUT+300  # the stages of a render with a download, plus Git and file steps
     # The connected session lasts less than that bound, so the clock walks a shortened one.
     monkeypatch.setattr(owner_setup,"preparing_seconds",lambda:120)
     engine,grant,reader=_begun(setup_authority,_preparing,lease=False)  # no lease file: the signal cannot be read

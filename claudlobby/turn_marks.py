@@ -1,0 +1,70 @@
+"""Whether a bot is in the middle of a step, from the marks its own hooks leave and its screen.
+
+turn-marker.sh and bot-vitals.sh keep the marks in ``<bot_dir>/data``: ``.turn-open`` is there
+while a turn runs; ``.turn-input``, ``.last-tool-call`` and ``.turn-ended`` say by their time
+when input last arrived, when a tool was last called and when a turn last ended. They change
+as it happens, where a heartbeat is up to minutes behind.
+
+The marks alone cannot show that nothing runs. A message queued behind a turn may start its own
+without a new mark, another Stop hook can send a turn on after it was marked ended, and a second
+Claude run in the bot's folder leaves the same marks. So "nothing runs" also takes a screen, seen
+after the last turn ended, that shows an empty box and no turn.
+"""
+from __future__ import annotations
+
+from pathlib import Path
+import re
+
+RUNNING, NONE, CANT_TELL = "running", "none", "cant_tell"
+
+_COLOUR = re.compile(r"\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+#: The signs of a turn lib-common.sh's pane_is_busy has built in, taken wider: any words
+#: before the ellipsis, since a line that only looks like one costs a "can't tell".
+_TURN = re.compile(r"[Ee]sc to int|^[^\S\n]*(?:[^\x00-\x7f]|\*) +\S.*…(?: \(|\s*$)", re.M)
+_PROMPT = re.compile(r"\s*[❯>](?:\s+(.*))?$")
+_HINT = re.compile(r'Try ".*"$|(?:Resend your|Send a) message to try again$')
+
+
+def turn_marks(bot_dir: Path) -> tuple[str, float]:
+    """``(running, 0)``, ``(cant_tell, 0)``, or ``(none, <epoch the last turn ended>)`` when the
+    marks say it ended with nothing after it. An Escape pressed in the bot's own window ends a
+    turn and leaves ``.turn-open``, so that bot reads ``running`` until its next turn ends."""
+    data = Path(bot_dir) / "data"
+
+    def changed(name):
+        try:
+            return (data / name).stat().st_mtime
+        except FileNotFoundError:
+            return None
+
+    try:
+        if changed(".turn-open") is not None:
+            return RUNNING, 0
+        ended = changed(".turn-ended")
+        later = [when for name in (".turn-input", ".last-tool-call") if (when := changed(name)) is not None]
+    except OSError:
+        return CANT_TELL, 0
+    return (NONE, ended) if ended is not None and ended >= max(later, default=0) else (CANT_TELL, 0)
+
+
+def shows_no_turn(screen: str) -> bool:
+    """Does a bot's whole screen show an empty box, and no turn? The box is the last prompt on it,
+    with its rule right under it, holding nothing or one of Claude Code's own hints. A menu, typed
+    text and a screen this cannot read are all False."""
+    lines = _COLOUR.sub("", screen).splitlines()
+    prompts = [(at, found[1] or "") for at, line in enumerate(lines) if (found := _PROMPT.match(line))]
+    if not prompts or _TURN.search("\n".join(lines)):
+        return False
+    at, held = prompts[-1]
+    return lines[at + 1:at + 2] != [] and lines[at + 1].lstrip().startswith("─") and (
+        not held.strip() or bool(_HINT.match(held.strip())))
+
+
+def step(marks: tuple[str, float], pane: dict, now: float) -> str:
+    """``running``, ``none`` or ``cant_tell`` for a bot, from its marks and the live poll's pane."""
+    said, ended = marks
+    if pane.get("status") == "down":  # crashed in a step, or a look that failed
+        return CANT_TELL
+    if said != NONE:
+        return said
+    return NONE if pane.get("no_turn") and now - pane["captured_ago_s"] > ended else CANT_TELL

@@ -35,7 +35,7 @@ Under `/api/owner/connected/`:
 | POST challenge | JSON `{}`, no credential | 202 awaiting_session_assertion, version1, nonce, issuer, host_uid, operational_origin, binding_revision/generation, expires_at |
 | POST issue | exactly `{nonce,assertion}`, no credential | 200 ready plus token |
 | GET status | one Authorization: Bearer token | 200 ready without token |
-| POST renew | bearer and JSON `{}` | 200 ready plus replacement token, old token invalid |
+| POST renew | bearer and JSON `{}` | 200 ready plus replacement token, old token invalid; 403 once the session is 30 days past its sign-in |
 | POST logout | bearer and JSON `{}` | 200 version1 signed_out |
 | GET/HEAD read/<suffix> | bearer, canonical queries | unchanged canonical read envelope or SSE |
 
@@ -106,7 +106,10 @@ streams have no idle timeout. Held denial prevents headers/private data; a
 denied started stream ends, while other partial responses remain incomplete.
 
 Renewal is host-local under a valid session, current native owner and current
-binding. It is not a recurring website lease. Fresh issuance always needs fresh
+binding, for 30 days from the sign-in. After that the host refuses it, and the
+session runs to its own end; a fresh sign-in starts another 30 days. A refused
+renewal therefore says nothing about the person: only a refused challenge or issue
+does. Renewal is not a recurring website lease. Fresh issuance always needs fresh
 account evidence; a retained enrollment JWT or claimed identity cannot recover
 an expired session. Source preflight refusal retains the old renewal token;
 loss after rotation is unknown. Lost issue/renew/logout replies are not no-effect
@@ -119,8 +122,8 @@ binding, other sessions or grants.
 
 Remote account/membership/reference removal is not instantly known to an offline
 host: enforcement is pending until applied locally or observed by the browser.
-An existing approved session can renew during provider outage while the local
-binding remains current. Observed account/workspace change must close streams,
+An existing approved session can renew within its 30 days during provider outage
+while the local binding remains current. Observed account/workspace change must close streams,
 abort reads, erase memory credential/private display and fence late results.
 A stolen token from another native principal fails; another device of the SAME
 native owner could use it. Memory is not XSS protection or device key binding.
@@ -159,8 +162,8 @@ The website owns the client. The host's rules hold only if the client keeps thes
   say what they cover.
 
 The host doesn't learn of a website sign-out or a removed computer by itself. A session
-it still admits can renew during an outage of the website while the local binding
-stands, so the client must end it when it sees the change.
+it still admits can renew within its 30 days during an outage of the website while
+the local binding stands, so the client must end it when it sees the change.
 
 **What a connection may send.** Messages, with a message grant the person has approved
 on that computer (`action-context`, `action-send`, `action-receipt`). Over the SSH

@@ -132,7 +132,7 @@ def _ran(where: Path) -> list[Path]:
 def _record(se, slot: int = 0) -> dict:
     """The slot's record, read as the module's own _read reads it (#2125): an
     empty or half-written file is no record yet. _acquire creates the file
-    empty and _write truncates it before writing, so a poll can land between."""
+    empty before its first record is written, so a poll can land between."""
     try:
         rec = json.loads((se.state / f"slot-{slot}.lock").read_text() or "{}")
     except ValueError:
@@ -372,8 +372,8 @@ class TestTheSlot:
 
 class TestTheRecord:
     def test_a_poll_between_the_lock_and_its_record_reads_no_record_yet(self, se):
-        """_acquire creates the lock file empty and _write truncates it before
-        writing, so a poll can read it in between (#2125). CI hit that once, in
+        """_acquire creates the lock file empty before its first record is written,
+        so a poll can read it in between (#2125). CI hit an empty record once, in
         the held-slot poll (run 37104705081: JSONDecodeError). The tests read it
         as the module's own _read does, as no record yet, and poll on."""
         lock = se.state / "slot-0.lock"

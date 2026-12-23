@@ -40,7 +40,10 @@ one fleet sets it — it is the interface. Reasoning from "anything credential-a
 | `BOT_LABEL` | Derived | Human-readable label for the service |
 | `BOT_DIR` | Derived | Absolute path to the bot's runtime directory |
 | `CLAUDLOBBY_AGENT_CLI` | `bots.<name>.agent_cli` | The bot's agent CLI (`claude` or `codex`; `codex` is refused by the validator until #2149). Names the rule the plane's session uid is derived with (`derive_session_uid(id, agent_cli)`, #2145 F2), for the task, report and message doors that record the caller's session (#2145 P1, Half B); absent means `claude` |
-| `CLAUDLOBBY_ROOT` | Detected | Absolute path to the claudlobby repository root |
+| `CLAUDLOBBY_ROOT` | Detected | Absolute path to the claudlobby data root |
+| `FLEET_ROOT` | Derived | The fleet's overlay folder, the one holding `fleet.yaml` |
+| `FLEET_MANIFEST_SHA256` | Derived | SHA-256 of the `fleet.yaml` the bot was composed from |
+| `CLAUDLOBBY_NATIVE_DIR`, `CLAUDLOBBY_LIBRARY_DIR`, `CLAUDLOBBY_CLI` | Derived | Where the packaged scripts, the packaged library and the CLI are |
 
 ## Fleet Context
 
@@ -49,7 +52,7 @@ one fleet sets it — it is the interface. Reasoning from "anything credential-a
 | `FLEET_NAME` | `fleet.name` | Fleet identifier |
 | `SERVICE_PREFIX` | `fleet.service_prefix` | Service name prefix for systemd/launchd units |
 | `FLEET_STATE_PATH` | Derived | Path to `fleet-state.json` for atomic state updates |
-| `MANAGER_TMUX` | `teams` config | tmux session name of this bot's manager (if in a team) |
+| `MANAGER_TMUX` | `fleet.manager` | tmux session name of the fleet manager |
 | `MANAGER_TMUX_SOCKET` | Derived | tmux socket (`BOT_SERVICE`) of this bot's manager, or its own socket when this bot is itself a manager. Used for cross-socket sends via `bot_tmux_send()` |
 | `TMUX_TMPDIR` | Pinned constant | tmux's tmpdir (`/tmp`), pinned so every script's `tmux -L <socket>` resolves to the same server — drift here would silently spawn a duplicate server for the same socket name |
 | `FLEET_MISSION_FILE` | `fleet.mission_file` | Absolute path to the fuller fleet charter file — emitted only when both `mission_file` and `mission` are set |
@@ -83,10 +86,12 @@ Nothing composed into a bot needs a display: a headless render does not. A bot t
 | Variable | Source | Description |
 |----------|--------|-------------|
 | `CLAUDE_FLAGS` | Multiple fields | Composed CLI flags string (--remote-control, --permission-mode, --model, --channels, etc.) |
-| `CLAUDE_CONFIG_DIR` | `bots.<name>.account` | Custom Claude config directory (only set for non-default accounts) |
+| `CLAUDE_CONFIG_DIR` | `bots.<name>.account` | Claude config directory (set for a named account, and for `default` when its directory is not `~/.claude`) |
 | `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION` | `bots.<name>.prompt_suggestions` | Whether to show prompt suggestions (true/false) |
 | `DISABLE_AUTOUPDATER`, `DISABLE_ERROR_REPORTING`, `DISABLE_BUG_COMMAND`, `DISABLE_FEEDBACK_SURVEY`, `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY` | `bots.<name>.disable_nonessential_traffic` | When true (default), emits this granular RC-safe set to suppress the built-in auto-updater (claudlobby self-manages updates), Sentry error reporting, `/bug`, and the satisfaction survey. Deliberately **not** the `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` umbrella nor `DISABLE_TELEMETRY` — those also disable feature-flag evaluation and with it `--remote-control`, silently dropping channel replies (#533). Presence flags — a false override omits them, never `=0` |
 | `STARTUP_PROMPT` | `bots.<name>.startup_prompt` | Initial prompt sent to bot on startup |
+| `SESSION_RESUME_COMMAND` | `bots.<name>.env` | Command that restores the saved handoff in a fresh session (default: `/claudna:session resume --auto`; empty sends nothing) |
+| `SESSION_HANDOFF_COMMAND` | `bots.<name>.env` | Command typed before a stop to save the handoff (default: `/claudna:session handoff --auto`) |
 
 ## Model Strategy
 
@@ -112,6 +117,12 @@ Nothing composed into a bot needs a display: a headless render does not. A bot t
 | `RC_READY_TIMEOUT_S` | composed (`BootPolicy` -> `bot.conf`, derived from `host.boot.mcp_timeout_ms`); env override fallback (`start-bot.sh`) | Seconds `start-bot.sh` waits for the Telegram poller's `bridge_state=up` (session-scoped, #1530) before logging TIMEOUT and emitting the `rc_timeout` event. Derived, not a flat default: `max(90, mcp_timeout_ms // 1000 + 20)` — 200 at the package's default `mcp_timeout_ms` (180000), so the ceiling can never be shorter than the MCP-startup timeout it waits on (F3). `bot.conf` is sourced before `start-bot.sh` reads this variable, so the composed value wins whenever the key is present; the bare `90` fallback fills in only for an un-regenerated `bot.conf` that predates the key (F4) |
 | `CHANNEL_DECISION_WAIT_S` | env override (`lib-common.sh` `bridge_bringup_verify`) | Seconds bring-up waits, once the poller is up, for this session's Telegram plugin MCP log and Claude Code's channel decision in it, both together (default: 10). Where measured, the decision followed the server's connect by 0.1 to 0.3 s; no log or no decision within the wait logs `BRIDGE_UNVERIFIED`, which is not ready (#2423). A session whose log never comes takes the whole wait. Not composed from fleet.yaml |
 | `KEEPALIVE_BOOT_GRACE_S` | env override (`lib-common.sh` `service_is_starting`) | Seconds a unit may stay mid-start before keepalive stops treating it as booting and restarts it, and fleet-pulse resumes alarming (default: 300). Budgets ONE phase — `ExecStart`, bounded by `RC_READY_TIMEOUT_S` — so the composed boot stagger never eats it. Raise it only on a host where cold starts genuinely exceed it; the cap is what stops a wedged `start-bot.sh` suppressing the watchdog forever (#1002). Not composed from fleet.yaml |
+| `KEEPALIVE_IDLE_PATTERNS`, `KEEPALIVE_BUSY_PATTERNS` | `bots.<name>.env` | Extra regular expressions, added to keepalive's own, that mark a pane idle or busy |
+| `KEEPALIVE_UNKNOWN_THRESHOLD` | `bots.<name>.env` | Unrecognised pane states in a row before keepalive asks for investigation (default: 3) |
+| `OBSERVABILITY_BRIDGE_HEAL` | `bots.<name>.observability.bridge_heal` | `1` lets keepalive restart a bot whose Telegram bridge is down (default: off) |
+| `BRIDGE_HEAL_MAX_ATTEMPTS` | `bots.<name>.observability.bridge_heal_max_attempts` | Restarts before it escalates instead (default: 3) |
+| `OBSERVABILITY_UNASSIGNED_CHECK` | `bots.<name>.observability.unassigned_check` | `1` flags a worker that reported and got no new work (default: off) |
+| `OBSERVABILITY_UNASSIGNED_THRESHOLD`, `OBSERVABILITY_UNASSIGNED_MAX_AGE` | `bots.<name>.observability` | Seconds after the report before flagging (default: 7200), and the age at which flagging stops (default: 86400; `0` never stops) |
 
 ## Boot Admission
 
@@ -183,6 +194,16 @@ Emitted only into the `fleet.sweep.owner_bot`'s `bot.conf` (see `fleet.sweep` in
 | `SWEEP_LABEL` | `fleet.sweep.label` | GitHub label used to track audit staleness (default: `auto-audit`) |
 | `SWEEP_AUDIT_TYPES` | `fleet.sweep.audit_types` | Space-separated audit types rotated per run (default: `tech-debt`) |
 
+## Briefing
+
+Emitted into a bot that declares `bots.<name>.briefing`.
+
+| Variable | Source | Description |
+|----------|--------|-------------|
+| `BRIEFING_SLOTS` | `briefing.slots` | Space-separated slots the bot is equipped for |
+| `BRIEFING_SOURCES` | `briefing.sources` | Space-separated sources, when set |
+| `BRIEFING_SECTIONS_<SLOT>` | `briefing.sections.<slot>` | Space-separated sections for that slot, when set |
+
 ## Projects
 
 Emitted into **every** bot's `bot.conf` from `projects.yaml` — one pair per project — so any sprint/runner bot can resolve a working repo's closure bar locally (there is no "sprint owner" concept). `<SLUG>` is the uppercased project key.
@@ -200,6 +221,8 @@ Emitted into **every** bot's `bot.conf` from `projects.yaml` — one pair per pr
 | `CLAUDNA_SESSION_SUMMARY` | composed, always: `0` unless `bots.<name>.claudna.session_summary` / `harvest` or `defaults.claudna.*` arms it | One summary per sealed segment; unarmed bots export `skipped: disabled` |
 | `CLAUDNA_HARVEST` | `bots.<name>.claudna.harvest` / `defaults.claudna.harvest` | Summaries plus draft vault capture; needs Claudron >= 0.8.0 on the host first (PR 6a) |
 | `CLAUDNA_PRECOMPACT_REFLECT` | composed, always: `0` unless `bots.<name>.claudna.precompact_reflect` / `defaults.claudna.precompact_reflect` arms it | clauDNA's PreCompact capture prompt, which refuses every other compaction until `/claudna:capture` runs (#941) |
+| `CLAUDRON_SESSION_LOOP` | composed, always | `1` when the bot's settings include Claudron's session-loop hooks, else `0` |
+| `CLAUDLOBBY_PROJECTS` | `bots.<name>.projects` | Space-separated `name=clone-URL` pairs; `start-bot.sh` clones each missing copy |
 | `CLAUDNA_VERSION` | `bots.<name>.claudna_version` | Exports the version hint; does not pin plugin installation |
 | `CLAUDRON_VAULT_PATH` | `bots.<name>.claudron_vault_path` | Claudron vault root; the bot's `claudron` CLI resolves the vault from it (Claudron `documentation/specs/CLI_CONTRACT.md` §Environment) |
 | `CLAUDOSSEUM_TENANT_ID` | `bots.<name>.claudosseum_tenant_id` | Claudosseum telemetry tenant ID |
@@ -225,15 +248,16 @@ unit environments, and a disabled job says so loudly.
 
 | Variable | Source | Description |
 |----------|--------|-------------|
-| `CLAUDE_CODE_SYNC_PLUGIN_INSTALL` | `fleet.plugins` | Semicolon-separated plugin install commands |
-| `FLEET_PLUGINS_REQUIRED` | `fleet.plugins.additional` | Space-separated required plugins (`name@marketplace`) |
+| `CLAUDE_CODE_SYNC_PLUGIN_INSTALL` | `fleet.plugins.startup_policy` | `1` when the bot has required plugins and the policy is `manage` (the default) |
+| `FLEET_PLUGIN_STARTUP_POLICY` | `fleet.plugins.startup_policy` | Set only when the policy is `verify-existing` |
+| `FLEET_PLUGINS_REQUIRED` | default plugins, `fleet.plugins.additional` and the bot's channel plugins | Space-separated required plugins (`name@marketplace`) |
 | `FLEET_PLUGINS_MARKETPLACES` | `fleet.plugins.marketplaces` | Space-separated `name=type:repo` pairs (e.g. `mymarket=github:MyOrg/my-plugins`) |
 
 ## Git
 
 | Variable | Source | Description |
 |----------|--------|-------------|
-| `GIT_CONFIG_GLOBAL` | `git_credentials` or `github_app` (fleet or bot) | Path to the composed `<bot_dir>/.gitconfig` that routes git credentials per GitHub org and/or through the GitHub App helper. Emitted when the bot declares either surface. The composed file `include`s the operator's `~/.gitconfig` first; App mode with `slug`+`bot_user_id` overrides the commit identity AFTER the include. See [`fleet-yaml-schema.md`](fleet-yaml-schema.md#fleetdefaultsgit_credentials--botsnamegit_credentials) |
+| `GIT_CONFIG_GLOBAL` | `git_credentials` or `github_app` (fleet or bot) | Path to the composed `<bot_dir>/.gitconfig` that routes git credentials per GitHub org and/or through the GitHub App helper. Emitted when the bot declares either surface or has `projects`. The composed file `include`s the operator's `~/.gitconfig` first; App mode with `slug`+`bot_user_id` overrides the commit identity AFTER the include. See [`fleet-yaml-schema.md`](fleet-yaml-schema.md#fleetdefaultsgit_credentials--botsnamegit_credentials) |
 | `GITHUB_APP_ID` / `GITHUB_APP_INSTALLATION_ID` / `GITHUB_APP_PRIVATE_KEY_PATH` | `github_app` or `mcp: [github-app]` | The three App-auth inputs (the fleet `.env`, or a bot's own; values from `claudlobby host github-app setup`). Consumed at USE time by `claudlobby/_runtime_scripts/git-credential-github-app` — never resolved into the boot env (F9). Nothing stores the token it mints: each git connection asks for a new one (#3399, 1c) |
 
 Two operational notes:

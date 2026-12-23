@@ -160,7 +160,8 @@
               "live": "up",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "cant_tell"
             },
             {
               "alias": "bot:web-app/lead",
@@ -170,7 +171,8 @@
               "live": "up",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "cant_tell"
             },
             {
               "alias": "bot:web-app/reviewer",
@@ -180,7 +182,8 @@
               "live": "down",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "cant_tell"
             }
           ],
           "counts": {

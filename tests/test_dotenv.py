@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from claudlobby.dotenv import read, written
 
 
@@ -18,6 +20,13 @@ class TestRead:
 
     def test_read_missing_file(self, tmp_path):
         assert read(tmp_path / "nonexistent") == {}
+
+    def test_a_file_that_is_not_utf8_is_named_with_its_line_and_without_its_text(self, tmp_path):
+        env_file = tmp_path / ".env"
+        env_file.write_bytes(b"A=1\n# note\nTOKEN=fake\xe9value\n")
+        with pytest.raises(UnicodeDecodeError) as refused:
+            read(env_file)
+        assert f"in line 3 of {env_file}" in str(refused.value) and "value" not in str(refused.value)
 
     def test_read_value_with_equals(self, tmp_path):
         env_file = tmp_path / ".env"
