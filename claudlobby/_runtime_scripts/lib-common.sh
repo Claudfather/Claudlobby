@@ -1385,10 +1385,13 @@ bot_token_missing() {
         # shellcheck disable=SC2030  # subshell-local by design: never touch the calling env
         TELEGRAM_STATE_DIR="" TELEGRAM_BOT_TOKEN=""
         load_bot_conf "$bot_dir" >/dev/null 2>&1 || exit 1
+        # The bot session reads bot.conf after every .env, so what it sets here stands.
+        # A TELEGRAM_STATE_DIR in a .env is where alerts are sent from.
+        [ -z "$TELEGRAM_BOT_TOKEN" ] || exit 1
+        channel="$TELEGRAM_STATE_DIR"
+        [ -n "$channel" ] || exit 1 # the plugin then reads a folder of its own choice
         # shellcheck disable=SC2030  # subshell-local by design: never touch the calling env
         BOT_DIR="$bot_dir"
-        channel="$(source_env_tiered >/dev/null 2>&1 || true; printf '%s' "$TELEGRAM_STATE_DIR")"
-        [ -n "$channel" ] || exit 1 # the plugin then reads a folder of its own choice
         while IFS= read -r row; do
             [ "${row##*$'\t'}" != unresolved ] || continue # this tier does not apply
             path="${row#*$'\t'}"

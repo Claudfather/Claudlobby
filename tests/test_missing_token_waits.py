@@ -118,10 +118,20 @@ def channel_folder_token(tmp_path, bot):
     (tmp_path / "channel" / ".env").write_text("TELEGRAM_BOT_TOKEN=x\n")
 
 
-def token_in_a_channel_folder_an_env_names(tmp_path, bot):
+def alerts_have_another_folder(tmp_path, bot):
     channel_folder_token(tmp_path, bot)
-    (tmp_path / "channel").rename(tmp_path / "other")
-    (bot / ".env").write_text(f"TELEGRAM_STATE_DIR={tmp_path}/other\n")
+    (bot / ".env").write_text(f"TELEGRAM_STATE_DIR={tmp_path}/alerts\n")
+
+
+def only_the_alerts_folder_has_a_token(tmp_path, bot):
+    alerts_have_another_folder(tmp_path, bot)
+    (tmp_path / "channel").rename(tmp_path / "alerts")
+
+
+def token_in_bot_conf(tmp_path, bot):
+    (bot / ".env").write_text("TELEGRAM_BOT_TOKEN=\n")
+    with (bot / "bot.conf").open("a") as conf:
+        conf.write("export TELEGRAM_BOT_TOKEN=x\n")
 
 
 def unreadable_channel_file(tmp_path, bot):
@@ -142,7 +152,7 @@ def unreadable_conf(tmp_path, bot):
     (bot / "bot.conf").chmod(0)
 
 
-MISSING = [no_tier, other_keys, empty_value, no_name]
+MISSING = [no_tier, other_keys, empty_value, no_name, only_the_alerts_folder_has_a_token]
 UNKNOWN = [pytest.param(unreadable_file, marks=as_user), pytest.param(unreadable_empty_file, marks=as_user),
            pytest.param(unsearchable_folder, marks=as_user), dangling_link, not_a_file,
            pytest.param(unreadable_channel_file, marks=as_user), no_channel_folder_named,
@@ -170,7 +180,7 @@ def named_token(tmp_path, bot):
 
 
 @pytest.mark.parametrize("case", [named_token, channel_folder_token, plugins_own_name,
-                                  token_in_a_channel_folder_an_env_names])
+                                  alerts_have_another_folder, token_in_bot_conf])
 def test_a_token_that_is_there_is_not_missing(tmp_path, bot, case):
     case(tmp_path, bot)
     assert missing(tmp_path, bot) == "no"
