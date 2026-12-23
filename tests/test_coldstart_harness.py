@@ -16,6 +16,8 @@ reap. Identity is the wrong grain for this; only content closes it.
 """
 
 import os
+import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -352,6 +354,28 @@ class TestPrepareOnlyEmptiesItsOwnTree:
             assert (tree / "exported").is_file()
         tree.rename(tmp_path / "moved")
         self._filled(tree)
+        r = self._prepare(host, tree)
+        assert r.returncode != 0 and "did not make it" in r.stderr, r.stderr
+        assert (tree / "keep").is_file()
+
+    @pytest.mark.parametrize("removed_by_hand", [False, True])
+    def test_prepare_forgets_each_tree_it_made_there_before(
+        self, host, tmp_path, removed_by_hand
+    ):
+        # Linux can give a deleted tree's inode to the next directory. A test cannot
+        # ask for that, so an earlier tree is listed as inode 1 here, and any entry
+        # that is left of it gets the new directory's inode.
+        tree, trees = tmp_path / "a tree", host["state"] / "trees"
+        assert self._prepare(host, tree).returncode == 0
+        trees.write_text(f"1 {tree.resolve()}\n{trees.read_text()}")
+        if removed_by_hand:
+            shutil.rmtree(tree)
+        r = self._prepare(host, tree)
+        assert r.returncode == 0, r.stderr
+        tree.rename(tmp_path / "moved")
+        self._filled(tree)
+        inode = tree.stat().st_ino
+        trees.write_text(re.sub("^1 ", f"{inode} ", trees.read_text(), flags=re.MULTILINE))
         r = self._prepare(host, tree)
         assert r.returncode != 0 and "did not make it" in r.stderr, r.stderr
         assert (tree / "keep").is_file()

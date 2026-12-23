@@ -304,12 +304,13 @@ is_own_tree() {
     fi
 }
 
-# Called before the tree is deleted, while it still has its inode. The list is
-# left in place when empty, so that run.env no longer counts.
+# Drops every entry for the resolved path: an earlier tree's inode may belong to
+# another directory by now. Called before the tree is deleted, because a run cut
+# off in between then leaves a tree behind and never a wrong claim to one. The
+# list is left in place when empty, so that run.env no longer counts.
 forget_tree() {
-    local id
-    id="$(tree_id "$1")"
-    { grep -vxF -- "$id" "$STATE_DIR/trees" 2>/dev/null || true; } > "$STATE_DIR/trees.new"
+    { REAL="$1" awk '{ path = $0; sub(/^[^ ]* /, "", path) } path != ENVIRON["REAL"]' \
+        "$STATE_DIR/trees" 2>/dev/null || true; } > "$STATE_DIR/trees.new"
     mv "$STATE_DIR/trees.new" "$STATE_DIR/trees"
 }
 
@@ -353,11 +354,12 @@ cmd_prepare() {
 
     preflight
 
-    rm -rf "$dir"; mkdir -p "$dir"
     # From here on the tree goes by its resolved path, which reap can delete
     # from any working directory.
+    mkdir -p "$dir" "$STATE_DIR"
     dir="$(real_dir "$dir")"
-    mkdir -p "$STATE_DIR"
+    forget_tree "$dir"
+    rm -rf "$dir"; mkdir "$dir"
     tree_id "$dir" >> "$STATE_DIR/trees"
     # Export, never clone: a .git carries the commit messages that describe the
     # very defects the run is supposed to rediscover.
