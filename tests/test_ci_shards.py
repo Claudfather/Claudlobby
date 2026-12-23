@@ -405,7 +405,8 @@ def test_the_merged_durations_are_every_shards_times(tmp_path):
     out = tmp_path / ".test_durations"
     assert ci_shards.main(["durations", str(tmp_path), str(out)]) == 0
     text = out.read_text()
-    assert json.loads(text) == {"tests/t.py::T::b[x]": 1.235, "tests/t.py::a": 0.0001}
+    assert json.loads(text) == {"tests/t.py::T::b[x]": 1.235, "tests/t.py::a": 0.0001,
+                                "tests/t.py::c[https://u:p@host.test]": 0.5}
     assert text == json.dumps(json.loads(text), sort_keys=True, indent=4) + "\n"
 
 
@@ -436,4 +437,4 @@ def test_the_committed_durations_are_pytest_split_input():
         if not ci_shards._NODE_ID.match(nodeid) or not ci_shards._publishable(nodeid)
         or not isinstance(seconds, float) or seconds <= 0
     ]
-    assert not bad, bad[:5]
+    assert not bad, ("delete these entries, their tests then count as average", bad[:5])

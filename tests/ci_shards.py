@@ -307,10 +307,9 @@ def _content_check():
 
 def _publishable(nodeid: str) -> bool:
     """Whether .test_durations may name this test. The content check, which a pull
-    request must pass, reads a made-up address or token in a test's name as a real
-    one, so its own patterns decide. An @ alone is left out too: the check may read
-    the user@host of a test's URL as an address."""
-    return "@" not in nodeid and not _content_check().layer1(nodeid)
+    request must pass, takes a made-up address or token in a test's name for a real
+    one, so its own generic patterns decide."""
+    return not _content_check().layer1(nodeid)
 
 
 def merge_durations(root: Path) -> dict[str, float]:
@@ -319,8 +318,8 @@ def merge_durations(root: Path) -> dict[str, float]:
     tests in parallel, which pytest-split cannot store times under, and a test
     beside others takes longer than alone, but only the proportions matter.
 
-    A name the content check would refuse is left out (_publishable). Its test
-    still runs, at the average time."""
+    A name the content check's generic patterns refuse is left out (_publishable).
+    Its test still runs, at the average time."""
     merged, untimed = {}, set()
     for path in sorted(p for p in root.iterdir() if p.is_dir()):
         nodeids = {junit_key(nodeid): nodeid for nodeid in _read(path / "collected.txt").splitlines()}
