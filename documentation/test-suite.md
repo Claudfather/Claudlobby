@@ -37,6 +37,13 @@ command that does. A test file that doesn't load there either, with the same err
 push. With less than 1.7 GB of free disk it runs only the pinned lists, and says so. It is no full run: it leaves out
 `harness` and `quarantine` tests, and it can't show what only Linux or only a Mac does.
 
+`python3 bin/push-hook.py install` makes git run that check by itself before each push of this clone, from any of its
+worktrees; `remove` takes it away. It checks the last commit and refuses only for something that commit does wrong. It
+names what the base branch fails too, and what it had no time for. When it can't do its work (no Python, under 2 GB of
+free disk, a crash, more than three minutes) it says so in a line and lets the push through. `git push --no-verify` skips
+it. A push can take three minutes, so give it that long. For a branch on another unmerged branch, once:
+`git config branch.<name>.pushBase <that branch>`.
+
 A branch that sits on another unmerged branch adds `--base <that branch>`, and its pull request opens with the same
 base. Opened against `main`, it also shows the lower branch's changelog note, and *Changelog fragment* fails. Its base
 is set to `main` once the lower branch is merged, before it is merged itself.

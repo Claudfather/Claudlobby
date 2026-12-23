@@ -2,7 +2,7 @@
 """test-local: run a few core tests the way documentation/test-suite.md asks.
 
     python3 bin/test-local.py [PYTEST ARGS...]
-    python3 bin/test-local.py --push [--base BRANCH] [--body FILE]
+    python3 bin/test-local.py --push [--base BRANCH] [--body FILE] [--hook [--branch NAME]]
     python3 bin/test-local.py --pins
     python3 bin/test-local.py --on REF TESTS...
 
@@ -29,6 +29,11 @@ Commit first: the first two read the last commit. For a branch that sits on anot
 unmerged branch, name that one with --base, and open the pull request with the same base.
 --body FILE also checks a pull request's description. Tests it leaves out are named or
 counted, never passed over in silence. With little free disk it runs only the pinned ones.
+
+--push --hook is what bin/push-hook.py runs by itself before a push. It checks the last commit
+alone, gives the base branch more time to be compared, and exits with 10 only for something
+this branch does wrong: 0 when it found nothing (it names what it had no time for, and what the
+base branch fails too), any other number when it could not do its work.
 
 --on REF runs the named tests on that commit instead of on this working tree. It needs a test path.
 
@@ -71,6 +76,8 @@ _SCRATCH = (
     ("XDG_DATA_HOME", "data"),
 )
 
+COMMITTED_ONLY = False  # --hook: what is pushed is the commit, whatever else lies in this checkout
+
 
 def _git(*args):
     return subprocess.run(
@@ -79,9 +86,11 @@ def _git(*args):
 
 
 def changed_files(base="main", deleted=False):
-    """Files changed since the merge base with origin/BASE, plus untracked ones."""
+    """Files changed since the merge base with origin/BASE, plus untracked ones (not for --hook)."""
     since = _git("merge-base", f"origin/{base}", "HEAD").strip()
     keep = [] if deleted else ["--diff-filter=d"]
+    if COMMITTED_ONLY:
+        return _git("diff", "--name-only", "--no-renames", *keep, since, "HEAD").splitlines()
     return sorted({
         *_git("diff", "--name-only", "--no-renames", *keep, since).splitlines(),
         *_git("ls-files", "--others", "--exclude-standard").splitlines(),
@@ -123,6 +132,10 @@ PUSH_SECONDS = 80
 NEW_SHARE = 2 / 3
 # --push stops its tests when this many seconds have passed.
 PUSH_LIMIT = 105
+# --hook: until when the base branch may be compared. bin/push-hook.py stops it all at 180.
+HOOK_LIMIT = 165
+# --hook: the exit code that refuses a push. A crash of Python is a 1, so it can't be mistaken for it.
+REFUSED = 10
 # --push runs only the pinned tests with less free disk than this (MB): what a run took at its
 # peak when measured, 637, and 1000 to spare.
 PUSH_DISK = 1700
@@ -159,9 +172,9 @@ def _load(path):
     return module
 
 
-def changelog_problems(base, body):
+def changelog_problems(base, body, branch=None):
     """What the `Changelog fragment` check would say of the last commit, by that check's own code."""
-    branch = _git("rev-parse", "--abbrev-ref", "HEAD").strip()
+    branch = branch or _git("rev-parse", "--abbrev-ref", "HEAD").strip()
     if branch == "HEAD":
         return ["this checkout is on no branch, and the changelog note is named after the branch"]
     changelog = _load(REPO / "bin" / "changelog.py")
@@ -385,13 +398,13 @@ def not_loading_there_either(base, broken, seconds):
 
 def say_what_the_base_fails(base, failed, seconds):
     """Run the failed tests on the base branch and say which fail there too: those are not this
-    branch's doing. With too little time left, say how to ask instead."""
+    branch's doing, and are returned. With too little time left, say how to ask instead."""
     there = [node for node in failed if _on_the_base(base.ref, node)]
     if not there:
-        return
+        return []
     if seconds < 20 or len(there) > 20:
         print(f"test-local: {base.ask(there)}")
-        return
+        return []
     print(f"test-local: running {len(there)} failed test(s) on {base.ref} too", flush=True)
     rc = base.pytest(["--tb=no", *there], seconds)
     seen = failed_tests(base.export)
@@ -403,19 +416,21 @@ def say_what_the_base_fails(base, failed, seconds):
         print(f"  {len(rest)} of them passed there: look at this branch first.")
     elif rest:
         print(f"  Nothing is known about {base.ref} for the other {len(rest)}: they did not all run there. {base.ask(rest)}")
+    return both
 
 
-def push_text(base, body):
+def push_text(base, body, branch=None):
     """The part of --push that runs no test: says what it found, True when nothing is wrong."""
     if subprocess.run(["git", "-C", str(REPO), "rev-parse", "-q", "--verify", f"origin/{base}^{{commit}}"],
                       stdout=subprocess.DEVNULL).returncode:
         raise FileNotFoundError(f"there is no origin/{base} here. Fetch it: git fetch origin {base}:refs/remotes/origin/{base}")
     print(f"test-local: comparing the last commit with origin/{base}, as of your last fetch", flush=True)
     if _git("status", "--porcelain"):
-        print("  note: there are uncommitted changes. The tests below include them; the changelog, content and description checks don't.")
+        print("  note: there are uncommitted changes. " + ("They are not part of this check." if COMMITTED_ONLY else
+              "The tests below include them; the changelog, content and description checks don't."))
     if subprocess.run(["git", "-C", str(REPO), "merge-base", "--is-ancestor", f"origin/{base}", "HEAD"]).returncode:
         print(f"  note: origin/{base} has commits this branch lacks. GitHub tests the two together, so merge it in first.")
-    found = {"Changelog fragment": changelog_problems(base, body), "content-check": content_problems(base)}
+    found = {"Changelog fragment": changelog_problems(base, body, branch), "content-check": content_problems(base)}
     if body is not None:
         found["Rollout check"] = body_problems(base, body)
     for check, problems in found.items():
@@ -492,9 +507,13 @@ def main(argv):
         options.add_argument("--push", action="store_true")
         options.add_argument("--base", default="main")
         options.add_argument("--body", type=Path)
+        options.add_argument("--hook", action="store_true")
+        options.add_argument("--branch", help="its name on GitHub, when this checkout calls it otherwise")
         asked = options.parse_args(argv)
+        global COMMITTED_ONLY
+        COMMITTED_ONLY = asked.hook
         try:
-            text_holds = push_text(asked.base, asked.body and asked.body.read_text(encoding="utf-8"))
+            text_holds = push_text(asked.base, asked.body and asked.body.read_text(encoding="utf-8"), asked.branch)
             quick, new, slow, related, more = quick_test_files(asked.base)
         except (OSError, subprocess.CalledProcessError) as error:
             print(f"test-local: {error}", file=sys.stderr)
@@ -531,8 +550,8 @@ def main(argv):
         if pins:  # the build writes to TMPDIR too, and a stopped build leaves its files
             execute, step_env = _run_whole_group, dict(os.environ, TMPDIR=str(run / "scratch" / "tmp"))
         export = run / "export"
-        if ref:
-            _export_commit(ref, export, execute)
+        if ref or COMMITTED_ONLY and push:
+            _export_commit(ref or "HEAD", export, execute)
         else:
             export = export_working_tree(REPO, export)
 
@@ -547,6 +566,11 @@ def main(argv):
         env.pop("PYTHONDONTWRITEBYTECODE", None)
         def left():
             return PUSH_LIMIT - (time.monotonic() - started)
+
+        def left_to_compare():
+            if free < PUSH_DISK:
+                return 0  # a second tree would take disk too
+            return left() + (HOOK_LIMIT - PUSH_LIMIT if asked.hook else 0)
 
         for key, name in _SCRATCH:
             env[key] = str(run / "scratch" / name)
@@ -593,7 +617,7 @@ def main(argv):
                 related = {name: seconds for name, seconds in related.items() if name not in files}
             only_loading = rc == 1 and not cut and failed_tests(export) == list(broken)  # and it ran all the others
             options = ["-q", "-n", "2", "--no-header", "-rfE", "-m", "not pin and not quarantine and not harness"]
-            unfinished, codes = False, [0]
+            unfinished, codes, theirs = cut, [0], []
             if free < PUSH_DISK:
                 print(f"test-local: only {free} MB of disk is free, less than {PUSH_DISK}, so past loading, only the pinned lists ran.")
                 unfinished = bool(quick or new)
@@ -604,7 +628,7 @@ def main(argv):
                 code, cut = part_of_push(*options, *quick)
                 if cut:  # most need half this time, so this is no pass
                     print(f"  Quick tests NOT finished. Run them: python3 bin/test-local.py {shlex.join(quick)}")
-                    code = 1
+                    unfinished, code = True, 1
                 codes.append(code)
                 print(f"test-local: started {len(quick)} changed test file(s) known to be quick.", flush=True)
             if new:
@@ -636,8 +660,12 @@ def main(argv):
                     print(f"  {len(related) - len(fits)} more quick one(s) were NOT run, for want of time or disk. "
                           f"Run them: python3 bin/test-local.py {shlex.join(name for name in related if name not in fits)}")
             # After the quick tests, so that a fault of the base branch takes none of their time.
-            if broken and set(not_loading_there_either(base, broken, left() if free >= PUSH_DISK else 0)) == set(broken) and only_loading:
-                rc, unfinished = 0, True
+            if broken:
+                theirs = not_loading_there_either(base, broken, left_to_compare())
+                unfinished = True
+                if set(theirs) == set(broken) and only_loading:
+                    rc = 0
+            codes.append(rc)
             rc = max(rc, *(0 if code == 5 else code for code in codes))  # 5: every test there is a pin, or runs elsewhere
             if slow:
                 code = None
@@ -646,6 +674,7 @@ def main(argv):
                           "to the first failure", flush=True)
                     code, _ = part_of_push(*options, "-x", *slow)
                     rc = 0 if code in (None, 5) else code
+                    codes.append(rc)
                 if code not in (0, 5):
                     unfinished = True
                     print(f"  Changed and NOT finished. Run them: python3 bin/test-local.py {shlex.join(slow)}")
@@ -654,11 +683,20 @@ def main(argv):
                       f"they don't fit in {PUSH_SECONDS} s of quick tests, or were never timed.")
             failed = [node for node in failed_tests(export) if node not in broken]
             if rc and failed:
-                say_what_the_base_fails(base, failed, left() if free >= PUSH_DISK else 0)
+                theirs = theirs + say_what_the_base_fails(base, failed, left_to_compare())
+            if asked.hook:
+                if not text_holds or {*failed, *broken} - set(theirs):
+                    print("test-local: not ready to push: see above.")
+                    return REFUSED
+                if crashed := [code for code in codes if code not in (0, 1, 5)]:
+                    print(f"test-local: a part of the check broke off (exit {crashed[0]}), and what ran found nothing.")
+                    return 3
+                rc = 0  # cut off, or failing on the base branch too: named above
             if rc == 0 and not text_holds:
                 rc = 1
             print("test-local: " + ("not ready to push: see above." if rc else
                                     "nothing found in what ran. The tests named above did not all run." if unfinished else
+                                    f"nothing new found: origin/{asked.base} fails the tests named above too." if theirs else
                                     "nothing found. Push it."))
             return rc
         ran = f"{len(changed)} changed file(s)" if changed else f"{len(argv)} argument(s)"
