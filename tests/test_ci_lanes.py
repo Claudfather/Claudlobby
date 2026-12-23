@@ -728,7 +728,7 @@ def test_the_end_of_a_full_run_looks_for_the_next_one():
         reach += jobs[job].get("needs", [])
     assert needed == set(jobs) - {"next", "report"}
     (step,) = last["steps"]
-    assert step["run"] == 'gh workflow run main-tests.yml --ref main -f after="$RUN_ID"'
+    assert 'gh workflow run main-tests.yml --ref main -f after="$RUN_ID" && exit 0' in step["run"]
 
 
 def test_no_job_with_a_right_to_start_runs_or_write_statuses_serves_a_pull_request():

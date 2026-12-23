@@ -790,4 +790,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
-        run: gh workflow run main-tests.yml --ref main -f after="$RUN_ID"
+        # Tried again after an error: often no other look follows for hours, and one
+        # look too many does no harm.
+        run: |
+          for pause in 10 30 60 0; do
+            gh workflow run main-tests.yml --ref main -f after="$RUN_ID" && exit 0
+            sleep "$pause"
+          done
+          exit 1

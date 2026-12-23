@@ -7,8 +7,8 @@ name: start main's tests
 # for the newest commit only if none is going and that commit has had none. It also
 # writes the commit status "full tests on main". Both are tests/main_runs.py.
 #
-# The last job of a full run starts this workflow with the run's id. GitHub lets a
-# workflow's own token start a run by workflow_dispatch, and by nothing else.
+# The last job of a full run starts this workflow with the run's id. A push made with
+# a workflow's own token starts no run, but a workflow_dispatch does.
 on:
   push:
     branches: [main]

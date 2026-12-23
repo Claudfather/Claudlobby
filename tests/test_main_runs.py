@@ -16,14 +16,17 @@ from tests import main_runs
 
 def _run(number, sha, conclusion="success", event="workflow_dispatch"):
     return {"id": number, "head_sha": sha, "event": event, "html_url": f"run/{number}",
-            "status": "completed" if conclusion else "in_progress", "conclusion": conclusion}
+            "status": "completed" if conclusion else "in_progress", "conclusion": conclusion, "run_attempt": 1}
 
 
 class Hub:
-    LAG = 2  # calls until GitHub lists a new run, or shows that one has ended
+    """`real` are the runs as they are, `listed` as GitHub's list has them, which is later."""
+
+    LAG = 2  # calls until a run has ended after its last job asked for a look
+    LIST_LAG = 5  # calls until the list has what became of a run
 
     def __init__(self, merges=(), results=()):
-        self.main, self.listed = ["c0"], []
+        self.main, self.real, self.listed = ["c0"], [], []
         self.painted = {"c0": ("pending", "", "")}  # not the first commit ever looked at
         self.merges, self.results = sorted(merges), list(results)
         self.looks, self.calls, self.later = [None], 0, []
@@ -47,7 +50,7 @@ class Hub:
 
     def run(self, number):
         self._call()
-        return dict(next(run for run in self.listed if run["id"] == number))
+        return dict(next(run for run in self.real if run["id"] == number))
 
     def runs(self):
         self._call()
@@ -67,25 +70,35 @@ class Hub:
 
     def start(self):
         self._call()
-        assert not self.later and all(run["status"] == "completed" for run in self.listed), "two runs at once"
-        assert self.main[0] not in {run["head_sha"] for run in self.listed}, "tested twice"
-        run = _run(len(self.listed) + 1, self.main[0], None)
-        self.later.append((self.calls + self.LAG, lambda: self.listed.append(run)))
+        assert all(run["status"] == "completed" for run in self.real), "two runs at once"
+        assert self.main[0] not in {run["head_sha"] for run in self.real}, "tested twice"
+        run = _run(len(self.real) + 1, self.main[0], None)
+        self.real.append(run)
+        self.later.append((self.calls + self.LIST_LAG, lambda: self.listed.append(dict(run))))
+
+    def end(self, run, result="success"):
+        """The run's last job asks for a look. The run ends a little later, and the list
+        shows that later still."""
+        def ended():
+            run.update(status="completed", conclusion=result)
+            self.later.append((self.calls + self.LIST_LAG, shown))
+
+        def shown():
+            next(entry for entry in self.listed if entry["id"] == run["id"]).update(run)
+
+        self.later.append((self.calls + self.LAG, ended))
+        self.looks.append(run["id"])
 
     def play(self):
         """Every look that is asked for, and every run to its end, until nothing is left to do."""
         while True:
             while self.looks:
                 main_runs.look(self, self.looks.pop(0))
-            going = [run for run in self.listed if run["status"] != "completed"]
+            going = [run for run in self.real if run["status"] != "completed"]
             if not going:
                 return
-            # The run's last job asks for a look and ends; GitHub shows the run's end a little later.
             run, = going
-            result = self.results.pop(0) if self.results else "success"
-            self.later.append((self.calls + self.LAG,
-                               lambda: run.update(status="completed", conclusion=result)))
-            self.looks.append(run["id"])
+            self.end(run, self.results.pop(0) if self.results else "success")
 
     def colours(self):
         return {sha: status[0] for sha, status in self.painted.items()}
@@ -110,7 +123,7 @@ def test_a_merge_at_any_moment_leaves_one_run_at_a_time_and_none_missing(gap):
             hub.merge()
             hub.play()
         assert len(hub.main) == 3
-        assert hub.main[0] in {run["head_sha"] for run in hub.listed}, at
+        assert hub.main[0] in {run["head_sha"] for run in hub.real}, at
         assert hub.colours() == dict.fromkeys(hub.main, "success"), at
 
 
@@ -119,24 +132,78 @@ def test_the_moments_tried_include_one_while_the_last_job_ends():
     run has ended. Its own look sees a run going, or the ending one's look sees the merge."""
     hub = Hub()
     main_runs.look(hub)
-    run, = hub.listed
+    run, = hub.real
+    hub.looks = []
     hub.merge()
-    hub.looks = [None, run["id"]]
+    hub.end(run)
     main_runs.look(hub, hub.looks.pop(0))  # the merge's look comes first and sees the run going
-    assert len(hub.listed) == 1 and hub.colours() == {"c0": "pending", "c1": "pending"}
-    hub.later.append((hub.calls + hub.LAG, lambda: run.update(status="completed", conclusion="success")))
+    assert len(hub.real) == 1 and hub.colours() == {"c0": "pending", "c1": "pending"}
     main_runs.look(hub, hub.looks.pop(0))
-    assert [run["head_sha"] for run in hub.listed] == ["c0", "c1"]
+    assert [run["head_sha"] for run in hub.real] == ["c0", "c1"]
+
+
+def _error():
+    raise subprocess.CalledProcessError(1, "gh")
+
+
+def test_a_status_that_cannot_be_written_keeps_no_run_from_starting():
+    hub = Hub()
+    hub.set_status = lambda *_: _error()
+    with pytest.raises(subprocess.CalledProcessError):
+        main_runs.look(hub)
+    assert [run["head_sha"] for run in hub.real] == ["c0"]
+
+
+@pytest.mark.parametrize("worked", [True, False], ids=["it had worked", "it had not"])
+def test_a_start_that_answers_with_an_error_starts_one_run(worked):
+    hub, start, answers = Hub(), Hub.start, [_error]
+
+    def failing():
+        if worked or not answers:
+            start(hub)
+        if answers:
+            answers.pop()()
+
+    hub.start = failing
+    hub.play()  # Hub.start refuses a second run for the commit
+    assert len(hub.real) == 1 and hub.colours() == {"c0": "success"}
+
+
+def test_a_look_does_not_wait_for_a_re_run():
+    hub = Hub()
+    main_runs.look(hub)
+    run, = hub.real
+    hub.later.append((hub.calls + 3, lambda: run.update(run_attempt=2)))
+    main_runs.look(hub, run["id"])
+    assert len(hub.real) == 1 and hub.colours() == {"c0": "pending"}
+
+
+def test_a_read_is_tried_again_and_a_start_is_not(monkeypatch):
+    calls = []
+
+    def gh(command, **_):
+        calls.append(command)
+        if len(calls) == 1:
+            _error()
+        return subprocess.CompletedProcess(command, 0, stdout='{"id": 7}')
+
+    monkeypatch.setattr(main_runs.subprocess, "run", gh)
+    monkeypatch.setattr(main_runs.time, "sleep", lambda _: None)
+    assert main_runs.GitHub("owner/name").run(7) == {"id": 7} and len(calls) == 2
+    calls.clear()
+    with pytest.raises(subprocess.CalledProcessError):
+        main_runs.GitHub("owner/name").start()
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("result", ["failure", "cancelled", "timed_out"])
 def test_a_run_that_did_not_pass_is_not_started_again(result):
     hub = Hub(results=[result])
     hub.play()
-    assert len(hub.listed) == 1 and hub.colours() == {"c0": "failure"}
+    assert len(hub.real) == 1 and hub.colours() == {"c0": "failure"}
     hub.looks = [None]  # the timer
     hub.play()
-    assert len(hub.listed) == 1
+    assert len(hub.real) == 1
     hub.merge()  # and it does not hold up the next commit
     hub.play()
     assert hub.colours() == {"c0": "failure", "c1": "success"}
@@ -200,6 +267,7 @@ def test_what_is_sent_to_github(monkeypatch):
         return subprocess.CompletedProcess(command, 0, stdout=json.dumps(answer))
 
     monkeypatch.setattr(main_runs.subprocess, "run", gh)
+    monkeypatch.setattr(main_runs.time, "sleep", lambda _: None)
     hub = main_runs.GitHub("owner/name")
     assert hub.runs() == []
     assert all("branch=main" in command[2] and "/test.yml/" in command[2] for command, _ in sent)
