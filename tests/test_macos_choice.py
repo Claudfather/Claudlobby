@@ -21,62 +21,125 @@ JOBS = WORKFLOW["jobs"]
 
 # --- the choice, on this checkout's own files ----------------------------------------------------
 
-def test_an_ordinary_change_runs_its_own_tests_and_those_that_name_it():
+def test_an_ordinary_change_runs_its_own_tests_and_the_mac_only_ones():
     choice = macos_choice.choose(["claudlobby/env_writer.py", "tests/test_env_writer.py", "changelog.d/x.md"])
     assert choice["run"] and choice["changed"] == ["tests/test_env_writer.py"] and choice["harness"] == []
-    assert choice["named"] and "tests/test_env_writer.py" not in choice["named"]
-    assert all(re.search(r"env_writer", (REPO / name).read_text()) for name in choice["named"])
     tests = macos_choice.selected(choice)
     assert {*choice["changed"], *choice["named"]} <= set(tests)
     # The rest of the tests only a Mac runs, and none of a file that runs whole.
     assert set(macos_choice.MAC_ONLY) - set(tests) == {
         test for test in macos_choice.MAC_ONLY if test.startswith("tests/test_env_writer.py::")}
+    assert not {test for test in macos_choice.MAC_ONLY if "[" in test} & set(macos_choice.selected(
+        {**choice, "changed": [], "parts": sorted({test.split("[")[0] for test in macos_choice.MAC_ONLY})}))
 
 
-def _timed(monkeypatch, minutes, named=()):
-    """A rule and times of its own: each file with its minutes on one worker."""
+FILES = {
+    "claudlobby/config.py": "", "claudlobby/plane/time.py": "", "claudlobby/lonely.py": "", "claudlobby/named.py": "",
+    "claudlobby/_runtime_scripts/lib-x.sh": "", "examples/a/fleet.yaml": "", "examples/b/fleet.yaml": "",
+    "tests/conftest.py": "", "tests/prepared.py": "",
+    "tests/test_config.py": "", "tests/test_config_staging.py": "", "tests/test_configure.py": "",
+    "tests/test_a.py": "from claudlobby import (\n    config,\n)\nfrom claudlobby.plane import status, time\n",
+    "tests/test_b.py": "import claudlobby.plane.time\nfrom tests.test_config import helper\nimport tests.conftest\n",
+    "tests/test_c.py": "import time\n# the time, and what is named here\n'examples/a/fleet.yaml'\n",
+    "tests/test_d.py": "'lib-x.sh'\nfrom tests import prepared\n", "tests/test_lib_x.py": "",
+}
+
+
+@pytest.fixture
+def small(tmp_path, monkeypatch):
+    """A repository of a few files, tracked, for the choice alone."""
+    for name, text in FILES.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    for args in (["init", "-q"], ["add", "-A"]):
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, env=constructed_env(GIT_CONFIG_GLOBAL="/dev/null"))
     rule = macos_choice._test_local()
-    monkeypatch.setattr(rule, "related_test_files", lambda _paths: list(named))
+    macos_choice._shared_names.cache_clear()
+    for module in (rule, macos_choice):
+        monkeypatch.setattr(module, "REPO", tmp_path)
     monkeypatch.setattr(macos_choice, "_test_local", lambda: rule)
+    yield rule
+    macos_choice._shared_names.cache_clear()
+
+
+@pytest.mark.parametrize("path,expected", [
+    ("claudlobby/config.py", {"test_config": 0, "test_config_staging": 1}),  # and not test_a, which only uses it
+    ("claudlobby/plane/time.py", {"test_a": 2, "test_b": 2}),  # and not test_c, which has the word
+    ("claudlobby/_runtime_scripts/lib-x.sh", {"test_lib_x": 0, "test_d": 2}),
+    ("claudlobby/named.py", {"test_c": 2}),  # nothing uses it, so its name must do
+    ("examples/a/fleet.yaml", {"test_c": 2}), ("examples/b/fleet.yaml", {"test_c": 2}),
+    ("tests/prepared.py", {"test_d": 2}), ("tests/test_config.py", {"test_b": 2}),
+    ("claudlobby/lonely.py", None), ("tests/conftest.py", None),  # nearly every test uses conftest.py
+])
+def test_the_test_files_of_a_changed_file(small, path, expected):
+    step, untested = macos_choice.candidates([path], small)
+    assert step == {f"tests/{name}.py": at for name, at in (expected or {}).items()}
+    assert untested == ([] if expected else [path])
+
+
+def _timed(monkeypatch, minutes, step=(), changed_tests=()):
+    """Times of its own: each file with its minutes on one worker. The ceiling holds 18 of them."""
+    monkeypatch.setattr(macos_choice, "MAC_ONLY", ())
+    monkeypatch.setattr(macos_choice, "candidates", lambda _paths, _rule: (dict(step), []))
     monkeypatch.setattr(macos_choice, "expected_seconds", lambda names, _rule: {n: minutes[n] * 60 for n in names})
+    monkeypatch.setattr(macos_choice, "changed_tests", lambda name, _base: {
+        test: taken * 60 for test, taken in dict(changed_tests).items() if test.startswith(name)})
 
 
-def test_past_the_limit_the_longest_files_that_only_name_a_changed_one_go_first(monkeypatch):
-    own, a, b, c = "tests/test_ci_shards.py", "tests/test_a.py", "tests/test_b.py", "tests/test_c.py"
-    _timed(monkeypatch, {own: 30, a: 5, b: 26, c: 10}, [a, b, c])  # 71 minutes, and 3 workers take 60 in 20
+def test_the_files_go_in_by_their_step_and_then_the_shortest_first(monkeypatch):
+    own, exact, prefix, uses, short = "tests/test_ci_shards.py", "tests/test_a.py", "tests/test_b.py", "tests/test_c.py", "tests/test_d.py"
+    _timed(monkeypatch, {own: 5, exact: 9, prefix: 3, uses: 2, short: 1}, {exact: 0, prefix: 1, uses: 2, short: 2})
     choice = macos_choice.choose(["tests/ci_shards.py", own])
-    assert (choice["changed"], choice["named"], choice["dropped"]) == ([own], [a, c], [b])
-    assert choice["minutes"] == 15.0
-    (line,) = [line for line in macos_choice.described(choice) if "Left to the nightly" in line]
-    assert b in line and "1 that only name" in line
-    _timed(monkeypatch, {own: 30, a: 5, b: 15, c: 10}, [a, b, c])  # 60: just fits
-    choice = macos_choice.choose([own])
-    assert (choice["dropped"], choice["stop_after"]) == ([], 40)
+    assert (choice["changed"], choice["named"], choice["dropped"]) == ([own], [exact, prefix, short], [uses])
+    assert choice["minutes"] == 6.0
+    (line,) = [line for line in macos_choice.described(choice) if "test files of the other changed files that did not fit" in line]
+    assert uses in line and short not in line
 
 
-def test_a_changed_test_file_stays_however_long_it_is(monkeypatch):
+def test_a_changed_test_file_that_does_not_fit_runs_its_changed_tests(monkeypatch):
     own, other = "tests/test_ci_shards.py", "tests/test_a.py"
-    _timed(monkeypatch, {own: 200, other: 1}, [other])
+    tests = {f"{own}::test_slow": 20, f"{own}::test_a": 4, f"{own}::test_b": 5}
+    _timed(monkeypatch, {own: 200, other: 9}, {other: 0}, tests)
     choice = macos_choice.choose([own])
-    assert (choice["changed"], choice["named"], choice["dropped"]) == ([own], [], [other])
-    assert choice["stop_after"] == macos_choice.STOP_AT_MOST  # its 67 minutes are no reason to be cut off at 40
-    (harness,) = [step for step in JOBS["macos"]["steps"] if "harness.txt" in step.get("run", "")]
-    assert macos_choice.STOP_AT_MOST + int(harness["env"]["STOP_AFTER"]) + 10 <= JOBS["macos"]["timeout-minutes"]
+    assert (choice["changed"], choice["cut"], choice["named"]) == ([], [own], [other])
+    assert (choice["parts"], choice["parts_left"]) == ([f"{own}::test_a", f"{own}::test_b"], [f"{own}::test_slow"])
+    assert macos_choice.selected(choice) == [other, f"{own}::test_a", f"{own}::test_b"]
+    said = "\n".join(macos_choice.described(choice))
+    assert f"too long for this job: {own}" in said and f"did not fit: {own}::test_slow" in said
 
 
-def test_a_change_to_the_updater_stays_under_the_limit(monkeypatch):
-    """git_update.py is named by the slowest files of the suite."""
-    paths = ["claudlobby/git_update.py"]
-    assert macos_choice.choose(paths)["minutes"] <= macos_choice.LIMIT_MINUTES
-    # Below what its files take today, whatever .test_durations says when it is refreshed.
-    monkeypatch.setattr(macos_choice, "LIMIT_MINUTES", 10_000)
-    every = macos_choice.choose(paths)
-    monkeypatch.setattr(macos_choice, "LIMIT_MINUTES", every["minutes"] / 2)
+def test_the_changed_tests_of_a_file_are_those_whose_own_code_changed(tmp_path, monkeypatch):
+    name = "tests/test_long.py"
+    before = "import a\ndef helper(): return 1\ndef test_same(): helper()\ndef test_other(): pass\nclass TestIt:\n    def test_in(self): pass\n"
+    now = ("import b\ndef helper(): return 2\n# a comment\ndef test_same():\n    helper()\n@pytest.mark.parametrize('n', [1, 2])\n"
+           "def test_other(n): pass\nclass TestIt:\n    def test_in(self): return\nasync def test_new(): pass\n")
+    (tmp_path / "tests").mkdir(); (tmp_path / name).write_text(now)
+    (tmp_path / ".test_durations").write_text(json.dumps({f"{name}::test_other[1]": 2, f"{name}::test_other[2]": 4, f"{name}::TestIt::test_in": 3}))
+    monkeypatch.setattr(macos_choice, "REPO", tmp_path)
+    monkeypatch.setattr(macos_choice, "_before", lambda _name, _base: before)
+    assert macos_choice.changed_tests(name, "b") == {f"{name}::test_other": 6, f"{name}::TestIt::test_in": 3, f"{name}::test_new": 3}
+
+
+@pytest.mark.parametrize("paths", [
+    ["claudlobby/git_update.py"], ["claudlobby/commands/host.py"], ["claudlobby/_runtime_scripts/lib-common.sh"],
+    ["tests/conftest.py"], ["tests/test_add_team_or_bot.py", "tests/test_host_install.py", "tests/scenarios/test_canary.py"],
+])
+def test_no_change_goes_over_the_ceiling(paths):
     choice = macos_choice.choose(paths)
-    assert choice["minutes"] <= every["minutes"] / 2 + 0.1 and choice["named"]
-    assert sorted(choice["dropped"] + choice["named"]) == every["named"]
-    seconds = macos_choice.expected_seconds(set(every["named"]), macos_choice._test_local())
-    assert min(seconds[name] for name in choice["dropped"]) >= max(seconds[name] for name in choice["named"])
+    assert 0 < choice["minutes"] <= macos_choice.LIMIT_MINUTES
+    # Counted anew from what pytest is given: nothing runs outside the ceiling.
+    tests = macos_choice.selected(choice)
+    files = macos_choice.expected_seconds({test for test in tests if "::" not in test}, macos_choice._test_local())
+    single = macos_choice.changed_tests
+    parts = {test: taken for name in choice["cut"] for test, taken in single(name, "HEAD^1").items()}
+    alone = sum(parts.get(test, macos_choice._average_test()) for test in tests if "::" in test)
+    assert (sum(files.values()) + alone) / 60 / macos_choice.WORKERS <= macos_choice.LIMIT_MINUTES + 0.1
+
+
+def test_the_module_with_the_most_users_runs_its_own_file_first():
+    choice = macos_choice.choose(["claudlobby/config.py"])
+    assert "tests/test_config.py" in choice["named"]
+    assert "tests/test_git_update.py" in macos_choice.choose(["claudlobby/git_update.py"])["named"]
 
 
 def test_a_file_never_timed_counts_as_so_many_average_tests(monkeypatch, tmp_path):
@@ -90,7 +153,8 @@ def test_a_file_never_timed_counts_as_so_many_average_tests(monkeypatch, tmp_pat
     names = {"tests/test_old.py", "tests/test_new.py"}
     assert macos_choice.expected_seconds(names, rule) == {"tests/test_old.py": 6.0, "tests/test_new.py": 6.0}
     monkeypatch.setattr(macos_choice, "_test_local", lambda: rule)
-    monkeypatch.setattr(rule, "related_test_files", lambda _paths: [])
+    monkeypatch.setattr(macos_choice, "candidates", lambda _paths, _rule: ({}, []))
+    monkeypatch.setattr(macos_choice, "MAC_ONLY", ())
     choice = macos_choice.choose(sorted(names))
     assert choice["untimed"] == ["tests/test_new.py"]
     assert macos_choice.described(choice)[-1].endswith("average tests: tests/test_new.py")
@@ -116,24 +180,23 @@ def test_the_docs_paths_are_the_rollout_checks():
     assert list(macos_choice.DOCS) == rollout["with"]["docs-paths"].split()
 
 
-def test_the_harness_runs_only_for_a_change_to_its_own_files():
+def test_no_harness_test_runs_here_and_the_log_names_the_files_of_changed_ones():
     canary = "tests/scenarios/test_canary.py"
-    assert macos_choice.choose([canary])["harness"] == [canary]
+    choice = macos_choice.choose([canary])
+    assert choice["harness"] == [canary]
+    assert f"Left to the nightly, the harness tests of: {canary}" in macos_choice.described(choice)
+    text = (REPO / ".github/workflows/macos-changes.yml").read_text()
+    assert text.count('-m "not quarantine and not harness"') == 2 and "harness.txt" not in text
     # A file the canary names or imports is not the harness's own, nor is one with the marker in a text.
     assert macos_choice.choose(["claudlobby/canary_agent.py"])["harness"] == []
     assert not macos_choice.has_harness_tests("tests/test_ci_lanes.py")
 
 
-# The three failures that only a pull request's macOS run found from 2026-12-16 to 23.
-@pytest.mark.parametrize("paths,caught", [
-    pytest.param(PATHS, test, id=number) for number, PATHS, test in (
-        ("3461", ["tests/test_update_job.py"], "tests/test_update_job.py"),
-        ("3491", ["tests/test_config_staging.py"], "tests/test_config_staging.py"),
-        ("3562", ["tests/test_git_update.py"], "tests/test_git_update.py"),
-    )
-])
-def test_what_caught_the_last_failures_on_macos_is_still_chosen(paths, caught):
-    assert caught in macos_choice.selected(macos_choice.choose(paths))
+# Two of the three failures that only a pull request's macOS run found from 2026-12-16 to 23. The third,
+# #3461's in tests/test_update_job.py, was a harness test, which the nightly runs.
+@pytest.mark.parametrize("name", ["tests/test_config_staging.py", "tests/test_git_update.py"], ids=["3491", "3562"])
+def test_what_caught_the_last_failures_on_macos_is_still_chosen(name):
+    assert name in macos_choice.selected(macos_choice.choose([name]))
 
 
 def test_a_deleted_test_file_is_not_run_and_a_missing_one_is_refused_by_name():
@@ -223,8 +286,8 @@ def _results(root, outcomes, rc=0, part="suite", listed=None):
 
 
 GREEN = dict.fromkeys([*ONLY, DARWIN, OWN], "passed")
-CHOICE = {"run": True, "changed": ["tests/test_own.py"], "tests": ["tests/test_own.py"], "named": [], "dropped": [],
-          "untimed": [], "minutes": 1, "stop_after": 40, "harness": []}
+CHOICE = {"run": True, "changed": ["tests/test_own.py"], "tests": ["tests/test_own.py"], "named": [], "parts": [], "cut": [],
+          "parts_left": [], "dropped": [], "untested": [], "untimed": [], "minutes": 1, "harness": []}
 
 
 def test_a_run_of_every_chosen_test_passes(tmp_path, merge):
@@ -246,16 +309,6 @@ def test_a_run_that_leaves_something_out_is_red(tmp_path, change, said):
     results = _results(tmp_path, change.pop("outcomes", GREEN), **change)
     with pytest.raises((macos_choice.ChoiceError, ci_shards.ShardError), match=said):
         macos_choice.check(CHOICE, results, "HEAD")
-
-
-def test_a_chosen_harness_must_have_run_too(tmp_path, merge):
-    merge({"tests/test_own.py": "def test_own(): pass\n"})
-    choice = {**CHOICE, "harness": ["tests/scenarios/test_canary.py"]}
-    results = _results(tmp_path, GREEN)
-    with pytest.raises((FileNotFoundError, ci_shards.ShardError)):
-        macos_choice.check(choice, results, "HEAD")
-    _results(tmp_path, {"tests/scenarios/test_canary.py::test_a": "passed"}, part="harness")
-    assert macos_choice.check(choice, results, "HEAD")
 
 
 @pytest.mark.parametrize("raised,passes", [(0, False), (1, False), (2, True)])
@@ -323,12 +376,11 @@ def _command(*args, **env):
 
 
 def test_the_macos_job_gets_the_choice_as_pytest_reads_it(tmp_path):
-    choice = {**CHOICE, "named": ["tests/test_env_writer.py"], "harness": ["tests/scenarios/test_canary.py"]}
+    choice = {**CHOICE, "named": ["tests/test_env_writer.py"], "parts": ["tests/test_long.py::test_a"]}
     done = _command("lists", CHOICE=json.dumps(choice), HOME=str(tmp_path))
     assert done.returncode == 0, done.stderr
     lines = (tmp_path / "suite.txt").read_text().splitlines()
     assert lines == macos_choice.selected(choice) and not any("test_env_writer.py::" in line for line in lines)
-    assert (tmp_path / "harness.txt").read_text() == "tests/scenarios/test_canary.py\n"
 
 
 def test_a_choice_that_cannot_be_made_fails_its_job(tmp_path):
@@ -395,7 +447,7 @@ def test_the_workflow_starts_one_macos_job_for_a_ready_pull_request():
 def test_the_results_go_into_a_folder_of_their_own():
     """The gate reads each folder as one part's results, so nothing tracked may lie in it."""
     text = (REPO / ".github/workflows/macos-changes.yml").read_text()
-    assert set(re.findall(r'out="([^"]+)"', text)) == {f"macos-results/{part}/part-shard-1" for part in ("suite", "harness")}
+    assert set(re.findall(r'out="([^"]+)"', text)) == {"macos-results/suite/part-shard-1"}
     tracked = subprocess.run(["git", "-C", str(REPO), "ls-files", "macos-results"], check=True, capture_output=True)
     assert tracked.stdout == b""
     (upload,) = [step for step in JOBS["macos"]["steps"] if "upload-artifact" in step.get("uses", "")]
@@ -406,11 +458,11 @@ def test_the_results_go_into_a_folder_of_their_own():
         f"python3 tests/macos_choice.py check {download['with']['path']}/macos-results")
 
 
-@pytest.mark.parametrize("name", ["Run the chosen tests", "Run the harness tests of the changed files"])
 @pytest.mark.parametrize("rc,limit", [(0, False), (1, False), (124, True), (137, True)])
-def test_a_run_stopped_at_its_limit_says_so(tmp_path, name, rc, limit):
+def test_a_run_stopped_at_its_limit_says_so(tmp_path, rc, limit):
     """The real step, with a stand-in Python and a stand-in gtimeout that ends as the real one does."""
-    (step,) = [step for step in JOBS["macos"]["steps"] if step.get("name") == name]
+    (step,) = [step for step in JOBS["macos"]["steps"] if step.get("name") == "Run the chosen tests"]
+    assert step["env"]["STOP_AFTER"] == "15" and JOBS["macos"]["timeout-minutes"] == 45
     bin_ = tmp_path / ".venv/bin"; bin_.mkdir(parents=True)
     for path, body in ((bin_ / "python", "exit 0"), (tmp_path / "gtimeout", f'echo "$*" > "{tmp_path}/called"; exit {rc}')):
         path.write_text(f"#!/bin/bash\n{body}\n"); path.chmod(0o755)

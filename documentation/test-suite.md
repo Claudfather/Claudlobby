@@ -185,14 +185,19 @@ says why:
 When `choose` fails, everything runs.
 
 **What a pull request proves on a Mac.** A ready PR gets one macOS job (`macos-changes.yml`,
-`tests/macos_choice.py`). It runs the test files the PR changes, the test files that name a changed
-file (the rule of `bin/test-local.py --push`), and the tests that only a Mac can run (`MAC_ONLY`).
-When these add up to more than 20 minutes by the recorded times, the files that only name a changed
-file go, the longest first, and one line of the log names them. Changed test files always run, however
-long they take. A file with no recorded time counts as an average test for each it holds, and the log
-names it. The job stops the tests after 40 minutes, or twice the estimate when that is longer (95 at most), and says
-that it was the limit and not a failed test. The harness runs only when the PR changes a file with harness tests. That takes about
-50 minutes for the canary's. The check `changed tests (macos-latest, py3.11)` is green only when every
+`tests/macos_choice.py`) of about ten minutes at most: six by the recorded times, which are Linux's. In this order,
+the shortest first within each step, until they are full:
+
+1. the tests that only a Mac can run (`MAC_ONLY`);
+2. the test files the PR changes; of one that does not fit, the tests whose own code changed;
+3. the test files that belong to a changed file by name: for `config.py`, `test_config.py` and then `test_config_*.py`;
+4. for a changed file without a test file of exactly its name, and for every shell script, the test files that use
+   it: they import it or give its file name. When there are none, those with its name anywhere in them.
+
+The log names what is left to the nightly, and the changed files for which it found no test. `conftest.py` counts as
+one of these, because nearly every test uses it. A file with no recorded time counts as an average test for each it holds, and the log
+names it. The job stops the tests after 15 minutes, and says that it was the limit and not a failed test. No harness test runs
+here: none has a recorded time, and the canary's take about 50 minutes. The check `changed tests (macos-latest, py3.11)` is green only when every
 chosen test ran, or when none was needed. It is red when the changed files can't be told, when the
 macOS job did not finish, and when the PR adds tests that skip on macOS without raising the ceiling.
 
@@ -206,8 +211,8 @@ leaves files nobody can delete: only the 3.11 suite and the nightly one-process 
 only now and then, or only after certain others, also takes longer to show up, because main's runs have the suite
 once and not twice. A branch cannot run the Linux 3.11 suite on GitHub: merge the fix, then start a release run of
 that commit (below). The whole suite and the whole harness run on macOS
-only there too (below). So a change that breaks a macOS test which neither changed nor names a changed
-file shows up to a day after its merge, not on the PR and not in main's Linux run. Cold-host validation still applies to changes to onboarding commands.
+only there too (below). So a change that breaks a distant test only on a Mac, or any harness test there,
+shows up at night, about a day after its merge, not on the PR and not in main's Linux run. Cold-host validation still applies to changes to onboarding commands.
 
 Open a PR as a draft while you iterate and mark it ready when its Linux lanes are green. Marking
 it ready repeats none of them. It starts the macOS job, unless that commit already has a green macOS

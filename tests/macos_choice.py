@@ -1,16 +1,18 @@
 """Choose the tests a pull request runs on macOS, and check that they ran.
 
 GitHub runs at most five macOS jobs at once for this account, and the whole suite
-takes three of them for an hour. So a pull request gets one macOS job
-(.github/workflows/macos-changes.yml), and the nightly and release runs do the rest. It runs:
+takes three of them for an hour. So a pull request gets one short macOS job
+(.github/workflows/macos-changes.yml), and the nightly and release runs do the rest. In this
+order, until LIMIT_MINUTES are full:
 
-- the test files the pull request changes, with their harness tests,
-- the test files that name a changed file, by the rule of `bin/test-local.py --push`,
-- MAC_ONLY, the tests no Linux job can run.
+1. MAC_ONLY, the tests no Linux job can run,
+2. the test files the pull request changes; of one that does not fit, its changed tests,
+3. the test files that belong to a changed file by name: test_config.py, then test_config_*.py,
+4. for a changed file without a test file of exactly its name, and for a shell script, the test
+   files that use it: they import it or give its file name. Failing that, those with its name anywhere.
 
-When these add up to more than LIMIT_MINUTES, the files that only name a changed file
-go, the longest first, until the rest fits. The log names them. The job stops the tests at
-`stop_after` minutes, for an estimate that was far too low.
+Within each step the shortest go first. The log names what is left to the nightly. No harness test
+runs here: none has a recorded time, and the canary's take 50 minutes.
 
     python3 tests/macos_choice.py choose          the job `choose`: what to run
     python3 tests/macos_choice.py lists           the macOS job: the choice as pytest reads it
@@ -36,9 +38,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 from tests import ci_shards  # noqa: E402
 
-LIMIT_MINUTES = 20
-STOP_MINUTES = 40  # the slowest runners took half as long again as the recorded times
-STOP_AT_MOST = 95  # with the harness's 75 this fits in the job's own limit, which says nothing
+LIMIT_MINUTES = 6  # by the recorded times, which are Linux's: up to 10 on a Mac (2026-12-23)
 LANE = "supported (macos-latest, py3.11)"  # the whole macOS suite's gate, and its skip ceiling
 WORKERS = 3  # one per core of GitHub's macOS runner, as macos-changes.yml starts them
 # A change to these alone starts no macOS job, nor does one to a text at the top of the
@@ -114,58 +114,172 @@ def has_harness_tests(name):
 def expected_seconds(names, rule):
     """How long these test files take. One never timed counts as long as an average test for each it holds."""
     seconds = rule.known_seconds(names)
-    if names - seconds.keys():
-        times = json.loads((REPO / ".test_durations").read_text(encoding="utf-8")).values()
-        for name in names - seconds.keys():
-            tests = rule.TEST.findall((REPO / name).read_text(encoding="utf-8"))
-            seconds[name] = len(tests) * sum(times) / len(times)
+    for name in names - seconds.keys():
+        seconds[name] = len(rule.TEST.findall(_text(name))) * _average_test()
     return seconds
 
 
-def choose(paths):
+def _text(name):
+    return (REPO / name).read_text(encoding="utf-8")
+
+
+def _times():
+    return json.loads(_text(".test_durations"))
+
+
+def _average_test():
+    times = _times().values()
+    return sum(times) / len(times)
+
+
+def _tests_in(source):
+    """Each test in a file's source by its name for pytest, with its code."""
+    found = {}
+
+    def look(body, inside=""):
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                look(node.body, f"{inside}{node.name}::")
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
+                found[inside + node.name] = ast.unparse(node)
+
+    look(ast.parse(source).body)
+    return found
+
+
+def _before(name, base):
+    """A file as the base has it, or nothing."""
+    shown = subprocess.run(["git", "-C", str(REPO), "show", f"{base}:{name}"], capture_output=True, text=True)
+    return shown.stdout if shown.returncode == 0 else ""
+
+
+def changed_tests(name, base):
+    """The tests of this file whose own code the change touched, each with its seconds."""
+    old, seconds = _tests_in(_before(name, base)), {}
+    for node, taken in _times().items():
+        node = node.split("[")[0]
+        seconds[node] = seconds.get(node, 0) + taken
+    changed = [f"{name}::{test}" for test, code in _tests_in(_text(name)).items() if old.get(test) != code]
+    return {test: seconds.get(test, _average_test()) for test in changed}
+
+
+def _word(name):
+    """What the name of a file's own test files holds: `lib_common` for lib-common.sh, `bootstrap` for its SKILL.md."""
+    path = Path(name)
+    return re.sub(r"\W", "_", path.parent.name if path.name in ("SKILL.md", "__init__.py") else path.stem).strip("_").lower()
+
+
+def own_test_files(path, names):
+    """The test files that belong to a file by their name, and whether each has exactly its name."""
+    stem = f"test_{_word(path)}"
+    return {name: Path(name).stem == stem for name in names if f"{Path(name).stem}_".startswith(f"{stem}_")}
+
+
+def _uses(path):
+    """What a test file holds that uses this one: a Python module's import or path, any other's file name."""
+    file = Path(path)
+    if path.endswith(".py"):
+        module = path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+        package, _, last = module.rpartition(".")
+        ways = [rf"{re.escape(module)}(?!\w)", re.escape("/".join(file.parts[-2:]))]
+        if package:
+            ways.append(rf"from {re.escape(package)} import (?:\([^)]*|[^\n(]*)\b{re.escape(last)}\b")
+    else:
+        # A name that many folders have says nothing without its folder.
+        ways = [re.escape("/".join(file.parts[-2:]) if file.name in _shared_names() else file.name)]
+    return re.compile(r"(?<![\w.-])(?:%s)(?!\w)" % "|".join(ways))
+
+
+@functools.cache
+def _shared_names():
+    names = [Path(name).name for name in os.fsdecode(_git("ls-files", "-z")).split("\0") if name]
+    return {name for name in names if names.count(name) > 1}
+
+
+def candidates(paths, rule):
+    """(the test files to run besides the changed ones, in their order: each with its step; the
+    changed files that get none, `conftest.py` and the like among them, which nearly every test uses)."""
+    texts = {name: _text(name) for name in _git("ls-files", "tests").decode().splitlines()
+             if rule._is_test_file(name) and (REPO / name).is_file()}
+    step, untested = {}, []
+    for path in paths:
+        if docs_only([path]):
+            continue
+        if rule._is_test_file(path):  # others may import helpers from it
+            step.update({name: 2 for name, text in texts.items() if name not in step and _uses(path).search(text)})
+            continue
+        found = {name: 0 if exact else 1 for name, exact in own_test_files(path, texts).items()}
+        if rule._called(path) not in rule.COMMON_NAMES and (0 not in found.values() or path.endswith(".sh")):
+            pattern = _uses(path)
+            found = {**{name: 2 for name, text in texts.items() if pattern.search(text)}, **found}
+        found = found or dict.fromkeys(rule.related_test_files([path]), 2)
+        if not found:
+            untested.append(path)
+        for name, at in found.items():
+            step[name] = min(at, step.get(name, at))
+    return step, untested
+
+
+def choose(paths, base="HEAD^1"):
     """What to run for a change to these paths, as the job log and the other two commands read it."""
     if docs_only(paths):
         return {"run": False}
     rule = _test_local()
     tests = [path for path in paths if rule._is_test_file(path)]
     changed = [path for path in tests if (REPO / path).is_file()]
-    named = sorted(set(rule.related_test_files(paths)) - set(changed))
+    step, untested = candidates(paths, rule)
+    named = step.keys() - set(changed)
     seconds = expected_seconds({*changed, *named}, rule)
-    untimed = seconds.keys() - rule.known_seconds(seconds.keys()).keys()
-    left = LIMIT_MINUTES * 60 * WORKERS - sum(seconds.values())
-    dropped = []
-    for name in sorted(named, key=lambda n: (-seconds[n], n)):
-        if left >= 0:
-            break
-        dropped.append(name)
-        left += seconds[name]
-    named = [name for name in named if name not in dropped]
-    minutes = round(LIMIT_MINUTES - left / 60 / WORKERS, 1)
-    return {"run": True, "changed": changed, "named": named, "dropped": dropped, "tests": tests,
-            "untimed": sorted(untimed), "minutes": minutes, "stop_after": min(max(STOP_MINUTES, round(2 * minutes)), STOP_AT_MOST),
-            "harness": [name for name in changed if has_harness_tests(name)]}
+    untimed = sorted(seconds.keys() - rule.known_seconds(seconds.keys()).keys())
+    alone = expected_seconds({test for test in MAC_ONLY if "::" not in test}, rule)
+    left = LIMIT_MINUTES * 60 * WORKERS - sum(alone.get(test, _average_test()) for test in MAC_ONLY)
+
+    def fitting(times, order):
+        nonlocal left
+        fit = []
+        for name in sorted(times, key=order):
+            if times[name] <= left:
+                fit.append(name)
+                left -= times[name]
+        return fit
+
+    whole = fitting({name: seconds[name] for name in changed}, lambda n: (seconds[n], n))
+    part = {}
+    for name in changed:
+        if name not in whole:
+            part.update(changed_tests(name, base))
+    parts = fitting(part, lambda n: (part[n], n))
+    others = fitting({name: seconds[name] for name in named}, lambda n: (step[n], seconds[n], n))
+    return {"run": True, "changed": whole, "parts": parts, "named": sorted(others), "tests": tests,
+            "cut": [name for name in changed if name not in whole], "parts_left": sorted(part.keys() - set(parts)),
+            "dropped": sorted(named - set(others)), "untested": untested, "untimed": untimed,
+            "harness": [name for name in changed if has_harness_tests(name)],
+            "minutes": round(LIMIT_MINUTES - left / 60 / WORKERS, 1)}
 
 
 def described(choice):
     if not choice["run"]:
         return ["This change touches only texts, so no macOS job starts."]
-    lines = [f"macOS runs {len(choice['changed'])} changed test file(s), {len(choice['named'])} that name a changed file, "
-             f"and the tests only a Mac can run: about {choice['minutes']} minutes of tests, stopped after "
-             f"{choice['stop_after']}."]
-    if choice["harness"]:
-        lines.append("Then the harness tests of " + ", ".join(choice["harness"]) + ", one at a time.")
-    if choice["dropped"]:
-        lines.append(f"Left to the nightly, to stay under {LIMIT_MINUTES} minutes ({len(choice['dropped'])} that only name "
-                     "a changed file): " + ", ".join(choice["dropped"]))
-    if choice["untimed"]:
-        lines.append("No recorded time, so counted as average tests: " + ", ".join(choice["untimed"]))
+    lines = [f"macOS runs {len(choice['changed'])} changed test file(s) whole, {len(choice['parts'])} changed test(s) of longer "
+             f"files, {len(choice['named'])} test file(s) of the other changed files, and the tests only a Mac can run: "
+             f"{choice['minutes']} of at most {LIMIT_MINUTES} minutes by the recorded times."]
+    for said, names in (
+        ("Left to the nightly, except the tests in them that changed: these changed test files, too long for this job", choice["cut"]),
+        ("Left to the nightly, changed tests that did not fit", choice["parts_left"]),
+        ("Left to the nightly, test files of the other changed files that did not fit", choice["dropped"]),
+        ("Left to the nightly, the harness tests of", choice["harness"]),
+        ("No test file was found for these changed files, so no test here was chosen for them", choice["untested"]),
+        ("No recorded time, so counted as average tests", choice["untimed"]),
+    ):
+        if names:
+            lines.append(f"{said}: {', '.join(names)}")
     return lines
 
 
 def selected(choice):
-    """The choice as pytest takes it, without a test whose whole file is in it."""
-    files = {*choice["changed"], *choice["named"]}
-    return sorted(files) + [test for test in MAC_ONLY if test.split("::")[0] not in files]
+    """The choice as pytest takes it, without a test that another entry holds."""
+    whole = [*choice["changed"], *choice["named"], *choice["parts"]]
+    return sorted(whole) + [test for test in MAC_ONLY if not {test.split("::")[0], test.split("[")[0]} & set(whole)]
 
 
 def _skips_allowed(commit):
@@ -193,11 +307,11 @@ def uncounted_skips(choice, results, base):
     names = _test_local().TEST.findall
     old, now, skipping = set(), set(), set()
     for path in choice["tests"]:
-        shown = subprocess.run(["git", "-C", str(REPO), "show", f"{base}:{path}"], capture_output=True, text=True)
-        old.update(names(shown.stdout))
-        skipping |= _may_skip(shown.stdout) & old
-        if path in choice["changed"]:
-            now.update(names((REPO / path).read_text(encoding="utf-8")))
+        before = _before(path, base)
+        old.update(names(before))
+        skipping |= _may_skip(before) & old
+        if (REPO / path).is_file():
+            now.update(names(_text(path)))
     collected = (results / "collected.txt").read_text(encoding="utf-8").splitlines()
     nodes = {ci_shards.junit_key(node): node for node in collected}
     modules = {path.removesuffix(".py").replace("/", "."): path for path in choice["changed"]}
@@ -205,7 +319,7 @@ def uncounted_skips(choice, results, base):
     for key, outcome, _why in ci_shards.read_report(results / "pytest-results.xml"):
         name, _, test = nodes.get(key, "").partition("::")
         function = test.split("[")[0].split("::")[-1]
-        if outcome == "skipped" and name in choice["changed"] and function not in old:
+        if outcome == "skipped" and name in choice["tests"] and function not in old:
             new[nodes[key]] = {function}
         elif outcome == "collection-skipped" and key[1] in modules:  # a whole file, which counts once
             functions = set(names((REPO / modules[key[1]]).read_text(encoding="utf-8")))
@@ -228,8 +342,6 @@ def check(choice, results, base):
                   if key in keys and outcome != "passed")
     if idle or {node.split("::")[0] for node in collected}.isdisjoint(whole):
         raise ChoiceError(f"Tests that only a Mac can run did not pass here: {', '.join(idle) or ', '.join(whole)}")
-    if choice["harness"]:
-        lines += ci_shards.check(results / "harness", "macOS harness tests of this change", 1, [], whole=False)
     if new := uncounted_skips(choice, suite, base):
         raise ChoiceError(f"{len(new)} new test(s) skip on macOS, so the nightly would go over its ceiling. If they are "
                           f"meant to, raise the macOS number in SKIP_CEILINGS (tests/ci_shards.py) by {len(new)} and say why "
@@ -243,12 +355,10 @@ def main(argv):
             choice = choose(changed_paths(os.environ["GITHUB_SHA"], os.environ["PR_HEAD"]))
             print("\n".join(described(choice)))
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-                output.write(f"run={json.dumps(choice['run'])}\nharness={json.dumps(bool(choice.get('harness')))}\n"
-                             f"choice={json.dumps(choice)}\n")
+                output.write(f"run={json.dumps(choice['run'])}\nchoice={json.dumps(choice)}\n")
         elif argv == ["lists"]:
             choice = json.loads(os.environ["CHOICE"])
             Path("suite.txt").write_text("\n".join(selected(choice)) + "\n", encoding="utf-8")
-            Path("harness.txt").write_text("\n".join(choice["harness"]) + "\n", encoding="utf-8")
         elif len(argv) == 2 and argv[0] == "check":
             choice = json.loads(os.environ["CHOICE"])
             print("\n".join(described(choice) + check(choice, Path(argv[1]), "HEAD^1")))
