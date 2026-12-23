@@ -54,6 +54,8 @@ def _refusal(command, failure):
     """What the command printed before the cause was added to it."""
     if command.startswith("bot "):
         return "bot native state cannot be established"
+    if command == "fleet stop":
+        return "not every bot is down: worker"
     if command != "fleet reconcile":
         return "fleet lifecycle stopped at unavailable bot evidence"
     # Reconciliation reads each bot's binding, the catalogue first, before it reads
@@ -204,7 +206,7 @@ def test_a_fleet_sweep_keeps_the_text_of_any_other_failure_private(cold, monkeyp
     out = capsys.readouterr().out
     body = json.loads(out)
     assert (rc, body["error"]["code"]) == (6, "unavailable")
-    assert body["error"]["message"] == "fleet lifecycle stopped at unavailable bot evidence"
+    assert body["error"]["message"] == "not every bot is down: worker"
     assert "cause" not in body["data"]
     assert "private-argument" not in out
 
@@ -251,6 +253,8 @@ def _drift_refusal(command):
         return 6, "unavailable", "private session or native enrollment could not be established"
     if command == "fleet reconcile":
         return 6, "unavailable", "fleet reconciliation has unavailable committed bot evidence"
+    if command == "fleet stop":
+        return 6, "unavailable", "not every bot is down: worker"
     if command.startswith("fleet "):
         return 6, "unavailable", "fleet lifecycle stopped at unavailable bot evidence"
     return 4, "conflict", "selected bot configuration or activation is incomplete"
