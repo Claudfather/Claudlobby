@@ -1726,8 +1726,9 @@ def test_an_ended_run_waits_for_a_stuck_stage_no_longer_than_its_limit(update, m
         until = time.monotonic() + 90
         while not began and time.monotonic() < until:
             time.sleep(0.05)
-        time.sleep(0.5)
-        os.kill(os.getpid(), signal.SIGTERM)
+        for _ in range(2):  # a second one does not lift the limit
+            time.sleep(0.5)
+            os.kill(os.getpid(), signal.SIGTERM)
     previous = signal.signal(signal.SIGTERM, lambda *_: None)  # a late signal must not end the test run itself
     asked = threading.Thread(target=person)
     asked.start()
@@ -2941,15 +2942,31 @@ def _entered_record(monkeypatch, rows, birth="same"):
     ({4242: (1, 101, "python3", False)}, "other", None),         # as old as the runner, yet not it
     ({4242: (1, 101, "python3", False)}, "same", "running"),
     ({}, "same", "stopped"),
-    ({4242: (1, 40, "python3", False)}, "same", "stopped"),      # a younger process has its number
-], ids=["no-list", "unproved", "running", "gone", "reused"])
+    ({4242: (1, 40, "python3", False)}, "other", "stopped"),     # a younger process has its number
+    ({4242: (1, 40, "python3", False)}, "same", "running"),      # the clock was set back since
+    ({4242: (1, 40, "python3", False)}, None, "stopped"),        # no start time saved, none read: the age decides
+    ({4242: (1, 101, "python3", False)}, None, None),
+], ids=["no-list", "unproved", "running", "gone", "reused", "clock-set-back", "no-birth-reused", "no-birth"])
 def test_only_a_process_that_is_surely_gone_reads_as_a_killed_run(monkeypatch, rows, birth, expected):
     updater, record, now = _entered_record(monkeypatch, rows, birth)
+    if birth is None:
+        record["runner_progress"]["birth"] = None
     assert set(updater.job_now(None, record)) == ({expected} if expected else set())
     # After a reboot the monotonic clock is behind the entry's, whatever has the number now.
     if rows is not None:
         now["monotonic"] = record["runner_progress"]["entered"]["monotonic"] - 1
         assert set(updater.job_now(None, record)) == {"stopped"}
+
+
+@pytest.mark.parametrize("age, seconds", [
+    ("09", 9), ("01:41", 101), ("02:03:04", 7384), ("3-02:03:04", 266584),
+    ("00:-5", -5), ("-1:-10", -70), ("-2:-3:-4", -7384), ("-3--2:-3:-4", -266584),   # a Mac's clock was set back
+])
+def test_a_process_keeps_its_row_whatever_the_clock_did(monkeypatch, age, seconds):
+    from claudlobby import git_update as updater
+    monkeypatch.setattr(subprocess, "run", lambda command, **_: subprocess.CompletedProcess(
+        command, 0, f"  {os.getpid()}     1    {age} S    python3\n 4242     1    {age} Ss   /usr/bin/python3\n".encode(), b""))
+    assert updater._process_rows()[4242] == (1, seconds, "python3", False)
 
 
 @pytest.mark.parametrize("state, waits", [("U", True), ("Ds", True), ("S+", False), ("R", False)])

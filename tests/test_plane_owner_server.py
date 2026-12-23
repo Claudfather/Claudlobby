@@ -9,10 +9,12 @@ import json
 from pathlib import Path
 import socket
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -308,6 +310,183 @@ def test_serve_authority_adapter_refuses_tcp_even_with_exact_headers():
         return messages
 
     assert asyncio.run(probe())[0]["status"] == 403
+
+
+def _tailscale(root, name, **changes):
+    """A stand-in native client, which tells the name it has now; ``None``: signed out."""
+    status = ({"BackendState": "NeedsLogin", "Self": {"Online": False, "DNSName": ""}} if name is None else
+              {"BackendState": "Running", "Self": {"Online": True, "DNSName": name + ".example-net.ts.net."}})
+    (root / "status.next").write_text(json.dumps({**status, **changes}))
+    (root / "status.next").replace(root / "status.json")
+    binary = root / "synthetic-tailscale"
+    if not binary.exists():
+        binary.write_text("#!/bin/sh\ncase \"$1\" in\n"
+            "debug) printf '%s\\n' '{\"ControlURL\":\"https://controlplane.tailscale.com\"}';;\n"
+            f"status) cat '{root}/status.json';;\n*) exit 1;;\nesac\n")
+        binary.chmod(0o700)
+    return binary
+
+
+@contextmanager
+def own_name_server(root, socket_path, binary):
+    with (root / "own.log").open("w") as log:
+        process = subprocess.Popen([sys.executable, "-m", "claudlobby", "--root", str(root), "host", "owner", "serve",
+            "--socket", str(socket_path), "--tailscale", str(binary)],
+            env=constructed_env(), stdout=log, stderr=subprocess.STDOUT)
+        try:
+            yield process
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=10)
+
+
+def _until(answer, seconds=20):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            if answer():
+                return
+        except (OSError, http.client.HTTPException):
+            pass
+        time.sleep(0.05)
+    pytest.fail("the owner server did not get there")
+
+
+def _forwarded(name):
+    return [("Host", "localhost"), ("X-Forwarded-Host", name + ".example-net.ts.net"),
+            ("X-Forwarded-Proto", "https"), ("X-Forwarded-For", "192.0.2.10")]
+
+
+@pytest.fixture
+def bound_root(tmp_path):
+    _seed(tmp_path)
+    bind_source(tmp_path)
+    OwnerAccess.initialize(tmp_path)
+    return tmp_path
+
+
+def test_without_an_origin_it_waits_for_tailscale_then_serves_its_own_name(bound_root, socket_path):
+    binary, log = _tailscale(bound_root, None), bound_root / "own.log"
+    with own_name_server(bound_root, socket_path, binary) as process:
+        _until(lambda: "Waiting for this computer's name on Tailscale: Tailscale is signed out" in log.read_text())
+        assert process.poll() is None and not socket_path.exists()
+        _tailscale(bound_root, "first")
+        _until(lambda: raw_request(socket_path, "/owner", _forwarded("first"))[0] == 200)
+        assert log.read_text().count("Waiting") == 1
+    assert process.returncode == 0 and not socket_path.exists()
+
+
+def test_no_answer_from_tailscale_is_ever_replaced_by_a_guess(monkeypatch, capsys):
+    from claudlobby.plane import owner_server
+    from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable
+
+    running = {"BackendState": "Running", "Self": {"Online": True, "DNSName": "first.example-net.ts.net."}}
+    answers = [AccessUnavailable("owner_identity_lookup_unavailable"), AccessUnavailable("owner_identity_lookup_unavailable"),
+               {"BackendState": "Stopped"}, {**running, "Self": {**running["Self"], "DNSName": ""}},
+               AccessDenied("owner_identity_control_refused"), running]
+    waits = []
+
+    class Verifier:
+        async def server_status(self):
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    monkeypatch.setattr(owner_server, "time", SimpleNamespace(sleep=waits.append))
+    assert owner_server._wait_for_own_origin(Verifier()) == "https://first.example-net.ts.net"
+    assert not answers and waits == [2, 4, 8, 16, 30]
+    assert [line.split(": ")[1] for line in capsys.readouterr().err.splitlines()] == [
+        "Tailscale does not answer.", "Tailscale is signed out, offline or gives this computer no .ts.net name.", "Tailscale uses another control server."]
+
+
+def test_a_given_origin_wins_over_the_name_tailscale_reports(bound_root, socket_path):
+    binary = _tailscale(bound_root, "second")
+    with running_server(bound_root, socket_path, binary, origin="https://first.example-net.ts.net") as process:
+        assert raw_request(socket_path, "/owner", _forwarded("first"))[0] == 200
+        assert raw_request(socket_path, "/owner", _forwarded("second"))[0] == 403
+        assert raw_request(socket_path, "/owner", _forwarded("first"))[0] == 200 and process.poll() is None
+
+
+@pytest.mark.parametrize("stop", [signal.SIGTERM, signal.SIGINT])
+def test_a_service_that_waits_for_its_name_can_be_stopped(bound_root, socket_path, stop):
+    with own_name_server(bound_root, socket_path, _tailscale(bound_root, None)) as process:
+        _until(lambda: "Waiting" in (bound_root / "own.log").read_text())
+        process.send_signal(stop)
+        assert process.wait(timeout=10) == 0
+    assert "Owner server stopped." in (bound_root / "own.log").read_text() and not socket_path.exists()
+
+
+def test_stopping_while_it_asks_for_its_name_leaves_no_lookup_behind(bound_root, socket_path):
+    binary, asked = bound_root / "synthetic-tailscale", bound_root / "asked"
+    binary.write_text(f"#!/bin/sh\necho $$ > '{asked}.next'\nmv '{asked}.next' '{asked}'\nexec sleep 60\n")
+    binary.chmod(0o700)
+    with own_name_server(bound_root, socket_path, binary) as process:
+        _until(asked.exists)
+        process.terminate()
+        assert process.wait(timeout=10) == 0
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(asked.read_text()), 0)
+
+
+def test_a_renamed_computer_ends_the_server_and_the_next_start_serves_the_new_name(bound_root, socket_path):
+    binary = _tailscale(bound_root, "first")
+    with own_name_server(bound_root, socket_path, binary) as process:
+        _until(lambda: raw_request(socket_path, "/owner", _forwarded("first"))[0] == 200)
+        _tailscale(bound_root, "second")
+        assert raw_request(socket_path, "/owner", _forwarded("first"))[0] == 200  # nobody asked for another name
+        assert raw_request(socket_path, "/owner", _forwarded("second"))[0] == 403
+        assert process.wait(timeout=10) == 6
+    assert "this computer's name on Tailscale changed" in (bound_root / "own.log").read_text()
+    assert not socket_path.exists()
+    with own_name_server(bound_root, socket_path, binary):
+        _until(lambda: raw_request(socket_path, "/owner", _forwarded("second"))[0] == 200)
+        assert raw_request(socket_path, "/owner", _forwarded("first"))[0] == 403
+
+
+def test_a_request_for_another_name_changes_nothing_while_the_name_is_the_same(bound_root, socket_path):
+    binary = _tailscale(bound_root, "first")
+    with own_name_server(bound_root, socket_path, binary) as process:
+        _until(lambda: raw_request(socket_path, "/owner", _forwarded("first"))[0] == 200)
+        assert raw_request(socket_path, "/owner", _forwarded("other"))[0] == 403
+        assert raw_request(socket_path, "/owner", _forwarded("first"))[0] == 200 and process.poll() is None
+    assert process.returncode == 0
+
+
+def test_only_the_exact_serve_tuple_for_another_host_asks_for_the_name():
+    asked = []
+
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+
+    async def other_name():
+        asked.append(True)
+
+    def status(*headers, client=None):
+        sent = []
+
+        async def send(message):
+            sent.append(message)
+        scope = {"type": "http", "method": "GET", "path": "/owner", "client": client,
+                 "headers": [(key.lower().encode(), value.encode()) for key, value in headers]}
+        asyncio.run(_serve_authority_app(app, "first.example-net.ts.net", other_name)(scope, None, send))
+        return sent[0]["status"]
+
+    other = _forwarded("other")
+    assert status(*_forwarded("first")) == 200 and not asked
+    for headers, client in ((other + [("Tailscale-Funnel-Request", "?1")], None), (other, ("127.0.0.1", 5555)),
+                            ([("Host", "other.example-net.ts.net"), *other[1:]], None),
+                            ([*other[:2], ("X-Forwarded-Proto", "http"), other[3]], None),
+                            (other + _forwarded("first")[1:2], None)):
+        assert status(*headers, client=client) == 403 and not asked
+    assert status(*other) == 403 and asked == [True]
+
+
+def test_a_guided_server_needs_its_exact_origin(bound_root, socket_path, capsys):
+    assert main(["--root", str(bound_root), "host", "owner", "serve", "--tailscale", sys.executable,
+                 "--socket", str(socket_path), "--bootstrap-pairing-origin", "https://plane.example.test"]) == 6
+    assert "requires its exact origin" in capsys.readouterr().err
 
 
 def test_foreground_cli_read_revoke_and_restart_over_real_unix_socket(tmp_path, socket_path):

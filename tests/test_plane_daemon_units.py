@@ -71,8 +71,11 @@ def test_owner_service_is_dormant_until_configured(tmp_path, monkeypatch):
     cfg = {"unit": "service", "script": "$CLAUDLOBBY_CLI", "enroll": False}
     out = _compose(tmp_path, monkeypatch, {"plane-owner": cfg})
     assert not list(out.glob("*plane-owner*"))
-    with pytest.raises(ValueError, match="HTTPS origin"):
+    # Turned on, it needs its Tailscale program. Its address it asks Tailscale for itself, unless one is written down.
+    with pytest.raises(ValueError, match="absolute native executable"):
         _compose(tmp_path, monkeypatch, {"plane-owner": {**cfg, "enroll": True}})
+    with pytest.raises(ValueError, match="HTTPS origin"):
+        _compose(tmp_path, monkeypatch, {"plane-owner": {**cfg, "enroll": True, "origin": "http://host.example.test"}})
     assert not list(out.glob("*plane-owner*"))
 
 

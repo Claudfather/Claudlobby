@@ -136,14 +136,16 @@ def test_one_folder_nobody_can_open_hides_no_other_bot(tmp_path, monkeypatch):
     (bot / "bot.conf").touch()
     shut = bot.with_name("a-shut-one")
     shut.mkdir()
-    real = Path.is_file
+    real = Path.stat
 
-    def is_file(path):  # as Python 3.12 answers for a folder of mode 000, whoever runs the test
+    def answer(path, **options):  # as the system answers for a folder of mode 000, whoever runs the test
         if path.parent == shut:
             raise PermissionError(13, "Permission denied")
-        return real(path)
-    monkeypatch.setattr(Path, "is_file", is_file)
-    assert [name for _, name, _ in discover_bot_dirs(tmp_path)] == ["b"]
+        return real(path, **options)
+    monkeypatch.setattr(Path, "stat", answer)
+    closed = set()
+    assert [name for _, name, _ in discover_bot_dirs(tmp_path, shut=closed)] == ["b"]
+    assert closed == {("f", "a-shut-one")}
 
 
 def test_a_bot_whose_own_settings_cannot_be_read_says_nothing(tmp_path, monkeypatch):

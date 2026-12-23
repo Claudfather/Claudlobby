@@ -217,7 +217,7 @@ def _run_local(command, *, env, text=False, whole=False):
 def undivided():
     """Keep a SIGTERM until this block is done (#3529).
 
-    A row saved as `pending` is only looked at again, never asked for again, so a stop or a start of a service that is
+    A service's row saved as `pending` is only looked at again, never asked for again, so a stop or a start of a service that is
     cut off leaves the service down for good. The updater waits for this too: on Linux, systemd ends every process of
     the job as soon as the updater has gone.
     """
@@ -1377,7 +1377,7 @@ def _process_rows():
         return None
     rows = {}
     for pid, parent, days, clock, state, program in re.findall(
-            r"^ *(\d+) +(\d+) +(?:(\d+)-)?([\d:]+) +(\S+) +(.*)$", listed, re.MULTILINE):
+            r"^ *(\d+) +(\d+) +(?:(-?\d+)-)?(-?\d+(?::-?\d+)*) +(\S+) +(.*)$", listed, re.MULTILINE):
         seconds = 0
         for part in clock.split(":"):
             seconds = seconds * 60 + int(part)
@@ -1437,13 +1437,17 @@ def job_now(installation, record):
     rows, now = _process_rows(), _point()
     if rows is None:
         return {}
-    # A reboot restarts the monotonic clock, and a process younger than the entry only reuses the number.
     ran = now["monotonic"] - entered["monotonic"]
-    if ran < 0 or pid not in rows or rows[pid][1] + 2 < ran:
+    gone = ran < 0 or pid not in rows  # a reboot restarts the monotonic clock
+    if not gone and (facts.get("birth") is None or _runner_birth(pid, 10) != facts["birth"]):
+        # Not proved to be the runner. Younger than the entry, it only reuses the number. Its age alone proves
+        # nothing: on a Mac a clock that was set back makes the runner itself look younger.
+        gone = rows[pid][1] + 2 < ran
+        if not gone:
+            return {}
+    if gone:
         # A run saves its outcome before it ends, so a record still without one never gets it.
         return {"stopped": _ended_silently(record)} if _pending(record) and read_update(installation) == record else {}
-    if _runner_birth(pid, 10) != facts.get("birth"):
-        return {}
     command, safe = _job_command(rows, pid), True
     message = (f"The updater's job is running, in {record['phase']}" if _pending(record)
                else "The update is done and the updater's job is cleaning up")
@@ -2599,9 +2603,14 @@ def _require_continuable(record, expected_request_id):
 
 
 def unfinalized_addition(record):
-    """An addition that stopped before its consent was frozen (``unconsented_candidate``): only an
-    approved team start finalizes one, so nothing consented to this one, dispatched it or acted on it."""
-    return record is not None and record.get("addition_scope") is not None and unconsented_candidate(record)
+    """An addition whose preparation did not finish, so its start was refused or interrupted.
+
+    The prepare stage freezes the render and scope, then still checks the publication and the
+    dependencies; only its end moves the record on to ``quiesce``. Until then nothing is dispatched
+    or stopped, and the person was told the team did not start."""
+    return (record is not None and record.get("addition_scope") is not None and record.get("phase") == "prepare"
+            and record.get("maintenance") is False and record.get("git_complete") is False
+            and all(record.get(key) is None for key in ("job_dispatch", "updater_job", "job_support")))
 
 
 def _addition_temporary(path, request_id):
@@ -2657,7 +2666,7 @@ def _discard_candidate_checkout(store, record):
 
 
 def clear_unfinalized_addition(store, *, admitted=False):
-    """Under the held lock, clear an addition that stopped before its consent was frozen; returns the
+    """Under the held lock, clear an addition whose preparation did not finish; returns the
     record that stands (None once one is cleared).
 
     A team file that no committed configuration lists fails every render, so each entry that prepares
@@ -2665,7 +2674,7 @@ def clear_unfinalized_addition(store, *, admitted=False):
     operator gate admits the caller (``admitted``: it already has), so a refused caller clears nothing.
     Each step is safe to run again and the record goes last, so an interrupted clearing finishes at
     the next entry. A team start whose request id no longer names the record was cleared; its own row
-    is its caller's. A finalized addition is never cleared (see ``_prepare_update_locked``).
+    is its caller's. An addition whose preparation finished is never cleared.
     """
     store._assert_locked()
     record = store.load()
@@ -2857,8 +2866,8 @@ def start_addition(installation, *, files, previous_config, settings, recorded=N
     its request id. A team file is only ever linked into an empty place. ``checked()`` runs once the
     render matches the plan, before the prepare stage finalizes (a team start makes its project folder
     there); what it raises clears the addition as a difference does. A difference from the plan, or
-    any stop before the prepare stage finalizes, leaves an unfinalized addition, which is cleared
-    at once or by the next entry that prepares an update. A finalized one is dispatched by its request
+    any stop before the prepare stage ends, leaves an unfinished addition, which is cleared at once
+    or by the next entry that prepares an update. A finished one is dispatched by its request
     id (``apply_or_continue(expected_request_id=...)``, as a Launch dispatches a prepared first team).
     Returns ``{"update", "job"}``.
     """
@@ -2899,7 +2908,7 @@ def start_addition(installation, *, files, previous_config, settings, recorded=N
             if record["phase"] != "quiesce" or not record.get("finalized", True):
                 raise UpdateError("the addition did not finalize; nothing was started")
         except BaseException:
-            _clear_quietly(store)  # only an unfinalized addition is ever cleared
+            _clear_quietly(store)  # only an addition whose preparation did not finish is ever cleared
             raise
         observed, dispatch = _dispatch_locked(store, record)
         if dispatch is None:

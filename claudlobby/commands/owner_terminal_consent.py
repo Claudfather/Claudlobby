@@ -7,17 +7,34 @@ must not be constructed around anything else.
 
 from dataclasses import asdict
 from datetime import datetime, timezone
+import io
 import json
 
 from ..command_result import CommandFailure
 from ..plane.owner_consent import TrustedWorkspacePresenter
 
 
+def _drop_typed_ahead(terminal):
+    """An answer typed or pasted before its question was on screen answers nothing."""
+    import termios
+
+    try:
+        fd = terminal.fileno()
+    except io.UnsupportedOperation:  # a synthetic terminal, which has nothing waiting
+        return
+    try:
+        termios.tcflush(fd, termios.TCIFLUSH)
+    except termios.error as exc:
+        raise OSError(*exc.args) from exc
+
+
 def approve(terminal, word):
     try:
+        _drop_typed_ahead(terminal)
         terminal.write(f"Type {word} to continue: ")
         terminal.flush()
-        answer = terminal.readline(32).strip()
+        # The whole line, so that the end of a long one is never the next answer.
+        answer = terminal.readline(-1).strip()
     except OSError as exc:
         # Preserve the confirmation failure before the grant storage handler
         # sees it; a hung-up terminal is not an authority persistence outage.

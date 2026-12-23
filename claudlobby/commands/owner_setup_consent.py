@@ -341,7 +341,7 @@ class FixedOwnerProfile:
         if self.runtime is not None:
             # No fixed Mac daemon/Unix Serve principal profile is admitted yet.
             raise StdioRefused("native_ingress_prerequisite_missing")
-        from ..plane.owner_ingress import ServePrincipalVerifier
+        from ..plane.owner_ingress import ServePrincipalVerifier, own_origin
         async def inspect():
             verifier = ServePrincipalVerifier(tailscale_binary=Path("/usr/bin/tailscale"))
             async def read():
@@ -350,16 +350,10 @@ class FixedOwnerProfile:
                 await verifier._realm()
                 return value
             return await asyncio.wait_for(read(), 15)
-        value = asyncio.run(inspect())
-        own = value.get("Self", {})
-        if not isinstance(own, dict):
+        origin = own_origin(asyncio.run(inspect()))
+        if origin is None:
             raise StdioRefused("native_ingress_prerequisite_missing")
-        dns = own.get("DNSName")
-        if (value.get("BackendState") != "Running" or own.get("Online") is not True
-                or own.get("Expired", False) is not False or not isinstance(dns, str)
-                or re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.ts\.net\.", dns) is None):
-            raise StdioRefused("native_ingress_prerequisite_missing")
-        return "https://" + dns[:-1]
+        return origin
 
 
 def workspace_card_scope(proposal):

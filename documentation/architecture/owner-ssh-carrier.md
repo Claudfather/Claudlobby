@@ -562,7 +562,7 @@ phase that writes additions must use that key, or an undispatched addition
 would read as an ordinary update and could be continued or applied. Its value
 is `{"manifests": {<absolute fleet.yaml path>: <sha256 of the approved bytes>}}`;
 the script reads only whether the key is present. An addition that stopped
-before it was finalized is never dispatched: until the next `update` (or team
+before its preparation finished is never dispatched: until the next `update` (or team
 start) clears it, `update-continue` refuses it like any undispatched team
 preparation.
 "Dispatched" means the record has `job_dispatch`.
