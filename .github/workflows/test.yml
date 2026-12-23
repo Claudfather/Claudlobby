@@ -51,7 +51,9 @@ env:
   # job still deletes them.
   CLAUDLOBBY_TEST_DISPOSABLE_HOST: "1"
 
-# Linux 3.10 runs on every PR, in main's Linux runs and in release runs. The whole macOS
+# Linux 3.10 runs on every PR, in main's Linux runs and in release runs. On a PR, `choose`
+# leaves out the harness unless the PR changes what it tests, and a PR of documents alone
+# runs only their tests (tests/linux_choice.py). The whole macOS
 # 3.11 suite runs in release runs, of which the nightly is one, and on PRs with the
 # macos-on-draft label. Any other PR runs only the macOS tests of what it changes, once it
 # is ready (macos-changes.yml). A release run uses three of the account's five macOS slots.
@@ -60,6 +62,30 @@ env:
 # shards behind a gate of its own, on macOS in one job. The full Linux 3.11
 # suite runs on main only. Every lane excludes quarantine.
 jobs:
+  # Skipped on main and in a release run, which have no choice to make. Nothing is left out
+  # unless this job says so: when it fails, everything runs.
+  choose:
+    name: Choose the Linux tests of this change
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      suite: ${{ steps.choice.outputs.suite }}
+      harness: ${{ steps.choice.outputs.harness }}
+      tests: ${{ steps.choice.outputs.tests }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0 # The merge base needs full history.
+          persist-credentials: false
+      - name: Choose the tests
+        id: choice
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash # With pipefail, so that tee does not hide a failure.
+        run: python3 tests/linux_choice.py choose | tee -a "$GITHUB_STEP_SUMMARY"
+
   # The Linux 3.11 suite, on main only: a pull request runs the Linux suite on
   # 3.10 and runs 3.11 on macOS (#1945). Main's next run waits for this one, so
   # it runs the suite in shards, like Linux 3.10's below. one-process.yml runs it in
@@ -216,6 +242,8 @@ jobs:
   # in. A shard that lists or runs nothing fails, and the gate below fails with it.
   supported-ubuntu-shard:
     name: supported (ubuntu-latest, py3.10) shard ${{ matrix.group }}
+    needs: [choose]
+    if: ${{ !cancelled() && needs.choose.outputs.suite != 'false' }}
     runs-on: ubuntu-latest
     # A shard runs a sixth of the suite, four tests at a time. A hung one still
     # fails here, long before GitHub's six-hour default.
@@ -328,34 +356,106 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  # In place of the shards above, for a change to documents alone: the pinned lists and the
+  # tests that read documents, on the same Python and with the same selection.
+  documents:
+    name: Linux tests of these documents
+    needs: [choose]
+    if: needs.choose.outputs.suite == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PYTHONHASHSEED: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Install Linux prerequisites
+        run: sudo apt-get update && sudo apt-get install -y tmux jq
+      - name: Install isolated package
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install -e '.[dev]'
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      - name: Prepare installed resources for editable test imports
+        run: .venv/bin/python tests/prepare_resources.py --disposable-checkout "$GITHUB_WORKSPACE"
+      - name: Run the chosen tests
+        env:
+          TESTS: ${{ needs.choose.outputs.tests }}
+          CLAUDLOBBY_CI_NATIVE_SMOKE: '0'
+        run: |
+          test_scratch="$(mktemp -d)"
+          mkdir -p "$test_scratch"/{home,tmp,config,cache,state,data}
+          # Exported once, so that the listing and the run see one environment.
+          export HOME="$test_scratch/home" TMPDIR="$test_scratch/tmp" \
+            XDG_CONFIG_HOME="$test_scratch/config" XDG_CACHE_HOME="$test_scratch/cache" \
+            XDG_STATE_HOME="$test_scratch/state" XDG_DATA_HOME="$test_scratch/data" \
+            PLANE_EMIT_DISABLED=1
+          printf '%s\n' $TESTS > chosen.txt
+          set +e
+          .venv/bin/python -m pytest --collect-only --verbosity=-1 \
+            -m "not quarantine and not harness" @chosen.txt > collection.txt 2>&1 \
+            && .venv/bin/python tests/ci_shards.py ids collection.txt collected.txt
+          result=$?
+          if [ "$result" -eq 0 ]; then
+            .venv/bin/python -m pytest -v -n 4 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
+              --maxfail=20 --junitxml=pytest-results.xml \
+              -m "not quarantine and not harness" @chosen.txt 2>&1 | tee pytest.log
+            result=${PIPESTATUS[0]}
+          else
+            cat collection.txt
+          fi
+          printf '%s\n' "$result" > pytest.rc
+          exit "$result"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pytest-documents-shard-1
+          path: |
+            pytest.log
+            pytest.rc
+            pytest-results.xml
+            chosen.txt
+            collection.txt
+            collected.txt
+          if-no-files-found: error
+          overwrite: true
+
   # The check name the merge gate reads for Linux 3.10. It runs whatever its
   # shards did, and passes only when every shard passed and the shards ran the
   # suite they collected, each test once, skipping no more tests than
   # SKIP_CEILINGS allows. A shard that ran out of time fails it too. Only a
   # cancelled run stops it, and GitHub then marks it cancelled, not skipped,
   # which would read as passed (tried 2026-12-22: runs 51190691744, 51191331254).
+  # For a change to documents alone, `documents` stands in for the shards.
   supported-ubuntu:
     name: supported (ubuntu-latest, py3.10)
-    needs: [supported-ubuntu-shard]
+    needs: [choose, supported-ubuntu-shard, documents]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Require every shard to have passed
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          RESULTS: ${{ needs.choose.outputs.suite == 'false' && needs.documents.result || needs.supported-ubuntu-shard.result }}
         run: |
-          echo "supported-ubuntu-shard: $RESULTS"
+          echo "supported-ubuntu-shard, or documents in its place: $RESULTS"
           [ -n "$RESULTS" ] || exit 1
           for r in $RESULTS; do [ "$r" = success ] || exit 1; done
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.commit }}
       - uses: actions/download-artifact@v4
+        if: needs.choose.outputs.suite != 'false'
         with:
           pattern: pytest-ubuntu-latest-py3.10-shard-*
           path: shards
       - name: Require the shards to have run the collected suite, each test once
+        if: needs.choose.outputs.suite != 'false'
         run: |
           python3 tests/ci_shards.py check --lane 'supported (ubuntu-latest, py3.10)' \
             --splits "$TEST_SPLITS" shards
@@ -363,9 +463,11 @@ jobs:
       # when the shards drift apart (documentation/test-suite.md). This gates
       # nothing, so it runs only after a passing check and fails quietly.
       - name: Merge the shards' measured times
+        if: needs.choose.outputs.suite != 'false'
         continue-on-error: true
         run: python3 tests/ci_shards.py durations shards merged/.test_durations
       - uses: actions/upload-artifact@v4
+        if: needs.choose.outputs.suite != 'false'
         continue-on-error: true
         with:
           name: test-durations
@@ -374,6 +476,14 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 30
+      - uses: actions/download-artifact@v4
+        if: needs.choose.outputs.suite == 'false'
+        with:
+          pattern: pytest-documents-shard-1
+          path: documents
+      - name: Require every chosen test of the documents to have run
+        if: needs.choose.outputs.suite == 'false'
+        run: python3 tests/linux_choice.py check documents
 
   # A pull request gets the whole macOS suite only by its label, and main only in a release run.
   supported-macos-shard:
@@ -531,6 +641,8 @@ jobs:
 
   harness-shard:
     name: harness shard ${{ matrix.group }}
+    needs: [choose]
+    if: ${{ !cancelled() && needs.choose.outputs.harness != 'false' }}
     runs-on: ubuntu-latest
     # A shard runs about a third of the harness, which held 41 minutes of tests on
     # 2026-12-23. It stays serial: the canaries share the runner's one systemd user
@@ -609,31 +721,39 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  # Green too when `choose` said that the change needs no harness, and its log says so.
   harness:
     name: harness
-    needs: [harness-shard]
+    needs: [choose, harness-shard]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Require every shard to have passed
+        if: needs.choose.outputs.harness != 'false'
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          RESULTS: ${{ needs.harness-shard.result }}
         run: |
           echo "harness-shard: $RESULTS"
           [ -n "$RESULTS" ] || exit 1
           for r in $RESULTS; do [ "$r" = success ] || exit 1; done
       - uses: actions/checkout@v4
+        if: needs.choose.outputs.harness != 'false'
         with:
           ref: ${{ inputs.commit }}
       - uses: actions/download-artifact@v4
+        if: needs.choose.outputs.harness != 'false'
         with:
           pattern: pytest-harness-ubuntu-latest-py3.11-shard-*
           path: shards
       - name: Require the shards to have run the collected harness, each test once
+        if: needs.choose.outputs.harness != 'false'
         run: |
           python3 tests/ci_shards.py check --lane harness \
             --splits "$HARNESS_SPLITS" shards
+      - name: Say why the harness did not run
+        if: needs.choose.outputs.harness == 'false'
+        run: echo "This change touches nothing the harness tests (HARNESS in tests/linux_choice.py). Main's next Linux run has it."
 
   # The macOS harness follows the shards' scheduling rule but runs separately.
   harness-macos:
