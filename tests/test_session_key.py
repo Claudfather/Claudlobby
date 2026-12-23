@@ -15,16 +15,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import session_environment
+from claudlobby import dotenv, session_environment
 from claudlobby.commands import connector_keys
-from claudlobby.connector_changes import (ANOTHER, NEW, NONE, OLD, OWN, STOPPED, UNSEEN, KeyChange, Seen, _names_a_key, what_it_has,
-                                          written_in)
+from claudlobby.connector_changes import (ANOTHER, NEW, NONE, OLD, OWN, STOPPED, UNSEEN, KeyChange, Seen, _names_a_key, _told,
+                                          what_it_has, written_in)
+from claudlobby.env_tiers import Resolution
 from claudlobby.key_checks import FleetCheck, KeyResult
 from claudlobby.supervision_inventory import Adapter
 
 KEY, OLD_KEY, NEW_KEY = "MADE_UP_KEY", "made-up-old-key-0001", "made-up-new-key-7q9z"
-FLEET_FILE = Path("/home/me/fleet/.env")
-ADAS_FILE = Path("/home/me/fleet/runtime/bots/ada/.env")
+FLEET_FILE = Path("/home/example/fleet/.env")
+ADAS_FILE = Path("/home/example/fleet/runtime/bots/ada/.env")
 
 
 # --- the reader, on real processes ---------------------------------------------
@@ -86,6 +87,17 @@ def test_a_pane_is_not_read_before_its_shell_has_become_claude(claude, start):
 def test_a_program_that_is_not_claude_or_not_this_users_is_not_read(claude, start):
     assert session_environment.read(start(sys.executable, "-c", "input()", claude, **{KEY: OLD_KEY}).pid) is None
     assert session_environment.read(1) is None
+
+
+@pytest.mark.parametrize("names, variables, had", [
+    (["claude"], ["PATH=/bin", f"{KEY}={OLD_KEY}"], {"PATH": "/bin", KEY: OLD_KEY}),
+    (["claude"], [], None), (["claude"], [""], None),   # the system keeps them back: that is not "has no key"
+    (["zsh"], ["PATH=/bin", f"{KEY}={OLD_KEY}"], None),
+])
+def test_variables_that_the_system_does_not_give_are_not_known(monkeypatch, names, variables, had):
+    for system in ("_macos", "_linux"):
+        monkeypatch.setattr(session_environment, system, lambda _process: (names, variables))
+    assert session_environment.read(1) == had
 
 
 def _macos_gives(path: str, *strings: str, count: int) -> bytes:
@@ -214,6 +226,16 @@ def test_only_what_every_declaration_calls_a_key_is_one_to_delete(name, declared
     assert _names_a_key(name, [SimpleNamespace(secret=secret) for secret in declared]) == is_key
 
 
+@pytest.mark.parametrize("line, told", [
+    (f"{KEY}={OLD_KEY}", OLD_KEY), (f"export {KEY}='a key with $signs'", "a key with $signs"),
+    (f"{KEY}=$OTHER_KEY", None), (f"{KEY}=made-up-'old'-key-0001", None), (f"{KEY}=made\\-up-old-key-0001", None),
+])
+def test_what_a_line_gives_is_told_only_when_every_shell_reads_it_so(tmp_path, line, told):
+    path = tmp_path / ".env"
+    path.write_text(f"{line}\n")
+    assert _told(Resolution(KEY, dotenv.read(path)[KEY], "fleet", path)) == told
+
+
 # --- whether the old one can go, and what is said of each bot --------------------
 
 
@@ -222,7 +244,8 @@ def _change(result="works", **fields) -> KeyChange:
     use it, and has only the new one."""
     return KeyChange(**{**dict(
         context=SimpleNamespace(fleet=SimpleNamespace(name="crew")), name=KEY, path=FLEET_FILE, bots=("ada", "ben"), own={},
-        blank={}, reads={"ada": {KEY, "SECOND"}, "ben": {KEY}, "cleo": {"SECOND"}}, old={OLD_KEY}, hides=(), replaces=True, what="key", value=NEW_KEY, changed_at=1.0,
+        blank={}, reads={"ada": {KEY, "SECOND"}, "ben": {KEY}, "cleo": {"SECOND"}},
+        old={OLD_KEY}, hides=(), replaces=True, what="key", value=NEW_KEY, changed_at=1.0,
         seen={("crew", bot): Seen(NEW) for bot in ("ada", "ben", "cleo")},
         check=FleetCheck((KeyResult("ada", KEY, "made-up", "fleet", result, ""),), None, 1, 0.1)), **fields})
 
