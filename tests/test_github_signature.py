@@ -24,7 +24,7 @@ import pytest
 
 import claudlobby.composer as comp
 from claudlobby.config import BotConfig, FleetConfig, GithubAppConfig, McpEntry
-from claudlobby.plane.daemon import PlaneDaemon
+from claudlobby.plane.daemon import PlaneDaemon, probe_daemon
 from tests.conftest import _write_exec, constructed_env, load_lib_module, make_paths
 from tests.plane_fixtures import _dispatch
 from tests.plane_setup import initialize_plane
@@ -449,7 +449,10 @@ def test_a_plane_slower_than_a_bot_waits_gets_the_record_later(tmp_path, stopped
         answers.set()
     assert p.returncode == 0 and ENDS.search(bot.posts()[0]["body"])
     assert p.stderr == "gh: this post's record is not on the Plane: it waits on this computer until the Plane is back\n"
-    bot.wait_for("github_post_sent")  # kept after the post's own record, so that one was read again by now
+    bot.wait_for("github_post_sent")
+    # The post's record arrives twice, from the waiting ones and from the held request.
+    # The Plane takes requests in turn, so an answer now means that it has read both.
+    assert probe_daemon(stopped_plane.socket, PATIENCE_S)
     assert [row["id"] for row in bot.rows("github_post")] == MARK.findall(bot.posts()[0]["body"])
 
 
