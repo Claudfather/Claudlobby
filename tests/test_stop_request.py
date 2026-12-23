@@ -223,10 +223,11 @@ def test_a_label_that_is_not_one_service_name_is_refused(root, label):
         stop_request.request_path(root, label)
 
 
-def test_a_folder_with_a_restored_mode_is_put_right_and_the_stop_goes_on(root):
+@pytest.mark.parametrize("mode", [0o755, 0o555, 0o500])
+def test_a_folder_with_a_restored_mode_is_put_right_and_the_stop_goes_on(root, mode):
     ask(root)
     folder = stop_request.request_path(root, LABEL).parent
-    folder.chmod(0o755)
+    folder.chmod(mode)
     assert ask(root, "two", mode=NOW).mode == NOW
     assert folder.stat().st_mode & 0o777 == 0o700
 
