@@ -167,6 +167,24 @@ def test_a_new_session_removes_only_idle_unmarked_roots(tmp_path, tmp_path_facto
     assert (tmp_path / "ct-link").is_symlink() and (target / "home").is_dir()
 
 
+def test_a_root_that_vanishes_while_it_is_swept_fails_nothing(tmp_path, monkeypatch):
+    """As on a Mac on 2026-12-23, where it failed the setup of all 465 tests of a worker."""
+    now, remove, asked = time.time(), shutil.rmtree, []
+    for name in ("ct-one", "ct-two"):
+        _fake_root(tmp_path, name, changed_at=now - 7 * HOUR)
+    own = _fake_root(tmp_path, "ct-own", changed_at=now)
+
+    def vanishes(root, **options):
+        asked.append(root)
+        remove(root, **options)
+        if len(asked) == 1:
+            raise FileNotFoundError(2, "No such file or directory")
+
+    monkeypatch.setattr(shutil, "rmtree", vanishes)
+    _sweep_session_roots(tmp_path, own, now)
+    assert len(asked) == 2 and list(tmp_path.iterdir()) == [own]
+
+
 def test_a_child_session_sweeps_the_root_it_starts_in(tmp_path):
     roots = tmp_path / "roots"
     roots.mkdir()

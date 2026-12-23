@@ -722,6 +722,19 @@ def test_a_close_request_under_the_floor_is_dropped_and_one_over_it_sends(rig):
     assert _sent(rig.keys()) == 1
 
 
+def test_a_close_request_waits_while_the_bot_is_stopping(rig):
+    """#3726: a stop comes first. The request stays, for a cancelled stop or a next start."""
+    stop = rig.tmp / "state" / "stop-requests" / "com.k.b1.json"
+    stop.parent.mkdir(mode=0o700)
+    stop.write_text("{}")
+    rig.request(by="assignment:asg_1")
+    rig.tick()
+    assert rig.keys() == [] and rig.pending() and rig.rows() == []
+    stop.unlink()
+    rig.tick()
+    assert _sent(rig.keys()) == 1 and not rig.pending()
+
+
 def test_a_usage_limit_tick_sends_nothing(rig):
     rig.request()
     hit = int(time.time()) - 60

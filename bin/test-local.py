@@ -249,21 +249,28 @@ def related_test_files(changed):
             if _is_test_file(n) and (REPO / n).is_file() and named.search((REPO / n).read_text(encoding="utf-8"))]
 
 
+def known_seconds(names):
+    """How long each of these test files took in .test_durations. One never timed has no entry."""
+    seconds, timed = {}, {}
+    for node, taken in json.loads((REPO / ".test_durations").read_text(encoding="utf-8")).items():
+        name = node.split("::")[0]
+        if name in names:
+            seconds[name] = seconds.get(name, 0) + taken
+            timed.setdefault(name, set()).add(node.split("[")[0].split("::")[-1])
+    for name in seconds:
+        # A test with no known time counts as long as the others in its file.
+        tests = set(TEST.findall((REPO / name).read_text(encoding="utf-8")))
+        seconds[name] *= 1 + len(tests - timed[name]) / len(timed[name])
+    return seconds
+
+
 def quick_test_files(base):
     """(the changed test files that fit in PUSH_SECONDS; those that were never timed; those that
     do not fit; the related ones that fit in what is left of PUSH_SECONDS, each with its seconds;
     how many related ones do not or were never timed). The cheapest come first."""
-    seconds, timed = {}, {}
-    for node, taken in json.loads((REPO / ".test_durations").read_text(encoding="utf-8")).items():
-        name = node.split("::")[0]
-        seconds[name] = seconds.get(name, 0) + taken
-        timed.setdefault(name, set()).add(node.split("[")[0].split("::")[-1])
     changed = changed_test_files(base)
     related = sorted(set(related_test_files(changed_files(base, deleted=True))) - set(changed))
-    for name in {*changed, *related} & seconds.keys():
-        # A test with no known time counts as long as the others in its file.
-        tests = set(TEST.findall((REPO / name).read_text(encoding="utf-8")))
-        seconds[name] *= 1 + len(tests - timed[name]) / len(timed[name])
+    seconds = known_seconds({*changed, *related})
     quick, left, slow = [], PUSH_SECONDS, []
     for name in sorted(seconds.keys() & set(changed), key=lambda n: (seconds[n], n)):
         (quick if seconds[name] <= left else slow).append(name)

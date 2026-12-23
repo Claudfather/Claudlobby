@@ -1,24 +1,25 @@
 name: start main's tests
 
-# Main's full runs (test.yml), one after another. A merge does not start one itself,
+# Main's Linux runs (test.yml), one after another, and the nightly (release-tests.yml). A merge does not start one itself,
 # because GitHub keeps one run waiting behind the one going and cancels it when the
 # next merge comes: 115 of 126 runs ended that way in a day (2026-12-23). Instead
-# this workflow looks, at every merge and whenever a full run ends, and starts a run
+# this workflow looks, at every merge and whenever a Linux run ends, and starts a run
 # for the newest commit only if none is going and that commit has had none. It also
-# writes the commit status "full tests on main". Both are tests/main_runs.py.
+# writes the commit status "linux tests on main". The first look of a night starts the
+# nightly, which adds macOS. All of it is tests/main_runs.py.
 #
-# The last job of a full run starts this workflow with the run's id. A push made with
+# The last job of a Linux run starts this workflow with the run's id. A push made with
 # a workflow's own token starts no run, but a workflow_dispatch does.
 on:
   push:
     branches: [main]
-  # In case a start failed: every merge and every full run's end look as well.
+  # In case a start failed: every merge and every Linux run's end look as well.
   schedule:
     - cron: "41 */3 * * *"
   workflow_dispatch:
     inputs:
       after:
-        description: The full run that is ending. Its result is awaited first.
+        description: The Linux run that is ending. Its result is awaited first.
         type: string
         default: ""
 
@@ -31,7 +32,7 @@ permissions: {}
 
 jobs:
   look:
-    name: Start the next full run of main, if one is due
+    name: Start what is due on main
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15

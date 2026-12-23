@@ -1,4 +1,4 @@
-"""fleet-pulse pages a manager once per overdue assignment (#2457).
+"""fleet-pulse assignment alerts: overdue pages (#2457) and idle workers (#1024).
 
 An assignment past its deadline with no terminal linked report pages its bot's
 manager once. The page stands while the assignment stays open and past due:
@@ -17,9 +17,8 @@ Each case drives the REAL sweep (the repo's claudlobby/_runtime_scripts/,
 linked file by file) and the REAL matcher over a throwaway plane. The manager
 is the stand-in input box in tmux, which logs each line it is submitted; the
 workers have live sessions, so the sweep raises nothing else about them.
-Stand-ins: tg-post.sh, plane-lookup.py (no escalation to read) and systemctl;
-the sweep records nothing (PLANE_EMIT_DISABLED=1), so the events it records
-about a row are read in harness/validate-bot-change.sh.
+Stand-ins: tg-post.sh, plane-lookup.py (no escalation to read) and systemctl.
+The expiry, respawn and idle-worker cases check events committed to a private Plane.
 """
 
 from __future__ import annotations
@@ -36,8 +35,10 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import _write_exec, load_lib_module
+from tests.conftest import _write_exec, constructed_env, load_lib_module
 from tests.plane_fixtures import F, FLEET_YAML, REPO, _deadline_changed, _live_dispatch, _report, plane_root
+from tests.test_fleet_pulse_usage_limit import _events
+from tests.test_plane_events_door import _serving
 
 LIB = REPO / "claudlobby/_runtime_scripts"
 BOX = REPO / "tests/fixtures/input-box-stub.py"
@@ -143,28 +144,31 @@ class Fleet:
         doors = load_lib_module("dispatch-overdue")
         return doors.overdue_all(int(time.time()), fleet=F, root=str(self.root))
 
-    def verdicts(self, **env) -> dict:
-        """assignment id -> the verdict `--all` gives its row now, read as the
-        sweep reads it: with the bots dir (the orphan split needs it), and with
-        only the knobs given, since the sweep's env takes none from the caller."""
+    def matcher(self, mode: str, **env) -> list[list[str]]:
         r = subprocess.run(
-            [sys.executable, str(LIB / "dispatch-overdue.py"), "--all", "--fleet", F,
+            [sys.executable, str(LIB / "dispatch-overdue.py"), mode, "--fleet", F,
              "--root", str(self.root), "--bots-dir", str(self.bots)],
             env={"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", **env},
             capture_output=True, text=True, timeout=60)
         assert r.returncode == 0, r.stderr
+        return [line.split() for line in r.stdout.splitlines()]
+
+    def verdicts(self, **env) -> dict:
+        """assignment id -> the verdict `--all` gives its row now, read as the
+        sweep reads it: with the bots dir (the orphan split needs it), and with
+        only the knobs given, since the sweep's env takes none from the caller."""
         return {asg: verdict for _bot, _da, _exp, _elapsed, asg, verdict, _tid
-                in map(str.split, r.stdout.splitlines())}
+                in self.matcher("--all", **env)}
 
     def sweep(self, lib: Path | None = None, **env):
         (self.root / ".claudlobby-harness-root").write_text(str(self.root.resolve()))
+        env.setdefault("CLAUDLOBBY_ROOT", self.root)
         result = subprocess.run(
             [sys.executable, str(REPO / "harness/compose.py"), "--root", str(self.root),
-             "--fleet", F, "--pulse", "--native-dir", str((lib or self.lib))],
-            env={"PATH": f"{self.bin}:/usr/local/bin:/usr/bin:/bin", "HOME": str(self.root / "home"),
-                 "LANG": "C.UTF-8", "CLAUDLOBBY_ROOT": str(self.root), "FLEET_NAME": F,
-                 "TMUX_TMPDIR": str(self.tmux), "BROWSER_SCAN_PROC": str(self.proc),
-                 "PLANE_EMIT_DISABLED": "1", **env},
+             "--fleet", F, "--pulse", "--native-dir", str(lib or self.lib),
+             *(["--record-plane"] if "PLANE_SOCKET" in env else [])],
+            env=constructed_env(PATH=f"{self.bin}:/usr/local/bin:/usr/bin:/bin", HOME=self.root / "home",
+                                FLEET_NAME=F, TMUX_TMPDIR=self.tmux, BROWSER_SCAN_PROC=self.proc, **env),
             capture_output=True, text=True, errors="replace", timeout=300)
         assert result.returncode == 0, result.stderr[-3000:]
         return result
@@ -175,10 +179,10 @@ class Fleet:
         shutil.rmtree(self.tmux, ignore_errors=True)
 
 
-def pages(log: Path, bot: str = "w1") -> list[str]:
-    """The overdue pages about *bot* that the manager was submitted."""
+def pages(log: Path, bot: str = "w1", kind: str = "overdue_dispatch") -> list[str]:
+    """The *kind* pages about *bot* that the manager was submitted."""
     return [line for line in log.read_text().splitlines()
-            if line.startswith(f"[FLEET-PULSE] {bot} overdue_dispatch")]
+            if line.startswith(f"[FLEET-PULSE] {bot} {kind}")]
 
 
 @pytest.fixture
@@ -230,20 +234,29 @@ def test_a_row_inside_the_grace_at_its_deadline_pages_once_the_grace_lapses(flee
     assert len(got) == 1 and asg in got[0], log.read_text()
 
 
-def test_a_row_past_the_expiry_cap_never_pages(fleet):
+def test_a_row_past_the_expiry_cap_never_pages(fleet, scratch_plane_env):
     """An assignment dispatched 25 hours ago is past the expiry cap (#460) the
     first time the sweep sees it, as every such row is at rollout: past due,
     never paged. w2's overdue row pages, so the sweep did read the rows."""
     log = fleet.start_manager()
     _wi, asg = fleet.assign("1", "w1", due_ago=89400, dispatched_ago=90000)
-    _wi, control = fleet.assign("2", "w2", due_ago=60)
-    assert fleet.verdicts() == {asg: "max_age_cap", control: "overdue"}
-    fleet.sweep()
-    fleet.sweep()
-    assert pages(log) == [] and len(pages(log, "w2")) == 1, log.read_text()
+    _, capped = fleet.assign("2", "w2", due_ago=89400, dispatched_ago=90000, task_id="t-aged-0000")
+    _, control = fleet.assign("3", "w2", due_ago=60, task_id="t-1-aaaa")
+    assert fleet.verdicts() == {asg: "max_age_cap", capped: "max_age_cap", control: "overdue"}
+    with _serving(fleet.root, scratch_plane_env) as socket:
+        for count in (1, 2):
+            fleet.sweep(**scratch_plane_env(fleet.root, socket=socket))
+            rows = _events(fleet.root, "overdue_dispatch")
+            assert [(bot.split("/")[-1], d["data"]["task_id"]) for bot, d in rows] == [("w2", "t-1-aaaa")] * count
+    assert pages(log) == [], log.read_text()
+    [page] = pages(log, "w2")
+    elapsed = rows[0][1]["data"]["elapsed_seconds"]
+    assert elapsed >= 60
+    assert (f"a dispatched task is {elapsed}s past its deadline with no terminal linked report: "
+            f"{control} (task t-1-aaaa)") in page, page
 
 
-def test_a_row_whose_worker_respawned_never_pages(fleet):
+def test_a_row_whose_worker_respawned_never_pages(fleet, scratch_plane_env):
     """w1 restarted after the dispatch (its data/.spawn is newer), so the
     session that held the task is gone and the row is orphaned (#835): past
     due, never paged. Only a dispatch with a legacy task id is orphan-split.
@@ -253,9 +266,51 @@ def test_a_row_whose_worker_respawned_never_pages(fleet):
     _wi, control = fleet.assign("2", "w2", due_ago=60)
     (fleet.bots / "w1" / "data" / ".spawn").touch()
     assert fleet.verdicts() == {asg: "orphaned", control: "overdue"}
-    fleet.sweep()
-    fleet.sweep()
+    with _serving(fleet.root, scratch_plane_env) as socket:
+        for _ in range(2):
+            fleet.sweep(**scratch_plane_env(fleet.root, socket=socket))
+            rows = _events(fleet.root, "dispatch_orphaned")
+            assert [(bot.split("/")[-1], d["data"]["task_id"]) for bot, d in rows] == [("w1", "t-835-0001")]
+            assert all(not bot.endswith("/w1") for bot, _ in _events(fleet.root, "overdue_dispatch"))
+    assert [(row[0], row[-1]) for row in fleet.matcher("--orphans")] == [("w1", "t-835-0001")]
     assert pages(log) == [] and len(pages(log, "w2")) == 1, log.read_text()
+
+
+@pytest.mark.parametrize("case", ["amended", "reassigned", "default", "off", "manager", "expired"])
+def test_worker_unassigned_after_a_terminal_report(fleet, scratch_plane_env, case):
+    """#1024. w1 always needs work. Only the amended case should also page for w2."""
+    log = fleet.start_manager()
+    for bot in ("w1", "w2"):
+        conf = fleet.bots / bot / "bot.conf"
+        settings = conf.read_text()
+        if bot == "w2" and case == "manager":
+            settings = settings.replace("MANAGER_TMUX=mgr", "export MANAGER_TMUX=w2  # manager")
+        if bot == "w2" and case == "off":
+            settings += "export OBSERVABILITY_UNASSIGNED_CHECK=0\n"
+        elif bot == "w1" or case != "default":
+            settings += "OBSERVABILITY_UNASSIGNED_CHECK=1\n"
+        conf.write_text(settings)
+
+    # An unlinked terminal note leaves the original dispatch open.
+    fleet.assign("1", "w1", dispatched_ago=14400, due_ago=13800, task_id="t-1024-0001")
+    _report(fleet.root, None, None, _iso(time.time() - 10800), event=None, status="completed")
+
+    # An amendment answers only the last of six dispatches, leaving five open.
+    idle = 108000 if case == "expired" else 10800
+    for i in range(6 if case == "amended" else 1):
+        age = idle + 3600 - i * 300
+        wi, asg = fleet.assign(str(i + 2), "w2", dispatched_ago=age, due_ago=age - 600,
+                               task_id=f"t-1024-060{i}")
+    _report(fleet.root, wi, asg, _iso(time.time() - idle), bot="w2")
+    if case == "reassigned":
+        fleet.assign("8", "w2", dispatched_ago=3600, due_ago=3000, task_id="t-1024-0606")
+
+    with _serving(fleet.root, scratch_plane_env) as socket:
+        fleet.sweep(**scratch_plane_env(fleet.root, socket=socket))
+    expected = ["w1", "w2"] if case == "amended" else ["w1"]
+    assert sorted(bot.split("/")[-1] for bot, _ in _events(fleet.root, "worker_unassigned")) == expected
+    for bot in ("w1", "w2"):
+        assert len(pages(log, bot, "worker_unassigned")) == expected.count(bot), log.read_text()
 
 
 def test_a_manager_restart_does_not_page_the_assignment_again(fleet):
