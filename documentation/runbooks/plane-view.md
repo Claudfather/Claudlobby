@@ -113,8 +113,8 @@ scoped to one.
   fleet-pulse and `dispatch-overdue.py` show), `attention` and `overdue` (the
   attention queue's rows and its deadline arm), `orphaned` (the watchdog's
   `.spawn` split; `null` with a reason when the view's root holds no bot
-  directories for the fleet, or an overdue dispatch went to a bot whose folder
-  can't be opened), the newest report and the 24-hour report count,
+  directories for the fleet, or an overdue dispatch went to a bot whose folder,
+  or the `data` folder in it, can't be opened), the newest report and the 24-hour report count,
   `last_activity_at` (ledger time) and the capture policy. The host card: recorder
   up/down, spool, rows, ingest lag with its state (`none` / `ok` / `warn` past
   120s, stamped by the API), and the host probe's newest facets (load, RAM, disk,
