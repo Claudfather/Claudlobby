@@ -20,7 +20,6 @@ import re
 import shutil
 import subprocess
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -255,17 +254,24 @@ def test_briefing_reaches_the_worker_or_pages_the_manager_once(tmp_path, scratch
         env = constructed_env(TMUX_TMPDIR=sockets, FLEET_NAME="f", BRIEFING_RETRY_POLL_S=1,
                               BRIEFING_RETRY_WINDOW_S=20 if case == "retry" else 2,
                               **scratch_plane_env(tmp_path, socket=socket))
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            run = pool.submit(subprocess.run, ["bash", TRIGGER, "f", "worker", "morning"],
-                              env=env, text=True, capture_output=True, timeout=60)
+        run = subprocess.Popen(["bash", TRIGGER, "f", "worker", "morning"], env=env, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
             if case == "retry":
                 # Release only after the trigger observed the busy marker.
                 log = bot / "logs/briefing-trigger.log"
-                while not run.done() and not (log.exists() and "DEFER " in log.read_text()):
-                    time.sleep(0.02)
+                deadline = time.monotonic() + 15
+                while run.poll() is None and time.monotonic() < deadline and not (
+                        log.exists() and "DEFER " in log.read_text()):
+                    time.sleep(0.05)
+                assert log.exists() and "DEFER " in log.read_text(), "trigger never deferred"
                 marker.unlink()
-            result = run.result()
-        assert result.returncode == (1 if case == "missing-skill" else 0), result.stderr
+            _, err = run.communicate(timeout=60)
+        finally:
+            if run.poll() is None:
+                run.kill()
+                run.communicate()
+        assert run.returncode == (1 if case == "missing-skill" else 0), err
         pane = subprocess.check_output(["tmux", "-L", "worker", "capture-pane", "-p", "-t", "worker"],
                                        env=env, text=True, timeout=10)
 
