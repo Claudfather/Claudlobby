@@ -173,6 +173,7 @@ Readers: claudlobby event list / fleet reports list / fleet uptime / fleet statu
 | `runtime/bots/<bot>/data/.compact-request` | The bot's pending request for its own compaction (`bot compact` on itself): one JSON line, `requested_epoch` its age; keepalive takes it away when it types `/compact` or ends it | Until acted on, at most 2 h |
 | `runtime/bots/<bot>/data/.compact-sent` | keepalive's `/compact` waiting for its proof: send epoch, slot lease, request; removed at `compaction_proven` or `compaction_not_proven` | At most 10 min |
 | `runtime/bots/<bot>/data/.compact-skipped`, `.compact-guard-cache` | The reasons already recorded for the pending request (one `compaction_skipped` each), and the Claudron engine version read for it | Until the request ends |
+| `state/pane-send/<socket>--<session>.starting` | A start that still has its own first input to type, the resume command and the startup prompt: its process ID, written by `start-bot.sh` before the session exists, never for a continued session. A message to the bot waits, at most 60 s | Until both are in; void once that process has ended |
 | `state/fleet-state.json` | Per-bot current status + task | Persistent |
 | `state/pulse/<fleet>.pulse-summary.txt` | Last fleet-pulse human-readable output | Overwritten each run |
 | `state/pulse/<bot>.pane_hash` | Pane change detection markers | Persistent |

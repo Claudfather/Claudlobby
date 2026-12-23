@@ -14,10 +14,11 @@ after a receipt wait found no receipt (#2105): it reads the pane, and presses on
 Enter only when ``held_delivery_match`` finds this message there: its text, or one
 paste chip in a box that read_box found empty just before the send.
 
-A compaction in flight is the one wait (#1053, build PR 6). While the host's
-compaction slot holds a lease naming the destination's bot, ``send`` waits for
-it to end, at most ``_COMPACTION_WAIT_S`` (60 s), before its native call, and
-``press_held_enter`` presses nothing. The pane alone cannot tell: on Claude
+``send`` waits for two things before its native call, at most ``_COMPACTION_WAIT_S``
+(60 s) for both: a start that still has its own first input to type
+(``_await_start``), and a compaction in flight (#1053, build PR 6). While the host's
+compaction slot holds a lease naming the destination's bot, ``send`` waits for it to
+end, and ``press_held_enter`` presses nothing. The pane alone cannot tell: on Claude
 Code 2.1.319 a compacting pane's footer draws "esc to interrupt" while its box
 is empty or shows queued messages, but not while a message sits typed in the
 box, and its "Compacting conversation…" line is not the activity line's shape.
@@ -251,6 +252,31 @@ def _await_compaction(package: PackageResources, destination: TransportDestinati
     return waited
 
 
+def _await_start(destination: TransportDestination, began: float) -> bool:
+    """Wait while a start still has its own first input to type, the resume command and
+    the startup prompt, until _COMPACTION_WAIT_S after ``began``. False: it still has.
+
+    start-bot.sh names its process in this file from before a new session exists until
+    both are in. A start that died before it could remove the file counts for nothing."""
+    marker = destination.root / "state/pane-send" / f"{destination.socket}--{destination.session}.starting"
+
+    def starting() -> bool:
+        try:
+            os.kill(int(marker.read_text()), 0)
+        except (OSError, ValueError):
+            return False
+        return True
+
+    if not starting():
+        return True
+    start = _clock()
+    while (pending := starting()) and _clock() - began < _COMPACTION_WAIT_S:
+        _sleep(0.5)
+    print(f"message transport: waited {_clock() - start:.0f} s for {destination.fleet}/{destination.session}; "
+          f"{'it is still starting, so nothing was sent' if pending else 'its start is over'}", file=sys.stderr)
+    return not pending
+
+
 # Why an idle-only send typed nothing, keyed by read_box's answer. The sender's
 # own look before the send (message_operations._idle_only) and the native
 # helper's look under the send lock (send's idle_only) give the same reasons.
@@ -314,7 +340,9 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
     operation owner.
     Before the native call it waits while a compaction lease names the
     destination's bot (_await_compaction, at most 60 s; ``lease`` stands in for
-    compaction_lease). ``timeout`` bounds the native call alone, not that wait.
+    compaction_lease), then while a start still has its own first input to type
+    (_await_start, within the same 60 s). A start that takes longer fails the send as
+    a missing session does. ``timeout`` bounds the native call alone, not those waits.
     """
     if not isinstance(destination, TransportDestination):
         raise ValueError("a frozen TransportDestination is required")
@@ -326,6 +354,7 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
     payload = body.encode("utf-8")
     if isinstance(timeout, bool) or not 0 < timeout <= 120:
         raise ValueError("transport timeout must be finite and in (0, 120]")
+    began = _clock()
     native = package.native / "lib-common.sh"
     if not native.is_absolute() or not native.is_file():
         return TransportOutcome("failed", reason="selected native helper unavailable")
@@ -345,6 +374,8 @@ def send(package: PackageResources, destination: TransportDestination, *, messag
         if message_id in held_message_ids(destination.root):
             env["PANE_SEND_ACCEPTED"] = "1"
     _await_compaction(package, destination, lease or compaction_lease)
+    if not _await_start(destination, began):
+        return TransportOutcome("failed", reason=SESSION_ABSENT)
     command = ["/bin/bash", "--noprofile", "--norc", "-c", _SCRIPT, "message-transport",
                str(native), destination.socket, destination.session]
     try:
