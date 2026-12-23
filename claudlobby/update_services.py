@@ -822,14 +822,15 @@ def _start_pending(store, record, progress):
 
 
 def _started_since(store, record, progress, row, adapter, installed, observed):
-    """Did somebody start this bot (`bot start`) after a try that never came to start it itself (#2737)?
+    """Does this bot run again, by `bot start` or after a reboot, though no try came to start it itself (#2737)?
 
     It is taken as it runs. A readiness mark written now would come after that start, so nothing would ever answer it,
     and every `continue` would report a running bot as not ready.
     """
     if observed.split()[1] != "loaded" or not _bot_runs(adapter, row, installed, row["target"])[0]:
         return False
-    # Takes away what is left of the update's own pause, and starts nothing that runs.
+    # On Linux the installed file hides a mask that the update's own pause left (supervisor.sh,
+    # svc_activation_clear_runtime_mask). This takes it away, and starts nothing that runs.
     _native(adapter, row, "svc_activation_resume", installed, row["target"], observed)
     progress.update(restore="done", outcome=STARTED_SINCE)
     store.save(record)

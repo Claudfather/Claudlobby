@@ -11,6 +11,6 @@ After an update, no timed job started while one service was not back. One bot th
 
 - **The watchdog and the fleet pulse leave alone a bot whose service is not back:** its unit is missing, masked or not loaded, and nothing they do could help. A bot whose service is back is watched as always, whether its start worked or not. One that the update found paused is treated as before the update.
 - **An unfinished update is reminded of once a day,** once the timed jobs are back, with the alert's own sentences, to the people whom the alert went to. An update that stopped while they were off has its one alert only. The first reminder comes a day after the last run ended. All teams' pulses share one mark, so there is one reminder a day, and one that did not go out is tried again.
-- **`continue` accepts a bot that somebody started with `bot start` meanwhile.** It used to report such a bot as not ready each time, although it ran.
+- **`continue` accepts a bot that runs again before it comes to it,** by `bot start` or after a reboot. It used to report such a bot as not ready each time, although it ran.
 - **A `continue` that is cut off names only what is still down.** What it had brought back by then is no longer listed.
 - **A daily job that ran before `continue` counts** when `host update status` says which jobs have run since the update.

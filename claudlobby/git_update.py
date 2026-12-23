@@ -3738,7 +3738,10 @@ def _unfinished_text(root, record, failure):
         return f"FLEET ALERT: host update {record['request_id']} did not finish (root {root}, phase {record['phase']}): {words}"
     request = record["request_id"]
     pin = f" --expected-request {request}" if _canonical_request_id(request) else ""
-    if left := unhealthy_words(record, command=_CONTINUE + pin):
+    # On a full disk the record holds nothing of this run's end, and only the run itself knows that it stopped.
+    unsaved = failure is not None and not _stopped_too(record)
+    also = "The last run stopped too, and its reason could not be saved." if unsaved else None
+    if left := unhealthy_words(record, also=also, command=_CONTINUE + pin):
         return (f"FLEET ALERT: {left} from a shell outside any bot session. "
                 f"Every detail: claudlobby host update status --full (root {root}).")
     if failure is not None:

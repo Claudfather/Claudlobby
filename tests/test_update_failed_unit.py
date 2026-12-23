@@ -171,6 +171,16 @@ def test_a_last_run_that_was_cut_off_is_told_after_what_is_down_and_never_quoted
         assert SECRET not in text and "TOKEN" not in text
 
 
+def test_the_alert_says_that_the_run_stopped_when_its_reason_could_not_be_saved(tmp_path):
+    record = finished(bot("ada"), job_dispatch={"state": "entered", "attempt": 2})
+    del record["job_outcome"]
+    said = "The last run stopped too, and its reason could not be saved."
+    text = updater._unfinished_text(tmp_path, record, updater.UpdateError(f"application stage restore refused: {SECRET}"))
+    assert f" {ALL_BACK} {said} {RETRY}" in text and SECRET not in text and "TOKEN" not in text
+    # A run that came to its end, and could only not save that, did not stop.
+    assert said not in updater._unfinished_text(tmp_path, record, None)
+
+
 def test_nothing_is_said_to_be_down_while_a_run_is_at_work():
     """A `continue` tries the unit again: the sentence of the run before it is no longer known to be true."""
     record = finished(bot("ada"), job_dispatch={"state": "entered", "attempt": 2})
