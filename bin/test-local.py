@@ -20,8 +20,8 @@ the shared temp root, bounded by tests/conftest.py (#3102). CI runs the full sui
 --push is the check to run before every push. It finds in under two minutes most of what
 GitHub would refuse: a missing or misnamed changelog note, an address or key in the added
 lines, a test file that no longer loads (it loads them all), a list or count to refresh (every
-`pin` test) and a broken quick test of a changed file. Changed test files that are new or slow
-run for as long as its time allows. It says if the base branch fails the same test, or, with no
+`pin` test) and a broken quick test of a changed file. Your own changed test files go before
+those that only name a changed file; the ones known to be slow run last, while there is time. It says if the base branch fails the same test, or, with no
 time left for that, how to ask. A test file that doesn't load there either, with the same error,
 is named and doesn't refuse the push.
 Commit first: the first two read the last commit. For a branch that sits on another
@@ -115,8 +115,11 @@ def pinned_test_files():
 
 
 # --push: how many seconds of tests, by the times in .test_durations, it adds to the pinned
-# ones. Two at a time, so they take about half of that.
+# ones. Two at a time, so they take less than that.
 PUSH_SECONDS = 80
+# --push: the part of the time still left that changed test files with no known time may take,
+# so that a slow one leaves some to the files that name a changed one.
+NEW_SHARE = 2 / 3
 # --push stops its tests when this many seconds have passed.
 PUSH_LIMIT = 105
 # --push runs only the pinned tests with less free disk than this (MB): what a run took at its
@@ -227,8 +230,8 @@ def related_test_files(changed):
 
 
 def quick_test_files(base):
-    """(the changed test files and then the related ones, cheapest first, that fit in
-    PUSH_SECONDS; changed ones that do not fit or have no known time; how many related ones do not)."""
+    """(the changed test files that fit in PUSH_SECONDS; those that were never timed; those that
+    do not fit; the related ones, each with its seconds), all with the cheapest first."""
     seconds, timed = {}, {}
     for node, taken in json.loads((REPO / ".test_durations").read_text(encoding="utf-8")).items():
         name = node.split("::")[0]
@@ -240,16 +243,12 @@ def quick_test_files(base):
         # A test with no known time counts as long as the others in its file.
         tests = set(TEST.findall((REPO / name).read_text(encoding="utf-8")))
         seconds[name] *= 1 + len(tests - timed[name]) / len(timed[name])
-    fits, left, slow, more = [], PUSH_SECONDS, [], 0
-    for name in [*sorted(changed, key=lambda n: seconds.get(n, 0)), *sorted(related, key=lambda n: seconds.get(n, 0))]:
-        if name in seconds and seconds[name] <= left:
-            fits.append(name)
-            left -= seconds[name]
-        elif name in changed:
-            slow.append(name)
-        else:
-            more += 1
-    return fits, slow, more
+    quick, left, slow = [], PUSH_SECONDS, []
+    for name in sorted(seconds.keys() & set(changed), key=lambda n: (seconds[n], n)):
+        (quick if seconds[name] <= left else slow).append(name)
+        left -= seconds[name]
+    return (quick, [name for name in changed if name not in seconds], slow,
+            {name: seconds.get(name, float("inf")) for name in sorted(related, key=lambda n: (seconds.get(n, float("inf")), n))})
 
 
 def _prepare(uv, export, execute, env):
@@ -478,8 +477,10 @@ def main(argv):
         ref, argv = argv[1], argv[2:]
     started = time.monotonic()
     push = "--push" in argv
+    if push and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)  # so that its lines stay between pytest's
     pins = push or "--pins" in argv
-    text_holds, quick, slow, more = True, [], [], 0
+    text_holds, quick, new, slow, related = True, [], [], [], {}
     if push:
         options = argparse.ArgumentParser(prog="test-local.py")
         options.add_argument("--push", action="store_true")
@@ -488,7 +489,7 @@ def main(argv):
         asked = options.parse_args(argv)
         try:
             text_holds = push_text(asked.base, asked.body and asked.body.read_text(encoding="utf-8"))
-            quick, slow, more = quick_test_files(asked.base)
+            quick, new, slow, related = quick_test_files(asked.base)
         except (OSError, subprocess.CalledProcessError) as error:
             print(f"test-local: {error}", file=sys.stderr)
             return 3
@@ -544,13 +545,14 @@ def main(argv):
         for key, name in _SCRATCH:
             env[key] = str(run / "scratch" / name)
 
-        def part_of_push(*tests):
+        def part_of_push(*tests, limit=None):
             before = failed_tests(export)
-            code = run_tests(export, [*tests, *KEEP_LESS], left(), execute, env)
+            code = run_tests(export, [*tests, *KEEP_LESS], left() if limit is None else limit, execute, env)
             failed = [node for node in failed_tests(export) if node not in before]
-            if code is None:  # pytest had no time to name them
+            if code is None:  # pytest had no time to name them, or to end its line
+                print(flush=True)
                 for node in failed:
-                    print(f"  failed: {node}")
+                    print(f"  failed: {node}", flush=True)
             # Stopped at its first failure, pytest says 2 when it runs several at a time.
             return 1 if failed and (code is None or code == 2 and "-x" in tests) else code, code is None
 
@@ -581,37 +583,63 @@ def main(argv):
                     print(f"  {node}: {_in_a_line(said)}")
                 # They would only fail again below.
                 files = {node.split("::")[0] for node in broken}
-                quick, slow = ([name for name in names if name not in files] for names in (quick, slow))
+                quick, new, slow = ([name for name in names if name not in files] for names in (quick, new, slow))
+                related = {name: seconds for name, seconds in related.items() if name not in files}
             only_loading = rc == 1 and not cut and failed_tests(export) == list(broken)  # and it ran all the others
             options = ["-q", "-n", "2", "--no-header", "-rfE", "-m", "not pin and not quarantine and not harness"]
-            unfinished, code = bool(quick) and free < PUSH_DISK, 0
+            unfinished, codes, not_run = False, [0], list(related)
             if free < PUSH_DISK:
                 print(f"test-local: only {free} MB of disk is free, less than {PUSH_DISK}, so only the pinned lists ran.")
-            if unfinished:
-                print(f"  Quick tests NOT run. Run them: python3 bin/test-local.py {shlex.join(quick)}")
-            elif quick:
+                unfinished = bool(quick or new or related)
+                if quick or new:
+                    print(f"  Changed and NOT run. Run them: python3 bin/test-local.py {shlex.join([*quick, *new])}")
+                quick = new = []
+            if quick:
                 code, cut = part_of_push(*options, *quick)
                 if cut:  # they had about twice the time they need, so this is no pass
                     print(f"  Quick tests NOT finished. Run them: python3 bin/test-local.py {shlex.join(quick)}")
                     code = 1
-                code = 0 if code == 5 else code  # every test there is a pin, or runs elsewhere
-                print(f"test-local: started {len(quick)} quick test file(s) of what changed.", flush=True)
+                codes.append(code)
+                print(f"test-local: started {len(quick)} changed test file(s) known to be quick.", flush=True)
+            if new:
+                limit = left() * NEW_SHARE
+                print(f"test-local: running {len(new)} changed test file(s) that were never timed, for up to {max(1, limit):.0f} s, "
+                      "to the first failure", flush=True)
+                code, cut = part_of_push(*options, "-x", *new, limit=limit)
+                codes.append(code or 0)
+                if cut:
+                    unfinished = True
+                    print(f"  New and NOT finished. Run them: python3 bin/test-local.py {shlex.join(new)}")
+            if related and free >= PUSH_DISK:
+                fits, room = [], min(PUSH_SECONDS, left() - 8)  # what starting pytest takes, with some to spare
+                for name, seconds in related.items():
+                    room -= seconds + 0.1  # and loading the file
+                    if room >= 0:
+                        fits.append(name)
+                if fits:
+                    code, cut = part_of_push(*options, *fits)
+                    codes.append(code or 0)
+                    print(f"test-local: started {len(fits)} quick test file(s) that name a changed file.", flush=True)
+                    if cut:
+                        unfinished = True
+                        print(f"  NOT finished. Run them: python3 bin/test-local.py {shlex.join(fits)}")
+                not_run = [name for name in related if name not in fits]
             # After the quick tests, so that a fault of the base branch takes none of their time.
             if broken and set(not_loading_there_either(base, broken, left() if free >= PUSH_DISK else 0)) == set(broken) and only_loading:
                 rc, unfinished = 0, True
-            rc = max(rc, code)
+            rc = max(rc, *(0 if code == 5 else code for code in codes))  # 5: every test there is a pin, or runs elsewhere
             if slow:
                 cut = True
                 if rc == 0 and left() >= 5 and free >= PUSH_DISK:
-                    print(f"test-local: running {len(slow)} changed test file(s) that are new or slow, for up to {left():.0f} s, "
+                    print(f"test-local: running {len(slow)} changed test file(s) known to be slow, for up to {left():.0f} s, "
                           "to the first failure", flush=True)
                     code, cut = part_of_push(*options, "-x", *slow)
                     rc = 0 if code in (None, 5) else code
                 if cut:
                     unfinished = True
                     print(f"  Changed and NOT finished. Run them: python3 bin/test-local.py {shlex.join(slow)}")
-            if more:
-                print(f"  {more} slower or never timed test file(s) that name a changed file were not run.")
+            if not_run:
+                print(f"  {len(not_run)} other test file(s) that name a changed file were not run: they are slower, or were never timed.")
             failed = [node for node in failed_tests(export) if node not in broken]
             if rc and failed:
                 say_what_the_base_fails(base, failed, left() if free >= PUSH_DISK else 0)

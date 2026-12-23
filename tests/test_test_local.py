@@ -270,9 +270,10 @@ def test_push_picks_changed_tests_then_related_ones_and_counts_the_rest(tl, bran
                                        "tests/test_names_it.py::test_a": 1, "tests/test_imports_a_changed_test.py::test_a": 2,
                                        "tests/test_too_slow.py::test_a": 9, "tests/test_other.py::test_a": 0}),
     })
-    assert tl.quick_test_files("main") == (
-        ["tests/test_changed.py", "tests/test_names_it.py", "tests/test_imports_a_changed_test.py"],
-        ["tests/test_new.py"], 1)
+    quick, new, slow, related = tl.quick_test_files("main")
+    assert (quick, new, slow) == (["tests/test_changed.py"], ["tests/test_new.py"], [])
+    assert list(related.items()) == [("tests/test_names_it.py", 1), ("tests/test_imports_a_changed_test.py", 2),
+                                     ("tests/test_too_slow.py", 9)]
 
 
 @pytest.mark.parametrize("text, codes, result", [
@@ -305,7 +306,8 @@ def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
     monkeypatch.setattr(tl, "say_what_the_base_fails", lambda base, failed, _left: asked.append((base.ref, failed)))
     monkeypatch.setattr(tl, "push_text", lambda _base, _body: text)
-    monkeypatch.setattr(tl, "quick_test_files", lambda _base: (["tests/test_quick.py"], ["tests/test_slow.py"], 3))
+    monkeypatch.setattr(tl, "quick_test_files", lambda _base: (["tests/test_quick.py"], [], ["tests/test_slow.py"],
+                                                               {f"tests/test_{n}.py": float("inf") for n in "abc"}))
     monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
     monkeypatch.setattr(tl, "_run_whole_group", run)
     monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
@@ -320,7 +322,7 @@ def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys
     assert asked == ([("origin/main", ["tests/test_slow.py::test_a"])] if saw_a_failure else [])
     assert ("  failed: tests/test_slow.py::test_a" in out) is ("failed, then stopped" in codes)
     assert ("NOT finished. Run them: python3 bin/test-local.py tests/test_slow.py" in out) is not finished
-    assert "3 slower or never timed test file(s)" in out
+    assert "3 other test file(s) that name a changed file were not run" in out
     assert ("Push it." in out) is (result == 0 and finished)
     assert ("nothing found in what ran" in out) is (result == 0 and not finished)
     assert list(tmp_path.glob("tl-*")) == []
@@ -434,7 +436,7 @@ def test_a_file_that_does_not_load_refuses_unless_the_base_has_that_too(tl, tmp_
     compared = []
     monkeypatch.setattr(tl, "say_what_the_base_fails", lambda _base, failed, _left: compared.extend(failed))
     monkeypatch.setattr(tl, "push_text", lambda _base, _body: True)
-    monkeypatch.setattr(tl, "quick_test_files", lambda _base: (["tests/test_quick.py", "tests/test_b.py"], ["tests/test_slow.py"], 0))
+    monkeypatch.setattr(tl, "quick_test_files", lambda _base: (["tests/test_quick.py", "tests/test_b.py"], [], ["tests/test_slow.py"], {}))
     monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
     monkeypatch.setattr(tl, "_run_whole_group", run)
     monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
@@ -447,6 +449,49 @@ def test_a_file_that_does_not_load_refuses_unless_the_base_has_that_too(tl, tmp_
     out = capsys.readouterr().out
     assert "1 test file(s) do NOT load:\n  " + node + ": ImportError: x\n" in out
     assert "Push it." not in out and ("nothing found in what ran" in out) is (result == 0)  # that file's tests did not run
+
+
+@pytest.mark.parametrize("codes, order, result, last", [
+    ([0, 0, 0, 0, 0], ["quick", "new", "related", "slow"], 0, "nothing found. Push it."),
+    ([0, 0, None, 0, 0], ["quick", "new", "related", "slow"], 0, "nothing found in what ran"),
+    ([0, 0, 0, None, 0], ["quick", "new", "related", "slow"], 0, "nothing found in what ran"),
+    ([0, 0, 1, 0], ["quick", "new", "related"], 1, "not ready to push"),
+    ([0, 0, 0, 1], ["quick", "new", "related"], 1, "not ready to push"),
+    ([0, 0, -9, 0], ["quick", "new", "related"], 137, "not ready to push"),
+    ([0, 5, 5, 5, 5], ["quick", "new", "related", "slow"], 0, "nothing found. Push it."),
+], ids=["all-hold", "new-cut-off", "related-cut-off", "new-fails", "related-fails", "new-killed", "nothing-selected"])
+def test_push_runs_a_branchs_own_tests_before_the_related_ones(tl, tmp_path, monkeypatch, capsys, codes, order, result, last):
+    now, ran, limits = [0.0], [], []
+
+    def run(cmd, cwd, env=None, check=False, limit=None):
+        if "pytest" not in cmd:
+            return subprocess.CompletedProcess(cmd, 0)
+        ran.append([word[len("tests/test_"):-len(".py")] for word in cmd if word.startswith("tests/test_")])
+        limits.append(limit)
+        now[0] += 15
+        if codes[len(ran) - 1] is None:
+            raise subprocess.TimeoutExpired(cmd, limit)
+        return subprocess.CompletedProcess(cmd, codes[len(ran) - 1])
+
+    monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
+    monkeypatch.setattr(tl, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep))
+    monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6))
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body: True)
+    monkeypatch.setattr(tl, "quick_test_files", lambda _base: (
+        ["tests/test_quick.py"], ["tests/test_new.py"], ["tests/test_slow.py"],
+        {"tests/test_related.py": 5, "tests/test_later.py": 60, "tests/test_untimed.py": float("inf")}))
+    monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
+    monkeypatch.setattr(tl, "_run_whole_group", run)
+    monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
+    monkeypatch.setattr(tl.signal, "signal", lambda *_args: None)
+    assert tl.main(["--push"]) == result
+    assert ran[1:] == [[name] for name in order]  # test_later no longer fits when its turn comes
+    assert limits[2] == pytest.approx((tl.PUSH_LIMIT - 30) * tl.NEW_SHARE)  # it leaves time to the ones after it
+    out = capsys.readouterr().out
+    assert last in out.splitlines()[-1]
+    assert "2 other test file(s) that name a changed file were not run" in out
+    assert ("New and NOT finished. Run them: python3 bin/test-local.py tests/test_new.py" in out) is (codes[2] is None)
+    assert ("  NOT finished. Run them: python3 bin/test-local.py tests/test_related.py" in out) is (codes[3] is None)
 
 
 @pytest.mark.parametrize("rc, quick", [(0, ["tests/test_quick.py"]), (0, []), (1, ["tests/test_quick.py"])])
@@ -466,7 +511,7 @@ def test_push_with_little_disk_runs_the_pins_and_says_what_it_left_out(tl, tmp_p
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
     monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6 - 10**6))
     monkeypatch.setattr(tl, "push_text", lambda _base, _body: True)
-    monkeypatch.setattr(tl, "quick_test_files", lambda _base: (quick, ["tests/test_slow.py"], 0))
+    monkeypatch.setattr(tl, "quick_test_files", lambda _base: (quick, ["tests/test_new.py"], ["tests/test_slow.py"], {"tests/test_related.py": 1}))
     monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
     monkeypatch.setattr(tl, "_run_whole_group", run)
     monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
@@ -476,7 +521,8 @@ def test_push_with_little_disk_runs_the_pins_and_says_what_it_left_out(tl, tmp_p
     assert len(ran) == 1 and "pin" in ran[0]
     assert seconds == [0] * rc  # no time: a second tree would take disk too
     assert "MB of disk is free" in out
-    assert ("Quick tests NOT run. Run them: python3 bin/test-local.py tests/test_quick.py" in out) is bool(quick)
+    assert f"Changed and NOT run. Run them: python3 bin/test-local.py {' '.join([*quick, 'tests/test_new.py'])}\n" in out
+    assert "1 other test file(s) that name a changed file were not run" in out
     assert "NOT finished. Run them: python3 bin/test-local.py tests/test_slow.py" in out and "Push it." not in out
 
 
@@ -527,7 +573,7 @@ def test_a_test_with_no_known_time_counts_as_long_as_the_others_in_its_file(tl, 
             "tests/test_one_more.py": "def test_a(): ...\ndef test_b(): ...\n",
             ".test_durations": json.dumps({"tests/test_grown.py::test_a[1]": 2, "tests/test_grown.py::test_a[2]": 2,
                                            "tests/test_one_more.py::test_a": 1})})
-    assert tl.quick_test_files("main") == (["tests/test_one_more.py"], ["tests/test_grown.py"], 0)
+    assert tl.quick_test_files("main") == (["tests/test_one_more.py"], [], ["tests/test_grown.py"], {})
 
 
 def test_a_test_is_looked_for_on_the_base_by_its_own_name(tl, branch):

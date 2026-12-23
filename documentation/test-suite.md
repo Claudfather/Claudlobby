@@ -24,11 +24,11 @@ what four of GitHub's checks would find, in under two minutes:
 - *content-check*: addresses, keys and home folders in the added lines. The operator's private list is on GitHub only.
 - *Rollout check*, with `--body FILE` holding the pull request's description.
 - *tests*: every test file is loaded, so one that imports a name you renamed shows, and the pinned lists (below) run.
-  Then the test files you changed and those that name a changed file,
-  cheapest first, for up to 80 seconds of test time shared by two workers.
+  Then, with two workers: the test files you changed that are known to be quick, the ones never timed before (for two
+  thirds of the time left, to the first failure), and the quick ones that name a changed file, cheapest first.
 
-Changed test files that are new or slow run last, for the time that is left and to the first failure. It names those
-it could not finish, with the command that runs them. It says when an added line skips a test, which GitHub counts,
+Changed test files known to be slow run last, for the time that is left and to the first failure. It names those of
+each group it could not finish, with the command that runs them. It says when an added line skips a test, which GitHub counts,
 though it misses a skip marker that is only reused. When tests fail and time is left, it runs them on the base branch
 too and says which fail there, so you know a fault that is not yours. Otherwise it prints the `--on` command that does.
 A test file that doesn't load there either, with the same error, is named and doesn't refuse the push.
