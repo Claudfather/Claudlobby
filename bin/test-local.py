@@ -95,15 +95,16 @@ def _terminate(signum, _frame):
     raise SystemExit(128 + signum)  # so the finally below still removes the export
 
 
-def _wait_until_gone(group, limit=30):
-    """Wait until no process of a killed group runs: the last file one of them writes can land
-    after its parent has ended. A process that ended and is not collected yet keeps its group on
-    Linux, where the system collects it, and is a PermissionError on macOS. One that cannot end
-    must not hold this command for ever; what is left of the directory is then reported."""
+def _end_group(group, limit=5):
+    """Kill what is left of a group whose leader has ended, until nothing is. What the leader
+    started can end after it, and on macOS one signal can miss a process that is just being
+    started. A process that ended and is not collected yet is a PermissionError on macOS and
+    still takes the signal on Linux, until the system collects it. One that cannot end must not
+    hold this command for ever."""
     deadline = time.monotonic() + limit
     with contextlib.suppress(ProcessLookupError, PermissionError):
         while time.monotonic() < deadline:
-            os.killpg(group, 0)
+            os.killpg(group, signal.SIGKILL)
             time.sleep(0.01)
 
 
@@ -117,7 +118,7 @@ def _run_whole_group(cmd, check=False, **options):
             with contextlib.suppress(ProcessLookupError, PermissionError):  # already gone
                 os.killpg(child.pid, signal.SIGKILL)
             child.wait()
-            _wait_until_gone(child.pid)
+            _end_group(child.pid)
             raise
     if check and code:
         raise subprocess.CalledProcessError(code, cmd)

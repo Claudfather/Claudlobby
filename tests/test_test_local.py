@@ -8,13 +8,14 @@ reported as a pass.
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib.util
 import os
+import select
 import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from pathlib import Path
 
@@ -205,32 +206,40 @@ def test_a_stopped_pins_run_leaves_no_files_and_no_process(tmp_path, stop):
 
 
 def test_a_stopped_step_is_over_only_when_all_it_started_has_ended(tl, tmp_path, monkeypatch):
-    """The step itself ends at once here, and what it started half a second later."""
-    started, ended = tmp_path / "started", threading.Event()
+    """Here the first signal misses what the step started, and what it started lives on for half
+    a second of further ones. It holds the pipe's other end, so the pipe ends when it does."""
+    started, first = tmp_path / "started", []
     kill, wait = os.killpg, subprocess.Popen.wait
 
     def slow_kill(group, number):
         if number != signal.SIGKILL:
-            return kill(group, number)
-        os.kill(group, number)
-
-        def rest():
-            ended.set()
             kill(group, number)
-
-        threading.Timer(0.5, rest).start()
+        elif not first:
+            first.append((group, time.monotonic()))
+            os.kill(group, number)
+        elif time.monotonic() > first[0][1] + 0.5:
+            kill(group, number)
 
     def stopped(child, timeout=None):
         monkeypatch.setattr(subprocess.Popen, "wait", wait)
+        deadline = time.monotonic() + 60
         while not started.exists():
+            assert time.monotonic() < deadline, "the step did not start"
             time.sleep(0.01)
         raise KeyboardInterrupt
 
     monkeypatch.setattr(tl.os, "killpg", slow_kill)
     monkeypatch.setattr(subprocess.Popen, "wait", stopped)
-    with pytest.raises(KeyboardInterrupt):
-        tl._run_whole_group(["bash", "-c", 'sleep 60 & : > "$1"; wait', "_", str(started)])
-    assert ended.is_set()
+    ours, theirs = os.pipe()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            tl._run_whole_group(["bash", "-c", 'sleep 60 & : > "$1"; wait', "_", str(started)], stdout=theirs)
+        os.close(theirs)
+        assert select.select([ours], [], [], 0)[0], "what the step started still runs"
+    finally:
+        os.close(ours)
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            kill(first[0][0], signal.SIGKILL)
 
 
 @pytest.mark.parametrize("workers", ["0", "2"])
