@@ -160,8 +160,8 @@ validation harness (`@pytest.mark.harness`) beside them, on Linux with Python 3.
 shards behind a gate; below) and on macOS;
 the macOS jobs follow the PR rules below;
 and `quarantine.yml` runs every test marked `@pytest.mark.quarantine(issue=<N>)`. The `pytest`
-job runs the shards' selection on Linux with Python 3.11, on main only: in shards on a
-push, and in one process at night. The `[vault]`
+job runs the shards' selection on Linux with Python 3.11, on main only: in shards in a
+full run, and in one process at night. The `[vault]`
 tests skip in the shards and in `pytest`, and run in conformance's `vault-tests`. Fix a flaky
 test when its cause is clear and small. Otherwise quarantine it: it leaves the required lanes
 (the shards, both platforms' harness, `pytest`, conformance's `vault-tests`) but still runs on every
@@ -176,8 +176,8 @@ attributing it.
 merge base to its head against the same paths as the rollout check
 (`documentation/**`, `README.md`, `CHANGELOG.md` and
 `changelog.d/**`). Both paths of a rename count. Any change outside those paths, an empty diff,
-or an unverifiable diff keeps macOS enabled for a ready PR. Linux runs on every PR and push to
-main, and every push to main runs macOS too. Every night a scheduled run tests main and
+or an unverifiable diff keeps macOS enabled for a ready PR. Linux runs on every PR, and main's
+full runs (below) run both. Every night a scheduled run tests main and
 opens or comments on a `nightly-macos` issue when macOS or `pytest` fails. Its `pytest` job is the only
 run of the whole suite in one process, so a test that fails only after another one shows up there. Cold-host validation still applies to changes to onboarding commands.
 
@@ -198,21 +198,28 @@ cancelled, summary checks that had not finished read `cancelled`, not passed or 
 five slots (two shards and `harness-macos`). When macOS ran on every PR push, the median runner wait was 19 minutes across 14 runs
 (2026-11-21).
 
-**Main's runs take turns.** The pushes to main share one concurrency group: the run going now
-finishes, and GitHub keeps only the newest push waiting and cancels the ones it replaces. The
-next run tests every merge since the last one that finished. A failed run does not hold up the next.
-To find it, look at `gh run list --workflow tests --branch main --event push`. A run marked `failure`
-failed. A run marked `cancelled` was replaced if none of its jobs started; if some did, a job ran
-into its time limit or somebody stopped the run, so open it. The cause is in one of the merges since
-the previous finished run. Re-run an old main run only when no newer one is waiting, because the
-re-run takes the waiting one's place.
+**Main's full runs take turns.** A merge starts no full run itself. `main-tests.yml` looks at every
+merge, at the end of every full run and every three hours, and starts `test.yml` for main's newest
+commit when no full run is going and that commit has had none (`tests/main_runs.py`). So nothing is
+started only to be cancelled, and a run tests every merge since the last one. Its event is
+`workflow_dispatch`: `gh run list --workflow tests --branch main --event workflow_dispatch`.
+
+Each commit on main carries the status `full tests on main`. Green: a green full run contains the
+commit, its own or a later one, which the text then names. Red: the commit's own run did not pass;
+a later green run does not change that. Yellow: no green full run contains it yet. After a red run,
+the yellow commits just before it, and the red one, are the merges that may have caused it. Read this
+status, not the other checks on the commit: those pass without the full tests.
+
+A failed run does not hold up the next one. A run marked `cancelled` ran into a time limit, or
+somebody stopped it, so open it. It counts as finished and red, and is not started again by itself:
+re-run it, or wait for the next merge. After a re-run the status follows the new result.
 
 **CI's shards.** Linux's suite runs in `TEST_SPLITS` (six) shard jobs (`test.yml`),
 `supported (ubuntu-latest, py3.10) shard 1` to `shard 6`, and macOS's in `MACOS_TEST_SPLITS` (two),
 `supported (macos-latest, py3.11) shard 1` and `shard 2`. A shard runs one test per core of its
 runner at a time (pytest-xdist: `-n 4` on Linux, `-n 3` on macOS, with a short `--basetemp` because
-xdist's nested worker directories push Unix socket paths past macOS's 104-byte limit). On a push to
-main the Linux 3.11 suite runs the same way, in six jobs, `pytest shard 1` to `shard 6`, behind a gate named
+xdist's nested worker directories push Unix socket paths past macOS's 104-byte limit). In a full
+run of main the Linux 3.11 suite runs the same way, in six jobs, `pytest shard 1` to `shard 6`, behind a gate named
 `pytest`; the nightly runs it as one shard in one process. Nothing else passes `-n`, so local runs stay serial. pytest-split
 hands each shard a share by the recorded times in `.test_durations`. Each shard first lists the
 whole suite it collected, in the step and environment it runs it in. The platform's gate job
