@@ -108,9 +108,12 @@ def _summary(change, value: str, groups) -> list[str]:
     if change.hides:
         lines.append(f"  Hides      the value at the {' and '.join(change.hides)} level, for this fleet alone")
     stopped = [bot for bot in change.bots if change.runs_with(bot) == STOPPED]
-    running = [bot for bot in change.bots if bot not in stopped]
+    stopping = [bot for bot in change.bots if bot in change.stopping and bot not in stopped]
+    running = [bot for bot in change.bots if bot not in (*stopped, *stopping)]
     if running:
         lines.append(f"  Restart    {_names(running)} {_s(running, 'reads', 'read')} it only at a restart, offered after the save")
+    if stopping:
+        lines.append(f"  Stopping   {_names(stopping)} {_s(stopping, 'reads', 'read')} it at the next start after the stop")
     if stopped:
         lines.append(f"  Stopped    {_names(stopped)} {_s(stopped, 'reads', 'read')} it when started")
     if change.own:
@@ -147,14 +150,21 @@ def _after(change, restarted: dict[str, str | None]) -> tuple[list[str], list[di
     behind = []
     for bot in change.bots:
         runs, failed = change.runs_with(bot), restarted.get(bot)
-        line = f"  {bot} " + ("was restarted and " if bot in restarted and failed is None else "") + said[runs]
+        waits = runs in (OLD, UNSURE) and bot in change.stopping
+        line = f"  {bot} " + ("was restarted and " if bot in restarted and failed is None else "")
+        if waits:
+            line += (f"is stopping and {'still runs' if runs == OLD else 'may still run'} with {before}. It reads the new "
+                     "key the next time it starts after it has stopped. If you take the stop back, restart it.")
+        else:
+            line += said[runs]
         if runs in (OLD, UNSURE):
             behind.append(bot)
-            line += f" {change.restart_command(bot)}"
+            line += "" if waits else f" {change.restart_command(bot)}"
         if failed:
-            line += f"\n    Its restart did not go through: {failed.rstrip('.')}."
+            line += f"\n    Its restart reported: {failed.rstrip('.')}."
         lines.append(line)
-        rows.append({"bot": bot, "runs_with": runs, "restarted": bot in restarted and failed is None, "problem": failed})
+        rows.append({"bot": bot, "runs_with": runs, "stopping": runs != STOPPED and bot in change.stopping,
+                     "restarted": bot in restarted and failed is None, "problem": failed})
     for bot in change.own:
         same = bot in change.own_old
         lines.append(f"  {bot} runs with a value of its own, at the bot level" + (", which is the old key." if same else "."))
@@ -218,7 +228,13 @@ def _set(args) -> CommandOutput:
 def _ask_and_save(terminal, change) -> CommandOutput:
     terminal.say(*_before(change))
     data = {"fleet": change.fleet, "key": change.name, "level": change.level, "file": str(change.path), "saved": False}
-    value = terminal.hidden("  New value, not shown as you type: ")
+    prompt = "  New value, not shown as you type: "
+    value = terminal.hidden(prompt)
+    while value != value.strip(" "):
+        ends = " and ".join(word for word, space in (("begins", value[0]), ("ends", value[-1])) if space == " ")
+        terminal.say(f"  What you typed {ends} with a space, which no provider accepts in a key. It was not tested.",
+                     "  Type or paste it again without the space, or press Enter to change nothing.")
+        value = terminal.hidden(prompt)
     if not value:
         return CommandOutput(data, lines=("Nothing was typed, so nothing was changed.",))
     terminal.say("  Asking its provider...")
@@ -239,6 +255,7 @@ def _ask_and_save(terminal, change) -> CommandOutput:
     except KeyboardInterrupt:
         change.gaps.append("Recording it was interrupted from this terminal, so its record may be missing.")
     restarted = _restart(terminal, change)
+    change.look()
     lines, data["bots"] = _after(change, restarted)
     data["not_recorded"] = change.gaps
     return CommandOutput(data, lines=tuple(lines))
@@ -249,7 +266,9 @@ def _restart(terminal, change) -> dict[str, str | None]:
     from ..connector_changes import OLD, UNSURE
 
     done: dict[str, str | None] = {}
-    offered = [bot for bot in change.bots if change.runs_with(bot) in (OLD, UNSURE)]
+    change.look()
+    # `bot restart` is refused for a stopping bot, and the stop is somebody's wish.
+    offered = [bot for bot in change.bots if change.runs_with(bot) in (OLD, UNSURE) and bot not in change.stopping]
     for bot in _wanted(terminal, offered) if offered else ():
         terminal.say(f"Restarting {bot}...")
         try:

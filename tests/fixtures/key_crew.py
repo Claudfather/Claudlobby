@@ -16,8 +16,9 @@ from pathlib import Path
 import sys
 import time
 from types import SimpleNamespace
+from uuid import uuid4
 
-from claudlobby import key_checks
+from claudlobby import bot_operations, key_checks, stop_request
 from claudlobby.config import FleetConfig
 from claudlobby.paths import Paths
 from tests.fixtures.fake_provider import bot, decl, endpoints, table
@@ -42,6 +43,7 @@ class Crew:
         self.fleet = FleetConfig(name=FLEET, manager="lead", service_prefix="t", bots={b: bot(b) for b in self.needs})
         for name in self.needs:
             (self.paths.bot_runtime(name) / "data").mkdir(parents=True, exist_ok=True)
+            (self.paths.bot_runtime(name) / "bot.conf").write_text(f"TMUX_SOCKET=t-{name}\n")
         self.sessions = {name: "ready" for name in self.needs}
         self.restarts: list[str] = []
         self.refuses: dict[str, Exception] = {}
@@ -68,8 +70,21 @@ class Crew:
             if when is not None:
                 os.utime(path, (when, when))
 
+    def stop(self, name: str) -> None:
+        """`bot stop`, which waits for the bot's step to end."""
+        stop_request.ask(self.root, f"t-{name}", request_id=str(uuid4()), fleet=FLEET, bot=name, mode="after_step",
+                         by="operator")
+
+    def take_back(self, name: str) -> None:
+        assert stop_request.cancel(self.root, f"t-{name}", by="operator")[0] == "cancelled"
+
+    def has_stopped(self, name: str) -> None:
+        self.sessions[name] = "absent"
+        stop_request.withdraw(self.root, f"t-{name}")
+
     def _restart(self, *, root, fleet, bot, running, restart):
         assert (root, fleet, running, restart) == (self.root, FLEET, True, True)
+        bot_operations._give_way(root, f"t-{bot}", bot)
         self.restarts.append(bot)
         if bot in self.refuses:
             raise self.refuses[bot]
@@ -78,7 +93,8 @@ class Crew:
 
 @contextmanager
 def scripted(answers, seen: list[str]):
-    """A terminal that types ``answers`` and keeps what it was shown. The value typed hidden is one of them."""
+    """A terminal that types ``answers`` and keeps what it was shown. The value typed hidden is one of them.
+    An answer to call is what happens while the question stands open, and gives back what is typed."""
     from claudlobby.commands.connector_keys import Terminal
 
     class Script(Terminal):
@@ -91,6 +107,7 @@ def scripted(answers, seen: list[str]):
         def ask(self, prompt):
             seen.append(prompt)
             answer = self.answers.pop(0)
+            answer = answer() if callable(answer) else answer
             if isinstance(answer, BaseException):
                 raise answer
             return answer

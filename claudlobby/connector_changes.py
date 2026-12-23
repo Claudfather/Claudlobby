@@ -10,6 +10,7 @@ and brings the answers back:
     change.test(value)                         the provider's answer, unsaved
     change.save(value)                         saved, or raises with nothing changed
     change.record()                            what is recorded and told about it
+    change.look()                              each bot's session and stop, now
     change.restart(bot)                        one bot, on a yes for that bot
     change.runs_with(bot)                      the new key, or not yet
 
@@ -30,7 +31,7 @@ import subprocess
 from time import monotonic
 from typing import Any
 
-from . import dotenv, env_tiers, key_problems
+from . import dotenv, env_tiers, key_problems, stop_request
 from .command_result import CommandFailure
 from .credentials import declared_and_resolved
 from .key_checks import FleetCheck, plan_fleet
@@ -95,14 +96,15 @@ class KeyChange:
     own_old: tuple[str, ...]
     #: The less specific levels whose value this one takes the place of, for this fleet.
     hides: tuple[str, ...]
-    #: Whether the bots had a value before, from any level.
+    #: Whether the bots had a value before, from any level or a Telegram channel's folder.
     had_value: bool
     #: Whether this level's file had one.
     replaces: bool
     level: str = "fleet"
-    #: Each bot's session, seen at the test and again after the save: "ready", "absent", or "unknown" when
-    #: it could not be seen.
+    #: What the last ``look`` saw. Each bot's session: "ready", "absent", or "unknown" when it could not be
+    #: seen. And the bots with a stop on record, which run on until it is carried out or taken back.
     sessions: dict[str, str] = field(default_factory=dict)
+    stopping: frozenset[str] = frozenset()
     check: FleetCheck | None = field(default=None, repr=False)
     #: Why the test could not run, when it could not.
     untested: str | None = None
@@ -140,8 +142,19 @@ class KeyChange:
             self.check, self.untested = plan.only(self.name, self.bots).run(), None
         except Exception as exc:  # noqa: BLE001 - a test that breaks never stops the save
             self.check, self.untested = None, f"the test could not run ({type(exc).__name__})"
-        self.sessions = _sessions(self.context.paths.root, self.fleet)
+        self.look()
         return key_problems.group_results(self.check.results) if self.check else []
+
+    def look(self) -> None:
+        """See each bot's session and any stop on record for it, as ``bot status`` does. For the door to
+        ask again each time it uses them: a bot can start, stop, or have its stop taken back meanwhile.
+
+        The stops come first. One leaves the record only after its session is gone, so a stop that ends
+        between the two is seen as a bot that is not running, never as one that runs on.
+        """
+        paths = self.context.paths
+        self.stopping = frozenset(bot for bot in self.bots if _is_stopping(paths.root, paths.bot_runtime(bot)))
+        self.sessions = _sessions(paths.root, self.fleet)
 
     @property
     def works(self) -> bool:
@@ -165,8 +178,6 @@ class KeyChange:
     def record(self) -> None:
         """Record the save, and the answer to its test. Never raises: the key is saved whatever
         happens here, and what did not is in ``gaps``."""
-        # Looked at again: a bot can have started since the test, with the key as it was then.
-        self.sessions = _sessions(self.context.paths.root, self.fleet)
         self._record("set")
         if self.check is not None and self.check.results:
             self._report()
@@ -192,9 +203,8 @@ class KeyChange:
     def _report(self) -> None:
         """Record the test's answer. That ends the key's open problem and tells its bots."""
         def deliver(context, bot: str, text: str) -> str:
-            if self.sessions.get(bot) != "absent":
-                text += " Your session gets the new key when it is restarted."
-            return key_problems._deliver(context, bot, text)
+            return key_problems._deliver(context, bot, f"{text} If your session began before the key was saved, "
+                                                       "it gets the new one when it next starts.")
 
         again = f"Once the Plane is back, `claudlobby --fleet {self.fleet} host credentials check` records it."
         try:
@@ -225,8 +235,15 @@ class KeyChange:
             return str(exc)
         except Exception as exc:  # noqa: BLE001 - one bot's restart never stops the next, or hides the save
             return f"the restart failed ({type(exc).__name__})"
-        self.sessions[bot] = "ready"
         return None
+
+
+def _is_stopping(root: Path, bot_dir: Path) -> bool:
+    """Whether a stop is on record for the bot, one that cannot be read included: ``bot restart`` refuses both."""
+    try:
+        return stop_request.on_record(root, bot_dir) is not None
+    except OSError:
+        return False  # its restart then says why it is refused
 
 
 def _sessions(root: Path, fleet: str) -> dict[str, str]:
@@ -255,7 +272,8 @@ def begin_set(*, root: Path, fleet: str | None, name: str) -> KeyChange:
         raise CommandFailure("invalid_argument", refusal)
     declared = declared_and_resolved(config, paths)
     reads: dict[str, set[str]] = {bot: {need.name for need in needs} for bot, (needs, _values) in declared.items()}
-    for target in plan_fleet(paths, config, declared=declared).targets:
+    targets = plan_fleet(paths, config, declared=declared).targets
+    for target in targets:
         reads[target.bot].update(target.reads)
     users = [bot for bot in sorted(reads) if name in reads[bot]]
     if not users:
@@ -273,6 +291,8 @@ def begin_set(*, root: Path, fleet: str | None, name: str) -> KeyChange:
     before = env_tiers.cascade([level]).get(name)
     had = {values[bot].value for bot in bots if values[bot] is not None} - {""}
     old = had | {before.value if before else ""} - {""}
+    # A Telegram bot whose own variable is unset runs with the token in its channel's folder.
+    elsewhere = any(target.key == name and target.level == "channel" and target.bot in bots for target in targets)
     # An empty assignment hides nothing, but a shell takes it like any other.
     less = {tier: has_value for found in values.values() if found
             for tier, has_value in found.assignments if tier in ("host", "root")}
@@ -282,7 +302,7 @@ def begin_set(*, root: Path, fleet: str | None, name: str) -> KeyChange:
         _refuse_unread(level.path, name, "root" if "root" in less else "host")
     return KeyChange(
         context, name, level.path, bots, own, own_old=tuple(bot for bot in own if values[bot].value in old),
-        hides=tuple(tier for tier in ("host", "root") if less.get(tier)), had_value=bool(had),
+        hides=tuple(tier for tier in ("host", "root") if less.get(tier)), had_value=bool(had) or elsewhere,
         replaces=bool(before and before.value), _declared=declared)
 
 

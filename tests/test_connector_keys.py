@@ -29,7 +29,7 @@ from claudlobby.key_checks import FleetCheck, KeyResult
 from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
 from claudlobby.plane.retention import PRUNABLE_SYSTEM_EVENTS
 from tests.conftest import constructed_env
-from tests.fixtures.fake_provider import decl, fake  # noqa: F401 - a fixture
+from tests.fixtures.fake_provider import bot, decl, fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import FLEET, KEY, NEW_KEY, OLD_KEY, Crew, scripted
 from tests.plane_fixtures import plane_root, ro
 
@@ -110,7 +110,7 @@ def test_a_key_is_replaced_and_one_of_its_two_bots_restarted(crew, set_key, fake
     # The test's answer ended the problem, and the bots that paused were told what they still run with.
     assert _events(crew, "key_problem_recovered")[0][1]["problem"] == f"{KEY}@fleet"
     assert {name for name, _ in crew.told} == {"key_problem_recovered", "writer", "tester"}
-    assert all("restarted" in text for name, text in crew.told if name in ("writer", "tester"))
+    assert all("next starts" in text for name, text in crew.told if name in ("writer", "tester"))
 
 
 def test_when_every_bot_restarted_the_old_key_can_go(set_key, crew):
@@ -133,6 +133,16 @@ def test_anything_but_yes_changes_nothing(crew, set_key, answer):
 def test_nothing_typed_changes_nothing_and_asks_the_provider_nothing(crew, set_key, fake):  # noqa: F811
     status, _out, _shown = set_key("")
     assert status == 0 and crew.level.read_text() == BEFORE and fake.seen == []
+
+
+def test_a_value_with_a_space_at_an_end_is_asked_for_again_and_not_changed(crew, set_key, fake):  # noqa: F811
+    status, out, shown = set_key(f" {NEW_KEY}", f"{NEW_KEY} ", " ", NEW_KEY, "yes", "")
+    assert status == 0 and read(crew.level)[KEY] == NEW_KEY
+    assert shown.count("with a space") == 3 and "begins with a space" in shown and "ends with a space" in shown
+    assert [seen.headers["authorization"] for seen in fake.seen] == [NEW_KEY]  # only what will be saved is tested
+    assert NEW_KEY not in out + shown
+    crew.level.write_text(BEFORE)
+    assert set_key(f"{NEW_KEY} ", "")[0] == 0 and crew.level.read_text() == BEFORE
 
 
 def test_the_value_already_saved_is_not_a_change(crew, set_key):
@@ -206,6 +216,18 @@ def test_a_bot_with_its_own_value_is_named_and_not_restarted_or_tested(crew, set
     own.write_text(key_line(KEY, "lin-made-up-third-key") + "\n")
     crew.level.write_text(BEFORE)
     assert "No bot of crew runs with the old key" in set_key(NEW_KEY, "yes", "yes")[1]
+
+
+def test_a_telegram_token_in_the_channels_own_folder_is_the_old_key(crew, set_key, fake):  # noqa: F811
+    """The channel reads that folder while the bot's own variable is unset."""
+    fake.on("GET", r"/tg/bot.+/getMe", 200, {"ok": True, "result": {"username": "writer_bot"}})
+    crew.fleet.bots["writer"] = bot("writer", telegram=True, handle="writer", token_env="WRITER_TG")
+    crew.needs["writer"] = [decl("WRITER_TG", "telegram")]
+    folder = crew.home / ".claude/channels/telegram-writer"
+    folder.mkdir(parents=True)
+    (folder / ".env").write_text("TELEGRAM_BOT_TOKEN=made-up-old-token\n")
+    out = set_key("made-up-new-token", "yes", "", words=("WRITER_TG",))[1]
+    assert "old key" in _line(out, "writer") and "Keep the old key valid" in out
 
 
 def test_a_value_of_the_whole_computer_is_said_to_be_hidden(crew, set_key):
@@ -322,13 +344,98 @@ def test_a_bot_that_is_not_running_is_not_offered_a_restart(crew, set_key):
     assert "tester is not running" in out and "No bot of crew runs with the old key" in out
 
 
-def test_a_bot_that_started_while_the_question_stood_open_is_not_called_stopped(crew, set_key, monkeypatch):
+def test_a_bot_that_started_while_the_question_stood_open_is_not_called_stopped(crew, set_key):
     """It started with the key as it was then, so it is offered a restart like any other."""
-    seen = [{"writer": "ready", "tester": "absent"}, {"writer": "ready", "tester": "ready"}]
-    monkeypatch.setattr("claudlobby.connector_changes._sessions", lambda *_a: seen.pop(0))
-    _status, out, shown = set_key(NEW_KEY, "yes", "writer")
+    crew.sessions["tester"] = "absent"
+    _status, out, shown = set_key(NEW_KEY, lambda: crew.sessions.update(tester="ready") or "yes", "writer")
     assert "tester reads it when started" in shown and "Restart tester and writer now?" in shown
     assert "tester runs with the old key" in out and "delete" not in out
+
+
+# --- a bot that is stopping ---------------------------------------------------
+
+
+def _line(out: str, bot: str) -> str:
+    return next(line for line in out.splitlines() if line.startswith(f"  {bot} "))
+
+
+def test_a_stopping_bot_counts_as_on_the_old_key_and_is_not_offered_a_restart(crew, set_key):
+    crew.stop("tester")
+    status, out, shown = set_key(NEW_KEY, "yes", "yes")
+    assert status == 0 and "Restart writer now?" in shown and crew.restarts == ["writer"]
+    assert re.search(r"Stopping +tester", shown)  # said before the yes, too
+    assert "is stopping" in _line(out, "tester") and "old key" in _line(out, "tester") and "bot restart" not in out
+    assert "Keep the old key valid" in out.splitlines()[-1] and "tester" in out.splitlines()[-1]
+
+
+def test_a_stopping_bot_is_told_apart_in_the_json(crew, set_key):
+    crew.stop("tester")
+    rows = json.loads(set_key(NEW_KEY, "yes", "yes", as_json=True)[1])["data"]["bots"]
+    assert [(row["bot"], row["runs_with"], row["stopping"]) for row in rows] == [
+        ("tester", "restart", True), ("writer", "current", False)]
+
+
+def test_a_stopping_bot_that_had_no_key_is_not_said_to_have_an_old_one(crew, set_key):
+    crew.level.unlink()
+    crew.stop("tester")
+    out = set_key(NEW_KEY, "yes", "")[1]
+    assert "no key" in _line(out, "tester") and "old key" not in out
+
+
+def test_a_stop_taken_back_before_the_offer_leaves_a_bot_that_is_offered_a_restart(crew, set_key):
+    """It never went down, so it still has the old key."""
+    crew.stop("tester")
+    _status, out, shown = set_key(NEW_KEY, lambda: crew.take_back("tester") or "yes", "tester")
+    assert re.search(r"Stopping +tester", shown) and "Restart tester and writer now?" in shown
+    assert crew.restarts == ["tester"] and "new key" in _line(out, "tester")
+
+
+def test_a_stop_taken_back_after_the_offer_leaves_a_bot_to_restart(crew, set_key):
+    crew.stop("tester")
+    _status, out, shown = set_key(NEW_KEY, "yes", lambda: crew.take_back("tester") or "yes")
+    assert "Restart writer now?" in shown and crew.restarts == ["writer"]
+    assert "old key" in _line(out, "tester") and _line(out, "tester").endswith("bot restart tester")
+    assert "Keep the old key valid" in out and "stopping" not in out
+
+
+def test_a_stop_that_ended_meanwhile_leaves_a_bot_that_is_not_running(crew, set_key):
+    crew.stop("tester")
+    out = set_key(NEW_KEY, "yes", lambda: crew.has_stopped("tester") or "yes")[1]
+    assert "is not running" in _line(out, "tester") and "bot restart" not in out
+    assert "No bot of crew runs with the old key" in out
+
+
+def test_a_stop_that_ends_between_the_two_looks_is_not_read_as_a_bot_that_runs_on(crew, set_key, monkeypatch):
+    """The stop is on record until the session is gone, so it is read before the session."""
+    from claudlobby import stop_request
+
+    seen = stop_request.on_record
+
+    def ends_right_after(root, bot_dir):
+        found = seen(root, bot_dir)
+        if found is not None and crew.restarts:
+            crew.has_stopped("tester")
+        return found
+
+    monkeypatch.setattr(stop_request, "on_record", ends_right_after)
+    crew.stop("tester")
+    out = set_key(NEW_KEY, "yes", "yes")[1]
+    assert "is not running" in _line(out, "tester") and "No bot of crew runs with the old key" in out
+
+
+def test_a_stop_that_came_after_the_offer_refuses_the_restart_and_is_told(crew, set_key):
+    status, out, _shown = set_key(NEW_KEY, "yes", lambda: crew.stop("tester") or "yes")
+    assert status == 0 and crew.restarts == ["writer"]
+    assert "is stopping" in _line(out, "tester") and "bot start tester" in out and "bot restart" not in out
+    assert "Keep the old key valid" in out.splitlines()[-1]
+
+
+def test_a_stop_that_cannot_be_read_is_a_stop(crew, set_key):
+    """`bot restart` refuses that bot too."""
+    crew.stop("tester")
+    next((crew.root / "state/stop-requests").glob("*.json")).write_text("{")
+    _status, out, shown = set_key(NEW_KEY, "yes", "yes")
+    assert "Restart writer now?" in shown and "is stopping" in _line(out, "tester")
 
 
 def test_an_answer_that_names_no_bot_offered_restarts_none_and_is_asked_again(crew, set_key):
