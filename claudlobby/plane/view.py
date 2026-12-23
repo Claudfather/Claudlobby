@@ -118,16 +118,20 @@ _CHANNEL_LINEAGE_INCOMPLETE = frozenset({
 # carrier structure, not prose (gauntlet: the client-side strip leaked the
 # tail on the two most common real message shapes). The verbatim body stays
 # in the payload as evidence; `body_words` is the derived render form.
-_FRAME_RE = re.compile(r"^\[BOT(?:COMMAND|REPORT)\]\s*[^|\n]*\|\s*[^|\n]*\|\s*")
-_TAIL_RE = re.compile(r"(?:\s*\|\s*[A-Za-z_][A-Za-z0-9_-]*:[^|\n]*)+\s*$")
+# Each pattern has one way to match a text and the tail is read from its end, so a
+# text takes time in step with its length: nothing limits a title when it is written.
+_FRAME_RE = re.compile(r"^\[BOT(?:COMMAND|REPORT)\]\s*(?:[^|\s][^|\n]*)?\|\s*(?:[^|\s][^|\n]*)?\|\s*")
+_TAIL_FIELD_RE = re.compile(r"\s*[A-Za-z_][A-Za-z0-9_-]*:[^\n]*")
 
 
 def body_words(text: str | None) -> str | None:
     if not text:
         return text
     out = _FRAME_RE.sub("", text)
-    out = _TAIL_RE.sub("", out)
-    return out.strip() or text
+    end = len(out)
+    while (bar := out.rfind("|", 0, end)) >= 0 and _TAIL_FIELD_RE.fullmatch(out[bar + 1:end].rstrip()):
+        end = bar
+    return out[:end].strip() or text
 
 
 def _qualified(alias: str | None) -> str | None:
@@ -1148,10 +1152,16 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
             reducer_fleets.add(selected_uid)
         if not reducer_fleets and fleet is None:
             reducer_fleets.update(fleet_names)
-        snapshots = {uid: read_tasks(conn, fleet_uid=uid,
-                                    task_ids=tuple(row[0] for row in candidates if row[1] == uid)
-                                    if candidates or cursor else None)
-                     for uid in reducer_fleets}
+        snapshots, unreadable = {}, None
+        for uid in reducer_fleets:
+            try:
+                snapshots[uid] = read_tasks(conn, fleet_uid=uid,
+                                            task_ids=tuple(row[0] for row in candidates if row[1] == uid)
+                                            if candidates or cursor else None)
+            except TaskStateError as exc:  # one team's; its tasks come as unresolved below
+                unreadable = exc
+        if unreadable is not None and not snapshots:
+            raise unreadable
         escalations = {item.task_id: item for snapshot in snapshots.values()
                        for item in task_escalations_from_snapshot(snapshot).items}
         tasks = [task for snapshot in snapshots.values() for task in snapshot.tasks
