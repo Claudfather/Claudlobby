@@ -1,14 +1,17 @@
 """tests/test_fleet_observability_library.py — the fleet-observability protocol
-keeps its guards in the text a manager composes on every call. #2755 moved the
-protocol's event reference into the fleet-pulse skill and kept every guard in
-place; its body lists 22 of them, the Decision Table's 21 rows among them, and
-its review checked each one. One `in` check per kept rule sentence: a later trim
-that drops one fails here, and a rule reworded on purpose changes its line here
-in the same PR (#2761). The per-type loop, and the critical-types table in the
-protocol's reference file (#1674), are held to the event registry by
-tests/test_event_type_registry.py. The skill's description names the file the
-protocol's event-reference pointer names, a file in the skill's own directory;
-the protocol's one other pointer names its reference file, in the same
+and its page keep every guard. #2755 moved the protocol's event reference into
+the fleet-pulse skill and kept every guard in place; its body lists 22 of them,
+the Decision Table's 21 rows among them, and its review checked each one. The
+guards a manager needs only when an event or a push line arrives now stand word
+for word in fleet-events.md beside the skill: the protocol keeps those that
+apply with no line to send a manager there, and a block that says when to read
+the page and what to leave alone until then. One `in` check per kept rule
+sentence: a later trim that drops one fails here, and a rule reworded on purpose
+changes its line here in the same PR (#2761). The per-type loop, and the
+critical-types table in the protocol's reference file (#1674), are held to the
+event registry by tests/test_event_type_registry.py. The skill's description
+names the file the protocol's event-reference pointer names, a file in the
+skill's own directory; the page names the protocol's reference file, in the same
 directory; and the skill's first rule lets a bot that composes the protocol read
 the reference."""
 
@@ -24,6 +27,9 @@ PROTOCOL = LIBRARY / "protocols" / "fleet-observability.md"
 SKILL = LIBRARY / "skills" / "fleet-pulse" / "SKILL.md"
 # The file the protocol's reference text moved to (#1674), beside the skill.
 REFERENCE = ".claude/skills/fleet-pulse/fleet-observability-reference.md"
+# The page that holds what a manager needs once an event or a push line arrives.
+PAGE = LIBRARY / "skills" / "fleet-pulse" / "fleet-events.md"
+PAGE_POINTER = ".claude/skills/fleet-pulse/fleet-events.md"
 
 
 def _flat(text: str) -> str:
@@ -35,8 +41,36 @@ def _body() -> str:
     return parse_frontmatter(PROTOCOL.read_text())[1]
 
 
-# The guards outside the Decision Table, in the protocol's order, each under the
-# name #2755's table gives it.
+def _page() -> str:
+    return PAGE.read_text()
+
+
+# The guards that stay in the composed protocol: no event line would send a
+# manager to the page for them. Every other one in KEPT stands in the page.
+STANDING = (
+    "Read them through `claudlobby --json event list --since 24h` with the fleet selected.",
+    "Never open the database by hand from a session; `resolve_bots_dir` stays the right tool for cases that only need bot *names* (e.g. enumerating who exists).",
+    "Read bot event logs at these natural decision points — not continuously, not on interrupt:",
+    "| **Before dispatch** | Check target worker health before sending work |",
+    "| **Review routing** | Pick the healthiest available reviewer |",
+    "| **Idle / between tasks** | Proactive fleet health scan |",
+    "| **On linked-report receipt** | Cross-reference report with recent events for context |",
+    "**Never sweep panes to establish absence — for `rate_limit` or `context_warning`.**",
+    "Act on a limit that trips; treat everything else as a sighting.",
+    "Use `claudlobby event list` — never a hand-rolled loop over bot directories.",
+    "**Always inspect `data.next_cursor` before claiming a complete sweep.**",
+    "Continue with `--cursor TOKEN` and the same filters.",
+    "Set an explicit limit when scanning a large window.",
+)
+
+# The block that sends a manager to the page, and what holds until it is read.
+TRIGGER = (
+    "Read `.claude/skills/fleet-pulse/fleet-events.md` when a `[FLEET-PULSE]` or `[FLEET-ALERT]` line arrives, when `event list` shows you an event, before you rely on `--critical`, or before a `bot start`.",
+    "Until you have read it: do nothing to the bot concerned (no restart, stop, start, compaction, key press or typed message), and claim no complete or clean sweep.",
+)
+
+# The guards outside the Decision Table, in the order of the protocol as #2755
+# left it, each under the name #2755's table gives it.
 KEPT = (
     # Managers read one door, `claudlobby event list`, whatever the writer
     "Every writer lands on the plane through `emit_fleet_event`; managers read one door, `claudlobby event list`, regardless of writer.",
@@ -235,8 +269,8 @@ DECISION = {
 
 def _decision_rows() -> dict[str, str]:
     """Each Decision Table row by its event type, whitespace-collapsed."""
-    _head, sep, rest = _body().partition("\n## Decision Table\n")
-    assert sep, "the protocol has no Decision Table"
+    _head, sep, rest = _page().partition("\n## Decision Table\n")
+    assert sep, "the page has no Decision Table"
     rows = {}
     for line in rest.split("\n## ", 1)[0].splitlines():
         m = re.match(r"\| `([a-z_]+)`", line)
@@ -245,9 +279,16 @@ def _decision_rows() -> dict[str, str]:
     return rows
 
 
-def test_the_protocol_keeps_its_rule_sentences():
+def test_the_protocol_keeps_the_guards_no_event_line_would_send_a_manager_to():
     body = _flat(_body())
-    missing = [s for s in KEPT if _flat(s) not in body]
+    assert set(STANDING) <= set(KEPT), set(STANDING) - set(KEPT)
+    missing = [s for s in STANDING + TRIGGER if _flat(s) not in body]
+    assert not missing, missing
+
+
+def test_the_page_keeps_every_other_rule_sentence():
+    page = _flat(_page())
+    missing = [s for s in KEPT if s not in STANDING and _flat(s) not in page]
     assert not missing, missing
 
 
@@ -266,8 +307,8 @@ def test_the_pointer_and_the_skill_description_name_one_file():
     """The two say where the event reference is: a file in the skill's own directory,
     which a bot links as `.claude/skills/fleet-pulse/`. Each passes every other test
     while it names a file the other does not (#2755's review, Note A). The protocol's
-    one other pointer, to its reference file, has its own test below (#1674)."""
-    pointed = set(SKILL_FILE.findall(_body())) - {REFERENCE}
+    one other pointer, to its page, has its own test below."""
+    pointed = set(SKILL_FILE.findall(_body())) - {PAGE_POINTER}
     described = set(SKILL_FILE.findall(parse_frontmatter(SKILL.read_text())[0]["description"]))
     assert len(pointed) == 1 and described == pointed, (pointed, described)
     path = pointed.pop()
@@ -276,13 +317,14 @@ def test_the_pointer_and_the_skill_description_name_one_file():
     assert skill_dir in target.parents and target.is_file(), path
 
 
-def test_the_protocol_points_to_its_reference_file_beside_the_skill():
-    """The protocol's reference text is in a file in the skill's own directory (#1674),
-    which a bot that composes the protocol links with the skill."""
-    assert REFERENCE in SKILL_FILE.findall(_body())
+def test_the_protocol_points_to_its_page_and_the_page_to_the_reference():
+    """Both files are in the skill's own directory, which a bot that composes the
+    protocol links with the skill (#1674)."""
     skill_dir = SKILL.parent.resolve()
-    target = (skill_dir.parent / REFERENCE.removeprefix(".claude/skills/")).resolve()
-    assert skill_dir in target.parents and target.is_file(), REFERENCE
+    for text, pointer in ((_body(), PAGE_POINTER), (_page(), REFERENCE)):
+        assert pointer in SKILL_FILE.findall(text), pointer
+        target = (skill_dir.parent / pointer.removeprefix(".claude/skills/")).resolve()
+        assert skill_dir in target.parents and target.is_file(), pointer
 
 
 # The clause the cut added to the skill's first rule, so a bot that composes the

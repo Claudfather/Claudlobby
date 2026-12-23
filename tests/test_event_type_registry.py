@@ -533,7 +533,7 @@ def test_no_file_builds_a_system_row_the_scans_cannot_see():
 # --- d. the documents -------------------------------------------------------------
 
 DOCS = (
-    "library/protocols/fleet-observability.md",
+    "library/skills/fleet-pulse/fleet-events.md",   # the protocol's Decision Table and sweep loop
     "library/skills/fleet-pulse/SKILL.md",
     "documentation/guides/observability.md",
     "library/skills/fleet-pulse/fleet-observability-reference.md",   # the protocol's critical types (#1674)
@@ -619,8 +619,8 @@ def test_every_type_a_doc_queries_is_registered():
 
 
 def test_the_protocols_per_type_sweep_names_notice_types():
-    """The protocol pairs --critical with a loop over the actionable types it
-    misses. Each must be registered, and notice: a critical one is already in
+    """The protocol's page pairs --critical with a loop over the actionable types
+    it misses. Each must be registered, and notice: a critical one is already in
     --critical, and the loop would say otherwise."""
     loops = re.findall(r"^for t in ([a-z_ ]+); do$", _text(REPO / DOCS[0]), re.M)
     assert len(loops) == 1, loops
