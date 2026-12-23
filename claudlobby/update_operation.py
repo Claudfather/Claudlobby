@@ -23,13 +23,14 @@ from .activation_identity import (read_registry_identity_bindings, identity_bind
 from .config_install import prepare_publication, apply_publication, verify_authored_publication
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
-from .git_update import (MissionConflict, UpdateError, _git, _head, _sync, added_bot, record_progress_wait,
-                         assert_conversion_retired, record_coverage, unconsented_candidate, undivided)
+from .git_update import (MissionConflict, UpdateError, _git, _head, _sync, added_bot, changed_words, record_progress_wait,
+                         assert_conversion_retired, record_coverage, replaced_record, unconsented_candidate, undivided)
 from .installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
 from .supervision_inventory import _catalog
 from .update_services import (
+    bots_that_went_down,
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, mark_session_gone, observe_quiet, restore_consumer, native_state_matches,
     STARTED_SINCE,
@@ -515,6 +516,36 @@ def _notify_lead(context, package, notice, request_id):
                             channels=("manager",))
 
 
+def note_changed_input(store, adapter):
+    """Keep on the record which file changed since the update was prepared, or that none did; returns the
+    error that says so, or None."""
+    record, error = store.load(), None
+    try:
+        read_rendered(store.root, record["config_fingerprint"]).check_inputs()
+    except ConfigInputChanged as exc:
+        error = exc
+    note = None
+    if error is not None and error.path is not None:
+        # A bot that went down meanwhile is started again only by this update: a new one would take it as stopped.
+        down = bots_that_went_down(record, adapter)
+        note = {"path": str(error.path), "down": down,
+                "can_close": not down and replaced_record(store, record["request_id"]).is_file()}
+    if record.get("changed_input") != note:
+        record["changed_input"] = note
+        store.save(record)
+    return error
+
+
+def clear_restarting_marks(store):
+    """Take this update's own planned-restart marks off bots it never stopped."""
+    from .planned_restart import clear_marker, marker_path
+    from .stop_record import read_line
+    record = store.load()
+    for bot_dir in _restarting(record):
+        if (read_line(marker_path(bot_dir)) or {}).get("request_id") == record["request_id"]:
+            clear_marker(bot_dir)
+
+
 def quiesce_operation(store, adapter):
     """Schedules first; keep the recorder available until all bots save/stop."""
     record = _operation(store, "quiesce")
@@ -528,7 +559,10 @@ def quiesce_operation(store, adapter):
     elif read_current_config(store.root, installation=store.installation)["fingerprint"] != record["previous_config"]:
         raise UpdateError("effective configuration changed before quiescence")
     if not any(item.get("stop") for item in record["consumers"].values()):
-        read_rendered(store.root, record["config_fingerprint"]).check_inputs()
+        changed = note_changed_input(store, adapter)
+        if changed is not None:
+            words = changed_words(store.load())
+            raise UpdateError(words) from changed if words else changed
     managers = {fleet: context.fleet.manager
                 for fleet, context in _fleets(store.root, record, getattr(adapter, "package", None)).items()}
     # Every running bot is told before any stops: a send that finds a

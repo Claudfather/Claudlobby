@@ -347,7 +347,8 @@ def native_shell(native):
 _lc_cleanup() { :; }
 . "$LIB_DIR/runtime-admission.sh"
 native_admission "$1"
-printf '%s\\n' "$_NATIVE_ADMISSION_PYTHON" > "$CLAUDLOBBY_ROOT/acquired"
+printf '%s\\n' "$_NATIVE_ADMISSION_PYTHON" > "$CLAUDLOBBY_ROOT/acquired.part"
+mv "$CLAUDLOBBY_ROOT/acquired.part" "$CLAUDLOBBY_ROOT/acquired"
 read -r finish
 '''
     def start(operation="start-bot", body=body, **extra):
@@ -358,6 +359,7 @@ read -r finish
 
 
 def _await_native_shell(process, marker):
+    """Wait for `marker`, which its writer moves into place, so that it is whole once it exists."""
     for _ in range(500):
         if marker.exists():
             return
@@ -453,10 +455,13 @@ _lc_cleanup() { :; }
 native_admission start-bot
 "$_NATIVE_ADMISSION_PYTHON" -I -B -c 'import os,pathlib,sys,time
 os.fstat(9)
-root=pathlib.Path(sys.argv[1]); (root/"child").write_text(str(os.getpid()))
-while not (root/"finish-child").exists(): time.sleep(.01)
+root=pathlib.Path(sys.argv[1]); part=root/"child.part"; part.write_text(str(os.getpid())); part.rename(root/"child")
+# Nobody waits for this child: it also ends without its folder, or after two minutes.
+until=time.monotonic()+120
+while root.exists() and not (root/"finish-child").exists() and time.monotonic()<until: time.sleep(.01)
 ' "$CLAUDLOBBY_ROOT" >/dev/null 2>&1 &
-printf '%s\\n' "$_NATIVE_ADMISSION_PYTHON" > "$CLAUDLOBBY_ROOT/acquired"
+printf '%s\\n' "$_NATIVE_ADMISSION_PYTHON" > "$CLAUDLOBBY_ROOT/acquired.part"
+mv "$CLAUDLOBBY_ROOT/acquired.part" "$CLAUDLOBBY_ROOT/acquired"
 read -r finish
 '''
     process = start(body=body)

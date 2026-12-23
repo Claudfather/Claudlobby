@@ -18,8 +18,9 @@
 # delivery works fleet-less (host job) via the cross-fleet fallback. Exits 0
 # on OK and on alert — non-fatal.
 # A folder that cannot be read in full is marked "incomplete" and the run
-# goes on to the next bot. The script then exits 1, so the failed job still
-# raises its alert.
+# goes on to the next bot. The script then exits 1. This is a host job: its
+# failure is recorded, and pages nobody until a host recipient is declared
+# (#1611).
 set -euo pipefail
 
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
