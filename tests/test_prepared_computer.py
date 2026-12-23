@@ -236,7 +236,8 @@ def test_a_failed_tests_computer_is_kept(monkeypatch):
 
 @pytest.mark.parametrize("place", ["beside the one put back", "under a name of its own", "a change time"])
 def test_another_number_of_a_file_in_a_record_is_found(monkeypatch, place):
-    """Only `publication.rows[].identity` is left out of the search."""
+    """In the records only `publication.rows[].identity` is left out. An inode below 100,000 is found by the name it
+    stands under, and not under another name."""
     case = _in_use(None, monkeypatch)
     path, = records(live())
     record, info = json.loads(path.read_bytes()), (case.root / "local").lstat()
