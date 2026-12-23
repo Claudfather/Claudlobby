@@ -59,7 +59,7 @@ from ..report_payload import decode_report_body
 from ..message_payload import MESSAGE_EMITTER
 from ..task_queries import TaskQueryError, task_board_candidates, task_board_candidate_pages, task_escalations_from_snapshot
 from ..task_permissions import (
-    EMITTER as PERMISSION_EMITTER, asks_for_open_work, list_task_permissions, list_waiting_permissions)
+    EMITTER as PERMISSION_EMITTER, WAITING_SCAN, asks_for_open_work, list_task_permissions, list_waiting_permissions)
 from ..task_recheck import digest_message_id
 
 try:  # §14: the optional local reads degrade without disabling the core ledger
@@ -1335,9 +1335,9 @@ def _team_waiting(conn: sqlite3.Connection, uid: str, alias: str, raised: set, *
     be missing because they could not be read."""
     if host_uid is None:
         requests, more, missed = (), False, True
-    else:
+    else:  # all it can find: they come newest first, and a cut here would drop the ones that waited longest
         requests, more, missed = list_waiting_permissions(
-            conn, root=root, host_uid=host_uid, fleet_uid=uid, limit=_WAITING_LIMIT)
+            conn, root=root, host_uid=host_uid, fleet_uid=uid, limit=WAITING_SCAN)
     wanted = raised | {permission.task_id for permission, _ in requests}
     if not wanted:
         return [], more, missed
@@ -1347,10 +1347,13 @@ def _team_waiting(conn: sqlite3.Connection, uid: str, alias: str, raised: set, *
         return {"kind": kind, "fleet": alias, "fleet_uid": uid, "task_id": task.task_id,
                 "task_title": body_words(task.title), "asked_at": asked_at, "asked_by_uid": asked_by_uid, **extra}
 
+    def doubtful(task):  # unfinished, and its history does not add up: what it asked may still wait, and nobody can tell
+        return bool(task.blockers) and task.terminal_event is None
+
     rows = []
     for permission, asked_at in requests:
         task, scope = snapshot.get(permission.task_id), permission.scope
-        if task is None or task.blockers:
+        if task is None or doubtful(task):
             missed = True
         elif asks_for_open_work(task, permission):
             merge = parse_merge_target(scope.target)
@@ -1360,8 +1363,7 @@ def _team_waiting(conn: sqlite3.Connection, uid: str, alias: str, raised: set, *
     for item in task_escalations_from_snapshot(snapshot).items:
         rows.append(row("question", snapshot.get(item.task_id), item.occurred_at, item.actor_uid,
                         event_id=item.event_id, question=item.question))
-    # A raise on an open task whose history does not add up may still wait, and nobody can tell.
-    missed = missed or any(task.open and task.blockers for task in snapshot.tasks if task.task_id in raised)
+    missed = missed or any(doubtful(task) for task in snapshot.tasks if task.task_id in raised)
     return rows, more, missed
 
 
@@ -1391,7 +1393,7 @@ def _fetch_waiting(conn: sqlite3.Connection, fleet: str | None = None, *, root: 
         more = more or cut
         if missed:
             unread.append(alias)
-    rows.sort(key=lambda item: (item["asked_at"], item["task_id"]))
+    rows.sort(key=lambda item: (_epoch(item["asked_at"]) or 0, item["task_id"]))
     more = more or len(rows) > _WAITING_LIMIT
     rows = rows[:_WAITING_LIMIT]
     names = dict(conn.execute(

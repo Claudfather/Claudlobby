@@ -113,7 +113,9 @@ old request can be missing from it. A row's `kind` is `question`, or what is ask
 `delete`. `project` and `branch` are what the bot wrote; that the team has the project is checked when someone answers.
 A request leaves the list once it is answered, or once its task ends or goes to another bot, since nobody can
 approve it then. Say "nothing is waiting" only when `waiting` and `unread` are both empty and `more` is false: `unread`
-names the teams that could not be read in full. Showing a request does not mean that this road can answer it.
+names the teams that could not be read in full. A team with more than 1,000 requests on record is in `unread` while one of
+the older ones was never answered, even if its task has ended. A request from a bot that has left the team is still listed,
+though it can't be approved. Showing a request does not mean that this road can answer it.
 
 **`stream` stays open.** It has 15 seconds to open and takes none of the 8 places. It starts after the
 `Last-Event-ID` header when that is digits, else after `cursor`, else from now. First comes `retry: 3000`, then an

@@ -13,6 +13,7 @@ from claudlobby.plane import view
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.identity import resolve, resolve_party
 from claudlobby.report_payload import ReportPayload
+from claudlobby.task_state import TASK_EMITTER
 from tests.package_fixtures import source_package
 from tests.test_task_operations import _manager_route, estate  # noqa: F401
 
@@ -151,15 +152,29 @@ def test_a_team_that_cannot_be_read_in_full_is_named_and_the_rest_still_comes(te
     assert read("?fleet=another")["unread"] == []
 
 
-def test_a_task_whose_history_does_not_add_up_is_not_listed_as_clear(team, read):
-    broken, asked = team.task("Its raise cannot be placed"), team.task("Its request cannot be placed")
-    team.raise_(broken), team.ask(asked), team.ask(team.task("Add the prices"))
-    fine = team.task("Another task")
-    for task in (broken, asked):  # a later event that names another task's assignment
-        team.conn.execute("UPDATE events SET assignment_id=? WHERE event_id=(SELECT event_id FROM events WHERE kind='task'"
-                          " AND work_item_id=? ORDER BY ingest_seq LIMIT 1)", (fine.assignment_id, task.task_id))
-    data = read()
-    assert titles(data) == [("merge", "Add the prices")] and data["unread"] == ["example"]
+@pytest.mark.parametrize("ask", ["raise_", "ask"])
+def test_what_a_task_asks_when_its_history_does_not_add_up_is_never_taken_for_nothing(team, read, ask):
+    broken, fine = team.task("Its history names another task"), team.task("Another task")
+    getattr(team, ask)(broken)
+    assert len(read()["waiting"]) == 1
+    # a later event of the task names the other task's assignment
+    team.conn.execute("UPDATE events SET assignment_id=? WHERE event_id=(SELECT event_id FROM events WHERE kind='task'"
+                      " AND work_item_id=? ORDER BY ingest_seq LIMIT 1)", (fine.assignment_id, broken.task_id))
+    assert read() == {"waiting": [], "more": False, "unread": ["example"], "limit": 100}
+
+
+@pytest.mark.parametrize("ask", ["raise_", "ask"])
+def test_an_ended_task_waits_for_nobody_whatever_its_history_says(team, read, ask):
+    task = team.task("Written by a version nobody knows")
+    getattr(team, ask)(task)
+    written_by = lambda emitter: team.conn.execute(  # noqa: E731
+        "UPDATE work_items SET emitter=? WHERE work_item_id=?", (emitter, task.task_id))
+    written_by("claudlobby.tasks.v9")
+    assert read()["unread"] == ["example"]
+    written_by(TASK_EMITTER)
+    tasks.withdraw(team.lead, str(uuid4()), task.task_id, reason="Not needed.")
+    written_by("claudlobby.tasks.v9")
+    assert read() == {"waiting": [], "more": False, "unread": [], "limit": 100}
 
 
 def test_without_the_computers_own_id_no_team_reads_as_clear(team, read):
@@ -170,13 +185,34 @@ def test_without_the_computers_own_id_no_team_reads_as_clear(team, read):
     assert titles(data) == [("question", "List the hours")] and data["unread"] == ["another", "example"]
 
 
-def test_a_long_list_keeps_the_oldest_and_says_there_are_more(team, read, monkeypatch):
+@pytest.mark.parametrize("ask", ["raise_", "ask"])
+def test_a_long_list_keeps_the_oldest_and_says_there_are_more(team, read, monkeypatch, ask):
     monkeypatch.setattr(view, "_WAITING_LIMIT", 2)
-    for number in range(3):
-        team.raise_(team.task(f"Question {number}"))
+    for number in range(4):
+        getattr(team, ask)(team.task(f"Page {number}"))
     data = read()
-    assert [row["task_title"] for row in data["waiting"]] == ["Question 0", "Question 1"]
+    assert [row["task_title"] for row in data["waiting"]] == ["Page 0", "Page 1"]
     assert (data["more"], data["limit"], data["unread"]) == (True, 2, [])
+
+
+def test_requests_nobody_can_approve_do_not_push_out_an_older_one(team, read, monkeypatch):
+    monkeypatch.setattr(view, "_WAITING_LIMIT", 2)
+    team.ask(team.task("Add the prices"))
+    for number in range(3):
+        given_up = team.task(f"Given up {number}")
+        team.ask(given_up)
+        tasks.withdraw(team.lead, str(uuid4()), given_up.task_id, reason="Not needed.")
+    data = read()
+    assert titles(data) == [("merge", "Add the prices")] and (data["more"], data["unread"]) == (False, [])
+
+
+def test_the_order_is_by_the_moment_and_not_by_how_a_time_is_written(team, read):
+    for title, written in (("Second", "2026-12-11T23:30:00+00:00"), ("First", "2026-12-12T01:00:00+02:00"),
+                           ("Third", "2026-12-11T23:45:00Z")):
+        team.raise_(team.task(title))
+        team.conn.execute("UPDATE events SET occurred_at=? WHERE event='escalated' AND ingest_seq="
+                          "(SELECT max(ingest_seq) FROM events WHERE event='escalated')", (written,))
+    assert [row["task_title"] for row in read()["waiting"]] == ["First", "Second", "Third"]
 
 
 def test_a_team_with_nothing_to_ask_costs_no_task_read(team, read, monkeypatch):
