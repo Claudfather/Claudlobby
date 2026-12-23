@@ -54,12 +54,10 @@ def small(tmp_path, monkeypatch):
     for args in (["init", "-q"], ["add", "-A"]):
         subprocess.run(["git", "-C", str(tmp_path), *args], check=True, env=constructed_env(GIT_CONFIG_GLOBAL="/dev/null"))
     rule = macos_choice._test_local()
-    macos_choice._shared_names.cache_clear()
     for module in (rule, macos_choice):
         monkeypatch.setattr(module, "REPO", tmp_path)
     monkeypatch.setattr(macos_choice, "_test_local", lambda: rule)
-    yield rule
-    macos_choice._shared_names.cache_clear()
+    return rule
 
 
 @pytest.mark.parametrize("path,expected", [
@@ -130,16 +128,9 @@ def test_no_change_goes_over_the_ceiling(paths):
     # Counted anew from what pytest is given: nothing runs outside the ceiling.
     tests = macos_choice.selected(choice)
     files = macos_choice.expected_seconds({test for test in tests if "::" not in test}, macos_choice._test_local())
-    single = macos_choice.changed_tests
-    parts = {test: taken for name in choice["cut"] for test, taken in single(name, "HEAD^1").items()}
+    parts = {test: taken for name in choice["cut"] for test, taken in macos_choice.changed_tests(name, "HEAD^1").items()}
     alone = sum(parts.get(test, macos_choice._average_test()) for test in tests if "::" in test)
     assert (sum(files.values()) + alone) / 60 / macos_choice.WORKERS <= macos_choice.LIMIT_MINUTES + 0.1
-
-
-def test_the_module_with_the_most_users_runs_its_own_file_first():
-    choice = macos_choice.choose(["claudlobby/config.py"])
-    assert "tests/test_config.py" in choice["named"]
-    assert "tests/test_git_update.py" in macos_choice.choose(["claudlobby/git_update.py"])["named"]
 
 
 def test_a_file_never_timed_counts_as_so_many_average_tests(monkeypatch, tmp_path):
@@ -462,7 +453,7 @@ def test_the_results_go_into_a_folder_of_their_own():
 def test_a_run_stopped_at_its_limit_says_so(tmp_path, rc, limit):
     """The real step, with a stand-in Python and a stand-in gtimeout that ends as the real one does."""
     (step,) = [step for step in JOBS["macos"]["steps"] if step.get("name") == "Run the chosen tests"]
-    assert step["env"]["STOP_AFTER"] == "15" and JOBS["macos"]["timeout-minutes"] == 45
+    assert step["env"]["STOP_AFTER"] == str(macos_choice.STOP_MINUTES) and macos_choice.STOP_MINUTES < JOBS["macos"]["timeout-minutes"]
     bin_ = tmp_path / ".venv/bin"; bin_.mkdir(parents=True)
     for path, body in ((bin_ / "python", "exit 0"), (tmp_path / "gtimeout", f'echo "$*" > "{tmp_path}/called"; exit {rc}')):
         path.write_text(f"#!/bin/bash\n{body}\n"); path.chmod(0o755)

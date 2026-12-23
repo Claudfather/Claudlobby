@@ -11,7 +11,7 @@ order, until LIMIT_MINUTES are full:
 4. for a changed file without a test file of exactly its name, and for a shell script, the test
    files that use it: they import it or give its file name. Failing that, those with its name anywhere.
 
-Within each step the shortest go first. The log names what is left to the nightly. No harness test
+Within each step the shortest go first, and one that does not fit is passed over. The log names what is left to the nightly. No harness test
 runs here: none has a recorded time, and the canary's take 50 minutes.
 
     python3 tests/macos_choice.py choose          the job `choose`: what to run
@@ -24,6 +24,7 @@ Standard library only: all three run with the runner's own python3.
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from fnmatch import fnmatchcase
 import functools
 import importlib.util
@@ -39,6 +40,8 @@ sys.path.insert(0, str(REPO))
 from tests import ci_shards  # noqa: E402
 
 LIMIT_MINUTES = 6  # by the recorded times, which are Linux's: up to 10 on a Mac (2026-12-23)
+STOP_MINUTES = 15  # macos-changes.yml stops the tests then: some took longer than their recorded times
+EXACT, PREFIX, USES = range(3)  # why a test file runs for a changed file, in the order they go in
 LANE = "supported (macos-latest, py3.11)"  # the whole macOS suite's gate, and its skip ceiling
 WORKERS = 3  # one per core of GitHub's macOS runner, as macos-changes.yml starts them
 # A change to these alone starts no macOS job, nor does one to a text at the top of the
@@ -123,13 +126,17 @@ def _text(name):
     return (REPO / name).read_text(encoding="utf-8")
 
 
-def _times():
-    return json.loads(_text(".test_durations"))
+@functools.cache
+def _times(repo):
+    """The recorded seconds of each test, its cases together, and those of an average case."""
+    cases, tests = json.loads((repo / ".test_durations").read_text(encoding="utf-8")), Counter()
+    for node, taken in cases.items():
+        tests[node.split("[")[0]] += taken
+    return tests, sum(cases.values()) / len(cases)
 
 
 def _average_test():
-    times = _times().values()
-    return sum(times) / len(times)
+    return _times(REPO)[1]
 
 
 def _tests_in(source):
@@ -155,12 +162,9 @@ def _before(name, base):
 
 def changed_tests(name, base):
     """The tests of this file whose own code the change touched, each with its seconds."""
-    old, seconds = _tests_in(_before(name, base)), {}
-    for node, taken in _times().items():
-        node = node.split("[")[0]
-        seconds[node] = seconds.get(node, 0) + taken
+    old, (seconds, average) = _tests_in(_before(name, base)), _times(REPO)
     changed = [f"{name}::{test}" for test, code in _tests_in(_text(name)).items() if old.get(test) != code]
-    return {test: seconds.get(test, _average_test()) for test in changed}
+    return {test: seconds.get(test, average) for test in changed}
 
 
 def _word(name):
@@ -170,9 +174,10 @@ def _word(name):
 
 
 def own_test_files(path, names):
-    """The test files that belong to a file by their name, and whether each has exactly its name."""
+    """The test files that belong to a file by their name: EXACT or PREFIX for each."""
     stem = f"test_{_word(path)}"
-    return {name: Path(name).stem == stem for name in names if f"{Path(name).stem}_".startswith(f"{stem}_")}
+    return {name: EXACT if Path(name).stem == stem else PREFIX
+            for name in names if f"{Path(name).stem}_".startswith(f"{stem}_")}
 
 
 def _uses(path):
@@ -186,14 +191,14 @@ def _uses(path):
             ways.append(rf"from {re.escape(package)} import (?:\([^)]*|[^\n(]*)\b{re.escape(last)}\b")
     else:
         # A name that many folders have says nothing without its folder.
-        ways = [re.escape("/".join(file.parts[-2:]) if file.name in _shared_names() else file.name)]
+        ways = [re.escape("/".join(file.parts[-2:]) if file.name in _shared_names(REPO) else file.name)]
     return re.compile(r"(?<![\w.-])(?:%s)(?!\w)" % "|".join(ways))
 
 
 @functools.cache
-def _shared_names():
-    names = [Path(name).name for name in os.fsdecode(_git("ls-files", "-z")).split("\0") if name]
-    return {name for name in names if names.count(name) > 1}
+def _shared_names(_repo):
+    names = Counter(Path(name).name for name in os.fsdecode(_git("ls-files", "-z")).split("\0") if name)
+    return {name for name, count in names.items() if count > 1}
 
 
 def candidates(paths, rule):
@@ -205,16 +210,15 @@ def candidates(paths, rule):
     for path in paths:
         if docs_only([path]):
             continue
-        if rule._is_test_file(path):  # others may import helpers from it
-            step.update({name: 2 for name, text in texts.items() if name not in step and _uses(path).search(text)})
-            continue
-        found = {name: 0 if exact else 1 for name, exact in own_test_files(path, texts).items()}
-        if rule._called(path) not in rule.COMMON_NAMES and (0 not in found.values() or path.endswith(".sh")):
-            pattern = _uses(path)
-            found = {**{name: 2 for name, text in texts.items() if pattern.search(text)}, **found}
-        found = found or dict.fromkeys(rule.related_test_files([path]), 2)
-        if not found:
-            untested.append(path)
+        is_test, common = rule._is_test_file(path), rule._called(path) in rule.COMMON_NAMES
+        found = {} if is_test else own_test_files(path, texts)
+        if not common and (EXACT not in found.values() or path.endswith(".sh")):
+            pattern = _uses(path)  # of a test file too: others import helpers from it
+            found = {name: USES for name, text in texts.items() if pattern.search(text)} | found
+        if not is_test:
+            found = found or dict.fromkeys(rule.related_test_files([path]), USES)
+            if not found:
+                untested.append(path)
         for name, at in found.items():
             step[name] = min(at, step.get(name, at))
     return step, untested
@@ -234,25 +238,22 @@ def choose(paths, base="HEAD^1"):
     alone = expected_seconds({test for test in MAC_ONLY if "::" not in test}, rule)
     left = LIMIT_MINUTES * 60 * WORKERS - sum(alone.get(test, _average_test()) for test in MAC_ONLY)
 
-    def fitting(times, order):
+    def fitting(names, times):
+        """(those of them that fit into what is left, those that do not)"""
         nonlocal left
-        fit = []
-        for name in sorted(times, key=order):
-            if times[name] <= left:
-                fit.append(name)
-                left -= times[name]
-        return fit
+        fit, not_fit = [], []
+        for name in sorted(names, key=lambda n: (step.get(n, EXACT), times[n], n)):
+            (fit if times[name] <= left else not_fit).append(name)
+            left -= times[name] if times[name] <= left else 0
+        return sorted(fit), sorted(not_fit)
 
-    whole = fitting({name: seconds[name] for name in changed}, lambda n: (seconds[n], n))
-    part = {}
-    for name in changed:
-        if name not in whole:
-            part.update(changed_tests(name, base))
-    parts = fitting(part, lambda n: (part[n], n))
-    others = fitting({name: seconds[name] for name in named}, lambda n: (step[n], seconds[n], n))
-    return {"run": True, "changed": whole, "parts": parts, "named": sorted(others), "tests": tests,
-            "cut": [name for name in changed if name not in whole], "parts_left": sorted(part.keys() - set(parts)),
-            "dropped": sorted(named - set(others)), "untested": untested, "untimed": untimed,
+    step = {name: at for name, at in step.items() if name in named}
+    whole, cut = fitting(changed, seconds)
+    times = {test: taken for name in cut for test, taken in changed_tests(name, base).items()}
+    parts, parts_left = fitting(times, times)
+    others, dropped = fitting(named, seconds)
+    return {"run": True, "changed": whole, "cut": cut, "parts": parts, "parts_left": parts_left, "named": others,
+            "dropped": dropped, "tests": tests, "untested": untested, "untimed": untimed,
             "harness": [name for name in changed if has_harness_tests(name)],
             "minutes": round(LIMIT_MINUTES - left / 60 / WORKERS, 1)}
 

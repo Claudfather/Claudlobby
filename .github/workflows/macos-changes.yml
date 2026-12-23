@@ -116,7 +116,7 @@ jobs:
       - name: Run the chosen tests
         env:
           CLAUDLOBBY_CI_NATIVE_SMOKE: '1'
-          STOP_AFTER: "15" # The choice is made for 10. This is for tests that take longer than their recorded times.
+          STOP_AFTER: "15" # STOP_MINUTES in tests/macos_choice.py
         run: |
           out="macos-results/suite/part-shard-1"; mkdir -p "$out"
           test_scratch="$(mktemp -d)"
