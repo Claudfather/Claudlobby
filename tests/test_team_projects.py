@@ -282,6 +282,7 @@ class Plan:
         monkeypatch.setattr(git_update, "read_update", lambda installation: {"phase": "quiesce"} if "busy" in self.refuse else None)
         monkeypatch.setattr(team_start, "team_state", lambda access, installation: {
             "state": "goal_unsent" if "goal_unsent" in self.refuse else "running"})
+        monkeypatch.setattr(team_start, "finish_waits", lambda access, installation, state: state["state"] == "goal_unsent")
 
         def preview(package, fleet, op, name, *, origin=None):
             self.calls.append(("preview", op, name, origin))
@@ -916,6 +917,22 @@ def test_a_team_waiting_for_its_goal_refuses_goal_unsent(tmp_path, monkeypatch):
     before = read_update(computer.case.installation)
     _refused(computer, "new_project", "notes", "goal_unsent")
     assert read_update(computer.case.installation) == before and not (computer.projects / "notes.git").exists()
+
+
+@pytest.mark.parametrize("changed", ["owner_revision", "binding_snapshot"])
+def test_a_project_change_does_not_wait_for_a_start_of_another_owner_or_link(tmp_path, monkeypatch, changed):  # noqa: F811
+    """No finish can send that start's goal any more, so waiting for it would never end: a real change is made."""
+    from tests.test_team_run import _goal_unsent, _linux
+    from tests.test_team_start import Started, _edit_row
+    computer = Started(tmp_path, monkeypatch)
+    _linux(monkeypatch)
+    request_id = _goal_unsent(computer)
+    computer.case.native.package = computer.case.package(computer.computer.revision)
+    _refused(computer, "new_project", "notes", "goal_unsent")
+    _edit_row(computer, request_id, **{changed: 99 if changed == "owner_revision" else "other"})
+    assert computer.team() == {"state": "goal_unsent", "request_id": request_id}
+    assert _project(computer, "new_project", "notes")["state"] == "projects_changing"
+    assert computer.card.sent == []
 
 
 def test_a_team_started_with_no_goal_and_not_finished_refuses_goal_unsent(tmp_path, monkeypatch):  # noqa: F811
