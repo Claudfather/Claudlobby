@@ -1158,6 +1158,7 @@ usage_limit_tick() {
         && mv "$tmp" "$BOT_DIR/data/.limit"
     grace="${KEEPALIVE_LIMIT_RESUME_GRACE_S:-120}"
     case "$grace" in ''|*[!0-9]*) grace=120 ;; esac
+    grace=$((10#$grace))
     if [ "$reset" = "-" ]; then
         plan="no reset time it can read, so no resume: an operator sends a prompt once the limit has reset"
     else

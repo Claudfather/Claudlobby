@@ -4837,9 +4837,9 @@ marker_age_within() {
     [ "$(( now_epoch - m_epoch ))" -le "$max_age" ]
 }
 
-# keepalive re-stamps data/.held and data/.limit on every tick (one a minute)
-# that still sees that state, so a marker older than five ticks means it stopped
-# seeing it (#2070, #2854).
+# keepalive re-stamps data/.held, data/.limit and data/.unknown on every tick
+# (one a minute) that still sees that state, so a marker older than five ticks
+# means it stopped seeing it (#2070, #2854).
 _HELD_FRESH_S=300
 
 # bot_is_usage_limited <bot_dir> -- rc 0 while a usage limit holds this bot, with
@@ -4859,6 +4859,7 @@ bot_is_usage_limited() {
     case "$reset" in ''|*[!0-9]*) return 1 ;; esac
     grace=$(bot_conf_get "$1" KEEPALIVE_LIMIT_RESUME_GRACE_S 120)
     case "$grace" in ''|*[!0-9]*) grace=120 ;; esac
+    grace=$((10#$grace))
     USAGE_LIMIT_UNTIL=$(( reset + 60 + grace ))
     [ "$(date +%s)" -lt "$USAGE_LIMIT_UNTIL" ]
 }

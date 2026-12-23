@@ -1182,7 +1182,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
                 case "$_l_grace" in ''|*[!0-9]*) _l_grace=120 ;; esac
                 _l_slack=$(bot_conf_get "$bot_dir" OBSERVABILITY_USAGE_LIMIT_SLACK_S 300)
                 case "$_l_slack" in ''|*[!0-9]*) _l_slack=300 ;; esac
-                _l_due=$(( _l_reset + 60 + _l_grace + _l_slack ))
+                _l_due=$(( _l_reset + 60 + 10#$_l_grace + 10#$_l_slack ))
                 ;;
         esac
         if [ "$now_epoch" -ge "$_l_due" ]; then

@@ -15,6 +15,8 @@ import json
 import os
 import time
 
+import pytest
+
 from tests.test_fleet_pulse_events_plane import (
     _pulse,
     _pulse_lib,
@@ -87,6 +89,49 @@ def test_a_bot_held_past_its_reset_pages_usage_limit_held_not_activity_stuck(
     # Both bots have gone two hours without a tool call, past the 1800 s
     # threshold: without the limit both would read activity_stuck.
     assert [a for a, _d in _events(root, "activity_stuck")] == []
+
+
+@needs_tmux
+@pytest.mark.parametrize(
+    "value,reset_ago,w1_pages", [("0120", 150, False), ("090", 170, True)]
+)
+@pytest.mark.parametrize(
+    "key,other",
+    [
+        ("KEEPALIVE_LIMIT_RESUME_GRACE_S", "OBSERVABILITY_USAGE_LIMIT_SLACK_S"),
+        ("OBSERVABILITY_USAGE_LIMIT_SLACK_S", "KEEPALIVE_LIMIT_RESUME_GRACE_S"),
+    ],
+    ids=["grace", "slack"],
+)
+def test_a_leading_zero_in_a_wait_after_the_reset_is_read_in_base_10(
+    tmp_path, key, other, value, reset_ago, w1_pages, *, scratch_plane_env
+):
+    """With the other wait at 0, w1 is due 60 s plus this one after the reset. w2 is long
+    past due and is judged after w1, so its page shows the sweep got there."""
+    root, paths = _two_dead_bots(tmp_path)
+    now = int(time.time())
+    w1 = paths.runtime_bots / "w1"
+    with (w1 / "bot.conf").open("a") as conf:
+        conf.write(f"{key}={value}\n{other}=0\n")
+    for bot, ago in ((w1, reset_ago), (paths.runtime_bots / "w2", 1200)):
+        _held(
+            bot,
+            first=now - 3600,
+            reset=now - ago,
+            text="10:50pm (America/New_York)",
+            tool_call=now - 7200,
+        )
+    libdir = _pulse_lib(tmp_path, tmp_path / "pages")
+    r = _pulse(root, libdir, scratch_plane_env=scratch_plane_env)
+    assert r.returncode == 0, r.stderr
+    deadline = time.monotonic() + 30
+    paged = []
+    while time.monotonic() < deadline and "w2" not in paged:
+        paged = [
+            alias.rsplit("/", 1)[-1] for alias, _d in _events(root, "usage_limit_held")
+        ]
+        time.sleep(0.25)
+    assert paged == (["w1", "w2"] if w1_pages else ["w2"])
 
 
 @needs_tmux
