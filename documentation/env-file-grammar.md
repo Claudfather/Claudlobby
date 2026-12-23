@@ -93,7 +93,8 @@ so to them a row inside a longer value is a line of its own.
 A line you write by hand can also stop the bot's shell before it gets to a key below it. Before a key
 is saved, `connector keys set` asks `bash -n` whether it does. That finds a quote, an `if` or a brace
 with no end. It does not find a `return`, or what stops only zsh, the shell of a Mac, such as
-`SHARE=~no-such-user`.
+`SHARE=~no-such-user`. So once the key is saved, the command does not go by the files: it looks at what each
+running bot has.
 
 ## Keys that are files
 

@@ -14,7 +14,7 @@ from claudlobby import directory_observations as directory, stop_record
 from claudlobby.active_config import load_active_context
 from claudlobby.paths import Paths
 from claudlobby.plane.db import db_file
-from claudlobby.supervision_inventory import Adapter
+from claudlobby.supervision_inventory import Adapter, InventoryError
 from tests.fixtures.current_runtime import current_runtime, tmp_path  # noqa: F401
 from tests.test_status import _land_heartbeats
 
@@ -108,12 +108,26 @@ def test_direct_session_observations_survive_missing_plane_and_keep_orphans(publ
     selected.check.assert_called_once_with()
 
 
-def test_a_key_change_takes_each_bots_session_from_these_rows(published, monkeypatch):
+def test_a_key_change_gets_every_teams_sessions_and_asks_for_their_processes_each_time(published, monkeypatch):
     from claudlobby import connector_changes
 
     root, selected, _ = published
+    asked = []
     monkeypatch.setattr("claudlobby.directory.published_directory", lambda *_a: selected)
-    assert connector_changes._sessions(root, "example") == {"manager": "ready", "worker": "absent"}
+    monkeypatch.setattr(connector_changes, "_LOOK_S", directory.LOCAL_SECONDS)
+    monkeypatch.setattr(Adapter, "session_process", lambda _self, *of: asked.append(of) or 100 + len(asked))
+    contexts, sessions = connector_changes._sessions(root)
+    assert contexts == selected.contexts
+    assert {who: session for who, (session, _) in sessions.items()} == {
+        ("example", "manager"): "ready", ("example", "worker"): "absent"}
+    process = sessions["example", "manager"][1]
+    assert process() + 1 == process()
+    assert asked[-1][:2] == (selected.contexts[0].paths.bot_runtime("manager"), "com.example.manager")
+    # One that cannot be asked is not known, and what cannot be read at all has seen nothing.
+    monkeypatch.setattr(Adapter, "session_process", Mock(side_effect=InventoryError("made up")))
+    assert process() == 0
+    selected.check.side_effect = ValueError("generation changed")
+    assert connector_changes._sessions(root) == ((), {})
 
 
 def test_stopped_socket_needs_quiet_proof_and_changed_generation_refuses(published):

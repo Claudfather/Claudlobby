@@ -870,7 +870,7 @@ def test_a_saved_key_reaches_a_bot_through_every_level(tmp_path, shell):
 @pytest.mark.parametrize("shell", [shell for shell in SHELLS if shell != "dash"])
 def test_a_line_that_stops_the_shell_leaves_a_key_below_it_to_a_less_specific_level(tmp_path, shell):
     """Why ``connector keys set`` names such a line only when another level has the key too
-    (``connector_changes._refuse_unread``). start-bot.sh exports what its own reader takes, row by row,
+    (``connector_changes._unread``). start-bot.sh exports what its own reader takes, row by row,
     past the line. The session's shell then reads each level again and stops at it, so the last word is
     the less specific level's where that has the name, and otherwise the first reading stands."""
     home, root = tmp_path / "home", tmp_path / "root"

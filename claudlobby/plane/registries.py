@@ -468,8 +468,8 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "key_unverified_reminded": "notice",
     # A key was saved or removed through claudlobby (connector_changes, #3401):
     # which key, at which level, what was done and through what, never the
-    # value or anything about it. Kept for good: a session that began before
-    # the newest of these runs with an older key.
+    # value or anything about it. Kept for good, as the record of when each
+    # key changed.
     "key_changed": "notice",
 }
 

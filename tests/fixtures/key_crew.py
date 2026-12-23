@@ -1,7 +1,7 @@
 """A fleet whose keys `connector keys` can change (#3401): real level files, the real level resolver
 and a real Plane under one temporary folder, with the fake provider of ``fake_provider`` in place of
-the real ones. Replaced: the applied configuration's scope, what is seen of the native sessions, the
-restart, and the carriers of messages. Every key is made up.
+the real ones. Replaced: the applied configuration's scope, the native sessions with what each one's
+Claude has, the restart, and the carriers of messages. Every key is made up.
 
 Run as a program, it runs one command line in this process, so a test can hold its terminal.
 """
@@ -10,10 +10,11 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from functools import partial
+from itertools import count
 import json
 import os
 from pathlib import Path
-import shlex
+import subprocess
 import sys
 import time
 from types import SimpleNamespace
@@ -21,6 +22,7 @@ from uuid import uuid4
 
 from claudlobby import bot_operations, key_checks, stop_request
 from claudlobby.config import FleetConfig
+from claudlobby.dotenv import key_line, read
 from claudlobby.paths import Paths
 from tests.fixtures.fake_provider import bot, decl, endpoints, table
 from tests.package_fixtures import source_package
@@ -29,10 +31,12 @@ FLEET = "crew"
 KEY = "LINEAR_API_KEY"
 OLD_KEY = "lin-made-up-old-key-0001"
 NEW_KEY = "lin-made-up-new-key-7q9z"
+BEFORE = f"# keys\nOTHER=kept  # a comment\n{key_line(KEY, OLD_KEY)}\nLAST=1\n"
 
 
 class Crew:
-    """``lead``, ``writer`` and ``tester``; the last two use a Linear key."""
+    """``lead``, ``writer`` and ``tester``; the last two use a Linear key. All three run, with what their files say:
+    a session gets its fleet's whole file, so ``lead`` has that key too."""
 
     def __init__(self, folder: Path, base: str, patch, env):
         self.root, self.home = folder / "root", folder / "home"
@@ -45,7 +49,11 @@ class Crew:
         for name in self.needs:
             (self.paths.bot_runtime(name) / "data").mkdir(parents=True, exist_ok=True)
             (self.paths.bot_runtime(name) / "bot.conf").write_text(f"TMUX_SOCKET=t-{name}\n")
-        self.sessions = {name: "ready" for name in self.needs}
+        self.contexts = [SimpleNamespace(paths=self.paths, fleet=self.fleet)]
+        self.sessions: dict[tuple[str, str], str] = {}     # as `bot list` has them
+        self.process: dict[tuple[str, str], int] = {}      # the one in each session's pane
+        self.variables: dict[int, dict[str, str]] = {}     # what each of those has; none for one that cannot be read
+        self._next, self.shell = count(100), None          # a shell to read the files, or None for what they plainly say
         self.restarts: list[str] = []
         self.slow_restart = folder / "slow-restart"
         self.refuses: dict[str, Exception] = {}
@@ -54,28 +62,54 @@ class Crew:
         provider = SimpleNamespace(base=base)
         patch("claudlobby.credentials.declared_by_bot", lambda name, *_a, **_k: list(self.needs[name]))
         patch("claudlobby.connector_changes.resolve_operation_scope",
-              lambda **_k: (SimpleNamespace(paths=self.paths, fleet=self.fleet), None))
+              lambda **_k: (self.contexts[0], None))
         patch("claudlobby.connector_changes.plan_fleet", partial(
             key_checks.plan_fleet, endpoints=endpoints(provider), table=table(provider), gh=None))
-        patch("claudlobby.connector_changes._sessions", lambda *_a: dict(self.sessions))
+        patch("claudlobby.connector_changes._sessions", lambda *_a: (tuple(self.contexts), {
+            who: (session, partial(self.process.get, who)) for who, session in self.sessions.items()}))
+        patch("claudlobby.session_environment.read", lambda process: self.variables.get(process))
         patch("claudlobby.bot_operations.set_bot_running", self._restart)
         patch("claudlobby.key_problems._deliver", lambda _c, name, text: self.told.append((name, text)) or name)
         patch("claudlobby.key_problems._notify", lambda _c, _f, event, text: self.told.append((event, text)) or event)
         patch("claudlobby.commands.operator_context.require_operator_context", lambda *_a, **_k: None)
         patch("claudlobby.context.get_resources", lambda: self.paths.package)
+        if not self.level.exists():
+            self.level.write_text(BEFORE)
+        for name in self.needs:
+            self.started(name, **read(folder / "began-with"))
 
-    def started(self, name: str, seconds_ago: float = 0) -> None:
-        """The files start-bot.sh leaves for a session that began then, with the level files there are now."""
-        if not seconds_ago:
-            time.sleep(0.02)  # a real start takes longer; here a file's time could be the same tick as the change's
-        folder, at = self.paths.bot_runtime(name), time.time() - seconds_ago
-        levels = [path for path in (self.home / ".env", self.root / ".env", self.level, folder / ".env") if path.is_file()]
-        told = "".join(f". {shlex.quote(str(path))}\n" for path in (*levels, folder / "bot.conf"))
-        for path, text, when in ((folder / ".tmux-env", told, at),
-                                 (folder / "data/.spawn", "", at + 0.01 if seconds_ago else None)):
-            path.write_text(text)
-            if when is not None:
-                os.utime(path, (when, when))
+    def started(self, name: str, team: str = FLEET, **has: str) -> None:
+        """The bot's session began, with what its files gave it. ``has`` is what it has besides, or instead."""
+        context = next(one for one in self.contexts if one.fleet.name == team)
+        folder, bot = context.paths.bot_runtime(name), context.fleet.bots[name]
+        files = [path for path in (self.home / ".env", self.root / ".env", context.paths.fleet_config_dir / ".env",
+                                   folder / ".env", folder / "bot.conf") if path.is_file()]
+        if self.shell:
+            script = "".join(f". '{path}'\n" for path in files)
+            out = subprocess.run([self.shell, "-c", f"set -a\n{script}env -0"], capture_output=True, text=True, check=True,
+                                 stdin=subprocess.DEVNULL, env={"PATH": os.environ["PATH"], "HOME": str(self.home)}).stdout
+            gave = dict(one.split("=", 1) for one in out.split("\0") if one)
+        else:
+            gave = {one: text for path in files for one, text in read(path).items()}
+        if bot.telegram.token_env and gave.get(bot.telegram.token_env):
+            gave["TELEGRAM_BOT_TOKEN"] = gave[bot.telegram.token_env]
+        self.sessions[team, name], self.process[team, name] = "ready", next(self._next)
+        self.variables[self.process[team, name]] = {**gave, **has}
+
+    def down(self, name: str) -> None:
+        self.sessions[FLEET, name] = "absent"
+        self.process.pop((FLEET, name), None)
+
+    def unseen(self, name: str, team: str = FLEET) -> None:
+        """Its session runs, and what it has cannot be read, as before its shell has become Claude."""
+        self.variables.pop(self.process[team, name])
+
+    def another_team(self, name: str, **settings) -> None:
+        """A second team of this installation, with one bot that uses no key by the name that is changed."""
+        paths = Paths(root=self.root, fleet_dir=self.root / "local/others", package=self.paths.package)
+        fleet = FleetConfig(name="others", manager=name, service_prefix="o", bots={name: bot(name, **settings)})
+        paths.bot_runtime(name).mkdir(parents=True)
+        self.contexts.append(SimpleNamespace(paths=paths, fleet=fleet))
 
     def stop(self, name: str) -> None:
         """`bot stop`, which waits for the bot's step to end."""
@@ -86,14 +120,14 @@ class Crew:
         assert stop_request.cancel(self.root, f"t-{name}", by="operator")[0] == "cancelled"
 
     def has_stopped(self, name: str) -> None:
-        self.sessions[name] = "absent"
+        self.down(name)
         stop_request.withdraw(self.root, f"t-{name}")
 
     def _restart(self, *, root, fleet, bot, running, restart):
         assert (root, fleet, running, restart) == (self.root, FLEET, True, True)
         bot_operations._give_way(root, f"t-{bot}", bot)
         self.restarts.append(bot)
-        if self.slow_restart.exists():
+        if self.slow_restart.exists() and len(self.restarts) == 1:
             time.sleep(1)  # as a real one takes: something can happen meanwhile
         if bot in self.refuses:
             raise self.refuses[bot]

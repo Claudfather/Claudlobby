@@ -87,7 +87,7 @@ def fake():
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)  # how soon it sees that it is to stop
     thread.start()
     state.base = f"http://127.0.0.1:{server.server_address[1]}"
     # GitHub's status page reads operational unless a case says otherwise.

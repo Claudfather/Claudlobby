@@ -11,7 +11,6 @@ from __future__ import annotations
 from contextlib import contextmanager, suppress
 import io
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -37,11 +36,11 @@ from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
 from claudlobby.plane.retention import PRUNABLE_SYSTEM_EVENTS
 from tests.conftest import constructed_env
 from tests.fixtures.fake_provider import bot, decl, fake  # noqa: F401 - a fixture
-from tests.fixtures.key_crew import FLEET, KEY, NEW_KEY, OLD_KEY, Crew, scripted
+from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY, Crew, scripted
 from tests.plane_fixtures import plane_root, ro
 
 REPO = Path(__file__).resolve().parents[1]
-BEFORE = f"# keys\nOTHER=kept  # a comment\n{key_line(KEY, OLD_KEY)}\nLAST=1\n"
+CAN_GO = "You can delete it at its provider"
 
 
 @pytest.fixture
@@ -50,9 +49,6 @@ def crew(tmp_path, fake, monkeypatch):  # noqa: F811
         monkeypatch.delenv(name, raising=False)
     plane_root(tmp_path, initialize=True)
     made = Crew(tmp_path, fake.base, monkeypatch.setattr, monkeypatch.setenv)
-    made.level.write_text(BEFORE)
-    for name in ("writer", "tester"):
-        made.started(name, seconds_ago=3600)
     fake.on("GET", "/linear/viewer", fn=lambda req: (
         (200, {}, {"ok": True}) if req.headers["authorization"] in (NEW_KEY, OLD_KEY) else (401, {}, {"error": "no"})))
     return made
@@ -84,6 +80,10 @@ def _samples(crew) -> int:
         return conn.execute("SELECT count(*) FROM metric_samples").fetchone()[0]
 
 
+def _line(out: str, bot: str) -> str:
+    return next(line for line in out.splitlines() if line.startswith(f"  {bot} "))
+
+
 def _problem(crew, key=KEY, bots=("writer", "tester")) -> None:
     """An open problem, as an hourly run leaves it."""
     rows = [KeyResult(name, key, "linear", "fleet", "rejected", "HTTP 401") for name in bots]
@@ -106,10 +106,9 @@ def test_a_key_is_replaced_and_one_of_its_two_bots_restarted(crew, set_key, fake
     assert "works" in summary and "writer" in summary and "tester" in summary and "lead" not in summary
     assert crew.restarts == ["writer"]
     # The end names the bot that runs the new key, and the other with the command that restarts it.
-    of = {line.split()[0]: line for line in out.splitlines() if line.startswith("  ")}
-    assert "new key" in of["writer"] and "bot restart" not in of["writer"]
-    assert "old key" in of["tester"] and of["tester"].endswith("claudlobby --fleet crew bot restart tester")
-    assert "Keep the old key valid" in out and "tester" in out.splitlines()[-1]
+    assert _line(out, "writer") == "  writer was restarted and runs with the new key."
+    assert "old key" in _line(out, "tester") and _line(out, "tester").endswith("claudlobby --fleet crew bot restart tester")
+    assert out.splitlines()[-1] == "Keep the old key valid at its provider: tester runs with it."
     # One request in all: both bots' test, asked once, before the save, and nothing asked again after it.
     assert fake.count("/linear/viewer") == 1
     assert _events(crew, "key_changed") == [
@@ -123,7 +122,11 @@ def test_a_key_is_replaced_and_one_of_its_two_bots_restarted(crew, set_key, fake
 def test_when_every_bot_restarted_the_old_key_can_go(set_key, crew):
     status, out, _shown = set_key(NEW_KEY, "yes", "yes")
     assert status == 0 and crew.restarts == ["tester", "writer"]
-    assert "No bot of crew that uses LINEAR_API_KEY runs with the old key any more" in out and "bot restart" not in out
+    assert out.splitlines()[-1] == (
+        "No bot that uses it still runs with the old key, and no file they start from has it. You can delete it at its "
+        "provider, unless something else uses it. lead still has it too, until its next start, though nothing in its setup "
+        "uses it.")
+    assert "bot restart" not in out
 
 
 @pytest.mark.parametrize("answer", ["", "no", "n", "maybe"])
@@ -178,40 +181,33 @@ def test_a_key_files_path_that_a_bot_could_not_follow_is_asked_for_again(crew, s
 # --- the value that is saved already ------------------------------------------
 
 
-def test_the_value_already_saved_is_not_a_change_and_shows_which_bots_began_before_it(crew, set_key):
-    """Both bots began before the file was last changed: with this key or an earlier one, nobody can tell."""
+def test_the_value_already_saved_is_not_a_change_and_shows_which_bots_run_with_another(crew, set_key):
+    for name in ("writer", "tester"):
+        crew.started(name, **{KEY: "lin-made-up-earlier-key"})
     status, out, shown = set_key(OLD_KEY, "tester")
     assert status == 0 and "nothing was saved" in out and "Save it?" not in shown and "in place of" not in shown
     assert crew.level.read_text() == BEFORE and not _events(crew, "key_changed") and crew.restarts == ["tester"]
-    assert "Restart tester and writer now?" in shown and "runs with this key" in _line(out, "tester")
-    assert "may still run with an earlier key" in _line(out, "writer") and "bot restart writer" in _line(out, "writer")
-    assert "old key" not in out + shown and "new key" not in out and "writer may still use it" in out.splitlines()[-1]
-    # Again, once the other one was restarted too: there is nothing left to do.
+    assert "Restart tester and writer now?" in shown and "runs with the new key" in _line(out, "tester")
+    assert "runs with the old key" in _line(out, "writer") and "bot restart writer" in _line(out, "writer")
+    assert out.splitlines()[-1] == "Keep the old key valid at its provider: writer runs with it."
+    # Again, once the other one was restarted too: there is nothing left to do, and nobody saw an old key.
     crew.started("writer")
     status, out, shown = set_key(OLD_KEY)
-    assert status == 0 and "Restart" not in shown and "bot restart" not in out
-    assert out.splitlines()[-1] == "No bot of crew that reads LINEAR_API_KEY runs with an earlier key."
-
-
-def test_a_file_put_back_from_a_copy_is_as_new_as_its_return(crew, set_key):
-    """It keeps the time it was modified, which is before the bots began; they had what was there in between."""
-    copy = crew.level.with_name("copy")
-    copy.write_text(BEFORE)
-    os.utime(copy, (time.time() - 7200,) * 2)
-    copy.rename(crew.level)
-    _status, out, _shown = set_key(OLD_KEY, "")
-    for name in ("writer", "tester"):
-        assert "may still run with an earlier key" in _line(out, name)
+    assert status == 0 and "Restart" not in shown and "bot restart" not in out and "old key" not in out
 
 
 def test_a_refused_value_that_is_saved_already_does_not_let_an_earlier_one_go(crew, set_key):
+    """Both bots still run with the one before it."""
     crew.level.write_text(key_line(KEY, "lin-made-up-refused") + "\n")
     out = set_key("lin-made-up-refused", "yes")[1]
-    assert crew.restarts == ["tester", "writer"] and out.splitlines()[-1].startswith("Keep any earlier key valid")
+    assert crew.restarts == ["tester", "writer"]
+    assert out.splitlines()[-1] == "Keep the old key valid at its provider: this one is not known to work."
 
 
 def test_a_first_key_makes_the_file_and_leaves_no_old_key_to_speak_of(crew, set_key):
     crew.level.unlink()
+    crew.started("writer")
+    crew.started("tester")
     status, out, _shown = set_key(NEW_KEY, "yes", "")
     assert status == 0 and read(crew.level) == {KEY: NEW_KEY}
     assert "old key" not in out and out.count("bot restart") == 2
@@ -256,19 +252,15 @@ def test_a_value_the_key_is_tested_with_is_tested_through_that_key(crew, set_key
     and no other key's provider is asked anything."""
     crew.needs["writer"] = [decl("TOKEN", "integration/example"), decl("PROJECT", "integration/example", secret=False)]
     crew.level.write_text(f"export TOKEN='made-up-token-1234'\nexport PROJECT='1'\n{key_line(KEY, OLD_KEY)}\n")
+    crew.started("writer")
     fake.on("GET", "/example/projects/1", 404, {"error": "none"})
     fake.on("GET", "/example/projects/2", 200, {"ok": True})
     status, out, shown = set_key("2", "yes", "", words=("PROJECT",))
     assert status == 0 and "TOKEN" in shown and "works" in shown and read(crew.level)["PROJECT"] == "2"
     assert [seen.path for seen in fake.seen] == ["/example/projects/2"]
-    # It is called a value, and no provider is spoken of.
-    assert "runs with the old value" in _line(out, "writer") and out.splitlines()[-1] == "writer may still use the old value."
-    crew.level.write_text(crew.level.read_text().replace("PROJECT='2'", "PROJECT=2; # ours"))
-    out = set_key("2", "yes", "yes", words=("PROJECT",))[1]
-    assert out.splitlines()[-1] == "The value before it looks like the same one."
-    crew.level.write_text(crew.level.read_text().replace("PROJECT='2'", "PROJECT='1'"))
-    out = set_key("2", "yes", "yes", words=("PROJECT",))[1]
-    assert out.splitlines()[-1] == "No bot of crew that uses PROJECT runs with the old value any more."
+    # It is called a value, and nothing is said of a provider that could delete it.
+    assert "runs with the old value" in _line(out, "writer") and "valid at its provider" not in out and CAN_GO not in out
+    assert "tester" not in out + shown  # it does not use this one
 
 
 # --- levels ------------------------------------------------------------------
@@ -280,25 +272,26 @@ def test_a_bot_with_its_own_value_is_named_and_not_restarted_or_tested(crew, set
     crew.started("tester")
     status, out, shown = set_key(NEW_KEY, "yes", "yes")
     assert status == 0 and crew.restarts == ["writer"]
-    assert re.search(r"Unchanged +tester", shown)
+    assert f"Unchanged  tester keeps a value of its own, in {own}" in shown
     assert {seen.headers["authorization"] for seen in fake.seen} == {NEW_KEY}
-    # Its own value is the one being replaced, so the old key is still in use.
-    assert "looks like the old key" in _line(out, "tester")
-    assert "Keep the old key valid" in out.splitlines()[-1] and "tester" in out.splitlines()[-1]
+    # Its own value is the one being replaced, so the old key is still in use, and that file has it.
+    assert _line(out, "tester") == f"  tester runs with the old key, which is the value of its own in {own}."
+    assert out.endswith(f"Keep the old key valid at its provider:\n  - tester runs with it.\n  - {own} has it, as {KEY}, so "
+                        "replace or delete it there first.\n")
 
 
-def test_a_bot_that_began_before_its_own_line_may_have_the_old_key_and_is_offered_a_restart(crew, set_key):
+def test_a_bot_that_began_before_its_own_line_has_the_old_key_and_is_offered_a_restart(crew, set_key):
     own = crew.paths.bot_runtime("tester") / ".env"
     own.write_text(key_line(KEY, "lin-made-up-third-key") + "\n")
     _status, out, shown = set_key(NEW_KEY, "yes", "writer")
     assert "Restart tester and writer now?" in shown and "Used by    writer" in shown
-    assert "may still run with the old key" in _line(out, "tester") and "bot restart tester" in _line(out, "tester")
-    assert out.splitlines()[-1].endswith("tester may still use it.")
-    crew.level.write_text(BEFORE)
-    out = set_key(NEW_KEY, "yes", "yes")[1]
-    assert "tester was restarted and runs with a value of its own, at the bot level." in out
-    row = json.loads(set_key(NEW_KEY, as_json=True)[1])["data"]["bots"][0]
-    assert (row["bot"], row["reads"], row["runs_with"], row["may_use_the_old_one"]) == ("tester", "own_value", "current", False)
+    assert "runs with the old key" in _line(out, "tester") and "bot restart tester" in _line(out, "tester")
+    assert out.splitlines()[-1].endswith("tester runs with it.")
+    # Saved now, so nobody can say which key it was, but it is still not the bot's own.
+    result = json.loads(set_key(NEW_KEY, "", as_json=True)[1])["data"]
+    assert (result["bots"][0]["runs_with"], result["keep_the_old_one"]) == ("another", None)
+    row = json.loads(set_key(NEW_KEY, "yes", as_json=True)[1])["data"]["bots"][0]
+    assert (row["bot"], row["reads"], row["runs_with"], row["may_use_the_old_one"]) == ("tester", "own_value", "own", False)
 
 
 @pytest.mark.parametrize("since", ["", None])
@@ -307,56 +300,128 @@ def test_a_line_taken_out_after_its_bot_began_leaves_a_bot_to_restart(crew, set_
     own = crew.paths.bot_runtime("tester") / ".env"
     own.write_text(key_line(KEY, "lin-made-up-third-key") + "\n")
     crew.started("tester")
-    crew.started("writer")
     own.write_text(since) if since is not None else own.unlink()
     out = set_key(OLD_KEY, "")[1]
-    assert "may still run with an earlier key" in _line(out, "tester") and "runs with this key" in _line(out, "writer")
-    assert out.splitlines()[-1] == "Keep any earlier key valid at its provider for now: tester may still use it."
+    assert "bot restart tester" in _line(out, "tester") and "runs with the new key." in _line(out, "writer")
+    assert out.splitlines()[-1] == "Keep the old key valid at its provider: tester runs with it."
 
 
-def test_a_bot_whose_shell_never_gets_to_its_own_line_has_the_fleets_key(crew, set_key):
+SHELLS = [shell for shell in ("bash", "zsh") if shutil.which(shell)]
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_a_bot_is_told_as_its_own_shell_read_the_files(crew, set_key, shell):
+    """zsh reads past such a line, and bash ends there, so the same files give two bots two keys."""
+    crew.shell = shell
     own = crew.paths.bot_runtime("tester") / ".env"
-    own.write_text(f"OTHER=<your-token>\n{key_line(KEY, 'lin-made-up-third-key')}\n")
+    own.write_text(f"OTHER=your(token)\n{key_line(KEY, 'lin-made-up-third-key')}\n")
+    out = set_key(NEW_KEY, "yes", "yes")[1]
+    has = crew.variables[crew.process[FLEET, "tester"]][KEY]
+    assert has == (NEW_KEY if shell == "bash" else "lin-made-up-third-key")
+    assert _line(out, "tester") == "  tester was restarted and runs with " + (
+        "the new key." if has == NEW_KEY else f"the value of its own in {own}.")
+    assert CAN_GO in out
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("line, elsewhere", [
+    (f"{KEY}=$OTHER_KEY", "OTHER_KEY"), (f"{KEY}=lin-made-'up-old'-key-0001", None), (f"{KEY}=lin\\-made-up-old-key-0001", None)])
+def test_an_old_key_written_in_a_form_that_only_a_shell_reads_is_known_from_the_bots(crew, set_key, shell, line, elsewhere):
+    crew.shell = shell
+    crew.level.write_text(f"OTHER_KEY='{OLD_KEY}'\n{line}\n" if elsewhere else f"{line}\n")
+    crew.started("writer")
     crew.started("tester")
-    _status, out, shown = set_key(NEW_KEY, "yes", "writer")
-    assert "Used by    tester and writer" in shown and "may still run with the old key" in _line(out, "tester")
-    for shell in filter(shutil.which, ("bash", "zsh")):
-        script = f'. "{crew.level}"; . "{own}"; printf %s "${KEY}"'
-        assert subprocess.run([shell, "-c", script], stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout == NEW_KEY
+    out = set_key(NEW_KEY, "yes", "writer")[1]
+    assert "runs with the old key" in _line(out, "tester") and CAN_GO not in out
+    crew.level.write_text(f"OTHER_KEY='{OLD_KEY}'\n{line}\n" if elsewhere else f"{line}\n")
+    crew.started("writer")
+    out = set_key(NEW_KEY, "yes", "yes")[1]
+    assert (CAN_GO in out) == (elsewhere is None)
+    assert (f"{crew.level} has it, as {elsewhere}" in out) == bool(elsewhere)
 
 
-def test_a_telegram_token_in_the_channels_own_folder_is_the_old_key(crew, set_key, fake):  # noqa: F811
+def test_an_old_key_under_a_second_name_is_found_in_this_team_and_in_another(crew, set_key):
+    """In a session, and in the files of a bot that is not running. Neither bot uses the name that is changed."""
+    crew.needs["lead"] = [decl("SECOND", "integration/none")]
+    crew.started("lead", SECOND=OLD_KEY)
+    crew.another_team("dan", env={"THIRD": OLD_KEY})
+    conf = crew.contexts[1].paths.bot_runtime("dan") / "bot.conf"
+    conf.write_text(f"export THIRD='{OLD_KEY}'\n")
+    crew.started("dan", team="others")
+    out = set_key(NEW_KEY, "yes", "yes")[1]
+    assert "- lead runs with it, as SECOND." in out and "- dan of others runs with it, as THIRD." in out and CAN_GO not in out
+    assert f"- {conf} has it, as THIRD, so replace or delete it first in the fleet's own files" in out
+    crew.sessions["others", "dan"] = "absent"
+    crew.process.pop(("others", "dan"))
+    crew.level.write_text(BEFORE)
+    out = set_key(NEW_KEY, "yes")[1]
+    assert "dan of others" not in out and f"- {conf} has it" in out and CAN_GO not in out
+
+
+def test_a_bot_that_does_not_use_the_key_has_it_too_and_is_told_but_not_offered_a_restart(crew, set_key):
+    """The whole team's file is in every session, and only the bots that a change affects restart."""
+    status, out, shown = set_key(NEW_KEY, "yes", "yes", as_json=True)
+    assert status == 0 and crew.restarts == ["tester", "writer"] and "lead" not in shown
+    data = json.loads(out)["data"]
+    assert (data["keep_the_old_one"], data["unused_old_one_in"]) == ([], ["lead"])
+    assert [row["bot"] for row in data["bots"]] == ["tester", "writer"]
+
+
+@pytest.mark.parametrize("where, value", [("env", "lin-made-up-third-key"), ("secret_files", "secrets/linear"), ("env", "")])
+def test_what_a_bots_conf_gives_wins_over_every_env_file(crew, set_key, where, value):
+    """It is read last, so that bot keeps it, whatever is saved here or in the bot's own .env."""
+    folder = crew.paths.bot_runtime("tester")
+    setattr(crew.fleet.bots["tester"], where, {KEY: value})
+    (folder / ".env").write_text(key_line(KEY, OLD_KEY) + "\n")
+    (folder / "bot.conf").write_text(f"export {KEY}='{value}'\n")
+    crew.started("tester")
+    out, shown = set_key(NEW_KEY, "yes", "yes")[1:]
+    assert crew.restarts == ["writer"] and "Used by    writer" in shown and f"{folder / 'bot.conf'}" in shown
+    assert f"in {folder / 'bot.conf'}" in _line(out, "tester") if value else f"runs without {KEY}." in _line(out, "tester")
+    assert f"{folder / '.env'} has it, as {KEY}" in out  # which is of no use to it, and still holds the old key
+
+
+@pytest.mark.parametrize("folders_file", ["stays", "cannot be read", "is gone"])
+def test_a_telegram_token_in_the_channels_own_folder_is_the_old_key(crew, set_key, fake, folders_file):  # noqa: F811
     """The channel reads that folder while the bot's own variable is unset."""
-    fake.on("GET", r"/tg/bot.+/getMe", 200, {"ok": True, "result": {"username": "writer_bot"}})
+    fake.on("GET", r"/tg/bot.+/getMe", 200, {"ok": True, "result": {"username": "writer"}})
     crew.fleet.bots["writer"] = bot("writer", telegram=True, handle="writer", token_env="WRITER_TG")
     crew.needs["writer"] = [decl("WRITER_TG", "telegram")]
-    folder = crew.home / ".claude/channels/telegram-writer"
-    folder.mkdir(parents=True)
-    (folder / ".env").write_text("TELEGRAM_BOT_TOKEN=made-up-old-token\n")
-    out = set_key("made-up-new-token", "yes", "", words=("WRITER_TG",))[1]
-    assert "old key" in _line(out, "writer") and "Keep the old key valid" in out
-    crew.level.write_text("")
-    out = set_key("made-up-old-token", "yes", "yes", words=("WRITER_TG",))[1]
-    assert "looks like the same one" in out and "delete" not in out
+    path = crew.home / ".claude/channels/telegram-writer/.env"
+    path.parent.mkdir(parents=True)
+    path.write_text("TELEGRAM_BOT_TOKEN=made-up-old-token\n")
+    if folders_file == "cannot be read":
+        path.write_bytes(b"TELEGRAM_BOT_TOKEN=\xff\n")
+    crew.started("writer")
+    out = set_key("made-up-new-token", "yes", lambda: folders_file == "is gone" and path.unlink() or "yes", words=("WRITER_TG",))[1]
+    assert _line(out, "writer") == "  writer was restarted and runs with the new key."
+    assert out.splitlines()[-1].startswith({
+        "stays": f"Keep the old key valid at its provider: {path} has it, as TELEGRAM_BOT_TOKEN, so replace or delete it there",
+        "cannot be read": f"Keep the old key valid at its provider: what it was cannot be told from {path}",
+        "is gone": "No bot that uses it still runs with the old key"}[folders_file])
 
 
-@pytest.mark.parametrize("restarted", ["yes", ""])
-def test_an_old_key_the_whole_computer_has_is_never_offered_for_deletion(crew, set_key, restarted):
-    """Other fleets read it there, whatever the bots of this one run with."""
+@pytest.mark.parametrize("name", [".mcp.json", ".claude/settings.local.json", "the account's settings"])
+def test_a_connectors_own_value_is_found_in_the_file_that_gives_it(crew, set_key, name):
+    """The session does not have it, so only the file can tell."""
+    path = crew.home / ".claude/settings.json" if "account" in name else crew.paths.bot_runtime("lead") / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"env": {"SECOND": OLD_KEY}}, indent=2))
+    out = set_key(NEW_KEY, "yes", "yes")[1]
+    assert f"Keep the old key valid at its provider: {path} has it, as SECOND" in out.splitlines()[-1]
+
+
+def test_an_old_key_the_whole_computer_has_is_not_let_go(crew, set_key):
+    """Other teams read it there, whatever the bots of this one run with."""
     (crew.home / ".env").write_text(key_line(KEY, OLD_KEY) + "\n")
     crew.level.write_text("")
-    _status, out, shown = set_key(NEW_KEY, "yes", restarted)
-    assert re.search(r"Hides .*host level", shown)
-    last = out.splitlines()[-1]
-    assert f"at the host level, in {crew.home / '.env'}, looks like the old key" in last and "keep it valid" in last
-    assert "delete" not in out and OLD_KEY[-4:] not in out
-
-
-def test_another_key_the_whole_computer_has_is_not_called_the_old_one(crew, set_key):
+    _status, out, shown = set_key(NEW_KEY, "yes", "yes")
+    assert re.search(r"Hides .*host level", shown) and OLD_KEY[-4:] not in out
+    assert f"Keep the old key valid at its provider: {crew.home / '.env'} has it, as {KEY}" in out.splitlines()[-1]
+    # Another key there is not the old one, and says nothing about it.
     (crew.home / ".env").write_text(key_line(KEY, "lin-made-up-host-key") + "\n")
-    last = set_key(NEW_KEY, "yes", "yes")[1].splitlines()[-1]
-    assert "No bot of crew that uses LINEAR_API_KEY runs with the old key" in last and "looks like" not in last
-    assert "Another LINEAR_API_KEY is saved at the host level" in last and "delete" not in last
+    crew.level.write_text(BEFORE)
+    assert CAN_GO in set_key(NEW_KEY, "yes")[1].splitlines()[-1]
 
 
 def test_a_bot_whose_own_line_is_empty_has_no_key_and_is_told_which_line(crew, set_key):
@@ -364,9 +429,9 @@ def test_a_bot_whose_own_line_is_empty_has_no_key_and_is_told_which_line(crew, s
     own.write_text(f"export {KEY}=\n")
     crew.started("tester")
     status, out, shown = set_key(NEW_KEY, "yes", "yes")
-    assert status == 0 and crew.restarts == ["writer"] and re.search(r"No key +tester", shown)
-    assert "has no key" in _line(out, "tester") and str(own) in _line(out, "tester")
-    assert "Delete that line" in _line(out, "tester") and "value of its own" not in out + shown
+    assert status == 0 and crew.restarts == ["writer"] and re.search(rf"No key +tester: an empty line in {own}", shown)
+    assert f"runs without {KEY}." in _line(out, "tester") and f"The line for {KEY} in {own} is empty" in out
+    assert "Delete that line, then restart it: claudlobby --fleet crew bot restart tester" in out and CAN_GO in out
 
 
 def test_a_key_every_bot_has_for_itself_is_not_tested_and_that_is_why(crew, set_key, fake):  # noqa: F811
@@ -432,17 +497,26 @@ def test_a_new_key_after_something_that_has_no_end_is_refused(crew, set_key):
     assert status == 4 and ("has no end" in out or f"line 2 of {crew.level}" in out)  # newer shells name the line
 
 
-def test_a_bot_that_began_by_itself_under_such_a_line_may_have_the_old_key(crew, set_key):
-    """It has what start-bot.sh read before the first of the two files that tell when it began."""
-    began = "yes", lambda: crew.started("tester") or "writer"
-    out = set_key(NEW_KEY, *began)[1]
-    assert "runs with the new key" in _line(out, "tester") and "runs with the new key" in _line(out, "writer")
-    crew.level.write_text(f"OTHER=<your-token>\n{key_line(KEY, OLD_KEY)}\n")
-    crew.started("tester", seconds_ago=3600)
-    crew.started("writer", seconds_ago=3600)
-    out = set_key(NEW_KEY, *began)[1]
-    assert "may still run with the old key" in _line(out, "tester") and "runs with the new key" in _line(out, "writer")
-    assert "tester may still use it" in out.splitlines()[-1]
+def test_a_bot_that_restarted_by_itself_meanwhile_is_told_as_it_runs_now(crew, set_key):
+    """A yes is for a bot that runs without the new key, so one that has it by then is left alone."""
+    out = set_key(NEW_KEY, "yes", lambda: crew.started("tester") or "yes")[1]
+    assert crew.restarts == ["writer"] and _line(out, "tester") == "  tester runs with the new key." and CAN_GO in out
+
+
+def test_a_bot_that_restarts_while_it_is_looked_at_was_not_seen(crew, set_key, monkeypatch):
+    """What was read is of a session that is gone, and what is said has to fit the one that runs."""
+    have = crew.variables.get
+
+    def read_and_restart(process):
+        found = have(process)
+        if crew.restarts and process == crew.process[FLEET, "tester"]:
+            crew.started("tester")
+        return found
+
+    monkeypatch.setattr("claudlobby.session_environment.read", read_and_restart)
+    out = set_key(NEW_KEY, "yes", "yes")[1]
+    assert "was restarted and could not be looked at" in _line(out, "tester") and CAN_GO not in out
+    assert "runs with the new key" in _line(out, "writer")
 
 
 def test_a_linked_file_is_refused_before_a_value_is_asked_for(crew, set_key, tmp_path):
@@ -503,6 +577,7 @@ def test_a_restart_that_fails_stops_neither_the_next_one_nor_the_word_that_it_is
     assert status == 0 and crew.restarts == ["tester", "writer"]
     assert out.startswith(f"{KEY} is saved") and "de-enrolled; use bot start" in out
     assert "bot restart tester" in out and "bot restart writer" not in out
+    assert "was restarted" not in _line(out, "tester") and "was restarted" in _line(out, "writer")
 
 
 def test_a_save_that_fails_says_that_nothing_was_saved(crew, set_key, monkeypatch):
@@ -600,9 +675,12 @@ def test_ctrl_c_after_the_restarts_does_not_say_nothing_changed(crew, set_key, m
         raise KeyboardInterrupt
 
     monkeypatch.setattr(connector_changes.KeyChange, "look", lambda self: (interrupted if crew.restarts else look)(self))
+    if not saved:
+        for name in ("writer", "tester"):
+            crew.started(name, **{KEY: "lin-made-up-earlier-key"})
     status, out, _shown = set_key(*typed, "tester")
     assert status == 0 and ("is saved for crew" in out) == saved and ("nothing was saved" in out) != saved
-    assert "tester was restarted and runs with" in out and "may still run with" in _line(out, "writer")
+    assert all("could not be looked at" in _line(out, name) for name in ("writer", "tester")) and CAN_GO not in out
     monkeypatch.setattr(connector_changes.KeyChange, "look", look)
     monkeypatch.setattr(connector_keys, "_after", interrupted)
     crew.level.write_text(BEFORE)
@@ -611,33 +689,37 @@ def test_ctrl_c_after_the_restarts_does_not_say_nothing_changed(crew, set_key, m
 
 
 def test_a_bot_that_is_not_running_is_not_offered_a_restart(crew, set_key):
-    crew.sessions["tester"] = "absent"
+    crew.down("tester")
     status, out, shown = set_key(NEW_KEY, "yes", "yes")
     assert status == 0 and crew.restarts == ["writer"] and "Restart writer now?" in shown
-    assert "tester is not running" in out and "No bot of crew that uses LINEAR_API_KEY runs with the old key" in out
+    assert "tester is not running, and when it starts it reads the new key" in out
+    assert out.splitlines()[-1] == ("Keep the old key valid at its provider: tester is not running, so what it gets has not "
+                                    "been seen.")
 
 
-@pytest.mark.parametrize("seen", [{}, {"lead": "unknown", "writer": "unknown", "tester": "unknown"}])
-def test_a_bot_that_cannot_be_seen_is_one_that_may_run(crew, set_key, seen):
-    crew.sessions = seen
-    out = set_key(NEW_KEY, "yes", "")[1]
-    assert "not running" not in out and "may still run with the old key" in _line(out, "tester")
-    assert out.splitlines()[-1].startswith("Keep the old key valid")
+@pytest.mark.parametrize("why", ["no rows", "no process", "not Claude yet"])
+def test_a_bot_that_cannot_be_seen_is_one_that_may_run(crew, set_key, why):
+    if why == "no rows":
+        crew.sessions.clear()
+    elif why == "no process":
+        crew.sessions[FLEET, "tester"] = "unknown"
+        crew.process.pop((FLEET, "tester"))
+    else:
+        crew.unseen("tester")
+    _status, out, shown = set_key(NEW_KEY, "yes", "")
+    assert "not running" not in out and "could not be looked at" in _line(out, "tester") and "tester" in shown
+    assert "what tester runs with could not be seen" in out and CAN_GO not in out
 
 
 def test_a_bot_that_started_while_the_question_stood_open_is_not_called_stopped(crew, set_key):
     """It started with the key as it was then, so it is offered a restart like any other."""
-    crew.sessions["tester"] = "absent"
-    _status, out, shown = set_key(NEW_KEY, lambda: crew.sessions.update(tester="ready") or "yes", "writer")
+    crew.down("tester")
+    _status, out, shown = set_key(NEW_KEY, lambda: crew.started("tester") or "yes", "writer")
     assert "tester reads it when started" in shown and "Restart tester and writer now?" in shown
-    assert "tester runs with the old key" in out and "delete" not in out
+    assert "tester runs with the old key" in out and CAN_GO not in out
 
 
 # --- a bot that is stopping ---------------------------------------------------
-
-
-def _line(out: str, bot: str) -> str:
-    return next(line for line in out.splitlines() if line.startswith(f"  {bot} "))
 
 
 def test_a_stopping_bot_counts_as_on_the_old_key_and_is_not_offered_a_restart(crew, set_key):
@@ -646,21 +728,23 @@ def test_a_stopping_bot_counts_as_on_the_old_key_and_is_not_offered_a_restart(cr
     assert status == 0 and "Restart writer now?" in shown and crew.restarts == ["writer"]
     assert re.search(r"Stopping +tester", shown)  # said before the yes, too
     assert "is stopping" in _line(out, "tester") and "old key" in _line(out, "tester") and "bot restart" not in out
-    assert "Keep the old key valid" in out.splitlines()[-1] and "tester" in out.splitlines()[-1]
+    assert out.splitlines()[-1] == "Keep the old key valid at its provider: tester runs with it."
 
 
 def test_a_stopping_bot_is_told_apart_in_the_json(crew, set_key):
     crew.stop("tester")
     rows = json.loads(set_key(NEW_KEY, "yes", "yes", as_json=True)[1])["data"]["bots"]
     assert [(row["bot"], row["runs_with"], row["stopping"]) for row in rows] == [
-        ("tester", "restart", True), ("writer", "current", False)]
+        ("tester", "old", True), ("writer", "new", False)]
 
 
 def test_a_stopping_bot_that_had_no_key_is_not_said_to_have_an_old_one(crew, set_key):
     crew.level.unlink()
+    crew.started("tester")
+    crew.started("writer")
     crew.stop("tester")
     out = set_key(NEW_KEY, "yes", "")[1]
-    assert "no key" in _line(out, "tester") and "old key" not in out
+    assert f"runs without {KEY}, and is stopping" in _line(out, "tester") and "old key" not in out
 
 
 def test_a_stop_taken_back_before_the_offer_leaves_a_bot_that_is_offered_a_restart(crew, set_key):
@@ -682,8 +766,7 @@ def test_a_stop_taken_back_after_the_offer_leaves_a_bot_to_restart(crew, set_key
 def test_a_stop_that_ended_meanwhile_leaves_a_bot_that_is_not_running(crew, set_key):
     crew.stop("tester")
     out = set_key(NEW_KEY, "yes", lambda: crew.has_stopped("tester") or "yes")[1]
-    assert "is not running" in _line(out, "tester") and "bot restart" not in out
-    assert "No bot of crew that uses LINEAR_API_KEY runs with the old key" in out
+    assert "is not running" in _line(out, "tester") and "bot restart" not in out and "stopping" not in out
 
 
 def test_a_stop_that_ends_between_the_two_looks_is_not_read_as_a_bot_that_runs_on(crew, set_key, monkeypatch):
@@ -701,14 +784,26 @@ def test_a_stop_that_ends_between_the_two_looks_is_not_read_as_a_bot_that_runs_o
     monkeypatch.setattr(stop_request, "on_record", ends_right_after)
     crew.stop("tester")
     out = set_key(NEW_KEY, "yes", "yes")[1]
-    assert "is not running" in _line(out, "tester") and "No bot of crew that uses LINEAR_API_KEY runs with the old key" in out
+    assert "is not running" in _line(out, "tester") and "runs with it" not in out
 
 
-def test_a_stop_that_came_after_the_offer_refuses_the_restart_and_is_told(crew, set_key):
+def test_a_stop_that_came_after_the_offer_leaves_the_bot_to_stop(crew, set_key):
     status, out, _shown = set_key(NEW_KEY, "yes", lambda: crew.stop("tester") or "yes")
     assert status == 0 and crew.restarts == ["writer"]
-    assert "is stopping" in _line(out, "tester") and "bot start tester" in out and "bot restart" not in out
-    assert "Keep the old key valid" in out.splitlines()[-1]
+    assert "is stopping" in _line(out, "tester") and "bot restart" not in out and "tester runs with it" in out
+
+
+def test_a_stop_that_came_just_before_the_restart_refuses_it_and_is_told(crew, set_key, monkeypatch):
+    restart = connector_changes.KeyChange.restart
+
+    def stopped_first(change, name):
+        if name == "tester":
+            crew.stop(name)
+        restart(change, name)
+
+    monkeypatch.setattr(connector_changes.KeyChange, "restart", stopped_first)
+    out = set_key(NEW_KEY, "yes", "yes")[1]
+    assert crew.restarts == ["writer"] and "is stopping" in _line(out, "tester") and "bot start tester" in out
 
 
 def test_a_stop_that_cannot_be_read_is_a_stop(crew, set_key):
@@ -782,7 +877,7 @@ def test_only_the_terminal_shows_the_last_four_characters(crew, set_key):
     result = json.loads(out)  # and so nothing else: what a person is told is on the terminal alone
     assert status == 0 and result["ok"] and result["data"]["saved"]
     assert "Checking this computer's services" in shown and "Checking" not in out
-    assert [row["runs_with"] for row in result["data"]["bots"]] == ["restart", "restart"]
+    assert [row["runs_with"] for row in result["data"]["bots"]] == ["old", "old"]
     assert NEW_KEY[-4:] in shown and NEW_KEY not in shown and NEW_KEY[-4:] not in out
     crew.level.write_text(BEFORE)
     assert "7q9z" not in set_key("short7q9z", "")[2]
@@ -854,6 +949,7 @@ def test_a_window_closed_while_the_save_is_recorded_loses_neither_record(tmp_pat
 def test_a_window_closed_while_a_bot_restarts_stops_no_restart(tmp_path, crew, fake):  # noqa: F811
     """Nor when the value was saved already, so that no question was asked before that one."""
     crew.slow_restart.write_text("")
+    (tmp_path / "began-with").write_text(f"{KEY}=lin-made-up-earlier-key\n")
     status, shown = _in_a_terminal(tmp_path, fake.base, KEY, [
         ("not shown as you type: ", OLD_KEY), ("leave them running: ", "yes"), ("Restarting tester...", signal.SIGHUP)])
     assert status == 0, shown
@@ -862,8 +958,6 @@ def test_a_window_closed_while_a_bot_restarts_stops_no_restart(tmp_path, crew, f
 
 def test_the_rest_of_a_pasted_key_does_not_reach_the_shell(tmp_path, crew, fake):  # noqa: F811
     """A shell would show it, run it and keep it in its history. Here no question came to drop it."""
-    crew.started("writer")
-    crew.started("tester")
     terminal = _typed_while_asked(fake, "made-up-second-line\n")
     status, shown = _in_a_terminal(tmp_path, fake.base, KEY, [("not shown as you type: ", OLD_KEY)], terminal, shell=True)
     assert status == 0 and "already saved" in shown
@@ -968,7 +1062,8 @@ def test_the_value_is_read_as_it_is_typed_and_never_shown(person, typed, value):
 ])
 def test_the_terminal_is_left_as_it_was_found(tmp_path, crew, fake, script, code):  # noqa: F811
     """However the command ends, or the person's shell would go on without showing what is typed."""
-    fake.on("GET", "/linear/viewer", fn=lambda _req: time.sleep(1.5) or (200, {}, {"ok": True}))
+    fake.on("GET", "/linear/viewer", fn=lambda req: time.sleep(1.5 * (req.headers["authorization"] == "slow")) or (
+        200, {}, {"ok": True}))
     status, shown = _in_a_terminal(tmp_path, fake.base, KEY, script, shell=True)
     assert "the terminal is as it was" in shown and status == code, shown
     assert crew.level.read_text() == BEFORE
@@ -1027,122 +1122,3 @@ def _in_a_terminal(folder: Path, base: str, name: str, script: list[tuple], open
 
 def test_the_change_is_kept_for_good():
     assert "key_changed" in SYSTEM_EVENT_SEVERITY and "key_changed" not in PRUNABLE_SYSTEM_EVENTS
-
-
-# --- old key or new key ------------------------------------------------------
-
-
-NO_KEYS = ("GITHUB_APP_ID", "SNOWFLAKE_USER", "GITHUB_APP_PRIVATE_KEY_PATH")
-ALL_WELL = dict(line="", written="before", session="again", other="")
-OLD_CAN_GO = [
-    *[{**ALL_WELL, "session": session} for session in ("left", "again", "unreadable", "stopped")],
-    *[{**ALL_WELL, "line": line, "written": written, "session": session}
-      for line in ("third", "old", "empty") for written in ("before", "since", "taken out")
-      for session in ("left", "again", "unreadable", "stopped")],
-    *[{**ALL_WELL, "other": other} for other in (
-        "old at host", "another at host", "same", "same in quotes", "same with a comment", "part of the same",
-        "not secret", *NO_KEYS,
-        "refused", "no answer")],
-    {**ALL_WELL, "line": "third", "session": "left", "other": "old at host"},
-    {**ALL_WELL, "line": "empty", "session": "stopped", "other": "same with a comment"},
-]
-
-
-@pytest.mark.parametrize("case", OLD_CAN_GO, ids=lambda case: "-".join(filter(None, case.values())))
-def test_the_old_key_is_offered_for_deletion_only_when_nothing_here_can_need_it(crew, set_key, fake, monkeypatch, case):  # noqa: F811
-    """What tester's files and session are, with writer restarted, and one thing more that says keep it."""
-    line, written, session, other = case.values()
-    gives_old = line == "old" and written != "taken out"
-    keeps_old = {"stopped": False, "again": False, "unreadable": True, "left": not line or written != "before"}[session]
-    can_go = not (gives_old or keeps_old or other)
-
-    name = other if other in NO_KEYS else KEY
-    if name != KEY or other == "not secret":  # nothing tests such a value, so that alone would be a reason
-        crew.needs.update({bot: [decl(name, "integration/none", secret=name != KEY)] for bot in ("writer", "tester")})
-        monkeypatch.setattr(connector_changes.KeyChange, "works", True)
-    forms = {"same": f"{KEY}={OLD_KEY}", "same in quotes": f'export {KEY}="{OLD_KEY}"',
-             "same with a comment": f"{KEY}={OLD_KEY}  # shared", "part of the same": f"{KEY}=Bearer:{OLD_KEY}"}
-    crew.level.write_text(forms.get(other, key_line(name, OLD_KEY)) + "\n")
-    if other.endswith("at host"):
-        (crew.home / ".env").write_text(f"{KEY}={OLD_KEY if other.startswith('old') else 'lin-made-up-host'}  # shared\n")
-    if other == "no answer":
-        fake.on("GET", "/linear/viewer", 503, "down")
-    typed = {**dict.fromkeys(forms, OLD_KEY), "refused": "lin-made-up-refused", NO_KEYS[-1]: "/keys/new.pem"}.get(other, NEW_KEY)
-
-    own = crew.paths.bot_runtime("tester") / ".env"
-    text = {"third": f"{KEY}=lin-made-up-third-key\n", "old": f"{KEY}={OLD_KEY}  # mine\n", "empty": f"export {KEY}=\n"}.get(line)
-    if text and written != "since":
-        own.write_text(text)
-    crew.started("tester")
-    if text and written == "since":
-        time.sleep(0.02)
-        own.write_text(text)
-    elif text and written == "taken out":
-        own.unlink()
-    if session == "stopped":
-        crew.sessions["tester"] = "absent"
-    if session == "unreadable":
-        (own.parent / "data/.spawn").unlink()
-
-    def at_the_offer():
-        if session == "again":
-            crew.started("tester")
-        return "writer"
-
-    status, out, _shown = set_key(typed, "yes", at_the_offer, words=(name,))
-    assert status == 0 and crew.restarts == ["writer"]
-    assert ("You can delete it at its provider" in out) == can_go, out
-
-
-@pytest.mark.parametrize("spawned, prepared, changed, own, says", [
-    (100, 90, 5000, None, "restart"),               # began long before the change
-    (5000, 4990, 100, None, "current"),             # and long after
-    (5000, 4990, 4995, None, "restart_to_be_sure"),  # between its two files: its shell may have read either
-    (5000, 4990, 4980, None, "current"),            # just before its shell was started
-    (5000, 4990, 5030, None, "restart_to_be_sure"),  # within a minute after
-    (5000, 4800, 4900, None, "restart_to_be_sure"),  # between its two files, with minutes of plugins after it
-    (5000, 5100, 4980, None, "restart_to_be_sure"),  # a later start that never got to its session
-    (5000, None, 100, None, "restart_to_be_sure"),
-    (None, 4990, 100, None, "restart_to_be_sure"),   # no session start to read
-    (5000, 4990, math.inf, None, "restart_to_be_sure"),  # not changed yet
-    (9500, 9490, 100, None, "restart_to_be_sure"),   # a start still to come: the clock went back
-    (5000, 4990, 9500, None, "restart_to_be_sure"),
-    (5000, 4990, 4980, "not named", "restart_to_be_sure"),  # made while the start file was being written
-    (5000, 4990, 100, (True, 80), "current"),       # the bot's own file, there when its shell was told what to read
-    (5000, 4990, 100, (True, 4995), "restart_to_be_sure"),   # changed since
-    (5000, 4990, 100, (True, None), "restart_to_be_sure"),   # taken away since
-    (5000, 4990, 100, (False, 80), "restart_to_be_sure"),    # made while the start file was being written
-    (100, 90, 5000, (True, None), "restart_to_be_sure"),     # it ran with what that file said, not with the old key
-    (100, 90, None, (True, 80), "current"),         # its own line decides, whatever the fleet's file says
-    (100, 90, None, (True, 5000), "restart_to_be_sure"),
-])
-def test_what_a_session_has_of_a_changed_key(tmp_path, monkeypatch, spawned, prepared, changed, own, says):
-    level = tmp_path / "level.env"
-    (tmp_path / "data").mkdir()
-    named, at = own if isinstance(own, tuple) else (False, None)
-    monkeypatch.setattr(connector_changes, "_changed_at", lambda path: at)
-    told = ([] if own == "not named" else [level]) + ([tmp_path / ".env"] if named else [])
-    for path, text, when in ((tmp_path / "data/.spawn", "", spawned),
-                             (tmp_path / ".tmux-env", "".join(f". {one}\n" for one in told), prepared)):
-        if when is not None:
-            path.write_text(text)
-            os.utime(path, (when, when))
-    assert connector_changes.session_has(tmp_path, changed and (level, changed), now=9000) == says
-
-
-@pytest.mark.parametrize("folder, read", [("plain", True), ("a b", True), ("it's $HOME", True), ("tab\there", False)])
-def test_a_start_file_is_read_as_bash_writes_it(tmp_path, folder, read):
-    path, start_file = tmp_path / folder / ".env", tmp_path / ".tmux-env"
-    written = subprocess.run(["bash", "-c", "printf '. %q\\n' \"$1\"; printf 'set -a\\n'", "_", path], capture_output=True, text=True)
-    start_file.write_text(written.stdout)
-    assert connector_changes._told_to_read(start_file) == ({os.path.realpath(path)} if read else None)
-
-
-def test_a_start_writes_its_two_files_on_either_side_of_the_session():
-    """What ``session_has`` reads into them, held against the script that writes them."""
-    text = (REPO / "claudlobby/_runtime_scripts/start-bot.sh").read_text()
-    prepared = text.rindex('>> "$BOT_ENV_FILE"')
-    session = text.index('\nbot_session_spawn "$TMUX_SOCKET"')
-    assert prepared < session < text.index('>"$BOT_DIR/data/.spawn"')
-    assert text.count('BOT_ENV_FILE="$BOT_DIR/.tmux-env"') == 1
-    assert """printf '. %q\\n' "$_sb_env_tier" >> "$BOT_ENV_FILE\"""" in text
