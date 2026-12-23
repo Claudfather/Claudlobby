@@ -121,7 +121,7 @@ claudlobby --fleet F migration workstream-backfill [--apply --request-id UUID]  
   settings file. For a key that nothing sets, it gives the command that sets it.
 - **The value.** Its last four characters, only in a person's own terminal and only for a value of 12 characters or
   more. A pipe, `--json` and a bot get "set".
-- **The last test.** What the last key check answered, and when. "Never tested" and "nothing tests this value" are two
+- **The last test.** What the last recorded test answered, and when. "Never tested" and "nothing tests this value" are two
   different answers. An answer that was recorded while the value came from another place does not count. A value that was
   edited in the same file since the test looks the same here, so compare the time.
 - **The bots.** Which bots use the key. Of those, which ones run with another value or without it, each with its restart

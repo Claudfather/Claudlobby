@@ -383,6 +383,49 @@ class TestTheLastRun:
         run(check(row(result="rejected")), at(hours=2))
         assert [r.result for r in kp.last_run(run.root, FLEET).results] == ["rejected"]
 
+    def test_before_a_whole_run_it_is_the_newest_answer_of_each_key_tested_alone(self, run):
+        """The first hour of an installation: a key that is saved is tested, and the hourly job has not run."""
+        railway = row(bot="writer", key="RAILWAY_TOKEN", service="railway")
+        run(check(row(result="rejected"), whole=False), at())
+        run(check(railway, whole=False), at(hours=1))
+        run(check(row(), whole=False), at(hours=2))
+        found = kp.last_run(run.root, FLEET)
+        assert {(r.bot, r.key): r.result for r in found.results} == {
+            ("worker", "LINEAR_API_KEY"): "works", ("writer", "RAILWAY_TOKEN"): "works"}
+        assert found.at == at(hours=1)  # the oldest answer that still counts
+        assert found.times == {("worker", "LINEAR_API_KEY"): at(hours=2), ("writer", "RAILWAY_TOKEN"): at(hours=1)}
+        # The first whole run takes its place, with what it asked about and no more.
+        run(check(row()), at(hours=3))
+        found = kp.last_run(run.root, FLEET)
+        assert (found.at, found.times) == (at(hours=3), {("worker", "LINEAR_API_KEY"): at(hours=3)})
+        run(check(row(), whole=False), at(hours=4))
+        assert kp.last_run(run.root, FLEET).at == at(hours=3)  # still when every key was asked about
+
+    @staticmethod
+    def _break_the_newest(root) -> None:
+        with sqlite3.connect(root / "state/plane/plane.db") as conn:
+            changed = conn.execute("UPDATE metric_samples SET value = 'not json' WHERE ingest_seq ="
+                                   " (SELECT max(ingest_seq) FROM metric_samples WHERE metric = 'env.key_state')").rowcount
+        conn.close()
+        assert changed == 1
+
+    def test_a_broken_sample_of_a_key_tested_alone_hides_no_whole_run(self, run):
+        """What run it was of cannot be read, so it is not taken for a newer whole one, of that key alone."""
+        run(check(row(result="rejected"), row(bot="writer", key="RAILWAY_TOKEN", service="railway")), at())
+        run(check(row(), row(bot="tester"), whole=False), at(hours=1))
+        self._break_the_newest(run.root)
+        found = kp.last_run(run.root, FLEET)
+        assert found.at == at() and {(r.bot, r.key): r.result for r in found.results} == {
+            ("worker", "LINEAR_API_KEY"): "works", ("writer", "RAILWAY_TOKEN"): "works"}
+        # Nor does it keep the next run from its record.
+        assert run(check(row(result="no_answer")), at(hours=2)).record_unusable is None
+
+    def test_a_broken_sample_and_nothing_else_is_unusable_never_no_run(self, run):
+        run(check(row(), whole=False), at())
+        self._break_the_newest(run.root)
+        with pytest.raises(kp.RecordUnusable, match="none of the 1 newest key answer"):
+            kp.last_run(run.root, FLEET)
+
     @staticmethod
     def _write(root, *values, now):
         """Samples written as an older or a foreign writer left them."""
@@ -427,7 +470,7 @@ class TestTheLastRun:
     def test_a_run_none_of_whose_samples_can_be_read_is_unusable_never_empty(self, run):
         """Read as a run with no answers, it would pass as "0 work"."""
         self._write(run.root, {"name": "LINEAR_API_KEY"}, {"key": "X"}, now=at())
-        with pytest.raises(kp.RecordUnusable, match="none of the newest key check's 2 sample"):
+        with pytest.raises(kp.RecordUnusable, match="none of the 2 newest key answer"):
             kp.last_run(run.root, FLEET)
 
     def test_another_fleets_run_is_not_read(self, run, tmp_path):

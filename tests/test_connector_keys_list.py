@@ -19,10 +19,11 @@ from claudlobby import credential_check, key_listing, key_problems
 from claudlobby.config import TelegramConfig
 from claudlobby.connector_changes import unreached
 from claudlobby.credentials import DeclarationsUnreadable, Declared
+from claudlobby.doctor import DoctorReport, check_credentials
 from claudlobby.key_checks import SIGN_IN, FleetCheck, KeyResult
 from tests.fixtures.fake_provider import decl, fake  # noqa: F401 - a fixture
 from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY
-from tests.test_connector_keys import _events, _problem, _samples, crew  # noqa: F401 - a fixture
+from tests.test_connector_keys import _events, _problem, _samples, crew, set_key  # noqa: F401 - fixtures
 
 AT = datetime(2026, 12, 23, 9, 17, tzinfo=timezone.utc)
 SET = f"claudlobby --fleet crew connector keys set {KEY}"
@@ -605,6 +606,36 @@ def test_with_a_name_it_is_that_key_alone_and_its_problem_ends(two, keys, refuse
                    f"The problem with {KEY} (fleet) has ended. Its bots and the manager get a message.\n")
     assert _events(two, "key_problem_recovered")[0][1]["problem"] == f"{KEY}@fleet"
     assert {row["key"]: row["test"]["state"] for row in listed()["keys"]} == {KEY: "works", "RAILWAY_TOKEN": "never_tested"}
+
+
+def _doctor(crew) -> tuple[str, str]:  # noqa: F811
+    """What `host doctor` says of the keys: its status, and its words with each time as T and its age as N."""
+    report = DoctorReport()
+    check_credentials(crew.fleet, crew.paths, report)
+    (row,) = report.checks
+    return row.status, re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d UTC \(\d+\w+ ago\)", "T (N ago)", row.detail)
+
+
+NOW = "`claudlobby --fleet crew host doctor --live` checks now"
+
+
+def test_a_saved_key_was_tested_also_before_any_whole_check(crew, set_key, listed):  # noqa: F811
+    assert _doctor(crew) == ("warn", f"no key answer is recorded for this fleet: the hourly creds-check job records one; {NOW}")
+    assert set_key(NEW_KEY, "yes", "")[0] == 0
+    assert "  Last test  works (" in listed(as_json=False)[KEY]
+    assert _doctor(crew) == ("pass", "recorded T (N ago): 1 work, 0 without a check")
+
+
+def test_one_key_of_two_tested_alone_before_any_whole_check(two, keys, refused, listed):
+    assert keys("test", KEY)[0] == 0
+    assert {row["key"]: row["test"]["state"] for row in listed()["keys"]} == {KEY: "works", "RAILWAY_TOKEN": "never_tested"}
+    assert _doctor(two) == ("warn", "recorded T (N ago): 1 work, 0 without a check; 1 not in this record: RAILWAY_TOKEN "
+                                    f"(for lead); {NOW}, `host credentials check` checks and records")
+    assert keys("test", "RAILWAY_TOKEN")[0] == 4
+    assert {row["key"]: row["test"]["state"] for row in listed()["keys"]} == {KEY: "works", "RAILWAY_TOKEN": "failing"}
+    status, said = _doctor(two)
+    assert status == "fail" and said.startswith("recorded T (N ago): 1 failing: RAILWAY_TOKEN (fleet): rejected, ")
+    assert said.endswith(" [lead]; 1 work, 0 without a check")
 
 
 def test_a_failing_key_ends_it_non_zero(crew, keys):  # noqa: F811

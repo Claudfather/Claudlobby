@@ -12,3 +12,13 @@ never get any part of it. The command asks no provider and changes nothing.
 `claudlobby --fleet FLEET connector keys test` tests the saved keys now, as `host credentials check` does. With a key's
 name it tests that one, and each key whose test uses its value. It records the answers, so a problem that is over ends,
 and it exits with 4 when a key fails.
+
+### Fixed — `host doctor` counts a key that was tested before the first whole key check (#3401)
+
+`connector keys set` and `connector keys test NAME` test one key and record the answer. Until the first whole key check
+had run, `host doctor` still said that no key answer is recorded. It now shows those answers, with the time of the
+oldest one, and names what no test has covered yet. Its line says "1 without a check" for a key that nothing can test,
+where it said "1 not checked", and "1 not in this record" for one that has no answer yet.
+
+One recorded answer that cannot be read no longer hides the whole key check before it, and no longer keeps the key check
+from using its record.

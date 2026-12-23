@@ -293,7 +293,7 @@ _SAMPLES_SQL = (
     "SELECT json_extract(value, '$.problem') AS problem,"
     " MAX(CASE WHEN json_extract(value, '$.result') IN (%s) THEN julianday(occurred_at) END),"
     " MIN(julianday(occurred_at))"
-    " FROM metric_samples WHERE fleet_uid = ? AND metric = 'env.key_state' GROUP BY problem"
+    " FROM metric_samples WHERE fleet_uid = ? AND metric = 'env.key_state' AND json_valid(value) GROUP BY problem"
     % ", ".join(f"'{result}'" for result in sorted(DEFINITE)))
 
 
@@ -407,37 +407,43 @@ def samples(fleet: str, results, now: datetime, *, whole: bool = True) -> list[d
 
 @dataclass(frozen=True)
 class LastRun:
-    """The newest key check a fleet recorded: when, and each bot's answers."""
+    """What is recorded of a fleet's keys: the answers of its newest whole key
+    check, with those of the keys tested alone since. Before there is a whole
+    one, the newest answer of each key that was tested alone."""
 
+    #: When the whole check was recorded. Without one, the time of the oldest
+    #: of ``results``: no answer is older than what a reader says of them all.
     at: datetime
     results: tuple[KeyResult, ...]
-    #: When each answer was recorded, by bot and key: later than ``at`` for a key tested alone since.
+    #: When each answer was recorded, by bot and key: never before ``at``.
     times: dict[tuple[str, str], datetime] = field(default_factory=dict)
 
 
-#: The samples of a fleet's bots, through the samples' subject index. A value
-#: that is no JSON is left to ``_answers``, which skips it.
+#: The samples of a fleet's bots, through the samples' subject index. ``whole``
+#: is NULL for a value that is no JSON, which does not say what run it is of:
+#: it is neither, and ``_answers`` skips it.
 _SAMPLES_OF = (
     "WITH s AS (SELECT m.ingest_seq, m.occurred_at, m.value, i.alias,"
-    " CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.partial') END AS partial FROM identity_registry i"
+    " CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.partial') IS NULL END AS whole FROM identity_registry i"
     " JOIN metric_samples m ON m.subject_uid = i.uid AND m.metric = 'env.key_state'"
     " WHERE i.kind = 'bot_instance' AND i.parent_uid = ? AND m.fleet_uid = ?)")
-#: The newest whole run's (every sample of one run carries the run's time),
-#: then those of the runs cut to one key since, which take the place of its
-#: answers.
+#: The newest whole run's (every sample of one run carries the run's time, the
+#: last column), then those of the runs cut to one key since, which take the
+#: place of its answers. With no whole run, every sample, and no such time.
 _LAST_RUN_SQL = _SAMPLES_OF + (
     ", run AS (SELECT ingest_seq, occurred_at FROM s"
-    " WHERE partial IS NULL ORDER BY ingest_seq DESC LIMIT 1)"
-    " SELECT s.alias, s.occurred_at, s.value FROM s, run WHERE s.occurred_at = run.occurred_at"
-    " OR (s.ingest_seq > run.ingest_seq AND s.partial IS NOT NULL)"
+    " WHERE whole ORDER BY ingest_seq DESC LIMIT 1)"
+    " SELECT s.alias, s.occurred_at, s.value, run.occurred_at FROM s LEFT JOIN run ON 1"
+    " WHERE run.ingest_seq IS NULL OR s.occurred_at = run.occurred_at"
+    " OR (s.ingest_seq > run.ingest_seq AND NOT s.whole)"
     " ORDER BY s.ingest_seq")
 
 
 def _answers(fleet: str, rows) -> dict[tuple[str, str], tuple[str, KeyResult]]:
-    """The newest answer per bot and key in ``rows`` of (alias, time, value), with its time."""
+    """The newest answer per bot and key in ``rows`` of (alias, time, value, ...), with its time."""
     results: dict[tuple[str, str], tuple[str, KeyResult]] = {}
     prefix = f"bot:{fleet}/"
-    for alias, at, value in rows:
+    for alias, at, value, *_run in rows:
         try:
             data = json.loads(value)
             key, level, result = str(data["key"]), str(data.get("level") or ""), str(data["result"])
@@ -459,7 +465,7 @@ def _with_newer(root, fleet: str, check: FleetCheck, now: datetime) -> FleetChec
     """``check`` with the answer of any key tested alone since it began, as when one is saved meanwhile."""
     def read(conn):
         uid, began = _fleet_uid(conn, fleet), (now - timedelta(seconds=check.seconds)).isoformat()
-        return conn.execute(_SAMPLES_OF + " SELECT alias, occurred_at, value FROM s WHERE partial IS NOT NULL"
+        return conn.execute(_SAMPLES_OF + " SELECT alias, occurred_at, value FROM s WHERE NOT whole"
                             " AND julianday(occurred_at) > julianday(?) ORDER BY ingest_seq", (uid, uid, began)).fetchall()
 
     newer = _answers(fleet, _read_plane(root, read))
@@ -467,12 +473,15 @@ def _with_newer(root, fleet: str, check: FleetCheck, now: datetime) -> FleetChec
 
 
 def last_run(root, fleet: str) -> LastRun | None:
-    """What the newest key check recorded for ``fleet``, by hand or hourly: one
-    ``KeyResult`` per bot and key, or None when no check has recorded one. A key
-    tested alone since, as when it is saved, has that newer answer. Raises
-    ``RecordUnusable`` when the Plane cannot answer, or none of the newest
-    run's samples can be read, never reading either as no run or an empty one.
-    ``host doctor`` reads it, so it shows the job's own answers."""
+    """What the newest whole key check recorded for ``fleet``, by hand or
+    hourly: one ``KeyResult`` per bot and key. A key tested alone since, as when
+    it is saved, has that newer answer. With no whole check on record, as in the
+    first hour of an installation, it is the newest answer of each key tested
+    alone, and ``at`` is the time of the oldest of them. None is for a fleet
+    with no answer at all. Raises ``RecordUnusable`` when the Plane cannot
+    answer, or none of those samples can be read, never reading either as no
+    run or an empty one. ``host doctor`` and ``connector keys list`` read it, so
+    they show the job's own answers."""
     def read(conn):
         uid = _fleet_uid(conn, fleet)
         return conn.execute(_LAST_RUN_SQL, (uid, uid)).fetchall() if uid else []
@@ -483,9 +492,10 @@ def last_run(root, fleet: str) -> LastRun | None:
         return None
     if not results:
         # Read as a run with no answers, the record would pass as "0 work".
-        raise RecordUnusable(f"none of the newest key check's {len(rows)} sample(s) can be read")
-    return LastRun(_parse(rows[0][1]), tuple(row for _at, row in results.values()),
-                   {who: _parse(at) for who, (at, _row) in results.items()})
+        raise RecordUnusable(f"none of the {len(rows)} newest key answer(s) can be read")
+    times = {who: _parse(at) for who, (at, _row) in results.items()}
+    whole = rows[0][3]
+    return LastRun(_parse(whole) if whole else min(times.values()), tuple(row for _at, row in results.values()), times)
 
 
 def _event_data(notice: Notice, fleet: str) -> dict:
