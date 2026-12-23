@@ -341,11 +341,12 @@ def test_a_recent_tool_call_keeps_the_prompt_for_an_idle_tick(rig):
 
 @pytest.mark.parametrize("refused", [False, True])
 def test_a_prompt_not_sent_is_one_fleet_alert_and_never_retried(rig, refused):
+    prompt = REFUSED_PROMPT if refused else PROMPT
     _owe(rig)
     if refused:
         (rig.data / ".interrupted").write_text("signed-out\n")
         (rig.data / ".signed-out").write_text("1\n")
-    (rig.stub_dir / "fault").write_text("fail " + (REFUSED_PROMPT if refused else PROMPT))
+    (rig.stub_dir / "fault").write_text("fail " + prompt)
     rig.tick()
     assert "KEY Enter" not in rig.keys()
     assert not (rig.data / ".interrupted").exists()
@@ -358,7 +359,7 @@ def test_a_prompt_not_sent_is_one_fleet_alert_and_never_retried(rig, refused):
     (rig.stub_dir / "fault").write_text("")
     rig.show("idle-before-turn", on_submit="running-turn")
     rig.tick()
-    assert _prompts(rig) == 1   # the failed keystroke, logged once
+    assert rig.keys().count("TEXT " + prompt) == 1   # the failed keystroke, logged once
     assert len(rig.rows("work_resume_failed")) == 1 and rig.rows("work_resume_prompt") == []
 
 
