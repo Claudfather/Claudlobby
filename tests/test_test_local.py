@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -201,6 +202,35 @@ def test_a_stopped_pins_run_leaves_no_files_and_no_process(tmp_path, stop):
         process.kill()
     assert process.returncode != 0, output
     assert list(roots.iterdir()) == [] and list(outside.iterdir()) == [], output
+
+
+def test_a_stopped_step_is_over_only_when_all_it_started_has_ended(tl, tmp_path, monkeypatch):
+    """The step itself ends at once here, and what it started half a second later."""
+    started, ended = tmp_path / "started", threading.Event()
+    kill, wait = os.killpg, subprocess.Popen.wait
+
+    def slow_kill(group, number):
+        if number != signal.SIGKILL:
+            return kill(group, number)
+        os.kill(group, number)
+
+        def rest():
+            ended.set()
+            kill(group, number)
+
+        threading.Timer(0.5, rest).start()
+
+    def stopped(child, timeout=None):
+        monkeypatch.setattr(subprocess.Popen, "wait", wait)
+        while not started.exists():
+            time.sleep(0.01)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(tl.os, "killpg", slow_kill)
+    monkeypatch.setattr(subprocess.Popen, "wait", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        tl._run_whole_group(["bash", "-c", 'sleep 60 & : > "$1"; wait', "_", str(started)])
+    assert ended.is_set()
 
 
 @pytest.mark.parametrize("workers", ["0", "2"])
