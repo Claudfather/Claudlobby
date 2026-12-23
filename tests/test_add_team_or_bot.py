@@ -235,7 +235,7 @@ def test_an_edit_after_the_start_stops_the_job_before_any_bot(tmp_path, monkeypa
     path = case.root / "local/web-app/fleet.yaml"
     content = path.read_bytes()
     path.write_bytes(content + b"# a note\n")
-    with pytest.raises(Exception, match="input"):
+    with pytest.raises(updater.UpdateError, match=r"fleet\.yaml changed after you started this\. No bot was stopped"):
         case.run_job()
     assert _config(case) == before
     assert all(case.native.states[f"com.claudlobby.web-app.{bot}.service"].endswith(" active")
