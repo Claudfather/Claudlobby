@@ -259,6 +259,83 @@ class TestCheckEnvVars:
                               "env-tiers.sh exited 1")
 
 
+class TestCheckEnvModes:
+    """Each `.env` the fleet's bots read as they start is for its owner only.
+    The real resolver, `env-tiers.sh`, names the host, root and fleet levels;
+    HOME is a fixture's, so the host level is never the developer's own."""
+
+    @staticmethod
+    def _env(path: Path, mode: int) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("")
+        path.chmod(mode)
+        return path
+
+    @staticmethod
+    def _run(fleet, paths):
+        report = DoctorReport()
+        doctor_module.check_env_modes(fleet, paths, report)
+        (row,) = report.checks
+        return row
+
+    @pytest.fixture
+    def levels(self, doctor_fleet, tmp_path, monkeypatch):
+        """The fleet in a folder of its own, and the `.env` path of each level."""
+        root, fleet, _ = doctor_fleet
+        home = TestCheckEnvVars._home(tmp_path, monkeypatch)
+        paths = Paths(root=root, fleet_dir=root / "local" / "test-fleet", package=source_package())
+        files = [home / ".env", root / ".env", paths.fleet_dir / ".env",
+                 paths.bot_runtime("worker") / ".env"]
+        return fleet, paths, files
+
+    @pytest.mark.parametrize("level,mode", [(0, 0o644), (1, 0o640), (2, 0o604), (3, 0o660)],
+                             ids=["host", "root", "fleet", "bot"])
+    def test_a_file_that_group_or_others_can_use_is_named(self, levels, level, mode):
+        fleet, paths, files = levels
+        for file in files:
+            self._env(file, 0o600)
+        files[level].chmod(mode)
+        row = self._run(fleet, paths)
+        assert (row.status, row.detail) == (
+            "warn", f"1 of 4 .env file(s) not for the owner only: {files[level]} "
+                    f"(mode {mode:04o}); run `chmod 600` on each")
+
+    def test_files_for_their_owner_only_pass(self, levels):
+        fleet, paths, files = levels
+        row = self._run(fleet, paths)
+        assert (row.status, row.detail) == ("pass", "no .env file to check")
+        self._env(files[1], 0o600)
+        self._env(files[2], 0o400)
+        row = self._run(fleet, paths)
+        assert (row.status, row.detail) == ("pass", "2 .env file(s), each for its owner only")
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root searches a directory without its search bit")
+    def test_a_file_that_cannot_be_looked_at_is_said(self, levels):
+        fleet, paths, files = levels
+        self._env(files[3], 0o600)
+        files[3].parent.chmod(0)
+        try:
+            row = self._run(fleet, paths)
+        finally:
+            files[3].parent.chmod(0o700)
+        assert (row.status, row.detail) == (
+            "warn", f"1 .env file(s) could not be checked: {files[3]} (Permission denied)")
+
+    def test_levels_that_cannot_be_read_warn_and_check_nothing(self, levels, monkeypatch):
+        from claudlobby.env_tiers import ResolverUnavailable
+
+        fleet, paths, _ = levels
+
+        def unavailable(*args, **kwargs):
+            raise ResolverUnavailable("env-tiers.sh exited 1")
+
+        monkeypatch.setattr("claudlobby.env_tiers.read_tiers", unavailable)
+        row = self._run(fleet, paths)
+        assert (row.status, row.detail) == (
+            "warn", "the .env levels cannot be read, so no file mode was checked: "
+                    "env-tiers.sh exited 1")
+
+
 class TestCheckMcpConfigs:
     def test_pass_when_fragments_exist(self, doctor_fleet):
         _, fleet, paths = doctor_fleet
@@ -369,6 +446,7 @@ class TestRunDoctor:
         check_names = [c.name for c in report.checks]
         assert "fleet-yaml" in check_names
         assert "env-vars" in check_names
+        assert "env-modes" in check_names
         assert "mcp-configs" in check_names
         assert "services" in check_names
         assert "credentials" in check_names
