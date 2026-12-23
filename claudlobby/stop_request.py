@@ -119,8 +119,11 @@ def _locked(root: Path, label: str):
     fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
-        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
-            raise StopRequestError("the stop request folder is not private")
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o022:
+            raise StopRequestError("only this account may own and change the folder state/stop-requests; "
+                                   "make it yours, run chmod 700 on it, then try again")
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            os.fchmod(fd, 0o700)  # a copy or a restore opened it; each file is still checked
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield path
         os.fsync(fd)
