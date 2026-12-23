@@ -62,16 +62,18 @@ def admitted_update(installation, receipt_revision, revision, named):
     ``named`` is the computer run's ``update_record``: the request id and target
     the client read. Admitted only when that is the record on disk, the record
     is ``done`` as strictly as today's finish tuple reads one (health errors an
-    empty table, out of maintenance, configuration committed, no stage error),
+    empty table, out of maintenance, configuration committed, no stage error)
+    or a refused mission or project change that replaced such a record at the
+    same revision and changed nothing (``settled_update``),
     it ends at ``revision``, and the receipt's revision is an ancestor of
     ``revision``. Anything else refuses. Reads only.
     """
-    from ..git_update import UpdateError, _git, healthy_done, read_update
+    from ..git_update import UpdateError, _git, read_update, settled_update
     try:
         record = read_update(installation)
         if (type(named) is not list or record is None
                 or [record.get("request_id"), record.get("target")] != named
-                or not healthy_done(record)
+                or not settled_update(record)
                 or record["target"] != revision):
             raise ValueError()
         if _git(installation, "merge-base", "--is-ancestor", receipt_revision, revision, check=False).returncode:

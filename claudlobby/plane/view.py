@@ -1868,12 +1868,13 @@ def _spawn_epoch(bot_dir: Path) -> int | None:
     """Mtime of `<bot_dir>/data/.spawn` — start-bot.sh touches it on EVERY
     start, so it dates the current incarnation of the session — the same
     reading as `dispatch-overdue.py`'s `_spawn_epoch` (a stdlib script every
-    consumer shells, so it is mirrored, not imported); None = unreadable,
+    consumer shells, so it is mirrored, not imported); None = no such file,
     and the matcher's rule for that is "not an orphan" (the row stays
-    overdue), never a guess."""
+    overdue), never a guess. Raises OSError when nobody can tell, where
+    the script answers None."""
     try:
         return int((bot_dir / "data" / ".spawn").stat().st_mtime)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
 
 
@@ -1985,12 +1986,16 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
                 idd = bool(ref) and ref.startswith("dispatch-log:") \
                     and not ref.startswith("dispatch-log:sha:")
                 bot = _short(alias_of.get(uid)) or ""
-                if idd and bot in fleet_shut and bot not in fleet_dirs:
+                bot_dir = fleet_dirs.get(bot)
+                try:
+                    spawn = _spawn_epoch(bot_dir) if bot_dir else None
+                    unopened = bot_dir is None and bot in fleet_shut
+                except OSError:  # its data folder
+                    spawn, unopened = None, True
+                if idd and unopened:
                     orphaned, orphaned_reason = None, (
                         f"{bot}'s folder can't be opened, so nobody can tell whether a restart lost its dispatches")
                     break
-                bot_dir = fleet_dirs.get(bot)
-                spawn = _spawn_epoch(bot_dir) if bot_dir else None
                 da = _epoch(occurred)
                 # whole seconds on both sides, the matcher's comparison: a
                 # restart in the dispatch's own second is not an orphan
