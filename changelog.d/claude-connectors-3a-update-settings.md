@@ -10,4 +10,4 @@ An update prepared by the version before this one goes on too: its list of `.env
 
 First-team setup that stopped at `PLANE_EMIT_ENABLED=0` in a `.env` file goes on once the line is removed, with `claudlobby host update continue`. It used to need a new installation. `bot add` now refuses for that line at its plan, as `fleet add` does, and both name the file and say to add the team or bot again.
 
-A team's or a bot's own `.env` that is not text no longer stops an update, as one of the computer's never did, because a bot can start with it. `config validate` warns about a bot's (`env-not-text`), with the file and the line.
+A team's or a bot's own `.env` that is not text no longer stops an update, as one of the computer's never did, because a bot can start with it. `config validate` warns (`env-not-text`), with the file and the line. That command, `host doctor` and the connector copies go on without such a file's settings.
