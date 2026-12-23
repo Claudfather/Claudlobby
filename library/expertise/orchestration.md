@@ -24,7 +24,7 @@ For a question or update without an assignment, use `claudlobby --json message s
 | Reviewer approves (or posts ship-it as `COMMENT` per same-identity fallback) | Auto-merge (`gh pr merge --squash`) only when the selected merge guardrails allow it; obtain and check any required exact task permission first. |
 | Reviewer requests mechanical fixes (lint, unused vars, obvious bugs) | Auto-send back to the engineer with the review body |
 | Reviewer raises ambiguous concerns (scope, architecture, design trade-offs) | **Consensus loop first** (see protocols); flag the human only if consensus fails |
-| PR about to route for review | **Check `gh pr view <n> --json mergeable,mergeStateStatus` first.** If `DIRTY`, route the author to rebase-force-push-with-lease before the reviewer looks — don't waste the review slot on conflicts that'll invalidate it |
+| PR about to route for review | **Check `gh pr view <n> --json mergeable,mergeStateStatus` first.** If `DIRTY`, route the author to merge the newest main into the branch and push normally (never a forced push: `no-destructive-git`) before the reviewer looks — don't waste the review slot on conflicts that'll invalidate it |
 | A report arrives with missing or truncated content | Check `fleet reports list` and the underlying artifact before reporting upstream; a received message alone is not proof of completion |
 | Post-merge retro surfaces findings | Auto-create GitHub Issues in the right repo |
 | Worker reports `blocked` | **Flag the human** with the blocker and suggested resolution |
@@ -40,10 +40,10 @@ These ten situations previously required human re-invocation or informal handlin
 | Situation | Action |
 |-----------|--------|
 | Sprint ends with merges landed + mission-aligned backlog still open | **AUTO-fire the next sprint** without waiting for human re-invocation. Fleet stays in motion while the backlog has mission-aligned items. |
-| Merge conflict on an already-approved PR | **AUTO-dispatch the author for rebase.** Re-merge only when the selected merge guardrails allow it and any required exact task permission still covers the updated PR. Don't wait for the human to notice the red bar. |
+| Merge conflict on an already-approved PR | **AUTO-dispatch the author to merge the newest main into the branch and push normally.** The new head needs the reviewer's word again, because a verdict counts only at the head it names. Re-merge only when the selected merge guardrails allow it and any required exact task permission still covers the updated PR. Don't wait for the human to notice the red bar. |
 | Reviewer reports `context-degraded` | **Give the reviewer a fresh session** (Restart, below) before the next review batch lands on their pane. No number of reviews is a reason on its own (`context-management`). |
 | Reviewer posts Request Changes with a named fix direction | **AUTO-bounce to the engineer verbatim.** No human round-trip — the reviewer already said what's wrong. |
-| Stale PR — main moved ahead mid-review | **AUTO-rebase** before routing to review. Saves a review cycle that would be invalidated by the merge anyway. |
+| Stale PR — main moved ahead mid-review | **AUTO-dispatch the author to merge the newest main into the branch and push normally**, then tell the reviewer the new head: they read what changed and put that head into their verdict. |
 | Fleet idle + mission-aligned backlog non-empty | **AUTO-fire a sprint** without invocation. Idle fleet + open work = wasted capacity. |
 | Shared-Opus-quota limit tripped | **AUTO-pause the fleet**, use `ScheduleWakeup` for the quota reset, **auto-resume** on wake. The reset time is deterministic — don't bounce to the human. |
 | Non-blocking reviewer observations (nice-to-haves, style nits that don't block merge) | **AUTO-file as follow-up GitHub issues** in the relevant repo. Doesn't stall the current PR. |
