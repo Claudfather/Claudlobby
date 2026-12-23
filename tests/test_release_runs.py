@@ -178,9 +178,13 @@ def test_only_the_workflows_own_newest_status_counts(monkeypatch):
     assert release_runs.Hub("owner/name").release_status(SHA)["state"] == "failure"
 
 
+def _git_env():
+    return constructed_env(GIT_CONFIG_GLOBAL="/dev/null", GIT_AUTHOR_NAME="CI", GIT_AUTHOR_EMAIL="ci@example.invalid",
+                           GIT_COMMITTER_NAME="CI", GIT_COMMITTER_EMAIL="ci@example.invalid")
+
+
 def test_only_mains_own_commits_are_its_history(tmp_path, monkeypatch):
-    env = constructed_env(GIT_CONFIG_GLOBAL="/dev/null", GIT_AUTHOR_NAME="CI", GIT_AUTHOR_EMAIL="ci@example.invalid",
-                          GIT_COMMITTER_NAME="CI", GIT_COMMITTER_EMAIL="ci@example.invalid")
+    env = _git_env()
 
     def git(*args):
         return subprocess.check_output(["git", "-C", str(tmp_path), *args], env=env, text=True).strip()
@@ -207,6 +211,64 @@ def test_a_red_nightly_opens_one_issue_and_comments_on_it_after(monkeypatch, ope
     assert all("nightly-macos" in argv for argv in sent[:2])
 
 
+# --- the newest version that passed ----------------------------------------------------------------
+
+@pytest.mark.parametrize("statuses,newest", [
+    ({SHA: "success", OTHER: "success"}, SHA),
+    ({SHA: "failure", OTHER: "success"}, OTHER),
+    ({SHA: "pending", OTHER: "success"}, OTHER),
+    ({OTHER: "success"}, OTHER),
+    ({SHA: "failure", OTHER: "failure"}, ""),
+    ({"d" * 40: "success"}, ""),  # a run's name can hold a commit that is not main's
+], ids=["the-newest", "red", "not-ended", "never-tested", "none-is-green", "not-mains"])
+def test_the_newest_green_commit_of_main_is_named(statuses, newest):
+    hub = Hub(main=(SHA, OTHER))
+    hub.release_runs = lambda: [Hub._run(number, commit) for number, commit in enumerate(statuses)]
+    hub.release_status = lambda commit: _status(statuses[commit])
+    assert release_runs.newest_green(hub) == newest
+
+
+def test_the_version_is_one_file_on_a_branch_of_its_own_and_nothing_else_is_pushed(tmp_path, monkeypatch):
+    env = _git_env()
+    origin, clone = tmp_path / "origin.git", tmp_path / "clone"
+
+    def git(*args):
+        return subprocess.check_output(["git", *map(str, args)], env=env, text=True)
+
+    def refs():
+        return dict(reversed(line.split()) for line in git("ls-remote", origin).splitlines() if "refs/" in line)
+
+    git("init", "-q", "--bare", "-b", "main", origin)
+    git("clone", "-q", origin, clone)
+    git("-C", clone, "commit", "-qm", "main", "--allow-empty")
+    git("-C", clone, "push", "-q", "origin", "HEAD:refs/heads/main")
+    before = refs()
+    monkeypatch.chdir(clone)
+    real, pushes = subprocess.run, []
+
+    def run(command, **options):
+        pushes.extend([command] if "push" in command else [])
+        return real(command, **{"env": env, **options})
+
+    monkeypatch.setattr(main_runs.subprocess, "run", run)
+    hub = release_runs.Hub("owner/name")
+    for commit, history in ((SHA, 1), (SHA, 1), (OTHER, 2), ("", 3), ("", 3), (SHA, 4)):
+        hub.name_tested(commit)
+        git("-C", clone, "fetch", "-q", "origin")
+        now = refs()
+        assert git("-C", origin, "show", "tested:version") == (f"{commit}\n" if commit else "")
+        assert git("-C", origin, "ls-tree", "-r", "--name-only", "tested") == "version\n"
+        assert git("-C", origin, "rev-list", "--count", "tested") == f"{history}\n"
+        assert now.pop("refs/heads/tested") and now == before
+    assert len(pushes) == 4
+    for push in pushes:
+        assert push[:3] == ["git", "push", "origin"] and re.fullmatch("[0-9a-f]{40}:refs/heads/tested", push[3])
+        assert len(push) == 4
+    for wrong in ("main", SHA[:12], f"{SHA}\n", f"{SHA} {OTHER}"):
+        with pytest.raises(ValueError):
+            hub.name_tested(wrong)
+
+
 # --- the workflow --------------------------------------------------------------------------------
 
 def test_a_release_run_is_started_by_hand_or_by_mains_looks_and_tests_the_commit():
@@ -216,7 +278,7 @@ def test_a_release_run_is_started_by_hand_or_by_mains_looks_and_tests_the_commit
     # decide() finds a commit's runs by this name, and main_runs.nightly_due the nightlies.
     assert RELEASE["run-name"] == "${{ inputs.nightly && 'nightly' || 'release' }} tests of ${{ inputs.commit }}"
     jobs = RELEASE["jobs"]
-    assert set(jobs) == {"check", "tests", "result"}
+    assert set(jobs) == {"check", "tests", "result", "tested"}
     assert jobs["check"]["if"] == "github.ref == 'refs/heads/main'"
     assert jobs["check"]["concurrency"] == {"group": "release-tests-check", "queue": "max"}
     assert jobs["tests"]["uses"] == "./.github/workflows/test.yml"
@@ -241,6 +303,31 @@ def test_the_tested_code_gets_no_right_to_write():
     assert "!inputs.commit" in TESTS["jobs"]["next"]["if"]
     given = RELEASE["jobs"]["tests"]["permissions"]
     assert given == {"contents": "read", **TESTS["jobs"]["next"]["permissions"]}
+
+
+def test_one_job_alone_may_write_to_the_repository_and_runs_mains_code_only():
+    """It gets nothing from the tests: no output, artifact or commit, and no action but the checkout."""
+    holders = set()
+    for path in (REPO / ".github/workflows").glob("*.y*ml"):
+        doc = yaml.safe_load(path.read_text())
+        for name, given in [(None, doc.get("permissions")), *((n, j.get("permissions")) for n, j in doc["jobs"].items())]:
+            if given == "write-all" or isinstance(given, dict) and given.get("contents") == "write":
+                holders.add((path.name, name))
+    assert holders == {("release-tests.yml", "tested")}
+    job = RELEASE["jobs"]["tested"]
+    assert job == {
+        "name": "Name the newest version that passed",
+        "needs": ["result"],
+        "if": "always() && needs.result.result == 'success'",
+        "concurrency": {"group": "release-tests-tested", "queue": "max"},
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": 10,
+        "permissions": {"actions": "read", "contents": "write", "statuses": "read"},
+        "steps": [
+            {"uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+             "with": {"ref": "main", "fetch-depth": 0, "filter": "blob:none"}},
+            {"env": {"GH_TOKEN": "${{ github.token }}"}, "run": "python3 tests/release_runs.py tested"},
+        ]}
 
 
 def test_every_checkout_of_the_tests_takes_the_asked_commit():
