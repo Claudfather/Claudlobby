@@ -5,8 +5,8 @@ test to ask for a state prepares it (`put_back`'s `build`); it is then copied as
 one included, gets it from the copy.
 
 - **One folder.** Records, units and the launcher hold absolute paths, so a state is prepared and put back at the
-  same path, `live()`. Before it is emptied for the next test, nothing may still use it (`_in_the_way`). On a Mac
-  that does not see a process that knows the folder only from its environment. A failed test's computer is kept.
+  same path, `live()`. Before it is emptied for the next test, nothing may still use it (`_in_the_way`; on a Mac
+  that misses a process which knows the folder only from its environment). A failed test's computer is kept.
 - **Files.** Every put-back computer has the names, kinds, modes, times and bytes the copy was taken with; the
   copy itself is checked again at the end of the process (`saved_copies_unchanged`).
 - **Git.** A copied file has another inode, so Git's index would take each for changed and read it again. The
