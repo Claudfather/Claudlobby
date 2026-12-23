@@ -22,6 +22,7 @@ import yaml
 from .active_config import read_current_config
 from .claude_signin import signed_out
 from .config import host_override_path, load_fleet_snapshot
+from .config_plan import PlanError
 from .git_update import AdditionLapsed, UpdateError, _digest, read_update, start_addition, unfinalized_addition
 from .paths import Paths
 from .published_state import ChangesNotLive, _read, require_live
@@ -92,6 +93,11 @@ def signed_out_bots(snapshot):
                   if signed_out(folder) is not None and read_stop(folder) is None)
 
 
+def _restarting(snapshot):
+    """The bots the plan names: every bot the updater restarts, so not one somebody stopped."""
+    return sorted(name for name, folder in _bot_units(snapshot).items() if read_stop(folder) is None)
+
+
 def _stopping(snapshot):
     """The bots asked to stop after their step. The update brings each back running and leaves its
     stop on record, so the every-minute job then stops it."""
@@ -127,8 +133,12 @@ def _at_rest(package):
                              "Run host update continue to clear it, then plan again.")
     if record is not None and (record["phase"] != "done" or record.get("health_errors")):
         raise TeamAddRefused("busy", "This computer is busy with another update. Finish that one first.")
-    return read_current_config(package.installation.data_root, installation=package.installation,
-                               revision=package.source_revision)
+    try:
+        return read_current_config(package.installation.data_root, installation=package.installation,
+                                   revision=package.source_revision)
+    except PlanError as exc:
+        raise TeamAddRefused("busy", "What runs here doesn't match the installed version. If an update just "
+                             "finished, try again. Otherwise run host update status.") from exc
 
 
 def _ready(package, current, *, live):
@@ -180,10 +190,10 @@ def _review(package, content, *, live=True):
     plan = {"team": name, "lead": team.manager, "mission": team.mission, "path": str(path),
             "bots": [{"name": bot, "expertise": list(item.expertise), "voice": item.voice, "model": item.model}
                      for bot, item in sorted(team.bots.items())],
-            "restart": sorted(_bot_units(current)), "stopping": _stopping(current)}
-    # ``stopping`` is not bound: a stop that ends, or is asked for, after the plan changes nothing in it.
+            "restart": _restarting(current), "stopping": _stopping(current)}
+    # Every bot is bound, not who is stopped or stopping: a stop after the plan changes nothing in it.
     bound = {"file": _digest(content), "path": str(path), "config": current["fingerprint"],
-             "revision": package.source_revision, "settings": settings, "restart": plan["restart"]}
+             "revision": package.source_revision, "settings": settings, "restart": sorted(_bot_units(current))}
     return {**plan, "review": _digest(json.dumps(bound, sort_keys=True).encode())}, bound
 
 

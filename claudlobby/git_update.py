@@ -2966,15 +2966,20 @@ def start_addition(installation, *, files, previous_config, settings, package=No
             if package is None or package.installation != installation:
                 raise UpdateError("an addition beside other teams requires this installation's package")
             inputs = require_live(package, current)
-        if record is not None:
-            _application_stage(store, "retire-render")
         request_id = str(uuid.uuid4())
         _drop_replaced(store)
         if record is not None:
             finished, kept = store.state / "update.json", _replaced_record(store, request_id)
+            # Retiring its render notes in the record which files go. The copy keeps that note, because the render
+            # is gone, but the file's time stays the one the update was saved at: status reads it from there.
             written = finished.stat()
+            saved = written.st_atime_ns, written.st_mtime_ns
+            try:
+                _application_stage(store, "retire-render")
+            finally:
+                os.utime(finished, ns=saved)
             _write(kept, finished.read_bytes())
-            os.utime(kept, ns=(written.st_atime_ns, written.st_mtime_ns))  # when it was saved is read from the file
+            os.utime(kept, ns=saved)
         store.prepare_target(_head(installation), request_id=request_id, addition_scope=scope)
         try:
             record = store.load()
