@@ -62,6 +62,8 @@ Read bot event logs at these natural decision points — not continuously, not o
 | `compaction_proven` | keepalive | Informational — the bot's `compact_boundary` row newer than that `/compact`: `pre_tokens` to `post_tokens`. |
 | `compaction_not_proven` | keepalive | No `compact_boundary` row came within 10 minutes of the `/compact` keepalive typed. **Nothing resends and nothing restarts**: look at the bot's pane and its `compaction` events before anything else, since a PreCompact hook may have refused it or the session may have restarted. The request is over; the bot asks again for another. |
 | `compaction_skipped` | keepalive | Informational — a compaction request keepalive did not act on, once per `reason` per request. A bot skipped for `precompact_hook_refuses` is compacted by hand until its Claudron engine is 0.10.0 or later. |
+| `compaction_carry_on_sent`, `compaction_carry_on_skipped` | keepalive | Informational — after its proof, the bot got the one line it had asked for with `bot compact --carry-on`, or did not need it: a turn had already begun. |
+| `compaction_carry_on_failed` | keepalive | That line did not go in, and **nothing sends it again**: the bot can stand idle with open work. Look at its pane, then write to it. |
 | `audit_selected` | audit | Informational — the rolling sweep picked this repo as stalest. |
 | `audit_dispatched` | audit | Informational — the audit was dispatched into the owner bot's session. |
 | `audit_deferred` | audit | Owner was busy; the sweep skipped this tick and retries next run. No action. |

@@ -14,7 +14,8 @@
 # is confirmed IDLE: the single activation point for Mechanism 1 of the fleet
 # update lifecycle (reload-fleet.sh marks bots; keepalive performs the /reload at
 # the next idle tick). The compaction path (compact_tick, #1053) types /compact
-# ONLY for a pending request (data/.compact-request), once its guards hold. The
+# ONLY for a pending request (data/.compact-request), once its guards hold, and
+# after its proof one fixed line to a bot that asked for it (#3779). The
 # later press (held_press_tick, #3041) types nothing: it presses ONE Enter, once
 # per message, into a box holding one tracked delivery whose own Enter did not
 # take, seen the same at two looks at least 60 s apart, so the Enter submits
@@ -444,8 +445,21 @@ fi
 # (data/.compact-skipped); one that ends a request writes it once. A typed
 # /compact runs no UserPromptSubmit hook and no Stop (measured on 2.1.319), so
 # the executor's own send moves neither turn marker.
+#
+# A request made with --carry-on (#3779) is owed one line more: after the proof,
+# _compact_carry_on tells the bot to go on with its open work. The proof leaves
+# the note data/.compact-carry-on, so a keepalive that ends in between changes
+# nothing. The line goes through the looks and the lock of /compact, with the
+# send's own repairs on, since the box shows an ordinary message until it is
+# taken. A turn begun since the /compact makes it needless (skipped). A pane
+# that is not ready is looked at again each tick; one still not ready after 10
+# minutes ends it. A send that did not work or was cut off is never repeated.
+# Both are compaction_carry_on_failed (critical).
 _COMPACT_SENT="$BOT_DIR/data/.compact-sent"
 _COMPACT_SKIPPED="$BOT_DIR/data/.compact-skipped"
+_COMPACT_CARRY="$BOT_DIR/data/.compact-carry-on"
+_COMPACT_CARRY_LINE="Your compaction is done. Carry on with your open work."
+_COMPACT_CARRY_S=600   # a pane not ready this long after the proof ends the line
 _COMPACT_PROOF_S=600   # compaction-slot.py's LEASE_S: the proof's deadline
 
 # _compact_transcripts: the bot's transcript directory, as transcript_usage's
@@ -511,26 +525,110 @@ _compact_num() {
     case "$1" in ''|*[!0-9]*) printf 'null' ;; *) printf '%s' "$1" ;; esac
 }
 
-# _compact_send_locked <request_id> <frame>: run under the pane's send lock.
-# Reads the request, the markers and the screen again, then types /compact.
-# Prints "veto <why>" and returns 5 when a fact moved since the tick's read.
-_compact_send_locked() {
-    local rid="$1" before="$2" now_frame why
-    if ! grep -qF "\"request_id\": \"$rid\"" "$BOT_DIR/data/.compact-request" 2>/dev/null; then
-        printf 'veto request_gone'; return 5
-    fi
+# _compact_look: the markers and the whole screen, before the lock. Ready: rc 0,
+# and `frame` is the screen it read. Not ready: rc 1, and `why` says why not.
+_compact_look() {
+    why=$(_compact_markers_idle) || return 1
+    frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || {
+        why="the pane could not be read"; return 1; }
+    why=$(pane_compact_ready "$frame") || { why="screen $why"; return 1; }
+}
+
+# _compact_look_locked <frame>: the same look under the pane's send lock. Prints
+# "veto <why>" and returns 5 when a fact moved since the tick's read.
+_compact_look_locked() {
+    local before="$1" now_frame why
     why=$(_compact_markers_idle) || { printf 'veto markers:%s' "$why"; return 5; }
     now_frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) \
         || { printf 'veto capture_failed'; return 5; }
     [ "$now_frame" = "$before" ] || { printf 'veto frame_changed'; return 5; }
     why=$(pane_compact_ready "$now_frame") || { printf 'veto screen:%s' "$why"; return 5; }
+}
+
+# _compact_send_locked <request_id> <frame>: run under the pane's send lock.
+# Reads the request, the markers and the screen again, then types /compact.
+_compact_send_locked() {
+    if ! grep -qF "\"request_id\": \"$1\"" "$BOT_DIR/data/.compact-request" 2>/dev/null; then
+        printf 'veto request_gone'; return 5
+    fi
+    _compact_look_locked "$2" || return 5
     PANE_SEND_VERIFY_TICKS=0 _pane_send_verified_locked "$TMUX_SOCKET" "$TMUX_SESSION" /compact
+}
+
+# _compact_turn_since <epoch>: has a turn begun since then? One is open, or a
+# prompt or a turn's end was written then or later.
+_compact_turn_since() {
+    local marker at
+    [ ! -e "$BOT_DIR/data/.turn-open" ] || return 0
+    for marker in .turn-input .turn-ended; do
+        at=$(stat_mtime "$BOT_DIR/data/$marker" 2>/dev/null) || continue
+        [ "$at" -lt "$1" ] || return 0
+    done
+    return 1
+}
+
+# _compact_carry_locked <frame>: run under the pane's send lock. The run that
+# renames the note types the line. A note still renamed once the lock is free
+# belongs to a send that was cut off (6). A 4 typed nothing: the line stays owed.
+_compact_carry_locked() {
+    local rc=0
+    [ ! -e "$_COMPACT_CARRY.typing" ] || return 6
+    _compact_look_locked "$1" || return 5
+    mv "$_COMPACT_CARRY" "$_COMPACT_CARRY.typing" 2>/dev/null || { printf 'veto note_gone'; return 5; }
+    PANE_SEND_IDLE_ONLY=1 _pane_send_verified_locked "$TMUX_SOCKET" "$TMUX_SESSION" "$_COMPACT_CARRY_LINE" || rc=$?
+    [ "$rc" -ne 4 ] || mv "$_COMPACT_CARRY.typing" "$_COMPACT_CARRY"
+    return "$rc"
+}
+
+# _compact_carry_end <event> [<reason> [<detail>]]: the one row about a request's
+# line. The note goes first, so no later tick types it.
+_compact_carry_end() {
+    local row more=""
+    rm -f "$_COMPACT_CARRY" "$_COMPACT_CARRY.typing"
+    [ -z "${2:-}" ] || printf -v more ',"reason":"%s","detail":"%s"' "$2" "$(json_escape "${3:-}")"
+    printf -v row '{"request_id":"%s","by":"%s","requested_at":"%s"%s}' \
+        "$(json_escape "$rid")" "$(json_escape "$by")" "$(json_escape "$req_at")" "$more"
+    emit_fleet_event "$1" keepalive "$row" "$BOT_DIR" "$BOT_NAME" || true
+    echo "$(ts_iso) COMPACT — the carry-on line of request $rid: ${1##*_}${2:+, $2}${3:+ ($3)}" >> "$LOG"
+}
+
+# _compact_carry_on: the line owed after a proof: send it, wait, or end it.
+_compact_carry_on() {
+    local note="$_COMPACT_CARRY" owed="" t0="" rid="" by="" req_at="" why="" frame="" out rc=0
+    [ -e "$note" ] || note="$note.typing"
+    IFS=$'\t' read -r owed t0 rid by req_at < "$note" 2>/dev/null || true
+    case "$owed:$t0" in
+        :*|*:|*[!0-9:]*) _compact_carry_end compaction_carry_on_failed note_unreadable; return 0 ;;
+    esac
+    if [ "$note" = "$_COMPACT_CARRY" ]; then
+        if _compact_turn_since "$t0"; then
+            _compact_carry_end compaction_carry_on_skipped turn_since_compaction; return 0
+        fi
+        if stop_is_waiting "$TMUX_SOCKET"; then why="a stop is waiting"; else _compact_look || true; fi
+    fi
+    if [ -z "$why" ]; then
+        out=$(_pane_with_send_lock carry-on "${COMPACT_LOCK_WAIT_S:-10}" "$TMUX_SOCKET" "$TMUX_SESSION" \
+            _compact_carry_locked "$frame") || rc=$?
+        case "$rc" in
+            0) _compact_carry_end compaction_carry_on_sent; return 0 ;;
+            3) _compact_carry_end compaction_carry_on_failed not_submitted; return 0 ;;
+            6) _compact_carry_end compaction_carry_on_failed cut_off; return 0 ;;
+            4) why="the pane refused it" ;;
+            5) why="${out#veto }" ;;
+            75) why="the send lock was busy" ;;
+            *) _compact_carry_end compaction_carry_on_failed send_failed "rc $rc"; return 0 ;;
+        esac
+    fi
+    if [ "$(( $(date +%s) - owed ))" -ge "$_COMPACT_CARRY_S" ]; then
+        _compact_carry_end compaction_carry_on_failed not_ready "$why"; return 0
+    fi
+    echo "$(ts_iso) COMPACT — the carry-on line of request $rid waits: $why" >> "$LOG"
 }
 
 # _compact_proof <transcripts>: a send in flight: proven, not proven, or wait.
 _compact_proof() {
-    local t0="" lease="" rid="" by="" req_at="" out state at trig pre post now row
-    IFS=$'\t' read -r t0 lease rid by req_at < "$_COMPACT_SENT" 2>/dev/null || true
+    local t0="" lease="" rid="" by="" req_at="" carry="" out state at trig pre post now row
+    IFS=$'\t' read -r t0 lease rid by req_at carry < "$_COMPACT_SENT" 2>/dev/null || true
     case "$t0" in
         ''|*[!0-9]*)
             echo "$(ts_iso) COMPACT — $_COMPACT_SENT unreadable; removed" >> "$LOG"
@@ -546,6 +644,10 @@ _compact_proof() {
             "$(epoch_to_iso_utc "$t0")" "$(json_escape "$at")" "$(json_escape "$trig")" \
             "$(_compact_num "$pre")" "$(_compact_num "$post")" "$(json_escape "$lease")"
         emit_fleet_event compaction_proven keepalive "$row" "$BOT_DIR" "$BOT_NAME" || true
+        if [ "$carry" = 1 ] && ! printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$t0" "$rid" "$by" "$req_at" 2>/dev/null \
+            > "$_COMPACT_CARRY"; then
+            _compact_carry_end compaction_carry_on_failed note_not_written
+        fi
         rm -f "$_COMPACT_SENT"
         echo "$(ts_iso) COMPACT — proven: boundary at $at, $pre to $post tokens" >> "$LOG"
     elif [ "$(( now - t0 ))" -ge "$_COMPACT_PROOF_S" ]; then
@@ -563,11 +665,15 @@ _compact_proof() {
 }
 
 compact_tick() {
-    local transcripts out verdict reason hook rid by req_at req_epoch data why frame
+    local transcripts out verdict reason hook rid by req_at req_epoch carry="" data why frame
     local slot srsn lease ends rc t0 sent
     transcripts=$(_compact_transcripts)
     if [ -f "$_COMPACT_SENT" ]; then
         _compact_proof "$transcripts"
+        return 0
+    fi
+    if [ -e "$_COMPACT_CARRY" ] || [ -e "$_COMPACT_CARRY.typing" ]; then
+        _compact_carry_on
         return 0
     fi
     [ -f "$BOT_DIR/data/.compact-request" ] || return 0
@@ -579,7 +685,7 @@ compact_tick() {
         echo "$(ts_iso) COMPACT — compact-guard.py failed; the request stays" >> "$LOG"
         return 0
     }
-    IFS=$'\t' read -r verdict reason hook rid by req_at req_epoch <<< "${out%%$'\n'*}" || true
+    IFS=$'\t' read -r verdict reason hook rid by req_at req_epoch carry <<< "${out%%$'\n'*}" || true
     [ "$hook" != - ] || hook=""
     data="${out#*$'\n'}"
     case "$data" in '{'*'}') ;; *) data='{}' ;; esac
@@ -599,12 +705,7 @@ compact_tick() {
             echo "$(ts_iso) COMPACT — compact-guard.py gave no verdict; the request stays" >> "$LOG"
             return 0 ;;
     esac
-    why=$(_compact_markers_idle) || {
-        echo "$(ts_iso) COMPACT — request $rid waits: $why" >> "$LOG"; return 0; }
-    frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || {
-        echo "$(ts_iso) COMPACT — request $rid waits: the pane could not be read" >> "$LOG"; return 0; }
-    why=$(pane_compact_ready "$frame") || {
-        echo "$(ts_iso) COMPACT — request $rid waits: screen $why" >> "$LOG"; return 0; }
+    _compact_look || { echo "$(ts_iso) COMPACT — request $rid waits: $why" >> "$LOG"; return 0; }
     rc=0
     slot=$(python3 -S -E "$LIB_DIR/compaction-slot.py" take --fleet "${FLEET_NAME:-}" \
         --bot "$BOT_NAME" --json 2>>"$LOG") || rc=$?
@@ -639,7 +740,7 @@ compact_tick() {
         return 0
     fi
     _compact_guard take --bot-dir "$BOT_DIR" >/dev/null || true
-    printf '%s\t%s\t%s\t%s\t%s\n' "$t0" "${lease:--}" "$rid" "$by" "$req_at" > "$_COMPACT_SENT"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$t0" "${lease:--}" "$rid" "$by" "$req_at" "${carry:--}" > "$_COMPACT_SENT"
     _compact_request_over
     emit_fleet_event compaction_sent keepalive "$(printf '{"request_id":"%s","by":"%s","requested_at":"%s","sent_at":"%s","lease":"%s","lease_ends_at":"%s","guard":%s}' \
         "$(json_escape "$rid")" "$(json_escape "$by")" "$(json_escape "$req_at")" \

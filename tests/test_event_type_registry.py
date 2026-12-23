@@ -96,6 +96,7 @@ LOCAL_WRAPPERS = {
     RS + "credential-echo-guard.sh": {"_event": 1},
     RS + "signal-guard.sh": {"_event": 1},
     RS + "vault-git-guard.sh": {"_event": 1},
+    RS + "keepalive.sh": {"_compact_carry_end": 1},
 }
 # A writer call whose type is a variable, keyed (file, writer, the argument as
 # written): the pattern that reads, from the script itself, every value the
@@ -119,6 +120,7 @@ FORWARDED_TYPES = {
     (RS + "credential-echo-guard.sh", "emit_fleet_event", '"$1"'): ("_event",),
     (RS + "signal-guard.sh", "emit_fleet_event", '"$1"'): ("_event",),
     (RS + "vault-git-guard.sh", "emit_fleet_event", '"$1"'): ("_event",),
+    (RS + "keepalive.sh", "emit_fleet_event", '"$1"'): ("_compact_carry_end",),
 }
 
 FENCE = re.compile(r"^[ \t]*```[^\n]*\n(.*?)^[ \t]*```", re.M | re.S)

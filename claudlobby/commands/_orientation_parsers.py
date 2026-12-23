@@ -295,8 +295,13 @@ def register_orientation_subparsers(sub, *, list_only=None):
                     route.add_argument("--request-id", metavar="UUID",
                                        help="On your own ID: this request's UUID. A bot's compact "
                                             "on itself records a request and types nothing (#1053)")
-                    route.add_argument("--cancel", action="store_true",
-                                       help="On your own ID: withdraw your pending compaction request")
+                    how = route.add_mutually_exclusive_group()
+                    how.add_argument("--carry-on", action="store_true",
+                                     help="On your own ID: once the compaction is done, one line tells you to "
+                                          "carry on with your open work. Without it you stay idle until "
+                                          "somebody writes to you (#3779)")
+                    how.add_argument("--cancel", action="store_true",
+                                     help="On your own ID: withdraw your pending compaction request")
             elif domain == "project" and verb == "show":
                 route.add_argument("project_id", metavar="PROJECT", help="Exact project key")
             elif domain == "context":

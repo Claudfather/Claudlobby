@@ -1242,7 +1242,7 @@ def check_handoff(*, root: Path, fleet: str | None, bot: str) -> BotHandoffCheck
 
 
 def _request_own_compaction(root: Path, identity, destination, origin, bot: str, *,
-                            request_id: str | None, cancel: bool) -> CompactRequestResult:
+                            request_id: str | None, cancel: bool, carry_on: bool) -> CompactRequestResult:
     """#1053: a bot's `compact` on itself records a request in its own data/ and
     types nothing, since its own turn is running while it runs this CLI. It
     takes no lifecycle lock: it touches no unit and no session."""
@@ -1258,7 +1258,7 @@ def _request_own_compaction(root: Path, identity, destination, origin, bot: str,
             outcome, request, recording = record_own_compaction(
                 root, fleet=destination.fleet.name, bot=bot,
                 bot_dir=destination.paths.bot_runtime(bot), request_id=request_id, cancel=cancel,
-                context=lambda: current_context(destination.paths, destination.fleet, bot))
+                carry_on=carry_on, context=lambda: current_context(destination.paths, destination.fleet, bot))
         except CompactRequestError as exc:
             raise BotLifecycleError(str(exc)) from exc
         return _bot_result(CompactRequestResult, release, destination.fleet.name, bot,
@@ -1268,7 +1268,7 @@ def _request_own_compaction(root: Path, identity, destination, origin, bot: str,
 def control_bot(*, root: Path, fleet: str | None, bot: str, control: str,
                 identity: RuntimeIdentity | None = None,
                 adapter: Adapter | None = None, request_id: str | None = None,
-                cancel: bool = False) -> BotControlResult | CompactRequestResult:
+                cancel: bool = False, carry_on: bool = False) -> BotControlResult | CompactRequestResult:
     """Submit one explicit control to an exact selected private session, or, for a
     bot's `compact` on itself, record its request and type nothing (#1053)."""
     if control not in {"interrupt", "compact"}:
@@ -1280,7 +1280,10 @@ def control_bot(*, root: Path, fleet: str | None, bot: str, control: str,
         destination, origin = resolve_operation_scope(root=root, fleet=fleet)
         if origin is not None and origin.bot_id == bot:
             return _request_own_compaction(root, identity, destination, origin, bot,
-                                           request_id=request_id, cancel=cancel)
+                                           request_id=request_id, cancel=cancel, carry_on=carry_on)
+    if carry_on:
+        raise BotLifecycleError("--carry-on is only for a bot's own compaction; once another bot's "
+                                "is done, send that bot a message")
     if request_id is not None or cancel:
         raise BotLifecycleError("--request-id and --cancel belong to a bot's request "
                                 "for its own compaction")

@@ -9,8 +9,9 @@ guards about the request, takes a request away, and reads the proof.
 
 ``check --bot-dir D --root R --fleet F --bot B --transcripts DIR --loop V --reflect V``
     Prints one tab-separated line, ``verdict reason hook request_id by
-    requested_at requested_epoch`` ("-" for an empty field), then one JSON line:
-    the row data (the request and every reading). ``verdict`` is:
+    requested_at requested_epoch carry_on`` ("-" for an empty field), then one
+    JSON line: the row data (the request and every reading). ``carry_on`` is 1
+    when the request's own field is ``true`` and nothing else. ``verdict`` is:
 
     - ``none``: no request is pending.
     - ``drop``: the request ends unsent, and this call took it away. It is 2 hours
@@ -270,14 +271,16 @@ def _field(value) -> str:
 def _emit(verdict: str, reason, hook, request: Optional[dict], data: dict) -> int:
     req = request or {}
     print("\t".join(_field(v) for v in (verdict, reason, hook, req.get("request_id"), req.get("by"),
-                                       req.get("requested_at"), req.get("requested_epoch"))))
+                                       req.get("requested_at"), req.get("requested_epoch"),
+                                       1 if req.get("carry_on") is True else None)))
     print(json.dumps(data, sort_keys=True, separators=(",", ":")))
     return 0
 
 
 def _summary(request: dict) -> dict:
-    return {key: request.get(key) for key in ("request_id", "by", "requested_at",
-                                              "requested_epoch", "context")}
+    asked = {"carry_on": True} if request.get("carry_on") is True else {}
+    return {**{key: request.get(key) for key in ("request_id", "by", "requested_at",
+                                                 "requested_epoch", "context")}, **asked}
 
 
 def check(args) -> int:

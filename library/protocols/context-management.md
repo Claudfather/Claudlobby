@@ -5,7 +5,7 @@ title: Context Management
 # Context Management
 
 - **`/compact` and `/clear` are not available to you.** A person or the watchdog types them.
-- **Same project, context too big:** ask for your own compaction with `claudlobby --json bot compact {{BOT_ID}} --request-id UUID`. It runs once your turn ends.
+- **Same project, context too big:** ask for your own compaction with `claudlobby --json bot compact {{BOT_ID}} --request-id UUID`. It runs once your turn ends. Is your work still open? Put `--carry-on` after the UUID: once the compaction is done, one line tells you to carry on. Without it you stay idle until somebody writes to you.
 - **A different project, or the conversation has gone bad:** report `context-degraded`. Your manager gives you a fresh session, which starts from your saved handoff. With no manager, use the `restart` skill.
 - **After a plain restart** this same conversation continues. It frees no context.
 - **Reviewers follow this same rule.** No number of reviews is a reason on its own.

@@ -322,6 +322,13 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "compaction_proven": "notice",
     "compaction_not_proven": "critical",
     "compaction_skipped": "notice",
+    # #3779: the one line that a request made with --carry-on gets after its
+    # proof: sent; skipped, since a turn had begun without it; or failed,
+    # critical, since nothing sends it again and the bot can stand idle with
+    # open work.
+    "compaction_carry_on_sent": "notice",
+    "compaction_carry_on_skipped": "notice",
+    "compaction_carry_on_failed": "critical",
     # manager check-in (spec §7): the decision record, and the join row a
     # `dispatch-task.sh --checkin` appends to its batch. notice — the record
     # IS the point; nothing here pages.

@@ -15,6 +15,8 @@ away and writes `compact_cancelled`.
 - The file is the fact a reader acts on and the row is the audit trail. The
   file is written first, and a plane that refuses the row does not refuse the
   request (`recording: degraded`), as with the stop door's record (#2243).
+- `--carry-on` adds `carry_on: true` (#3779): once the compaction is proven,
+  keepalive sends the bot one fixed line. A request without it has no such key.
 
 keepalive's compaction executor (keepalive.sh, compact_tick; build PR 4) acts on
 this file: it types `/compact` at the bot's next idle, empty prompt once every
@@ -155,7 +157,7 @@ def _row(root: Path, event: str, *, fleet: str, bot: str, request_id: str, data:
 
 
 def record_own_compaction(root: Path, *, fleet: str, bot: str, bot_dir: Path, request_id: str,
-                          cancel: bool, context, now: float | None = None
+                          cancel: bool, context, now: float | None = None, carry_on: bool = False
                           ) -> tuple[str, dict | None, str | None]:
     """Record (or with `cancel`, withdraw) the bot's request for its own compaction.
 
@@ -191,6 +193,8 @@ def record_own_compaction(root: Path, *, fleet: str, bot: str, bot_dir: Path, re
               "requested_epoch": epoch,
               "context": {"tokens": live.get("tokens"), "at": live.get("at"),
                           "reason": live.get("reason")}}
+    if carry_on:
+        record["carry_on"] = True
     if not write_request(bot_dir, record):
         return "pending", read_request(bot_dir), None
     recording = _row(root, "compact_requested", fleet=fleet, bot=bot, request_id=request_id,
