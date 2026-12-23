@@ -2576,6 +2576,24 @@ def _require_continuable(record, expected_request_id):
                              "dispatched; only its Launch dispatches it")
 
 
+#: What `host update continue` and `host update status` say of a first team that is ready to start.
+TEAM_PREPARED = "The team is prepared, not started."
+
+
+def _undispatched_first_team(record):
+    """A first installation's team that nothing has dispatched."""
+    return (record is not None and team_preparation(record) and record.get("addition_scope") is None
+            and record.get("job_dispatch") is None)
+
+
+def unprepared_first_team(record):
+    """A first team that nobody was told is prepared: its preparation was refused or interrupted.
+
+    `prepared_untold` stands from before its preparation until a command answers "prepared", so a stage that
+    outlived the command that ran it counts as well."""
+    return _undispatched_first_team(record) and (record["phase"] == "prepare" or record.get("prepared_untold", False))
+
+
 def unfinalized_addition(record):
     """An addition whose preparation did not finish, so its start was refused or interrupted.
 
@@ -2732,7 +2750,8 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
         # Launch dispatches it, and a Launch never resolves a prepared remote.
         raise NotContinuable(f"update request {record['request_id']} is a team preparation that was never "
                              "dispatched; only its Launch dispatches it")
-    # A plain `continue` goes on with a finalized, undispatched first team or addition and dispatches it.
+    # A plain `continue` goes on with a prepared, undispatched first team or addition and dispatches it. One whose
+    # preparation did not finish is only prepared (`_apply_or_continue`), because the person was told it did not start.
     # Only an approved team start finalizes an addition, after its render matched its plan, so this
     # dispatches only what the person approved.
     if pending and record["phase"] != "prepare" and record.get("job_support") is not None:
@@ -2764,6 +2783,9 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
                 store.prepare_target(target, **request, **intent)
         record = store.load()
         if record["phase"] == "prepare":
+            if _undispatched_first_team(record) and not record.get("prepared_untold"):
+                record["prepared_untold"] = True
+                store.save(record)
             if unconsented_candidate(record):
                 # Never replay a render nothing consented to: retire it, then render
                 # again from this computer's current inputs, same frozen target.
@@ -2785,6 +2807,8 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
     record = store.load()
     if prepare_only and (record["phase"] != "quiesce" or not record.get("finalized", True)):
         raise UpdateError("first-install preparation has not finalized its configuration")
+    if prepare_only and record.pop("prepared_untold", False):
+        store.save(record)
     return record
 
 
@@ -2792,9 +2816,23 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
     """The single operator route; always continue the original frozen operation."""
     dispatch = None
     with UpdateStore(installation) as store:
-        record = _prepare_update_locked(store, target=target, initialization=initialization,
-                                         prepare_only=prepare_only, expected_request_id=expected_request_id,
-                                         from_prepared_remote=from_prepared_remote, convert_sealed=convert_sealed)
+        # A plain `continue`: a Launch names its request.
+        unprepared = expected_request_id is None and not prepare_only and unprepared_first_team(store.load())
+        try:
+            record = _prepare_update_locked(store, target=target, initialization=initialization,
+                                             prepare_only=prepare_only, expected_request_id=expected_request_id,
+                                             from_prepared_remote=from_prepared_remote, convert_sealed=convert_sealed)
+        except UpdateError as exc:
+            detail = _refusal_detail(store, exc) if unprepared else ""
+            if detail:
+                raise UpdateError(f"The team could not be prepared, and nothing has started: {detail}") from exc
+            raise
+        if unprepared:
+            record.pop("prepared_untold", None)
+            record.pop("stage_error", None)  # of a stage that ended badly after it had prepared the team
+            store.save(record)
+            return {"update": record, "dispatch": "prepared", "message": f"{TEAM_PREPARED} Review it with claudlobby "
+                    "host update status. To start it, run claudlobby host update continue again."}
         if record is None or (target is None and record["phase"] == "done" and not record.get("health_errors")):
             return {"update": record, "dispatch": "nothing_pending"}
         if prepare_only:
@@ -2806,13 +2844,17 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
     return _run_dispatched(installation, dispatch, dispatched_request_id)
 
 
-def _refusal_detail(store):
-    """Why the operation's own stage refused, as `_stage_reason` tells it; empty when no stage did."""
+def _refusal_detail(store, exc):
+    """Why the operation's own stage refused, as `_stage_reason` tells it; empty when `exc` is not that stage's,
+    because the record can still keep an earlier one's reason."""
     try:
         record = store.load() or {}
     except (UpdateError, OSError):
         return ""
-    return _stage_reason(record, (record.get("stage_error") or {}).get("detail"))
+    error = record.get("stage_error") or {}
+    if type(exc) is not UpdateError or not str(exc).startswith(f"application stage {error.get('stage')} "):
+        return ""
+    return _stage_reason(record, error.get("detail"))
 
 
 def _check_addition(store, settings, inputs):
@@ -2902,9 +2944,9 @@ def start_addition(installation, *, files, previous_config, settings, package=No
             if record["phase"] != "quiesce" or not record.get("finalized", True):
                 raise UpdateError("the addition did not finalize; nothing was started")
         except BaseException as exc:
-            detail = _refusal_detail(store)  # clearing drops the record that holds it
+            detail = _refusal_detail(store, exc)  # clearing drops the record that holds it
             _clear_quietly(store)  # only an addition whose preparation did not finish is ever cleared
-            if type(exc) is UpdateError and detail:
+            if detail:
                 raise UpdateError(f"the new team could not be prepared: {detail}") from exc
             raise
         observed, dispatch = _dispatch_locked(store, record)
@@ -3187,7 +3229,7 @@ def stopped_view(record):
     at = f" at {_utc(outcome['at'])}" if ended and during != "authorize" else ""
     view = {"message": f"The update stopped during {during}{at}"
             + (f": {reason}" if reason else ". That run kept no reason.") + _bring_back(record, reason)}
-    if not (team_preparation(record) and record.get("job_dispatch") is None):
+    if not (team_preparation(record) and record.get("job_dispatch") is None) or _undispatched_first_team(record):
         view["next"] = "claudlobby host update continue"
     return view
 
@@ -3689,6 +3731,8 @@ def status_view(record, *, action="status", written_at=None):
         view["full_record"] = f"claudlobby host update {action} --full"
     if stopped := stopped_view(record):
         view["stopped"] = stopped
+    elif team_preparation(record) and record["phase"] == "quiesce" and record.get("job_dispatch") is None:
+        view["prepared"] = {"message": TEAM_PREPARED, "next": "claudlobby host update continue"}
     if kept:
         view["finished"] = {"message": kept}
     view["read_only"] = True
