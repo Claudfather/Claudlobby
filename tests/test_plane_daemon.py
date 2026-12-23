@@ -40,6 +40,7 @@ from claudlobby.plane.daemon import (
 from claudlobby.plane.db import connect, db_file, db_path
 from claudlobby.plane.ids import ensure_host_uid, mint_event_id
 from claudlobby.plane.schema_state import PendingMigrationError
+from tests.conftest import constructed_env
 from tests.ingest_listener import short_socket_dir
 from tests.plane_setup import initialize_plane
 from claudlobby.plane.spool import spool_dir, spool_write
@@ -657,8 +658,6 @@ def test_failed_drain_advances_the_deadline(tmp_path: Path, monkeypatch):
 
 
 def _emit_via_shim(env):
-    from tests.conftest import constructed_env
-
     shim = Path(__file__).resolve().parent.parent / "claudlobby/_runtime_scripts" / "plane-emit.sh"
     batch = json.dumps({"events": [_comm("f", body="via the shim")]})
     return subprocess.run(["bash", str(shim)], input=batch, capture_output=True, text=True,
@@ -666,6 +665,8 @@ def _emit_via_shim(env):
 
 
 def test_shim_end_to_end_through_real_daemon(running, *, scratch_plane_env):
+    """claudlobby/_runtime_scripts/plane-emit.sh -> claudlobby/_runtime_scripts/plane-socket-client.py -> daemon -> row: the
+    whole rung-1 chain, cross-language, on a real db."""
     root, sock, _ = running
     r = _emit_via_shim(scratch_plane_env(root, socket=sock))
     assert r.returncode == 0, r.stderr
