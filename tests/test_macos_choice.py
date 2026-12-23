@@ -47,7 +47,7 @@ def test_past_the_limit_the_longest_files_that_only_name_a_changed_one_go_first(
     choice = macos_choice.choose(["tests/ci_shards.py", own])
     assert (choice["changed"], choice["named"], choice["dropped"]) == ([own], [a, c], [b])
     assert choice["minutes"] == 15.0
-    (line,) = [line for line in macos_choice.described(choice) if "main's full run" in line]
+    (line,) = [line for line in macos_choice.described(choice) if "Left to the nightly" in line]
     assert b in line and "1 that only name" in line
     _timed(monkeypatch, {own: 30, a: 5, b: 15, c: 10}, [a, b, c])  # 60: just fits
     choice = macos_choice.choose([own])

@@ -1,7 +1,7 @@
 name: macos-changes
 
 # The one macOS job of a ready pull request: the tests of what it changes, and those only
-# a Mac can run (tests/macos_choice.py). Main's full runs hold the whole suite on macOS, and
+# a Mac can run (tests/macos_choice.py). The nightly and release runs hold the whole suite on macOS, and
 # so does test.yml for a pull request with the macos-on-draft label. Apart from
 # test.yml, so that marking a draft ready repeats none of its Linux jobs.
 on:

@@ -2,7 +2,7 @@
 
 CI runs each supported platform's suite, the Linux harness, and main's Linux
 3.11 suite in shards (.github/workflows/test.yml: TEST_SPLITS, MACOS_TEST_SPLITS,
-HARNESS_SPLITS, PYTEST_SPLITS; the nightly's 3.11 suite is one shard).
+HARNESS_SPLITS, PYTEST_SPLITS; one-process.yml's suite is one shard).
 pytest-split hands each shard a share of the collected suite by the times in
 .test_durations, or by count where it holds none, and the shares add up to the
 suite only while every shard collects the same tests in the same order. So each
