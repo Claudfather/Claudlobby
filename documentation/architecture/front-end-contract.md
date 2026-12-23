@@ -254,6 +254,9 @@ lead may no longer open the conversation. Only `failed` is an ending, and no run
 it: `host update continue` on the computer can. `planning` and `planned` come before the yes.
 `team.projects_change.state` goes from `changing` to `done`, `failed` or `refused`. An approval in `requests` holds
 no reason, scope or review: those are only on the card of an answer run.
+Neither `requests` nor `requests_waiting` holds an approval whose task has ended or gone to another bot: nobody can
+approve it then. `answerable: false` is left for one that can't be answered from here, such as a merge into a project the
+team doesn't have.
 
 ## Runs
 

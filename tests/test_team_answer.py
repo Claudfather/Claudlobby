@@ -386,19 +386,55 @@ def test_the_list_has_waiting_requests_only_with_no_scope_reason_or_review_text(
     assert answer_module.waiting_count(team.access, team.package) == 2
 
 
-def test_a_row_is_not_answerable_without_a_name_or_a_target_that_parses_or_a_current_task(team):
+def test_a_row_is_not_answerable_without_a_name_or_a_target_that_parses(team):
     task, commit, merge = _merge_request(team)
     odd = team.ask(team.task("Odd one"), "merge", "everything into main", gp.MERGE_CONSTRAINTS)
-    closing = team.ask(team.task("Closing"), "deploy", "somewhere")
-    tasks.withdraw(team.lead, str(uuid4()), closing.task_id, reason="No longer needed")
     listed = answer_module.waiting(team.access, team.package)
     assert listed["unread"] == [], "a request that cannot be answered here was still read"
     rows = {row["permission_id"]: row["answerable"] for row in listed["requests"]}
-    assert rows == {merge.permission_id: True, odd.permission_id: False, closing.permission_id: False}
+    assert rows == {merge.permission_id: True, odd.permission_id: False}
     projects = {row["permission_id"]: row["project"] for row in answer_module.waiting(team.access, team.package)["requests"]}
-    assert projects == {merge.permission_id: "shop", odd.permission_id: None, closing.permission_id: None}
+    assert projects == {merge.permission_id: "shop", odd.permission_id: None}
     team.aliases.clear()
     assert {row["answerable"] for row in answer_module.waiting(team.access, team.package)["requests"]} == {False}
+
+
+def _ended(team, number):
+    """A request nobody can approve any more: its task was withdrawn."""
+    task = team.task(f"Given up {number}")
+    asked = team.ask(task, "deploy", f"release {number}")
+    tasks.withdraw(team.lead, str(uuid4()), task.task_id, reason="No longer needed")
+    return asked
+
+
+def test_a_request_whose_work_has_ended_neither_counts_nor_takes_a_place(team, monkeypatch):
+    monkeypatch.setattr(answer_module, "COUNT_CAP", 2)
+    moved = team.task("Moved on")
+    team.ask(moved, "deploy", "the old way")
+    tasks.reassign(team.lead, str(uuid4()), moved.task_id, bot_id="other", reason="Another pair of eyes")
+    live = team.ask(team.task("Ship it"), "deploy", "the shop to production")
+    for number in range(4):
+        _ended(team, number)
+    listed = answer_module.waiting(team.access, team.package)
+    assert [row["permission_id"] for row in listed["requests"]] == [live.permission_id]
+    assert (listed["more"], listed["unread"], answer_module.waiting_count(team.access, team.package)) == (False, [], 1)
+    answer_module.answer(team.access, team.package, team.plan(live))
+    assert _both(team) == ([], 0, [])
+
+
+def test_the_cli_list_marks_a_request_that_can_only_be_declined_and_puts_it_last(team, monkeypatch):
+    monkeypatch.setattr(answer_module, "CLI_LIMIT", 3)
+    bindings = {"host_uid": team.lead.host_uid, "fleet_uid": team.lead.fleet_uid}
+
+    def listed():
+        rows, more, unread = answer_module.cli_rows(team.conn, team.lead.root, team.lead.context.fleet, bindings)
+        assert unread is False
+        return [(row["permission_id"], row["open"]) for row in rows], more
+    live = [team.ask(team.task(f"Ship {number}"), "deploy", f"part {number}").permission_id for number in range(2)][::-1]
+    first, second = (_ended(team, number) for number in range(2))
+    assert listed() == ([(live[0], True), (live[1], True), (second.permission_id, False)], True)
+    answer_module.answer(team.access, team.package, team.plan(second, "decline"))
+    assert listed() == ([(live[0], True), (live[1], True), (first.permission_id, False)], False), "it can still be declined"
 
 
 def test_the_list_is_bounded_and_says_when_there_is_more(team):
