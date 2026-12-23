@@ -198,7 +198,9 @@ filters until the cursor is null.
 `receipt_observation` distinguishes a committed receipt (`received`), staged
 proof (`pending`), unavailable evidence (`unavailable`), an observable
 recipient with no matching receipt (`missing`), and a recipient with no
-receipt history (`no_history`). A human destination has `not_applicable`.
+receipt history (`no_history`). A send and `message receipt --wait` keep looking
+until their wait is over in both of the last two cases, because a new bot's first
+receipt can still be on its way. A human destination has `not_applicable`.
 `received_at` is the recorded receiver timestamp when present. Check
 `integrity_verdict` for byte-level delivery confirmation. Delivery-state
 filtering would need a way to evaluate receipt

@@ -21,7 +21,8 @@ def service_command(root, cli, config):
     for key, value in values.items():
         if value is not None and (not isinstance(value, str) or not value or not value.isprintable()):
             raise ValueError(f"host.jobs.plane-owner.{key} must be a nonempty printable string")
-    _origin(values["origin"])
+    if values["origin"] is not None:
+        _origin(values["origin"])  # without one, the server reads this computer's own name on Tailscale
     if values["tailscale"] is None:
         raise ValueError("host.jobs.plane-owner.tailscale requires an absolute native executable")
     ServePrincipalVerifier(tailscale_binary=Path(values["tailscale"]),

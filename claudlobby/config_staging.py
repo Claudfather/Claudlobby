@@ -102,7 +102,7 @@ def _levels(tiers, scope):
 def changed_switches(rendered, package):
     """Each switch whose `.env` levels say something else now than when ``rendered`` was made.
 
-    ``package`` is the one that rendered it. A row holds the team (None for the computer), the switch,
+    ``package`` is the one that rendered it; a render that was never kept is compared as well. A row holds the team (None for the computer), the switch,
     what it was and is now ("0", "1" or None for neither), and the file that sets it now, if one does.
     A render from before the switches were recorded has none to compare. Raises LevelUnopened, before any
     other error, for a file that no bot could start with, and when a level is not text.
@@ -110,7 +110,7 @@ def changed_switches(rendered, package):
     recorded = rendered.effects.get("switches")
     if recorded is None:
         return []
-    root = rendered.data_root
+    root = package.installation.data_root
     teams, rows = {}, []
     for name, manifest in sorted(rendered.effects["fleet_manifests"].items(), key=lambda item: item[1]):
         directory = Path(manifest).parent

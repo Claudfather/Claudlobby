@@ -17,6 +17,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import stat
 
@@ -34,6 +35,8 @@ _MAX_PENDING = 32
 # output without TERM; fixed TERM=dumb returned JSON and official ControlURL.
 # Select CLI mode explicitly without inheriting terminal or credential state.
 _ENV = {"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C", "TERM": "dumb"}
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_OWN_NAME = re.compile(rf"{_LABEL}(?:\.{_LABEL})*\.ts\.net\.")
 
 
 def _source_ip(scope) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
@@ -94,6 +97,18 @@ def _human(whois: dict, source) -> PrincipalRef:
     except ValueError:
         raise AccessDenied("owner_identity_source_mismatch") from None
     return PrincipalRef(_NAMESPACE, str(uid))
+
+
+def own_origin(status: dict) -> str | None:
+    """This computer's own HTTPS address, from its native status; None unless it is signed in and online."""
+    own = status.get("Self")
+    if (status.get("BackendState") != "Running" or not isinstance(own, dict) or own.get("Online") is not True
+            or own.get("Expired", False) is not False):
+        return None
+    name = own.get("DNSName")
+    if not isinstance(name, str) or _OWN_NAME.fullmatch(name) is None:
+        return None
+    return "https://" + name[:-1]
 
 
 async def _bounded_read(stream, limit: int) -> bytes:

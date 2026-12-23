@@ -27,7 +27,7 @@ def register_host_owner(hosts):
         ("workspace-status", "Inspect retained local workspace binding metadata"),
         ("initialize-workspace", "Prepare optional workspace authority (interactive)"),
         ("initialize-connected", "Prepare optional connected read-session storage (interactive)"),
-        ("confirm-workspace", "Bind a verified workspace proposal at this terminal (interactive)"),
+        ("confirm-workspace", "Approve the website link whose eight-digit code you type here (interactive)"),
         ("revoke-workspace", "Revoke this host's workspace binding only (interactive)"),
         ("revoke-workspace-connector", "Remove a workspace connector approval stored by an earlier version (interactive)"),
         ("initialize", "Prepare owner authority on an existing installation (interactive)"),
@@ -104,7 +104,7 @@ def register_host_owner(hosts):
     api.set_defaults(func=_dispatch, public_command="host.owner.api", json=False)
     serve = actions.add_parser("serve", help="Serve owner Plane on a private Unix socket (foreground)")
     serve.add_argument("--json", action="store_true", help="Not supported for the foreground server")
-    serve.add_argument("--origin", required=True, help="Exact external HTTPS origin configured in Tailscale Serve")
+    serve.add_argument("--origin", help="Exact external HTTPS origin configured in Tailscale Serve; default: this computer's own name on Tailscale")
     serve.add_argument("--tailscale", type=Path, required=True, help="Absolute path to the native Tailscale executable")
     serve.add_argument("--tailscale-socket", type=Path, help="Absolute native Tailscale control socket; distinct from --socket")
     serve.add_argument("--socket", type=Path, help="Private Unix socket path; default DATA_ROOT/state/plane/owner.sock")

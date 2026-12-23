@@ -1046,10 +1046,9 @@ def test_initialize_database_does_not_adopt_foreign_final_file(initial_store, mo
     assert foreign.read_bytes() == b"foreign database"
 
 
-@pytest.mark.parametrize("observed", [False, True])
-def test_initialize_unknown_registry_is_reobserved_without_new_scan(initial_store, monkeypatch, observed):
+def test_an_unfinished_registry_scan_is_sent_whole_again(initial_store, monkeypatch):
+    """Even when the names read back: they alone don't prove that the scan finished."""
     from claudlobby import resources
-    from claudlobby.activation_state import ActivationError
     from claudlobby.plane.registry_emit import RegistryScanError
     store = initial_store
     store.record["initialization"] = {}
@@ -1057,38 +1056,38 @@ def test_initialize_unknown_registry_is_reobserved_without_new_scan(initial_stor
     package, calls = object(), []
     monkeypatch.setattr(resources, "get_resources", lambda **_: package)
     failure = RegistryScanError("unknown scan", {"scan_id": "original", "recording": "unknown"})
+    failing = [True, True]
+
     def scan(*_args, **_kwargs):
         assert store.load()["initialization"]["registry"] == {"state": "pending"}
         calls.append("scan")
-        raise failure
+        if failing:
+            failing.pop()
+            raise failure
+        return ["rows"]
     monkeypatch.setattr(operation, "scan_registry", scan)
-    with pytest.raises(RegistryScanError) as raised:
-        operation._initialize_identities(store, rendered)
-    assert raised.value is failure
-    assert store.load()["initialization"]["registry"]["summary"] == failure.summary
-    def read(*_args, **_kwargs):
-        calls.append("read")
-        if not observed:
-            raise ActivationError("registry incomplete")
-        return {"existing": "canonical IDs"}
-    monkeypatch.setattr(operation, "read_registry_identity_bindings", read)
+    monkeypatch.setattr(operation, "read_registry_identity_bindings",
+                        lambda *_args, **_kwargs: pytest.fail("the names were taken as proof of a whole scan"))
+    monkeypatch.setattr(operation, "identity_bindings_from_registry",
+                        lambda _plan, rows, **_kwargs: {"existing": "canonical IDs"} if rows == ["rows"] else None)
+
     def snapshot(*_args, identities, **_kwargs):
         return {**store.record["candidate_config"], "identities": identities, "fingerprint": "bound"}
     monkeypatch.setattr(operation, "snapshot_from_plan", snapshot)
-    if observed:
-        operation._initialize_identities(store, rendered)
-        assert store.load()["candidate_config"]["identities"] == {"existing": "canonical IDs"}
-        assert store.load()["initialization"]["registry"]["state"] == "complete"
-        operation._initialize_identities(store, rendered)
-    else:
-        with pytest.raises(UpdateError, match="not resent"):
+    for _ in range(2):  # Still failing: its own reason is raised again, and the next continue tries again.
+        with pytest.raises(RegistryScanError) as raised:
             operation._initialize_identities(store, rendered)
-        assert store.load()["initialization"]["registry"]["state"] == "pending"
-    assert calls == ["scan", "read"]
+        assert raised.value is failure
+        assert store.load()["initialization"]["registry"] == {"state": "pending", "summary": failure.summary}
+    operation._initialize_identities(store, rendered)
+    assert store.load()["candidate_config"]["identities"] == {"existing": "canonical IDs"}
+    assert store.load()["initialization"]["registry"]["state"] == "complete"
+    operation._initialize_identities(store, rendered)
+    assert calls == ["scan", "scan", "scan"]
 
 
 def test_an_ended_first_registry_scan_is_finished_first(initial_store, monkeypatch, ended):
-    """#3529: the scan is sent once, so one cut off would leave the first install with nothing to read."""
+    """#3529: a run asked to end lets the scan finish, so the next one has nothing to send again."""
     from claudlobby import resources
     store, sent = initial_store, []
     store.record["initialization"] = {}
@@ -2342,12 +2341,12 @@ def test_a_first_installation_that_stops_early_goes_on_later(tmp_path, monkeypat
     assert updater.healthy_done(updater._run_native_update(case.installation))
 
 
-def _team_preparation(case, kind, bound):
+def _team_preparation(case, kind, bound, monkeypatch):
     """A team preparation left undispatched: a Preview, or (`bound`) a prepared team whose Launch never dispatched.
 
-    The record's render is a no-team render, made the way a start makes one; only
-    its scope names a team file (a first install's manifests, or phase 10's
-    `addition_scope`). What `continue` decides reads that scope and the dispatch.
+    A first team's render is a no-team render, made the way a start makes one; only its scope names a team
+    file. What `continue` decides reads that scope and the dispatch. An addition is a real one, whose start
+    ended just before its dispatch.
     """
     import json
     from claudlobby import git_update as updater
@@ -2366,16 +2365,20 @@ def _team_preparation(case, kind, bound):
             updater._write(store.state / "update.json",
                            json.dumps(record, sort_keys=True, separators=(",", ":")).encode())
     else:
+        from tests.test_update_addition import _start
+        home = case.root.parent / "home"
+        (home / "project").mkdir(parents=True)
+        (home / "account").mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.delenv("PLANE_EMIT_DISABLED", raising=False)
         case.start()
-        later = case.add_target()
-        team.parent.mkdir(parents=True)
-        team.write_text("# a fixture team file\n")
-        with UpdateStore(case.installation) as store:
-            record = updater._prepare_update_locked(store, target=later)
-            # The store refuses to change a frozen scope, so the record is written as the store writes it.
-            record["addition_scope"] = {"manifests": {str(team): updater._digest(team.read_bytes())}}
-            updater._write(store.state / "update.json",
-                           json.dumps(record, sort_keys=True, separators=(",", ":")).encode())
+
+        def ended(*_args):
+            raise updater.UpdateError("the start ended here")
+        with monkeypatch.context() as patch:
+            patch.setattr(updater, "_dispatch_locked", ended)
+            with pytest.raises(updater.UpdateError, match="the start ended here"):
+                _start(case)
     if bound:
         with UpdateStore(case.installation) as store:
             case._job_support(store)
@@ -2397,7 +2400,7 @@ def test_continue_never_dispatches_a_team_nobody_approved(tmp_path, monkeypatch,
     from claudlobby.git_update import NotContinuable, read_update
     from tests.no_team_start import Case
     case = Case(tmp_path, monkeypatch, home=tmp_path / "account")
-    record = _team_preparation(case, kind, bound)
+    record = _team_preparation(case, kind, bound, monkeypatch)
     path = case.root / "state/update.json"
     raw, dispatches = path.read_bytes(), list(case.dispatches)
     for _ in range(2):

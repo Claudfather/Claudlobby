@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import pytest
 
-from claudlobby import message_operations, operation_context
+from claudlobby import application_messages, message_operations, operation_context
 from claudlobby.activation_state import ActivationError
 from claudlobby.caller_markers import ANY_FLEET_SETTING
 from claudlobby.command_result import CommandFailure
@@ -88,6 +88,8 @@ def native_receiver(monkeypatch, *, received=True, altered=False, allow_degraded
         return original(*a, **k, transport=transport,
                         notify=notify, clear=lambda *a, **k: None)
 
+    if not received:
+        monkeypatch.setattr(application_messages, "_RECEIPT_WAIT_S", 0)  # none will come
     monkeypatch.setattr(message_operations, "send_message", send)
     return calls
 
