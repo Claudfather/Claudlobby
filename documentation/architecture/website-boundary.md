@@ -91,8 +91,9 @@ Claude sign-ins
 ([owner-connected-read](owner-connected-read.md#a-link-approval-for-claude-sign-ins)).
 The client asks only by sending `link_claude: true`, on the prelude's first line
 and on the start; without it both are exactly as before, and the run can ask no
-Claude card. The key is only ever `true`, and only the computer run takes it;
-anything else is `invalid_request`. A link run sends only the hello, the cards
+Claude card. On the first line the key is only ever `true`; on the start it is
+`true` or `"replace"`. Only the computer run takes it; anything else is
+`invalid_request`. A link run sends only the hello, the cards
 `install_provider` (only when Claude is missing) and `link_provider`, the state
 `provider_installing` (`state`, `platform`, `provider_version`), the result
 `link_ready` (`state` and the approval's `generation`, a lowercase UUID) and
@@ -115,6 +116,26 @@ computer's operator check, the install card and its own refusals
 on the first card is `declined` or `expired` and changes nothing. A yes writes
 the approval, whose writer checks the computer again (its refusals end the run
 with nothing written), and answers `link_ready`.
+
+**A new sign-in in place of the saved one.** A saved sign-in can end: Claude
+turns it down. The start then carries `link_claude: "replace"`, sent only when
+the person asked for a new sign-in. `already_linked` and `credential_present`
+no longer refuse; every other refusal and its order stay. The `link_provider`
+card carries `replaces: true` when there is a saved sign-in, so the page can say
+so, and the approval records it. The saved one stays in `.env`, and in use,
+until the new one has worked once: the computer asks Claude one short question
+with it, and only after an answer does the new `.env` take the old one's place,
+in one step. When Claude turns the new one down the sign-in ends as
+`needs_attention` with `new_signin_refused`; with no answer either way (offline,
+overloaded, an account at its limit) it is `new_signin_untested`. Those, a no, a
+cancel and a timeout leave the saved one, and so does a `.env` that can't take
+the new one: `environment_link` (it is a link, or one file under two names),
+`environment_changed` (it changed meanwhile) or `environment_busy` (another
+program held it until the sign-in's time was up). `interrupted` can come after the
+swap. Bots that are running keep the sign-in they started
+with, at work or not. A second replacement, or one during an update, is refused
+as any sign-in is. A computer that does not know
+the word answers `invalid_request`; it needs an update first.
 
 Every ending after the install card installed Claude in this run that writes no
 approval is that ending's word prefixed `installed_`, so the page can say Claude

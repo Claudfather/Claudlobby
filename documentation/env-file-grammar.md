@@ -78,9 +78,8 @@ lock is free. Ctrl-C ends the wait with nothing written. A caller can pass a fun
 (`waiting`), which hears that line, is called again on each try, and ends the wait by raising.
 
 Use these functions for any code that changes a `.env` file. `tests/test_env_writer.py` lists every
-function that may write one. Claude's sign-in adds its own line, in the same form, to a file that
-has none. It does not take a turn on `.env.lock` yet, so do not save another key in the same file
-while a sign-in finishes.
+function that may write one. Claude's sign-in is saved through
+`set_key` too, the first one and one that takes its place.
 
 ## Who reads it
 
