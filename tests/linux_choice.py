@@ -38,6 +38,7 @@ HARNESS = (
     "claudlobby/canary*.py",
     "claudlobby/commands/canary.py",
     "claudlobby/_runtime_scripts/heavy-slot-managed.py",
+    "tests/fixtures/channel-mcp-log/*",
     "tests/fixtures/input-box-stub.py",
     "tests/fixtures/menu-pane-stub.py",
     "tests/fixtures/pulse_channel.py",
@@ -48,6 +49,8 @@ HARNESS = (
 )
 # A document as code names it: from the top of the repository, and not a folder's own README.
 DOCUMENT = re.compile(r"(?<![\w./-])(?:(?:documentation|changelog\.d)(?:/[\w./-]*)?|README\.md|CHANGELOG\.md)(?![\w/-])")
+# They read documents whose names stand elsewhere: in claudlobby/switches.py, and in tests/test_script_consumers.sh.
+MORE_READERS = ("tests/test_switches.py", "tests/test_sh_suites.py")
 LANE = "Linux tests of these documents"
 
 
@@ -96,7 +99,7 @@ def choose(paths):
     and `tests` holds the files that stand in for the suite."""
     harness = sorted(filter(of_the_harness, paths))
     suite = not all(_matches(path, DOCS) for path in paths)
-    tests = [] if suite else sorted({*macos_choice._test_local().pinned_test_files(), *readers(paths)})
+    tests = [] if suite else sorted({*macos_choice._test_local().pinned_test_files(), *readers(paths), *MORE_READERS})
     return {"suite": suite, "harness": harness, "tests": tests}
 
 

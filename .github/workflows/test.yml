@@ -753,7 +753,12 @@ jobs:
             --splits "$HARNESS_SPLITS" shards
       - name: Say why the harness did not run
         if: needs.choose.outputs.harness == 'false'
-        run: echo "This change touches nothing the harness tests (HARNESS in tests/linux_choice.py). Main's next Linux run has it."
+        env:
+          CHOOSE: ${{ needs.choose.result }}
+        run: |
+          echo "choice: $CHOOSE"
+          [ "$CHOOSE" = success ]
+          echo "This change touches nothing the harness tests (HARNESS in tests/linux_choice.py). Main's next Linux run has it."
 
   # The macOS harness follows the shards' scheduling rule but runs separately.
   harness-macos:

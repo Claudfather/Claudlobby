@@ -72,18 +72,23 @@ def _code_of(name):
 
 def test_a_file_that_only_the_harness_tests_name_is_on_its_list():
     """So a new fixture or script of the harness can't be forgotten. A new test file needs no
-    list: its marker says that it holds harness tests."""
+    list: its marker says that it holds harness tests. The harness's own scripts count
+    for the fixtures they name: the product files they name have tests that go through a command."""
     files = RULE._git("ls-files").splitlines()
+    scripts = [(REPO / name).read_text(encoding="utf-8") for name in files if re.fullmatch(r"harness/.+\.(?:sh|py)", name)]
     harness, others = [], []
     for name in filter(RULE._is_test_file, files):
+        if REPO / name == Path(__file__):  # it names some of them itself
+            continue
         own, rest = _code_of(name) if macos_choice.has_harness_tests(name) else ("", (REPO / name).read_text(encoding="utf-8"))
         harness.append(own)
         others.append(rest)
-    words = [set(re.findall(r"[\w.-]*\w", "\n".join(code))) for code in (harness, others)]
+    words = [set(re.findall(r"[\w.-]*\w", "\n".join(code))) for code in (harness, scripts, others)]
     # A module is named by its last part, as in `tests.fixtures.pulse_clock`.
-    only, elsewhere = ({*found, *(part for word in found for part in word.split("."))} for found in words)
+    only, by_scripts, elsewhere = ({*found, *(part for word in found for part in word.split("."))} for found in words)
     called = {name: RULE._called(name) for name in files if not RULE._is_test_file(name) and not name.endswith(".md")}
-    own = {name for name, word in called.items() if word in only - elsewhere - RULE.COMMON_NAMES}
+    own = {name for name, word in called.items() if word not in elsewhere | RULE.COMMON_NAMES
+           and (word in only or word in by_scripts and name.startswith("tests/fixtures/"))}
     assert "tests/fixtures/pulse_clock.py" in own  # what this finds today
     missing = sorted(name for name in own if not linux_choice.of_the_harness(name))
     assert not missing, f"Only harness tests name these. Add them to HARNESS in tests/linux_choice.py: {missing}"
@@ -103,7 +108,7 @@ def test_documents_alone_run_the_pinned_lists_and_what_reads_documents(paths):
     assert choice["suite"] is False and choice["harness"] == []
     assert set(RULE.pinned_test_files()) <= set(choice["tests"])
     assert {"tests/test_changelog_fragments.py", "tests/test_claudron_refs.py", "tests/test_readme_library_counts.py",
-            "tests/test_no_dead_claudna_refs.py"} <= set(choice["tests"])
+            "tests/test_no_dead_claudna_refs.py", *linux_choice.MORE_READERS} <= set(choice["tests"])
     assert all((REPO / name).is_file() and " " not in name for name in choice["tests"])
     assert "tests/test_host_install.py" not in choice["tests"]  # 25 minutes, and it reads another document
     assert "touches only documents" in list(linux_choice.described(choice))[0]
@@ -124,7 +129,7 @@ def test_a_text_the_product_reads_gets_everything(path):
     ('ROOT / "documentation" / "b.md"', {"documentation"}),
     ('f"{root}/README.md"', {"README.md"}),
     ('ROOT / "README.md"', {"README.md"}),
-    ('"see documentation/a.md."', {"documentation/a.md"}),
+    ('SAID = "see documentation/a.md."', {"documentation/a.md"}),
     ('"library/mcp/README.md", "shared-documentation", "documentation-x"', set()),
     ('"""documentation/a.md"""\n# documentation/b.md', set()),
 ])
