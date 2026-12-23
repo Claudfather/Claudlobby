@@ -356,6 +356,13 @@ def _fresh_index(installation, checkout):
                 copy.unlink()
 
 
+def _require_fast_forward(installation, before, target):
+    if _git(installation, "rev-parse", "--verify", f"{target}^{{commit}}").stdout.decode().strip() != target:
+        raise UpdateError("target Git commit differs")
+    if _git(installation, "merge-base", "--is-ancestor", before, target, check=False).returncode:
+        raise UpdateError("target is not a fast-forward of the managed checkout")
+
+
 def _fetch_prepared_target(installation, target):
     """Resolve only the preparation's trusted source, before freezing a new update."""
     before = _head(installation)
@@ -962,10 +969,7 @@ class UpdateStore:
         if not isinstance(target_commit, str) or not _COMMIT.fullmatch(target_commit):
             raise UpdateError("target must be a frozen full Git commit")
         before = _head(self.installation)
-        if _git(self.installation, "rev-parse", "--verify", f"{target_commit}^{{commit}}").stdout.decode().strip() != target_commit:
-            raise UpdateError("target Git commit differs")
-        if _git(self.installation, "merge-base", "--is-ancestor", before, target_commit, check=False).returncode:
-            raise UpdateError("target is not a fast-forward of the managed checkout")
+        _require_fast_forward(self.installation, before, target_commit)
         if lock_path != "requirements-runtime.lock":
             raise UpdateError("use the tracked requirements-runtime.lock")
         old_lock = _lock_bytes(self.installation, before, lock_path)
@@ -1218,8 +1222,8 @@ _STAGE_TIMEOUT = 1200
 _STAGE_POLL = 5
 #: The stages that work through units, and the progress field a finished one sets.
 _STAGE_UNITS = {"quiesce": "stop", "restore": "restore"}
-_STAGES = {"authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "quiesce", "quiet",
-           "publish", "restore"}
+_STAGES = {"authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "check-inputs",
+           "quiesce", "quiet", "publish", "restore"}
 _MISSION_CONFLICT_EXIT = 8
 
 
@@ -1523,6 +1527,7 @@ def _begin_progress(record, *, entering):
         prior["stage"] = error.get("stage") if isinstance(error, dict) else None
     record.pop("runtime_wait", None)
     record.pop("job_outcome", None)
+    record.pop("changed_input", None)  # the run looks again
     # A vanished session can skip the checkpoint altogether on re-entry.
     # Its old wait is over even then. Preserve the operation and any proof.
     for item in record.get("consumers", {}).values():
@@ -2373,6 +2378,7 @@ def _finish(store):
     """The clean-up at the end of a run. A temporary checkout that stays never makes a finished update unfinished:
     status says that it is still there, why, and what removes it (#3529)."""
     try:
+        _drop_replaced(store)
         return cleanup_candidate(store)
     except (Exception, _Ended) as exc:
         record = store.load()
@@ -2587,14 +2593,21 @@ def _canonical_request_id(value):
         return False
 
 
-def _require_expected_request(record, expected_request_id):
-    """An attachment or continuation cannot adopt a replacement operation."""
+def _require_expected_request(record, expected_request_id, state=None):
+    """An attachment or continuation cannot adopt a replacement operation. With ``state``, the folder of the
+    records, an update that was closed answers with what happened to it."""
     if expected_request_id is None:
         return
     if not _canonical_request_id(expected_request_id):
         raise UpdateError("expected request must be one canonical UUID")
     if record is None or record["request_id"] != expected_request_id:
-        raise UpdateError(f"original update request {expected_request_id} is no longer current")
+        raise UpdateError(_no_longer_current(state, expected_request_id))
+
+
+def _no_longer_current(state, request_id):
+    closed = None if state is None else _read_closed(state, request_id)
+    return (f"original update request {request_id} is no longer current" if closed is None
+            else f"Update {request_id} was closed at {_utc(closed['at'])}: {_closed_words(closed)}")
 
 
 def team_preparation(record):
@@ -2621,9 +2634,9 @@ def unconsented_candidate(record):
             and all(record.get(key) is None for key in ("job_dispatch", "updater_job", "job_support")))
 
 
-def _require_continuable(record, expected_request_id):
+def _require_continuable(record, expected_request_id, state=None):
     """`continue --expected-request`: the named record, and never a team preparation nothing dispatched."""
-    _require_expected_request(record, expected_request_id)
+    _require_expected_request(record, expected_request_id, state)
     if team_preparation(record) and record.get("job_dispatch") is None:
         raise NotContinuable(f"update request {expected_request_id} is a team preparation that was never "
                              "dispatched; only its Launch dispatches it")
@@ -2716,14 +2729,170 @@ def _discard_candidate_checkout(store, record):
         _git(store.installation, "worktree", "remove", "--force", "--force", str(source), check=False)
 
 
-def _replaced_record(store, request_id):
-    """Where the finished update an addition replaces waits until the addition's preparation finishes."""
+def replaced_record(store, request_id):
+    """Where the finished update that an addition or an ordinary update replaces waits until that one ends."""
     return store.state / f"update-before-{request_id}.json"
 
 
 def _drop_replaced(store):
     for path in store.state.glob("update-before-*.json"):
         path.unlink(missing_ok=True)
+
+
+def _keep_replaced(store, record, request_id):
+    """Retire the render of ``record``, the finished update that ``request_id`` is about to replace, and keep
+    the record beside it: ``null`` when there is none.
+
+    Retiring its render notes in the record which files go. The copy keeps that note, because the render is
+    gone, but the file's time stays the one the update was saved at: status reads it from there."""
+    _drop_replaced(store)
+    kept = replaced_record(store, request_id)
+    if record is None:
+        _write(kept, b"null")
+        return
+    finished = store.state / "update.json"
+    written = finished.stat()
+    saved = written.st_atime_ns, written.st_mtime_ns
+    try:
+        _application_stage(store, "retire-render")
+    finally:
+        os.utime(finished, ns=saved)
+    _write(kept, finished.read_bytes())
+    os.utime(kept, ns=saved)
+
+
+def _put_back_replaced(store, request_id):
+    """The one step that ends a clearing: the kept record stands again. Returns it, or None for none."""
+    kept, standing = replaced_record(store, request_id), store.state / "update.json"
+    if kept.is_file() and kept.read_bytes() != b"null":
+        os.replace(kept, standing)
+    else:
+        standing.unlink()
+        kept.unlink(missing_ok=True)
+    _sync(store.state)
+    return store.load()
+
+
+def _clear_team_files(record):
+    """The team files a stopped addition wrote; returns where a changed one was kept."""
+    aside = (_clear_team_file(Path(name), digest, record["request_id"])
+             for name, digest in (record.get("addition_scope") or {}).get("manifests", {}).items())
+    return [str(path) for path in aside if path is not None]
+
+
+def _say_kept(kept):
+    if kept:
+        _say("update: a changed team file was kept at " + ", ".join(kept))
+
+
+def untouched_update(record):
+    """A prepared addition or ordinary update that was dispatched and has touched nothing: no bot, timer or
+    other service stopped, parked or asked for its checkpoint, and nothing committed.
+
+    A bot that a person stopped meanwhile is not on the record, so it does not count. A first install, a
+    sealed conversion and a reviewed edit are never read as untouched: each has its own way back."""
+    return (isinstance(record, dict) and record.get("phase") == "quiesce" and record.get("finalized", True) is True
+            and record.get("maintenance") is False and record.get("git_complete") is False
+            and not record.get("config_committed") and record.get("job_dispatch") is not None
+            and all(record.get(key) is None for key in ("initialization_scope", "conversion_scope", "mission_edit"))
+            and isinstance(record.get("consumers"), dict)
+            and not any(item.get(key) for item in record["consumers"].values()
+                        for key in ("stop", "park", "checkpoint_operation", "checkpoint", "checkpoint_state",
+                                    "session_gone", "restore")))
+
+
+def changed_words(record):
+    """What a person reads when a file changed after an untouched update was prepared, with both ways out;
+    None for any other record. The stage that looks (``note_changed_input``) keeps the file on the record."""
+    changed = record.get("changed_input") if untouched_update(record) else None
+    if not isinstance(changed, dict):
+        return None
+    adds = record.get("addition_scope") is not None
+    said = _changed_since(record, changed["path"]) + " No bot was stopped. "
+    if down := changed["down"]:
+        return said + (f"{', '.join(down)} went down since, and only this update starts {'it' if len(down) == 1 else 'them'} "
+                       "again. Undo the change, then run host update continue.")
+    if not changed["can_close"]:  # prepared by an updater that did not keep the record this one replaced
+        return said + "To go on, undo the change, then run host update continue."
+    return said + ("To take the change in, run host update continue to clear this start, then plan it again. "
+                   "To go on without the change, undo it, then run host update continue." if adds else
+                   "To take the change in, run host update apply again. To go on without it, undo the change, "
+                   "then run host update continue.")
+
+
+def _changed_since(record, path):
+    return (f"{_redacted(_short_paths(record, path))} changed after "
+            + ("you started this." if record.get("addition_scope") is not None else "this update started."))
+
+
+def _look_for_a_change(store, record):
+    """``changed_words`` from the files as they are now, for an untouched update whose job has ended and said
+    how; None when nothing changed, or for any other record, which goes on as it always has."""
+    if not untouched_update(record) or not record.get("job_outcome"):
+        return None
+    jobs, installation, adapter = _retained_job(store)
+    _authorize_retained_operator(store, adapter)
+    _check_bound_job(store, jobs, installation, adapter)
+    observed = jobs.observe_update_job(installation, adapter, Path(record["native_install_directory"]),
+                                       native_target=record["updater_job"]["target"])
+    if observed["state"] not in {"inactive", "failed"}:
+        return None
+    return changed_words(_application_stage(store, "check-inputs"))
+
+
+def _closed_path(state, request_id):
+    return state / "closed-updates" / f"{request_id}.json"
+
+
+def _read_closed(state, request_id):
+    """What is kept of an update that was closed, by its request id; None for any other."""
+    if not _canonical_request_id(request_id):
+        return None
+    try:
+        kept = json.loads(_closed_path(Path(state), request_id).read_bytes())
+        return kept if kept["request_id"] == request_id and type(kept["at"]) is int else None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+
+
+def _closed_words(closed):
+    return closed["reason"] + (" Plan it again." if closed["addition"] else " Run host update apply to start again.")
+
+
+def closing_update(store, record):
+    """What is kept of the standing record's closing, when that stopped part way; None otherwise."""
+    return None if record is None else _read_closed(store.state, record["request_id"])
+
+
+def close_untouched_update(store):
+    """Under the held lock, close an update that touched nothing because a file changed after it was prepared;
+    returns the record that stands again: the one it had replaced.
+
+    The first step is the point of no return: from then on every entry finishes the closing before its own work
+    (``clear_unfinalized_addition``), whatever the files say, because the render may be gone. Each step is safe
+    to run again and the record goes last. The caller was admitted.
+    """
+    store._assert_locked()
+    record = store.load()
+    if closing_update(store, record) is None:
+        changed = record.get("changed_input")
+        if changed_words(record) is None or not changed["can_close"]:
+            raise UpdateError("only an update that touched nothing can be closed")
+        adds = record.get("addition_scope") is not None
+        path = _closed_path(store.state, record["request_id"])
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        _sync(store.state)
+        _write(path, json.dumps({
+            "request_id": record["request_id"], "target": record["target"], "addition": adds, "at": _epoch(),
+            "file": _redacted(_short_paths(record, changed["path"])),
+            "reason": _changed_since(record, changed["path"]) + " No bot was stopped, and "
+                      + ("the start was cleared." if adds else "the update was closed.")}, sort_keys=True).encode())
+    _application_stage(store, "retire-render")  # the marks on the bots, then the render
+    _discard_candidate_checkout(store, record)
+    kept = _clear_team_files(record)
+    standing = _put_back_replaced(store, record["request_id"])
+    _say_kept(kept)
+    return standing
 
 
 def clear_unfinalized_addition(store, *, admitted=False):
@@ -2735,10 +2904,15 @@ def clear_unfinalized_addition(store, *, admitted=False):
     operator gate admits the caller (``admitted``: it already has), so a refused caller clears nothing.
     Each step is safe to run again and the record goes last, so an interrupted clearing finishes at
     the next entry. A team start whose request id no longer names the record was cleared; its own row
-    is its caller's. An addition whose preparation finished is never cleared.
+    is its caller's. An addition whose preparation finished is never cleared here. An update whose closing
+    stopped part way (``close_untouched_update``) is closed to the end first.
     """
     store._assert_locked()
     record = store.load()
+    if closing_update(store, record) is not None:
+        if not admitted:
+            _authorize_operator(store)
+        return close_untouched_update(store)
     if not unfinalized_addition(record):
         return record
     if not admitted:
@@ -2746,20 +2920,10 @@ def clear_unfinalized_addition(store, *, admitted=False):
     record = _retire_candidate_render(store, record)
     if record.get("candidate_source") is not None:
         _discard_candidate_checkout(store, record)
-    kept = []
-    for name, digest in record["addition_scope"].get("manifests", {}).items():
-        aside = _clear_team_file(Path(name), digest, record["request_id"])
-        if aside is not None:
-            kept.append(str(aside))
-    replaced = _replaced_record(store, record["request_id"])
-    if replaced.is_file():
-        os.replace(replaced, store.state / "update.json")
-    else:
-        (store.state / "update.json").unlink()
-    _sync(store.state)
-    if kept:
-        _say("update: a changed team file was kept at " + ", ".join(kept))
-    return store.load()
+    kept = _clear_team_files(record)
+    standing = _put_back_replaced(store, record["request_id"])
+    _say_kept(kept)
+    return standing
 
 
 def _clear_quietly(store):
@@ -2790,7 +2954,21 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
     proposed = _initialization_scope(initialization) if initialization is not None else None
     # A one-field approval cannot clear another operation or its authored files.
     record = store.load() if reserve_mission is not None or mission_owner else clear_unfinalized_addition(store)
-    _require_expected_request(record, expected_request_id)
+    _require_expected_request(record, expected_request_id, store.state)
+    if (_pending(record) and reserve_mission is None and not mission_owner and proposed is None
+            and not convert_sealed and not prepare_only and (changed := _look_for_a_change(store, record))):
+        adds = record.get("addition_scope") is not None
+        applies = (from_prepared_remote or target is not None) and expected_request_id is None
+        if applies == adds or not store.load()["changed_input"]["can_close"]:
+            raise UpdateError(changed)
+        if applies:
+            # All of it before anything is closed: a refusal here leaves the update as it is.
+            _authorize_operator(store)
+            if from_prepared_remote:
+                target, from_prepared_remote = _fetch_prepared_target(installation, target), False
+            _require_fast_forward(installation, _head(installation), target)
+        record = close_untouched_update(store)
+        _require_expected_request(record, expected_request_id, store.state)
     pending = _pending(record)
     if record is not None and proposed is not None:
         _check_initialization_intent(record, proposed)
@@ -2852,7 +3030,9 @@ def _prepare_update_locked(store, *, target=None, initialization=None, prepare_o
             reservation = reserve_mission() if reserve_mission else nullcontext({"request_id": str(uuid.uuid4())})
             with reservation as request:
                 intent["settled_before"] = settled_update(record)  # as found, before its render is retired
-                if record is not None:
+                if reserve_mission is None and initial_scope is None and not conversion:
+                    _keep_replaced(store, record, request["request_id"])
+                elif record is not None:
                     _application_stage(store, "retire-render")
                 store.prepare_target(target, **request, **intent)
         record = store.load()
@@ -2890,23 +3070,35 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
     """The single operator route; always continue the original frozen operation."""
     dispatch = None
     with UpdateStore(installation) as store:
+        stood = store.load()
         # A plain `continue`: a Launch names its request.
-        unprepared = expected_request_id is None and not prepare_only and unprepared_first_team(store.load())
+        unprepared = expected_request_id is None and not prepare_only and unprepared_first_team(stood)
         try:
             record = _prepare_update_locked(store, target=target, initialization=initialization,
                                              prepare_only=prepare_only, expected_request_id=expected_request_id,
                                              from_prepared_remote=from_prepared_remote, convert_sealed=convert_sealed)
         except UpdateError as exc:
-            detail = _refusal_detail(store, exc) if unprepared else ""
-            if detail:
+            detail = _refusal_detail(store, exc)
+            if not detail:
+                raise
+            if unprepared:
                 raise UpdateError(f"The team could not be prepared, and nothing has started: {detail}") from exc
-            raise
+            stage = store.load()["stage_error"]["stage"]
+            # A stage that was cut off leaves nothing to put right.
+            way_on = ("Run host update continue to go on." if f"stage {stage} interrupted;" in str(exc)
+                      else "Once that is put right, run host update continue.")
+            raise UpdateError(f"The update stopped during {stage}: {detail}" + (
+                "" if "host update continue" in detail else (" " if detail.endswith(".") else ". ") + way_on)) from exc
         if unprepared:
             record.pop("prepared_untold", None)
             record.pop("stage_error", None)  # of a stage that ended badly after it had prepared the team
             store.save(record)
             return {"update": record, "dispatch": "prepared", "message": f"{TEAM_PREPARED} Review it with claudlobby "
                     "host update status. To start it, run claudlobby host update continue again."}
+        closed = None if stood is None or record is not None and record["request_id"] == stood["request_id"] \
+            else _read_closed(store.state, stood["request_id"])
+        if closed is not None and not _pending(record):
+            return {"update": record, "dispatch": "closed", "message": _closed_words(closed)}
         if record is None or (target is None and record["phase"] == "done" and not record.get("health_errors")):
             return {"update": record, "dispatch": "nothing_pending"}
         if prepare_only:
@@ -3011,19 +3203,7 @@ def start_addition(installation, *, files, previous_config, settings, package=No
                 raise UpdateError("an addition beside other teams requires this installation's package")
             inputs = require_live(package, current)
         request_id = str(uuid.uuid4())
-        _drop_replaced(store)
-        if record is not None:
-            finished, kept = store.state / "update.json", _replaced_record(store, request_id)
-            # Retiring its render notes in the record which files go. The copy keeps that note, because the render
-            # is gone, but the file's time stays the one the update was saved at: status reads it from there.
-            written = finished.stat()
-            saved = written.st_atime_ns, written.st_mtime_ns
-            try:
-                _application_stage(store, "retire-render")
-            finally:
-                os.utime(finished, ns=saved)
-            _write(kept, finished.read_bytes())
-            os.utime(kept, ns=saved)
+        _keep_replaced(store, record, request_id)
         store.prepare_target(_head(installation), request_id=request_id, addition_scope=scope)
         try:
             record = store.load()
@@ -3046,7 +3226,6 @@ def start_addition(installation, *, files, previous_config, settings, package=No
             if detail:
                 raise UpdateError(f"the new {'team' if bot is None else 'bot'} could not be prepared: {detail}") from exc
             raise
-        _drop_replaced(store)
         observed, dispatch = _dispatch_locked(store, record)
         if dispatch is None:
             return {"update": store.load(), "job": observed}
@@ -3318,6 +3497,9 @@ def stopped_view(record):
         return None
     error, outcome = record.get("stage_error"), record.get("job_outcome") or {}
     ended = outcome.get("result") in {"unfinished", "refused"}
+    if words := changed_words(record):
+        way = "apply" if record.get("addition_scope") is None and record["changed_input"]["can_close"] else "continue"
+        return {"message": words, "next": f"claudlobby host update {way}"}
     if not isinstance(error, dict) and not ended:
         return None
     during, reason = record["phase"], ""
@@ -3349,6 +3531,8 @@ def _unfinished_text(root, record, failure):
         return None
     def clip(value, limit=300):
         return _redacted(" ".join(str(value).split()))[:limit]
+    if words := changed_words(record):  # with its own ways on, and no bot is down for it
+        return f"FLEET ALERT: host update {record['request_id']} did not finish (root {root}, phase {record['phase']}): {words}"
     errors = record.get("health_errors") or {}
     if failure is not None:
         cause = clip(failure) or type(failure).__name__
@@ -3658,6 +3842,9 @@ def _run_native_update(installation):
         # job's dispatch; one refused before that may be a hand-run `_run`.
         proven, returned = False, False
         try:
+            if closing_update(store, store.load()) is not None:
+                speaks = False  # the person was told: nothing is left to run, and no second alert
+                return store.load()
             jobs, independent, adapter = _retained_job(store)
             record = store.load()
             # A process that has not shown it is the job may be a hand-run `_run`
@@ -3796,7 +3983,13 @@ def _legacy_record(record):
         return {key: value for key, value in record.items() if key in _LEGACY_FIELDS}
 
 
-def status_view(record, *, action="status", written_at=None):
+def _closing_view(closed):
+    """`stopped` for an update whose closing stopped part way: any entry finishes it first."""
+    return {"message": closed["reason"] + " Run host update continue to finish closing it.",
+            "next": "claudlobby host update continue"}
+
+
+def status_view(record, *, action="status", written_at=None, closing=None):
     """`host update status` without `--full` (#2783): the record less its bulky collections.
 
     `update` keeps every other key at its path, led by `phase` and `target`, so a reader that sees
@@ -3806,6 +3999,7 @@ def status_view(record, *, action="status", written_at=None):
     if record is None:
         return {"read_only": True, "update": None}
     kept = _candidate_kept(record) if record.get("job_outcome") else None
+    stopped = _closing_view(closing) if closing is not None else stopped_view(record)
     record = _legacy_record(record)
     update = {"phase": record["phase"], "target": record["target"]}
     update.update((key, record[key]) for key in sorted(record) if key not in update and key not in _BULKY)
@@ -3827,7 +4021,7 @@ def status_view(record, *, action="status", written_at=None):
     if omitted:
         view["omitted"] = omitted
         view["full_record"] = f"claudlobby host update {action} --full"
-    if stopped := stopped_view(record):
+    if stopped:
         view["stopped"] = stopped
     elif team_preparation(record) and record["phase"] == "quiesce" and record.get("job_dispatch") is None:
         view["prepared"] = {"message": BOT_PREPARED if added_bot(record) else TEAM_PREPARED,
@@ -4449,6 +4643,8 @@ def _read_progress(installation, expected, bind=None, *, browser=False):
         except _READ_ERRORS:
             pass
     frame = progress_view(record, observation, _point(), summary=summary)
+    if frame["stopped"] and (closing := closing_update(store, record)) is not None:
+        frame["stopped"] = _closing_view(closing)["message"]
     if not browser and frame["state"] == "healthy":
         # Reserve the end of the CLI budget for the request stamp below.
         remaining = signal.getitimer(signal.ITIMER_REAL)[0] if bind else 0
@@ -4661,7 +4857,9 @@ def _status(installation, action):
     written_at = None
     if record is not None and before is not None and update_record_stamp(installation) == before:
         written_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(before[2] // 1_000_000_000))
-    return {**status_view(record, action=action, written_at=written_at), **_status_now(installation, record)}
+    return {**status_view(record, action=action, written_at=written_at,
+                          closing=closing_update(UpdateStore(installation), record)),
+            **_status_now(installation, record)}
 
 
 def _mission_status_cli(installation, argv):
@@ -4920,7 +5118,7 @@ def main(argv=None):
         held = {}
         if args.expected_request is not None:
             # Before any dispatch; apply_or_continue holds the same id under its lock.
-            _require_continuable(read_update(installation), args.expected_request)
+            _require_continuable(read_update(installation), args.expected_request, installation.data_root / "state")
             held = {"expected_request_id": args.expected_request}
         result = apply_or_continue(installation, target=args.target,
                                    from_prepared_remote=args.action == "apply",

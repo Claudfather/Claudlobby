@@ -17,7 +17,62 @@ for recording, standalone-shell, and census conventions.
 
 **`python3 bin/test-local.py [pytest args]` does all of the above for a few tests.** It exports this working tree, makes a Python 3.11 venv with uv, prepares resources, runs the named tests (or, when no argument names a test path, the test files changed against `origin/main`) with a scratch HOME/TMPDIR and the venv on `PATH`, and removes the export and venv afterwards. Run it unsandboxed. It runs only what you name. CI runs the full suite. For a before/after comparison, run it once at each commit.
 
-**Run `python3 bin/test-local.py --pins` before you push, with `origin/main` merged in.** It runs only the tests marked `pin`:
+**Run `python3 bin/test-local.py --push` before every push, with the change committed and `origin/main` merged in.** It says
+what four of GitHub's checks would find, in under two minutes:
+
+- *Changelog fragment*, by that check's own code.
+- *content-check*: addresses, keys and home folders in the added lines. The operator's private list is on GitHub only.
+- *Rollout check*, with `--body FILE` holding the pull request's description.
+- *tests*: every test file is loaded, so one that imports a name you renamed shows, and the pinned lists (below) run.
+  Then, with two workers: the test files you changed that are known to be quick, the ones never timed before (for two
+  thirds of the time left, to the first failure), and the quick ones that name a changed file, cheapest first.
+  The quick ones are those whose known times add up to 80 seconds or less.
+
+Changed test files known to be slow run last, for the time that is left and to the first failure. It names those of each
+group it could not finish, with the command that runs them, and counts the slower ones that only name a changed file.
+Quick changed files that don't finish refuse the push; the other groups don't. It says when an added line skips a test,
+which GitHub counts, though it misses a skip marker that is only reused. When tests fail and time is left, it runs them
+on the base branch too and says which fail there, so you know a fault that is not yours. Otherwise it prints the `--on`
+command that does. A test file that doesn't load there either, with the same error, is named and doesn't refuse the
+push. With less than 1.7 GB of free disk it runs only the pinned lists, and says so. It is no full run: it leaves out
+`harness` and `quarantine` tests, and it can't show what only Linux or only a Mac does.
+
+`python3 bin/push-hook.py install` makes git run that check by itself before each push of this clone, from any of its
+worktrees; `remove` takes it away. It tests the last commit and refuses only for something that commit does wrong. It
+names what the base branch fails too or may fail, and what it had no time for. When it can't do its work (no Python,
+under 2 GB of free disk, a crash, too little time) it says so and lets the push through. `git push --no-verify` skips
+it. It takes three minutes at most, so give a push that long, and don't cut its output with `head`, which ends the
+check. For a branch on another unmerged branch, once: `git config branch.<name>.pushBase <that branch>`.
+
+A branch that sits on another unmerged branch adds `--base <that branch>`, and its pull request opens with the same
+base. Opened against `main`, it also shows the lower branch's changelog note, and *Changelog fragment* fails. Its base
+is set to `main` once the lower branch is merged, before it is merged itself.
+
+**Nothing merges before its own Linux run has passed**, on the exact commit that merges. A fault that reaches `main`
+fails every other branch's run until it is fixed.
+
+**A throwaway or measuring branch never ends in a failed run.** A failed run alerts the person whose account pushed it.
+Such a branch opens no pull request, not even a draft. Its own workflow runs on a push to that branch only, sets
+`continue-on-error: true` on each job, and writes its result to the summary, so read the result there and not from
+the run's colour:
+
+```yaml
+on:
+  push:
+    branches: [measure/my-question]
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Measure
+        run: |
+          rc=0; ./measure.sh > result.txt 2>&1 || rc=$?
+          { echo "Result: exit $rc"; echo '```'; tail -50 result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+```
+
+**`python3 bin/test-local.py --pins` runs only the pinned lists.** They are the tests marked `pin`:
 exact lists and counts that an ordinary change has to refresh, such as the canary bots' expected
 files. A failure names the list and where its refresh steps are; the command never refreshes one.
 When a list that is not marked breaks a branch on CI, mark its test too, beside the test:
