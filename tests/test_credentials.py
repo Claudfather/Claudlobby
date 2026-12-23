@@ -1034,9 +1034,9 @@ class TestWhatABotGetsOutsideTheFleetsOwnLevels:
 
         given = {"env": "made-up-{}", "env, empty": "", "secret_files": "secrets/{}"}.get(place)
         part = "secret_files" if place == "secret_files" else "env"
-        lines = "".join(f"        {name}: '{given.format(name.lower())}'\n" for name in self.NAMES)
-        _fleet_dir, fleet, paths = _with_tool(
-            estate, self.TELEGRAM + (f"      {part}:\n{lines}" if given is not None else ""))
+        lines = [] if given is None else [f"      {part}:\n", *(f"        {name}: '{given.format(name.lower())}'\n"
+                                                                for name in self.NAMES)]
+        _fleet_dir, fleet, paths = _with_tool(estate, self.TELEGRAM + "".join(lines))
         bot_dir, channel = paths.bot_runtime("worker"), Path(os.environ["HOME"]) / ".claude/channels/telegram-w_bot"
         for folder in (bot_dir, channel):
             folder.mkdir(parents=True)
