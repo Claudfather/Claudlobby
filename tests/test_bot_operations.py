@@ -19,7 +19,7 @@ import time
 
 import pytest
 
-from claudlobby import bot_operations, context, active_config, handoff_file, native_session
+from claudlobby import bot_operations, context, active_config, handoff_file, native_session, stop_request
 from claudlobby.__main__ import main
 from claudlobby.supervision_runtime import RuntimeEvidenceError
 from claudlobby.config_plan import ConfigPlanBuilder
@@ -155,6 +155,47 @@ def test_disenroll_native_phase_is_reported_honestly(stdout, attempted, tmp_path
     assert public.value.data["native_outcome"] == ("unknown" if attempted else "unattempted")
     if not attempted:
         assert "before a native effect" in public.value.error.message
+
+
+LEFT_BEHIND = ("com.example.worker.service was stopped, but 10 s later it still has processes: 42 43; "
+               "its unit file is kept")
+
+
+def stop_leaves_processes(worker, monkeypatch):
+    """The next stop ends the unit failed with processes left, so the native step refuses and keeps its file."""
+    call = worker.native.call
+
+    def refuses(function, *args, timeout=30):
+        if function != "svc_bot_disenroll_exact":
+            return call(function, *args, timeout=timeout)
+        monkeypatch.setattr(worker.native, "call", call)
+        worker.host.states[worker.native.target] = "disabled loaded failed"
+        return subprocess.CompletedProcess([function], 3, f"effect-attempted\nrefused: {LEFT_BEHIND}\n", "")
+    monkeypatch.setattr(worker.native, "call", refuses)
+
+
+@pytest.mark.parametrize("on_record, again", [(True, "--carry-out"), (True, "--now"), (False, "--now")])
+def test_a_stop_that_leaves_processes_names_them_and_can_run_again(
+        cold, monkeypatch, capsys, on_record, again):  # noqa: F811
+    """``--carry-out`` is the every-minute job's command. On a full disk a stop at once has no record."""
+    def full(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    worker = _worker_cli(cold, monkeypatch, capsys)
+    _plane_rows(monkeypatch)
+    stop_leaves_processes(worker, monkeypatch)
+    with monkeypatch.context() as scoped:
+        if not on_record:
+            scoped.setattr(stop_request, "ask", full)
+        refused = worker.call("bot", "stop", "worker", "--now", expected=6)
+    assert refused["error"]["message"] == f"bot stop refused or proof is incomplete: {LEFT_BEHIND}"
+    assert refused["error"]["hint"] == ("it is tried again every minute; bot stop worker --now tries at once"
+                                        if on_record else "run bot stop worker --now again, or keepalive starts "
+                                        "the bot again; if the stop refuses again, inspect what is left")
+    assert refused["data"]["native_outcome"] == "unknown"
+    assert worker.native.actions == []
+    stopped = worker.call("bot", "stop", "worker", again)["data"]
+    assert (stopped["state"], stopped["changed"]) == ("stopped", True)
+    assert worker.native.actions == ["stop"]
 
 
 def test_lifecycle_lock_contention_is_a_retryable_conflict(tmp_path, monkeypatch):
