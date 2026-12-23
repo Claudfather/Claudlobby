@@ -279,9 +279,9 @@ def test_push_picks_changed_tests_then_related_ones_and_counts_the_rest(tl, bran
     (True, [0, 0, 0], 0), (False, [0, 0, 0], 1), (True, [1, 0], 1), (True, [0, 1], 1), (True, [0, 5, 5], 0),
     (True, [0, 2], 2), (True, [2, 0], 2), (True, [0, 0, 1], 1), (True, [0, 0, None], 0), (True, [0, 0, 2], 2),
     (True, [-9, 0], 137), (True, [0, -11], 139), (True, [None, 0], 1), (True, [0, None], 1),
-    (True, [0, 0, "failed, then stopped"], 1), (True, [0, 0, "failed, then 2"], 1), (True, ["failed, then 2", None], 1),
+    (True, [0, 0, "failed, then stopped"], 1), (True, [0, 0, "failed, then 2"], 1), (True, ["failed, then stopped", None], 1), (True, ["failed, then 137", 0], 137),
 ], ids=["all-hold", "text", "pins", "quick", "nothing-selected", "quick-broken", "pins-broken", "slow", "slow-unfinished", "slow-broken",
-        "pins-killed", "quick-killed", "pins-unfinished", "quick-unfinished", "slow-failed-then-stopped", "slow-failed", "pins-failed-quick-unfinished"])
+        "pins-killed", "quick-killed", "pins-unfinished", "quick-unfinished", "slow-failed-then-stopped", "slow-failed", "pins-failed-quick-unfinished", "pins-failed-then-killed"])
 def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys, text, codes, result):
     """One code per pytest run: the pins, the quick files, then the new or slow ones only while nothing has failed.
     None is a run stopped at its limit. One that saw a failure first still counts as failed."""
@@ -295,7 +295,7 @@ def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys
         code = codes[len(ran) - 1]
         if isinstance(code, str):
             tl._noter(cwd).with_suffix(".failed").write_text("tests/test_slow.py::test_a\n")
-            code = 2 if code.endswith("2") else None
+            code = int(code.split()[-1]) if code[-1].isdigit() else None
         if code is None:
             raise subprocess.TimeoutExpired(cmd, limit)
         return subprocess.CompletedProcess(cmd, code)
@@ -303,7 +303,7 @@ def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys
     asked = []
     monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6))
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
-    monkeypatch.setattr(tl, "say_what_the_base_fails", lambda ref, failed, *_rest: asked.append((ref, failed)))
+    monkeypatch.setattr(tl, "say_what_the_base_fails", lambda base, failed, _left: asked.append((base.ref, failed)))
     monkeypatch.setattr(tl, "push_text", lambda _base, _body: text)
     monkeypatch.setattr(tl, "quick_test_files", lambda _base: (["tests/test_quick.py"], ["tests/test_slow.py"], 3))
     monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
@@ -318,7 +318,7 @@ def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys
     saw_a_failure = any(isinstance(code, str) for code in codes)
     assert ("Quick tests NOT finished. Run them: python3 bin/test-local.py tests/test_quick.py" in out) is (codes[1] is None)
     assert asked == ([("origin/main", ["tests/test_slow.py::test_a"])] if saw_a_failure else [])
-    assert ("  failed: tests/test_slow.py::test_a" in out) is (saw_a_failure and codes[-1] in (None, "failed, then stopped"))
+    assert ("  failed: tests/test_slow.py::test_a" in out) is ("failed, then stopped" in codes)
     assert ("NOT finished. Run them: python3 bin/test-local.py tests/test_slow.py" in out) is not finished
     assert "3 slower or never timed test file(s)" in out
     assert ("Push it." in out) is (result == 0 and finished)
@@ -354,11 +354,12 @@ def test_push_says_which_failures_the_base_has_too(tl, branch, tmp_path, capsys,
         return subprocess.CompletedProcess(cmd, 0)
 
     failed = ["tests/test_new.py::test_b", "tests/test_old.py::test_a", "tests/test_old.py::test_c", "tests/test_old.py::test_added"]
-    tl.say_what_the_base_fails("origin/main", failed, 60, "uv", run, {"PATH": f"{run / 'export'}/.venv/bin:/bin"}, execute, None)
-    assert ran[0][-3:] == ["--continue-on-collection-errors", *failed[1:3]]  # a test the base lacks is not asked for
+    base = tl.Base("origin/main", "uv", run, {"PATH": f"{run / 'export'}/.venv/bin:/bin"}, execute, None)
+    tl.say_what_the_base_fails(base, failed, 60)
+    assert ran[0][-3:] == [tl.KEEP_LESS[-1], *failed[1:3]]  # a test the base lacks is not asked for
     out = capsys.readouterr().out
     assert all(line in out for line in says), out
-    tl.say_what_the_base_fails("origin/main", failed, 5, "uv", run, {}, None, None)  # no time left: starts nothing
+    tl.say_what_the_base_fails(tl.Base("origin/main", "uv", run, {"PATH": ""}, None, None), failed, 5)  # no time left: starts nothing
     assert "--on origin/main tests/test_old.py::test_a tests/test_old.py::test_c" in capsys.readouterr().out
 
 
@@ -383,6 +384,67 @@ def test_on_runs_the_named_tests_on_that_commit(tl, branch, tmp_path, monkeypatc
         assert tl.main(["--on", "origin/main", *wrong]) == 4
 
 
+@pytest.mark.parametrize("theirs, seconds, says, same", [
+    ({"tests/test_old.py": "ImportError: cannot import name 'gone'"}, 60, "fails on origin/main too, for the same reason: tests/test_old.py", True),
+    ({"tests/test_old.py": "SyntaxError: invalid syntax"}, 60, "2 of them are this branch's doing", False),
+    ({}, 60, "2 of them are this branch's doing", False),
+    (None, 60, "Nothing is known about origin/main. To see if", False),  # its tree could not be made or asked
+    ({}, 5, "python3 bin/test-local.py --on origin/main tests/test_old.py", False),
+], ids=["same", "another-reason", "loads-there", "no-answer", "no-time"])
+def test_push_says_which_files_do_not_load_and_if_the_base_has_that_too(tl, branch, monkeypatch, tmp_path, capsys,
+                                                                       theirs, seconds, says, same):
+    branch({"tests/test_old.py": "def test_a(): ...\n"})
+    _git(tl.REPO, "update-ref", "refs/remotes/origin/main", "HEAD")
+    asked = []
+    monkeypatch.setattr(tl.Base, "pytest", lambda _self, args, _seconds: asked.append(args) or (None if theirs is None else 1))
+    monkeypatch.setattr(tl, "unloaded", lambda _export: theirs)
+    base = tl.Base("origin/main", "uv", tmp_path, {"PATH": ""}, None, None)
+    broken = {"tests/test_new.py": "NameError: x", "tests/test_old.py": "ImportError: cannot import name 'gone'"}
+    assert tl.not_loading_there_either(base, broken, seconds) == (["tests/test_old.py"] if same else [])
+    assert asked == ([["--collect-only", "tests/test_old.py"]] if seconds > 20 else [])
+    out = capsys.readouterr().out
+    assert says in out and "  tests/test_old.py: ImportError: cannot import name 'gone'" in out
+    assert "  tests/test_new.py: NameError: x" in out
+
+
+@pytest.mark.parametrize("pin_fails, there_too, code, result", [
+    (False, True, 1, 0), (False, False, 1, 1), (True, True, 1, 1), (False, True, 137, 137), (False, True, None, 1),
+], ids=["not-ours", "ours", "a-pin-too", "killed", "cut-off"])
+def test_a_file_that_does_not_load_refuses_unless_the_base_has_that_too(tl, tmp_path, monkeypatch, capsys,
+                                                                       pin_fails, there_too, code, result):
+    ran = []
+
+    def run(cmd, cwd, env=None, check=False, limit=None):
+        if "pytest" not in cmd:
+            return subprocess.CompletedProcess(cmd, 0)
+        ran.append(cmd)
+        if len(ran) > 1:
+            return subprocess.CompletedProcess(cmd, 0)
+        tl._noter(cwd).with_suffix(".unloaded").write_text("tests/test_quick.py\tImportError: x\n")
+        tl._noter(cwd).with_suffix(".failed").write_text("tests/test_quick.py\n" + "tests/test_pin.py::test_a\n" * pin_fails)
+        if code is None:
+            raise subprocess.TimeoutExpired(cmd, limit)
+        return subprocess.CompletedProcess(cmd, code)
+
+    monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
+    monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6))
+    monkeypatch.setattr(tl, "not_loading_there_either", lambda _base, broken, _left: list(broken) if there_too else [])
+    compared = []
+    monkeypatch.setattr(tl, "say_what_the_base_fails", lambda _base, failed, _left: compared.extend(failed))
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body: True)
+    monkeypatch.setattr(tl, "quick_test_files", lambda _base: (["tests/test_quick.py", "tests/test_b.py"], ["tests/test_slow.py"], 0))
+    monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
+    monkeypatch.setattr(tl, "_run_whole_group", run)
+    monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
+    monkeypatch.setattr(tl.signal, "signal", lambda *_args: None)
+    assert tl.main(["--push"]) == result
+    assert "tests" in ran[0] and "--continue-on-collection-errors" in ran[0]  # every test file is loaded
+    assert "tests/test_b.py" in ran[1] and "tests/test_quick.py" not in ran[1]
+    assert len(ran) == (3 if result == 0 else 2)  # the slow ones run only while nothing has failed
+    assert compared == ["tests/test_pin.py::test_a"] * pin_fails
+    assert ("Push it." in capsys.readouterr().out) is (result == 0)
+
+
 @pytest.mark.parametrize("rc, quick", [(0, ["tests/test_quick.py"]), (0, []), (1, ["tests/test_quick.py"])])
 def test_push_with_little_disk_runs_the_pins_and_says_what_it_left_out(tl, tmp_path, monkeypatch, capsys, rc, quick):
     ran, seconds = [], []
@@ -395,7 +457,7 @@ def test_push_with_little_disk_runs_the_pins_and_says_what_it_left_out(tl, tmp_p
             tl._noter(cwd).with_suffix(".failed").write_text("tests/test_pin.py::test_a\n")
         return subprocess.CompletedProcess(cmd, rc)
 
-    monkeypatch.setattr(tl, "say_what_the_base_fails", lambda _ref, _failed, left, *_rest: seconds.append(left))
+    monkeypatch.setattr(tl, "say_what_the_base_fails", lambda _base, _failed, left: seconds.append(left))
 
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
     monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6 - 10**6))
@@ -414,6 +476,22 @@ def test_push_with_little_disk_runs_the_pins_and_says_what_it_left_out(tl, tmp_p
     assert "NOT finished. Run them: python3 bin/test-local.py tests/test_slow.py" in out and "Push it." not in out
 
 
+def test_the_reason_a_file_does_not_load_names_no_tree(tl, tmp_path):
+    notes = tl._noter(tmp_path / "export").with_suffix(".unloaded")
+    notes.parent.mkdir(parents=True)
+    notes.write_text(f"tests/test_a.py\tImportError: no 'x' from 'tests.b' ({tmp_path}/export/tests/b.py)\n")
+    assert tl.unloaded(tmp_path / "export") == {"tests/test_a.py": "ImportError: no 'x' from 'tests.b' (tests/b.py)"}
+
+
+def test_a_test_with_no_known_time_counts_as_long_as_the_others_in_its_file(tl, branch, monkeypatch):
+    monkeypatch.setattr(tl, "PUSH_SECONDS", 10)
+    branch({"tests/test_grown.py": "def test_a(): ...\ndef test_b(): ...\ndef test_c(): ...\n",
+            "tests/test_one_more.py": "def test_a(): ...\ndef test_b(): ...\n",
+            ".test_durations": json.dumps({"tests/test_grown.py::test_a[1]": 2, "tests/test_grown.py::test_a[2]": 2,
+                                           "tests/test_one_more.py::test_a": 1})})
+    assert tl.quick_test_files("main") == (["tests/test_one_more.py"], ["tests/test_grown.py"], 0)
+
+
 def test_a_test_is_looked_for_on_the_base_by_its_own_name(tl, branch):
     branch({"tests/test_old.py": "class TestB:\n    def test_a(self): ...\n"})
     _git(tl.REPO, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -425,13 +503,14 @@ def test_a_test_is_looked_for_on_the_base_by_its_own_name(tl, branch):
 def test_a_failure_is_known_even_if_its_run_is_stopped(tl, tmp_path):
     """Real pytest, two workers: one test fails, the others outlast the limit. Pytest's own summary never comes."""
     _write(tmp_path, {"test_it.py": "import time\ndef test_bad(): assert 0\ndef test_b(): time.sleep(600)\ndef test_c(): time.sleep(600)\n",
-                      "test_unread.py": "import no_such_module\n", "pytest.ini": "[pytest]\n"})
+                      "test_unread.py": "import no_such_module\n",
+                      "test_wrong.py": "import pytest\n@pytest.mark.parametrize('a', [1])\ndef test_x(): ...\n", "pytest.ini": "[pytest]\n"})
     here = tl._noter(tmp_path).parent
 
     def execute(cmd, cwd, env, limit):
         with subprocess.Popen([sys.executable, *cmd[1:]], cwd=cwd, env=env, start_new_session=True) as child:
             deadline = time.monotonic() + 60
-            while len(tl.failed_tests(cwd)) < 2 and time.monotonic() < deadline:
+            while len(tl.failed_tests(cwd)) < 3 and time.monotonic() < deadline:
                 time.sleep(0.05)
             still_going = child.poll() is None
             os.killpg(child.pid, signal.SIGKILL)
@@ -440,7 +519,9 @@ def test_a_failure_is_known_even_if_its_run_is_stopped(tl, tmp_path):
 
     env = constructed_env(PYTHONPATH=here)
     assert tl.run_tests(tmp_path, ["-q", "-n", "2", "--continue-on-collection-errors"], 60, execute, env) is None
-    assert tl.failed_tests(tmp_path) == ["test_it.py::test_bad", "test_unread.py"]
+    assert tl.failed_tests(tmp_path) == ["test_it.py::test_bad", "test_unread.py", "test_wrong.py"]
+    assert tl.unloaded(tmp_path) == {"test_unread.py": "ModuleNotFoundError: No module named 'no_such_module'",
+                                     "test_wrong.py": "In test_wrong.py::test_x: function uses no argument 'a'"}
 
 
 def test_push_says_what_no_check_here_covers(tl, branch, capsys):
