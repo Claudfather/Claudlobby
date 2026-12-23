@@ -32,8 +32,6 @@ from .operation_context import resolve_operation_scope
 
 #: The ``.env`` in the folder of a bot's Telegram channel, as `key_checks.KeyResult.level` has it.
 CHANNEL = "channel"
-#: What Claude signs in with when no variable gives it anything.
-ACCOUNT = "account"
 #: The levels in the order they are listed in. "" is a value that nothing gives.
 LEVELS = ("host", "root", "fleet", "bot", *IN_FLEET_YAML, CHANNEL, SETTINGS, "")
 CURRENT = "current"
@@ -66,8 +64,8 @@ class Source:
 
     @property
     def sure(self) -> bool:
-        """Whether a bot that starts now is known to get this value, or this account."""
-        return (bool(self.value) or self.level == ACCOUNT) and not self.unclear and self.stops is None
+        """Whether a bot that starts now is known to get this value. Whether an account is signed in is never known."""
+        return bool(self.value) and not self.unclear and self.stops is None
 
     @property
     def skipped(self) -> bool:
@@ -210,7 +208,7 @@ def read_listing(*, root: Path, fleet: str | None, bot: str | None = None) -> Li
                                   enough=_other_of(plan.neither, one, name)))
     signed = _claude(context, plan, declared, bots, stopping, stops_at, origin is not None)
     # Before the sessions are asked again: a refusal is of one of them.
-    refused = {user.bot: (found["since"], *refused_session(bot_dir, [one.source.file] if one.source.file else ()))
+    refused = {user.bot: (found["since"], *refused_session(bot_dir, [one.source.file] if one.key and one.source.file else ()))
                for one in signed for user in one.users
                if (found := signed_out(bot_dir := paths.bot_runtime(user.bot))) is not None}
     missed = look.missed()
@@ -364,7 +362,7 @@ def _claude(context, plan, declared, bots, stopping, stops_at, by_bot) -> list[S
         folder = account_settings_path(settings, context.fleet, context.paths).parent
         # start-bot.sh gives Claude no folder for the usual one of the default account, which is not the same to Claude.
         given = None if settings.account == "default" and folder == Path.home() / ".claude" else folder
-        source, (how, note) = Source(ACCOUNT, folder), _account_command(given, by_bot)
+        source, (how, note) = Source("account", folder), _account_command(given, by_bot)
         for one in _CLAUDES:
             at = _source(context, plan, bot, one, declared[bot][1], stops_at)
             if at.set is not False or at.skipped:

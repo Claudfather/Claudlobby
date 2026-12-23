@@ -132,13 +132,13 @@ def _stopped(row) -> tuple[str, str | None] | None:
     if row.source.stops is None:
         return None
     (at, line), bots = row.source.stops, [user.bot for user in row.users]
-    get = f"{_names(bots)} {_s(bots, 'gets', 'get')} " + (f"no {row.key}" if line.empty else f"the {row.key} of {_of(line)}")
+    gets = (f"so when {_s(bots, 'it next starts', 'they next start')}, {_names(bots)} {_s(bots, 'gets', 'get')} "
+            + (f"no {row.key}" if line.empty else f"the {row.key} of {_of(line)}"))
     if row.source.set is False:
-        return (f"an empty line in {row.source.file}, which a bot's shell does not reach, so {get}. Delete that line before "
-                "you repair anything above it" + ("" if line.empty else f", or {_s(bots, 'it gets', 'they get')} none")), None
+        return (f"an empty line in {row.source.file}, which a bot's shell does not reach, {gets}. Delete that line before you "
+                "repair anything above it" + ("" if line.empty else f", or {_s(bots, 'it gets', 'they get')} none")), None
     what, repair = stopped_shell(row.source.file, row.key, at)
-    return (f"{what}, so when {_s(bots, 'it next starts', 'they next start')}, {get}{'' if line.empty else ', not this one'}",
-            repair)
+    return f"{what}, {gets}{'' if line.empty else ', not this one'}", repair
 
 
 def _problem(row) -> str | None:
@@ -148,20 +148,20 @@ def _problem(row) -> str | None:
     return "; ".join(filter(None, (stopped and stopped[0], row.source.unclear))) or None
 
 
+def _restart(listing, bot: str, command: str, by_bot: bool) -> str:
+    """The restart of ``bot``. A bot that is refused it is told who runs it."""
+    return f"a person or {listing.manager} runs `{command}`" if by_bot and listing.asked_by not in (
+        bot, listing.manager) else command
+
+
 def _running(listing, row, by_bot: bool) -> list[str]:
     """The bots that are not known to run with this value, each with what is, and the restart that gives it to them.
     And those that are being stopped."""
     from ..connector_changes import ANOTHER, NONE, STOPPED, UNSEEN
 
     stopped, stopping, source = _stopped(row), [], row.source
-    lines = []
-    if stopped and stopped[1]:
-        # An empty line of another key there takes that away once the shell reaches it.
-        first = list(dict.fromkeys(one.key for one in (*listing.rows, *listing.sign_ins)
-                                   if one.source.skipped and one.source.file == source.file))
-        before = f"delete the empty {_s(first, 'line', 'lines')} for {_names(first)} in it, and then " if first else ""
-        lines = [_line("Problem", stopped[0]), _line("To fix", before + stopped[1])]
-    for user in (one for one in row.users if one.runs_with):  # an account shows none, but for one with another sign-in
+    lines = [_line("Problem", stopped[0]), _line("To fix", stopped[1])] if stopped and stopped[1] else []
+    for user in row.users:
         what = {ANOTHER: "runs with another value", NONE: "runs without it"}.get(user.runs_with)
         if what and source.sure and user.stopping:
             lines.append(_line("Stopping", f"{user.bot} {what} and is stopping: it gets this value when it next starts"))
@@ -169,9 +169,7 @@ def _running(listing, row, by_bot: bool) -> list[str]:
         if user.stopping and user.runs_with != STOPPED:
             stopping.append(user.bot)
         if restart := listing.restart(row, user):
-            if by_bot and listing.asked_by not in (user.bot, listing.manager):
-                restart = f"a person or {listing.manager} runs `{restart}`"
-            lines.append(_line("Restart", f"{user.bot} {what}: {restart}"))
+            lines.append(_line("Restart", f"{user.bot} {what}: {_restart(listing, user.bot, restart, by_bot)}"))
         elif source.set is False and user.runs_with == ANOTHER:
             lines.append(_line("Still has", f"{user.bot} runs with a value that nothing gives it any more"))
     if stopping:
@@ -207,6 +205,8 @@ def _key(listing, row, shown: bool, by_bot: bool) -> list[str]:
 
 
 def _sign_in(listing, signed, by_bot: bool) -> list[str]:
+    from ..connector_changes import restart_command
+
     if signed.service == "github":
         lines = ["", "This computer's GitHub sign-in", _line("Last test", _answered(signed.test))]
     else:
@@ -215,13 +215,17 @@ def _sign_in(listing, signed, by_bot: bool) -> list[str]:
             f"{signed.key}: {_stopped(signed)[0]}" if signed.source.skipped else f"not known: {signed.source.unclear}")
         lines = ["", "Claude's sign-in", _line("From", where), *_several("State", _refused(signed.refused))]
     lines.append(_line("Used by", _names([user.bot for user in signed.users])))
-    if signed.source.file:
+    if signed.key and signed.source.file:
         lines += _running(listing, signed, by_bot)
     if signed.how:
         how = f"a person does this: {signed.how}" if by_bot and signed.key else _to_run(signed.how, by_bot)
         lines.append(_line("Sign in", how))
     if signed.note:
         lines.append(_line("", signed.note))
+    for user in signed.users:
+        if not signed.key and user.runs_with and not user.stopping:  # its session has a variable that Claude takes first
+            restart = _restart(listing, user.bot, restart_command(listing.fleet, user.bot), by_bot)
+            lines.append(_line("Restart", f"{user.bot} runs with another sign-in. Once this account is signed in: {restart}"))
     return lines
 
 

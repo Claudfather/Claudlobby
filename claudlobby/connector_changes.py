@@ -744,13 +744,16 @@ def _unread(path: Path, name: str, stops: int, other: str) -> CommandFailure:
     what, repair = stopped_shell(path, name, stops)
     return CommandFailure(
         "conflict", f"{what}, so the bots would run with the {other} level's {name}, not the one saved here; "
-                    "nothing was changed", hint=f"{repair}, then run the command again")
+                    "nothing was changed", hint=f"{repair}; then run the command again")
 
 
 def stopped_shell(path: Path, name: str, stops: int) -> tuple[str, str]:
-    """What ``_shell_stops_at`` found, in words, and what repairs it."""
+    """What ``_shell_stops_at`` found, in words, and what repairs it. An empty line below it takes nothing away until a
+    shell reaches it, so whatever key that is for, it goes first."""
+    first = "first delete each line below {} that has a name and no value, unless that is meant to take the key away; then "
     if stops:
         return (f"line {stops} of {path} stops a bot's shell from reading the lines below it",
-                "put single quotes around the value on that line, or delete the line")
+                first.format(f"line {stops}") + f"put single quotes around the value on line {stops}, or delete line {stops} "
+                "if no bot needs it")
     return (f"something in {path}, above the line for {name}, has no end, such as an if or a brace, and stops a bot's "
-            "shell from reading that line", "end it, or delete it")
+            "shell from reading that line", first.format("it") + "end it, or delete it")
