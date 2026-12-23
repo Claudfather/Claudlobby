@@ -151,11 +151,27 @@ def _owns(token: str, bot) -> bool:
 @pytest.mark.parametrize("order", [["f1-a", "f1-b", "f2-c"], ["f2-c", "f1-b", "f1-a"]])
 def test_each_bot_gets_its_own_apps_token_for_the_same_repository(host, order):
     bots = host["bots"]
+    seen = set()
     for name in order + order:
-        assert _owns(_git_connect(bots[name]), bots[name]), name
+        token = _git_connect(bots[name])
+        assert _owns(token, bots[name]), name
+        assert token not in seen, name
+        seen.add(token)
     # Every connection reached GitHub; none was answered from a store.
     log = (host["fake"] / "requests.log").read_text().splitlines()
     assert len(log) == 2 * len(order) and not any("refused" in l for l in log)
+
+
+def test_unconfigured_app_stops_git_before_the_next_helper(host):
+    env = {k: v for k, v in host["bots"]["f1-a"]["env"].items() if not k.startswith("GITHUB_APP_")}
+    # A prompt refusal alone would also exit nonzero. Catch fall-through directly.
+    fallback = 'credential.helper=!echo consulted > "$HOME/fallback"'
+    result = subprocess.run(["git", "-c", fallback, "credential", "fill"],
+                            input=f"protocol=https\nhost=github.com\npath={REPO}\n\n",
+                            env=env, capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0 and "GITHUB_APP_ID" in result.stderr
+    assert "password=" not in result.stdout + result.stderr
+    assert not (host["home"] / "fallback").exists()
 
 
 def test_a_replaced_key_counts_at_the_next_git_and_gh_call(host, keys):
@@ -174,7 +190,9 @@ def test_a_replaced_key_counts_at_the_next_git_and_gh_call(host, keys):
 
 def test_no_token_reaches_the_owners_store_or_the_disk(host):
     for name in BOTS:
-        _git_connect(host["bots"][name])
+        bot = host["bots"][name]
+        _git_connect(bot)
+        assert "ghs_" not in Path(bot["env"]["GIT_CONFIG_GLOBAL"]).read_text()
     assert not host["owner_store"].exists(), "the owner's storing helper received a token"
     for top in (host["home"], host["xdg"], host["tmp"], host["fake"]):
         for f in top.rglob("*"):
