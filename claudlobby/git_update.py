@@ -1215,8 +1215,8 @@ def _verify_inherited_lock(path, fd):
     os.set_inheritable(fd, False)
 
 
-#: Seconds a stage process may run without finishing a unit, or, in a stage with no
-#: units, at all. The longest honest step is a bot's 900 s capture wait (#2734).
+#: Seconds a stage process may run without getting through a unit, or, in a stage with
+#: no units, at all. The longest honest step is a bot's 900 s capture wait (#2734).
 _STAGE_TIMEOUT = 1200
 #: Seconds between looks at the record while a stage runs.
 _STAGE_POLL = 5
@@ -1274,11 +1274,9 @@ raise SystemExit(code)
 
 
 def _finished_units(store, stage):
-    """How many units the record says this stage has finished; 0 while it cannot be read as units (#2734).
+    """How many units the record says this stage is through with; 0 while it cannot be read as units (#2734).
 
-    A unit with a restore error has not finished: if every unit fails, the stage
-    must still stop and tell someone. A record that cannot be read is no news, and
-    never stops a stage by itself.
+    A record that cannot be read is no news, and never stops a stage by itself.
     """
     try:
         record = store.load()
@@ -1286,8 +1284,7 @@ def _finished_units(store, stage):
         return 0
     if stage == "connectors":
         return sum(said not in ("waiting", "installing") for said in (record["connectors"] or {}).values())
-    progress = _unit_progress(record, stage)
-    return progress["done"] if progress else 0
+    return _units_through(record, stage)
 
 
 def _say(line):
@@ -1325,6 +1322,33 @@ def _entry_identity(record):
     facts = record.get("runner_progress")
     if facts is not None:
         return facts["request_id"], facts["attempt"], facts["entry_seq"]
+
+
+def this_run(record):
+    """What the restore marks each unit with that it has tried, back or not: the run at work (#2737).
+
+    The record of an older coordinator can name no run. All its passes then share one mark, so that no schedule waits
+    for ever.
+    """
+    return list(_entry_identity(record) or ())
+
+
+def _units_through(record, stage):
+    """How many units `stage` is through with. The stage's watch and the record's clock go by this. No count that a
+    person sees does: there a unit that failed is not done.
+
+    A restore is through with each unit that this run has tried: that unit's own wait has ended, and the next one is at
+    work. Otherwise four bots that never report ready would end it before any timed job started, on every `continue`
+    again (#2737). It is one mark a unit, so one that fails again and again counts once, and so does a restore that
+    hangs in it.
+    """
+    consumers = record.get("consumers") if record is not None else None
+    field = _STAGE_UNITS.get(stage)
+    if not field or not isinstance(consumers, dict):
+        return 0
+    run = this_run(record)
+    return sum(_unit_done(row, field) or stage == "restore" and isinstance(row, dict) and row.get("tried") == run
+               for row in consumers.values())
 
 
 def _point():
@@ -1375,7 +1399,7 @@ def _progress_stage(record):
 
 
 def _completed(record):
-    return (_unit_progress(record, _progress_stage(record)) or {}).get("done", 0)
+    return _units_through(record, _progress_stage(record))
 
 
 def _runner_birth(pid, timeout):
@@ -1493,16 +1517,20 @@ def job_now(installation, record):
     return {"running": {"message": message + ".", "can_end": safe}}
 
 
-def _ended_silently(record):
-    """`stopped` for a run whose process ended without saving an outcome: it was killed, or the computer went down."""
+def _run_points(record):
+    """Every moment the record holds of its last run."""
     facts = record["runner_progress"]
     points = [facts[name] for name in ("entered", "stage_started", "advanced", "unit") if name in facts]
-    if facts.get("wait"):
-        points.append(facts["wait"]["started"])
-    return {"message": f"The update stopped during {record['phase']}, at or after "
-                       f"{_utc(max(point['at'] for point in points))}, without giving a reason: "
-                       "its process ended before it could save one." + _bring_back(record),
-            "next": "claudlobby host update continue"}
+    return points + [facts["wait"]["started"]] if facts.get("wait") else points
+
+
+def _ended_silently(record):
+    """`stopped` for a run whose process ended without saving an outcome: it was killed, or the computer went down."""
+    ended = (f"at or after {_utc(max(point['at'] for point in _run_points(record)))}, without giving a reason: "
+             "its process ended before it could save one.")
+    return {"message": unhealthy_words(record, also=f"The last run stopped too, {ended}")
+                       or f"The update stopped during {record['phase']}, {ended}" + _bring_back(record),
+            "next": _CONTINUE}
 
 
 def _status_now(installation, record):
@@ -1596,13 +1624,14 @@ def record_progress_wait(record, reason=None, *, unit=None, limit=None, started=
 
 
 def _run_stage(store, stage, command, **options):
-    """Run one stage process to its end, stopping it if `_STAGE_TIMEOUT` s pass with no unit finished.
+    """Run one stage process to its end, stopping it if it gets through no unit for `_STAGE_TIMEOUT` s.
 
     When the run is ended, the stage is ended by SIGTERM and waited for, up to the same limit: it first finishes the
     unit it is at (`undivided`). What else it had started is left to the service manager once the updater has gone.
     Linux ends all of the job. macOS ends the job's process group, which a stage's native calls are not in: each
-    leads a session of its own. This watches finished units and not every save: a stage failing each unit in
-    turn saves as often as a healthy one. The pipes are read all the while, and
+    leads a session of its own. This watches the units and not every save (`_units_through`): each has a limit of its
+    own, so a restore goes on past the ones that fail, and one that hangs in a unit is stopped. The pipes are read
+    all the while, and
     what the process wrote goes up with the timeout, as subprocess.run's does.
     The connectors stage leads a process group of its own, which is stopped
     whole however the stage ends: npm and the install scripts it runs outlive a
@@ -2437,6 +2466,8 @@ def cleanup_candidate(store):
 def _finish(store):
     """The clean-up at the end of a run. A temporary checkout that stays never makes a finished update unfinished:
     status says that it is still there, why, and what removes it (#3529)."""
+    if left := unhealthy_words(store.load()):
+        _say(f"claudlobby update: {left}")
     try:
         _drop_replaced(store)
         return cleanup_candidate(store)
@@ -3550,6 +3581,108 @@ def _bots_down(record):
     return "The team is stopped" if down == len(bots) else f"{down} of {len(bots)} bots are stopped"
 
 
+_CONTINUE = "claudlobby host update continue"
+#: The services and timed jobs whose own name doesn't say what they are to a person.
+_PLAIN_NAMES = {"plane-daemon": "the recorder", "plane-view": "the page that shows the teams' work",
+                "plane-owner": "the service behind the workspace chat", "keepalive": "the watchdog",
+                "fleet-pulse": "the health check"}
+#: Why a unit is not back, for one and for several. They say how far the record shows the restore got. The error's
+#: own text is never quoted: it can hold a path or a setting's value, and more people read an alert than the record.
+_WHY_DOWN = {
+    "files": ("its {0} could not be put back", "their {0}s could not be put back"),
+    "load": ("its {0} was not loaded again", "their {0}s were not loaded again"),
+    "run": ("its {0} does not run", "their {0}s do not run"),
+    "ready": ("it did not report ready after its start", "they did not report ready after their start"),
+    "token": ("no Telegram bot token is set",) * 2,
+    "paused": ("the update found it paused, and nobody has started or stopped it since",
+               "the update found them paused, and nobody has started or stopped them since"),
+    "session": ("it is not confirmed that it went on with its earlier session",
+                "it is not confirmed that they went on with their earlier sessions"),
+    "unknown": ("the reason is in claudlobby host update status --full",) * 2,
+}
+
+
+def _is_timer(key, intent):
+    return key.endswith(".timer") or intent.get("manager") == "Darwin" and bool(intent.get("scheduled"))
+
+
+def _down_unit(key, item):
+    """One unit the restore could not bring back: (kind, team, what it does not do, the unit's word, why), its name."""
+    intent = item.get("intent") or {}
+    declaration, state = intent.get("declaration") or {}, item.get("restore")
+    timer, team, bot = _is_timer(key, intent), declaration.get("fleet"), intent.get("bot_binding")
+    back = item.get("service_back")  # None: not known
+    why = ("unknown" if not intent or state == "done" and not bot
+           else "paused" if intent.get("preserved_mask") else "session" if state == "done"
+           else "token" if item.get("no_token") else "files" if state != "pending"
+           else "unknown" if back is None else "load" if not back else "ready" if bot else "run")
+    unit = "timer" if timer else "service"
+    if bot:
+        does = ("paused" if why == "paused" else "back" if why == "session" else
+                "start" if intent.get("disposition") == "running" and not item.get("stop_asked") else "stopped")
+        return ("bot", team, does, unit, why), declaration.get("bot") or Path(bot[0]).name
+    # A team's unit is named PREFIX.JOB and the computer's own PREFIX-JOB, where the prefix can hold hyphens too.
+    name = Path(str(declaration.get("source") or key)).stem.rpartition(".")[2]
+    plain = next((job for job in _PLAIN_NAMES if name == job or not team and name.endswith("-" + job)), None)
+    timed = timer or bool(intent.get("scheduled"))
+    name = (f"{_PLAIN_NAMES[plain]} ({plain})" if plain else
+            f"the {'timed job' if timed else 'service'} {name.removeprefix('claudlobby-')}")
+    return ("job" if timed else "service", team, "off" if timed else "start", unit, why), name
+
+
+def failed_words(record, *, team=None):
+    """What an update could not bring back, in sentences that name each one (#2737): bots first, then services, then
+    timed jobs. With `team`, that team's bots alone."""
+    consumers, groups, named = record.get("consumers") or {}, {}, set()
+    for key in sorted(record.get("health_errors") or {}):
+        group, name = _down_unit(key, consumers.get(key) or {})
+        # On Linux a timed job is a service and its timer: both can fail, and it is one job.
+        if (group[:2], name) not in named and (team is None or group[:2] == ("bot", team)):
+            named.add((group[:2], name))
+            groups.setdefault(group, []).append(name)
+    said = []
+    for (kind, fleet, does, unit, why), names in sorted(
+            groups.items(), key=lambda group: ("bot", "service", "job").index(group[0][0])):
+        many = len(names) > 1
+        who = " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))
+        if kind == "bot":
+            who += f" (team {fleet})" if fleet else ""
+        else:
+            who = who[0].upper() + who[1:] + (f" of team {fleet}" if fleet else " of this computer")
+        verb = {"start": "could not start:", "off": f"{'are' if many else 'is'} off:",
+                "back": f"{'are' if many else 'is'} back, but",
+                "paused": f"{'are' if many else 'is'} still paused:",
+                "stopped": f"{'stay' if many else 'stays'} stopped, but"}[does]
+        said.append(f"{who} {verb} {_WHY_DOWN[why][many].format(unit)}.")
+    return said
+
+
+def _stopped_too(record):
+    """What a report adds when the last run of a finished update was cut off as well: during which stage and when.
+    The reason is not quoted, as in `_WHY_DOWN`."""
+    error, outcome = record.get("stage_error"), record.get("job_outcome") or {}
+    ended, kept = outcome.get("result") in {"unfinished", "refused"}, isinstance(error, dict)
+    if not ended and not kept:
+        return ""
+    during = error.get("stage") if kept else _progress_stage(record)
+    # An operator check runs before a new run: the outcome beside its refusal is an earlier run's.
+    at = f" at {_utc(outcome['at'])}" if ended and during != "authorize" else ""
+    return (f"The last run stopped too, during {during}{at}"
+            + (": the reason is in claudlobby host update status --full." if kept else ". It kept no reason."))
+
+
+def unhealthy_words(record, *, also=None, command=_CONTINUE):
+    """What every report of a finished update that left something down opens with, and "" when nothing is down.
+    `also`: what is known of a last run that saved nothing of its end."""
+    if record is None or record["phase"] != "done" or not record.get("health_errors"):
+        return ""
+    consumers = record.get("consumers") or {}
+    job = any(_down_unit(key, consumers.get(key) or {})[0][0] == "job" for key in record["health_errors"])
+    rest = f"Everything else is back, with {'the other' if job else 'its'} checks and alerts."
+    also = _stopped_too(record) if also is None else also
+    return " ".join(filter(None, (*failed_words(record), rest, also, f"Put that right, then run: {command}")))
+
+
 def _continues(record):
     """Whether a plain `host update continue` goes on with this unfinished update."""
     return (not team_preparation(record) or record.get("job_dispatch") is not None
@@ -3566,6 +3699,9 @@ def stopped_view(record):
     if words := changed_words(record):
         way = "apply" if record.get("addition_scope") is None and record["changed_input"]["can_close"] else "continue"
         return {"message": words, "next": f"claudlobby host update {way}"}
+    # Not while a run is at work.
+    if (outcome or isinstance(error, dict)) and (left := unhealthy_words(record)):
+        return {"message": left, "next": _CONTINUE}
     if not isinstance(error, dict) and not ended:
         return None
     during, reason = record["phase"], ""
@@ -3576,7 +3712,7 @@ def stopped_view(record):
     view = {"message": f"The update stopped during {during}{at}"
             + (f": {reason}" if reason else ". That run kept no reason.") + _bring_back(record, reason)}
     if _continues(record):
-        view["next"] = "claudlobby host update continue"
+        view["next"] = _CONTINUE
     return view
 
 
@@ -3591,7 +3727,8 @@ def _unfinished_text(root, record, failure):
     """The notice for a job run that left the update unfinished, or None when it finished.
 
     Each cause it quotes is redacted, then clipped (#2715). With no `failure`, as
-    when a page reads the record later, it quotes the reason the record keeps.
+    when a page reads the record later, it quotes the reason the record keeps. Of
+    a finished update that left something down it quotes nothing.
     """
     if record is None or record["phase"] == "done" and not record.get("health_errors"):
         return None
@@ -3599,22 +3736,24 @@ def _unfinished_text(root, record, failure):
         return _redacted(" ".join(str(value).split()))[:limit]
     if words := changed_words(record):  # with its own ways on, and no bot is down for it
         return f"FLEET ALERT: host update {record['request_id']} did not finish (root {root}, phase {record['phase']}): {words}"
-    errors = record.get("health_errors") or {}
+    request = record["request_id"]
+    pin = f" --expected-request {request}" if _canonical_request_id(request) else ""
+    # On a full disk the record holds nothing of this run's end, and only the run itself knows that it stopped.
+    unsaved = failure is not None and not _stopped_too(record)
+    also = "The last run stopped too, and its reason could not be saved." if unsaved else None
+    if left := unhealthy_words(record, also=also, command=_CONTINUE + pin):
+        return (f"FLEET ALERT: {left} from a shell outside any bot session. "
+                f"Every detail: claudlobby host update status --full (root {root}).")
     if failure is not None:
         cause = clip(failure) or type(failure).__name__
         error = record.get("stage_error")
         if (isinstance(error, dict) and isinstance(error.get("detail"), str) and error["detail"].strip()
                 and f"application stage {error.get('stage')} " in str(failure)):
             cause += f" ({clip(error['detail'].strip().splitlines()[-1])})"
-    elif errors:
-        first = sorted(errors)[0]
-        cause = f"{len(errors)} unit(s) reported a health error; {first}: {clip(errors[first])}"
     else:
         error = record.get("stage_error")
         cause = clip(_stage_reason(record, error.get("detail"))) if isinstance(error, dict) else ""
-        cause = cause or "it stopped before it finished"
-    request = record["request_id"]
-    pin = f" --expected-request {request}" if _canonical_request_id(request) else ""
+    cause = cause or "it stopped before it finished"
     down = _bots_down(record)
     return (f"FLEET ALERT: host update {request} did not finish "
             f"(root {root}, phase {record['phase']}): {cause}. {down + '. ' if down else ''}Whatever it stopped and has not "
@@ -3730,14 +3869,12 @@ def _record_stopped_run(store, failure):
         record = store.load()
         if record is None:
             return
-        view, errors = stopped_view(record), sorted(record.get("health_errors") or {})
-        if view:
+        if view := stopped_view(record):
             reason = view["message"]
+        elif left := unhealthy_words(record):  # a run whose outcome was not saved
+            reason = left
         elif failure is not None and _pending(record):
             reason = f"The run did not end cleanly, in {record['phase']}: {_reason(record, failure)}"
-        elif errors:
-            reason = (f"The update left {len(errors)} unit{'s' if len(errors) > 1 else ''} unhealthy: "
-                      + ", ".join(errors[:_HOLDERS_NAMED]) + (" and more" if len(errors) > _HOLDERS_NAMED else ""))
         else:
             return
     except Exception as exc:
@@ -3857,6 +3994,69 @@ def _notify_unfinished(store, failure):
             store.save({**record, "schedule_pause_notice": notice})
         except Exception as exc:
             print(f"claudlobby update: schedule pause notice was not recorded: {type(exc).__name__}", file=sys.stderr)
+
+
+_REMIND_EVERY = 24 * 3600  # how often a person hears of it, and nothing else: no job starts or stops by it
+
+
+def _last_run_ended(installation, record):
+    """When the last run of this update ended, by its own outcome or, of a killed one, its last sign. None while a run
+    is at work, or when no run was ever sent off: nothing was told then, so there is nothing to remind of."""
+    if record.get("job_dispatch") is None:
+        return None
+    if outcome := record.get("job_outcome"):
+        return outcome["at"]
+    if "stopped" not in job_now(installation, record):
+        return None
+    return max(point["at"] for point in _run_points(record))
+
+
+def remind_unfinished(installation):
+    """Tell the people whom the update's own alert went to, once a day, that it is still unfinished (#2737).
+
+    Every team's pulse calls this, and they share one mark for the update. Its lock is held while the reminder is
+    sent, so that two pulses in one minute send one. The mark gets the new time only once the carrier has taken it.
+    It is written before that too, with the time it holds: where it cannot be written, on a full disk say, a reminder
+    would go out at every pulse, so none does. True when a reminder went out.
+    """
+    store = UpdateStore(installation)
+    record = store.load()
+    if not _pending(record) or not _continues(record) or (ended := _last_run_ended(installation, record)) is None:
+        return False
+    descriptor = os.open(store.state / "update-reminder.json", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "rb+", buffering=0) as mark:
+        try:
+            fcntl.flock(mark, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False  # another team's pulse is sending it
+        run = [record["request_id"], ended]
+        try:
+            kept = json.load(mark)
+            told = kept["at"] if kept["run"] == run else ended  # a later run sent an alert of its own
+        except (KeyError, TypeError, ValueError):
+            told = ended
+        told = told if type(told) is int else ended
+        if 0 <= _epoch() - told < _REMIND_EVERY:
+            return False
+
+        def write(at):  # in place: the lock is on this very file
+            said = json.dumps({"run": run, "at": at}).encode()
+            os.pwrite(descriptor, said, 0)
+            os.ftruncate(descriptor, len(said))
+            os.fsync(descriptor)
+
+        def compose(record):
+            text = _unfinished_text(store.root, record, None)
+            return text and text.replace("FLEET ALERT: ", "FLEET ALERT: Daily reminder of an unfinished update. ", 1)
+        try:
+            write(told)
+        except OSError as exc:
+            _say(f"claudlobby update: no reminder was sent, because its mark cannot be written: {type(exc).__name__}")
+            return False
+        if not _notify(store, "this update is still unfinished", compose):
+            return False
+        write(_epoch())
+    return True
 
 
 def _record_outcome(store, *, returned, entered, proven, failure):
@@ -4059,7 +4259,8 @@ def status_view(record, *, action="status", written_at=None, closing=None):
     """`host update status` without `--full` (#2783): the record less its bulky collections.
 
     `update` keeps every other key at its path, led by `phase` and `target`, so a reader that sees
-    only the start of the output sees both. `omitted` sizes and counts what was left out.
+    only the start of the output sees both, after `stopped` when a finished update left something down.
+    `omitted` sizes and counts what was left out.
     `record_written_at` is when the record was last saved, not when it reached its phase.
     """
     if record is None:
@@ -4069,7 +4270,9 @@ def status_view(record, *, action="status", written_at=None, closing=None):
     record = _legacy_record(record)
     update = {"phase": record["phase"], "target": record["target"]}
     update.update((key, record[key]) for key in sorted(record) if key not in update and key not in _BULKY)
-    view = {"update": update, "record_written_at": written_at}
+    # A finished update that left something down says so before its phase, which alone reads as fine (#2737).
+    view = {"stopped": stopped} if stopped and record["phase"] == "done" else {}
+    view.update(update=update, record_written_at=written_at)
     omitted = {key: _left_out(key, record[key]) for key in _BULKY if key in record}
     # Published installers consume only the inner update and treat absent errors
     # as healthy. Keep small maps intact. A count cannot be mistaken for a
@@ -4409,7 +4612,7 @@ def _progress_state(frame, record, observation, now):
     frame["omitted"]["consumers"] = frame["units"]["total"]
     errors = record.get("health_errors")
     if phase in {"restore", "done"}:
-        # Restore saves each result before replacing the aggregate, including on a repair.
+        # A restore saves each result before it first makes the aggregate, and a repair saves both at once.
         failures = {key: row["restore_error"] for key, row in record["consumers"].items()
                     if "restore_error" in row}
         if errors == failures:
@@ -4560,8 +4763,8 @@ def _browser_status_v2(record, frame):
         display["kind"] = "first_team" if scope.get("manifests") else "start"
     else:
         display["kind"] = "update"
-    # A repair saves individual results before replacing the aggregate.
-    # A stale count must never overrule the shared verdict in that window.
+    # A restore saves individual results before it makes the aggregate.
+    # A missing or stale count must never overrule the shared verdict.
     display["unhealthy_units"] = None
     if frame["state"] in {"healthy", "health_issues"}:
         display["unhealthy_units"] = frame["omitted"].get("health_errors")
@@ -4592,12 +4795,13 @@ def _job_result(path, record, row, expected, now, job):
     header, *members, end, newline = lines.decode().split("\n")
     request, attempt, entry, fingerprint, source, at, monotonic = json.loads(header)
     facts = record["runner_progress"]
+    # A run between two entries counts: it was written only once its own schedule was back (#2737).
+    run, last = (attempt, entry), (facts["attempt"], facts["entry_seq"])
     if (end != "done" or newline or not members or request != record["request_id"]
-            or type(attempt) is not int or type(entry) is not int
-            or (attempt, entry) != (facts["attempt"], facts["entry_seq"])
+            or type(attempt) is not int or type(entry) is not int or run > last
             or fingerprint != record["candidate_config"]["fingerprint"] or source != row["source"]):
         return None
-    _elapsed(dict(at=at, monotonic=monotonic), now, facts["stage_started"])
+    _elapsed(dict(at=at, monotonic=monotonic), now, *([facts["stage_started"]] if run == last else []))
     if not at <= int(info.st_mtime) <= now["at"]:
         return None
     if len(members) != len(expected) or {name.removeprefix("+") for name in members} != expected:
@@ -4753,7 +4957,8 @@ _PROGRESS_ACTIONS = {
 def _progress_text(frame):
     def show(value):
         return "?" if value is None else str(value)
-    parts = [frame["observed_at"], frame["request_id"] or "No verified request",
+    left = frame["stopped"] if frame["state"] == "health_issues" else None
+    parts = [*filter(None, [left]), frame["observed_at"], frame["request_id"] or "No verified request",
              f'Attempt {show(frame["attempt"])} · entry {show(frame["entry_seq"])}',
              f'{frame["phase"] or "unknown phase"} · {frame["state"]} · worker {frame["worker"]}']
     units = frame["units"]
@@ -4766,7 +4971,7 @@ def _progress_text(frame):
                   else f'runtime readers at {wait["reason"]}')
         parts.append(f'Waiting {wait["seconds"]}s for {reason}.')
     if frame["since_unit_s"] is not None:
-        parts.append(f'Last unit completed {frame["since_unit_s"]}s ago.')
+        parts.append(f'Last unit done or given up {frame["since_unit_s"]}s ago.')
     elif frame["stage_inactive_s"] is not None:
         parts.append(f'No stage progress for {frame["stage_inactive_s"]}s.')
     if frame["schedules"]:
@@ -4794,12 +4999,11 @@ def _progress_text(frame):
         parts.append("An earlier run reported an error.")
     if frame["automatic"]:
         parts.append("Will continue automatically.")
-    parts.extend(filter(None, (frame["running"], frame["stopped"])))
-    if frame["next"] in ("continue", "repair"):
+    parts.extend(filter(None, (frame["running"], None if left else frame["stopped"])))
+    if not left:  # whose last words are the command
         parts.append("Resolve the cause first, then run claudlobby host update continue --expected-request "
-                     + frame["request_id"])
-    else:
-        parts.append(_PROGRESS_ACTIONS[frame["next"]])
+                     + frame["request_id"] if frame["next"] in ("continue", "repair")
+                     else _PROGRESS_ACTIONS[frame["next"]])
     if frame["end"]:
         parts.append(f'To end this run: {frame["end"]}. Then claudlobby host update continue goes on with it. {_ENDS_LATE}')
     return "  ".join(parts)

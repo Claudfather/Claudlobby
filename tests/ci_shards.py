@@ -1,7 +1,7 @@
 """Check that a lane's shards ran its collected suite, each test once.
 
-CI runs each supported platform's suite, the Linux harness, and main's Linux
-3.11 suite in shards (.github/workflows/test.yml: TEST_SPLITS, MACOS_TEST_SPLITS,
+CI runs each supported platform's suite, the Linux harness, and a release run's
+Linux 3.11 suite in shards (.github/workflows/test.yml: TEST_SPLITS, MACOS_TEST_SPLITS,
 HARNESS_SPLITS, PYTEST_SPLITS; one-process.yml's suite is one shard).
 pytest-split hands each shard a share of the collected suite by the times in
 .test_durations, or by count where it holds none, and the shares add up to the
@@ -55,7 +55,7 @@ import xml.etree.ElementTree as ET
 # notice until the ceiling comes down to the count.
 #
 # Linux skips the same tests on 3.10 and 3.11, and a pull request runs only 3.10:
-# one number, so that raising it there cannot leave main's 3.11 behind.
+# one number, so that raising it there cannot leave the nightly's 3.11 behind.
 #
 # A new test that skips on Linux because it needs a Mac also goes into
 # MAC_ONLY in tests/macos_choice.py: no pull request runs it otherwise.
@@ -65,7 +65,7 @@ SKIP_CEILINGS = {
     # from #2977: the zsh case in tests/test_telegram_token_env_name.py needs zsh,
     # which the Ubuntu runner image does not install; the macOS lane runs it.
     "supported (ubuntu-latest, py3.10)": _LINUX_SKIPS,
-    "pytest": _LINUX_SKIPS,  # Linux 3.11, on main only
+    "pytest": _LINUX_SKIPS,  # Linux 3.11, in release runs only
     # 145 from #2930: three tests in tests/test_stand_in_fixtures.py read a
     # running stand-in's Linux /proc name, and macOS keeps copies. 146 from
     # #3112: its test of a list read that runs out of memory needs an

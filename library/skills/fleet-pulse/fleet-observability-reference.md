@@ -82,7 +82,7 @@ The per-type loop: (That loop is over **type strings**, never bot paths — the 
 | `key_problem_opened`, `key_problem_reminded` | the hourly key check, once when a key a bot needs fails, then at 1, 3 and 7 days and weekly while it does | the fleet, read as bot `fleet` |
 | `rolling_restart_stalled` | a FLEET ALERT from `rolling-restart.sh` when a roll halts | the fleet of the shell that ran it, else the host: not the fleet it was rolling (#2112) |
 | `disk_high`, `memory_high`, `memory_thrash`, `memory_thrash_unarmed`, `undervoltage`, `storage_stall`, `host_health`, `binary_update_failed`, `binary_unrunnable`, `vault_sync_failed` | a FLEET ALERT from a host job, which runs with no fleet | the host, as is any FLEET ALERT raised with no fleet in scope; no fleet's `event list` reads it |
-| `host_update_stopped` | the managed updater's job, once for each run that ended unfinished or refused, left a unit unhealthy or was killed (#3529) | the host; no fleet's `event list` reads it |
+| `host_update_stopped` | the managed updater's job, once for each run that ended unfinished or refused, left something down or was killed (#3529) | the host; no fleet's `event list` reads it |
 | `public_write_guard_unarmed` | the public-write guard (opt-in), on each GitHub write it checks while the host has no term list | the bot |
 | `connector_not_started` | the connector launcher, when a shipped MCP server's required key is empty at a bot's start, so the server does not start | the bot (its `BOT_ID`) |
 | `shadow_parity_diverged` | nothing now (the plane cutover's shadow) | kept so its old rows classify |
