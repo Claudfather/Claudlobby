@@ -807,7 +807,7 @@ def test_independent_quiet_rechecks_added_consumer_absence(update, monkeypatch, 
     catalog = "manager\tLinux\ndirectory\t" + str(units)
     (package / "_runtime_scripts/supervisor.sh").write_text(
         "svc_inventory_catalog() { printf '%s\\n' " + shlex.quote(catalog) + "; }\n"
-        "svc_inventory_state() { printf 'not-found not-found inactive\\n'; }\n"
+        f"svc_inventory_state() {{ sleep {0 if occupied else 1.5}; printf 'not-found not-found inactive\\n'; }}\n"
         "svc_activation_quiet() { return 99; }\n")
     target = commit("Retained read-only absence observer")
     with UpdateStore(installation) as store:
@@ -827,8 +827,8 @@ def test_independent_quiet_rechecks_added_consumer_absence(update, monkeypatch, 
             seen = _limits(monkeypatch)
             _independent_quiet(store)
             assert store.load()["quiet"]["example.service"]["identity"] == record["scope"]["example.service"]
-            # The bots are down here: a slow native read must not end the run (#3529).
-            assert seen and not any(limit for _, limit in seen)
+            # The bots are down here: a slow native read must not end the run (#3529). This one outlived a wait.
+            assert {limit for _, limit in seen} == {1} and len(seen) > len({id(command) for command, _ in seen})
 
 
 def test_runner_waits_for_previously_admitted_start_before_quiescing(update, monkeypatch):
@@ -2240,14 +2240,15 @@ def test_an_update_that_holds_bots_stopped_says_so_and_what_starts_them(rows, sa
 
 def _refusing_git(monkeypatch, line):
     """Git as it is, except that `git status` fails and writes `line`."""
-    from claudlobby import installation as policy
-    run = subprocess.run
-    def refuse(command, **options):
-        if Path(str(command[0])).name == "git" and "status" in command:
-            raise subprocess.CalledProcessError(128, command, stderr=line)
-        return run(command, **options)
-    monkeypatch.setattr(policy.subprocess, "run", refuse)
-    return run
+    start = subprocess.Popen
+    class Refusing(start):
+        def __init__(self, command, *args, **options):
+            refused = Path(str(command[0])).name == "git" and "status" in command
+            super().__init__(["/bin/sh", "-c", 'printf %s "$1" >&2; exit 128', "git", line] if refused else command,
+                             *args, **options)
+            self.args = command
+    monkeypatch.setattr(subprocess, "Popen", Refusing)
+    return start
 
 
 def test_an_error_between_two_stages_keeps_its_reason_until_the_next_run(update, monkeypatch, capsys):
@@ -2258,12 +2259,12 @@ def test_an_error_between_two_stages_keeps_its_reason_until_the_next_run(update,
     install_updater(installation, interpreter=Path(sys.executable).resolve())
     monkeypatch.setattr(updater, "_epoch", lambda: 1_800_000_000)
     monkeypatch.setenv("HOME", str(installation.directory.parent))
-    run = _refusing_git(monkeypatch, "warning: slow\nfatal: cannot read "
-                        f"{installation.directory.parent}/.gitconfig with ghp_xxxxxxxxxxxxxxxxxxxx\n")
+    start = _refusing_git(monkeypatch, "warning: slow\nfatal: cannot read "
+                          f"{installation.directory.parent}/.gitconfig with ghp_xxxxxxxxxxxxxxxxxxxx\n")
     saved = _saves(monkeypatch)
     with pytest.raises(UpdateError, match="^explicit installation Git checkout is unavailable$"):
         updater._run_native_update(installation)
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", start)
     record = read_update(installation)
     # One write holds the outcome, in the only shape older updaters read, and the reason.
     assert [save for save in saved if "job_outcome" in save] == [record]
