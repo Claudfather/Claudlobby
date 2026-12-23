@@ -9,6 +9,8 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 from tests.plane_setup import initialize_plane
 
 from claudlobby.plane.db import connect, db_path
@@ -357,6 +359,7 @@ def test_org_route_follows_the_requested_fleet_never_the_default(tmp_path):
     assert client.get("/api/org?fleet=nope").json()["state"] == "unknown"
 
 
+@pytest.mark.pin("the exact counts in a quiet fleet's overview row", steps="the expected row in the test itself")
 def test_overview_row_for_a_keyframe_only_fleet_is_quiet_not_absent(tmp_path):
     """U3 under §16: a fleet the registry knows only by its keyframe (no
     comms, no assignments, no heartbeats) is a row of facts — zero open,
@@ -376,7 +379,7 @@ def test_overview_row_for_a_keyframe_only_fleet_is_quiet_not_absent(tmp_path):
     assert row["newest_report_at"] is None and row["reports_24h"] == 0
     assert row["last_activity_at"] and row["last_comm_at"] is None
     assert row["orphaned"] is None and row["orphaned_reason"]
-    assert row["presence"]["counts"] == {"working": 0, "idle": 0, "down": 0,
+    assert row["presence"]["counts"] == {"working": 0, "idle": 0, "signed_out": 0, "stopped": 0, "down": 0,
                                          "stale": 0, "unknown": 0,
                                          "sampling": 0}
     assert row["capture"] == "full"

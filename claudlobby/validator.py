@@ -55,7 +55,6 @@ from .known_values import (
     PROJECT_KEYS,
     RC_KILLING_ENV_VARS,
     VALID_TIERS,
-    closest_match,
     hint,
     is_known_model,
 )
@@ -190,6 +189,7 @@ WARNING_CATEGORIES: dict[str, str] = {
     "checkin-role": "the checkin protocol is declared on a bot that is not a leaf manager",
     "topology": "reports_to, manages or a team member names a bot this fleet does not have",
     "name-collision": "a bot name is also used by another fleet on this host",
+    "tool-shadowed": "a declared tool renders a file the composer writes into every bot's tools/, or has the name of a program on this computer, which it hides",
     # shared-config isolation (#1665 Layer 0b)
     "isolation-env-read": "a bot with shared-config isolation on is told to read ~/.env itself, a read its own rules deny",
     "isolation-gap": "a bot's shared-config isolation rules fall short of the host roster",
@@ -445,6 +445,33 @@ def _warn_grant_shapes(
                 f"bot '{bot_name}': {source_kind} '{source_name}' grants bare 'Bash' — "
                 "scope it to Bash(<cmd> *) so the contract is specific (missing scoped Bash(...))",
             )
+
+
+#: The GitHub App token wrapper. Since #3399 1e the connector launcher starts it
+#: (a fragment's `_wrapper`) and hands it the server's command.
+GITHUB_APP_WRAPPER = "github-app-mcp-wrapper.py"
+
+
+def _starts_the_app_wrapper_itself(frag_path: Path) -> bool:
+    """Whether a fragment's server names the GitHub App token wrapper in its
+    ``command`` or ``args``: github-app.json's shape before 1e
+    (``/bin/sh -c 'exec .../github-app-mcp-wrapper.py'``). The wrapper now
+    takes the server's command from the launcher, so started that way it gets
+    none and exits at every start. False on missing or malformed JSON."""
+    try:
+        frag = json.loads(frag_path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(frag, dict):
+        return False
+    for key, server in frag.items():
+        if key.startswith("_") or not isinstance(server, dict):
+            continue
+        args = server.get("args")
+        words = [server.get("command"), *(args if isinstance(args, list) else [])]
+        if any(isinstance(w, str) and GITHUB_APP_WRAPPER in w for w in words):
+            return True
+    return False
 
 
 def _mcp_contract(frag_path: Path) -> dict:
@@ -708,7 +735,12 @@ def _validate_bots(
     # dataclass / MCP-fragment leaves via audit_bot_sources, and the grant paths
     # (which live in the composed settings.local.json allow-list, not on BotConfig)
     # via compose_settings_local — the same pure builder generate raises from (#704).
-    from .composer import _load_bot_fragments, _mcp_deprecation, compose_settings_local
+    from .composer import (
+        GITHUB_SIGNATURE_FILENAME,
+        _load_bot_fragments,
+        _mcp_deprecation,
+        compose_settings_local,
+    )
     from .path_audit import audit_bot_sources
 
     # Findings raised per bot whose cause is shared, emitted once after the
@@ -748,10 +780,9 @@ def _validate_bots(
             )
         for area in bot.expertise:
             if paths.find_library_file("expertise", area, ".md") is None:
-                suggestion = closest_match(area, avail_expertise)
-                hint = f" — did you mean '{suggestion}'?" if suggestion else ""
                 report.errors.append(
-                    f"bot '{bot_name}': expertise '{area}' not found in overlay or base library{hint}"
+                    f"bot '{bot_name}': expertise '{area}' not found in overlay or base library"
+                    f"{hint(area, avail_expertise)}"
                 )
 
         # Voice (warn)
@@ -846,13 +877,23 @@ def _validate_bots(
         for mcp in bot.mcp:
             frag_path = paths.find_library_file("mcp", mcp.name, ".json")
             if frag_path is None:
-                suggestion = closest_match(mcp.name, avail_mcp)
-                hint = f" — did you mean '{suggestion}'?" if suggestion else ""
                 report.warn(
                     "mcp-missing",
-                    f"bot '{bot_name}': mcp fragment '{mcp.name}.json' not found — server will not be configured{hint}"
+                    f"bot '{bot_name}': mcp fragment '{mcp.name}.json' not found — server will not be configured"
+                    f"{hint(mcp.name, avail_mcp)}"
                 )
             else:
+                if _starts_the_app_wrapper_itself(frag_path):
+                    # A fleet's own copy of github-app.json from before 1e.
+                    shared.add(
+                        "github-app",
+                        f"mcp fragment '{frag_path}' starts {GITHUB_APP_WRAPPER} itself, "
+                        "but the wrapper now takes the server's command from the connector "
+                        "launcher, so started this way it exits at every start. Give the "
+                        "fragment the shipped shape: the npx server plus "
+                        f'"_wrapper": "{GITHUB_APP_WRAPPER}" (library/mcp/README.md)',
+                        bot_name,
+                    )
                 note = _mcp_deprecation(paths, mcp.name)
                 if note is not None:
                     # One fragment, one line: every bot that lists it folds in. Its
@@ -872,7 +913,7 @@ def _validate_bots(
                 if contract.get("tools") and not integration_tool_grants(
                     paths, mcp.name
                 ):
-                    hint = (
+                    remedy = (
                         f"mirror its read_only_tools as exact mcp__{mcp.name}__<tool> entries"
                         if contract.get("read_only_tools") is not None
                         else f'add tool_grants: ["mcp__{mcp.name}__*"]'
@@ -881,7 +922,7 @@ def _validate_bots(
                         "grant-migration",
                         f"bot '{bot_name}': mcp '{mcp.name}' grants tools via _permissions_contract "
                         f"but the paired integration '{mcp.name}.md' has no tool_grants — the grant "
-                        f"won't migrate ({hint})"
+                        f"won't migrate ({remedy})"
                     )
 
         # Authored tiers only: an operator's os.environ is not fleet config.
@@ -1152,10 +1193,9 @@ def _validate_bots(
         for tool_entry in bot.tools:
             tool_dir = paths.find_library_dir("tools", tool_entry.name)
             if tool_dir is None:
-                suggestion = closest_match(tool_entry.name, avail_tools)
-                hint = f" — did you mean '{suggestion}'?" if suggestion else ""
                 report.errors.append(
-                    f"bot '{bot_name}': tool '{tool_entry.name}' not in any library/tools/{hint}"
+                    f"bot '{bot_name}': tool '{tool_entry.name}' not in any library/tools/"
+                    f"{hint(tool_entry.name, avail_tools)}"
                 )
                 continue
             try:
@@ -1175,15 +1215,23 @@ def _validate_bots(
                 )
             else:
                 tool_targets[target] = tool_entry.name
-            # Mirror the generate-time gh-shim collision as a validate error so
-            # `validate` ≡ `generate` (the contract this function stands on): an
-            # App bot composes a tools/gh shim, so a declared tool also
-            # rendering 'gh' would only fail at generate otherwise.
-            if target == "gh" and bot.github_app:
-                report.errors.append(
-                    f"bot '{bot_name}': tool '{tool_entry.name}' renders 'gh', "
-                    "but github_app composes a tools/gh shim — rename the tool "
-                    "or disable github_app for this bot"
+            # Every bot gets these from the composer, which writes over a declared
+            # tool of the same name. tools/ comes first on every bot's PATH, so a
+            # tool with a program's name runs in its place.
+            if target in ("gh", GITHUB_SIGNATURE_FILENAME):
+                report.warn(
+                    "tool-shadowed",
+                    f"bot '{bot_name}': tool '{tool_entry.name}' renders '{target}', which "
+                    f"the composer writes into every bot's tools/, so the tool is not "
+                    "installed — rename it"
+                )
+            elif hidden := tool_resolve.installed_program(target):
+                report.warn(
+                    "tool-shadowed",
+                    f"bot '{bot_name}': tool '{tool_entry.name}' renders '{target}', the name "
+                    f"of {hidden} on this computer; tools/ comes first on the bot's PATH, so "
+                    f"the bot runs the tool where it would run {hidden} — rename it unless "
+                    "that is meant"
                 )
             for var in manifest.get("env") or []:
                 if not _env_has_value(effective_env, var):
@@ -1256,7 +1304,7 @@ def _validate_bots(
                         f"not set in any tier of .env — the composed helper will "
                         f"fail loudly (quit=1) at the first git auth; set it, or "
                         f"run claudlobby host github-app setup (its config-file fallback "
-                        f"covers operator/cron shells only, never bot sessions)"
+                        f"covers operator shells only, never bot sessions)"
                     )
             if bool(app.slug) != bool(app.bot_user_id):
                 have, need = (
@@ -1283,11 +1331,11 @@ def _validate_bots(
                     report.warn(
                         "github-app",
                         f"bot '{bot_name}': {shadow} is set in a .env tier while "
-                        f"github_app is declared — the composed tools/gh shim "
+                        f"github_app is declared — the composed tools/gh wrapper "
                         f"mints only when neither GH_TOKEN nor GITHUB_TOKEN is "
                         f"set, so an ambient value silently makes `gh` run as "
                         f"THAT identity, not the App (the silent operator-"
-                        f"identity substitution the shim exists to stop)"
+                        f"identity substitution the wrapper exists to stop)"
                     )
             if reverse_insteadof_problem:
                 shared.add(
@@ -1382,11 +1430,9 @@ def _validate_bots(
 
         # Model validation (warn + pass-through)
         if bot.model and not is_known_model(bot.model):
-            suggestion = closest_match(bot.model, KNOWN_MODELS)
-            hint = f" — did you mean '{suggestion}'?" if suggestion else ""
             report.warn(
                 "model-unknown",
-                f"bot '{bot_name}': model '{bot.model}' not in known models{hint}. "
+                f"bot '{bot_name}': model '{bot.model}' not in known models{hint(bot.model, KNOWN_MODELS)}. "
                 f"Known: {', '.join(sorted(KNOWN_MODELS))}. "
                 f"Passing through as-is (may be a new model)."
             )
@@ -1398,11 +1444,10 @@ def _validate_bots(
                 ("escalate_to", bot.model_strategy.escalate_to),
             ]:
                 if val and not is_known_model(val):
-                    suggestion = closest_match(val, KNOWN_MODELS)
-                    hint = f" — did you mean '{suggestion}'?" if suggestion else ""
                     report.warn(
                         "model-unknown",
-                        f"bot '{bot_name}': model_strategy.{field_name} '{val}' not in known models{hint}"
+                        f"bot '{bot_name}': model_strategy.{field_name} '{val}' not in known models"
+                        f"{hint(val, KNOWN_MODELS)}"
                     )
 
         # Hook event keys, and hook commands under the retired root lib/ (warn).
@@ -1419,11 +1464,9 @@ def _validate_bots(
                         f"$CLAUDLOBBY_NATIVE_DIR copy, so both run (#2062)"
                     )
             if event not in KNOWN_HOOK_EVENTS:
-                suggestion = closest_match(event, KNOWN_HOOK_EVENTS)
-                hint = f" — did you mean '{suggestion}'?" if suggestion else ""
                 report.warn(
                     "hook-unknown",
-                    f"bot '{bot_name}': hook event '{event}' not recognized{hint}. "
+                    f"bot '{bot_name}': hook event '{event}' not recognized{hint(event, KNOWN_HOOK_EVENTS)}. "
                     f"Known events: {', '.join(sorted(KNOWN_HOOK_EVENTS))}. "
                     f"This hook will be silently ignored by Claude Code."
                 )
@@ -1577,18 +1620,13 @@ def _validate_bots(
                 # A renamed-away skill names its successor; a similarity match
                 # misses /claudna:implement-plan -> /claudna:build (#2543).
                 renamed = CLAUDNA_SKILL_RENAMES.get(ar.skill)
-                suggestion = closest_match(ar.skill, AUTO_ELIGIBLE_SKILLS)
-                if renamed:
-                    hint = f" — clauDNA renamed it to '{renamed}'"
-                elif suggestion:
-                    hint = f" — did you mean '{suggestion}'?"
-                else:
-                    hint = ""
+                suffix = (f" — clauDNA renamed it to '{renamed}'" if renamed
+                          else hint(ar.skill, AUTO_ELIGIBLE_SKILLS))
                 report.warn(
                     "autonomous-runner",
                     f"bot '{bot_name}': autonomous_runner.skill '{ar.skill}' is not on the "
                     f"--auto-eligible list — the wrapper will still invoke it, but unknown "
-                    f"clauDNA skills may not emit a structured result{hint}"
+                    f"clauDNA skills may not emit a structured result{suffix}"
                 )
 
             if not _CADENCE_RE.match(ar.cadence):
@@ -1968,10 +2006,9 @@ def _validate_sweep(fleet: FleetConfig, report: ValidationReport) -> None:
     if not sweep.owner_bot:
         report.errors.append("sweep.owner_bot is required when sweep is enabled")
     elif sweep.owner_bot not in fleet.bots:
-        suggestion = closest_match(sweep.owner_bot, set(fleet.bots))
-        hint = f" — did you mean '{suggestion}'?" if suggestion else ""
         report.errors.append(
-            f"sweep.owner_bot '{sweep.owner_bot}' is not a bot in this fleet{hint}"
+            f"sweep.owner_bot '{sweep.owner_bot}' is not a bot in this fleet"
+            f"{hint(sweep.owner_bot, set(fleet.bots))}"
         )
 
     # Repos: an explicit sweep.repos list OR the owner's scope.repos must exist,

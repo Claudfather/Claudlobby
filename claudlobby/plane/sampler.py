@@ -25,11 +25,13 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..paths import _iter_fleet_dirs, tmux_socket_for_bot
+from ..turn_marks import shows_no_turn
 
 THUMB_LINES = 10          # grid: a calm glance, not a wall of terminal
 FOCUS_LINES = 2000        # focus: deep SCROLLBACK, so the overlay can be read
@@ -41,13 +43,13 @@ REDISCOVER_MIN = 2.0      # a team's liveness asked for before its bots were fou
 THUMB_CONCURRENCY = 4     # Pi-right: bound the fork burst per sweep
 
 
-def discover_bot_dirs(root: Path) -> list[tuple[str, str, Path]]:
+def discover_bot_dirs(root: Path, *, shut: set | None = None) -> list[tuple[str, str, Path]]:
     """Every bot directory on the host as (fleet, bot, dir). Layout
     enumeration is paths._iter_fleet_dirs (the ONE nested-aware fleet walk)
     plus root/CLI mode (the fleet label is root.name); a bot dir is one that
     carries a bot.conf. The grid's pane discovery and the overview's orphan
     split both walk THROUGH here — two copies of the layout rule drift on
-    the next layout change."""
+    the next layout change. ``shut`` collects (fleet, name) of each folder nobody can open."""
     root = Path(root)
     out: list[tuple[str, str, Path]] = []
     fleet_dirs = list(_iter_fleet_dirs(root / "local"))
@@ -60,7 +62,15 @@ def discover_bot_dirs(root: Path) -> list[tuple[str, str, Path]]:
         except OSError:
             continue
         for bot_dir in entries:
-            if (bot_dir / "bot.conf").is_file():
+            try:  # stat, not is_file: from Python 3.13 that says "no file" for a folder nobody can open
+                found = stat.S_ISREG((bot_dir / "bot.conf").stat().st_mode)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:  # one folder nobody can open hides no other bot
+                if shut is not None:
+                    shut.add((fleet_dir.name, bot_dir.name))
+                continue
+            if found:
                 out.append((fleet_dir.name, bot_dir.name, bot_dir))
     return out
 
@@ -107,6 +117,7 @@ class PaneSample:
     alive: bool = False
     lines: str = ""
     captured_at: float = 0.0
+    no_turn: bool = False     # the whole screen showed an empty box and no turn
 
 
 @dataclass
@@ -173,6 +184,7 @@ class PaneSampler:
         panes = []
         for p in self._panes:
             s = self._samples.get((p["fleet"], p["bot"]))
+            ago = time.monotonic() - s.captured_at if s and s.captured_at else None
             panes.append({
                 "fleet": p["fleet"], "bot": p["bot"],
                 # tri-state (source_state #1216): a pane the sampler has not
@@ -185,8 +197,9 @@ class PaneSampler:
                 "lines": s.lines if s else "",
                 # age of the last SUCCESSFUL frame — a down pane keeps showing
                 # its last good frame with an honestly growing age (§16).
-                "captured_ago_s": round(time.monotonic() - s.captured_at, 1)
-                                  if s and s.captured_at else None,
+                "captured_ago_s": round(ago, 1) if ago is not None else None,
+                # only while the sweeps keep coming: a stalled loop's last frame says nothing about now
+                "no_turn": bool(s and s.alive and s.no_turn and ago <= 3 * THUMB_INTERVAL),
                 "focused": (p["fleet"], p["bot"]) == focused,
             })
         running = self._task is not None and not self._task.done()
@@ -206,6 +219,7 @@ class PaneSampler:
 
     async def _capture(self, pane: dict, lines: int, scrollback: int = 0) -> None:
         proc = None
+        asked = time.monotonic()  # a slow look may show the screen as it was when it began
         try:
             proc = await asyncio.create_subprocess_exec(
                 *self._capture_argv(pane, scrollback),
@@ -235,7 +249,7 @@ class PaneSampler:
         if alive:
             self._samples[key] = PaneSample(
                 True, "\n".join(text.splitlines()[-lines:]),
-                time.monotonic())
+                asked, shows_no_turn(text))
         else:
             # A FAILED capture must not overwrite the last good frame or its
             # timestamp — §16's last-successful-observation. Keep the frame;

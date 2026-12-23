@@ -9,7 +9,7 @@
 # input the user never typed. Each path is safe because it types FIXED text as
 # the first input, then Enter (so Enter submits that text, never ghost text).
 # The recovery prompt (work_resume_tick) is typed once, for a turn a restart
-# cut off (data/.interrupted, written by start-bot.sh). The reload path
+# cut off or Claude refused for its sign-in (data/.interrupted, written by start-bot.sh). The reload path
 # fires ONLY when a fleet reload is pending (data/.reload-pending) and the pane
 # is confirmed IDLE: the single activation point for Mechanism 1 of the fleet
 # update lifecycle (reload-fleet.sh marks bots; keepalive performs the /reload at
@@ -211,6 +211,11 @@ _keepalive_before_restart() {
 
 restart_bot_service() {
     local _keepalive_restart_reason="$1" rc=0 output_rc=0
+    # A stop is on its way (claudlobby/bot_stop.py): keepalive-all.sh carries it out.
+    if stop_is_waiting "$TMUX_SOCKET"; then
+        echo "$(ts_iso) SKIP — bot is stopping, not restarting ($1)" >> "$LOG"
+        return 0
+    fi
     # A concurrent explicit bot stop removes supervision. Even if this tick
     # began while its unit still existed, it may never convert that absence
     # into a direct session start on a supervised host.
@@ -253,6 +258,7 @@ restart_bot_service() {
 # bounced for an inbound-only outage it may not need this minute.
 _bridge_heal() {
     [ "${OBSERVABILITY_BRIDGE_HEAL:-0}" = "1" ] || return 0
+    ! stop_is_waiting "$TMUX_SOCKET" || return 0
 
     local grace down
     grace="${OBSERVABILITY_BRIDGE_DOWN_GRACE:-300}"
@@ -565,6 +571,7 @@ compact_tick() {
         return 0
     fi
     [ -f "$BOT_DIR/data/.compact-request" ] || return 0
+    ! stop_is_waiting "$TMUX_SOCKET" || return 0
     out=$(_compact_guard check --bot-dir "$BOT_DIR" --root "${CLAUDLOBBY_ROOT:-}" \
         --fleet "${FLEET_NAME:-}" --bot "$BOT_NAME" --transcripts "$transcripts" \
         --loop "$(bot_conf_get "$BOT_DIR" CLAUDRON_SESSION_LOOP "")" \
@@ -772,12 +779,15 @@ held_press_tick() {
 # The recovery prompt for a turn a restart cut off
 # ---------------------------------------------------------------------------
 # start-bot.sh writes data/.interrupted when it resumes a conversation whose
-# last turn was still open (data/.turn-open; see turn-marker.sh). Claude Code
+# last turn was still open (data/.turn-open; see turn-marker.sh), or was refused
+# for its sign-in: the marker then holds "signed-out", and the prompt is dropped
+# when the refusal is over, because Claude has taken the sign-in since. Claude Code
 # closes such a turn itself when it resumes, and does not carry on. On the
 # first IDLE tick that tried nothing else (no reload, no later press),
 # work_resume_tick removes the marker with a plain rm, and only the run whose
 # rm succeeded types: two overlapping runs send once. It types one fixed
-# prompt, with no time in it, through pane_send_verified, idle only. A
+# prompt, with no time in it, through pane_send_verified, idle only; for a
+# refused turn it says so instead of naming a restart. A
 # submitted prompt is work_resume_prompt (notice). A send refused before
 # anything was typed (rc 4: the pane went busy, held text, showed a menu or
 # could not be read) used no attempt: the marker goes back for a later idle
@@ -788,19 +798,28 @@ held_press_tick() {
 _WORK_RESUME_PROMPT="Recovery check: a restart cut off your last turn. Before you continue, check what was in flight: a command that may not have finished, a change left half made, a message you meant to send. For anything with an effect outside this machine, check whether it already happened before doing it again. Then carry on. If you cannot tell whether something happened, say so in your next report, or to the operator in your channel if you have no manager."
 
 work_resume_tick() {
-    local rc=0 why
+    local rc=0 why owed cut="a restart cut off" prompt="$_WORK_RESUME_PROMPT"
+    owed=$(cat "$BOT_DIR/data/.interrupted" 2>/dev/null || true)
     if ! rm "$BOT_DIR/data/.interrupted" 2>/dev/null; then
         echo "$(ts_iso) RESUME-PROMPT — data/.interrupted was not removed (another run took it, or it cannot be removed); no prompt from this run" >> "$LOG"
         return 0
     fi
+    if [ "$owed" = signed-out ] && ! svc_refused "$BOT_DIR"; then
+        echo "$(ts_iso) RESUME-PROMPT — not needed: Claude has taken the sign-in since it refused it" >> "$LOG"
+        return 0
+    fi
+    if [ "$owed" = signed-out ]; then
+        prompt="${prompt/$cut your last turn/Claude refused your sign-in during your last turn}"
+        cut="Claude refused its sign-in during"
+    fi
     _work_resume_tried=1
-    PANE_SEND_IDLE_ONLY=1 pane_send_verified "$TMUX_SOCKET" "$TMUX_SESSION" "$_WORK_RESUME_PROMPT" || rc=$?
+    PANE_SEND_IDLE_ONLY=1 pane_send_verified "$TMUX_SOCKET" "$TMUX_SESSION" "$prompt" || rc=$?
     if [ "$rc" -eq 0 ]; then
-        echo "$(ts_iso) RESUME-PROMPT — sent the recovery prompt for the turn a restart cut off" >> "$LOG"
+        echo "$(ts_iso) RESUME-PROMPT — sent the recovery prompt: $cut its last turn" >> "$LOG"
         emit_fleet_event work_resume_prompt keepalive '{"outcome":"submitted"}' "$BOT_DIR" "$BOT_NAME" || true
         return 0
     fi
-    if [ "$rc" -eq 4 ] && { : >"$BOT_DIR/data/.interrupted"; } 2>/dev/null; then
+    if [ "$rc" -eq 4 ] && { printf '%s' "$owed" >"$BOT_DIR/data/.interrupted"; } 2>/dev/null; then
         echo "$(ts_iso) RESUME-PROMPT — not sent, nothing typed: the pane went busy, held text, showed a menu or could not be read (rc 4); data/.interrupted put back for a later idle tick" >> "$LOG"
         return 0
     fi
@@ -812,7 +831,99 @@ work_resume_tick() {
     esac
     echo "$(ts_iso) RESUME-PROMPT — NOT sent: $why (rc $rc); nothing retries" >> "$LOG"
     emit_failure_alert "$(dirname "$BOT_DIR")" work_resume_failed \
-        "$BOT_NAME: a restart cut off its last turn, and keepalive could not send its one recovery prompt ($why, rc $rc). Nothing retries: look at its pane, and if it is idle, ask it to check what was in flight and carry on." || true
+        "$BOT_NAME: $cut its last turn, and keepalive could not send its one recovery prompt ($why, rc $rc). Nothing retries: look at its pane, and if it is idle, ask it to check what was in flight and carry on." || true
+}
+
+# ---------------------------------------------------------------------------
+# A new Claude sign-in for a bot whose own was refused
+# ---------------------------------------------------------------------------
+# A session reads its sign-in from the .env files once, when it starts, so a bot
+# Claude refused (data/.signed-out, usage-limit-hook.sh) stays signed out after a
+# person saves a new one. It gets one restart when an .env file it starts from is
+# newer than its session (data/.spawn). data/.signin-restart names the files and
+# times a restart was tried for, written before it: the same ones never get a
+# second try, whatever the clock says or however slowly the session comes back. If
+# this run dies between that record and the restart, that sign-in is not tried again.
+#
+# Never on a bot at work: svc_refused_box_empty (supervisor.sh) reads the screen
+# again under the pane's send lock, and it must still be the screen this tick
+# started from: one that changed may be a message whose turn has not shown yet.
+# On Linux the old session is gone before the lock is let go. On a Mac it lives on
+# until start-bot.sh ends it: a message sent then is an open turn, which gets the
+# recovery prompt like any turn a restart cut off, but words a person types into
+# the box then are lost. A bot it holds back is looked at again next tick. The refused
+# screen reads UNKNOWN, because a hint stands in its box where IDLE wants a bare
+# prompt, so both verdicts get here.
+#
+# The turn Claude refused did nothing, so start-bot.sh owes the resumed
+# conversation the recovery prompt, whoever restarts the bot, and
+# work_resume_tick sends it. The prompt's turn is also the proof: when it
+# succeeds the hook removes data/.signed-out, and when Claude refuses it the bot
+# reads signed out again.
+
+# The .env files saved since this session started, each with its time. A link
+# counts by the file it leads to.
+_signin_saved() {
+    local path at started
+    started=$(stat_mtime "$BOT_DIR/data/.spawn" 2>/dev/null) || return 0  # cannot tell what is new
+    case "$started" in ''|0|*[!0-9]*) return 0 ;; esac
+    while IFS=$'\t' read -r _ path _; do
+        [ -n "$path" ] && [ -f "$path" ] || continue
+        case "$_OS" in Darwin) at=$(stat -Lf %m "$path" 2>/dev/null) || continue ;; *) at=$(stat -Lc %Y "$path" 2>/dev/null) || continue ;; esac
+        if [ "$at" -ge "$started" ]; then printf '%s\t%s\n' "$path" "$at"; fi
+    done < <(env_tier_rows "$BOT_DIR" "${FLEET_NAME:-}")
+}
+
+# _signin_due: prints what _signin_saved found when a file in it has had no
+# restart yet. Its caller's ERR trap is not for the answer "no".
+_signin_due() {
+    trap - ERR
+    local saved line tried
+    svc_refused "$BOT_DIR" || return 1
+    saved=$(_signin_saved)
+    [ -n "$saved" ] || return 1
+    tried=$'\n'"$(cat "$BOT_DIR/data/.signin-restart" 2>/dev/null || true)"$'\n'
+    while IFS= read -r line; do
+        case "$tried" in *$'\n'"$line"$'\n'*) ;; *) printf '%s' "$saved"; return 0 ;; esac
+    done <<<"$saved"
+    return 1
+}
+
+# _signin_restart_locked <the screen this tick started from>: run under the pane's send lock. Returns 5 when it tried nothing, 6 when the
+# restart failed.
+_signin_restart_locked() {
+    local saved frame rc=0
+    saved=$(_signin_due) || return 5  # an overlapping tick got here first
+    frame=$(pane_capture "$TMUX_SOCKET" "$TMUX_SESSION" 2>/dev/null) || return 5
+    [ "$frame" = "$1" ] || return 5
+    svc_refused_box_empty "$BOT_DIR" "$frame" || return 5
+    [ ! -e "$BOT_DIR/data/.stopped" ] || return 5  # `bot stop` writes this before the service goes
+    ! stop_is_waiting "$TMUX_SOCKET" || return 5
+    if compaction_lease_left "${FLEET_NAME:-}" "$BOT_NAME" >/dev/null 2>&1; then return 5; fi
+    { printf '%s\n' "$saved" >"$BOT_DIR/data/.signin-restart"; } 2>/dev/null || return 5
+    # 9 is the send lock's: nothing the restart starts may keep it.
+    restart_bot_service "new Claude sign-in" 9>&- || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        echo "$(ts_iso) SIGN-IN — the restart for a new Claude sign-in failed (rc $rc); nothing retries" >> "$LOG"
+        return 6
+    fi
+}
+
+# signin_tick: returns 0 when it tried the restart, and the tick is over.
+signin_tick() {
+    local rc=0
+    case "$state" in IDLE | UNKNOWN) ;; *) return 1 ;; esac
+    if ! (_signin_due >/dev/null); then return 1; fi
+    _pane_with_send_lock signin "${SIGNIN_LOCK_WAIT_S:-5}" "$TMUX_SOCKET" "$TMUX_SESSION" _signin_restart_locked "$pane_content" || rc=$?
+    case "$rc" in
+        0) return 0 ;;
+        6)  # after the lock: the alert may be typed into this very pane
+            emit_failure_alert "$(dirname "$BOT_DIR")" signin_restart_failed \
+                "$BOT_NAME: a new Claude sign-in is saved, and the restart that would use it failed. Nothing retries: restart the bot." || true
+            return 0 ;;
+    esac
+    echo "$(ts_iso) SIGN-IN — a new Claude sign-in is saved; the restart waits, because the bot is compacting, is being stopped, or is not known to be idle" >> "$LOG"
+    return 1
 }
 
 # ---------------------------------------------------------------------------
@@ -1056,6 +1167,8 @@ usage_limit_tick() {
             [ "${KEEPALIVE_LIMIT_RESUME_ENABLED:-0}" = 1 ] || plan="no resume here (KEEPALIVE_LIMIT_RESUME_ENABLED=1 in its fleet.yaml env arms it)"
         elif [ "${KEEPALIVE_LIMIT_RESUME_ENABLED:-0}" != 1 ]; then
             plan="reset passed; resume OFF here (KEEPALIVE_LIMIT_RESUME_ENABLED=1 in its fleet.yaml env arms it), so an operator sends a prompt"
+        elif stop_is_waiting "$TMUX_SOCKET"; then
+            plan="reset passed; no resume, because the bot is stopping"
         elif _limit_resumed_for "$reset"; then
             plan="reset passed; already resumed once for this reset, so no more keys: an operator looks"
         else
@@ -1192,6 +1305,11 @@ if [ "$_pane_read" = 1 ]; then
     held_press_tick
 else
     rm -f "$_BOX_EMPTY"
+fi
+
+if signin_tick; then
+    plane_presence_samples "$state"
+    exit 0
 fi
 
 case "$state" in

@@ -11,7 +11,7 @@ outright with the F18 closure (R1: no door writes a file any more).
 
 Design of record: `documentation/plans/2026-08-18-observable-plane-design-v2.md`
 (the forks F1–F18 are LOCKED there; this page describes what shipped). The
-cutover walk is `documentation/plans/2026-09-02-plane-cutover-f18-design-walk.md`.
+cutover walk is `documentation/plans/archive/2026-09-02-plane-cutover-f18-design-walk.md`.
 The local reads' runbook:
 `documentation/runbooks/plane-view.md`. Every screen belongs to the website; what a
 screen can read and do is listed in [the front-end contract](front-end-contract.md).
@@ -32,7 +32,8 @@ Mini's) is deferred until the Pi's SSD fix.
 
 ## The families
 
-Ten tables, one per family, all sharing the common envelope (`origin`
+Ten tables, listed below. Seven of them (all but `identity_registry`,
+`ingest_ledger` and `comms_fts`) share the common envelope (`origin`
 live|legacy, `import_batch`, `confidence`, `source_ref`, `ingest_seq` — the
 ordering authority — plus host/fleet uids, `occurred_at`/`observed_at`/
 `ingested_at`, correlation and trace ids). The vocabularies are CLOSED enums
@@ -45,12 +46,16 @@ unknown token is a `ContractViolation`, never a silently stored string.
 | `work_items` | a unit of work | created by a dispatch, linked from its assignment and communication |
 | `assignments` | work assigned to a bot with a deadline | `expected_by`; `source_ref = dispatch-log:<task_id>` (or `dispatch-log:sha:<content key>` for an id-less dispatch) is the legacy join key |
 | `workstreams` | the per-fleet workstream registry's plane twin | `claudlobby workstream` mutations record its construct and verb events |
-| `events` | everything that happens TO a construct | `kind` = task (22 tokens, `TASK_EVENTS`: progress, completed, failed, returned_blocked, cancelled, superseded, reassigned, expired …, plus the task loop's two HUMAN acts — `escalated` (a manager raises the task for human guidance; NON-terminal, so the task stays open while the human decides) and `nudged` (the operator asks the manager to act) — each carrying its text in the detail (`question` / `reason`, CONTENT-capped) and the person in `by`), transmission (send_attempted, pane_submitted, carrier_queued, carrier_accepted, recipient_acknowledged, failed, duplicate_suppressed, unknown — `ATTEMPT_STATES`), workstream, system (registry-stamped severity; a DIAGNOSTIC cap of 16 KB on `detail`, `detail_truncated` when it hit) |
-| `identity_registry` | aliases → uids | kinds host, vault, fleet, actor, bot_instance, session; provisional actors until a registry keyframe confirms them |
+| `events` | everything that happens TO a construct | `kind` = task (22 tokens, `TASK_EVENTS`: progress, completed, failed, returned_blocked, cancelled, superseded, reassigned, expired …, plus the task loop's two HUMAN acts — `escalated` (a manager raises the task for human guidance; NON-terminal, so the task stays open while the human decides) and `nudged` (the operator asks the manager to act) — each carrying its text in the detail (`question` / `reason`, CONTENT-capped) and the person in `by`), transmission (send_attempted, pane_submitted, carrier_queued, carrier_accepted, recipient_acknowledged, failed, duplicate_suppressed, unknown, received (the receiving session's own proof of what arrived) — `ATTEMPT_STATES`), declaration (`revision_seen`, `scan_completed`), workstream, system (registry-stamped severity; a DIAGNOSTIC cap of 16 KB on `detail`, `detail_truncated` when it hit) |
+| `identity_registry` | aliases → uids | kinds host, vault, fleet, actor, bot_instance, session, project, library_item; provisional actors until a registry keyframe confirms them |
 | `registry_snapshots` | entity keyframes × observed change | the SCD partition is (host, entity type, entity uid); `payload_hash` gates the write; a tombstone is the one stored operation |
 | `metric_samples` | numeric time series | names from the `METRIC_NAMES` registry (`bot.heartbeat`, `host.load`, …); retention 30 days (`plane prune`) |
 | `ingest_ledger` | one row per accepted batch | the dedupe horizon; the view's SSE cursor reads it |
 | `comms_fts` | FTS over the channel | only permitted content (capture policy) |
+
+Migration 0012 adds `prune_watermarks`, retention's bookkeeping: it records how
+far each family has been pruned, so a replay of a pruned event is not read as
+corruption.
 
 `ingest_seq` orders everything; `occurred_at` is when the fact happened.
 Derivations never write a table: status, attention, open sets, presence and
@@ -64,21 +69,22 @@ Names are aliases; uids are truth. `bot:<fleet>/<name>` resolves to an actor
 uid (and to a `bot_instance` uid per spawn); `fleet:<name>`, `host:<name>` and
 `session` uids likewise. Resolution mints lazily at ingest, so the first
 message from a bot the registry has not seen creates a PROVISIONAL actor that
-the next activation's registry scan confirms or tombstones; `plane doctor`
+a registry keyframe confirms (the scan runs at first-team set-up; an ordinary
+update records none, see the doors table below); `plane doctor`
 counts the provisional ones. Session uids are transcript-stable
 (`sess_` + sha256 of the platform session id — the bash copy retired with the SessionStart hook (#2145 P3); another agent CLI derives in Python only, through `ids.session_alias(id, agent_cli)` (#2145 F2)).
 
-## Owner access foundation (not enabled)
+## Owner access foundation
 
-`plane/owner_access.py` is an internal policy/state primitive for **direct,
-whole-deployment reads**, with separately approved per-fleet ordinary messages.
-It does not authenticate a browser. The internal
-`plane/owner_view.py:create_owner_app` factory exercises it with an explicitly
-injected verifier; no CLI command, environment flag or startup job enables
-that factory. The current runtime view is unchanged. This is bounded owner-access work,
-not permission to expose Plane. #1623, where it began, is closed: remote reads now pass
-the owner server's identity gate (see "Private-socket owner server and source binding"
-below), and the raw `--host` bind is tracked in #1670.
+`plane/owner_access.py` is an internal policy/state primitive: it holds the local
+pairing and the separately approved per-fleet action grants. It does not
+authenticate a browser. A paired person reads or acts only through a session that
+the website's signed statement opens
+([connected read sessions](owner-connected-read.md)). `plane view` does not use it;
+`host owner serve` ([below](#private-socket-owner-server-and-source-binding)) and the
+opt-in `plane-owner` job do. This is bounded owner-access work, not permission to expose Plane.
+Remote reads pass the owner server's identity gate (see "Private-socket owner
+server and source binding" below), and the raw `--host` bind is tracked in #1670.
 
 Explicit initialization requires the existing private `state/host-uid`, using
 `ids.read_host_uid` (also used by operation identity resolution). Reads never
@@ -89,7 +95,7 @@ wrong-installation authority fails closed. This is not protection from root
 or another process with the same OS identity, nor a solution to a clone that
 copies both the host identity and authority store.
 
-The prototype's contract:
+The contract:
 
 - A trusted ingress will supply a namespaced human `PrincipalRef`. This value
   is only a reference; constructing it proves nothing. A pending pairing
@@ -101,27 +107,22 @@ The prototype's contract:
   Revocation names the expected grant revision, so a stale approval cannot
   remove a later owner's grant. There is no cloud-requested removal door or
   claim that an undelivered removal has been applied.
-- A paired principal can establish a fresh direct session without the website.
-  Sessions last fifteen minutes in this prototype, are bound to the current
-  grant revision, and require the verified principal again for each read or
-  renewal. Renewal atomically replaces the token. Lost renewal responses need
-  fresh direct authentication; an old token cannot be replayed. Expiry and
-  session termination do not revoke the durable pairing.
-- `authorize_read` checks the supplied target installation (the caller must
-  derive it from the actual data source, never a browser claim), session expiry and current
-  owner revision from disk on every call. Applied revocation blocks the next
-  admission, renewal and fresh session, including in another process. The
-  internal protected view also checks before each response-body delivery and
-  closes a stream on refusal. The state module itself has no HTTP behavior.
+- Pairing alone opens no session and serves no read. `owner_connected.py` keeps the
+  sessions in the same store, bound to the current grant revision and workspace
+  binding, and checks both again on every read, action and renewal. Expiry and
+  sign-out do not revoke the durable pairing. Applied revocation blocks the next
+  admission, renewal and fresh session, including in another process.
 - Credentials contain 256 random bits; only SHA-256 digests are stored. Token
   fields are omitted from object representations. Each store permits at most
-  32 pending challenges and 32 sessions. A verified principal can have four
-  challenges pending at once. The next corresponding write cleans up expired
-  records. Grant-change history remains local. Storage is durable
+  32 pending pairing challenges, four for one verified principal. The next
+  pairing request cleans up expired ones. Grant-change history remains local. Storage is durable
   SQLite with explicit transactions; authorization reads are query-only.
   Initialization publishes a complete private database atomically, without
   replacing existing authority; interrupted preparation can leave only a
   temporary file that is never consulted for admission.
+- Nothing adds a row to the schema's `sessions` table or admits anybody from it. It
+  stays because version 1 of the store includes it: first activation checks its
+  columns, and revoking the pairing clears any rows.
 
 A writer interrupted during a SQLite commit can leave a hot rollback journal.
 Read admissions and `current_grant` use read-only connections, so they cannot
@@ -130,17 +131,15 @@ Recovery is an explicit local operation on the existing authority: the internal
 `OwnerAccess._connection(write=True)` context opens it in `mode=rw`, lets SQLite
 recover the journal, and validates its installation and schema. Entering and
 closing that context without changing rows preserves grants and sessions.
-An already-authorized pairing/session/revocation operation uses the same write
+An already-authorized pairing or revocation operation uses the same write
 connection, but still performs its declared mutation. No recovery CLI is
 exposed; `initialize` validates existing authority through a read-only
 connection and is not a recovery door. HTTP reads never perform this recovery.
 
-These lifetimes and limits are bounded experiment choices, not a selected
-browser protocol. Pairing and reader sessions grant no website membership,
-workspace binding or operational writes. The separate message grant below
+Pairing grants no website membership, workspace binding or operational writes. The separate message grant below
 does not replace canonical operation binding or Plane actor attestation (#1622).
 
-### Explicit owner messages (internal, no browser endpoint)
+### Explicit owner messages
 
 `OwnerAccess.allow_messages` is a local approval primitive: it binds the exact
 current owner grant to one canonical fleet UID and one existing human actor UID
@@ -159,47 +158,45 @@ Owner revocation/re-pairing invalidates
 every old message grant. Reader access alone continues to refuse messages.
 
 `plane/owner_messages.py:OwnerMessages` pins an installation and accepts only
-an already verified `VerifiedReader`. For each operation it checks the session
-and grant, binds current active host/fleet/actor identities, and refuses generated
+an already verified `VerifiedReader`. For each operation it checks the connected
+session and the grant, binds current active host/fleet/actor identities, and refuses generated
 bot/timer environment selectors. It accepts an exact recipient UID from that
 fleet, never an alias supplied as the sender or an OS-account fallback. The
 caller must register the intended human identity separately before local approval.
 
-The send holds canonical runtime mutation admission and calls the extracted
-`commands/message_write.py:deliver_bound_message` workflow. CLI and internal
+The send holds canonical runtime mutation admission and calls the shared
+`application_messages.py:deliver_bound_message` workflow. CLI and internal
 owner sends therefore share request UUID conflict handling, recording, native
 delivery, first-attempt held-box repair and receiver byte-integrity proof. A
 strict owner replay inspects the retained outcome without native sends or Enter
 repair; ordinary CLI replay behavior is unchanged. Native submission
 alone is not success. Exceptions can follow effects: retain the original UUID,
 then `inspect` its bound request and receiver evidence without resending. A
-missing request does not prove no previous effect. The internal result types
-are evidence for a future adapter, not a ready-made browser response contract.
+missing request does not prove no previous effect.
 
 Admission is rechecked at dispatch start and before returning inspection data
 or send outcomes, including canonical `CommandFailure` outcome data.
 Revocation prevents subsequent admission; it does not cancel an effect already
-in progress. This slice supports ordinary messages only. It supplies no HTTP
-route, UI capability, retry control, reply, task mutation, local confirmation
-UI, trusted ingress verifier or browser origin/CSRF policy. Those and a real
-isolated bot canary remain required before enabling browser operations. Tests
+in progress. This adapter supports ordinary messages only and supplies no HTTP
+route, reply or task mutation; the
+[connected action routes](#connected-action-admission) call it. Tests
 use real private activation/Plane owners with a synthetic native receiver.
 
-### Protected read factory (internal experiment)
+### Protected read gate
 
-`create_owner_app` wraps the canonical `view.create_app` in one outer ASGI gate.
-The resolved source root also selects its owner authority and host UID; request
-parameters cannot select an authority store or another deployment. There is no
-path allowlist: API routes, search, grid, health details, HEAD,
-errors and later-added routes all cross the gate. Even an admitted reader
-cannot use a write method or WebSocket through this factory.
+`owner_view.py:create_owner_app` holds the canonical `view.create_app` and its
+lifecycle and answers no request itself. Every HTTP read goes through the gate that
+`with_admission` returns; the connected read adapter is its one caller. The resolved
+source root also selects the owner authority and host UID; request
+parameters cannot select an authority store or another deployment. The gate has no
+path allowlist: every route of the view, its errors and later-added routes all
+cross it. Even an admitted reader cannot use a write method through it, and a
+WebSocket is closed.
 
-The required asynchronous verifier supplies an immutable `VerifiedReader`
-(principal and session token) from trusted server code. No identity headers,
-cookies, URL credentials, website user IDs or workspace IDs are interpreted.
-The test verifier is out of band and synthetic; it is not a production
-Tailscale verifier. This factory has no HTTP session-creation or pairing endpoint;
-the separate browser transport below owns those exact lifecycle routes.
+The adapter supplies an immutable `VerifiedReader` (principal and session token)
+and checks both again at each admission. The gate itself interprets no identity
+headers, cookies, URL credentials, website user IDs or workspace IDs, and has no
+session-creation or pairing endpoint.
 
 Admission happens before calling the view and again immediately before every
 response body chunk, using current host identity, grant and session state.
@@ -216,10 +213,8 @@ The existing stream's one-second idle tick supplies the next admission check.
 Already delivered/in-flight bytes cannot be recalled; this is admission at
 each delivery, not a global transaction between revocation and network output.
 
-The protected factory preserves the existing lifespan and `begin_shutdown`
-signal. The normal `plane view` command continues to call the original factory.
-This experiment establishes response enforcement, not deployed protection,
-browser login, a credential transport choice or website workspace admission.
+The gate preserves the existing lifespan and `begin_shutdown` signal. The normal
+`plane view` command continues to call the original factory.
 Protected SQL reads require an explicit local source binding, described below.
 The ownership marker, retained host facts, query and response provenance share
 one SQLite read transaction. Each SSE batch repeats that check; a copied or
@@ -229,17 +224,18 @@ Before a deployment opens real fleet reads, validate the configured Tailscale
 Serve boundary and end-to-end enforcement on its supported host and browsers. Tailscale Serve
 [documents user headers and their trust limits](https://tailscale.com/docs/features/tailscale-serve#identity-headers):
 they must not be accepted from an arbitrary directly reachable backend.
-Website-connected sessions additionally require independently verified website
+Sessions additionally require independently verified website
 identity/workspace evidence; a supplied user/workspace string is insufficient.
-The view's GET-only contract remains intact, with pairing/session mutations
-in the separate authority transport below. No real protected use is claimed by
+The view's GET-only contract remains intact, with pairing and session changes
+on their own routes. No real protected use is claimed by
 the synthetic policy tests.
 
 ### Shared serving operations and finite reads
 
 CLI and owner HTTP adapters call the same transport-neutral message, task
-notification and permission workflows (`application_messages.py`,
-`application_tasks.py`, `application_permissions.py`). Those workflows return
+notification workflows (`application_messages.py`, `application_tasks.py`); the
+permission workflow (`application_permissions.py`) belongs to the computer's own
+commands. Those workflows return
 application data and a release reference; CLI text stays in command facades.
 Canonical task policy, durable requests, native delivery and receipt inspection
 remain with their existing owners. The shared owner binding check compares
@@ -254,7 +250,7 @@ browser recovery detail needs a versioned compatibility change and is not implie
 by these retained observations.
 
 One `FiniteReads` instance belongs to each canonical view application and is
-shared by its direct-owner, connected and local finite API data-read entry points.
+shared by its connected and local finite API data-read entry points.
 It reserves before protected native admission and permits at most eight accepted
 operations, with no waiting admission queue. A server-owned scope marker prevents
 nested adapters from reserving twice. The 15-second response budget includes
@@ -368,69 +364,48 @@ redirected confirmation or JSON mutation mode.
 These checks prevent accidental invocation in a bot context; they do not
 isolate a malicious process with the same OS privileges. Revocation invalidates
 the pairing and its sessions without stopping fleets or deleting their history.
-Local confirmation grants private reads only: website membership and ordinary
-message permissions remain separate.
+Local confirmation pairs one person and opens nothing by itself: the workspace link,
+sessions and ordinary message permissions remain separate.
 
-### Direct-host browser transport
+### Owner service routes
 
-`plane/owner_browser.py:create_owner_browser_app` wraps the protected read
-factory and exposes exactly five lifecycle routes. It requires an asynchronous
+`plane/owner_browser.py:create_owner_browser_app` requires an asynchronous
 trusted `PrincipalRef` verifier and one configured canonical external HTTPS
 origin. There is no default identity verifier: cookies, query parameters and
 Tailscale/forwarded identity headers do not establish identity in this factory.
-The explicit private-socket server below supplies the production adapter; the
+The explicit private-socket server below supplies the production verifier; the
 normal Plane service still uses its original read-only factory.
 
-| Route | Method | Effect |
-| --- | --- | --- |
-| `/api/owner/status` | GET | Reports needs-pairing, sign-in-required or ready; never initializes authority. |
-| `/api/owner/pair` | POST | Returns a five-minute challenge and verified principal for separate local approval. |
-| `/api/owner/login` | POST | Opens a session after local confirmation; a current session is rotated; stale cookies recover through fresh verified sign-in. |
-| `/api/owner/renew` | POST | Rotates the current session, invalidating its old token. |
-| `/api/owner/logout` | POST | Ends the current session and removes its cookie. |
+The service answers `/owner` and the routes its configuration opens:
 
-Every HTTP request must match the configured Host; any supplied Origin must
-match the configured HTTPS origin. POSTs additionally require that Origin,
-`X-Claudlobby-Owner: 1`, JSON content type and an empty JSON object (at most
-1 KiB, read within five seconds). Cross-origin preflight, query-bearing
-lifecycle requests and ambiguous Host/Origin/intent headers are refused. No CORS policy
-admits another origin. Local HTTP forwarding is permitted only because the
-caller must separately secure its HTTPS proxy/backend boundary.
+| Configuration | Routes |
+| --- | --- |
+| Always | `/owner` |
+| Pairing origin, while nobody is paired | `POST /api/owner/bootstrap/pair` |
+| Website issuer and operational origin | `/api/owner/workspace/challenge`, `/stage` and `/link` ([workspace approval](owner-workspace.md)), and everything under `/api/owner/connected/` ([connected read sessions](owner-connected-read.md)) |
 
-The session is carried only by `__Host-claudlobby-owner`, with Secure,
-HttpOnly, SameSite=Strict, Path=/ and no Domain. Responses never put session
-credentials in JSON or URLs, and lifecycle responses are no-store. Only
-explicit logout deletes the cookie. Status and failed-renewal responses
-do not clear it: a delayed response must not erase a newer cookie installed by
-an overlapping renewal. Explicit sign-in recovers malformed or expired cookies
-using the freshly verified principal and current local grant. The pairing
-challenge is not a session: local `confirm_pairing` must still verify its exact
-token and displayed principal. No HTTP confirmation, revocation, message grant
-or bot action exists.
+Every other address, `/` included, gets the same 403, `{"state": "denied"}`,
+whatever it carries. One table in that module lists the routes, and the service
+dispatches from it. No route takes a cookie.
 
-`/owner` says only that this service is up. A query-free GET or HEAD under the same
-Host/Origin boundary answers 200 with one fixed line of plain text, without a
-session; a query is refused with 403, and any other method with 405 and `Allow`. It
-names no person, computer, pairing or state. The setup commands ask for it before
-they rely on the service. No path serves a page, and a refused `/` is a plain 403.
+Without a session a person can only start a connection: ask to pair, which the
+terminal on this computer has to confirm; ask for or bring the website's signed
+statement for the workspace link, which that terminal also confirms; or ask for or
+bring its signed statement for a session. Everything else needs a connected session.
 
-All other paths still cross the protected canonical read gate, including
-each SSE body delivery. Logout or locally applied revocation
-therefore blocks the next private delivery. Tests exercise this with disposable
-state and an injected synthetic principal, plus a loopback HTTP subprocess
-simulating a proxy. They do not prove actual HTTPS browser cookie behavior or
-Tailscale identity. The private-socket adapter has separate native CLI evidence;
-actual Serve forwarding, socket connectivity and HTTPS browser acceptance remain
-deployment gates. Bot actions need their own independent canary.
-This is a same-origin direct-host protocol, not website OAuth, cross-origin
-embedding or workspace membership.
+`/owner` says only that this service is up. A query-free GET or HEAD for the
+configured Host, with no other Origin, answers 200 with one fixed line of plain
+text, without a session; a query is refused with 403, and any other method with 405
+and `Allow`. It names no person, computer, pairing or state. The setup commands ask
+for it before they rely on the service. No path serves a page.
 
 ### Private-socket owner server and source binding
 
 `host owner serve` is an explicit foreground server for Tailscale Serve's Unix
 socket backend. It requires an initialized owner authority, a locally bound
-recorder database, an absolute native Tailscale executable and the exact external
-HTTPS origin. It neither enrolls a service nor configures Serve. The existing
+recorder database and an absolute native Tailscale executable. `--origin` is the
+exact external HTTPS origin; without it, the server uses this computer's own name
+on Tailscale (below). It neither enrolls a service nor configures Serve. The existing
 `plane view` service continues to use its original factory.
 
 Before starting it, the operator uses `host owner bind-source` in a terminal.
@@ -447,6 +422,18 @@ copying even a fully pruned database under another host's grant is refused.
 claudlobby --root /path/to/data host owner bind-source
 claudlobby --root /path/to/data host owner serve --origin https://plane.example.ts.net --tailscale /path/to/tailscale
 ```
+
+**The computer's own name.** Without `--origin` the server asks the native client
+for its name when it starts. The client must use the official control server, be
+signed in and online, and report a name that ends in `.ts.net`. Until then the
+server waits, opens no socket and says why, once per reason. A request that Serve hands over
+for another name is refused, and makes the server ask again, at most every 10
+seconds. When the name has changed, the server ends, and the service manager
+starts it under the new one. Serve's own entry keeps the old name until someone
+configures it again. An explicit origin is used as it is and never asked about: give one to hold the
+server to that address, also when the computer joins another network on Tailscale.
+A guided setup or pairing server always needs one, and the setup guide only accepts
+a service whose settings hold the exact address it set.
 
 If a separate native Tailscale daemon owns the private Serve route, pass its
 absolute control socket with `--tailscale-socket /path/to/tailscaled.socket`.
@@ -481,7 +468,7 @@ host:
   jobs:
     plane-owner:
       enroll: true
-      origin: https://host.example.test
+      origin: https://host.example.test # optional; default: this computer's own name on Tailscale
       tailscale: /absolute/path/to/tailscale
       tailscale_socket: /absolute/path/to/tailscaled.socket # optional native control socket
       socket: /absolute/private/directory/owner.sock
@@ -489,15 +476,15 @@ host:
       workspace_origin: https://plane.example.test
 ```
 
-The socket and workspace pair are optional; omit both workspace fields for
-direct-only access. Retain the foreground server's exact socket path when Serve
+The origin, socket and workspace pair are optional; without the workspace fields
+the service answers only `/owner`. Retain the foreground server's exact socket path when Serve
 already points at it. The socket directory must exist with mode 0700. Configuration
 uses literal arguments, not shell expansion; `script` is fixed to the sealed CLI.
 Missing required configuration refuses planning. Without the `plane-ui` release
 extra no unit is composed, as reported by the switch table.
 
-Stage and inspect a normal configuration plan, stop the foreground server with
-Ctrl-C, then activate that plan through the existing operator CLI. This is an
+Stop the foreground server with Ctrl-C, then apply the setting with
+`host update apply FULL_COMMIT` through the existing operator CLI. This is an
 explicit handover after the computer is started or after first-team setup, not
 a second server during guided launch. A foreground collision refuses activation before pausing the fleet.
 Upgrades quiesce an already-managed owner service through the normal producer
@@ -505,8 +492,12 @@ phase and recheck socket availability before starting its replacement. Startup
 still repeats socket ownership and liveness checks.
 
 The composed systemd service uses `Restart=always`; launchd uses `KeepAlive`.
-Logs use the normal service journal or `state/plane-owner.log`. Disarm with
-`enroll: false` followed by plan/diff/activation; activation retires the owned unit.
+Logs use the normal service journal or `state/plane-owner.log`. To stop it,
+run `claudlobby host supervision stop --host-job plane-owner`, which stops the
+unit and removes its installed definition. An ordinary `host update apply` does
+not install it again, although the host policy still says `enroll: true`.
+Setting `enroll: false` is not the way to stop it: a Git update currently refuses
+to remove an existing native consumer.
 Messages, task nudges and feedback from the supervised owner require the exact
 selected sealed runtime, saved owner-unit definition, verified native enrollment
 and positive caller ancestry in that unit. Matching environment values alone
@@ -549,7 +540,7 @@ boundary. No website membership or bot-message grant is implied.
 
 Disposable subprocess tests exercise pairing, protected reads, process restart,
 revocation and socket cleanup through the actual foreground CLI with a synthetic
-Tailscale executable. Actual Serve-to-socket connectivity, external HTTPS cookies,
+Tailscale executable. Actual Serve-to-socket connectivity,
 remote laptop/mobile browsers and Mini/Pi deployment remain unverified. No live
 fleet or Tailscale setting is changed by these tests.
 
@@ -664,11 +655,12 @@ it restarts. Historic mutable-install runs could require a separate bounce;
 they are not instructions to pull over the managed installation.
 
 **Where the loop shows.** Not `plane doctor`: a newer db makes every
-migrating door REFUSE at 4 through `_guarded` *before* a single rung prints,
+door that reads the schema refuses at 4 *before* a single rung prints,
 so its schema rung is unreachable in exactly this condition. What an operator
-gets is (a) the `REFUSED — plane.db user_version=N is newer than this code
-(supports <=M)` line any migrating door prints (`plane status`, `plane
-doctor`), which names both numbers, and (b) the daemon's own exit line, once
+gets is (a) the refusal such a door prints: `plane status` names both numbers
+(`Plane status refused: plane.db user_version=N is newer than this code
+(supports <=M)`), while `plane doctor` says only `Plane storage is newer than
+this release`; and (b) the daemon's own exit line, once
 per relaunch, in `<root>/state/plane-daemon.log` (launchd, appended by the
 composed plist) or the journal (systemd, `journalctl --user -u
 claudlobby-plane-daemon`). Nothing records it on the plane — a process that
@@ -694,7 +686,7 @@ program keeps refusing.
 | `claudlobby/_runtime_scripts/tg-post.sh` | a `notice` communication + its transmission for every fleet post to Telegram (carrier `telegram-tgpost`, intent before the send, the outcome after) | `PLANE_EMIT_DISABLED=1` only — always on since F18 R1 |
 | `claudlobby/_runtime_scripts/plane-host-probe.sh` (host timer) | `host.*` metric samples (load, RAM, disk, Pi thermals) | `PLANE_EMIT_DISABLED=1` only — always on since F18 R1 |
 | `claudlobby _session-export-tick` (fleet timer) | one `session_summary` per sealed clauDNA segment on the bot actor: identity, segment volume, journey and block tally when summaries are on; `skipped_reason` otherwise; `data.session_uid` is the F2 uid | `SESSION_EXPORT_ENABLED=0` in fleet-tier `.env`; `PLANE_EMIT_DISABLED=1` |
-| activation (`registry_emit.py`), once per activated configuration | registry keyframes for every composed entity; the `scan_completed` declaration that validates its tombstones | nothing: activation needs the scan before it starts a bot, so `PLANE_EMIT_ENABLED=0` in a fleet's `.env` tiers (the tier cascade, not `fleet.yaml env:`), or `PLANE_EMIT_DISABLED=1` in activation's own environment, makes activation refuse before it records or stops anything |
+| `scan_registry` (`activation_identity.py`), when the host's first team is set up: at first set-up, or when it is added to a computer started with no team; an ordinary update and later teams record none | registry keyframes for every composed entity; the `scan_completed` declaration that validates its tombstones | nothing: that set-up needs the scan before it starts a bot, so `PLANE_EMIT_ENABLED=0` in a fleet's `.env` tiers (the tier cascade, not `fleet.yaml env:`), or `PLANE_EMIT_DISABLED=1` in its own environment, makes it refuse before the scan records anything |
 | `claudlobby workstream` mutations | workstream construct and verb events | committed recording required; inspect an uncertain request before retrying |
 | `claudlobby/_runtime_scripts/briefing-trigger.sh` | briefing communications | `PLANE_EMIT_DISABLED=1` |
 | `claudlobby plane expire` (host timer) | a terminal `expired` on assignments overdue past the horizon — a Lane-B fact through normal ingest | `PLANE_EXPIRE_ENABLED` |
@@ -753,9 +745,8 @@ disagree on the same fleet. Details: `documentation/runbooks/plane-view.md`.
   changes, with `--json` returning one schema-1 result. `--verify` compares
   authored fleet configuration with the recorded Plane projection. Incomplete
   authored enumeration or drift is a conflict, never a match; even a match
-  does not prove that the reviewed plan was activated or is running. Review
-  authored changes with `config plan` and activate the reviewed plan with
-  `host activate`.
+  does not prove that the reviewed configuration was applied or is running.
+  Apply authored changes with `host update apply FULL_COMMIT`.
 - **The stdlib readers** (`claudlobby/_runtime_scripts/plane-readers.py`, `claudlobby/_runtime_scripts/plane-lookup.py`) — the
   plane answered from bash doors without paying the package import: the open
   list and the overdue set (SQL pinned byte-identical to
@@ -789,11 +780,12 @@ bookkeeping surface to reconcile.
    watchdog and the re-check have a clock.
 2. **The manager can end a row without a report.** `claudlobby --json task
    withdraw TASK_ID --reason "…" --request-id UUID` closes canonical work
-   (`cancelled`, terminal for every reader); a
-   re-dispatch with `--supersedes` retires it and opens the replacement.
+   (`cancelled`, terminal for every reader);
+   `task reassign TASK_ID --bot NAME --reason "…" --request-id UUID` closes
+   the current assignment (`reassigned`) and routes its successor.
 3. **The manager can ask you a question about a task** — `claudlobby --json task
    escalate TASK_ID --question "…" --request-id UUID` — and the work STAYS OPEN while you decide, and is EXEMPT from the
-   re-check timer below (item 5) once assigned: it is the human's to answer, not the
+   re-check timer below (item 5): it is the human's to answer, not the
    manager's to be nagged about (the M-B fold's F5). Queued work can be escalated too. Each recorded raise is paged
    to the fleet's Telegram chat exactly ONCE, by fleet-pulse, as
    `NEEDS YOU (<fleet>): task <id> escalated by <manager>: <question>`, keyed
@@ -802,7 +794,7 @@ bookkeeping surface to reconcile.
    fleets, so a single shared marker directory let one fleet's forget-loop
    erase another's markers and re-page its whole backlog). The page is keyed
    by the raise, not by a clock: it goes quiet when a later task act clears the raise
-   (progress, a report, a withdrawal, a supersede) and speaks again if the
+   (progress, a report, a withdrawal, a reassignment) and speaks again if the
    manager raises the row afresh. A nudge does not clear it.
 4. **You can poke open work** — `claudlobby --json task nudge TASK_ID
    --reason "why" --request-id UUID` records the nudge and asks the selected
@@ -811,10 +803,11 @@ bookkeeping surface to reconcile.
 5. **The clock pokes for you.** Where a fleet arms `task-recheck`, every 6h
    each manager gets ONE message listing their rows past deadline or older
    than 48h — id, title (clipped to ~80 chars, the fold's F6: the id already
-   carries the row's full identity), assignee, age, deadline, last progress,
-   and whether anyone nudged it — with the four verbs and their exact
-   commands, and is asked to report what it did per row. An escalated row is
-   never named (item 3); a "waiting on the human: N row(s)" footer names the
+   carries the row's full identity), assignment and worker (or queued,
+   unassigned) and any deadline — and is asked to read each with `task show`
+   and record a decision or progress. A person's assignment is due only on its
+   own deadline, never on age (#2011). An escalated row is
+   never named (item 3); an "N escalated and waiting on the human" footer gives the
    count where a digest is already going out for other reasons. A row already
    named inside the repeat window (24h) is skipped, and that skip is a PLANE
    READ: the ask itself is recorded per row, stamped
@@ -826,14 +819,11 @@ bookkeeping surface to reconcile.
    window; an uncertain attempt or missing readable receipt holds them for
    inspection rather than implying delivery. Replaying the same request UUID
    never sends again.
-6. **The same list by hand.** `claudlobby brief --bot <manager>` renders, under
-   its own `dispatched` heading, the rows the manager assigned that are still
-   open, with those facts, and prints the same four verbs once under that
-   heading — the fold's F2: this used to be described here as the bot's own
-   `open`/`overdue` rows (the ASSIGNEE's axis), which is a different question
-   and read empty for a manager holding no work of its own. A bot's own
-   open/overdue rows, if it also carries work as a worker, are the separate
-   `open`/`overdue` headings in the same brief.
+6. **The open work by hand.** `claudlobby brief --bot <manager>` lists under
+   `WORK` the fleet's open tasks (`fleet intake`; the text shows the oldest 10,
+   `--json` all of them), with each assignment's ID, due time and attention
+   status; a worker's brief lists only the tasks assigned to it. The section
+   names the `task show`, `assignment show` and `fleet inbox` commands.
 
 The re-check is deliberately a COMMUNICATION and never a task: an id'd
 re-check would open a row nobody closes, which is the defect the loop exists
@@ -855,16 +845,16 @@ unreachable plane refuses, never an empty answer.** The recorded
 `cutover_declared`, `legacy_write_retired` and `shadow_parity_*` rows on a
 host that lived through the transition stay registered so they still classify;
 nothing emits or reads them. The per-chunk design record is the CHANGELOG and
-the walk in `documentation/plans/2026-09-02-plane-cutover-f18-design-walk.md`.
+the walk in `documentation/plans/archive/2026-09-02-plane-cutover-f18-design-walk.md`.
 
 ## Operations
 
 **Switches — what is on, what is opt-in, how to turn a door off.** Since the
-defaults flip (chunk N) **every plane door ships ON**, under the estate rule: a
+defaults flip (chunk N) **every recording and reading plane door ships ON** (the private `plane-owner` server apart), under the estate rule: a
 job or door is on by default unless it deletes data, spends money, mutates
 operator source, or sends outbound to people at scale. Nothing a plane door
-does is any of those — it records, it reads, and its one DELETE is family-scoped
-metric-sample retention.
+does is any of those — it records, it reads, and the one DELETE that ships on is
+family-scoped metric-sample retention.
 
 <!-- BEGIN GENERATED: switches -->
 <!-- Generated from claudlobby/switches.py — do not hand-edit. Regenerate: claudlobby host doctor --switches --markdown -->
@@ -872,7 +862,7 @@ metric-sample retention.
 | Switch | Ships | Scope | Carrier | Flip it with |
 |---|---|---|---|---|
 | `manager-checkin` | **off** — model spend — one manager turn per idle beat — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA |
-| `plane-owner` | **off** — private write-capable endpoint can spend model budget and mutate operator configuration | host service | system.yaml enroll | host.jobs.plane-owner.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge) (plus origin, tailscale and optional socket/workspace origins), then host update apply FULL_COMMIT_SHA |
+| `plane-owner` | **off** — private write-capable endpoint can spend model budget and mutate operator configuration | host service | system.yaml enroll | host.jobs.plane-owner.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge) (plus tailscale and optional origin, socket and workspace origins), then host update apply FULL_COMMIT_SHA |
 | `plane-prune-system-events` | **off** — deletes data — and unlike the sample lane beside it, this one could delete a RECORD rather than a sample, which is why it is an allowlist: a wrongly-pruned type breaks selfstart-snapshot.sh's boot gate, which fails closed on an unreachable receipt read but reads an ABSENT receipt as a certain no-receipt | door | host/root .env | PLANE_PRUNE_SYSTEM_EVENTS_ENABLED=1 in the host or root .env |
 | `plane-daemon` | **on** | host service | system.yaml enroll | host.jobs.plane-daemon.enroll: false in this host's override, ~/.config/claudlobby/system.yaml; removing an existing native consumer is currently refused by Git update |
 | `plane-expire` | **on** | host job | host/root .env | PLANE_EXPIRE_ENABLED=0 in the host or root .env |
@@ -886,9 +876,11 @@ metric-sample retention.
 
 <!-- END GENERATED: switches -->
 
-Every plane door itself still ships on; the one opt-in row above is a
-spending job that merely reports through the plane, not a plane door
-declining to record. `claudlobby plane doctor` prints this table
+Every plane door that records or reads still ships on, apart from the private
+`plane-owner` server. The opt-in rows above are
+not such doors declining to record: `manager-checkin` is a spending job that
+merely reports through the plane, `plane-owner` is the private owner server, and
+`plane-prune-system-events` deletes rows. `claudlobby plane doctor` prints this table
 with each row's live state and the tier that set it — for the fleet it was
 given; without a `--fleet` the fleet-scoped rows read `unknown` and say so
 rather than reporting a scope nobody read. `claudlobby host doctor --switches`
@@ -916,13 +908,15 @@ is the one definition of what a flag value means; the registry of switches is
 `claudlobby/switches.py`, and every surface above derives from it.
 
 **Migrations** — `claudlobby/plane/migrations/NNNN_*.sql`, `user_version`-gated
-(`migrations.py`); `migration apply` owns initialization and schema changes.
+(`migrations.py`). The managed set-up initializes a new database; a Git update
+refuses a target that needs a different SQL schema, and no public command
+migrates an existing one (`update_operation.py`).
 The daemon, normal writers and Plane diagnostics require a prepared schema;
 they do not migrate as a side effect. The early migration history is:
 0001 kernel · 0002 task-status index · 0003/0004
 the fleet room · 0005 FTS · 0006 the registry lane · 0007 `assignments(source_ref)`
 (the legacy join) · 0008 `events(actor_uid, occurred_at)` (progress grace, the
-resolver's guard) · 0009 `events(fleet_uid, occurred_at) WHERE kind='system'` (Phase B: the fleet-events readers and the escalation window) · 0010 the task vocabulary widened for `escalated` and `nudged` (chunk M-A). A newer db refuses older code (rc 4), never downgrades — and a refusing *daemon* exits so its supervisor relaunches it on the current install (#1485, the write-spine section above). **0010 is the estate's first table REBUILD** — SQLite cannot ALTER a CHECK, so widening the task-event list means the documented 12-step copy of `events`, paid by explicit migration before activating the upgraded writers (it needs the table's size again in free space while it runs — and on a WAL database that means the WAL's copy TOO: an 80 MB plane whose `events` is 67 MB needs ~67 MB of WAL on top of the new table's ~67 MB, so a host at 90% full passes the naive check and fails the real one). It also holds the write lock for SECONDS rather than the milliseconds every earlier migration took, which is long enough for a second migrator's `BEGIN IMMEDIATE` to exceed `busy_timeout` and raise on a benign race — `migrate()` therefore re-reads `user_version` after WAITING for the write lock, so the loser no-ops on the winner's result. The O(1) alternative, a `PRAGMA writable_schema` edit of `sqlite_master`, corrupts the schema outright when the SQL is wrong, which is a worse failure than a slow start on the one database the estate keeps its history in.
+resolver's guard) · 0009 `events(fleet_uid, occurred_at) WHERE kind='system'` (Phase B: the fleet-events readers and the escalation window) · 0010 the task vocabulary widened for `escalated` and `nudged` (chunk M-A). Later ones: 0011 the `received` transmission · 0012 `prune_watermarks` · 0013 a direct-reply index · 0014 overview event indexes. A newer db refuses older code (rc 4), never downgrades — and a refusing *daemon* exits so its supervisor relaunches it on the current install (#1485, the write-spine section above). **0010 is the estate's first table REBUILD** — SQLite cannot ALTER a CHECK, so widening the task-event list means the documented 12-step copy of `events`, paid by explicit migration before activating the upgraded writers (it needs the table's size again in free space while it runs — and on a WAL database that means the WAL's copy TOO: an 80 MB plane whose `events` is 67 MB needs ~67 MB of WAL on top of the new table's ~67 MB, so a host at 90% full passes the naive check and fails the real one). It also holds the write lock for SECONDS rather than the milliseconds every earlier migration took, which is long enough for a second migrator's `BEGIN IMMEDIATE` to exceed `busy_timeout` and raise on a benign race — `migrate()` therefore re-reads `user_version` after WAITING for the write lock, so the loser no-ops on the winner's result. The O(1) alternative, a `PRAGMA writable_schema` edit of `sqlite_master`, corrupts the schema outright when the SQL is wrong, which is a worse failure than a slow start on the one database the estate keeps its history in.
 
 **Retention** — `plane prune` ages `metric_samples` past 30 days by
 `ingested_at` (the incident-join window). The separately armed system-event
@@ -935,7 +929,7 @@ sweep (7-day horizon), idempotent by construction.
 unopenable db, a fleet the plane has never seen, or a plane that holds no bot
 of the fleet is REFUSED with a reason on stderr and a nonzero rc; an existing
 source with zero rows is an answer. The refusal never rides stdout, because
-`report-back.sh` and `fleet-pulse.sh` parse it.
+shell doors such as `fleet-pulse.sh` parse it.
 
 ### Explicit owner task nudges (internal adapter)
 
@@ -970,7 +964,7 @@ or an outcome-bearing command failure. Revocation prevents subsequent admission;
 an already admitted action may finish. It grants no provenance override, arbitrary
 bot recipient, reply, restart, permission decision or uncertain retry.
 
-`commands/task_write.py:nudge_bound_task` is shared by this adapter and the CLI.
+`application_tasks.py:nudge_bound_task` is shared by this adapter and the CLI.
 `task_operations.nudge` checks the optional expected assignment under its task
 lock and binds it into request semantics. Omission preserves the CLI's existing
 current-assignment behavior; it differs from explicit null. Canonical source
@@ -1042,7 +1036,7 @@ it cannot recall an already executing effect. Feedback grant changes do not
 change message/nudge grants or their pending receipt authority.
 
 `task_operations.feedback` commits the one linked fact before
-`commands/task_write.feedback_bound_task` invokes strict durable reservation and
+`application_tasks.feedback_bound_task` invokes strict durable reservation and
 native transport. No lock/prepare/recording/reservation failure authorizes a
 native effect. A commit followed by failed outcome persistence remains committed
 but has no notification from that invocation. Post-native persistence loss stays
@@ -1073,12 +1067,12 @@ do not change existing ordinary-message, nudge or assignment CLI behavior.
 
 ### Grant-bound owner browser messages
 
-The trusted direct-host owner browser transport exposes three same-origin POST
-doors under `/api/owner/actions/`: `context` accepts exactly `{room}`; `send`
+The connected action routes under `/api/owner/connected/actions/` carry messages
+through three POSTs: `context` accepts exactly `{room}`; `send`
 accepts exactly ActionState metadata (`scope`, `kind`, `target`, `request_id`,
 `submitted_at`) plus `body`; `receipt` accepts that metadata without a body.
-These doors retain the exact Host/Origin, browser intent, trusted principal and
-secure session-cookie boundaries. JSON is size/time bounded; duplicate and
+[Connected action admission](#connected-action-admission) says who may call them.
+JSON is size/time bounded; duplicate and
 unknown fields are refused. They never register identities or author grants.
 
 Context version 1 names the selected fleet alias in `room` and `scope.fleet`,
@@ -1088,7 +1082,7 @@ recomputes frozen host/fleet/actor bindings and the current local message grant
 for every request. Opaque workspace/viewer hashes
 are comparison fences, not secret capabilities; viewer binds principal, owner
 revision, frozen fleet UID, human actor and durable message-grant generation,
-and survives session-cookie rotation. Revoke/reallow creates a new viewer scope
+and survives session renewal. Revoke/reallow creates a new viewer scope
 even for the same actor; old contexts, sends, receipts and held responses are refused.
 Submitted scope is compared to this recomputed context. Only ordinary messages
 with `task_id: null`, canonical UUIDs and nonempty bodies up to 2,000 characters
@@ -1109,7 +1103,7 @@ bytes and the ordinary `chat` kind; old UUID proof cannot confirm different text
 Every other result,
 including missing retained UUID history and exceptions after a possible effect,
 is `unknown`, never safe rejection or permission to resend. Responses contain
-metadata only and use `Cache-Control: no-store, private`. Direct-host HTTPS,
+metadata only and use `Cache-Control: private, no-store`. External HTTPS,
 trusted ingress and native receiver validation remain separate rollout gates.
 
 
@@ -1166,8 +1160,8 @@ than reporting a clean stop; its owned socket is still cleaned up.
 
 ### Independently granted owner browser task nudges
 
-The owner transport also supports a separate version-2 nudge capability through
-`POST /api/owner/actions/context` with exactly `{room, kind: "nudge"}`. It reads
+The same routes also support a separate version-2 nudge capability through
+`POST /api/owner/connected/actions/context` with exactly `{room, kind: "nudge"}`. It reads
 only the explicit local nudge grant, advertises one configured manager recipient
 with `lead: true`, `actions: ["nudge"]`, and the validated current `release_id`.
 Its viewer hash has a fixed `task.nudge` namespace and binds the principal,
@@ -1176,8 +1170,9 @@ Ordinary-message version-1 requests and viewer-hash inputs are unchanged; its
 response marks the same manager as lead. Revoking either action grant does not
 change the other capability.
 A read session alone grants neither action; no HTTP path registers an actor or
-authors a grant. Feedback has its own capability below; replies and permission
-decisions remain unsupported.
+authors a grant. Feedback has its own capability below; replies remain
+unsupported, and both carriers refuse permission decisions
+([where a permission is answered](task-permissions.md#where-a-permission-is-answered)).
 
 Nudge metadata has exactly `version: 2`, `kind: "nudge"`, canonical
 `request_id`, `scope`, `submitted_at`, `semantic_sha256`, and `target` containing
@@ -1187,7 +1182,7 @@ is refused. The recipient is always the selected manager UID. The timestamp
 requires an offset and remains browser display metadata, not acceptance time.
 The reason is nonempty UTF-8 text of at most 2,000 characters.
 
-The additive `POST /api/owner/actions/prepare` accepts that metadata without
+The additive `POST /api/owner/connected/actions/prepare` accepts that metadata without
 `semantic_sha256`, plus `body`. It validates the exact grant-bound scope and
 selected release/manager, and reads the resolved open task and assignment
 through the canonical task reducer. Source admission and task reading share one
@@ -1219,7 +1214,7 @@ human sender and manager destination. Delivery means the nudge was received,
 not that the manager acted or the task completed.
 
 Context, prepare, send and receipt share the existing ceiling of eight active
-plus queued action workers, bounded strict JSON/body reads, same-origin browser
+plus queued action workers, bounded strict JSON/body reads, browser
 intent and trusted principal/session boundaries. Workers survive HTTP waiter
 cancellation and keep their slot until they actually finish. Metadata responses
 are private and no-store. Final response admission uses the independent nudge
@@ -1296,8 +1291,10 @@ of 400, with the existing short-label helper. Current attention questions use
 the full selected canonical snapshot and shared attention queries in the same
 read transaction, so later nudges and display caps cannot hide an unanswered raise.
 Presentation keeps the latest 500 task events, 100 assignments and 100 events per
-assignment, plus up to 100 issues/display IDs. Each bounded collection discloses
-its total, shown count and truncation. Lifecycle is reduced from the complete
+assignment, plus up to 100 issues/display IDs. Each of these bounded collections
+discloses its total, shown count and truncation. The latest 8 linked reports
+(`report_threads`) disclose only their limit and whether they were truncated
+(`reports_window`), and are left out when they would not fit the size limit. Lifecycle is reduced from the complete
 selected canonical history before presentation limits; a window is never used
 to certify task state. Bodies are not silently shortened: a detail payload above
 2 MiB is unavailable with the canonical `task show` remedy. These are response
@@ -1309,32 +1306,25 @@ does not imply review. A refusal or a mismatched ID never falls back to an older
 private answer. This read enables no task action or grant.
 
 
-### Authenticated direct-owner read profile
+### Read profile
 
-An authenticated
-`GET /api/owner/status` and successful explicit `login`/`renew` return
+`GET /api/owner/connected/status` and a successful `issue` or `renew` return
 `read_profile: {version: 1, profile: "direct-owner-read-v1", host_uid: "host_<32 lowercase hex>"}`.
-Only these three fields are admitted. The profile promises the existing
-same-origin Plane read envelopes and SSE with current direct-owner sessions;
-it grants no message, nudge or feedback action. It makes no website workspace,
-setup, cross-origin, multi-host or browser-permission claim. Before authentication,
-status remains lifecycle-only (`needs_pairing` or `sign_in_required`).
+Only these three fields are admitted. The profile promises the Plane read envelopes
+and SSE under `/api/owner/connected/read/` with the current session;
+it grants no message, nudge or feedback action, and makes no setup, multi-host or
+browser-permission claim. A read-only owner needs no action grant to obtain it.
+[Connected read sessions](owner-connected-read.md) describes the whole answer.
 
-Login/renew first admit the paired principal, existing session when required,
-and canonical source before creating or rotating a session. A pre-existing source
-outage preserves the old cookie and creates no hidden replacement session.
-The server admits the current session and canonical local source before creating
-this metadata and again before response publication, including any new cookie.
-An unavailable source yields 503; denied source/session yields 403 without the
-profile or new cookie. This contract does not change admission of existing task
-snapshots. A read-only owner needs no action grant to obtain the read profile.
+The server admits the source before it changes a session and again, with the session,
+before it answers. An unavailable source yields 503 and a denied source or session
+403, both without the profile or a new token; a source that was already out leaves the
+old token as it was.
 
 A client checks the profile on status, renewal and after a refused action, and pins
 the first admitted host UID for its whole life. Missing, malformed, extra-field or
 unsupported profiles stop its reads, streams and actions; a different host needs a
-new connection. It never signs in by itself or repeats a change. A lifecycle-only
-older server is deliberately incompatible, rather than treated as the same read
-contract.
+new connection. It never signs in by itself or repeats a change.
 
 ### Connected session continuity
 
@@ -1343,8 +1333,10 @@ read-only one). Owner sessions rotate on the host through the existing endpoint;
 read-only session is replaced with a fresh website statement. When to renew or
 reconnect is the website client's decision, within these limits:
 
-- Only an unexpired session renews. Each reconnect is a fresh challenge and website
-  statement, never a replay.
+- Only an unexpired session renews, and only for 30 days from its sign-in. Each
+  reconnect is a fresh challenge and website statement, never a replay.
+- A refused renewal alone does not show that the person is refused. The client may
+  keep using the session until it ends, and can make a fresh connection at any time.
 - Renewal rotates the credential, so it waits for an action, a setup call or a
   Claude sign-in that is still using the old one; its answer would be lost.
 - A renewal whose answer was lost may have rotated the credential away. A computer
@@ -1360,7 +1352,7 @@ session still holds and only that read failed. No change is retried.
 
 ### Connected action admission
 
-The opt-in connected factory exposes finite POST context/prepare/send/receipt at `/api/owner/connected/actions/`. It reuses the canonical OwnerActions engines and existing message, nudge and feedback adapters. Exact trusted Host/operational Origin, bearer-only credentials (no cookies), a fresh current native owner and admitted source are required. The current connected session/full workspace binding and the specific local fleet grant are admitted together in one owner-authority read snapshot; every context, effect, inspection and closing response rechecks them. Direct cookie authorizers remain direct-only. Connected context hashes include the full binding revision/generation and remain stable across session renewal; direct context bytes stay unchanged. Grants are principal/fleet-specific, not workspace-specific. A locally approved workspace alone grants no action; existing explicit allow-messages/allow-nudges/allow-feedback capabilities can be used by that owner's direct access or explicitly bound connected workspace. Browser requests never register actors or grant capabilities.
+The opt-in connected factory exposes finite POST context/prepare/send/receipt at `/api/owner/connected/actions/`. It reuses the canonical OwnerActions engines and existing message, nudge and feedback adapters. Exact trusted Host/operational Origin, bearer-only credentials (no cookies), a fresh current native owner and admitted source are required. The current connected session/full workspace binding and the specific local fleet grant are admitted together in one owner-authority read snapshot; every context, effect, inspection and closing response rechecks them. Context hashes include the full binding revision/generation and remain stable across session renewal. Grants are principal/fleet-specific, not workspace-specific. A locally approved workspace alone grants no action; existing explicit allow-messages/allow-nudges/allow-feedback capabilities can be used by that owner's explicitly bound connected workspace. Browser requests never register actors or grant capabilities.
 
 All three kinds share a separate eight active-plus-queued action ceiling, strict duplicate-rejecting 32KiB/5s JSON, 45s send and 15s other response budgets. Pool wait consumes the budget; a queued local invocation cannot start after its deadline. Already-started canonical work stays owned and counted through timeout/disconnect and is drained at app shutdown. A lost response preserves an unknown original UUID; receipt lookup is pure and never resends. Only a proven refusal before adapter invocation may mark this fresh submission not_started. Closing denial after an effect must not claim it never happened. Recorded means canonical committed facts, with delivery still unconfirmed; delivered additionally requires exact receiver-integrity proof. Message records ordinary chat to a declared bot with no task/reply/decision grant; nudge records the task-request/communication pair for selected open work; feedback records one linked comment, including terminal work, without task lifecycle or approval semantics. Retained task receipt assignment/release/digest stay frozen.
 

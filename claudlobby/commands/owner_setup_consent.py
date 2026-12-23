@@ -62,16 +62,18 @@ def admitted_update(installation, receipt_revision, revision, named):
     ``named`` is the computer run's ``update_record``: the request id and target
     the client read. Admitted only when that is the record on disk, the record
     is ``done`` as strictly as today's finish tuple reads one (health errors an
-    empty table, out of maintenance, configuration committed, no stage error),
+    empty table, out of maintenance, configuration committed, no stage error)
+    or a refused mission or project change that replaced such a record at the
+    same revision and changed nothing (``settled_update``),
     it ends at ``revision``, and the receipt's revision is an ancestor of
     ``revision``. Anything else refuses. Reads only.
     """
-    from ..git_update import UpdateError, _git, healthy_done, read_update
+    from ..git_update import UpdateError, _git, read_update, settled_update
     try:
         record = read_update(installation)
         if (type(named) is not list or record is None
                 or [record.get("request_id"), record.get("target")] != named
-                or not healthy_done(record)
+                or not settled_update(record)
                 or record["target"] != revision):
             raise ValueError()
         if _git(installation, "merge-base", "--is-ancestor", receipt_revision, revision, check=False).returncode:
@@ -95,8 +97,8 @@ def own_update(installation):
 class FixedOwnerProfile:
     """One account-database profile; a preparation receipt never licenses repair."""
     def __init__(self, paths, request, *, updated_source=False, computer=False):
-        """``updated_source`` admits the one-operation SSH API or connector management.
-        These carry no finish tuple, and the installed revision is compared exactly.
+        """``updated_source`` admits the one-operation SSH API.
+        It carries no finish tuple, and the installed revision is compared exactly.
 
         ``computer`` is the computer run. It carries no finish tuple. At the
         receipt's revision it is admitted as today's guide is; at a later
@@ -339,7 +341,7 @@ class FixedOwnerProfile:
         if self.runtime is not None:
             # No fixed Mac daemon/Unix Serve principal profile is admitted yet.
             raise StdioRefused("native_ingress_prerequisite_missing")
-        from ..plane.owner_ingress import ServePrincipalVerifier
+        from ..plane.owner_ingress import ServePrincipalVerifier, own_origin
         async def inspect():
             verifier = ServePrincipalVerifier(tailscale_binary=Path("/usr/bin/tailscale"))
             async def read():
@@ -348,16 +350,10 @@ class FixedOwnerProfile:
                 await verifier._realm()
                 return value
             return await asyncio.wait_for(read(), 15)
-        value = asyncio.run(inspect())
-        own = value.get("Self", {})
-        if not isinstance(own, dict):
+        origin = own_origin(asyncio.run(inspect()))
+        if origin is None:
             raise StdioRefused("native_ingress_prerequisite_missing")
-        dns = own.get("DNSName")
-        if (value.get("BackendState") != "Running" or own.get("Online") is not True
-                or own.get("Expired", False) is not False or not isinstance(dns, str)
-                or re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.ts\.net\.", dns) is None):
-            raise StdioRefused("native_ingress_prerequisite_missing")
-        return "https://" + dns[:-1]
+        return origin
 
 
 def workspace_card_scope(proposal):

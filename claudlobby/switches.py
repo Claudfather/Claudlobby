@@ -344,7 +344,7 @@ SWITCHES: tuple[Switch, ...] = (
         polarity=OPT_IN,
         carrier=ENROLL_HOST,
         job="plane-owner",
-        config_extra="origin, tailscale and optional socket/workspace origins",
+        config_extra="tailscale and optional origin, socket and workspace origins",
         requires_extra="plane-ui",
         plane=True,
         why_opt_in="private write-capable endpoint can spend model budget and mutate operator configuration",
@@ -486,8 +486,8 @@ SWITCHES: tuple[Switch, ...] = (
                    "half of the check (is the package pinned?) is unconditional "
                    "and needs no flag",
         what="ask the real package manager whether each MCP fragment's declared "
-             "package resolves, by running the EXACT argv the fragment would "
-             "run — a missing one is a DEAD server that reports nothing (#1058)",
+             "package resolves, by downloading it — a missing one is a DEAD "
+             "server that reports nothing (#1058)",
     ),
     Switch(
         key="vault-sync",
@@ -645,7 +645,7 @@ SWITCHES: tuple[Switch, ...] = (
                    "manifest default through Git update",
         what="compose the Layer 0b deny rules (#1665): other bots' transcripts "
              "and Telegram dirs, the shared history, credential and account "
-             "config, every .env tier, and Edit on the install's code and the "
+             "config, every .env tier and key file, and Edit on the install's code and the "
              "shared settings — a guard on Claude's own tools against "
              "ACCIDENTAL reads, not a boundary a process running as the same "
              "user respects",

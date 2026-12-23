@@ -15,7 +15,7 @@ from ..operation_context import (bind_task_context, OperationContextError,
 from ..message_payload import MessageBody
 from ..phase_timing import phase
 from ..request_receipts import ReceiptConflict, semantic_digest
-from .owner_action_authorization import action_authorization, scope_binding, scope_inputs
+from .owner_action_authorization import action_authorization
 from .owner_access import ACTION_DENIALS, AccessDenied, AccessPending, AccessUnavailable, VerifiedReader
 from .owner_messages import OwnerMessages
 from .owner_action_binding import check_owner_binding
@@ -57,22 +57,16 @@ class ActionNotStarted(Exception):
 
 
 class OwnerActions:
-    def __init__(self, root: Path, *, package=None, authorization=None):
+    def __init__(self, root: Path, *, package=None, authorization):
         paths = resolve_paths(root=root, package=package)
         self.root, self.package = paths.root, paths.package
         self.authorization = action_authorization(self.root, authorization)
         from .owner_nudge_actions import OwnerNudgeActions
         from .owner_feedback_actions import OwnerFeedbackActions
-        from .owner_permission_actions import OwnerPermissionActions
-        from .owner_mission import OwnerMission
         self.nudges = OwnerNudgeActions(self.root, package=self.package, authorization=self.authorization)
         self.feedback = OwnerFeedbackActions(self.root, package=self.package, authorization=self.authorization)
-        self.permissions = OwnerPermissionActions(self.root, package=self.package, authorization=self.authorization)
-        self.mission = OwnerMission(self)
 
     def dispatch(self, operation, reader, payload):
-        if operation in self.mission.actions:
-            return self.mission.perform(operation, reader, payload)
         if operation == "context":
             return self.context(reader, payload)
         if operation == "prepare":
@@ -84,8 +78,6 @@ class OwnerActions:
             return self.nudges
         if kind == "feedback":
             return self.feedback
-        if kind == "permission":
-            return self.permissions
         raise AccessDenied("unsupported_owner_action")
 
     def _context(self, reader: VerifiedReader, room: str):
@@ -115,11 +107,11 @@ class OwnerActions:
                       for name, actor in sorted(ctx.bots.items())]
         if not 1 <= len(recipients) <= 100:
             raise AccessUnavailable("owner actions unavailable")
-        binding = scope_binding(access, reader, host)
-        scope = {"workspace": _opaque(scope_inputs([str(self.root), host], binding)), "host": host,
-            "fleet": room, "viewer": _opaque(scope_inputs([grant.fleet_uid, reader.principal.namespace,
+        binding = access.scope_binding(reader, host)
+        scope = {"workspace": _opaque([str(self.root), host, binding]), "host": host,
+            "fleet": room, "viewer": _opaque([grant.fleet_uid, reader.principal.namespace,
                 reader.principal.subject, grant.owner.revision, grant.generation,
-                grant.actor_uid, grant.actor_alias], binding))}
+                grant.actor_uid, grant.actor_alias, binding])}
         return {"version": 1, "room": room, "scope": scope, "simulation": False,
                 "recipients": recipients, "actions": ["message"],
                 # Display identity, admitted above with the exact message grant.
@@ -160,8 +152,6 @@ class OwnerActions:
         return self._task_action(payload.get("kind")).prepare(reader, payload)
 
     def admit_response(self, action, reader, result):
-        if action in self.mission.actions:
-            return self.mission.admit_response(reader, result)
         if result.get("version") == 2:
             # Context has one declared capability; operations retain its kind.
             if action == "context":
@@ -210,16 +200,15 @@ class OwnerActions:
             recipient_uid=payload["target"]["recipient"], request_id=payload["request_id"],
             expected_grant=grant)
         # The connected session that sent it, from the binding its scope was
-        # checked against; a direct session records nothing.
-        provenance = None if binding is None else {
-            "carrier": "connected", "account": binding["binding"]["subject"],
-            "binding_revision": binding["binding"]["revision"]}
+        # checked against.
+        provenance = {"carrier": "connected", "account": binding["binding"]["subject"],
+                      "binding_revision": binding["binding"]["revision"]}
         if action == "send":
             self._recheck(reader, context, grant)
         return fields, context, grant, adapter, options, provenance
 
     def operation(self, action, reader, payload):
-        if type(payload) is dict and payload.get("kind") in ("nudge", "feedback", "permission"):
+        if type(payload) is dict and payload.get("kind") in ("nudge", "feedback"):
             return self._task_action(payload["kind"]).operation(action, reader, payload)
         try:
             with phase("checks"):

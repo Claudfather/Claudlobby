@@ -2,7 +2,7 @@
 
 A workspace binding records the paired Tailscale owner's approval for one
 workspace on this host. The connected read service checks the binding when
-issuing a session and serving reads. Direct owner access and fleet action
+issuing a session and serving reads. The pairing and the fleet action
 grants have their own lifecycles. [Connected read sessions](owner-connected-read.md)
 
 A local operator uses an explicit data root, outside generated bot/fleet/timer
@@ -30,16 +30,33 @@ challenge, never from an unverified token. After pure assertion verification,
 `stage(attestation, principal)` freezes the exact metadata, including assertion
 identity and expiry. A dataclass constructor is not authentication: this internal
 door must receive verified evidence, not browser-supplied JSON. No JWT is stored;
-the nonce is stored only as a digest. At most 32 pending challenges are retained.
+the nonce is stored only as a digest. At most 32 pending challenges are retained:
+when all are taken, a new one replaces the oldest, and one waiting for the local
+confirmation goes last.
 
-Confirmation accepts the code with hidden terminal input, displays the exact
-host, native principal, owner revision, issuer, stable application user UUID,
-workspace UUID, operational origin and UTC expiry, plus the retained previous
-binding state, revision and generation, then requires BIND-WORKSPACE.
+A page and the terminal name a request by eight digits. Both work them out from
+the request's digest, so nothing more is stored: the first 64 bits of SHA-256 over
+`claudlobby workspace link code v1`, a newline and the digest in lowercase hex,
+modulo 10^8, with leading zeros. `tests/fixtures/workspace_link_codes.json` holds
+examples, and the website keeps a copy. The digits choose a request and approve
+nothing, so they are typed in the open. A code that no waiting request has, that
+two have, or whose request has no verified statement or has run out, is refused.
+
+`confirm-workspace` takes three codes at most, and never shows one that is
+waiting. If a request runs out while its details are read, that was one of the
+three, and it asks for the code the page shows then. With a link already active it
+stops before it asks. Guided setup takes its own request's nonce through hidden
+input instead.
+
+Before the code it displays the exact host, native principal and owner revision.
+After it come the issuer, stable application user UUID, workspace UUID, operational
+origin and UTC expiry, plus the retained previous binding state, revision and
+generation. Then it requires BIND-WORKSPACE. Every such word counts only when typed
+after its question: what was typed or pasted ahead is dropped.
 It compares the complete immutable preview, including the previous binding
 snapshot, again under the existing authority write transaction. It checks the
-final write timestamp against the challenge/proposal validity interval without
-verifier leeway, then atomically consumes
+final write timestamp against the challenge/proposal validity interval, whose end
+has no leeway, then atomically consumes
 all outstanding workspace nonces and creates a fresh binding generation/revision.
 A competing confirmation, changed owner/binding, clock rollback, expiry, altered
 proposal or storage failure cannot partially approve or silently retarget it.
@@ -59,8 +76,8 @@ Pending proposals still refuse time before their creation or at/after expiry.
 Re-pairing cannot revive a stale binding;
 a current native owner must explicitly revoke it before approving a replacement.
 Revocation requires REVOKE-WORKSPACE, changes only this binding revision and clears
-pending workspace proposals. Reapproval creates a new generation. Direct owner
-sessions, action grants and running fleets are unaffected.
+pending workspace proposals. Reapproval creates a new generation. The pairing,
+action grants and running fleets are unaffected.
 
 Removing the saved computer from the website removes its entry from the
 workspace list. An existing connected session can still read the host.
@@ -72,10 +89,10 @@ above. [Connected reads and revocation](owner-connected-read.md#canonical-reads-
 
 The foreground owner server accepts `--workspace-issuer` and
 `--workspace-origin` together as exact fixed HTTPS origins. Its bootstrap
-routes accept POST and OPTIONS at `/api/owner/workspace/challenge` and
-`/api/owner/workspace/stage`. Startup checks the optional schema and dependencies
-without initializing them or fetching keys. Direct lifecycle, cookies, reads
-and actions keep their original Origin boundary. No ambient configuration is used.
+routes accept POST and OPTIONS at `/api/owner/workspace/challenge`,
+`/api/owner/workspace/stage` and `/api/owner/workspace/link`. Startup checks the
+optional schema and dependencies
+without initializing them or fetching keys. No ambient configuration is used.
 
 The operational caller omits host credentials; these routes reject Cookie and
 Authorization and require exact configured operational Origin, host, JSON and
@@ -99,6 +116,15 @@ proposal: inspect locally rather than automatically replaying. Closing admission
 uses fresh native identity and exact challenge/proposal in one read transaction,
 including expiry/owner/binding/installation; it never confirms or renews.
 
+A page that shows a code asks at `/link` whether it was approved. It sends exactly
+its own `{subject,workspace_id}`, both canonical UUIDs, and gets
+`{version,state,issuer,host_uid}`: `linked` for exactly that account and workspace, the
+issuer it names and this page, under the current pairing; `other_link` when another link, or
+one from an earlier pairing, is in the way, without saying whose; or `not_linked`.
+It is a read. It opens no session and works before any link exists, which the
+connected routes do not. Workspace storage must be prepared, as for the other two:
+without it the answer is `unavailable`.
+
 One fixed issuer `/api/auth/jwks` is fetched without credentials, redirects or
 ambient proxies, with verified TLS, three-second inactivity and eight-second
 TOTAL bounds including lock wait/body/key validation. Raw identity-encoded JSON
@@ -116,28 +142,30 @@ and stages it directly on the selected host. Local owner approval precedes
 session issuance. Browser local-network consent and native Tailscale ingress
 require a check on a real device. [First-use workspace approval](owner-connected-read.md#first-use-workspace-approval)
 
-## Reading through a workspace connector
+## One way for a browser to reach this computer
 
-On a paired host with an approved website workspace and a bound recorder, the
-owner can grant a tagged Tailscale node access to Rooms and Tasks. In the host
-terminal, run the command below and confirm the displayed node, account and
-workspace.
+Each browser signs in to Tailscale itself and talks to this computer's private
+service. No other computer reads on its behalf: there is no published entry, and
+no workspace member on the network that a computer could approve.
+
+A computer set up with an earlier version may still hold a workspace connector
+approval in its owner database. No request reads it, and it adds nothing to an
+owner or browser session. To see it and remove it, with any credential stored
+beside it, run this in a terminal on the computer:
 
 ```sh
-claudlobby --root DATA_ROOT host owner allow-workspace-connector --node-id STABLE_NODE_ID
+claudlobby --root DATA_ROOT host owner revoke-workspace-connector
 ```
 
-The host checks the peer's stable node ID through Tailscale WhoIs on its private
-Serve connection. Each read session also requires fresh signed proof for the
-account and workspace on the current binding. To extend a read session, the
-client supplies its current token as `replace_token` with the next signed
-assertion. The host retires that token as it issues the replacement. Other
-tabs retain their sessions. A grant on one host applies only to that host.
+The command shows the approved node and asks before it removes anything.
 
-Run `claudlobby --root DATA_ROOT host owner revoke-workspace-connector` to
-end connector access, including outstanding credentials. Replacing the node
-also retires its previous credentials. Sending messages, changing the team and
-managing the host still require the existing human access paths.
+A Linux computer that tried the published read entry may also still have its two
+system services. The entry can no longer start, so stop both with an account
+that can administer the computer:
+
+```sh
+sudo systemctl disable --now claudlobby-workspace-read-entry.service claudlobby-workspace-connector.service
+```
 
 ## Before the first team
 
@@ -194,12 +222,26 @@ replaced by that step; any other route on port 443 is refused as before. The
 owner service itself is unchanged.
 
 If System tools stopped after writing one unit file, the next System tools
-proposal reads the relay as `partial` and writes only the missing file. If the
+proposal reads the relay as `partial` and writes only the missing file. A file
+is written under a temporary `.claudlobby-*` name and then linked to its own
+name. If System tools stopped between the two, the file has a second name. The
+next proposal also reads that as `partial`; once it is approved, the run removes
+the temporary name and keeps the file. If the
 files were written but never loaded, the next run reloads the manager before it
 enables the socket. A unit file that is not exactly the one System tools writes
-is never completed or replaced (`relay_custom`). After the reload and before
-enabling the socket, System tools checks the units as the manager loaded them,
-so a drop-in or another fragment is never started.
+is never completed or replaced (`relay_custom`).
+
+Activation runs in this order: reload, check the units as the manager loaded
+them, enable the socket without starting it (`enable --no-reload`), reload
+again, check again, then `start`. Enabling a unit makes systemd report every
+unit as needing a reload until the next one, so the second reload is what lets
+the second check pass. `start` never reloads, so what starts is what the second
+check saw; the running relay is then checked once more. If enabling, the second
+reload or the second check fails, the run disables the socket again (`disable
+--no-reload`), so the next boot does not start what was not proved. If that
+fails too, the code is `relay_left_enabled`: the socket may still be enabled, so
+remove the relay by hand, as below. A run killed at that moment can also leave it
+enabled; the next System tools run checks it again.
 
 To remove the relay by hand: `systemctl disable --now
 claudlobby-owner-relay-<uid>.socket claudlobby-owner-relay-<uid>.service`,
@@ -213,9 +255,23 @@ exact route on the same account, node and profile records that observation in
 the earlier receipt (`reconciled`). The earlier request keeps its state and its
 unknown causality. Later requests are then not refused because of it, even
 after the route moves to the relay. A request whose route has never been
-observed still refuses (`prior_operation_uncertain`). A restart of the Tailscale
+observed still refuses (`prior_operation_uncertain`) until the computer
+restarts; nothing of the request can outlive that. A restart of the Tailscale
 daemon does not stop the earlier request's route from being recognised. Status
-reports the observation as `reconciled`.
+reports the observation as `reconciled`. The readiness probe's `uncertain` also
+leaves out a reconciled receipt. It cannot see a restart, so an earlier request
+that no longer blocks anything still reads as uncertain there until a later
+request observes its exact route, which may never happen. A System tools run
+stopped by hand also stays uncertain there.
+
+While System tools or an index refresh runs, its status may carry
+`last_activity_at`: when apt last changed a file it writes as it works. It is a
+time only, taken from file dates; package output is still discarded. A package's
+own script can be silent for long, so an old time does not prove a stuck
+install, and the field is absent when nothing is known. A run that had begun
+and was stopped by hand (`systemctl stop`) no longer holds back the next one by
+itself; packages it left half installed still do
+(`package_intervention_required`), and so does a half-made team account.
 
 First activation preserves only validated private owner authority files. It
 attests its newly initialized recorder with the existing source-binding owner
@@ -229,13 +285,3 @@ If ordinary owner authority was initialized after an interrupted bootstrap,
 inspect the recorder's identity and use
 `claudlobby --root DATA_ROOT host owner bind-source` before resuming the same
 activation. Resume never silently attests existing recorder data.
-
-### Separate read entry for an approved workspace
-
-The foreground command `claudlobby host owner serve-workspace-read-entry --config /absolute/entry.json --socket /absolute/entry.sock` starts the entry on a Unix socket in an existing owner-only directory. The approved TLS ingress must preserve the exact public Host. The entry runs on a separate tagged Tailscale node that the private computer has approved with `host owner allow-workspace-connector`. The private owner service verifies the actual tagged peer with native WhoIs.
-
-The owner-only JSON file uses mode `0600` and requires `issuer`, `subject`, `workspace_id`, `reference_id`, `revision`, `operational_origin`, `entry_origin`, `private_origin`, `host_uid`, and `binding_generation`. Set `private_origin` to the exact approved private Tailscale HTTPS origin and `binding_generation` to the current host binding. The entry verifies the signed website ticket against the saved reference and the website validates its current context when issuing the ticket. The host verifies its own binding before accepting a challenge or read.
-
-The exact Plane origin can preflight the canonical connected read routes. It presents its short-lived website ticket in `X-Claudlobby-Workspace-Access` and retains the host bearer in `Authorization` for routes that require a host session. The entry forwards challenge, issue, status, logout, and the canonical reads, including SSE. Session refresh uses a fresh website assertion with the existing `issue` replacement contract.
-
-When the read entry shares the owner's Linux computer, set the optional `connector_socket` in its private JSON configuration to the absolute LocalAPI socket of the separately approved, tagged daemon. Protect the socket's directory so only the intended local service identity and administrator can access it. The entry asks that daemon to dial the configured private host, then verifies the host's HTTPS certificate. A failed daemon dial stops the request.

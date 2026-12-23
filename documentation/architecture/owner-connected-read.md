@@ -5,7 +5,8 @@ approved host directly with an opaque credential held in browser memory. It does
 not proxy private data through the website or grant fleet actions. The website owns
 the client and every screen; this page says what the host answers and what the
 [browser side must do](#what-the-browser-side-must-do). Actual device/Serve/browser
-acceptance remains a separate gate. Direct-host Strict cookie access is unchanged.
+acceptance remains a separate gate. These sessions are the only way to read a
+computer's records from a browser.
 
 The host requires an existing native paired owner, effective active local
 workspace binding, matching canonical recorder source and fixed HTTPS issuer/
@@ -34,7 +35,7 @@ Under `/api/owner/connected/`:
 | POST challenge | JSON `{}`, no credential | 202 awaiting_session_assertion, version1, nonce, issuer, host_uid, operational_origin, binding_revision/generation, expires_at |
 | POST issue | exactly `{nonce,assertion}`, no credential | 200 ready plus token |
 | GET status | one Authorization: Bearer token | 200 ready without token |
-| POST renew | bearer and JSON `{}` | 200 ready plus replacement token, old token invalid |
+| POST renew | bearer and JSON `{}` | 200 ready plus replacement token, old token invalid; 403 once the session is 30 days past its sign-in |
 | POST logout | bearer and JSON `{}` | 200 version1 signed_out |
 | GET/HEAD read/<suffix> | bearer, canonical queries | unchanged canonical read envelope or SSE |
 
@@ -65,9 +66,8 @@ A120second host challenge retains nonce digest and complete immutable owner/
 binding snapshot. Atomic issue consumes it once and stores a900second session's
 SHA256 digest plus that snapshot. Token is32 random bytes/canonical43char
 base64url, returned only on successful issue/renew, never persisted cleartext.
-Both pending challenges and sessions cap32; stale/expired connected rows can
-be cleaned at issuance. Direct cookie tables remain purpose-separated, so
-neither token can authorize the other's credential door. A connected read
+At most 32 challenges wait; when all are taken, a new one replaces the oldest.
+Sessions cap at 32. Stale and expired connected rows can be cleaned at issuance. A connected read
 session grants no fleet action by itself; separate action doors require the
 existing explicit local grants.
 
@@ -81,11 +81,13 @@ authentication.
 ## Canonical reads and loss
 
 The read prefix maps once onto the SAME canonical view instance and sampler:
-summary,overview,fleets,channel,tasks,exact tasks/wi_ID,identities,inventory,org,
+summary,overview,fleets,channel,tasks,exact tasks/wi_ID,waiting,identities,inventory,org,
 utilization,equipment,search,grid,presence,trust,stream. No action, root, asset or
 arbitrary added route is exposed. Canonical query/window/ownership/source
 snapshot contracts remain authoritative, including detail beyond the board cap.
 Duplicate/unknown query keys refuse. GET/HEAD remain reads only.
+A `limit`, or `stream`'s `cursor` or `once`, that is empty or not a whole number,
+or `equipment` without `alias`, answers 422 with only `detail` and no `state`.
 
 Native principal verification and exact current owner, token time, binding
 revision/generation/full snapshot and host UID admission bracket private bodies.
@@ -104,7 +106,11 @@ streams have no idle timeout. Held denial prevents headers/private data; a
 denied started stream ends, while other partial responses remain incomplete.
 
 Renewal is host-local under a valid session, current native owner and current
-binding. It is not a recurring website lease. Fresh issuance always needs fresh
+binding, for 30 days from the sign-in. After that the host refuses it, and the
+session runs to its own end; a fresh sign-in starts another 30 days. A refused
+renewal therefore says nothing about the person. A refused challenge does. A refused
+issue can also mean that its challenge is no longer held, which a fresh sign-in
+settles. Renewal is not a recurring website lease. Fresh issuance always needs fresh
 account evidence; a retained enrollment JWT or claimed identity cannot recover
 an expired session. Source preflight refusal retains the old renewal token;
 loss after rotation is unknown. Lost issue/renew/logout replies are not no-effect
@@ -113,12 +119,12 @@ is never replayed; a fresh sign-in (a new challenge and statement) is the way ba
 After a lost renew, a refusal of the old token means that fresh sign-in is needed
 (likewise after a read-only refresh whose replacing issue got no answer). Abandoned sessions expire within their bounded lifetime.
 Logout affects only its connected session, not pairing,
-binding, direct sessions or grants.
+binding, other sessions or grants.
 
 Remote account/membership/reference removal is not instantly known to an offline
 host: enforcement is pending until applied locally or observed by the browser.
-An existing approved session can renew during provider outage while the local
-binding remains current. Observed account/workspace change must close streams,
+An existing approved session can renew within its 30 days during provider outage
+while the local binding remains current. Observed account/workspace change must close streams,
 abort reads, erase memory credential/private display and fence late results.
 A stolen token from another native principal fails; another device of the SAME
 native owner could use it. Memory is not XSS protection or device key binding.
@@ -157,15 +163,16 @@ The website owns the client. The host's rules hold only if the client keeps thes
   say what they cover.
 
 The host doesn't learn of a website sign-out or a removed computer by itself. A session
-it still admits can renew during an outage of the website while the local binding
-stands, so the client must end it when it sees the change.
+it still admits can renew within its 30 days during an outage of the website while
+the local binding stands, so the client must end it when it sees the change.
 
 **What a connection may send.** Messages, with a message grant the person has approved
 on that computer (`action-context`, `action-send`, `action-receipt`). Over the SSH
 carrier only messages are carried; the HTTPS connection also carries nudges and task
 feedback when the person has approved them. Instruction edits and permission answers
-are refused on these connections even with a grant, and stay on the computer's own
-command line and its direct owner API.
+are refused on these connections even with a grant. Both stay on the computer's
+own command line; a permission can also be answered through a computer run the
+person confirms ([front-end contract](front-end-contract.md)).
 
 ## A started computer's parts
 
@@ -176,21 +183,36 @@ SSH route). It is admitted by the
 connected session alone, checked before and after, and it writes nothing. It
 answers
 
-`{"version":1,"revision":<installed source revision>,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked","link":"available"|"not_here"},"team":{"state":"none","start":{"state":"none"}},"teams":<count>,"bots":[],"helper":{"state":"asleep"|"later"}}`
+`{"version":1,"revision":<installed source revision>,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked"|"signed_out"|"unknown","link":"available"|"not_here"},"team":{"state":"none","start":{"state":"none"},"requests_waiting":<count>|null,"projects_change":null},"teams":<count>|null,"bots":[],"helper":{"state":"asleep"|"later"}}`
 
 `revision` is the installed source revision, so a view can tell when the
 computer is behind the website. `computer` is `started` for a computer started with
 no team, or one a team start added its first team to (`start_state`'s `started`
 and `team_added`), or one whose committed configuration lists a team. `teams`
-counts those teams. It is a count, not a running state: it is also true mid-Launch, after a failed
+counts those teams: 0 where no configuration was committed yet, and null where
+one is there and cannot be read, so `not_started` beside that null means "can't
+tell". It is a count, not a running state: it is also true mid-Launch, after a failed
 Launch and after a stop, so a screen never says "running" from it.
-`provider` is `linked` exactly when a Claude sign-in line with a value is saved
+`provider` is `linked`, or `signed_out` as below, exactly when a Claude sign-in line with a value is saved
 in this computer's `.env` (`environment_linked`), under the same file checks every
 sign-in attempt already makes (`environment_ready`, unchanged); the line's value
-is never read out, and no approval and no attempt's record decides it. These read
-as `not_linked`: no `.env`; a `.env` that is not a single-link regular file of
-this user with mode 0600 and at most 64 KiB, or that changes while read; a line
-before the sign-in line that the check cannot read; an empty value
+is never read out, and no approval and no attempt's record decides it. It is
+`unknown` when there is a `.env` and the check cannot read it: one that is not a
+single-link regular file of this user with mode 0600 and at most 64 KiB, that
+changes while read, or that has a line before the sign-in line the check cannot
+read. It is `signed_out`, with `signed_out_since` beside it (UTC, or null when the
+time can't be read), when a sign-in is saved and Claude refused a session that started after
+that `.env` was last saved, whatever restarted since, and no bot on it has made a tool call after that in the session it is running now. A stopped bot counts. The time is null too when that first refusal was of the sign-in
+saved before this one. A bot doesn't count when it signs in from elsewhere: any sign-in line in its own or its fleet's
+`.env`, an empty one too, an Anthropic API key in any file it starts from, or a file of its own that can't be read, a link included. A
+bot that was starting while the new one was saved may be counted wrongly, and a fleet folder that can't be opened hides
+every refusal; a bot's hides only its own. Otherwise `signed_out_since` is left out. It comes from the same record as
+`presence`'s `signed_out`. `can_replace: true` is there
+only while nothing on this list would refuse a link run asked to replace the saved sign-in: `link`
+is `available`, `.env` has a sign-in line and every line of it can be read, no sign-in is under way,
+and no update holds the computer. The run checks more before its card, such as Claude's own program. A screen offers a new sign-in in place of the saved one
+only then; the run checks everything again. For `unknown`, a screen says it can't tell, and never offers a first sign-in as if none were
+saved. These read as `not_linked`: no `.env`; an empty value
 (`CLAUDE_CODE_OAUTH_TOKEN=`, `''` or `""`); and an API key or Claude's own
 `claude login` files, which are not this line. `provider.link` says whether
 this computer takes a link approval (below): `available` on a Linux computer
@@ -201,7 +223,8 @@ on no approval and no attempt, so it reads the same for a computer read after
 read; a view that finds no `link` key is talking to an older core. Every other
 byte of the answer is as it was before the key existed. `provider.signin` is
 present only while the computer holds a link approval (below) that has not
-lapsed unused and Claude is not linked; once linked it is left out. It is
+lapsed unused and Claude is not linked; once linked it is left out, unless the
+approval replaces the saved sign-in (its record says `replaces`). It is
 `{"generation","phase":"approved"|"waiting"|"ended","attempt_id","state","reason","code_sent","retryable","unconfirmed"}`:
 `approved` before the approval's first attempt (the attempt fields `null`,
 the flags false), `waiting` while its current attempt is starting or waiting
@@ -221,8 +244,8 @@ not yet valid or bound to a changed setup), and the committed configuration was
 read and does not list that approval's team: the setup guide
 holds an approval that nothing it set up runs from, so a view continues with the
 guide (`provider.link` is `not_here` there, and Connect would not get anywhere).
-A `teams` of 0 alone never says this, because an unreadable or absent
-configuration also reads 0; nor does a computer whose team tables cannot be
+A `teams` of 0 alone never says this, because an absent configuration also
+reads 0; nor does a computer whose team tables cannot be
 read. Otherwise it is `none`: so a computer with no committed configuration yet
 reads `none` even with a valid approval, and so does an approval that is no
 longer valid. A view that never sees `approved` is talking to an older core.
@@ -236,15 +259,21 @@ its finish settles; `goal_unsent` when the team runs and no finish is running or
 settled (the computer run's team intent with no goal sends it:
 [first-team setup](../first-team-setup.md#the-computer-runs-team-intent));
 `unfinished`, the same for a start with no goal (the same intent finishes it, and
-nothing is sent);
+nothing is sent; both also after a later update);
 `failed` with `request_id` and core's `line` (an update that stopped, a
-start that stopped after it was finalized, or a team file kept aside, whose line
-names where); and `running` once the finish settled, with its `goal`
-(`state` and `reason` only; `state` is `none` for a start with no goal). A start cleared before dispatch reads as nothing
+start that stopped after its preparation finished, or a team file kept aside, whose line
+names where); `running` once the finish settled, with its `goal`
+(`state` and `reason` only; `state` is `none` for a start with no goal); and
+`unknown` when it cannot be read. A start cleared before dispatch reads as nothing
 started. A view that finds no `start` key is talking to an older core. `helper` is
 `asleep` until Claude is linked, then `later`. Later versions add keys and states
 inside a part and entries in `bots`; `version` stays 1 while nothing is removed
-or renamed.
+or renamed. `team.requests_waiting` counts the team requests waiting for an
+answer (at most 99, `null` when unknown). `team.projects_change` is `null`, or
+`{"state","request_id"}` for a project edit (`changing`, `done`, `failed`,
+`refused`, or `unknown` with no request ID). Two more reads are admitted by the
+connected session alone, `setup/requests` and `setup/projects` (see the
+[front-end contract](front-end-contract.md#setup-operations)).
 
 A renewal of the same session changes nothing in this answer. A refusal, a lost answer,
 an answer a client cannot use, or a computer whose core has no parts read says nothing
@@ -269,7 +298,7 @@ temporary project or cache.
   cannot be read (`launch_unfinished`, the parts read's own rule); or the team
   setup's tables hold a Launch reservation or a prepared request, or cannot be
   read. An approved, unlaunched approval still shows it. Otherwise `team` is
-  `{"state":"not_started","template":"local-project","revision":…,"owner":"You","can":[…],"asks_first":[…],"members":[…]}`.
+  `{"state":"not_started","template":"project-team","revision":…,"owner":"You","can":[…],"asks_first":[…],"members":[…]}`.
   Each member has `id`, `title`, `line`, `reports_to`, `model` in words,
   `shown` (at most 8 parts, each `{"group":"knows"|"can"|"rules","name","line"}`)
   and `routines`, the count of its other parts. `revision` is the installed
@@ -279,17 +308,18 @@ temporary project or cache.
 - **`POST /api/owner/connected/setup/instructions`**, body `{"bot":<id>}` with
   the id matching `^[a-z][a-z0-9-]{0,39}$` (`setup-instructions`). It answers
   `{"version":1,"bot":…,"revision":…,"text":…}`, the bot's composed `CLAUDE.md`
-  as this computer would compose it today, with the goal written as "the first
-  goal you give your team" and the owner's home folder written as `~`, so the
+  as this computer would compose it today, with no goal in its mission,
+  and the owner's home folder written as `~`, so the
   account name is never sent. It is refused (403) where the team read says
   `null` or the bot is not a starter member. An answer whose serialized body would
   pass 256 KiB says `"too_long":true` instead of carrying the text. Composing is
   serialised, one at a time, for both reads. Every hop admits this one answer up to 512 KiB with
   a 45 s wait; every other setup answer keeps 128 KiB.
 
-Both build the fleet from the installed `local-project` template exactly as the
-browser guide does: fleet `web-app`, and the fixed local profile's project folder
-and Claude profile, which need not exist yet. Neither reads an approval. The
+Both build the fleet from the installed `project-team` template as the computer
+run's team start does: fleet `web-app`, a new project under
+`~/claudfather-projects` and the fixed local Claude profile, which need not exist
+yet. Neither reads an approval. The
 words come from core's own table (`claudlobby/plane/team_words.py`): each
 team-level line names the template rule it rests on and is shown only while
 that rule holds, and its tests fail when the starter template changes without
@@ -327,7 +357,7 @@ In order: the owner's grant (`setup_denied`) and the active binding
 owner is not a native one; both final for the run, a new run starts again); the
 installation and active revision (`setup_source_changed`); a retained team
 approval or Launch, by the computer run's own test (`use_full_guide`);
-`start_state` is `started` (`not_started`); the sign-in lease is free
+`start_state` is `started` or `team_added` (`not_started`); the sign-in lease is free
 (`signin_live`, or `signin_unconfirmed` when the lease is held over an attempt
 that has ended). A worker in another process closes its lease a few
 milliseconds after its last row, so a lease held over an ended attempt other
@@ -367,8 +397,8 @@ as today. A new attempt, inside begin's write transaction and in this order:
 the approval is read again and must be the one admitted (a yes that landed
 since replaced it: `setup_denied`); while no attempt has its generation,
 `unused_until` must not have passed (`setup_denied`, as an expired approval);
-`start_state` is `started` (`not_started`; the writer and this are the only
-places a link sign-in reads it); then the current attempt. A current attempt
+`start_state` is `started` or `team_added` (`not_started`; the writer and this are
+the only places a link sign-in reads it); then the current attempt. A current attempt
 that has ended while the sign-in lease is still held (after the same probes
 again as the writer's), or this process's own
 attempt that ended `unknown`/`child_quiet_unproven`, refuses
@@ -403,11 +433,11 @@ approval and begin refuses a current attempt of another approval.
 
 The website asks for the approval through the existing workspace challenge, its host
 statement and the host's stage protocol ([owner workspace](owner-workspace.md)). None of
-these confirms a binding, initializes the host, grants an action or connects. A staged
-proposal returns a short-lived code, which a screen shows only for that computer, beside
-the workspace, issuer and hostname it is for.
+these confirms a binding, initializes the host, grants an action or connects. A screen
+shows the staged request's eight digits only for that computer, beside the workspace,
+issuer and hostname they are for.
 
-On that computer use `claudlobby --root DATA_ROOT host owner confirm-workspace`, replacing DATA_ROOT with the existing installation's data root. Paste the code at the hidden prompt, inspect the local issuer/account/workspace and prior-binding preview, then approve locally, and connect afterwards. These are existing-host approval instructions, not installation or native principal provisioning. An existing active binding is inspected and managed through the local owner CLI; a browser never revokes or replaces it.
+On that computer use `claudlobby --root DATA_ROOT host owner confirm-workspace`, replacing DATA_ROOT with the existing installation's data root. Type the eight digits the page shows, inspect the local issuer/account/workspace and prior-binding preview, then approve locally, and connect afterwards. These are existing-host approval instructions, not installation or native principal provisioning. An existing active binding is inspected and managed through the local owner CLI; a browser never revokes or replaces it.
 
 A stage that was refused, malformed, lost or timed out is uncertain: the proposal may already exist. Never send it again; inspect it on the computer. Forgetting the code in the browser cancels and revokes nothing on the host. The code is never a URL argument, stored, logged or passed to another window. The host is the authority on when a statement or a proposal expires. Enrollment statements share the host's 8192-character limit.
 
@@ -438,16 +468,16 @@ request receipt, outside the request's intent: `provenance` is `{"carrier":
 "connected", "account": <the binding's subject>, "binding_revision": <its
 revision>}`, taken from the same binding snapshot the action's scope was checked
 against. It records the session that sent the message, not proof that a person
-typed it. A direct owner session and a message sent on the computer record none;
+typed it. A message sent on the computer records none;
 the same request ID with and without it is the same request. The one other shape,
-`{"carrier": "setup_finish"}`, is accepted but not yet written. `request show`
+`{"carrier": "setup_finish"}`, is written when a setup finish sends the goal. `request show`
 returns the field (and a `provenance` line when present); older receipts have none.
 
 
 ## First-team setup
 
 A connected session is identity evidence. A fresh computer can return
-`setup_only` with the finite `first-team-setup-v1` profile; this is not a dashboard
+`setup_only` with the finite `first-team-setup-v2` profile; this is not a dashboard
 read profile. Every ordinary read/action still requires the bound recorder and its
 existing explicit action grants.
 

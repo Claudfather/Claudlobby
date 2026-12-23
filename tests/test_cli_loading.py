@@ -79,10 +79,12 @@ def test_inventory_parser_selection_leaves_other_commands_and_help_intact(argv, 
     (("brief", "--help"), "--boot"),
     (("bot", "automation", "status", "--help"), "BOT"),
     (("bot", "create", "--help"), "--expertise"),
+    (("bot", "add", "--help"), "--start"),
     (("bot", "handoff", "--help"), "BOT"),
     (("plane", "view", "--help"), "--host"),
     (("host", "setup", "--help"), "--installation"),
     (("fleet", "setup", "--help"), "--install-directory"),
+    (("fleet", "add", "--help"), "--start"),
     (("migration", "workstreams", "--help"), "--archive"),
     (("message", "show", "--help"), "MESSAGE_ID"),
     (("message", "reply", "--help"), "MESSAGE_ID"),
@@ -103,8 +105,6 @@ def test_inventory_parser_selection_leaves_other_commands_and_help_intact(argv, 
     (("task", "permission", "approve", "--help"), "--scope-sha256"),
     (("workstream", "open", "--help"), "--request-id"),
     (("checkin", "record", "--help"), "--selection-file"),
-    (("migration", "memory", "--help"), "--force"),
-    (("migration", "lessons", "--help"), "--vault-fleet"),
 ])
 def test_help_needs_only_stdlib(argv, expected, tmp_path):
     result = _run(PARSE, *argv, tmp_path=tmp_path)
@@ -132,7 +132,7 @@ def test_operator_help_explains_the_remote_path_without_internal_commands(args, 
     if args == ("host", "owner"):
         assert not re.search(r"\bapi\b", help_text)
     for private in ("==SUPPRESS==", "_native-session", "_handoff-files",
-                    "_session-export-tick", "_task-recheck-tick", "_creds-check-tick"):
+                    "_session-export-tick", "_task-recheck-tick", "_creds-check-tick", "_connector-copies-tick"):
         assert private not in help_text
 
 
@@ -189,6 +189,7 @@ def test_main_passes_namespace_to_only_selected_handler_and_returns_its_result(t
     "env-migrate", "data-migrate", "cron-migrate", "memory-migrate",
     "lessons-migrate", "plane import-workstreams",
     "migration env", "migration data", "migration cron",
+    "migration memory", "migration lessons",
 ))
 def test_retired_converter_spellings_are_not_aliases(old, tmp_path):
     result = _run(PARSE, *old.split(), "--help", tmp_path=tmp_path)

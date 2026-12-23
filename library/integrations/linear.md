@@ -9,7 +9,7 @@ tool_grants:
 Wire config: `library/mcp/linear.json` (uses `${LINEAR_API_KEY}`).
 
 Linear ships a **hosted** MCP server — there is nothing to install and no `npx`
-package. It is one of only two HTTP fragments in this library; every other
+package. It is the only HTTP fragment in this library; every other
 server is stdio.
 
 | | |

@@ -248,6 +248,7 @@ def test_a_call_after_each_command_start_word_is_read():
         assert got == ["after_word"], (word, got)
 
 
+@pytest.mark.pin("the registered event types", steps="SYSTEM_EVENT_SEVERITY in claudlobby/plane/registries.py")
 def test_every_literal_type_a_shell_writer_records_is_registered():
     missing = [f"{where}:{line} {name} {word[1]}" for where, line, name, word in _shell_sites()
                if word and word[1] is not None and word[1] not in SYSTEM_EVENT_SEVERITY]
@@ -386,6 +387,9 @@ PY_WRITERS = {
     "claudlobby/message_operations.py": "fleet_event_request",
     "claudlobby/native_session.py": "fleet_event_request",
     "claudlobby/key_problems.py": "fleet_event_request",
+    # #3529: the managed updater's job, through emit_fleet_event in its own shell.
+    "claudlobby/git_update.py": "_record_event",
+    "claudlobby/github_signature.py": "_event",
 }
 
 

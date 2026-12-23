@@ -88,20 +88,20 @@ def _shown(origin):
 
 def _waiting(access, installation):
     """``busy`` while an update is pending or ended unhealthy, or a team start is planning or launching;
-    then ``goal_unsent`` while a team on this computer runs without its goal (any later update would
-    make that goal unsendable)."""
+    then ``goal_unsent`` while a team on this computer waits for its start's finish (``finish_waits``),
+    which a team run with no goal gives it. The start comes first; the change is asked again after it."""
     from ..git_update import UpdateError, read_update
-    from .team_start import team_state
+    from .team_start import finish_waits, team_state
     try:
         record = read_update(installation)
     except UpdateError:
         raise AccessDenied("busy") from None
     if record is not None and (record["phase"] != "done" or record.get("health_errors")):
         raise AccessDenied("busy")
-    state = team_state(access, installation)["state"]
-    if state in ("planning", "launching"):
+    state = team_state(access, installation)
+    if state["state"] in ("planning", "launching"):
         raise AccessDenied("busy")
-    if state in ("goal_unsent", "unfinished"):
+    if finish_waits(access, installation, state):
         raise AccessDenied("goal_unsent")
 
 
@@ -146,8 +146,11 @@ def _copies(access, package, fleet, name, path, roots, *, deadline):
 def _in_use(access, package, fleet, name, *, deadline):
     """The title of open work in project *name* on *fleet*, else None: an open task in it, a workstream
     in it that is open and holds a task (an empty one never counts), or a request waiting on a merge
-    into it. Waiting requests are read as the workspace's request list reads them. ``unreadable`` when
-    the team's tasks or requests cannot be read before *deadline*: never a "no" on work it could not see."""
+    into it whose task has not ended. An ended task never opens again, so nobody can ever approve its
+    request. One whose task only moved on still counts: a request made before anybody had the task can be
+    approved again when the task is handed back. Declining it clears it. ``unreadable`` when
+    the team's tasks or requests cannot all be read before *deadline*: never a "no" on work it could not
+    see."""
     from ..git_projects import parse_merge_target
     from ..task_operations import workstream_closed
     from ..task_permissions import list_waiting_permissions
@@ -179,13 +182,17 @@ def _in_use(access, package, fleet, name, *, deadline):
                     if task.terminal_event is None:
                         return task.title
             _left(deadline)
-            waiting, _more = list_waiting_permissions(conn, root=access.root, host_uid=host_uid,
-                                                      fleet_uid=fleet_uid, limit=1000)
+            waiting, more, unread = list_waiting_permissions(conn, root=access.root, host_uid=host_uid,
+                                                             fleet_uid=fleet_uid, limit=1000)
             for permission, _asked_at in waiting:
                 _left(deadline)
                 parsed = parse_merge_target(permission.scope.target) if permission.scope.action == "merge" else None
                 if parsed is not None and parsed[0] == name:
-                    return show_task(conn, permission.task_id, fleet_uid=fleet_uid).title
+                    task = show_task(conn, permission.task_id, fleet_uid=fleet_uid)
+                    if task.terminal_event is None:
+                        return task.title
+            if more or unread:
+                raise AccessDenied("unreadable")
     except AccessDenied:
         raise
     except Exception:
@@ -386,8 +393,9 @@ class ProjectChange:
         sent and no start is unfinished; an Add's or a New's copies are as they were read (``_unmoved``); a Remove's project has no
         open work (read here, the one read of it after the yes). Work admitted after this is carried
         through the restart by the update's own handoff, as for any update."""
-        from .team_start import team_state
-        if team_state(self.access, self.package.installation)["state"] in ("goal_unsent", "unfinished"):
+        from .team_start import finish_waits, team_state
+        if finish_waits(self.access, self.package.installation,
+                        team_state(self.access, self.package.installation)):
             raise AccessDenied("goal_unsent")
         if INTENTS[self.intent] == "add":
             self._unmoved()
@@ -428,7 +436,7 @@ class ProjectChange:
         try:
             projects_edit.apply_projects(self.package, self.fleet, self.change, self.request_id,
                                          self._review(self.label), authorize=self.authority,
-                                         owner_process=False, guard=self._locked)
+                                         guard=self._locked)
         except projects_edit.ProjectsRefused as exc:
             if exc.code == "busy":
                 raise AccessDenied("busy") from None

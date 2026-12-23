@@ -18,7 +18,7 @@ Contract: the `fleet-monitoring` protocol. Read its evidence-contract and
 token-discipline sections before changing anything here.
 
 **Arguments:** `$1` = window in days (default `7`). `$2` = fleet label for the
-coverage rows (default: your own fleet's name from `claudlobby --json context
+coverage rows (required: your own fleet's name from `claudlobby --json context
 show`).
 
 ## Step 1 — Scope: your own fleet
@@ -215,8 +215,8 @@ the event yet.
 
 ## Step 5b — Time from a recovery prompt to the next report
 
-When a restart cuts off a bot's turn, keepalive sends it one recovery prompt
-once it is idle and records `work_resume_prompt`. The measure is the time from
+When a restart cuts off a bot's turn, or Claude refuses it for its sign-in,
+keepalive sends the bot one recovery prompt once it is idle and records `work_resume_prompt`. The measure is the time from
 each such prompt to that bot's next task event: its first report after the
 prompt.
 

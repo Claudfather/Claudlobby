@@ -2,10 +2,10 @@
 
 from contextlib import closing
 import json
-import os
 import sqlite3
 
 from ..activation_state import ActivationError
+from ..caller_markers import ANY_FLEET_SETTING, carries
 from ..command_result import CommandFailure, CommandOutput
 from ..application_permissions import decide_and_notify_permission, inspect_permission_notification
 
@@ -37,7 +37,7 @@ def dispatch(args):
     from ..task_permissions import read_permission, request_permission, require_permission
     from ..task_queries import TaskQueryError
     from ..task_state import TaskStateError
-    from .host_owner import _GENERATED, _approve, _terminal
+    from .host_owner import _approve, _terminal
     from ..request_ids import canonical_request_id
 
     release_id = None
@@ -63,16 +63,19 @@ def dispatch(args):
             with closing(connect_ro(db_file(root))) as conn:
                 conn.execute("BEGIN")
                 require_current_schema(conn)
-                rows, more = cli_rows(conn, root, selected.fleet, bindings)
+                rows, more, unread = cli_rows(conn, root, selected.fleet, bindings)
             selection.check(root, package=selected.paths.package,
                             message="host selection changed during permission read")
-            lines = ["No requests waiting."] if not rows else [
+            lines = [
                 f"{row['permission_id']}\t{row['kind']}\t{row['asked_by']}\t{row['task_id']}\t{row['task_title']}"
-                f"\t{row['target']}" for row in rows]
-            if more:
+                f"\t{row['target']}" + ("" if row["open"] else "\tits work has ended or moved on: it can only be declined")
+                for row in rows]
+            if unread:
+                lines.append("Some requests could not be read, so more may be waiting than are listed.")
+            elif more:
                 lines.append("More requests are waiting than are listed.")
-            data = {"requests": rows, "more": more, **provenance}
-            return CommandOutput(data, release_id=release_id, lines=tuple(lines))
+            data = {"requests": rows, "more": more, "unread": unread, **provenance}
+            return CommandOutput(data, release_id=release_id, lines=tuple(lines) or ("No requests waiting.",))
         if verb == "show":
             selection = runtime_read_stamp(root, package=selected.paths.package)
             if selection is None:
@@ -90,8 +93,8 @@ def dispatch(args):
             data = permission.as_dict()
         else:
             is_decision = verb in {"approve", "decline", "revoke"}
-            if is_decision and (origin is not None or any(key in os.environ for key in (
-                    *_GENERATED, "CLAUDLOBBY_RELEASE_ID"))):
+            if is_decision and (origin is not None
+                                or carries((*ANY_FLEET_SETTING, "CLAUDLOBBY_RELEASE_ID"))):
                 raise CommandFailure("conflict", "permission decisions require a local operator, not a generated bot or timer")
             if not is_decision and (origin is None or origin.bot_id is None):
                 raise CommandFailure("conflict", "permission request/check requires a generated bot caller")

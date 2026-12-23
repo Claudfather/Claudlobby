@@ -64,6 +64,7 @@ def _claimed() -> dict[str, int]:
     return claims
 
 
+@pytest.mark.pin("README.md's library counts", steps="the failure message, which gives the new count")
 @pytest.mark.parametrize("label", sorted(_actual()))
 def test_readme_count_matches_the_library(label: str) -> None:
     claimed, actual = _claimed(), _actual()

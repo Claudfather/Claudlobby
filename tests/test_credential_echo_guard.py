@@ -13,6 +13,7 @@ command, and the controls, which never echo, pass untouched.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import subprocess
 from pathlib import Path
@@ -42,6 +43,17 @@ def _decision(p: subprocess.CompletedProcess):
         return None
     out = json.loads(p.stdout)["hookSpecificOutput"]
     return out.get("permissionDecision"), out.get("permissionDecisionReason", "")
+
+
+def _env_with_no_temp_folder(tmp_path: Path, **overrides) -> dict:
+    """An environment where no temp folder can be made. A stand-in `mktemp` that
+    fails is what a temp folder that cannot be written gives: BSD mktemp ignores
+    an unwritable TMPDIR, so the folder alone would not do it on every host."""
+    stub = tmp_path / "no-mktemp" / "mktemp"
+    stub.parent.mkdir()
+    stub.write_text("#!/bin/bash\necho 'mktemp: cannot write the temp folder' >&2\nexit 1\n")
+    stub.chmod(0o755)
+    return constructed_env(PATH=f"{stub.parent}:{os.environ['PATH']}", **overrides)
 
 
 def _as_written(row: dict) -> str:
@@ -325,6 +337,12 @@ def test_a_malformed_payload_fails_open():
     p = subprocess.run(["bash", str(GUARD)], input="Bash neonctl {not json", capture_output=True,
                        text=True, env=constructed_env(), timeout=60)
     assert p.returncode == 0 and _decision(p) is None
+
+
+def test_a_refusal_is_printed_when_no_temp_folder_can_be_made(tmp_path):
+    p = _run("gh auth token", env=_env_with_no_temp_folder(tmp_path))
+    assert p.returncode == 0, (p.returncode, p.stderr)
+    assert _decision(p) is not None and _decision(p)[0] == "deny", p.stdout
 
 
 def test_a_refusal_is_recorded_with_its_row_and_never_the_command(tmp_path, scratch_plane_env):

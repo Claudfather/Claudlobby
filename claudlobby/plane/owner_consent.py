@@ -66,8 +66,11 @@ def preview_workspace_binding(
     *,
     expected_owner: OwnerGrant,
     expected_binding: tuple[str, WorkspaceBinding | None],
+    by_link_code: bool = False,
 ) -> WorkspaceProposal:
     """Read-only retained proposal for ``code``, bound to the expected owner and binding.
+
+    ``code`` is the request's own nonce or, with ``by_link_code``, the eight digits its page shows.
 
     The expectation is checked against current storage before the inspection
     and against the immutable proposal after it. Nothing is initialized,
@@ -76,7 +79,8 @@ def preview_workspace_binding(
     require_workspace_expectation(
         access, expected_owner=expected_owner, expected_binding=expected_binding
     )
-    proposal = access.workspace().inspect(code)
+    workspace = access.workspace()
+    proposal = workspace.inspect_code(code) if by_link_code else workspace.inspect(code)
     if proposal.owner != expected_owner:
         raise WorkspaceConsentChanged("owner")
     if (proposal.previous_state, proposal.previous_binding) != expected_binding:

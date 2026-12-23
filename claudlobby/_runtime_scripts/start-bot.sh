@@ -268,6 +268,13 @@ case "$_native_mode" in fresh) _native_flag=--session-id ;; resume) _native_flag
 case "$_native_session_id" in ''|*[!a-f0-9-]*) exit 3 ;; esac
 CLAUDE_FLAGS="${CLAUDE_FLAGS:-} $_native_flag $_native_session_id --system-prompt-snapshot off"
 
+# A fresh session's first input is this start's own: the resume command, then the startup
+# prompt, once Telegram is up. Until both are in, this file has the message door wait, for
+# as long as the process it names is running (message_transport.py, _await_start).
+_starting="$CLAUDLOBBY_ROOT/state/pane-send/$TMUX_SOCKET--$TMUX_SESSION.starting"
+[ "$_native_mode" = resume ] ||
+    { mkdir -p "${_starting%/*}" && printf '%s\n' "$$" >"$_starting"; } 2>/dev/null || true
+
 # Kill any prior session — expected to fail on first boot or after clean shutdown
 bot_tmux "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
 
@@ -275,7 +282,12 @@ bot_tmux "$TMUX_SOCKET" kill-session -t "$TMUX_SESSION" 2>/dev/null || true
 # bot-vitals.sh). It is read here, with the old session gone and before the new
 # one is spawned, so no hook of the new session can have touched it. Found at a
 # resumed start, the last turn was cut off: data/.interrupted asks keepalive for
-# one recovery prompt once the bot is idle (work_resume_tick). A fresh
+# one recovery prompt once the bot is idle (work_resume_tick). A last turn that
+# Claude refused for its sign-in (svc_refused, supervisor.sh) did nothing, so it
+# is owed the same prompt, but only when it was the session that just ended
+# (data/.spawn is still its start): an older refusal was answered by the start
+# after it. The marker then says "signed-out", and keepalive drops it if Claude
+# takes the sign-in first. A prompt already owed stays as it is. A fresh
 # conversation gets its startup prompt instead, so a fresh start drops any
 # prompt still owed. Every start then removes the flag: the old turn is over
 # either way, and a stale flag must not hold compaction.
@@ -283,6 +295,9 @@ if [ "$_native_mode" != resume ]; then
     rm -f "$BOT_DIR/data/.interrupted" 2>/dev/null || true
 elif [ -e "$BOT_DIR/data/.turn-open" ]; then
     { : >"$BOT_DIR/data/.interrupted"; } 2>/dev/null || true
+elif [ ! -e "$BOT_DIR/data/.interrupted" ] && svc_refused "$BOT_DIR" \
+    && [ ! "$BOT_DIR/data/.spawn" -nt "$BOT_DIR/data/.signed-out" ]; then
+    { printf 'signed-out\n' >"$BOT_DIR/data/.interrupted"; } 2>/dev/null || true
 fi
 rm -f "$BOT_DIR/data/.turn-open" 2>/dev/null || true
 
@@ -674,6 +689,9 @@ else
     printf '%s NATIVE RESUME — exact session, current composition; no startup/model restore injection\n' "$(ts_iso)" >> "$LOG"
 fi
 
+# The start's own input is in, so messages may follow.
+rm -f "${_starting:-}" 2>/dev/null || true
+
 # Mark bot as idle in fleet-state — non-fatal if helper is missing or fails
 [ -x "$LIB_DIR/fleet-state-update.sh" ] && "$LIB_DIR/fleet-state-update.sh" "$BOT_NAME" "idle" || true
 
@@ -689,9 +707,10 @@ fi
 # INDEPENDENT tmux-dispatch path. start-bot does NOT bounce — keepalive owns the
 # heal ladder (Fork F1=b). No second wait for the poller here: a slow host raises
 # poll 1's RC_READY_TIMEOUT_S (which owns that wait), and this verify checks it
-# once (0). The one wait it can add is for Claude Code's channel decision
-# (CHANNEL_DECISION_WAIT_S, #2423), which follows the server's connect by a
-# fraction of a second and is normally on disk long before this runs.
+# once (0). The one wait it can add is for this session's channel log and Claude
+# Code's decision in it (CHANNEL_DECISION_WAIT_S, #2423). The log can come after
+# the poller, and the decision follows the server's connect by a fraction of a
+# second; a session whose log never comes takes the whole wait.
 _bridge_out="$(bridge_bringup_verify "$BOT_DIR" "$(dirname "$BOT_DIR")" 0 "$_session_pid")"
 # The channel verdicts carry their detail after a tab (#2423).
 IFS=$'\t' read -r _bridge_verdict _bridge_detail <<<"$_bridge_out"
@@ -702,9 +721,11 @@ case "$_bridge_verdict" in
     unknown:channel)
         echo "$(ts_iso) BRIDGE_UNVERIFIED — Telegram poller up, but the channel decision could not be read ($_bridge_detail); not ready: Claude Code records it only in the plugin MCP log, and an unread decision is never taken as registered" >> "$LOG" ;;
     expected:no_token) echo "$(ts_iso) BRIDGE_SKIP — no token by design (EXPECT_NO_TOKEN); canary/throwaway, no alert" >> "$LOG" ;;
+    missing:no_token) # keepalive never restarts a bot for this: no restart brings a token
+        echo "$(ts_iso) BRIDGE_MISSING no_token — escalated tmux-first; keepalive CANNOT heal this one: start-bot.sh found no Telegram token for this bot; set it in the bot's own .env file, then stop and start the bot" >> "$LOG" ;;
     missing:*)
-        # "keepalive owns heal" is right for every cause of a missing bridge but
-        # one. With the host-global MCP auth cache armed, keepalive restarts the
+        # "keepalive owns heal" is right for every other cause of a missing bridge
+        # but one. With the host-global MCP auth cache armed, keepalive restarts the
         # bot, the restart re-reads the SAME cache, the poller is skipped again,
         # and the ladder cannot converge -- the restart-immunity in #1358. An
         # operator reading this line during a stall is being pointed at the one

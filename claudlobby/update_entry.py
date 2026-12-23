@@ -9,11 +9,14 @@ import argparse
 import json
 import os
 from pathlib import Path
+import signal
 import sys
+import threading
+import time
 
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
                          _initialization_scope, _check_initialization_intent, _pending, _plain,
-                         unconsented_candidate)
+                         added_bot, closing_update, unconsented_candidate, unfinalized_addition)
 from .installation import read_installation
 
 
@@ -29,7 +32,8 @@ def _retire_completed_render(store):
 def _retire_unconsented_render(store):
     """Retire a candidate render nothing consented to, so continuing renders it afresh.
 
-    Only for `unconsented_candidate`: never once finalized, bound or dispatched.
+    Only for `unconsented_candidate`, never once finalized, bound or dispatched, and for an
+    addition whose preparation did not finish (`unfinalized_addition`), which is cleared whole.
     The frozen intent stays; only `candidate_render` and its owned files go, with
     the same recorded cleanup intent a completed render's retirement keeps, so an
     interruption resumes it. A render the record never named (the render stage
@@ -39,7 +43,7 @@ def _retire_unconsented_render(store):
     from .config_plan import _digest, _json
     store._assert_locked()
     record = store.load()
-    if not unconsented_candidate(record):
+    if not unconsented_candidate(record) and not unfinalized_addition(record):
         raise UpdateError("candidate render has consent or effects; retained")
     intent = record.get("render_retirement")
     fingerprint = intent.get("fingerprint") if isinstance(intent, dict) else record.get("candidate_render")
@@ -58,6 +62,17 @@ def _retire_unconsented_render(store):
     record.pop("candidate_render", None)
     record.pop("render_retirement", None)
     store.save(record)
+
+
+def _retire_closed_update(store):
+    """An update that was closed before it touched anything: its marks on the bots, then its render."""
+    from .update_operation import clear_restarting_marks
+    store._assert_locked()
+    if closing_update(store, store.load()) is None:
+        raise UpdateError("update was not closed; retained")
+    clear_restarting_marks(store)
+    record = store.load()
+    _retire_render(store, record, record["config_fingerprint"], "closed")
 
 
 def _retire_render(store, record, fingerprint, kind):
@@ -269,6 +284,9 @@ def _render_candidate(store, record, package):
         else:
             from .mission_edit import reviewed_declaration
         options["declaration_edit"] = reviewed_declaration(package, record)
+    elif added_bot(record):
+        from .bot_add import approved_declaration
+        options["declaration_edit"] = approved_declaration(record)
     paths = _render_paths(store, record, package)
     try:
         rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package, **options)
@@ -278,6 +296,31 @@ def _render_candidate(store, record, package):
         raise MissionConflict(str(exc)) from exc
     record["candidate_render"] = rendered.fingerprint
     store.save(record)
+
+
+def _install_connectors(store, record, package):
+    """Install the pinned copies the rendered teams' servers start from, keeping a row for each in
+    `record["connectors"]` (git_update._install_connectors). npm and uv are the daily job's, found on
+    its PATH: the updater's own can hold the managed tools alone."""
+    from .active_config import context_from_plan
+    from .commands.core import install_for_update
+    from .composer import _scheduler_tool_path
+    from .config_plan import read_rendered
+    from .paths import Paths
+    os.environ["PATH"] = _scheduler_tool_path(Paths(store.root, package=package))
+    rendered = read_rendered(store.root, record["candidate_render"])
+    contexts = [context_from_plan(rendered, fleet, package=package) for fleet in rendered.fleets]
+    record["connectors"] = record["connectors"] or {}
+    install_for_update([(context.paths, context.fleet) for context in contexts], record["connectors"],
+                       lambda: store.save(record))
+
+
+def _end_with(parent):
+    """Stop this stage's own process group once its updater is gone. No signal to the updater's group
+    reaches it, so a stuck installer would keep the update lock, and every later update out, for good."""
+    while os.getppid() == parent:
+        time.sleep(1)
+    os.killpg(os.getpid(), signal.SIGKILL)
 
 
 def _inspect(argv):
@@ -301,7 +344,7 @@ def main(argv=None):
         return _inspect(argv)
     parser = argparse.ArgumentParser(description="Private updater application stage")
     parser.add_argument("installation")
-    parser.add_argument("stage", choices=["authorize", "retire-render", "render", "prepare", "conversion-check", "quiesce", "quiet", "publish", "restore"])
+    parser.add_argument("stage", choices=["authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "check-inputs", "quiesce", "quiet", "publish", "restore"])
     parser.add_argument("lock_fd", type=int)
     parser.add_argument("parent_pid", type=int)
     parser.add_argument("request_id")
@@ -331,7 +374,7 @@ def main(argv=None):
     try:
         record = store.load()
         source = Path(__file__).absolute().parent.parent
-        if args.stage == "render":
+        if args.stage in {"render", "connectors"}:
             if (record["phase"] != "prepare" or record.get("finalized", True)
                     or source != Path(record["candidate_source"])):
                 raise UpdateError("candidate rendering differs from prepared source")
@@ -339,8 +382,8 @@ def main(argv=None):
             expected_python = Path(record["candidate_python"])
         else:
             # A candidate's retirement runs before its cutover, at `before`.
-            before = (args.stage in {"prepare", "conversion-check", "quiesce", "quiet"}
-                      or args.stage == "retire-render" and record["phase"] == "prepare")
+            before = (args.stage in {"prepare", "conversion-check", "check-inputs", "quiesce", "quiet"}
+                      or args.stage == "retire-render" and record["phase"] in {"prepare", "quiesce"})
             expected = (_head(installation) if args.stage == "authorize" else
                         record["before"] if before else record["target"])
             if source != installation.source or _head(installation) != expected:
@@ -354,7 +397,7 @@ def main(argv=None):
             _verify_inherited_lock(store.state / "runtime-use.lock", args.runtime_fd)
         from .resources import get_resources
         if args.stage == "authorize":
-            package = get_resources(installation=installation)
+            package = get_resources(limit=None, installation=installation)
             if record is not None:
                 _check_initialization_intent(record, proposed)
             pending = _pending(record)
@@ -370,6 +413,9 @@ def main(argv=None):
         if args.stage == "retire-render" and record["phase"] == "prepare":
             _retire_unconsented_render(store)
             return 0
+        if args.stage == "retire-render" and record["phase"] == "quiesce":
+            _retire_closed_update(store)
+            return 0
         if args.stage == "retire-render":
             from .update_services import retire_native_parking
             _retire_completed_render(store)
@@ -378,23 +424,29 @@ def main(argv=None):
         from .supervision_inventory import Adapter
         from . import update_operation
         if args.stage == "render":
-            _render_candidate(store, record, get_resources(installation=installation, checkout=source))
+            _render_candidate(store, record, get_resources(limit=None, installation=installation, checkout=source))
+        elif args.stage == "connectors":
+            if os.getpgrp() == os.getpid():
+                threading.Thread(target=_end_with, args=(args.parent_pid,), daemon=True).start()
+            _install_connectors(store, record, get_resources(limit=None, installation=installation, checkout=source))
         elif args.stage == "prepare":
             from .config_plan import read_rendered
             rendered = read_rendered(store.root, record["candidate_render"])
-            update_operation.prepare_operation(store, rendered, Adapter(get_resources(installation=installation)),
+            update_operation.prepare_operation(store, rendered, Adapter(get_resources(limit=None, installation=installation)),
                 Path(record["native_install_directory"]), Path(record["host_interpreter"]), record["request_id"],
                 initialize=record.get("initialization_scope") is not None)
         elif args.stage == "conversion-check":
-            update_operation.check_conversion_before_retirement(store, Adapter(get_resources(installation=installation)))
+            update_operation.check_conversion_before_retirement(store, Adapter(get_resources(limit=None, installation=installation)))
+        elif args.stage == "check-inputs":
+            update_operation.note_changed_input(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "quiesce":
-            update_operation.quiesce_operation(store, Adapter(get_resources(installation=installation)))
+            update_operation.quiesce_operation(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "quiet":
-            update_operation.assert_operation_quiet(store, Adapter(get_resources(installation=installation)))
+            update_operation.assert_operation_quiet(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "publish":
             update_operation.publish_operation(store)
         else:
-            update_operation.restore_operation(store, Adapter(get_resources(installation=installation)))
+            update_operation.restore_operation(store, Adapter(get_resources(limit=None, installation=installation)))
         return 0
     finally:
         store.__exit__()

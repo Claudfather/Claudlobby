@@ -40,7 +40,9 @@ claudlobby host update status  # phase, target, the original operation; progress
 claudlobby host update status --full  # the whole update record, each unit's progress and health error included
 claudlobby host update continue  # continue the same request
 claudlobby library list  # available building blocks
-claudlobby bot create --interactive  # author a bot; this does not start it
+claudlobby bot create --interactive  # author a bot for a team that has not started yet; this does not start it
+claudlobby --fleet <TEAM> bot add --config <FILE>  # plan a bot for a running team; --start REVIEW starts it
+claudlobby fleet add --config <FILE>  # plan another team on this computer; --start REVIEW starts it
 
 # Disposable runtime validation (see validating-bot-changes.md)
 claudlobby --json canary up  # allocates its own root and starts two offline agents
@@ -65,7 +67,13 @@ claudlobby fleet start  # enroll and start the selected fleet's bots
 claudlobby fleet reconcile  # audit the fleet's supervision state
 claudlobby fleet status  # fleet health dashboard
 claudlobby bot status <name>  # one bot in detail
-claudlobby host doctor [--switches]  # pre-flight diagnostic; --switches: every switch and its arming line
+claudlobby bot capabilities <name>  # one bot's effective skills, plugins and other equipment
+claudlobby bot automation status <name>  # a runner's state; pause, resume and record change it
+claudlobby host env tiers [--bot <name>]  # which .env files are read, without their values
+claudlobby host job show <job>  # one host job's effective settings
+claudlobby host channels check  # computer-wide channel-plugin approvals; "approve" writes them
+claudlobby plane schema  # JSON Schemas of the plane's event envelope and families
+claudlobby host doctor [--switches] [--live]  # pre-flight diagnostic; --switches: every switch and its arming line; --live: test the fleet's keys now instead of reading the key check's record
 claudlobby host spec  # the host's facts with their sources, and what its OS can enforce; changes nothing
 claudlobby host credentials reconcile  # declared vs stored vs equipped credentials
 claudlobby config validate --runtime  # self-containment audit (--strict, --bot)
@@ -75,10 +83,15 @@ claudlobby fleet reports ack --through <ACK_CURSOR> --request-id <UUID>  # expli
 claudlobby fleet uptime  # per-bot uptime, MTBR, restart rate
 claudlobby fleet compactions record [--dry-run]  # record new compactions and first calls; --dry-run prints them, records nothing
 claudlobby event list  # the fleet's events (rc 3 when the plane cannot answer)
+claudlobby event show EVENT_ID  # one event
+claudlobby message reply MESSAGE_ID --text TEXT --request-id UUID  # reply to a recorded message
+claudlobby --fleet F fleet move --system NAME  # only before the first update: move a fleet folder into a system folder
 claudlobby workstream list  # the fleet's workstream registry
+claudlobby workstream show ID  # one workstream
+claudlobby workstream <open|progress|renew|block|unblock|close|prune> ...  # change it; each takes --request-id
 claudlobby brief --bot <name> [--json] # one read door over fleet state for a bot
-claudlobby host cache warm  # pre-download npx + uvx MCP packages
-claudlobby bot move <bot> --to <fleet> # move a bot between fleets
+claudlobby host cache warm  # download what the MCP servers start from now; an update and a daily job also do
+claudlobby bot move <bot> --to <fleet> # refuses today: Git roster changes are not yet supported
 
 # A manager's acts on one open task (#1481), and the check-in
 claudlobby --json task withdraw TASK_ID --reason "…" --request-id UUID  # terminal withdrawal
@@ -92,7 +105,7 @@ claudlobby checkin selection <verify|focus-refs> FILE  # offline selection check
 
 # Scaffolding and one-time migrations (see each --help)
 claudlobby library create --kind <skill|guardrail>
-claudlobby migration <memory|lessons|workstreams>
+claudlobby migration <status|workstreams>
 claudlobby --fleet F migration workstream-backfill [--apply --request-id UUID]  # once per fleet after the update: each open task with no open workstream gets its own
 ```
 

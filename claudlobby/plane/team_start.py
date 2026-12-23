@@ -10,13 +10,13 @@ card between the two entry points:
 - ``start_team`` runs the updater's addition for that plan (``git_update.start_addition``): the
   addition's record first, then this start's row keyed on its request id, then the team file, the
   render checked against the plan, the project folder, and dispatch. It never waits for the updater.
-  A start that stops before its addition is finalized is cleared by the next entry; its row then
+  A start that stops before its preparation finished is cleared by the next entry; its row then
   reads ``cleared``.
 
 The finish (``host_owner_setup._card_messages``, through ``StartCard``) applies only what the card
 showed: messages on for this team under the card's name, and the goal sent once to its lead. A start
-with no goal (the workspace's Start team) sends nothing on the person's behalf: its team file keeps the
-template's mission, and its lead's first prompt has it greet the person and ask what to work on
+with no goal (the workspace's Start team) sends nothing on the person's behalf: its team file has no
+mission, and its lead's first prompt has it greet the person and ask what to work on
 (``commands/setup.py`` ``TEAM_KICKOFF``), once the finish has let them message each other.
 ``team_state`` is the parts read's ``team.start``; ``team_added`` is ``start_state``'s marker. Both
 tables live in the owner's access database, created by the first write.
@@ -67,15 +67,24 @@ def _planning(root):
 
 
 def _planning_now(root):
+    """Whether a plan is being made. No lease file: none ever was, since it is never removed. One that is
+    there and cannot be read raises AccessUnavailable: nobody can say."""
     from .owner_setup import lease_held, state_lease_path
+    path = state_lease_path(root, "team-plan.lock")
     try:
-        return lease_held(state_lease_path(root, "team-plan.lock")) is True
-    except AccessUnavailable:
+        os.lstat(path)
+    except FileNotFoundError:
         return False
+    except OSError:
+        pass  # there or not, nobody can say: neither can the lease's own reader
+    held = lease_held(path)
+    if held is None:
+        raise AccessUnavailable("the team plan's lease cannot be read")
+    return held
 
 
 def _clear(access, installation):
-    """Clearing, first thing: an addition that stopped before it was finalized, behind the operator
+    """Clearing, first thing: an addition whose preparation did not finish, behind the operator
     gate. Returns the update record that stands; ``busy`` while another update holds the lock.
 
     Every start row left ``prepared`` is marked cleared here, under the same lock, except the standing
@@ -245,13 +254,13 @@ def plan_team(access, goal=None):
     carry as one paragraph refuses ``goal_format``.
 
     The card is composed from the kept bytes in memory: the goal exactly as the team file carries it
-    (null for a start with none, whose team file keeps the template's mission), the bots, what they
+    (null for a start with none, whose team file has no mission), the bots, what they
     can do and ask first, and the project's repository. Writes only the plan row. The answer carries
     the project's name too, which the start is given back.
     """
     from ..commands import operator_context
     from .owner_setup import PLAN_SECONDS, managed_setup
-    from .starter_team import composed_team, first_team_source, goalless, written_goal
+    from .starter_team import composed_team, first_team_source, written_goal
     root = access.root
     operator_context.require_operator_context(root)
     source = first_team_source()
@@ -263,9 +272,9 @@ def plan_team(access, goal=None):
         name, folder = _free_project()
         content, inputs = _inputs(access, package, goal, name, folder)
         team = composed_team(root, package, content)
-        card = {"goal": written_goal(content, package), "fleet": source["fleet"], "project": _shown_path(name),
+        card = {"goal": written_goal(content), "fleet": source["fleet"], "project": _shown_path(name),
                 "team": {key: team[key] for key in ("owner", "can", "asks_first", "members")}}
-        if card["goal"] != goal or goal is None and not goalless(content, package):
+        if card["goal"] != goal:
             raise AccessDenied("setup_denied")
         plan_id, fingerprint = str(uuid4()), _fingerprint(inputs)
         with access._connection(write=True) as conn:
@@ -431,20 +440,29 @@ class StartCard:
             return "stale"
         return None
 
+    def committed(self, installation):
+        """Whether the committed configuration has this team from the start's own team file; None when it
+        cannot be read."""
+        from ..active_config import read_current_config
+        from ..config_plan import PlanError
+        try:
+            team = read_current_config(self.access.root, installation=installation)["fleets"].get(self.fleet)
+        except (PlanError, OSError, ValueError, KeyError, TypeError):
+            return None
+        return team is not None and team["manifest"] == self.start["path"]
+
     def check_frozen(self, record, text):
         """The addition's frozen team file is exactly the card's, carrying ``text``; AccessDenied otherwise."""
         from ..config_plan import read_rendered
-        from .owner_setup import managed_setup
-        from .starter_team import goalless, written_goal
+        from .starter_team import written_goal
         rendered = read_rendered(self.access.root, record["config_fingerprint"])
         sources = rendered.effects.get("fleet_sources")
         if (rendered.revision != record["target"] or rendered.fleets != (self.fleet,)
                 or not isinstance(sources, dict) or set(sources) != {self.fleet}):
             raise AccessDenied("setup_original_operation_changed")
         path, content = rendered.frozen_input(sources[self.fleet]["fleet"], required=True)
-        package = managed_setup(self.access.root)
         if (str(path) != self.start["path"] or _digest(content) != self.start["sha256"]
-                or written_goal(content, package) != text or text is None and not goalless(content, package)):
+                or written_goal(content) != text):
             raise AccessDenied("setup_original_operation_changed")
 
 
@@ -461,6 +479,21 @@ def named_start(access, values):
         row = (conn.execute("SELECT payload FROM team_starts WHERE request_id=? AND plan_id=?",
                             (request_id, plan_id)).fetchone() if "team_starts" in _names(conn) else None)
     return None if row is None else StartCard(access, plan_id, request_id, json.loads(row["payload"]))
+
+
+def finish_waits(access, installation, state):
+    """Whether ``state`` (``team_state``'s) is a start that still waits for its finish: not one whose owner
+    or workspace link changed since its card, or whose team now comes from another team file, which no
+    finish can take up again. A configuration that cannot be read keeps it waiting."""
+    if state["state"] not in ("goal_unsent", "unfinished"):
+        return False
+    card = recorded_start(access, state["request_id"])
+    if card is None:
+        return True
+    with access._connection() as conn:
+        if card.stands(conn) is not None:
+            return False
+    return card.committed(installation) is not False
 
 
 def goalless_start(access, fleet):
@@ -517,7 +550,8 @@ def _handed(start, record, fleets):
 
 
 def _committed(root, installation, unread=frozenset()):
-    """The committed configuration's teams; ``unread`` when it cannot be read."""
+    """The committed configuration's teams, or what the caller passes as ``unread`` (no team, unless it
+    says otherwise) when it cannot be read."""
     from ..active_config import read_current_config
     from ..config_plan import PlanError
     try:
@@ -531,7 +565,8 @@ def team_added(root, installation, record):
 
     True with no team approval or Launch of today's guide retained, and either the update record is
     a start's addition handed to the updater (in flight, failed or done), or the committed
-    configuration lists teams and a handed start named every one. An addition never handed to the
+    configuration lists a team that a handed start named (others may have been added since, at the
+    terminal). An addition never handed to the
     updater never counts. Anything unreadable is False.
     """
     from .owner_access import OwnerAccess
@@ -551,7 +586,7 @@ def team_added(root, installation, record):
         if record is not None and record.get("addition_scope") is not None and any(
                 start["request_id"] == record["request_id"] for start in handed):
             return True
-        return bool(fleets) and fleets <= {start["payload"]["fleet"] for start in handed}
+        return not fleets.isdisjoint(start["payload"]["fleet"] for start in handed)
     except (AccessDenied, AccessUnavailable, OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -568,10 +603,14 @@ def team_state(access, installation, live=None):
     handed to the updater reads as nothing started, and so does a handed start whose team is no longer
     in the committed configuration (removed or replaced since): it is over, and an older start is read.
 
+    Raises when it cannot tell, and never answers ``none`` for that: the run that starts a team and a
+    project change act on this answer. The parts read shows it as ``unknown``.
+
     ``running`` says the start finished, not that its team runs now. With ``live`` (a team's liveness
     by its fleet, ``sampler.team_live``) it also carries ``live``: ``up``, ``down``, ``sampling`` or
     ``unknown`` (no live poll); the parts view says Running only for ``up``.
     """
+    from ..active_config import config_absent
     from ..git_update import _unfinished_text, healthy_done, read_update, set_aside_path, unfinalized_addition
     from ..commands.host_owner_setup import _unsettled, card_answer, finish_running
     from .starter_team import _plain_home
@@ -605,6 +644,8 @@ def team_state(access, installation, live=None):
                     return {"state": "launching", "request_id": request_id}
                 return {"state": "failed", "request_id": request_id, "line": _unfinished_text(root, record, None)}
         elif not _handed(start, record, fleets):
+            if start["state"] == "prepared" and configured is None and not config_absent(root):
+                raise AccessUnavailable("only the configuration says whether this start was handed over")
             continue
         if configured is not None and value["fleet"] not in configured:
             continue  # its team left the committed configuration: this start is over

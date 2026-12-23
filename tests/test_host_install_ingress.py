@@ -33,6 +33,7 @@ EXACT = {"TCP": {"443": {"HTTPS": True}}, "Web": {TARGET: {"Handlers": {"/": ROU
 VERSION = root_card.STAMP
 NEWER = "1.106.4-t1a2b3c4d5-g6e7f8a9b0"
 OLDER = "1.98.0-t1a2b3c4d5-g6e7f8a9b0"
+COUNTED = "1.106.6-1-t30c547a20-g232ccd588"  # a stable build with one change count
 
 
 def daemon_status(**changes):
@@ -78,6 +79,7 @@ STATUS = {
     # Any official release at or above the minimum reads alike, so an automatic
     # Tailscale update leaves an exact route exact.
     "newer_release": (daemon_status(Version=NEWER), "exact"),
+    "release_with_a_change_count": (daemon_status(Version=COUNTED), "exact"),
     "older_release": (daemon_status(Version=OLDER), "differs"),
     "other_version": (daemon_status(Version="1.105.0"), "differs"),
     "unofficial_build": (daemon_status(Version="1.106.4-t1a2b3c4d5"), "differs"),
@@ -191,6 +193,24 @@ def test_the_admitted_releases_are_native_versions_byte_for_byte():
     versions = payload()._native_versions()
     for stamp, admitted in ((VERSION, True), (NEWER, True), (OLDER, False), ("1.105.0", False), (None, False)):
         assert versions["qualified"](stamp) is native_versions.qualified(stamp) is admitted, stamp
+
+
+def test_a_change_count_is_admitted_and_is_never_part_of_the_release():
+    """The module and the installer's copy admit a stamp with one change count, leave
+    the count out of the release found and out of the comparison with MINIMUM, and
+    still refuse every malformed stamp."""
+    below = "1.104.6-9-t30c547a20-g232ccd588"
+    for copy in (vars(native_versions), payload()._native_versions()):
+        assert copy["release"](COUNTED) == (1, 106, 6)
+        assert copy["qualified"](COUNTED) is True
+        assert copy["qualified"](below) is False
+        assert copy["refusal"](below) == {"found": "1.104.6", "minimum": "1.104.7"}
+        for malformed in ("1.106.6--t30c547a20-g232ccd588", "1.106.6-1-2-t30c547a20-g232ccd588",
+                          "1.106.6-rc1-t30c547a20-g232ccd588", "1.106.6-01-t30c547a20-g232ccd588",
+                          "1.106.6-0-t30c547a20-g232ccd588", "1.106.6-10000-t30c547a20-g232ccd588",
+                          "1.106.6-1"):
+            assert copy["qualified"](malformed) is False, malformed
+            assert copy["refusal"](malformed)["found"] == "unrecognized", malformed
 
 
 @pytest.mark.parametrize("name", sorted(CASES))

@@ -1,794 +1,336 @@
-"""Synthetic browser-session contract; this is not a Tailscale ingress test.
+"""Which addresses the owner service answers, and what each gives a person with no session.
 
-All identities are supplied by trusted test code and all authority is under a
-disposable root. The production Plane view command still uses its old factory.
+Identities come from trusted test code and all authority is under a disposable root; this is not a
+Tailscale ingress test.
 """
-
-import asyncio
-from contextlib import closing
-import http.client
-import json
-from pathlib import Path
-import socket
 import sqlite3
-import subprocess
-import sys
-import time
 
 import pytest
 
 pytest.importorskip("fastapi")
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
-from claudlobby.plane import owner_browser
-from claudlobby.plane.ids import ensure_host_uid
-from claudlobby.plane.owner_access import (
-    AccessDenied, OwnerAccess, PrincipalRef, SESSION_SECONDS,
-)
-from claudlobby.plane.owner_browser import COOKIE_NAME, create_owner_browser_app
-from tests.conftest import constructed_env
+from claudlobby.commands import owner_api_stdio as ssh
+from claudlobby.plane import owner_connected_actions_http as actions
+from claudlobby.plane import owner_connected_http as reads
+from claudlobby.plane import owner_pairing_http as pairing
+from claudlobby.plane import owner_setup_http as setup
+from claudlobby.plane.owner_access import AccessUnavailable, OwnerAccess, SESSION_SECONDS, _digest
+from claudlobby.plane.owner_browser import create_owner_browser_app
+from claudlobby.plane.owner_source import bind_source
+from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
+from tests.connected_session import HOST, ISSUER, ORIGIN, OWNER, connect, pair
 from tests.package_fixtures import source_package
+from tests.test_plane_owner_connected_http import assertion
+from tests.test_plane_owner_workspace_http import http, token as link_assertion
 from tests.test_plane_two_fleets import _Sampler, _seed
+from tests.test_plane_workspace_assertion import profile
+
+ALIVE = "/owner"
+WORKSPACE = "/api/owner/workspace/"
+#: The only addresses that answer without a session: why, and everything such an answer holds.
+#: (A browser's question before it asks, a preflight, is answered with no content at all.)
+STARTS = {
+    ALIVE: ("one fixed line, the same for everybody", None),
+    pairing.PATH: ("asks to pair; the yes at the computer's terminal pairs",
+        {"version", "state", "challenge", "principal", "expires_at", "expires_in"}),
+    WORKSPACE + "challenge": ("asks to link the website, which has to sign this nonce",
+        {"version", "state", "issuer", "host_uid", "nonce", "operational_origin", "expires_at"}),
+    WORKSPACE + "stage": ("brings that signed statement; the yes at the computer's terminal links",
+        {"version", "state", "expires_at"}),
+    WORKSPACE + "link": ("asks whether the account and workspace it names are the linked ones",
+        {"version", "state", "issuer", "host_uid"}),
+    reads.PREFIX + "challenge": ("asks for a session, which the website has to sign for",
+        {"version", "state", "nonce", "issuer", "host_uid", "operational_origin", "binding_revision",
+         "binding_generation", "expires_at"}),
+    reads.PREFIX + "issue": ("brings that signed statement and opens the session",
+        {"version", "state", "token", "expires_in", "read_profile", "session_context"}),
+}
+TASK = "wi_" + "a" * 32
+FLEET, ACTOR = "fleet_" + "1" * 32, "actor_" + "1" * 32
+METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+WEBSITE = {"Origin": ORIGIN, "Content-Type": "application/json", "X-Claudlobby-Owner": "1"}
+#: What a page served by this computer itself used to send, with the cookie it held.
+OLD_TOKEN = "A" * 43
+OLD_PAGE = {"Origin": HOST, "Content-Type": "application/json", "X-Claudlobby-Owner": "1",
+            "Sec-Fetch-Site": "same-origin", "Cookie": "__Host-claudlobby-owner=" + OLD_TOKEN}
 
 
-ORIGIN = "https://plane.example.test"
-OWNER = PrincipalRef("test-verifier", "human-001")
-OTHER = PrincipalRef("test-verifier", "human-002")
+async def is_owner(_scope):
+    return OWNER
+
+
+def app_for(root, *, configured=None, verify=is_owner):
+    options = {"workspace": {"workspace_bootstrap": WorkspaceBootstrapConfig(ISSUER, ORIGIN)},
+               "pairing": {"pairing_origin": ORIGIN}, None: {}}[configured]
+    return create_owner_browser_app(root, verify_principal=verify, expected_origin=HOST,
+                                    sampler=_Sampler([]), package=source_package(), **options)
+
+
+def addresses(app):
+    """Each address `app` answers and the method it takes, from the tables the service dispatches on.
+
+    A prefix that is not named here fails the lookup: what lies beneath a new one has to be added.
+    """
+    beneath = {
+        reads.PREFIX: {**reads._METHODS, **{"read/" + name: "GET" for name in (*reads._READS, "tasks/" + TASK)}},
+        actions.PREFIX: dict.fromkeys(actions._OPERATIONS, "POST"),
+        setup.PREFIX: dict.fromkeys(setup.OPERATIONS, "POST"),
+    }
+    found = {}
+    for address, _door in app.routes:
+        if address.endswith("/"):
+            found.update({address + name: method for name, method in beneath[address].items()})
+        else:
+            found[address] = "GET" if address == ALIVE else "POST"
+    return found
+
+
+def view_addresses(app):
+    """The private view's own addresses, which only a connected read may reach."""
+    return [route.path.replace("{task_id}", TASK) for route in app.read_app.app.routes]
 
 
 @pytest.fixture
-def browser(tmp_path):
+def paired(tmp_path):
+    """One paired and linked person, allowed every action, with a live session that no request sends."""
     _seed(tmp_path)
-    from claudlobby.plane.owner_source import bind_source
-    bind_source(tmp_path)
-    clock = [1_800_000_000.0]
-    store = OwnerAccess.initialize(tmp_path, clock=lambda: clock[0])
-    identity = [OWNER]
-
-    async def verify_principal(_scope):
-        if identity[0] is None:
-            raise AccessDenied("synthetic_verifier_refused")
-        return identity[0]
-
-    app = create_owner_browser_app(tmp_path, verify_principal=verify_principal,
-        expected_origin=ORIGIN, sampler=_Sampler([]), package=source_package())
-    app.access._clock = lambda: clock[0]
-    return app, TestClient(app, base_url=ORIGIN), store, identity, clock
-
-
-def _post(client, action, *, headers=None, body=b"{}", drop=()):
-    request_headers = {"Origin": ORIGIN, "X-Claudlobby-Owner": "1",
-                       "Content-Type": "application/json",
-                       "Sec-Fetch-Site": "same-origin"}
-    for name in drop:
-        request_headers.pop(name)
-    request_headers.update(headers or {})
-    return client.post("/api/owner/" + action, content=body, headers=request_headers)
-
-
-def _pair_locally(client, store, principal=OWNER):
-    requested = _post(client, "pair")
-    assert requested.status_code == 202, requested.text
-    assert requested.json()["state"] == "awaiting_local_approval"
-    challenge = requested.json()["challenge"]
-    assert challenge not in requested.headers.get("location", "")
-    assert requested.json()["principal"] == {
-        "namespace": principal.namespace, "subject": principal.subject,
-    }
-    return store.confirm_pairing(challenge, expected_principal=principal)
-
-
-def _ready_data(store):
-    return {"state": "ready", "read_profile": {"version": 1,
-        "profile": "direct-owner-read-v1", "host_uid": ensure_host_uid(store.root / "state")}}
-
-
-def _session_cookie(client):
-    token = client.cookies.get(COOKIE_NAME)
-    assert token is not None and len(token) == 43
-    return token
-
-
-async def _raw_http(app, path, *, method="POST", headers=(), chunks=None,
-                    raw_headers=None, receive_override=None, before_send=None):
-    """Drive one ASGI request without httpx normalizing duplicate headers/body chunks."""
-    request_chunks = iter(chunks if chunks is not None else [
-        {"type": "http.request", "body": b"{}", "more_body": False},
-    ])
-    messages = []
-
-    async def receive():
-        if receive_override is not None:
-            return await receive_override()
-        try:
-            return next(request_chunks)
-        except StopIteration:
-            await asyncio.Event().wait()
-
-    async def send(message):
-        if before_send is not None:
-            await before_send(message)
-        messages.append(message)
-
-    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
-             "method": method, "scheme": "https", "path": path,
-             "raw_path": path.encode(), "query_string": b"", "root_path": "",
-             "headers": raw_headers if raw_headers is not None else [
-                 (b"host", b"plane.example.test"),
-                 (b"origin", ORIGIN.encode()),
-                 (b"x-claudlobby-owner", b"1"),
-                 (b"sec-fetch-site", b"same-origin"),
-                 (b"content-type", b"application/json"), *headers],
-             "client": ("127.0.0.1", 12345), "server": ("127.0.0.1", 443),
-             "http_version": "1.1", "extensions": {}}
-    await app(scope, receive, send)
-    return messages
-
-
-def _raw_start(messages):
-    return next(message for message in messages if message["type"] == "http.response.start")
-
-
-def _raw_headers(messages):
-    return {key.lower(): value for key, value in _raw_start(messages)["headers"]}
-
-
-def test_pairing_requires_separate_local_approval_then_cookie_login(browser):
-    _, client, store, _, _ = browser
-    assert client.get("/api/owner/status").json() == {"state": "needs_pairing"}
-    assert client.get("/api/tasks").status_code == 403
-    assert client.get("/healthz").status_code == 403
-    assert _post(client, "login").status_code == 403
-
-    requested = _post(client, "pair")
-    assert requested.status_code == 202
-    assert requested.headers["cache-control"] == "no-store"
-    assert requested.headers["referrer-policy"] == "no-referrer"
-    assert requested.json()["state"] == "awaiting_local_approval"
-    assert requested.json()["expires_at"] > 0
-    assert requested.json()["expires_in"] == 300
-    assert client.get("/api/owner/status").json() == {"state": "needs_pairing"}
-    assert _post(client, "login").status_code == 403
-    assert client.get("/api/tasks").status_code == 403
-    grant = store.confirm_pairing(requested.json()["challenge"], expected_principal=OWNER)
-
-    assert client.get("/api/owner/status").json() == {"state": "sign_in_required"}
-    login = _post(client, "login")
-    assert login.status_code == 200
-    assert login.json()["state"] == "ready"
-    token = _session_cookie(client)
-    assert token not in login.text and token not in repr(login.json())
-    cookie = login.headers["set-cookie"].lower()
-    for attribute in ("secure", "httponly", "samesite=strict", "path=/", "max-age=900"):
-        assert attribute in cookie
-    assert "domain=" not in cookie
-    assert client.get("/api/owner/status").json() == _ready_data(store)
-    tasks = client.get("/api/tasks?fleet=all")
-    assert tasks.status_code == 200
-    assert {task["title"] for task in tasks.json()["data"]["tasks"]} == {
-        "work for engineering", "work for data",
-    }
-    assert tasks.headers["cache-control"] == "no-store"
-    assert client.get("/healthz").status_code == 200
-    assert client.get("/api/stream?once=1&cursor=0").status_code == 200
-    assert grant.active
-    with sqlite3.connect(store.path) as conn:
-        assert conn.execute("SELECT name FROM sqlite_master WHERE name = 'message_grants'").fetchone() is None
-
-
-@pytest.mark.parametrize("case", [
-    "wrong_host", "missing_origin", "wrong_origin", "missing_intent", "wrong_intent",
-    "cross_site", "wrong_content_type", "array_body", "non_json_body", "large_body",
-    "query", "duplicate_cookie",
-])
-def test_pairing_post_rejects_bad_browser_context_without_mutation(browser, case):
-    _, client, store, _, _ = browser
-    before = store.path.read_bytes()
-    headers, body, action = {}, b"{}", "pair"
-    drop = ()
-    if case == "wrong_host":
-        headers["Host"] = "elsewhere.example.test"
-    elif case == "missing_origin":
-        drop = ("Origin",)
-    elif case == "wrong_origin":
-        headers["Origin"] = "https://elsewhere.example.test"
-    elif case == "missing_intent":
-        drop = ("X-Claudlobby-Owner",)
-    elif case == "wrong_intent":
-        headers["X-Claudlobby-Owner"] = "0"
-    elif case == "cross_site":
-        headers["Sec-Fetch-Site"] = "cross-site"
-    elif case == "wrong_content_type":
-        headers["Content-Type"] = "text/plain"
-    elif case == "array_body":
-        body = b"[]"
-    elif case == "non_json_body":
-        body = b"not-json"
-    elif case == "large_body":
-        body = b" " * 1025
-    elif case == "query":
-        action += "?principal=human-001"
-    else:
-        headers["Cookie"] = f"{COOKIE_NAME}={'a' * 43}; {COOKIE_NAME}={'b' * 43}"
-    response = _post(client, action, headers=headers, body=body, drop=drop)
-    assert response.status_code == 403, (case, response.text)
-    assert response.json() == {"state": "sign_in_required" if case == "duplicate_cookie" else "denied"}
-    assert response.headers["cache-control"] == "no-store"
-    assert "set-cookie" not in response.headers
-    assert store.path.read_bytes() == before
-    assert store.current_grant() is None
-    with sqlite3.connect(store.path) as conn:
-        assert conn.execute("SELECT count(*) FROM challenges").fetchone()[0] == 0
-
-
-@pytest.mark.parametrize("name,value", [
-    (b"host", b"plane.example.test"),
-    (b"origin", ORIGIN.encode()),
-    (b"x-claudlobby-owner", b"1"),
-    (b"sec-fetch-site", b"same-origin"),
-    (b"content-type", b"application/json"),
-])
-def test_duplicate_security_headers_refuse_before_pairing_write(browser, name, value):
-    app, _, store, _, _ = browser
-    before = store.path.read_bytes()
-    messages = asyncio.run(_raw_http(app, "/api/owner/pair", headers=[(name, value)]))
-    assert _raw_start(messages)["status"] == 403
-    assert b"set-cookie" not in _raw_headers(messages)
-    assert b"access-control-allow-origin" not in _raw_headers(messages)
-    assert store.path.read_bytes() == before
-
-
-@pytest.mark.parametrize("method,path,allowed", [
-    ("OPTIONS", "/api/owner/pair", b"POST"),
-    ("GET", "/api/owner/login", b"POST"),
-    ("POST", "/api/owner/status", b"GET"),
-    ("PUT", "/api/owner/logout", b"POST"),
-])
-def test_preflight_and_method_mismatch_have_no_cors_or_authority_write(
-        browser, method, path, allowed):
-    app, _, store, _, _ = browser
-    before = store.path.read_bytes()
-    preflight = [(b"host", b"plane.example.test"), (b"origin", ORIGIN.encode()),
-                 (b"access-control-request-method", b"POST"),
-                 (b"access-control-request-headers", b"x-claudlobby-owner,content-type")]
-    messages = asyncio.run(_raw_http(app, path, method=method,
-        raw_headers=preflight if method == "OPTIONS" else None))
-    assert _raw_start(messages)["status"] == 405
-    headers = _raw_headers(messages)
-    assert headers[b"allow"] == allowed
-    assert b"access-control-allow-origin" not in headers
-    assert b"set-cookie" not in headers
-    assert store.path.read_bytes() == before
-
-
-@pytest.mark.parametrize("body", [
-    b'{"principal":"human-001"}',
-    b'{"host_uid":"host_00000000000000000000000000000000"}',
-    b'{"token":"browser-claim"}',
-    b'{"fleet":"engineering"}',
-])
-def test_nonempty_json_claims_cannot_start_pairing(browser, body):
-    _, client, store, _, _ = browser
-    before = store.path.read_bytes()
-    response = _post(client, "pair", body=body)
-    assert response.status_code == 403
-    assert "set-cookie" not in response.headers
-    assert store.path.read_bytes() == before
-
-
-@pytest.mark.parametrize("case,expected", [("chunked_oversized", 403), ("slow", 503)])
-def test_chunked_oversized_and_slow_bodies_fail_without_pairing(
-        browser, monkeypatch, case, expected):
-    app, _, store, _, _ = browser
-    before = store.path.read_bytes()
-    if case == "slow":
-        monkeypatch.setattr(owner_browser, "_BODY_SECONDS", 0.01)
-
-        async def slow_receive():
-            await asyncio.sleep(0.05)
-            return {"type": "http.request", "body": b"{}", "more_body": False}
-
-        messages = asyncio.run(_raw_http(app, "/api/owner/pair",
-                                        receive_override=slow_receive))
-    else:
-        messages = asyncio.run(_raw_http(app, "/api/owner/pair", chunks=[
-            {"type": "http.request", "body": b" " * 600, "more_body": True},
-            {"type": "http.request", "body": b" " * 425, "more_body": False},
-        ]))
-    assert _raw_start(messages)["status"] == expected
-    assert b"set-cookie" not in _raw_headers(messages)
-    assert store.path.read_bytes() == before
-
-
-def test_forged_identity_headers_cannot_replace_injected_verifier(browser):
-    _, client, store, identity, _ = browser
-    identity[0] = None
-    forged = {"Tailscale-User-Login": OWNER.subject,
-              "X-Forwarded-User": OWNER.subject,
-              "Authorization": "Bearer a-browser-claim"}
-    assert client.get("/api/owner/status", headers=forged).status_code == 403
-    assert client.get("/api/tasks", headers=forged).status_code == 403
-    assert _post(client, "pair", headers=forged).status_code == 403
-    assert store.current_grant() is None
-    identity[0] = OWNER
-    _pair_locally(client, store)
-    # local confirmation does not silently create a session
-    assert not client.cookies.get(COOKIE_NAME)
-    identity[0] = OTHER
-    assert _post(client, "login", headers=forged).status_code == 403
-
-
-@pytest.mark.parametrize("bad_cookie", [
-    f"{COOKIE_NAME}=short",
-    f"{COOKIE_NAME}={'a' * 43}; {COOKIE_NAME}={'b' * 43}",
-])
-def test_explicit_login_recovers_malformed_cookie_after_fresh_principal_proof(
-        browser, bad_cookie):
-    _, client, store, identity, _ = browser
-    _pair_locally(client, store)
-    identity[0] = OTHER
-    refused = _post(client, "login", headers={"Cookie": bad_cookie})
-    assert refused.status_code == 403 and "set-cookie" not in refused.headers
-    identity[0] = OWNER
-    recovered = _post(client, "login", headers={"Cookie": bad_cookie})
-    assert recovered.status_code == 200
-    token = _session_cookie(client)
-    assert token not in recovered.text
-    assert client.get("/api/tasks").status_code == 200
-
-
-@pytest.mark.parametrize("action", ["status", "pair", "renew", "logout"])
-def test_malformed_cookie_other_lifecycle_routes_do_not_recover_or_clear(browser, action):
-    _, client, store, _, _ = browser
-    before = store.path.read_bytes()
-    headers = {"Cookie": f"{COOKIE_NAME}=short"}
-    response = (client.get("/api/owner/status", headers=headers) if action == "status"
-                else _post(client, action, headers=headers))
-    assert response.status_code == 403
-    assert response.json() == {"state": "sign_in_required"}
-    assert "set-cookie" not in response.headers
-    assert store.path.read_bytes() == before
-
-
-def test_delayed_stale_status_and_failed_renew_cannot_delete_new_cookie(browser):
-    app, client, store, _, _ = browser
-    _pair_locally(client, store)
-    assert _post(client, "login").status_code == 200
-    token_a = _session_cookie(client)
-    old_cookie = (b"cookie", f"{COOKIE_NAME}={token_a}".encode())
-    renewed = _post(client, "renew")
-    assert renewed.status_code == 200
-    token_b = _session_cookie(client)
-    assert token_b != token_a
-
-    async def exercise():
-        status_started, status_release = asyncio.Event(), asyncio.Event()
-        renew_started, renew_release = asyncio.Event(), asyncio.Event()
-
-        def hold(started, release):
-            async def before_send(message):
-                if message["type"] == "http.response.start":
-                    started.set()
-                    await release.wait()
-            return before_send
-
-        status_task = asyncio.create_task(_raw_http(app, "/api/owner/status", method="GET",
-            headers=[old_cookie], before_send=hold(status_started, status_release)))
-        await asyncio.wait_for(status_started.wait(), timeout=5)
-
-        failed_task = asyncio.create_task(_raw_http(app, "/api/owner/renew",
-            headers=[old_cookie], before_send=hold(renew_started, renew_release)))
-        await asyncio.wait_for(renew_started.wait(), timeout=5)
-        status_release.set()
-        renew_release.set()
-        delayed_status, delayed_renew = await asyncio.wait_for(
-            asyncio.gather(status_task, failed_task), timeout=5)
-        assert _raw_start(delayed_status)["status"] == 200
-        assert _raw_start(delayed_renew)["status"] == 403
-        assert b'"state":"sign_in_required"' in b"".join(
-            message.get("body", b"") for message in delayed_status)
-        assert b"set-cookie" not in _raw_headers(delayed_status)
-        assert b"set-cookie" not in _raw_headers(delayed_renew)
-        assert _session_cookie(client) == token_b
-
-    asyncio.run(exercise())
-    assert client.get("/api/tasks").status_code == 200
-
-
-def test_login_rotation_renewal_expiry_logout_and_revoke(browser):
-    _, client, store, _, clock = browser
-    grant = _pair_locally(client, store)
-    first = _post(client, "login")
-    assert first.status_code == 200
-    token1 = _session_cookie(client)
-    second = _post(client, "login")
-    assert second.status_code == 200
-    token2 = _session_cookie(client)
-    assert token2 != token1
-    # Separate cookie jar, not another startup/shutdown of the shared app.
-    with closing(TestClient(client.app, base_url=ORIGIN)) as replay:
-        replay.headers["Cookie"] = f"{COOKIE_NAME}={token1}"
-        assert replay.get("/api/tasks").status_code == 403
-        denied = _post(replay, "renew")
-        assert denied.status_code == 403 and "set-cookie" not in denied.headers
-    renewed = _post(client, "renew")
-    assert renewed.status_code == 200
-    token3 = _session_cookie(client)
-    assert token3 not in {token1, token2}
-    assert token3 not in renewed.text
-    with closing(TestClient(client.app, base_url=ORIGIN)) as replay:
-        replay.headers["Cookie"] = f"{COOKIE_NAME}={token2}"
-        assert replay.get("/api/tasks").status_code == 403
-    clock[0] += SESSION_SECONDS
-    assert client.get("/api/tasks").status_code == 403
-    status = client.get("/api/owner/status")
-    assert status.json() == {"state": "sign_in_required"}
-    assert _session_cookie(client) == token3
-    assert "set-cookie" not in status.headers
-    expired_renewal = _post(client, "renew")
-    assert expired_renewal.status_code == 403
-    assert "set-cookie" not in expired_renewal.headers
-    assert _post(client, "login").status_code == 200
-    assert _session_cookie(client) != token3
-    assert client.get("/api/tasks").status_code == 200
-    signed_out = _post(client, "logout")
-    assert signed_out.status_code == 200
-    assert signed_out.json() == {"state": "signed_out"}
-    assert COOKIE_NAME not in client.cookies
-    assert client.get("/api/tasks").status_code == 403
-    assert _post(client, "login").status_code == 200
-    store.revoke_owner(expected_revision=grant.revision)
-    assert client.get("/api/tasks").status_code == 403
-    revoked_status = client.get("/api/owner/status")
-    assert revoked_status.json() == {"state": "needs_pairing"}
-    assert "set-cookie" not in revoked_status.headers
-    assert COOKIE_NAME in client.cookies
-    revoked_login = _post(client, "login")
-    assert revoked_login.status_code == 403 and "set-cookie" not in revoked_login.headers
-
-
-def test_other_deployment_cookie_and_wrong_principal_are_denied(browser, tmp_path):
-    _, client, store, identity, _ = browser
-    _pair_locally(client, store)
-    assert _post(client, "login").status_code == 200
-    token = _session_cookie(client)
-    identity[0] = OTHER
-    assert client.get("/api/tasks").status_code == 403
-    assert client.get("/api/owner/status").status_code == 403
-    identity[0] = OWNER
-    other = tmp_path / "other-deployment"
-    ensure_host_uid(other / "state")
-    other_store = OwnerAccess.initialize(other)
-    challenge = other_store.begin_pairing(OWNER)
-    other_store.confirm_pairing(challenge.token, expected_principal=OWNER)
-    other_token = other_store.open_session(OWNER).token
-    # Closing HTTP resources must not stop the app used by the original jar.
-    with closing(TestClient(client.app, base_url=ORIGIN)) as foreign:
-        foreign.headers["Cookie"] = f"{COOKIE_NAME}={other_token}"
-        assert foreign.get("/api/tasks").status_code == 403
-    assert client.get("/api/tasks", headers={"Cookie": f"{COOKIE_NAME}={token}"}).status_code == 200
-
-
-@pytest.mark.parametrize("path", ["/api/owner/confirm", "/api/owner/grant",
-                                  "/api/owner/revoke", "/api/owner/bot/restart"])
-def test_unknown_owner_action_paths_are_guarded_private_routes(browser, path):
-    _, client, store, _, _ = browser
-    before = store.path.read_bytes()
-    assert client.get(path).status_code == 403
-    assert _post(client, path.removeprefix("/api/owner/")).status_code == 403
-    assert store.path.read_bytes() == before
-    _pair_locally(client, store)
-    assert _post(client, "login").status_code == 200
-    assert client.get(path).status_code in {404, 405}
-    assert _post(client, path.removeprefix("/api/owner/")).status_code == 405
-
-
-def test_unprepared_factory_fails_closed_without_initializing_authority(tmp_path):
-    async def synthetic(_scope):
-        return OWNER
-
-    app = create_owner_browser_app(tmp_path, verify_principal=synthetic,
-        expected_origin=ORIGIN, sampler=_Sampler([]), package=source_package())
-    client = TestClient(app, base_url=ORIGIN)
-    assert client.get("/api/owner/status").status_code == 503
-    assert _post(client, "pair").status_code == 503
-    assert client.get("/api/tasks").status_code == 403
-    assert not (tmp_path / "state").exists()
-    with pytest.raises(ValueError):
-        create_owner_browser_app(tmp_path, verify_principal=None,
-            expected_origin=ORIGIN, sampler=_Sampler([]), package=source_package())
-    for bad_origin in ("http://plane.example.test", "https://plane.example.test/",
-                       "https://plane.example.test@evil.test", "https://plane.example.test:443"):
-        with pytest.raises(ValueError):
-            create_owner_browser_app(tmp_path, verify_principal=synthetic,
-                expected_origin=bad_origin, sampler=_Sampler([]), package=source_package())
-
-
-def test_held_sse_stops_before_another_private_chunk_after_revoke(browser):
-    app, client, store, _, _ = browser
-    grant = _pair_locally(client, store)
-    assert _post(client, "login").status_code == 200
-    token = _session_cookie(client)
-    messages = []
-    private_frames = []
-
-    async def drive():
-        async def receive():
-            await asyncio.Event().wait()
-
-        async def send(message):
-            messages.append(message)
-            body = message.get("body", b"")
-            if b"data:" in body:
-                private_frames.append(body)
-                store.revoke_owner(expected_revision=grant.revision)
-
-        scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
-                 "method": "GET", "scheme": "https", "path": "/api/stream",
-                 "raw_path": b"/api/stream", "query_string": b"cursor=0",
-                 "root_path": "", "headers": [(b"host", b"plane.example.test"),
-                                             (b"cookie", f"{COOKIE_NAME}={token}".encode())],
-                 "client": ("127.0.0.1", 12345), "server": ("127.0.0.1", 443),
-                 "http_version": "1.1", "extensions": {"http.response.pathsend": {}}}
-        await asyncio.wait_for(app(scope, receive, send), timeout=5)
-
-    asyncio.run(drive())
-    assert len(private_frames) == 1
-    assert messages[0]["status"] == 200
-    assert messages[-1] == {"type": "http.response.body", "body": b"", "more_body": False}
-    assert not any(b": ping" in item.get("body", b"") for item in messages)
-
-
-def test_loopback_http_synthetic_principal_and_cookie_revocation(tmp_path):
-    """HTTP mechanics behind a synthetic proxy; not browser HTTPS or Tailscale proof."""
-    pytest.importorskip("uvicorn")
-    _seed(tmp_path)
-    from claudlobby.plane.owner_source import bind_source
     bind_source(tmp_path)
     store = OwnerAccess.initialize(tmp_path)
-    challenge = store.begin_pairing(OWNER)
-    grant = store.confirm_pairing(challenge.token, expected_principal=OWNER)
-    program = '''
-import socket, sys
-from pathlib import Path
-import uvicorn
-from claudlobby.plane.owner_access import PrincipalRef
-from claudlobby.plane.owner_browser import create_owner_browser_app
-from tests.package_fixtures import source_package
-from tests.test_plane_two_fleets import _Sampler
-async def synthetic_verifier(_scope):
-    return PrincipalRef("test-verifier", "human-001")
-app = create_owner_browser_app(Path(sys.argv[1]), verify_principal=synthetic_verifier,
-    expected_origin="https://plane.example.test", sampler=_Sampler([]), package=source_package())
-server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False))
-server.run(sockets=[socket.socket(fileno=int(sys.argv[2]))])
-'''
-    listener = socket.socket()
-    listener.bind(("127.0.0.1", 0))
-    listener.listen()
-    port = listener.getsockname()[1]
-    env = constructed_env()
-    env["HOME"] = str(tmp_path / "home")
-    env["TMPDIR"] = str(tmp_path / "tmp")
-    Path(env["HOME"]).mkdir()
-    Path(env["TMPDIR"]).mkdir()
-    log = tmp_path / "server.log"
-    with log.open("w") as output:
-        proc = subprocess.Popen([sys.executable, "-c", program, str(tmp_path), str(listener.fileno())],
-            pass_fds=(listener.fileno(),), env=env, stdout=output, stderr=subprocess.STDOUT)
-    listener.close()
+    apps = {"pairing": app_for(tmp_path, configured="pairing")}  # It starts only before a person is paired.
+    owner = pair(store)
+    connect(store, owner)
+    binding = dict(expected_owner=owner, fleet_uid=FLEET, actor_uid=ACTOR, actor_alias="human:owner")
+    store.allow_actions(actions=("message", "nudge", "feedback"), **binding)
+    store.allow_permissions(**binding)
+    store.allow_mission(**binding)
+    return store, {**apps, "workspace": app_for(tmp_path, configured="workspace"), "neither": app_for(tmp_path)}
 
-    def request(method, path, *, headers=None, body=None):
-        with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=3)) as conn:
-            conn.request(method, path, body=body, headers={"Host": "plane.example.test", **(headers or {})})
-            response = conn.getresponse()
-            return response.status, {key.lower(): value for key, value in response.getheaders()}, response.read()
 
-    try:
-        for _ in range(80):
-            try:
-                status, _, body = request("GET", "/api/owner/status")
-                assert status == 200 and json.loads(body)["state"] == "sign_in_required"
-                break
-            except OSError:
-                assert proc.poll() is None, log.read_text()
-                time.sleep(0.05)
+def sessions(store):
+    with sqlite3.connect(store.path) as conn:
+        return tuple(conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                     for table in ("sessions", "connected_sessions"))
+
+
+def assert_refused(answer, *asked):
+    assert answer.status_code in {400, 403, 404, 405}, (*asked, answer.status_code, answer.text)
+    assert "set-cookie" not in answer.headers and "location" not in answer.headers, asked
+    if answer.content:
+        assert answer.json() in ({"state": "denied"}, {"state": "invalid_request"},
+            {"state": "denied", "effect": "not_started"},
+            {"state": "denied", "remediation": "A current owner read session is required."}), (*asked, answer.text)
+
+
+@pytest.mark.parametrize("key", [{}, {"Authorization": "Bearer " + OLD_TOKEN}], ids=["no key", "an invented key"])
+@pytest.mark.parametrize("mode", ["workspace", "pairing", "neither"])
+def test_no_address_serves_the_paired_person_without_a_session(paired, mode, key):
+    store, apps = paired
+    app = apps[mode]
+    before = store.path.read_bytes()
+    everywhere = {address: method for each in apps.values() for address, method in addresses(each).items()}
+    assert STARTS.keys() <= everywhere.keys()
+    # The website's own addresses start a connection only where it is configured, and only for a
+    # request that brings no key. A person who is already paired cannot ask to pair.
+    starts = STARTS.keys() - {pairing.PATH} if mode == "workspace" and not key else {ALIVE}
+    with TestClient(app, base_url=HOST, headers={**WEBSITE, **key}) as client:
+        for address, own in everywhere.items():
+            if address in starts:
+                continue
+            for method in METHODS:
+                answer = client.request(method, address, content=b"{}")
+                assert_refused(answer, method, address)
+                if method == own:
+                    assert answer.status_code == 403, (method, address)
+        for address in view_addresses(app):
+            for path in (address, reads.PREFIX + "read/" + address.removeprefix("/api/")):
+                assert_refused(client.get(path), "GET", path)
+    assert store.path.read_bytes() == before
+
+
+@pytest.mark.parametrize("mode", ["workspace", "pairing", "neither"])
+def test_a_preflight_says_how_to_ask_and_nothing_else(paired, mode):
+    store, apps = paired
+    before = store.path.read_bytes()
+    everywhere = {address: method for each in apps.values() for address, method in addresses(each).items()}
+    refused = {pairing.PATH, *(actions.PREFIX + name for name in actions._NOT_CARRIED)}
+    with TestClient(apps[mode], base_url=HOST, headers={"Origin": ORIGIN}) as client:
+        for address, own in everywhere.items():
+            if address == ALIVE:
+                continue
+            fields = (["authorization"] if own == "GET" else
+                      ["content-type", "x-claudlobby-owner"] + ([] if address in STARTS else ["authorization"]))
+            answer = client.options(address, headers={"Access-Control-Request-Method": own,
+                                                      "Access-Control-Request-Headers": ", ".join(fields)})
+            assert "set-cookie" not in answer.headers and "location" not in answer.headers, address
+            if mode == "workspace" and address not in refused:
+                assert (answer.status_code, answer.content) == (204, b""), address
+            else:
+                assert_refused(answer, "OPTIONS", address)
+    assert store.path.read_bytes() == before
+
+
+def test_starting_a_connection_gives_nothing_until_the_website_signs(http):
+    app, access, *_ = http
+    access.connected().initialize(expected_owner=access.current_grant())
+    unlinked = access.workspace().status()
+    subject, workspace = (http[4][3][name] for name in ("sub", "workspace_id"))
+    mine, someone_else = ({"subject": subject, "workspace_id": workspace}, {"subject": workspace, "workspace_id": workspace})
+    foreign = (*http[:4], (Ed25519PrivateKey.generate(), *http[4][1:]))
+
+    def start(address, body, status):
+        answer = client.post(address, json=body)
+        assert answer.status_code == status, answer.text
+        if status == 403:
+            assert answer.json() == {"state": "denied"}
         else:
-            pytest.fail("synthetic loopback server did not start")
-        status, headers, body = request("POST", "/api/owner/login", body=b"{}", headers={
-            "Origin": ORIGIN, "X-Claudlobby-Owner": "1", "Content-Type": "application/json"})
-        assert status == 200 and json.loads(body)["state"] == "ready"
-        cookie = headers["set-cookie"].split(";", 1)[0]
-        assert cookie.startswith(COOKIE_NAME + "=")
-        assert cookie not in body.decode()
-        status, _, body = request("GET", "/api/tasks", headers={"Cookie": cookie})
-        assert status == 200 and len(json.loads(body)["data"]["tasks"]) == 2
-        store.revoke_owner(expected_revision=grant.revision)
-        status, _, body = request("GET", "/api/tasks", headers={"Cookie": cookie})
-        assert status == 403 and b"work for engineering" not in body
-    finally:
-        proc.terminate()
-        proc.communicate(timeout=5)
+            assert answer.json().keys() == STARTS[address][1]
+        return answer.json()
+
+    def refuses_other_statements(address, asked, signed):
+        for statement in ("unsigned", signed(foreign, asked)):
+            start(address, {"nonce": asked["nonce"], "assertion": statement}, 403)
+
+    with TestClient(app, base_url=HOST, headers=WEBSITE) as client:
+        assert start(WORKSPACE + "link", mine, 200)["state"] == "not_linked"
+        link = start(WORKSPACE + "challenge", {}, 202)
+        refuses_other_statements(WORKSPACE + "stage", link, link_assertion)
+        staged = start(WORKSPACE + "stage", {"nonce": link["nonce"], "assertion": link_assertion(http, link)}, 202)
+        assert staged["state"] == "awaiting_local_approval" and access.workspace().status() == unlinked
+        start(reads.PREFIX + "challenge", {}, 403)  # No session until the yes at the computer's terminal:
+        assert start(WORKSPACE + "link", mine, 200)["state"] == "not_linked"
+        access.workspace().confirm(expected_proposal=access.workspace().inspect(link["nonce"]))
+        start(WORKSPACE + "challenge", {}, 403)  # A linked computer takes no second link.
+        assert start(WORKSPACE + "link", mine, 200)["state"] == "linked"
+        assert start(WORKSPACE + "link", someone_else, 200)["state"] == "other_link"
+        session = start(reads.PREFIX + "challenge", {}, 202)
+        refuses_other_statements(reads.PREFIX + "issue", session, assertion)
+        assert sessions(access) == (0, 0)
+        start(reads.PREFIX + "issue", {"nonce": session["nonce"], "assertion": assertion(http, session)}, 200)
+        assert sessions(access) == (0, 1)
 
 
-@pytest.mark.parametrize("action", ["renew", "logout"])
-def test_missing_cookie_requests_explicit_sign_in_without_deleting_cookie(browser, action):
-    _, client, store, _, _ = browser
-    _pair_locally(client, store)
-    response = _post(client, action)
-    assert response.status_code == 403
-    assert response.json() == {"state": "sign_in_required"}
-    assert "set-cookie" not in response.headers
+def test_asking_to_pair_gives_nothing_until_the_yes_at_the_terminal(tmp_path):
+    _seed(tmp_path)
+    bind_source(tmp_path)
+    store = OwnerAccess.initialize(tmp_path)
+    with TestClient(app_for(tmp_path, configured="pairing"), base_url=HOST, headers=WEBSITE) as client:
+        asked = client.post(pairing.PATH, content=b"{}")
+        assert asked.status_code == 202 and asked.json().keys() == STARTS[pairing.PATH][1]
+        assert asked.json()["state"] == "awaiting_local_approval"
+        assert store.current_grant() is None
 
 
-@pytest.mark.parametrize("duplicate_session", [False, True])
-def test_split_cookie_fields_accept_one_session_but_refuse_duplicates(browser, duplicate_session):
-    app, client, store, _, _ = browser
-    _pair_locally(client, store)
-    assert _post(client, "login").status_code == 200
-    token = _session_cookie(client)
-    session = (COOKIE_NAME + "=" + token).encode()
-    messages = asyncio.run(_raw_http(app, "/api/owner/status", method="GET", headers=[
-        (b"cookie", session), (b"cookie", session if duplicate_session else b"display=compact"),
-    ]))
-    assert _raw_start(messages)["status"] == (403 if duplicate_session else 200)
-    body = b"".join(m.get("body", b"") for m in messages)
-    assert json.loads(body) == ({"state": "sign_in_required"} if duplicate_session else _ready_data(store))
-    assert b"set-cookie" not in _raw_headers(messages)
+def test_the_ssh_carrier_sends_only_the_start_of_a_connection_without_a_session():
+    """It compiles each named operation into one of the same addresses, for the same service."""
+    values = {"nonce": OLD_TOKEN, "assertion": "unsigned"}
+    sent = set()
+    for operation, fields in ssh._FIELDS.items():
+        payload = {field: values.get(field) for field in fields}
+        if operation in ssh._PUBLIC:
+            sent.add(ssh.operation_request(operation, payload, None, None)[1])
+        else:
+            with pytest.raises(ValueError, match="invalid owner token"):
+                ssh.operation_request(operation, payload, None, None)
+    assert sent == STARTS.keys() - {ALIVE, WORKSPACE + "link"}  # It doesn't carry that question yet.
 
 
-def test_owner_answers_one_plain_line_without_private_authority(browser):
+@pytest.mark.parametrize("mode", ["workspace", "pairing", "neither"])
+def test_removed_addresses_and_the_old_cookie_get_the_refusal_of_any_unknown_address(paired, mode):
+    store, apps = paired
+    with sqlite3.connect(store.path) as conn:
+        revision, now = store.current_grant().revision, store._now()
+        conn.execute("INSERT INTO sessions VALUES (?, ?, ?, ?)", (_digest(OLD_TOKEN), revision, now, now + SESSION_SECONDS))
+    before = store.path.read_bytes()
+    removed = ["/api/owner/" + name for name in ("status", "pair", "login", "renew", "logout",
+        "actions/context", "actions/prepare", "actions/send", "actions/receipt", "actions/mission-read")]
+    with TestClient(apps[mode], base_url=HOST) as client:
+        unknown = client.post("/api/owner/anything-else", content=b"{}")
+        assert unknown.status_code == 403 and unknown.json() == {"state": "denied"}
+        assert set(unknown.headers) == {"cache-control", "referrer-policy", "content-length", "content-type"}
+        for path in [*removed, *view_addresses(apps[mode]), "/", "/?next=https://other.example.test", "/index.html"]:
+            for method in ("GET", "POST", "OPTIONS"):
+                for headers in ({}, OLD_PAGE):
+                    answer = client.request(method, path, content=b"{}", headers=headers, follow_redirects=False)
+                    assert (answer.status_code, answer.content, answer.headers) == (
+                        unknown.status_code, unknown.content, unknown.headers), (method, path)
+        for address, method in addresses(apps[mode]).items():
+            if address != ALIVE:
+                answer = client.request(method, address, content=b"{}", headers={**OLD_PAGE, "Origin": ORIGIN})
+                assert_refused(answer, method, address)
+    assert store.path.read_bytes() == before
+
+
+def test_owner_answers_one_plain_line_without_private_authority(paired):
     # A setup command of any version asks this to see whether the service is up (host_owner_setup._ready).
-    _, client, store, identity, _ = browser
-    identity[0] = None  # The line does not request or invent an identity.
+    async def nobody(_scope):
+        pytest.fail("the line does not ask who is there")
+
+    store, _ = paired
+    client = TestClient(app_for(store.root, configured="workspace", verify=nobody), base_url=HOST)
     store.path.unlink()  # Unavailable authority must not make a running service look down.
-    response = client.get('/owner', follow_redirects=False)
+    response = client.get("/owner", follow_redirects=False)
     assert response.status_code == 200
     assert response.text == "This computer's private Claudlobby service is running.\n"
-    assert response.headers['content-type'].startswith('text/plain')
-    assert '<' not in response.text
-    assert response.headers['cache-control'] == 'no-store'
-    assert response.headers['referrer-policy'] == 'no-referrer'
-    assert response.headers['x-content-type-options'] == 'nosniff'
-    policy = response.headers['content-security-policy']
+    assert response.headers["content-type"].startswith("text/plain")
+    assert "<" not in response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    assert response.headers["x-content-type-options"] == "nosniff"
+    policy = response.headers["content-security-policy"]
     assert "default-src 'none'" in policy and "frame-ancestors 'none'" in policy
-    assert 'unsafe-inline' not in policy and 'unsafe-eval' not in policy
-    assert 'set-cookie' not in response.headers
-    head = client.head('/owner')
-    assert head.status_code == 200 and head.content == b''
-    assert head.headers['content-length'] == response.headers['content-length']
-
-
-def test_owner_line_rejects_query_method_and_foreign_boundary(browser):
-    _, client, _, _, _ = browser
-    for method in ['GET', 'HEAD']:
-        assert client.request(method, '/owner?next=/').status_code == 403
-    assert client.get('/owner', headers={'Host': 'other.example.test'}).status_code == 403
-    assert client.get('/owner', headers={'Origin': 'https://other.example.test'}).status_code == 403
-    for method in ['POST', 'PUT', 'DELETE', 'OPTIONS']:
-        response = client.request(method, '/owner')
-        assert response.status_code == 405
-        assert response.headers['allow'] == 'GET, HEAD'
-        assert 'access-control-allow-origin' not in response.headers
-
-
-def test_owner_line_opens_no_private_route(browser):
-    _, client, store, _, _ = browser
-    assert client.get('/owner').status_code == 200
-    for path in ['/', '/api/tasks', '/owner/', '/owner.html']:
-        assert client.get(path, follow_redirects=False).status_code == 403
-    _pair_locally(client, store)
-    assert _post(client, 'login').status_code == 200
-    assert _post(client, 'logout').status_code == 200
-    assert client.get('/owner').status_code == 200
-    assert client.get('/api/owner/status').json() == {'state': 'sign_in_required'}
-    assert client.get('/api/tasks').status_code == 403
-
-
-def test_read_profile_is_authenticated_finite_and_needs_no_action_grant(browser):
-    _, client, store, _, _ = browser
-    assert client.get("/api/owner/status").json() == {"state": "needs_pairing"}
-    _pair_locally(client, store)
-    assert client.get("/api/owner/status").json() == {"state": "sign_in_required"}
-    login = _post(client, "login")
-    expected = _ready_data(store)
-    assert {key: login.json()[key] for key in expected} == expected
-    assert set(login.json()) == {"state", "expires_at", "read_profile"}
-    assert client.get("/api/owner/status").json() == expected
-    assert client.get("/api/tasks").status_code == 200
-    assert _post(client, "actions/context", body=b'{"room":"engineering"}').status_code == 403
-    renewed = _post(client, "renew")
-    assert renewed.json()["read_profile"] == expected["read_profile"]
-    assert renewed.headers["cache-control"] == "no-store"
-
-
-@pytest.mark.parametrize("action", ["status", "login", "renew"])
-@pytest.mark.parametrize("loss", ["session", "source"])
-def test_read_profile_closing_admission_refuses_stale_metadata_and_cookie(browser, monkeypatch, action, loss):
-    app, client, store, _, _ = browser
-    grant = _pair_locally(client, store)
-    if action != "login":
-        assert _post(client, "login").status_code == 200
-    ready = app._ready
-
-    def held_ready(*args, **kwargs):
-        response = ready(*args, **kwargs)
-        if loss == "session":
-            store.revoke_owner(expected_revision=grant.revision)
-        else:
-            from claudlobby.plane.db import db_file
-            with sqlite3.connect(db_file(store.root)) as conn:
-                conn.execute("UPDATE owner_source_binding SET host_uid=?", ("host_" + "f" * 32,))
-        return response
-
-    monkeypatch.setattr(app, "_ready", held_ready)
-    response = client.get("/api/owner/status") if action == "status" else _post(client, action)
-    assert response.status_code == 403, response.text
-    assert response.json() == {"state": "denied"}
+    assert "unsafe-inline" not in policy and "unsafe-eval" not in policy
     assert "set-cookie" not in response.headers
-    assert "read_profile" not in response.text
-    assert ensure_host_uid(store.root / "state") not in response.text
+    head = client.head("/owner")
+    assert head.status_code == 200 and head.content == b""
+    assert head.headers["content-length"] == response.headers["content-length"]
 
 
-def test_read_profile_missing_source_is_unavailable_not_ready(browser):
-    _, client, store, _, _ = browser
-    _pair_locally(client, store)
-    assert _post(client, "login").status_code == 200
-    from claudlobby.plane.db import db_file
-    with sqlite3.connect(db_file(store.root)) as conn:
-        conn.execute("DROP TABLE owner_source_binding")
-    response = client.get("/api/owner/status")
-    assert response.status_code == 503
-    assert response.json() == {"state": "unavailable"}
-    assert "read_profile" not in response.text
+def test_owner_line_rejects_query_method_and_foreign_boundary(paired):
+    client = TestClient(paired[1]["workspace"], base_url=HOST)
+    for method in ["GET", "HEAD"]:
+        assert client.request(method, "/owner?next=/").status_code == 403
+    assert client.get("/owner", headers={"Host": "other.example.test"}).status_code == 403
+    assert client.get("/owner", headers={"Origin": "https://other.example.test"}).status_code == 403
+    for method in ["POST", "PUT", "DELETE", "OPTIONS"]:
+        response = client.request(method, "/owner")
+        assert response.status_code == 405
+        assert response.headers["allow"] == "GET, HEAD"
+        assert "access-control-allow-origin" not in response.headers
 
 
-@pytest.mark.parametrize("action", ["login", "renew"])
-@pytest.mark.parametrize("source_state", ["unavailable", "denied"])
-def test_read_profile_preflight_preserves_valid_cookie_on_existing_source_failure(browser, action, source_state):
-    _, client, store, _, _ = browser
-    _pair_locally(client, store)
-    assert _post(client, "login").status_code == 200
-    token = _session_cookie(client)
-    with sqlite3.connect(store.path) as conn:
-        before = conn.execute("SELECT * FROM sessions ORDER BY digest").fetchall()
-    from claudlobby.plane.db import db_file
-    with sqlite3.connect(db_file(store.root)) as conn:
-        original = conn.execute("SELECT host_uid FROM owner_source_binding").fetchone()[0]
-        if source_state == "denied":
-            conn.execute("UPDATE owner_source_binding SET host_uid=?", ("host_" + "f" * 32,))
-        else:
-            table_sql = conn.execute("SELECT sql FROM sqlite_master WHERE name='owner_source_binding'").fetchone()[0]
-            conn.execute("DROP TABLE owner_source_binding")
-    response = _post(client, action)
-    assert response.status_code == (403 if source_state == "denied" else 503), response.text
-    assert "set-cookie" not in response.headers and "read_profile" not in response.text
-    assert _session_cookie(client) == token
-    with sqlite3.connect(store.path) as conn:
-        assert conn.execute("SELECT * FROM sessions ORDER BY digest").fetchall() == before
-    with sqlite3.connect(db_file(store.root)) as conn:
-        if source_state == "denied":
-            conn.execute("UPDATE owner_source_binding SET host_uid=?", (original,))
-        else:
-            conn.execute(table_sql)
-            conn.execute("INSERT INTO owner_source_binding VALUES (1, ?)", (original,))
-    assert client.get("/api/owner/status").json() == _ready_data(store)
-    assert client.get("/api/tasks").status_code == 200
+def test_owner_line_opens_no_private_route(paired):
+    client = TestClient(paired[1]["workspace"], base_url=HOST)
+    assert client.get("/owner").status_code == 200
+    for path in ["/", "/api/tasks", "/owner/", "/owner.html"]:
+        assert client.get(path, follow_redirects=False).status_code == 403
 
 
-def test_read_profile_preflight_refused_login_mints_no_session_and_preserves_principal_refusal(browser):
-    _, client, store, identity, _ = browser
-    _pair_locally(client, store)
-    from claudlobby.plane.db import db_file
-    with sqlite3.connect(db_file(store.root)) as conn:
-        conn.execute("DROP TABLE owner_source_binding")
-    with sqlite3.connect(store.path) as conn:
-        before = conn.execute("SELECT * FROM sessions").fetchall()
-    response = _post(client, "login")
-    assert response.status_code == 503 and "set-cookie" not in response.headers
-    with sqlite3.connect(store.path) as conn:
-        assert conn.execute("SELECT * FROM sessions").fetchall() == before == []
-    identity[0] = OTHER
-    response = _post(client, "login")
-    assert response.status_code == 403  # Wrong owner does not become a source-availability refusal.
-    assert "set-cookie" not in response.headers and "read_profile" not in response.text
+def test_a_websocket_is_closed(paired):
+    client = TestClient(paired[1]["workspace"], base_url=HOST)
+    for path in ("/api/stream", reads.PREFIX + "read/stream"):
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with client.websocket_connect(path):
+                pytest.fail("websocket admitted")
+        assert closed.value.code == 1008
+
+
+def test_unprepared_computer_answers_only_the_line_and_nothing_is_created(tmp_path):
+    client = TestClient(app_for(tmp_path), base_url=HOST)
+    assert client.get("/owner").status_code == 200
+    assert client.get("/api/tasks").status_code == 403
+    for configured in ("workspace", "pairing"):
+        with pytest.raises(AccessUnavailable):
+            app_for(tmp_path, configured=configured)
+    assert not (tmp_path / "state").exists()
+
+
+def test_the_service_needs_a_verifier_and_one_exact_https_origin(tmp_path):
+    with pytest.raises(ValueError):
+        create_owner_browser_app(tmp_path, verify_principal=None, expected_origin=HOST, package=source_package())
+    for origin in ("http://host.example.test", HOST + "/", HOST + "@other.example.test", HOST + ":443"):
+        with pytest.raises(ValueError):
+            create_owner_browser_app(tmp_path, verify_principal=is_owner, expected_origin=origin,
+                                     package=source_package())

@@ -13,7 +13,6 @@ No cached JSON registry or second writer is maintained.
 from __future__ import annotations
 
 import logging
-import os
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -24,7 +23,7 @@ from .uptime import _MAX_INTERVAL_SECS, _fmt_duration
 
 log = logging.getLogger("claudlobby.utilization")
 
-_STALL_THRESHOLD_SECS = int(os.environ.get("UTILIZATION_STALL_SECS", "7200"))
+_STALL_THRESHOLD_SECS = 7200
 
 
 class PlaneUnreachable(RuntimeError):

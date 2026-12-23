@@ -88,6 +88,7 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `dispatch-overdue.py` — the plane matcher behind fleet-pulse: overdue, orphaned, open, unassigned rows
 - `issue-intake.py` — lists the issues a skill may take (author, or whoever applied the trust label, can triage the repo); `quote` wraps issue text as data
 - `briefing-trigger.sh` — fire a bot's scheduled briefing as a slash command
+- `personal/finance-presync.sh` — host-specific helper: an example pre-briefing data fetch, to edit and schedule yourself (opt-in)
 - `manager-checkin.sh` — the check-in beat: prompts an idle manager to pick its next move (opt-in)
 
 **Observable plane (the fleet's record)**
@@ -130,6 +131,7 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `update-siblings.sh` — weekly fast-forward of sibling checkouts to their newest release (opt-in)
 - `bot-sweep-cron.sh` — periodic bot sweep via cron
 - `code-audit-sweep.sh` — picks the stalest repo for a code audit, hands it to its owner (opt-in)
+- `personal/evening-audit.sh` — host-specific helper: from your own cron, prompts the manager session to run a code audit (opt-in)
 - `vault-sync.sh` — scheduled vault sync that reports what happened (opt-in)
 
 **GitHub identity and tool-call guards**
@@ -137,8 +139,8 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `mint-github-token.sh` — private helper printing a fresh App token for hot-path scripts; never export it at boot
 - `github-app-mcp-wrapper.py` — runs the GitHub MCP server with auto-refreshed App tokens
 - `setup-github-app.sh` — one-time App validation and config write
-- `gh-mention-guard.sh` — PreToolUse hook: rewrites `@<botname>` out of GitHub-bound text
-- `mention-rewrite.py` — the rewriter behind `gh-mention-guard.sh`
+- `gh-mention-guard.sh` — PreToolUse hook: rewrites `@handle` out of the GitHub server tools' text; `gh` gets the same rule in each bot's `tools/gh`
+- `mention-rewrite.py` — the mention rule, for `gh-mention-guard.sh` and the `gh` signer
 - `vault-git-guard.sh` — PreToolUse hook: stops bots rewriting git state inside the vault
 - `vault-git-decide.py` — the decision half of `vault-git-guard.sh`
 - `credential-echo-guard.sh` — PreToolUse hook: refuses a CLI form that prints an env-held credential unless the variable is removed in the same command (#2090)
@@ -148,6 +150,8 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `heavy-slot-guard.sh` — PreToolUse hook: queues heavy Bash commands (suites, installs, builds) on the host's heavy-job slot (opt-in)
 - `heavy-slot.py` — the heavy-job slot: `hook` finds heavy commands, `run` holds a slot or queues a ticket, `run --profile render` gates and watches a render, `status` names holders and the queue
 - `heavy-slot-managed.py` — private Chromium and script execution for a declared render page
+- `gh-post.sh` — runs a `gh` command that may send text through the signer (`claudlobby/github_signature.py`): mention rule, signature, record; if the signer fails, the command with what it read
+- `gh-command.py` — how a `gh` command names what it writes, read once for the signer and the public-write guard
 - `public-write-guard.sh` — PreToolUse hook: refuses a GitHub-bound write that would put a term from the host's list into a public repository (opt-in)
 - `public-write-guard.py` — the decision half of `public-write-guard.sh`
 
@@ -281,6 +285,12 @@ Files in `runtime/bots/<name>/` are composed by the Git updater. Hand-edits are 
 ### Every PR body: a Harness section and a Rollout check
 
 CI's `rollout-check / Rollout check` fails a PR whose body has no `## Harness` or no `## Rollout check` section. `gh pr create --body` and the API skip `.github/pull_request_template.md`, so copy its lines into the body and fill them in. Under `## Harness`: `- **CI:**` (what CI ran: the harness job's scenarios, any test that runs an instrument), `- **Live:**` (each instrument or live test run, with its result), or both; or the one line `N/A: <why none applies>`. Under `## Rollout check`: `- **Observe:**`, `- **Control:**`, `- **When:**`, `- **Who:**`. A PR that changes only `documentation/**`, `README.md`, `CHANGELOG.md` or `changelog.d/**` may put the one line `N/A: docs-only` there instead, and one that changes only `tests/**` or `changelog.d/**` the line `N/A: tests-only`. Rules: `library/guardrails/verify-rollout.md`.
+
+### Before every push
+
+Merge `origin/main` in, commit, then run `python3 bin/test-local.py --push`, unsandboxed: in under two minutes it finds most of what GitHub would refuse. A branch that sits on another unmerged branch adds `--base <that branch>`, and its PR opens with the same base. Nothing merges before its own Linux run has passed.
+
+A throwaway or measuring branch opens no PR, and its workflow always ends green: `continue-on-error: true` on the job, the result in `$GITHUB_STEP_SUMMARY`.
 
 ### Changelog
 

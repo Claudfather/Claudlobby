@@ -39,7 +39,7 @@ _PUBLIC = {("brief",): "brief", ("host", "releases"): "host.releases", ("host", 
            ("host", "repos", "pull"): "host.repos.pull",
            ("host", "update", "runtime"): "host.update.runtime",
            ("host", "update", "siblings"): "host.update.siblings",
-           ("host", "setup"): "host.setup", ("host", "doctor"): "host.doctor", ("fleet", "setup"): "fleet.setup",
+           ("host", "setup"): "host.setup", ("host", "doctor"): "host.doctor", ("fleet", "setup"): "fleet.setup", ("fleet", "add"): "fleet.add",
            ("host", "activate"): "host.activate", ("host", "repair-start"): "host.repair-start",
            ("host", "repair-after-reset"): "host.repair-after-reset",
            ("host", "abort-adoption"): "host.abort-adoption",
@@ -49,7 +49,7 @@ _PUBLIC = {("brief",): "brief", ("host", "releases"): "host.releases", ("host", 
            ("config", "diff"): "config.diff", ("migration", "plan"): "migration.plan",
            ("migration", "status"): "migration.status",
            **{("migration", name): f"migration.{name}" for name in
-              ("memory", "lessons", "workstreams", "workstream-backfill")},
+              ("workstreams", "workstream-backfill")},
            ("fleet", "reports", "submit"): "fleet.reports.submit",
            ("fleet", "reports", "list"): "fleet.reports.list",
            ("fleet", "reports", "ack"): "fleet.reports.ack",
@@ -59,7 +59,7 @@ _PUBLIC = {("brief",): "brief", ("host", "releases"): "host.releases", ("host", 
            ("checkin", "selection", "focus-refs"): "checkin.selection.focus-refs"}
 _PUBLIC.update({(domain, verb): f"{domain}.{verb}" for domain, verbs in (
     ("canary", ("up", "down", "list", "servers", "crash", "clear", "tick")),
-    ("context", ("show",)), ("bot", ("list", "show", "capabilities", "status", "session", "logs", "usage", "start", "stop", "restart", "handoff", "interrupt", "compact", "move", "create", "remove")),
+    ("context", ("show",)), ("bot", ("list", "show", "capabilities", "status", "session", "logs", "usage", "start", "stop", "restart", "handoff", "interrupt", "compact", "move", "add", "create", "remove")),
     ("fleet", ("list", "show", "status", "logs", "uptime", "utilization", "inbox", "usage", "start", "stop", "restart", "reconcile", "reload", "pulse", "notify", "move")), ("project", ("list", "show", "merge")),
     ("task", ("list", "show", "reviews", "admit", "assign", "withdraw", "reassign", "escalate", "nudge", "move", "feedback")),
     ("assignment", ("show", "deliver", "reschedule", "accept", "progress", "block", "return", "complete", "fail")),
@@ -74,13 +74,13 @@ _PUBLIC.update({("task", "permission", action): f"task.permission.{action}"
 _PUBLIC.update({("host", "backup", action): f"host.backup.{action}"
                 for action in ("create", "inspect", "restore")})
 _PUBLIC.update({("host", "owner", action): f"host.owner.{action}"
-                for action in ("status", "initialize", "confirm", "revoke", "serve", "serve-workspace-read-entry", "bind-source",
+                for action in ("status", "initialize", "confirm", "revoke", "serve", "bind-source",
                                "allow-messages", "revoke-messages", "allow-nudges", "revoke-nudges",
                                "allow-feedback", "revoke-feedback", "allow-permissions", "revoke-permissions", "allow-mission", "revoke-mission")})
 _PUBLIC.update({("plane", action): f"plane.{action}" for action in
                 ("doctor", "emit", "emit-batch", "expire", "status", "spool", "prune", "registry")})
 _PUBLIC.update({("config", "mission", action): f"config.mission.{action}"
-                for action in ("read", "preview", "recompose", "status")})
+                for action in ("read", "history", "preview", "recompose", "status")})
 _invocation = ContextVar("public_cli_invocation", default=(None, False))
 
 

@@ -45,17 +45,17 @@
   "read": {
     "operation": "setup-projects",
     "input": [],
-    "answer": ["local", "more", "teams", "version"],
-    "team": ["change", "editable", "fleet", "projects"],
+    "answer": ["local", "more", "teams", "unread", "version"],
+    "team": ["change", "editable", "fleet", "more", "projects"],
     "project": ["copies", "merge", "name", "origin", "removable", "tier", "why"],
     "change": ["line", "request_id", "state"],
     "local": ["name", "path", "teams"],
     "editable": [null, "bot_projects", "not_a_project_team", "team_file_edited"],
     "why": [null, "github_project", "project_has_bar"],
     "copyStates": ["made", "waiting", "missing", "other", "unknown"],
-    "changeStates": ["none", "changing", "done", "failed", "refused"],
+    "changeStates": ["none", "changing", "done", "failed", "refused", "unknown"],
     "projectsMax": 20,
     "localMax": 50,
-    "state": { "path": ["team", "projects_change"], "keys": ["request_id", "state"], "states": ["changing", "done", "failed", "refused"] }
+    "state": { "path": ["team", "projects_change"], "keys": ["request_id", "state"], "states": ["changing", "done", "failed", "refused", "unknown"] }
   }
 }

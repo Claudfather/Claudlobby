@@ -4,15 +4,15 @@ The default suite runs on three GitHub-hosted platforms: Ubuntu with Python
 3.10 (the declared Python minimum) on every pull request and push to main, as
 `supported (ubuntu-latest, py3.10)`; macOS with Python 3.11 on ready PRs with
 changes outside the docs-only paths, on PRs with the `macos-on-draft` label,
-nightly on main, and on a push to main whose PR has no passing macOS result,
+and on main on every push and every night,
 as `supported (macos-latest, py3.11)`
 ([PR rules](test-suite.md)); and Ubuntu with
-Python 3.11 as `pytest`, on push to main only (#1945). Each supported
-platform's suite runs in shards (four on Linux, two on macOS, which runs three tests at a time),
+Python 3.11 as `pytest`, on main only, on every push and every night (#1945). Each supported
+platform's suite runs in shards (four on Linux, each running four tests at a time, and two on macOS, each running three),
 behind a gate job that carries its check name ([test-suite.md](test-suite.md)).
 These platforms do not expand our support promise.
-The only default-suite deselection remains the existing hook-command case
-tracked by #229. Optional vault/model/auth tests retain their skip reasons.
+No workflow deselects a test: `tests/test_ci_lanes.py` refuses `--deselect` and
+`-k`, and a flaky test is quarantined instead. Optional vault/model/auth tests retain their skip reasons.
 
 Every lane installs the package in a local virtual environment. Its log,
 JUnit report (including skip reasons), completion marker and exit status are
@@ -54,10 +54,10 @@ The checks must pass in the PR and then be selected as required checks in the
 repository's default-branch ruleset. Adding jobs alone does not enforce that
 merge policy. At implementation start, `Protect Main` required one approving
 review and no status checks; enforcement of these three names is pending
-operator approval. On a pull request `pytest` is skipped (it runs on push to
+operator approval. On a pull request `pytest` is skipped (it runs on
 main), and each `supported` name is a gate job over its platform's shards: a
 rule that requires a check names the gate, never a shard. When the macOS
-lane skips, its gate appears under `matrix.macos-ci-not-selected`. A required check
+lane skips, or its run is cancelled before the shards finish, its gate appears under `matrix.macos-ci-not-selected`. A required check
 reads a skipped job as met, and a run creates its gate job only once its
 shards have finished: a skipped result under the gate's own name would stand
 on the commit for the whole macOS run after a draft is marked ready. Under

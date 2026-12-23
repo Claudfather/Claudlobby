@@ -4,7 +4,8 @@ One flag answers "is a turn open": data/.turn-open, created by turn-marker.sh on
 prompt (tests/test_turn_marker.py) and by bot-vitals.sh on every PreToolUse, and
 removed by turn-marker.sh when the turn ends, and by a submitted `bot interrupt`
 (tests/test_bot_operations.py). start-bot.sh reads it before a session starts:
-found at a resumed start, it writes data/.interrupted, and keepalive's first idle
+found at a resumed start, it writes data/.interrupted (as it does for a last turn
+Claude refused for its sign-in, data/.signed-out), and keepalive's first idle
 tick that typed nothing else removes that marker and types one fixed prompt
 (work_resume_prompt). A send refused before anything was typed puts the marker
 back; any other failure raises the FLEET ALERT work_resume_failed, and nothing
@@ -30,6 +31,7 @@ from tempfile import TemporaryDirectory
 import pytest
 
 from tests.test_keepalive_compact import Rig, _frame
+from tests.test_usage_limit_hook import LIMIT, _payload, _prompt, _run
 
 REPO = Path(__file__).resolve().parent.parent
 LIB = REPO / "claudlobby/_runtime_scripts"
@@ -43,6 +45,8 @@ PROMPT = (
     "something happened, say so in your next report, or to the operator in your channel if "
     "you have no manager."
 )
+
+REFUSED_PROMPT = PROMPT.replace("a restart cut off your last turn", "Claude refused your sign-in during your last turn")
 
 
 # --- bot-vitals.sh: a tool call opens the turn ---------------------------------------
@@ -85,7 +89,7 @@ def _start_block() -> str:
 
 
 def _start(bot: Path, mode: str) -> None:
-    script = 'set -Eeuo pipefail\ntrap \'printf "ERR\\n" >&2\' ERR\n' + _start_block()
+    script = f'set -Eeuo pipefail\n. "{LIB}/lib-common.sh"\ntrap \'printf "ERR\\n" >&2\' ERR\n' + _start_block()
     r = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True, timeout=30,
                        env={"PATH": "/usr/bin:/bin", "BOT_DIR": str(bot), "_native_mode": mode})
     assert (r.returncode, r.stdout, r.stderr) == (0, "", "")
@@ -126,6 +130,109 @@ def test_a_fresh_start_owes_nothing_and_drops_the_flag(bot, owed):
         (bot / "data/.interrupted").touch()
     _start(bot, "fresh")
     assert _data(bot) == []
+
+
+REFUSED = _payload("StopFailure", error="authentication_failed")
+
+
+def _refuse(bot: Path, payload: str = REFUSED) -> None:
+    """A message reaches the session, and Claude refuses the sign-in."""
+    _prompt(bot)
+    _run(bot, payload)
+    assert (bot / "data/.signed-out").is_file()
+    (bot / "data/.turn-open").unlink(missing_ok=True)
+
+
+def _owed(bot: Path) -> str | None:
+    marker = bot / "data/.interrupted"
+    return marker.read_text() if marker.exists() else None
+
+
+def test_a_refused_message_is_owed_even_before_keepalive_has_looked(bot):
+    _refuse(bot)
+    _start(bot, "resume")
+    assert _owed(bot) == "signed-out\n"
+
+
+def test_after_clear_the_same_message_refused_again_is_owed_once(bot):
+    """/clear starts another conversation in the same session."""
+    _refuse(bot)
+    _refuse(bot, REFUSED.replace("00000000-0000", "11111111-1111"))
+    _start(bot, "resume")
+    assert _owed(bot) == "signed-out\n"
+
+
+@pytest.mark.parametrize("refused_first", [False, True])
+def test_a_bot_at_its_limit_is_owed_nothing(bot, refused_first):
+    if refused_first:
+        _refuse(bot)
+        os.utime(bot / "data/.signed-out", (1, 1))
+    _prompt(bot)
+    _run(bot, LIMIT)
+    (bot / "data/.turn-open").unlink(missing_ok=True)
+    assert (bot / "data/.usage-limit").is_file()
+    _start(bot, "resume")
+    assert _owed(bot) is None
+
+
+def test_a_tool_call_since_the_refusal_owes_nothing(bot):
+    _refuse(bot)
+    os.utime(bot / "data/.signed-out", (1, 1))
+    (bot / "data/.last-tool-call").touch()
+    _start(bot, "resume")
+    assert _owed(bot) is None
+
+
+@pytest.mark.parametrize("before", [None, ""])
+def test_a_turn_cut_off_and_refused_is_owed_as_cut_off(bot, before):
+    """One marker, and a turn that succeeds later does not drop it. So is one owed from an earlier start."""
+    _refuse(bot)
+    if before is None:
+        (bot / "data/.turn-open").touch()
+    else:
+        (bot / "data/.interrupted").touch()
+    _start(bot, "resume")
+    assert _owed(bot) == ""
+
+
+def test_a_fresh_start_drops_what_a_refusal_owed_for_good(bot):
+    """The next resumed start resumes the new conversation, which was refused nothing."""
+    _refuse(bot)
+    _start(bot, "resume")
+    _start(bot, "fresh")
+    assert _owed(bot) is None
+    os.utime(bot / "data/.signed-out", (1, 1))
+    (bot / "data/.spawn").touch()
+    _start(bot, "resume")
+    assert _owed(bot) is None
+    _refuse(bot)  # and now it was
+    _start(bot, "resume")
+    assert _owed(bot) == "signed-out\n"
+
+
+@pytest.mark.parametrize("mode", ["resume", "fresh"])
+@pytest.mark.parametrize("turn_open", [False, True])
+@pytest.mark.parametrize("name, how", [(".signed-out", "folder"), (".signed-out", "unreadable"), (".interrupted", "folder"),
+                                       (".interrupted", "unreadable"), (".last-tool-call", "folder"), ("", "unreadable"),
+                                       ("", "read only")])
+def test_no_marker_can_stop_a_start(bot, name, how, turn_open, mode):
+    """_start itself fails on any error, message or ERR trap."""
+    _refuse(bot)
+    if turn_open:
+        (bot / "data/.turn-open").touch()
+    path = bot / "data" / name
+    if how == "folder":
+        path.unlink(missing_ok=True)
+        path.mkdir()
+    else:
+        if name:
+            path.touch()
+        path.chmod(0o500 if how == "read only" else 0)
+    try:
+        _start(bot, mode)
+    finally:
+        if path.exists():
+            path.chmod(0o700)
 
 
 def test_a_start_without_data_writes_nothing(tmp_path):
@@ -185,6 +292,30 @@ def test_an_idle_bot_owed_a_prompt_gets_it_once(rig):
     assert _prompts(rig) == 1 and len(rig.rows("work_resume_prompt")) == 1
 
 
+@pytest.mark.parametrize("still_refused", [True, False])
+def test_a_prompt_owed_for_a_refusal_is_dropped_once_a_turn_has_succeeded(rig, still_refused):
+    (rig.data / ".interrupted").write_text("signed-out\n")
+    if still_refused:
+        (rig.data / ".signed-out").write_text("1\n")
+    rig.tick()
+    rig.tick()
+    assert rig.keys() == (["TEXT " + REFUSED_PROMPT, "KEY Enter"] if still_refused else [])
+    assert not (rig.data / ".interrupted").exists()
+    assert rig.rows("work_resume_failed") == []
+
+
+def test_a_prompt_put_back_keeps_what_it_is_owed_for(rig):
+    (rig.data / ".interrupted").write_text("signed-out\n")
+    (rig.data / ".signed-out").write_text("1\n")
+    rig.queue(_frame("idle-before-turn"), _frame("running-turn"))
+    rig.tick()
+    assert rig.keys() == [] and (rig.data / ".interrupted").read_text() == "signed-out"
+    (rig.data / ".signed-out").unlink()
+    rig.show("idle-before-turn", on_submit="running-turn")
+    rig.tick()
+    assert rig.keys() == [] and not (rig.data / ".interrupted").exists()
+
+
 def test_a_bot_owed_nothing_gets_no_prompt(rig):
     rig.tick()
     assert rig.keys() == [] and rig.rows("work_resume_prompt") == []
@@ -208,21 +339,27 @@ def test_a_recent_tool_call_keeps_the_prompt_for_an_idle_tick(rig):
     assert rig.keys() == [] and (rig.data / ".interrupted").exists()
 
 
-def test_a_prompt_not_sent_is_one_fleet_alert_and_never_retried(rig):
+@pytest.mark.parametrize("refused", [False, True])
+def test_a_prompt_not_sent_is_one_fleet_alert_and_never_retried(rig, refused):
+    prompt = REFUSED_PROMPT if refused else PROMPT
     _owe(rig)
-    (rig.stub_dir / "fault").write_text("fail " + PROMPT)
+    if refused:
+        (rig.data / ".interrupted").write_text("signed-out\n")
+        (rig.data / ".signed-out").write_text("1\n")
+    (rig.stub_dir / "fault").write_text("fail " + prompt)
     rig.tick()
     assert "KEY Enter" not in rig.keys()
     assert not (rig.data / ".interrupted").exists()
     assert rig.rows("work_resume_prompt") == []
     [alert] = rig.rows("work_resume_failed")
     reason = alert["data"]["reason"]
-    assert reason.startswith("b1: a restart cut off its last turn") and "Nothing retries" in reason
+    why = "Claude refused its sign-in during" if refused else "a restart cut off"
+    assert reason.startswith(f"b1: {why} its last turn") and "Nothing retries" in reason
     assert any("NOT sent" in l for l in _resume_log(rig))
     (rig.stub_dir / "fault").write_text("")
     rig.show("idle-before-turn", on_submit="running-turn")
     rig.tick()
-    assert _prompts(rig) == 1   # the failed keystroke, logged once
+    assert rig.keys().count("TEXT " + prompt) == 1   # the failed keystroke, logged once
     assert len(rig.rows("work_resume_failed")) == 1 and rig.rows("work_resume_prompt") == []
 
 

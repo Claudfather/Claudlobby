@@ -7,15 +7,15 @@ import pytest
 import yaml
 
 from claudlobby import mission_edit as edit
-from claudlobby.plane.mission_request import valid_request
+from claudlobby.git_update import valid_mission_target
 
 
 @pytest.mark.parametrize("target,accepted", [
     *((target, True) for target in ("team", "bot:sample-lead", "bot:team", "bot:QA_2")),
     *((target, False) for target in ("", "other", "bot:", "bot:bad/name", "bot:two words", "bot:lead\n", None, 1, {})),
 ])
-def test_a_mission_request_names_the_team_or_one_plain_bot_name(target, accepted):
-    assert valid_request("mission-read", {"room": "sample", "target": target}) is accepted
+def test_a_mission_names_the_team_or_one_plain_bot_name(target, accepted):
+    assert valid_mission_target(target) is accepted
 
 
 @pytest.mark.parametrize("engineer", [

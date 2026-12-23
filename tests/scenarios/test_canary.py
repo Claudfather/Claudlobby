@@ -46,10 +46,11 @@ def result(cli, env, *args, expected_error=None):
         if isinstance(cause, str) and "declared launchd activity changed during inventory" in cause:
             raise ChangingInventory(cause)
     if expected_error:
-        status, code = expected_error
+        status, code, *said = expected_error
         assert run.returncode == status, (run.stdout, run.stderr)
         response = json.loads(run.stdout)
         assert response["ok"] is False and response["error"]["code"] == code
+        assert all(text in response["error"]["message"] for text in said), response["error"]
         return response["data"]
     assert run.returncode == 0, (run.stdout, run.stderr)
     response = json.loads(run.stdout)
@@ -216,10 +217,10 @@ def test_only_declared_tokenless_bot_is_exempt(tokenless_fleet):
     manager = fleet.exercise("servers")["servers"]["manager"]
     assert manager["pane"]
     assert fleet("event", "list", "--type", "bridge_down")["items"] == []
-    failure = fleet("bot", "start", "worker", expected_error=(6, "unavailable"))
+    failure = fleet("bot", "start", "worker", expected_error=(6, "unavailable", "worker has no Telegram token"))
     assert failure["native_outcome"] == "unknown"
     for bot, verdict in (("manager", "BRIDGE_SKIP — no token by design"),
-                         ("worker", "BRIDGE_MISSING no_token")):
+                         ("worker", "BRIDGE_MISSING no_token — escalated tmux-first; keepalive CANNOT heal")):
         wait_for_log(fleet, bot, "startup.log", lambda lines: any(verdict in line for line in lines), verdict)
     timeout, = fleet("event", "list", "--type", "rc_timeout")["items"]
     assert timeout["bot"] == "worker" and timeout["data"]["last_state"] == "no_token"
@@ -449,7 +450,7 @@ def test_unreadable_manager_after_idle_is_not_a_stalled_turn(fleet):
 
 def stop_start_before_tick(fleet, before, bot, peer, since):
     # A planned restart requires an idle pane. Use an explicit stop here.
-    assert fleet("bot", "stop", bot)["state"] == "stopped"
+    assert fleet("bot", "stop", bot, "--now")["state"] == "stopped"
     stopped = roster(fleet)
     assert not stopped[bot]["enrolled"] and stopped[bot]["session"] == "absent"
     assert stopped[peer]["session"] == "ready"
@@ -592,7 +593,7 @@ def test_environment_tiers_survive_worker_stop_and_start(fleet):
     assert finding["shape"] == 1 and finding["verdict"] == "OK"
     assert "host tier" in finding["detail"]
 
-    assert fleet("bot", "stop", "worker")["state"] == "stopped"
+    assert fleet("bot", "stop", "worker", "--now")["state"] == "stopped"
     assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
     assert fleet("bot", "start", "worker")["state"] == "running"
     after = fleet.exercise("servers")["servers"]
@@ -618,7 +619,7 @@ def test_stopped_worker_stays_down_through_pulse(fleet):
     # Bracket the whole-second stop record with the two simulated epochs.
     reminder = 3 * 24 * 3600
     early = int(time.time()) + reminder - 1
-    stop = fleet("bot", "stop", "worker", "--reason", "offline maintenance")
+    stop = fleet("bot", "stop", "worker", "--now", "--reason", "offline maintenance")
     assert stop["state"] == "stopped" and stop["recording"] == "committed"
     due = int(time.time()) + reminder
     record, = bot_events(fleet, "worker", "bot_stopped")
@@ -667,7 +668,7 @@ def test_stale_stop_cannot_hide_a_later_unit_loss(fleet):
     """#2243. Observe stop cleanup through the next public loss verdict."""
     before = manager_receipts_after_control(fleet)
     with fleet.registered_units() as home:
-        stop = fleet("bot", "stop", "worker")
+        stop = fleet("bot", "stop", "worker", "--now")
         assert stop["state"] == "stopped" and stop["recording"] == "committed"
         assert fleet.exercise("servers")["servers"]["worker"] is None
         # The registered files still exist in this view. The native service
@@ -1217,8 +1218,8 @@ def test_losing_one_private_server_spares_its_peer(fleet):
         if exits is not None:
             events = exits.poll(10_000)
             assert events and events[0][1] & select.POLLIN, ("worker subreaper still alive", events)
-        # The shipped operator command persists a failed delivery. This does
-        # not test the separate caller-side send_miss event in the old harness.
+        # The operator command persists a failed delivery. The nested fleet
+        # test in test_fleet_pulse_manager_page.py checks caller-side send_miss.
         send = ("message", "send", "--to", "worker", "--text", "Offline canary", "--request-id", str(uuid4()))
         failure = (5, "delivery_failed")
         missed = fleet(*send, expected_error=failure)
@@ -1285,7 +1286,7 @@ def test_forecast_reads_the_installed_offline_fleet_without_disruption(fleet):
     assert before["manager"] and before["worker"]
     forecast(stopped=False)
     assert fleet.exercise("servers")["servers"] == before
-    assert fleet("bot", "stop", "worker")["state"] == "stopped"
+    assert fleet("bot", "stop", "worker", "--now")["state"] == "stopped"
     with manifest.open("a") as f:
         f.write("\n# pending author edit\n")
     forecast(stopped=True)
@@ -1293,7 +1294,7 @@ def test_forecast_reads_the_installed_offline_fleet_without_disruption(fleet):
 
 
 def test_explicit_stop_survives_watchdog_tick(fleet):
-    assert fleet("bot", "stop", "worker")["state"] == "stopped"
+    assert fleet("bot", "stop", "worker", "--now")["state"] == "stopped"
     time.sleep(60)  # allow one full production interval before the due sweep
     fleet.exercise("tick")
     assert_watchdog_samples(fleet, 1, 0)

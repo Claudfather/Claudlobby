@@ -3,11 +3,12 @@
   "about": "What this computer has: started, Claude, a team, waiting requests. Needs only the connected session.",
   "command_line": "None. `claudlobby host status` comes nearest: the computer itself, without Claude, the team's start or the requests.",
   "guesses": {
+    "answer.computer": "`not_started` means \"can't tell\" when `teams` is null or `team.start.state` is `unknown`. Never send the person to setup on it then.",
     "answer.provider.state": "`linked` means a sign-in line is saved on the computer. It is not a check that Claude still accepts it.",
-    "answer.team.start.state": "`running` means the start finished. It is no news about now, and stays after the team stops.",
+    "answer.team.start.state": "`running` means the start finished. It is no news about now, and stays after the team stops. `unknown` means it could not be read, not that nothing started.",
     "answer.team.start.live": "One look at the bots' terminals. Only `up` means running now.",
-    "answer.team.requests_waiting": "Also 0 when the requests cannot be read. 99 at most.",
-    "answer.teams": "Teams in the saved configuration, running or not. Also 0 when that cannot be read.",
+    "answer.team.requests_waiting": "Counted from every team's records when asked, 99 at most. Null means \"can't tell\": a team could not be read in full.",
+    "answer.teams": "Teams in the saved configuration, running or not. 0 when nothing is saved yet, null when it cannot be read.",
     "answer.bots": "Always empty. Use the reads for bots.",
     "answer.helper.state": "Says only whether Claude is linked. There is no helper."
   },
@@ -88,7 +89,8 @@
         "computer": "started",
         "provider": {
           "state": "linked",
-          "link": "available"
+          "link": "available",
+          "can_replace": true
         },
         "team": {
           "state": "none",
@@ -106,7 +108,7 @@
       }
     },
     "while-a-project-change-runs": {
-      "about": "Another computer, whose team was not started from the website: `team.start` is `none` though `teams` is 1.",
+      "about": "Another computer, whose team was not started from the website: `team.start` is `none` though `teams` is 1. The team has no records that can be read, so `requests_waiting` is null and not 0.",
       "world": "projects",
       "request": {
         "post": "/api/owner/connected/setup/state",
@@ -126,7 +128,7 @@
           "start": {
             "state": "none"
           },
-          "requests_waiting": 0,
+          "requests_waiting": null,
           "projects_change": {
             "state": "changing",
             "request_id": "00000000-0000-4000-8000-000000000001"
@@ -185,7 +187,8 @@
         "computer": "started",
         "provider": {
           "state": "linked",
-          "link": "available"
+          "link": "available",
+          "can_replace": true
         },
         "team": {
           "state": "none",
@@ -217,7 +220,8 @@
         "computer": "started",
         "provider": {
           "state": "linked",
-          "link": "available"
+          "link": "available",
+          "can_replace": true
         },
         "team": {
           "state": "none",
@@ -253,7 +257,8 @@
         "computer": "started",
         "provider": {
           "state": "linked",
-          "link": "available"
+          "link": "available",
+          "can_replace": true
         },
         "team": {
           "state": "none",
@@ -361,7 +366,8 @@
         "computer": "started",
         "provider": {
           "state": "linked",
-          "link": "available"
+          "link": "available",
+          "can_replace": true
         },
         "team": {
           "state": "none",
@@ -400,7 +406,8 @@
         "computer": "started",
         "provider": {
           "state": "linked",
-          "link": "available"
+          "link": "available",
+          "can_replace": true
         },
         "team": {
           "state": "none",
@@ -431,7 +438,8 @@
         "computer": "started",
         "provider": {
           "state": "linked",
-          "link": "available"
+          "link": "available",
+          "can_replace": true
         },
         "team": {
           "state": "none",
@@ -462,7 +470,8 @@
         "computer": "started",
         "provider": {
           "state": "linked",
-          "link": "available"
+          "link": "available",
+          "can_replace": true
         },
         "team": {
           "state": "none",
@@ -494,7 +503,8 @@
         "computer": "started",
         "provider": {
           "state": "linked",
-          "link": "available"
+          "link": "available",
+          "can_replace": true
         },
         "team": {
           "state": "none",
@@ -525,6 +535,71 @@
       },
       "status": null,
       "answer": null
+    },
+    "the-team-list-cannot-be-read": {
+      "about": "The computer's saved configuration is damaged, so nobody can say which teams it has: `teams` and `requests_waiting` are null. `not_started` means nothing here. Say \"can't tell\", and don't send the person to setup.",
+      "world": "setup",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "computer": "not_started",
+        "provider": {
+          "state": "not_linked",
+          "link": "not_here"
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "none"
+          },
+          "requests_waiting": null,
+          "projects_change": null
+        },
+        "teams": null,
+        "bots": [],
+        "helper": {
+          "state": "asleep"
+        }
+      }
+    },
+    "the-last-start-cannot-be-read": {
+      "about": "A computer whose team runs, but whose record of its last update is damaged. `team.start` and `projects_change` are `unknown`, and `launch_unfinished` always comes with that. The team's requests could still be read.",
+      "world": "team",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "0000000000000000000000000000000000000001",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "not_here"
+        },
+        "team": {
+          "state": "launch_unfinished",
+          "start": {
+            "state": "unknown"
+          },
+          "requests_waiting": 0,
+          "projects_change": {
+            "state": "unknown",
+            "request_id": null
+          }
+        },
+        "teams": 1,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
     }
   }
 }

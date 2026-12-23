@@ -200,9 +200,9 @@ def _proven(path, updated, projects_yaml, listed, change):
     return team
 
 
-def _render(package, snapshot, path, content):
+def _render(package, snapshot, path, content, updated=None):
     """Every committed team rendered in memory, as the updater renders a reviewed edit, but with the
-    declaration at ``path`` kept as ``content``. No output is written."""
+    declaration at ``path`` as ``updated``, or kept as ``content``. No output is written."""
     from .config_plan import ConfigPlanBuilder
     from .config_staging import _render_configuration
 
@@ -211,7 +211,7 @@ def _render(package, snapshot, path, content):
                          else Path(item["manifest"]).parent) for item in snapshot["fleets"].values()]
     return _render_configuration(fleet_paths, ConfigPlanBuilder(root, effects={}), root=root, package=package,
                                  log=lambda _message: None, validation_warning=None,
-                                 declaration_edit=(path, content, content))
+                                 declaration_edit=(path, content, content if updated is None else updated))
 
 
 def _team_files(effects, fleet):
@@ -332,14 +332,13 @@ def projects_status(package, fleet, request_id):
 _REFUSALS = {"busy": "busy", "changed": "preview_lapsed", "approval": "preview_lapsed", "conflict": "preview_lapsed"}
 
 
-def apply_projects(package, fleet, change, request_id, review, *, authorize, owner_process=False,
-                   guard=nullcontext):
+def apply_projects(package, fleet, change, request_id, review, *, authorize, guard=nullcontext):
     """Dispatch one reviewed change, and return its receipt.
 
     The caller's approval is the only authority: ``authorize()`` returns its label, the same at both
-    calls under the update lock, or raises. No grant is read or written. With ``owner_process``
-    False the update's authorize stage is the operator gate, as for a team start or an answer:
-    that gate is the boundary. A request id that already has a receipt is refused, never replayed.
+    calls under the update lock, or raises. No grant is read or written. The update's authorize
+    stage is the operator gate, as for a team start or an answer: that gate is the boundary. A
+    request id that already has a receipt is refused, never replayed.
     """
     if not valid_projects_change(change):
         raise MissionError("Select one reviewed project change.")
@@ -356,7 +355,7 @@ def apply_projects(package, fleet, change, request_id, review, *, authorize, own
 
     try:
         return _apply_reviewed(package, fleet, request_id, reviewed=reviewed, replay=replay, authorize=authorize,
-                               guard=guard, owner_process=owner_process, status=projects_status,
+                               guard=guard, status=projects_status,
                                refuse=lambda code, _detail=None: ProjectsRefused(_REFUSALS[code], code))
     except UpdateBusyError as exc:
         raise ProjectsRefused("busy") from exc

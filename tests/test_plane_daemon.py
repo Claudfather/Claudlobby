@@ -1090,7 +1090,7 @@ def test_startup_requires_explicit_apply_before_identity_or_queue_replay(tmp_pat
     sock = sdir / "s"
     try:
         daemon = PlaneDaemon(tmp_path, socket_override=sock)
-        with pytest.raises(PendingMigrationError, match="explicit migration apply"):
+        with pytest.raises(PendingMigrationError, match="no command migrates|only the first managed set-up or a backup restore"):
             daemon.serve(install_signals=False)
         assert not sock.exists()
         assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
@@ -1172,7 +1172,8 @@ def test_a_cooldown_batch_lands_through_the_daemon_under_the_capture_policy(
 
         row = _until(landed)
         assert row["body"] is None and row["privacy"] == "metadata"
-        assert not list(staged.glob("*.batch"))
+        # The daemon removes the batch only after its row is committed.
+        _until(lambda: not list(staged.glob("*.batch")))
     finally:
         daemon.stop()
         if t.ident is not None:

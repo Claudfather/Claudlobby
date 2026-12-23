@@ -8,6 +8,7 @@ clears an unfinalized addition, and a finalized one is dispatched by its request
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -18,7 +19,7 @@ import pytest
 from claudlobby import git_update as updater
 from claudlobby.active_config import read_current_config
 from claudlobby.git_update import AdditionLapsed, NotContinuable, UpdateError, UpdateStore, read_update
-from tests.no_team_start import Case
+from tests.no_team_start import Case, nobody_reads
 
 GOAL = "Build a small page that lists my reading"
 
@@ -53,6 +54,7 @@ def _settings(case):
 def _start(case, files=None, **kwargs):
     kwargs.setdefault("previous_config", read_current_config(case.root, installation=case.installation)["fingerprint"])
     kwargs.setdefault("settings", _settings(case))
+    kwargs.setdefault("package", case.package(updater._head(case.installation)))
     return updater.start_addition(case.installation, files=files or _team(case), **kwargs)
 
 
@@ -80,6 +82,17 @@ def _stopped(case, monkeypatch, step=None, instead=None, **kwargs):
 def _local(case):
     local = case.root / "local"
     return sorted(str(path.relative_to(local)) for path in local.rglob("*")) if local.exists() else []
+
+
+def _last_update_stands(case):
+    """After a refusal, the finished update from before the start is the one on record again."""
+    record = read_update(case.installation)
+    return record["phase"] == "done" and "addition_scope" not in record and not list(
+        (case.root / "state").glob("update-before-*"))
+
+
+def _nothing_pending(case):
+    return updater.apply_or_continue(case.installation)["dispatch"] == "nothing_pending" and _last_update_stands(case)
 
 
 def _updates_again(case):
@@ -133,8 +146,8 @@ def test_a_team_is_added_to_a_started_computer(tmp_path, monkeypatch):
     bots = {f"com.claudlobby.web-app.{bot}.service" for bot in ("lead", "engineer", "reviewer")}
     assert bots <= set(result["consumers"]) and all(case.native.states[key].endswith(" active") for key in bots)
     assert len(after["units"]) > len(before["units"])
-    # A second addition is refused: the addition is the first team only.
-    with pytest.raises(UpdateError, match="first team"):
+    # The same team under another folder is refused, and nothing of it stays.
+    with pytest.raises((UpdateError, ValueError), match="requested fleet|must be unique"):
         _start(case, {str(case.root / "local/other/fleet.yaml"): content})
     assert not (case.root / "local/other").exists()
 
@@ -173,10 +186,10 @@ def test_a_start_whose_plan_lapsed_starts_nothing(tmp_path, monkeypatch, capsys)
         _start(case, previous_config="0" * 64)
     assert read_update(case.installation) == finished and _local(case) == []
     # The host settings file the render reads itself must be the one the plan read, and the addition
-    # is cleared. Its record had replaced the start's finished one, so no operation is left.
+    # is cleared. The start's finished record, which its own had replaced, stands again.
     with pytest.raises(AdditionLapsed, match="setting"):
         _start(case, settings="0" * 64)
-    assert read_update(case.installation) is None and _local(case) == []
+    assert _last_update_stands(case) and _local(case) == []
     assert not (case.root / "state/update-work/render").exists() and len(case.dispatches) == 1
     _updates_again(case)
     # A team file whose bytes are not the approved ones (torn, or changed under the start) renders
@@ -189,7 +202,7 @@ def test_a_start_whose_plan_lapsed_starts_nothing(tmp_path, monkeypatch, capsys)
             _start(case, recorded=lambda record: seen.append(record["request_id"]))
     aside = updater.set_aside_path(case.root / "local/web-app/fleet.yaml", seen[0])
     assert _local(case) == ["web-app", str(aside.relative_to(case.root / "local"))]
-    assert read_update(case.installation) is None
+    assert _last_update_stands(case)
     assert f"a changed team file was kept at {aside}" in capsys.readouterr().err
 
 
@@ -239,7 +252,7 @@ def test_a_start_stopped_before_its_consent_is_frozen_is_cleared_by_the_next_ent
         record = _stopped(case, monkeypatch, {"file": "_write_team_file", "render": "prepare_candidate_render"}[step])
     assert updater.unfinalized_addition(record) and len(case.dispatches) == 1
     assert bool(record.get("candidate_render")) == (step in ("render", "torn checkout"))
-    assert updater.apply_or_continue(case.installation) == {"update": None, "dispatch": "nothing_pending"}
+    assert _nothing_pending(case)
     assert _local(case) == [] and len(case.dispatches) == 1
     assert not (case.root / f"state/update-work/candidate-{record['request_id']}").exists()
     _updates_again(case)
@@ -274,20 +287,22 @@ def test_a_team_file_that_appears_under_a_start_is_never_overwritten(tmp_path, m
         _start(case, recorded=appears)
     aside = updater.set_aside_path(path, seen[0])
     assert not path.exists() and aside.read_bytes() == b"fleet: {name: mine}\n"
-    assert read_update(case.installation) is None
+    assert _last_update_stands(case)
 
 
-def test_a_team_file_changed_by_hand_after_a_stop_is_kept_beside_and_never_deleted(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("read", [True, False], ids=["told", "nobody reads"])
+def test_a_team_file_changed_by_hand_after_a_stop_is_kept_beside_and_never_deleted(tmp_path, monkeypatch, capsys, read):
     case = _computer(tmp_path, monkeypatch)
     request_id = _stopped(case, monkeypatch, "_write_team_file")["request_id"]
     path = case.root / "local/web-app/fleet.yaml"
     edited = path.read_bytes() + b"# my own line\n"
     path.write_bytes(edited)
-    done = case.update(case.add_target())
+    with nullcontext() if read else nobody_reads():
+        done = case.update(case.add_target())
     assert done["phase"] == "done" and done["health_errors"] == {}
     aside = updater.set_aside_path(path, request_id)
     assert not path.exists() and aside.read_bytes() == edited
-    assert f"a changed team file was kept at {aside}" in capsys.readouterr().err
+    assert (f"a changed team file was kept at {aside}" in capsys.readouterr().err) is read
     assert read_current_config(case.root, installation=case.installation)["fleets"] == {}
 
 

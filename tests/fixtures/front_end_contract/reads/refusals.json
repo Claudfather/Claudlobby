@@ -145,7 +145,7 @@
       }
     },
     "the-records-are-slow-presence": {
-      "about": "The same, from presence, which still answers: `recorded_unavailable` is true, and only the look at the terminals counts. A bot reads `unknown`, `down` or `sampling`, never working or idle.",
+      "about": "The same, from presence, which still answers: `recorded_unavailable` is true, and only the look at the terminals counts. A bot reads `unknown`, `stopped`, `down` or `sampling`, never working or idle.",
       "world": "reads",
       "request": "GET /api/owner/connected/read/presence?fleet=web-app",
       "status": 200,
@@ -157,26 +157,58 @@
               "presence": "unknown",
               "marker_age_s": null,
               "heartbeat_age_s": null,
-              "live": "up"
+              "live": "up",
+              "stopped_since": null,
+              "stopped_by": null,
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             },
             {
               "alias": "bot:web-app/lead",
               "presence": "unknown",
               "marker_age_s": null,
               "heartbeat_age_s": null,
-              "live": "up"
+              "live": "up",
+              "stopped_since": null,
+              "stopped_by": null,
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             },
             {
               "alias": "bot:web-app/reviewer",
               "presence": "down",
               "marker_age_s": null,
               "heartbeat_age_s": null,
-              "live": "down"
+              "live": "down",
+              "stopped_since": null,
+              "stopped_by": null,
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             }
           ],
           "counts": {
             "working": 0,
             "idle": 0,
+            "signed_out": 0,
+            "stopped": 0,
             "down": 1,
             "stale": 0,
             "unknown": 2,

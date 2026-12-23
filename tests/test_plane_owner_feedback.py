@@ -26,6 +26,7 @@ from claudlobby.request_receipts import ReceiptBusy, ReceiptConflict, RequestSto
 from claudlobby.runtime_admission import ReleaseMismatch
 from claudlobby.task_queries import TaskNotFoundError, TaskQueryError
 from claudlobby.task_state import TaskStateError
+from tests.connected_session import connect, pair, renew
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_task_read_cli import active  # noqa: F401
 from tests.test_message_write_cli import _human
@@ -41,15 +42,13 @@ def gateway(active, monkeypatch):  # noqa: F811
     ctx = operation_context.resolve_task_mutation_context(
         root=root, fleet="example", operator_alias="human:paired-owner", package=package)
     access = OwnerAccess.initialize(root)
-    principal = PrincipalRef("synthetic-verifier", "owner-001")
-    challenge = access.begin_pairing(principal)
-    owner = access.confirm_pairing(challenge.token, expected_principal=principal)
-    reader = VerifiedReader(principal, access.open_session(principal).token)
+    owner = pair(access)
+    _, reader, authorization = connect(access, owner)
     grant = access.allow_feedback(expected_owner=owner, fleet_uid=ctx.fleet_uid,
                                actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
     task = task_operations.admit(ctx, str(uuid4()), title="Selected work")
     bind_source(root)
-    adapter = OwnerFeedback(root, package=package)
+    adapter = OwnerFeedback(root, package=package, authorization=authorization)
     options = dict(fleet="example", fleet_uid=ctx.fleet_uid, task_id=task.task_id,
         manager_uid=ctx.bots[ctx.context.fleet.manager].uid, request_id=str(uuid4()), expected_grant=grant)
     selection = dict(expected_assignment_id=None, expected_release_id=None,
@@ -106,7 +105,8 @@ def test_feedback_records_human_then_proves_manager_receipt_and_replay_has_no_ef
     assert result.data["recording"] == "committed" and result.data["notification"] == "received"
     assert result.data["integrity_verdict"] == "delivered"
     assert len(calls) == 1 and repairs == []
-    observed = OwnerFeedback(adapter.root, package=adapter.package).inspect(reader, **options)
+    observed = OwnerFeedback(adapter.root, package=adapter.package,
+                             authorization=adapter.access).inspect(reader, **options)
     assert observed.request.operation == "task.feedback"
     assert observed.request.caller_uid == ctx.caller.uid
     assert observed.request.recipient_uid == ctx.bots[ctx.context.fleet.manager].uid
@@ -179,24 +179,24 @@ def test_invalid_authority_and_scope_refuse_before_task_or_native_effect(gateway
     calls, repairs = receiver(monkeypatch)
     grant = options["expected_grant"]
     if failure in {"read_only", "messages_only", "nudges_only", "regrant"}:
-        adapter.access.revoke_feedback(expected_owner=grant.owner, fleet_uid=ctx.fleet_uid)
+        adapter.access.access.revoke_feedback(expected_owner=grant.owner, fleet_uid=ctx.fleet_uid)
         if failure == "regrant":
-            replacement = adapter.access.allow_feedback(expected_owner=grant.owner, fleet_uid=ctx.fleet_uid,
+            replacement = adapter.access.access.allow_feedback(expected_owner=grant.owner, fleet_uid=ctx.fleet_uid,
                 actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
             assert replacement.generation != grant.generation
         elif failure == "messages_only":
-            adapter.access.allow_messages(expected_owner=grant.owner, fleet_uid=ctx.fleet_uid,
+            adapter.access.access.allow_messages(expected_owner=grant.owner, fleet_uid=ctx.fleet_uid,
                 actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
         elif failure == "nudges_only":
-            adapter.access.allow_nudges(expected_owner=grant.owner, fleet_uid=ctx.fleet_uid,
+            adapter.access.access.allow_nudges(expected_owner=grant.owner, fleet_uid=ctx.fleet_uid,
                 actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
     elif failure == "wrong_type":
-        options["expected_grant"] = adapter.access.allow_messages(expected_owner=grant.owner, fleet_uid=ctx.fleet_uid,
+        options["expected_grant"] = adapter.access.access.allow_messages(expected_owner=grant.owner, fleet_uid=ctx.fleet_uid,
             actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
     elif failure == "owner":
-        adapter.access.revoke_owner(expected_revision=grant.owner.revision)
+        adapter.access.access.revoke_owner(expected_revision=grant.owner.revision)
     elif failure == "session":
-        adapter.access.renew_session(reader.token, reader.principal)
+        renew(adapter.access.access, reader, options["expected_grant"].owner)
     elif failure == "principal":
         reader = VerifiedReader(PrincipalRef("synthetic-verifier", "other-owner"), reader.token)
     elif failure == "fleet":
@@ -276,8 +276,8 @@ def test_exact_grant_is_rechecked_before_effect_and_before_any_outcome(gateway, 
     calls, repairs = receiver(monkeypatch, received=boundary != "failure")
     old = options["expected_grant"]
     def regrant():
-        adapter.access.revoke_feedback(expected_owner=old.owner, fleet_uid=ctx.fleet_uid)
-        replacement = adapter.access.allow_feedback(expected_owner=old.owner, fleet_uid=ctx.fleet_uid,
+        adapter.access.access.revoke_feedback(expected_owner=old.owner, fleet_uid=ctx.fleet_uid)
+        replacement = adapter.access.access.allow_feedback(expected_owner=old.owner, fleet_uid=ctx.fleet_uid,
             actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
         assert replacement.generation != old.generation
     name = "receipt" if boundary == "inspect" else "resolve_message_route" if boundary == "route" else "feedback_bound_task"
@@ -308,10 +308,10 @@ def test_raw_canonical_failure_requires_current_authority(gateway, monkeypatch, 
 
     def fail(*args, **kwargs):
         if change == "grant":
-            adapter.access.revoke_feedback(expected_owner=options["expected_grant"].owner,
+            adapter.access.access.revoke_feedback(expected_owner=options["expected_grant"].owner,
                                         fleet_uid=ctx.fleet_uid)
         elif change == "session":
-            adapter.access.renew_session(reader.token, reader.principal)
+            renew(adapter.access.access, reader, options["expected_grant"].owner)
         elif change == "source":
             with sqlite3.connect(db_file(adapter.root)) as conn:
                 conn.execute("UPDATE work_items SET host_uid='foreign-host'")
@@ -461,9 +461,9 @@ def test_inspection_errors_are_closed_against_current_authority(gateway, monkeyp
     failure = TaskQueryError('private receipt state')
     def fail(*a, **k):
         if change == 'grant':
-            adapter.access.revoke_feedback(expected_owner=options['expected_grant'].owner, fleet_uid=ctx.fleet_uid)
+            adapter.access.access.revoke_feedback(expected_owner=options['expected_grant'].owner, fleet_uid=ctx.fleet_uid)
         elif change == 'session':
-            adapter.access.renew_session(reader.token, reader.principal)
+            renew(adapter.access.access, reader, options["expected_grant"].owner)
         else:
             with sqlite3.connect(db_file(adapter.root)) as conn:
                 conn.execute("UPDATE work_items SET host_uid='foreign-host'")
@@ -517,7 +517,7 @@ def test_identity_errors_cannot_disclose_after_revocation(gateway, monkeypatch, 
     adapter, reader, ctx, options, _ = gateway
     calls, repairs = receiver(monkeypatch)
     def fail(*a, **k):
-        adapter.access.revoke_feedback(expected_owner=options['expected_grant'].owner, fleet_uid=ctx.fleet_uid)
+        adapter.access.access.revoke_feedback(expected_owner=options['expected_grant'].owner, fleet_uid=ctx.fleet_uid)
         raise TaskQueryError('private identity state')
     monkeypatch.setattr(owner_feedback, boundary, fail)
     with pytest.raises(AccessDenied, match='feedback_not_allowed'):
@@ -533,10 +533,10 @@ def test_feedback_grant_rotation_preserves_message_and_nudge_authority(gateway):
     grant = options['expected_grant']
     binding = dict(expected_owner=grant.owner, fleet_uid=ctx.fleet_uid,
                    actor_uid=ctx.caller.uid, actor_alias=ctx.caller.alias)
-    message = adapter.access.allow_messages(**binding)
-    nudge = adapter.access.allow_nudges(**binding)
-    adapter.access.revoke_feedback(expected_owner=grant.owner, fleet_uid=ctx.fleet_uid)
-    replacement = adapter.access.allow_feedback(**binding)
+    message = adapter.access.access.allow_messages(**binding)
+    nudge = adapter.access.access.allow_nudges(**binding)
+    adapter.access.access.revoke_feedback(expected_owner=grant.owner, fleet_uid=ctx.fleet_uid)
+    replacement = adapter.access.access.allow_feedback(**binding)
     assert replacement.generation != grant.generation
     scope = dict(host_uid=adapter.host_uid, fleet_uid=ctx.fleet_uid)
     assert adapter.access.authorize_message(reader.token, reader.principal, **scope) == message
@@ -554,7 +554,7 @@ def _git_gateway(gateway, monkeypatch):
                                                  revision=package.source_revision)
     selected = dict(expected_assignment_id=None, expected_release_id=None,
                     expected_source_revision=snapshot['revision'], expected_config_fingerprint=snapshot['fingerprint'])
-    return type(old)(old.root, package=package), reader, ctx, options, selected
+    return type(old)(old.root, package=package, authorization=old.access), reader, ctx, options, selected
 
 
 @pytest.fixture

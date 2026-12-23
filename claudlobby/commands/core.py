@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json as _json
 import logging
-import subprocess
+import os
 from pathlib import Path
 
 from .. import mcp_direct
@@ -160,53 +161,17 @@ def cmd_generate(args) -> int:
     return 0
 
 
-def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
-    """Pre-download the packages referenced by MCP fragments.
+def connector_packages(paths, fleet, g, launch):
+    """What the fleet's local MCP servers start from, and the servers that name
+    no package: ``(copies, downloads, unreadable)``.
 
-    Scans every MCP fragment the fleet uses and runs each package's own
-    `--help` through the package manager that fetches it -- `npx` for Node
-    servers, `uvx` for Python ones -- so the on-disk caches are warm before bot
-    startup instead of paying the download on first connect.
-
-    A cold fetch on either runtime can exceed Claude Code's 30s MCP connect
-    budget on its own, so a server whose cache is cold loses deterministically
-    rather than only under a boot storm. That is what makes this a warm rather
-    than a nice-to-have.
-
-    Which token of a server's args names its package is NOT decided here: that
-    grammar is `claudlobby/_runtime_scripts/mcp-package-grammar.py`, shared with the connector
-    launcher and with `check-npx-cache.sh`, the probe that gates this command.
-
-    Each exact npx pin is then installed under ``state/mcp/npm/``, for every
-    bot, because the connector launcher starts every bot's npx servers from
-    that copy when it is there (#3399, 1d). Where the copy lives and what makes
-    it runnable are the launcher's own rules, loaded through `mcp_direct`.
+    Both kinds of package are keyed on ``(runtime, spec, as_of)``, so one that
+    several bots use is handled once. A copy's value is the ``(bare, version)``
+    it is installed as.
     """
-    paths = paths if paths is not None else _resolve_paths(args)
-    _load_env(paths)
-    if fleet is None:
-        fleet, _md = _load_fleet_or_exit(paths)
-    try:
-        g = grammar(paths)
-    except GrammarUnavailable as e:
-        log.error("%s", e)
-        return 1
-    # Without the launcher no copy can be judged, but the caches still warm.
-    try:
-        launch = mcp_direct.launcher(paths)
-    except mcp_direct.LauncherUnavailable as e:
-        launch = None
-        log.error("%s So no pinned copy was installed; the npx and uvx caches still warm.", e)
-
-    # Keyed on (runtime, argv) so a package reached by two bots is warmed once,
-    # and so a pinned spec plus its separate entry point survives the round
-    # trip. A set of bare names cannot represent `--from <spec> <entry>`, which
-    # is the shape three of the four shipped uvx fragments use.
-    targets: dict[tuple[str, tuple[str, ...]], str] = {}
+    copies: dict[tuple[str, str, str], tuple[str, str]] = {}
+    downloads: set[tuple[str, str, str]] = set()
     unreadable: set[str] = set()
-    # spec -> (bare, version) for the copies the connector launcher starts
-    # npx servers from, for every bot (#3399, 1d).
-    copies: dict[str, tuple[str, str]] = {}
     for bot in fleet.bots.values():
         for entry in bot.mcp:
             frag_path = paths.find_library_file("mcp", entry.name, ".json")
@@ -216,21 +181,139 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
                 frag = _json.loads(frag_path.read_text())
             except _json.JSONDecodeError:
                 continue
+            as_of = mcp_direct.fragment_as_of(frag, paths, frag_path)
             for k, v in g.servers_in(frag):
                 runtime = v.get("command")
                 if runtime not in g.WARM_RUNTIMES or "args" not in v:
                     continue
-                target = g.warm_prefix(runtime, v["args"])
-                if target is None:
+                spec = g.package_spec(runtime, v["args"])
+                if spec is None:
                     unreadable.add(f"{entry.name}:{k}")
                     continue
-                pkg, prefix = target
-                targets[(runtime, tuple(prefix))] = pkg
-                if runtime == "npx" and launch is not None:
-                    pin = launch.pinned(g, pkg)
-                    if pin is not None:
-                        copies[pkg] = pin
+                pin = launch.copy_pin(g, runtime, v["args"], as_of)
+                if pin is None:
+                    downloads.add((runtime, spec, as_of))
+                else:
+                    copies[(runtime, spec, as_of)] = pin[1:]
+    return copies, downloads, unreadable
 
+
+def _fetch(g, absent, runtime, step, *step_args) -> tuple[str, str]:
+    """``step``'s ``(outcome, detail)``. An installer this computer lacks is
+    tried once and explained once, and fails only the packages that need it: a
+    fleet mixing npx and uvx still gets the half it can. Every reason, of a warm,
+    the daily job and an update alike, goes through the updater's redaction here."""
+    from ..git_update import _redacted
+
+    if runtime in absent:
+        return "failed", f"{absent[runtime]} not found"
+    try:
+        outcome, detail = step(*step_args)
+    except mcp_direct.InstallerMissing as e:
+        absent[runtime] = str(e)
+        return "failed", f"{e} not found — {g.WARM_RUNTIMES[runtime]}"
+    except OSError as e:  # such as a full disk
+        outcome, detail = "failed", str(e)
+    return outcome, _redacted(detail)
+
+
+def install_copies(paths, g, launch, copies, told, absent) -> dict:
+    """Install each pinned copy that is missing. A copy that fails is told, and
+    the rest install: the one installer of `host cache warm`, the daily
+    `connector-copies` job and a managed update.
+
+    ``told(label, said)`` hears ``installing`` before each copy, then
+    ``present``, ``installed``, or why its servers keep npx or uvx. Returns each
+    copy's outcome, `mcp_direct.install_copy`'s. A copy for another date is left
+    as it is (a running server may have it open); this date's is installed
+    beside it.
+    """
+    outcomes = {}
+    for (runtime, spec, as_of), (bare, version) in sorted(copies.items()):
+        label = launch.copy_label(spec, as_of)
+        told(label, "installing")
+        outcome, detail = _fetch(g, absent, runtime, mcp_direct.install_copy, launch,
+                                 runtime, paths.root, spec, bare, version, as_of)
+        if outcome == "unusable":
+            detail = f"cannot run from a pinned copy ({detail}); its servers keep {runtime}"
+        told(label, outcome if outcome in ("present", "installed") else detail)
+        outcomes[(runtime, spec, as_of)] = outcome
+    return outcomes
+
+
+def install_for_update(teams, rows, save) -> None:
+    """A managed update's part: the copies of every team, ``(paths, fleet)`` each.
+
+    ``rows`` keeps each copy by its label, and ``save()`` persists it. Every
+    copy has a row before any is installed, ``present`` or ``waiting``, so one
+    this never reaches is still named. A row an earlier pass left with a reason
+    is not tried again, but the disk decides: an installer can finish and be
+    stopped before that was saved. Each team's `.env` is read for npm's and
+    uv's own settings, and never reaches the next team's.
+    """
+    own, todo, taken = dict(os.environ), [], set()
+    for paths, fleet in teams:
+        g, launch = grammar(paths), mcp_direct.launcher(paths)
+        copies = {}
+        for (runtime, spec, as_of), pin in connector_packages(paths, fleet, g, launch)[0].items():
+            label = launch.copy_label(spec, as_of)
+            if label in taken:
+                continue  # another team's too
+            taken.add(label)
+            if launch.copy_state(paths.root, runtime, *pin, as_of) is None:
+                rows[label] = "installed" if rows.get(label, "present") != "present" else "present"
+            elif rows.setdefault(label, "waiting") == "waiting":
+                copies[(runtime, spec, as_of)] = pin
+        todo.append((paths, g, launch, copies))
+    save()
+
+    def told(label: str, said: str) -> None:
+        rows[label] = said
+        save()
+
+    for paths, g, launch, copies in todo:
+        _load_env(paths)
+        try:
+            install_copies(paths, g, launch, copies, told, {})
+        finally:
+            os.environ.clear()
+            os.environ.update(own)
+
+
+def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None, step=None) -> int:
+    """Download what the fleet's MCP servers start from, before a bot starts them.
+
+    A cold npx or uvx start can exceed Claude Code's 30s MCP connect budget on
+    its own, so a server whose package is not downloaded yet loses on an idle
+    host too, not only under a boot storm.
+
+    This only downloads: it starts no server. One that starts from a copy (the
+    connector launcher's `copy_pin`: an exact npx pin, or a dated exact uvx
+    one) gets that copy installed under ``state/mcp/``, as of its fragment's
+    ``_resolve_as_of`` date, and nothing else. Any other npx or uvx server, and
+    one whose copy installs but cannot run, starts through npx or uvx, so its
+    package is downloaded into that cache.
+
+    Which package a server's args name is the shared grammar's answer
+    (`mcp-package-grammar.py`) and which servers have a copy is the launcher's,
+    so this downloads what a start looks for and what `check-npx-cache.sh`
+    counts. ``step`` is the daily job's: it hears each package before its
+    download starts.
+    """
+    paths = paths if paths is not None else _resolve_paths(args)
+    # npm and uv read their own settings from the environment, and a fleet may
+    # keep them in its `.env`; `mcp_direct.installer_env` passes on only those.
+    _load_env(paths)
+    if fleet is None:
+        fleet, _md = _load_fleet_or_exit(paths)
+    try:
+        g = grammar(paths)
+        launch = mcp_direct.launcher(paths)
+    except (GrammarUnavailable, mcp_direct.LauncherUnavailable) as e:
+        log.error("%s", e)
+        return 1
+
+    copies, downloads, unreadable = connector_packages(paths, fleet, g, launch)
     if unreadable:
         # Coverage honesty: these servers are NOT warmed and will pay the cold
         # cost at boot. Named rather than dropped -- the remedy is a fragment
@@ -242,107 +325,77 @@ def cmd_warm_cache(args, *, paths=None, fleet=None, summary=None) -> int:
             ", ".join(sorted(unreadable)),
         )
 
+    packages = sorted(copies.keys() | downloads)
     if summary is not None:
-        summary.update(packages=[{"package": pkg, "runtime": runtime}
-                                 for (runtime, _prefix), pkg in sorted(targets.items())],
+        summary.update(packages=[{"package": spec, "runtime": runtime}
+                                 for runtime, spec, _as_of in packages],
                        unreadable=sorted(unreadable), failed=[], dry_run=args.dry_run)
 
-    if not targets:
+    if not packages:
         log.info("no npx- or uvx-based MCP packages found in fleet")
         return 0
 
-    log.info("warming cache for %d package(s):", len(targets))
-    failed: list[str] = []
-    missing_runtimes: set[str] = set()
-    # Keys are (runtime, prefix), so sorting them is already runtime-major.
-    for (runtime, prefix), pkg in sorted(targets.items()):
-        log.info("  %s (%s)", pkg, runtime)
-        if args.dry_run:
-            continue
-        if runtime in missing_runtimes:
-            # Already reported below; an absent toolchain is not per-package news.
-            failed.append(pkg)
-            continue
-        # Run the package's own --help: enough to force the download without
-        # starting the server.
-        try:
-            proc = subprocess.run(
-                [runtime, *prefix, "--help"],
-                capture_output=True,
-                timeout=120,
-                text=True,
-            )
-        except subprocess.TimeoutExpired:
-            log.warning("  timeout warming %s (120s) — may still have cached", pkg)
-        except FileNotFoundError:
-            # The toolchain is absent, not the package. Record it and carry on:
-            # a bare `return 1` here let one missing toolchain stop the OTHER
-            # ecosystem warming at all, and a fleet mixing npx and uvx must
-            # still warm the half it can. The set also keeps this one
-            # diagnostic from repeating once per package.
-            log.error("%s not found — %s", runtime, g.WARM_RUNTIMES[runtime])
-            missing_runtimes.add(runtime)
-            failed.append(pkg)
-        except (subprocess.SubprocessError, OSError) as e:
-            log.warning("  failed to warm %s: %s", pkg, e)
-            failed.append(pkg)
-        else:
-            # Nothing above fires when the child simply exits non-zero: run()
-            # without check=True does not raise, so without this branch a failed
-            # warm fell through to "cache warm complete". capture_output holds
-            # the diagnostic that explains it -- report it rather than discard it.
-            if proc.returncode != 0:
-                out = (proc.stderr or proc.stdout or "").strip().splitlines()
-                log.warning(
-                    "  %s exited %d: %s",
-                    pkg,
-                    proc.returncode,
-                    out[-1].strip() if out else "(no output)",
-                )
-                failed.append(pkg)
+    failed: set[str] = set()
+    absent: dict[str, str] = {}
 
-    # The pinned copies, after the npx warm: with `--prefer-offline` the
-    # install resolves from the tarballs that warm left.
-    install_failed: list[str] = []
+    def told(label: str, said: str) -> None:
+        if said == "installing":
+            if step is not None:
+                step(label)
+        elif said in ("present", "installed", "would install"):
+            log.info("  %s: %s", label, said)
+        else:
+            log.warning("  %s: %s", label, said)
+
     if copies:
         log.info("pinned copies for %d package(s):", len(copies))
-    for spec, (bare, version) in sorted(copies.items()):
-        if args.dry_run:
-            there = launch.entry_point(launch.package_dir(paths.root, bare, version), bare)[0]
-            log.info("  %s: %s", spec, "present" if there else "would install")
-            continue
-        outcome, detail = mcp_direct.install(launch, paths.root, bare, version)
-        if outcome == "failed":
-            log.warning("  failed to install a pinned copy of %s: %s", spec, detail)
-            install_failed.append(spec)
-        elif outcome == "unusable":
-            # Not a failed warm: the npx start still works, it only keeps
-            # its wrapper. Said, so the forgone saving is visible.
-            log.warning("  %s cannot run from a pinned copy (%s); its servers keep npx",
-                        spec, detail)
-        else:
-            log.info("  %s: %s", spec, outcome)
+    if args.dry_run:
+        for (runtime, spec, as_of), (bare, version) in sorted(copies.items()):
+            why = launch.copy_state(paths.root, runtime, bare, version, as_of)
+            told(launch.copy_label(spec, as_of), "present" if why is None else
+                 "would install" if why in launch.WARM_FIXES else
+                 f"cannot run from a pinned copy ({why}); its servers keep {runtime}")
+            if why is not None and why not in launch.WARM_FIXES:
+                downloads.add((runtime, spec, as_of))
+    else:
+        for (runtime, spec, as_of), outcome in install_copies(
+                paths, g, launch, copies, told, absent).items():
+            if outcome == "failed":
+                failed.add(launch.copy_label(spec, as_of))
+            elif outcome == "unusable":
+                # Not a failed warm: the start still works, it only keeps its
+                # package manager, so that cache is filled instead.
+                downloads.add((runtime, spec, as_of))
+
+    if downloads:
+        log.info("npx or uvx cache for %d package(s):", len(downloads))
+    with (mcp_direct.only_cache_warm(paths.root) if downloads and not args.dry_run
+          else contextlib.nullcontext()) as alone:
+        for runtime, spec, as_of in sorted(downloads):
+            label = launch.copy_label(spec, as_of)
+            log.info("  %s (%s)", label, runtime)
+            if args.dry_run:
+                continue
+            if not alone:
+                log.warning("  %s not downloaded: another host cache warm is filling that cache", label)
+                if step is None:  # the daily job tries again tomorrow: no failure to alert on
+                    failed.add(label)
+                continue
+            told(label, "installing")
+            outcome, detail = _fetch(g, absent, runtime, mcp_direct.download,
+                                     g.download_argv(runtime, spec, launch.dated(runtime, as_of)))
+            if outcome == "failed":
+                told(label, detail)
+                failed.add(label)
 
     if args.dry_run:
         log.info("(dry run — no downloads)")
-    elif failed or install_failed or launch is None:
+    elif failed:
         if summary is not None:
-            summary["failed"] = sorted(set(failed + install_failed))
-        if failed:
-            log.warning(
-                "%d of %d packages failed to warm: %s",
-                len(failed), len(targets), ", ".join(failed),
-            )
-        if install_failed:
-            log.warning(
-                "%d of %d pinned copies failed to install: %s",
-                len(install_failed), len(copies), ", ".join(install_failed),
-            )
-        # Exit non-zero so a caller cannot read silence as success. Note what
-        # this still cannot tell you: a non-zero child does NOT prove the cache
-        # is unpopulated -- a package whose CLI rejects `--help` (mcp-remote
-        # parses its first positional as a URL) may well have downloaded first.
-        # The status is reported; neither outcome is claimed.
+            summary["failed"] = sorted(failed)
+        log.warning("%d of %d packages failed to warm: %s",
+                    len(failed), len(packages), ", ".join(sorted(failed)))
+        # Non-zero, so a caller cannot read silence as success.
         return 1
     else:
         log.info("cache warm complete")

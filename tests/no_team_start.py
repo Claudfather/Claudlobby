@@ -12,15 +12,18 @@ with this checkout's resources bound to the fixture's revision.
 from __future__ import annotations
 
 import base64
+from contextlib import contextmanager, redirect_stderr, suppress
 from copy import deepcopy
 from dataclasses import replace
 import hashlib
+import os
 from pathlib import Path
 import shlex
 import shutil
 import sys
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import yaml
 
@@ -49,6 +52,20 @@ OWNER_ON = (
 )
 #: What the settings file says over SSH (owner_setup_consent.py).
 OWNER_OFF = "host:\n  jobs:\n    plane-owner:\n      enroll: false\n"
+
+
+@contextmanager
+def nobody_reads():
+    """stderr is a pipe whose reader is gone, as after `2>&1 | head` or a closed terminal."""
+    reader, writer = os.pipe()
+    os.close(reader)
+    stream = os.fdopen(writer, "w", buffering=1)
+    try:
+        with redirect_stderr(stream):
+            yield
+    finally:
+        with suppress(BrokenPipeError):
+            stream.close()
 
 
 def default_on_jobs() -> set[str]:
@@ -350,7 +367,24 @@ class Case:
             require_complete=lambda: SimpleNamespace(payload=lambda: deepcopy(payload))
         )
 
-    def stage(
+    def stage(self, store, stage, **options):
+        """One application stage and what `_application_stage` keeps of it: a refused edit's reason stays on
+        the record, and a stage that worked clears its own earlier error."""
+        try:
+            result = self._stage(store, stage, **options)
+        except updater.MissionConflict as exc:
+            record = store.load()
+            if record.get("mission_edit") and stage in {"render", "prepare"}:
+                updater._keep_stage_error(store, record, stage, str(exc))
+            raise
+        record = store.load()
+        if record is not None and (record.get("stage_error") or {}).get("stage") == stage:
+            record.pop("stage_error")
+            store.save(record)
+            return result if stage == "authorize" else record
+        return result
+
+    def _stage(
         self,
         store,
         stage,
@@ -393,12 +427,20 @@ class Case:
             return {**authorized, "interpreter": str(self.python)}
         if stage == "retire-render" and record["phase"] == "prepare":
             update_entry._retire_unconsented_render(store)
+        elif stage == "retire-render" and record["phase"] == "quiesce":
+            update_entry._retire_closed_update(store)
         elif stage == "retire-render":
             update_entry._retire_completed_render(store)
         elif stage == "render":
             update_entry._render_candidate(
                 store, record, self.package(record["target"])
             )
+        elif stage == "connectors":
+            # An update runs each stage in a process of its own; this one sets PATH for its process.
+            with patch.dict(os.environ):
+                update_entry._install_connectors(
+                    store, record, self.package(record["target"])
+                )
         elif stage == "prepare":
             update_operation.prepare_operation(
                 store,
@@ -409,6 +451,8 @@ class Case:
                 record["request_id"],
                 initialize=record.get("initialization_scope") is not None,
             )
+        elif stage == "check-inputs":
+            update_operation.note_changed_input(store, self.native)
         elif stage == "quiesce":
             update_operation.quiesce_operation(store, self.native)
         elif stage == "quiet":

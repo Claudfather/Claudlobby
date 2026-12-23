@@ -72,16 +72,17 @@ Performance halves (~90 → ~45 MB/s sequential) — irrelevant for a fleet work
 
 ### Node.js + npm
 
-Required for MCP servers (most use `npx`). Install via [nvm](https://github.com/nvm-sh/nvm) and track the current LTS rather than pinning a NodeSource major version by hand — Node majors go end-of-life roughly every year (20.x already has, as of this writing), so a hardcoded version here goes stale on a fixed clock. nvm also gives you a user-owned install, so global `npm install -g` never needs sudo.
+Required for MCP servers (most use `npx`). Bots do not read your shell's startup files: they look for `node`, `npx` and `claude` in `/usr/local/bin`, `/usr/bin`, `/bin`, `~/.local/bin`, `~/.bun/bin` and `~/.npm-global/bin`, so install Node system-wide, not through a per-shell version manager such as nvm. These are [NodeSource's](https://github.com/nodesource/distributions/blob/master/DEV_README.md) LTS commands. Keep global npm packages in `~/.npm-global`, so `npm install -g` never needs sudo.
 
 ```bash
-# Install nvm (check https://github.com/nvm-sh/nvm for the current release tag)
-curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.5/install.sh | bash
-source ~/.bashrc   # or restart your shell
+sudo apt install -y curl
+curl -fsSL https://deb.nodesource.com/setup_lts.x -o nodesource_setup.sh
+sudo -E bash nodesource_setup.sh
+sudo apt install -y nodejs
 
-# Install and switch to the current LTS
-nvm install --lts
-nvm use --lts
+npm config set prefix "$HOME/.npm-global"
+echo 'export PATH="$HOME/.npm-global/bin:$PATH"' >> ~/.bashrc
+source ~/.bashrc
 
 # verify
 node --version
@@ -105,15 +106,15 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
 source ~/.bashrc
 ```
 
-### tmux
+### tmux, Git and Python venv
 
 ```bash
-sudo apt install -y tmux
+sudo apt install -y tmux git python3-venv
 ```
 
 ### jq
 
-Required by several `claudlobby/_runtime_scripts/` scripts (dispatch, reconcile-fleet, keepalive helpers, etc.) for JSON parsing.
+Required by several `claudlobby/_runtime_scripts/` scripts (start-bot, reconcile-fleet, keepalive helpers, etc.) for JSON parsing.
 
 ```bash
 sudo apt install -y jq
@@ -235,9 +236,9 @@ package so the first session start does not download it.
 # 2. HA must be accessible from Pi (usually http://localhost:8123) → HA_URL
 ```
 
-### NPX Cache — Critical Infrastructure
+### MCP package downloads — Critical Infrastructure
 
-The `~/.npm/_npx/` directory caches downloaded MCP server packages. **Do not clear this cache** unless you understand the consequences:
+Pinned MCP servers start from the copies under `$CLAUDLOBBY_ROOT/state/mcp/`, which a managed update, the daily `connector-copies` job and `host cache warm` install; a server with no copy starts from npx's cache (`~/.npm/_npx/`) or uv's. **Do not clear any of them** unless you understand the consequences:
 
 - With warm cache: MCP servers start in ~1.5s (local resolution, no network)
 - With cold cache: each package takes 30-60s to download on Pi hardware
@@ -247,38 +248,32 @@ The `~/.npm/_npx/` directory caches downloaded MCP server packages. **Do not cle
 
 ```bash
 npm cache clean --force    # clears ~/.npm/_npx/ among other things
-rm -rf ~/.npm/_npx/        # instant fleet-wide cold start regression
+rm -rf ~/.npm/_npx/        # cold start for every server with no copy
+rm -rf "$CLAUDLOBBY_ROOT/state/mcp/"  # instant fleet-wide cold start regression
 ```
 
 **Health check:**
 
 ```bash
-claudlobby --fleet <name> host cache warm --dry-run  # inspect missing packages
-claudlobby --fleet <name> host cache warm            # download missing packages
+# $CLI and $DATA are set in Getting started
+"$CLI" --root "$DATA" --fleet <name> host cache warm --dry-run  # inspect missing packages
+"$CLI" --root "$DATA" --fleet <name> host cache warm            # download missing packages
 ```
 
 **Recovery if cache is cleared:**
 
 ```bash
-# Stop the fleet keepalive timer FIRST — otherwise it revives the stopped
-# bots within 60s, mid-warm
-systemctl --user stop <service_prefix>.keepalive.timer
-
-# Then stop all bots to avoid contention
-systemctl --user stop bot1 bot2 bot3 ...   # all bots in the fleet
+# A stopped fleet stays stopped until you start it, so keepalive leaves it alone mid-warm
+"$CLI" --root "$DATA" --fleet <name> fleet stop --now
 
 # Re-warm the cache serially (not in parallel)
-claudlobby --fleet <name> host cache warm
+"$CLI" --root "$DATA" --fleet <name> host cache warm
 
-# Restart fleet, then re-arm keepalive
-systemctl --user start bot1 bot2 bot3 ...  # same list
-systemctl --user start <service_prefix>.keepalive.timer
+"$CLI" --root "$DATA" --fleet <name> fleet start
 ```
 
-> **If this procedure is interrupted** (Ctrl-C, dropped SSH session) after the
-> first step, the fleet is left with keepalive DISARMED and nothing re-arms it.
-> Before walking away, run
-> `systemctl --user start <service_prefix>.keepalive.timer`.
+> **If this procedure is interrupted**, the bots stay stopped until you run
+> `fleet start`, which starts every declared bot.
 
 The cache typically occupies 500-800 MB. This is expected and should not be reclaimed.
 
@@ -299,19 +294,30 @@ For multiple Gmail accounts, each needs a unique port:
 # Account 1: port 8000 (default)
 # Account 2: port 8001
 # Account 3: port 8002
-# Set WORKSPACE_MCP_PORT in .mcp.json for each
+# Give each account its own port variable in .env (GWS_<ACCOUNT>_PORT with instances:, GWS_PORT without); .mcp.json is generated, do not edit it
 ```
 
 ## Security Hardening
 
 ```bash
-# Lock down secret files
-chmod 600 ~/claudlobby/*/.env ~/claudlobby/*/.mcp.json
+# Lock down the .env files: yours, then the data root's (root, fleet and bot).
+# DATA is the data root from Getting started. Its line is skipped until DATA is
+# set, so run this again after setting up a fleet.
+[ -f ~/.env ] && chmod 600 ~/.env
+[ -n "${DATA:-}" ] && find "$DATA" -name .env -type f -exec chmod 600 {} +
+```
 
-# Disable SSH password auth
-sudo sed -i 's/PasswordAuthentication yes/PasswordAuthentication no/' /etc/ssh/sshd_config
+Before turning off password login, set up a key from your laptop: run `ssh-keygen -t ed25519` if you have no key, then `ssh-copy-id <user>@<pi-host>`. Confirm from a second terminal that key login works. Only then turn password login off:
+
+```bash
+echo 'PasswordAuthentication no' | sudo tee /etc/ssh/sshd_config.d/00-claudlobby.conf
 sudo systemctl restart ssh
+sudo sshd -T | grep '^passwordauthentication'   # prints: passwordauthentication no
+```
 
+Then the rest:
+
+```bash
 # Firewall
 sudo apt install -y ufw
 sudo ufw default deny incoming
@@ -439,13 +445,13 @@ One supported pattern on Linux — systemd user services; the cron + tmux patter
 ### systemd user services (self-restarting)
 
 Enable user lingering through your host administrator for persistence past
-logout. Then follow the [cold-host walkthrough](../getting-started.md) to prepare the managed installation and first fleet, passing `$HOME/.config/systemd/user` as the native install directory when it asks. A Pi already installed through the earlier sealed-release model needs a reviewed conversion that is not yet implemented; do not run the walkthrough over its data root.
+logout. Then follow the [cold-host walkthrough](../getting-started.md) to prepare the managed installation and first fleet, passing `--install-directory "$HOME/.config/systemd/user"` to `fleet setup`. A Pi already installed through the earlier sealed-release model is converted as [Converting an existing sealed host](../fleet-update-lifecycle.md#converting-an-existing-sealed-host) describes; do not run the walkthrough over its data root.
 
 Each bot becomes a `systemd --user` unit with `Restart=on-failure`. View with `systemctl --user list-timers` and `journalctl --user -u <name> -f`.
 
 ### Selected operations
 
-- `claudlobby --fleet FLEET bot restart BOT` — supervised bot restart
-- `claudlobby --fleet FLEET fleet logs` — bounded bot log tails
-- `claudlobby host job run disk-monitor` — request the selected, enabled disk check
+- `"$CLI" --root "$DATA" --fleet FLEET bot restart BOT` — supervised bot restart
+- `"$CLI" --root "$DATA" --fleet FLEET fleet logs` — bounded bot log tails
+- `"$CLI" --root "$DATA" host job run disk-monitor` — request the selected, enabled disk check
 - Declare periodic bot prompts in fleet configuration and apply the reviewed change through `host update apply`; the private scheduled dispatcher is not a public command.

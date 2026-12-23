@@ -64,5 +64,6 @@
       "INSTAGRAM_ACCOUNT_ID": "${INSTAGRAM_BUSINESS_ACCOUNT_ID}",
       "INSTAGRAM_API_VERSION": "v22.0"
     }
-  }
+  },
+  "_resolve_as_of": "2026-08-02"
 }

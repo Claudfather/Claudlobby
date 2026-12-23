@@ -150,11 +150,6 @@ _reason_file=$(safe_mktemp)
 _step_out=$(safe_mktemp)    # reused by every _run_step; one temp, not one per step
 _step_rc=$(safe_mktemp)
 
-_warm_npx() {
-    printf '%s npx cache degraded — warming (best-effort, once per episode)\n' "$(ts_iso)" >> "$LOG"
-    claudlobby_cli ${FLEET:+--fleet "$FLEET"} host cache warm >> "$LOG" 2>&1 || true
-}
-
 # _run_step <label> <command...>
 # Run one critical step, appending its output to $LOG, and on failure record a
 # reason that says what ACTUALLY went wrong — exit status plus the command's own
@@ -203,18 +198,6 @@ _reload_critical() {
             return 1
         fi
     done
-    # step 0: npx cache preflight. A cold cache turns MCP startup into an IO
-    # storm on SD-card hardware, so verify before touching plugins — inside
-    # the lock, because warm-cache mutates the host-shared ~/.npm/_npx.
-    # Cache health never aborts the reload, and a degraded cache warms at
-    # most once per episode (debounced): a permanently-missing package must
-    # not become a daily warm loop.
-    _rf_step "npx cache preflight"
-    if "$LIB_DIR/check-npx-cache.sh" ${FLEET:+--fleet "$FLEET"} >> "$LOG" 2>&1; then
-        debounce_clear "${CLAUDLOBBY_ROOT}/state" "npx" "warm-attempted"
-    else
-        debounce_notify "${CLAUDLOBBY_ROOT}/state" "npx" "warm-attempted" _warm_npx ""
-    fi
     # Tool preflight: fail on the MISSING TOOL rather than on whichever command
     # happened to run first. A timer env resolves neither by default, and an
     # unresolvable tool is an install/PATH fault — naming it is the whole

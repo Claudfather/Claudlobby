@@ -104,7 +104,7 @@ class RequestView:
     stages: tuple[RecordedStage, ...]
     transmissions: tuple[RecordedTransmission, ...]
     # The receipt's provenance: the connected session that sent it, the setup
-    # finish, or None (a direct session, the computer, or an older receipt).
+    # finish, or None (the computer, or an older receipt).
     provenance: dict | None = None
 
 

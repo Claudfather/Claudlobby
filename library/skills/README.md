@@ -97,7 +97,7 @@ library/skills/printify/
 └── fixtures/           # synthetic data backing the hermetic assertions
 ```
 
-Invoke it through the bot's skill directory, never a library path — the symlink resolves the same whether the skill is a fleet overlay or shared library content:
+Invoke it through the bot's skill directory, never a library path — the installed path is the same whether the skill is a fleet overlay or shared library content:
 
 ```bash
 "$BOT_DIR/.claude/skills/<name>/<helper>.sh" <args>
@@ -107,7 +107,7 @@ Invoke it through the bot's skill directory, never a library path — the symlin
 
 Two things `tools/` does for free that a skill-dir helper owns itself:
 
-**Execute bit.** `tools/` chmods its rendered output 0755; a skill is *symlinked*, so the helper runs at whatever mode git recorded — checked in 100644 it cannot run on a fresh clone. Verify with `git ls-files -s library/skills/<name>/`, fix with `git update-index --chmod=+x <path>`, and pin it in a test so the next author does not have to remember.
+**Execute bit.** `tools/` chmods its rendered output 0755; a skill is *copied* as committed, so the helper runs at whatever mode git recorded — checked in 100644 it cannot run on a fresh clone. Verify with `git ls-files -s library/skills/<name>/`, fix with `git update-index --chmod=+x <path>`, and pin it in a test so the next author does not have to remember.
 
 **Audit surface.** `claudlobby config validate --runtime` audits rendered `tools/`; a skill-dir helper sits outside that sweep. If `SKILL.md` declares `tool_grants` for the helper, scope them (`Bash(<cmd> *)`, never bare `Bash`) and re-run `claudlobby --fleet <f> config validate --runtime` to confirm no `orphan_grant` or over-grant finding. If the helper is the intended route to a service, the skill can also declare `deny_grants` that refuse a hand-written call around it, as `gitguardian` does (see Grant contract above).
 
