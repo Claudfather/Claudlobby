@@ -1351,7 +1351,7 @@ def _process_rows():
         return None
     rows = {}
     for pid, parent, days, clock, state, program in re.findall(
-            r"^ *(\d+) +(\d+) +(?:(\d+)-)?([\d:]+) +(\S+) +(.*)$", listed, re.MULTILINE):
+            r"^ *(\d+) +(\d+) +(?:(-?\d+)-)?(-?\d+(?::-?\d+)*) +(\S+) +(.*)$", listed, re.MULTILINE):
         seconds = 0
         for part in clock.split(":"):
             seconds = seconds * 60 + int(part)
@@ -1411,13 +1411,17 @@ def job_now(installation, record):
     rows, now = _process_rows(), _point()
     if rows is None:
         return {}
-    # A reboot restarts the monotonic clock, and a process younger than the entry only reuses the number.
     ran = now["monotonic"] - entered["monotonic"]
-    if ran < 0 or pid not in rows or rows[pid][1] + 2 < ran:
+    gone = ran < 0 or pid not in rows  # a reboot restarts the monotonic clock
+    if not gone and (facts.get("birth") is None or _runner_birth(pid, 10) != facts["birth"]):
+        # Not proved to be the runner. Younger than the entry, it only reuses the number. Its age alone proves
+        # nothing: on a Mac a clock that was set back makes the runner itself look younger.
+        gone = rows[pid][1] + 2 < ran
+        if not gone:
+            return {}
+    if gone:
         # A run saves its outcome before it ends, so a record still without one never gets it.
         return {"stopped": _ended_silently(record)} if _pending(record) and read_update(installation) == record else {}
-    if _runner_birth(pid, 10) != facts.get("birth"):
-        return {}
     command, safe = _job_command(rows, pid), True
     message = (f"The updater's job is running, in {record['phase']}" if _pending(record)
                else "The update is done and the updater's job is cleaning up")
