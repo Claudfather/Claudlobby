@@ -361,7 +361,7 @@ provider consent or local authority.
 The person starts the sign-in from the website's setup, opens the Claude link and approves
 at the provider. If Claude gives a code, it goes back through that setup directly to this
 computer, never through the website server, by the moment the answer names in
-`expires_at`: the host's last moment for a code, 20 seconds before the attempt's own
+`expires_at`: the host's last moment for a code, 20 seconds (80 when it replaces a saved sign-in) before the attempt's own
 deadline, so a code is never cut off while it is exchanged. A later code is refused, and
 with no code sent the sign-in ends then and can be retried. A sign-in is not started when
 the setup approval has less than 50 seconds left. Linked means the token was

@@ -140,8 +140,9 @@ class OwnerConnected:
             owner, binding = self._context(conn, principal)
             now = self._now()
             self._cleanup(conn, "connected_challenges", now, CHALLENGE_SECONDS, owner, binding)
-            if conn.execute("SELECT count(*) FROM connected_challenges").fetchone()[0] >= MAX_PENDING:
-                raise AccessUnavailable()
+            # A new ask replaces the oldest one still waiting.
+            conn.execute("DELETE FROM connected_challenges WHERE digest IN (SELECT digest FROM connected_challenges "
+                         "ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?)", (MAX_PENDING - 1,))
             nonce = secrets.token_urlsafe(32)
             expires = now + CHALLENGE_SECONDS
             conn.execute("INSERT INTO connected_challenges VALUES(?,?,?,?,?,?,?)",
