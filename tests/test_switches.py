@@ -528,6 +528,16 @@ def _generate_switch_fleet(tmp_path, *, tier="", telegram=False, chat=False):
     return root, result.stdout + result.stderr
 
 
+def _check_plane_services(out):
+    names = {p.name for p in out.iterdir() if p.is_file()}
+    for job in ("plane-daemon", "plane-view"):
+        assert f"claudlobby-{job}.service" in names
+        assert f"claudlobby-{job}.plist" in names
+        assert f"claudlobby-{job}.timer" not in names   # resident, not timed
+    for job in ("plane-expire", "plane-prune", "plane-host-probe"):
+        assert f"claudlobby-{job}.timer" in names
+
+
 @pytest.mark.harness
 def test_generated_fleet_switch_defaults_and_doctor(tmp_path):
     root, log = _generate_switch_fleet(tmp_path)
@@ -543,7 +553,7 @@ def test_generated_fleet_switch_defaults_and_doctor(tmp_path):
     _check_plane_services(host)
 
     prepared = _switch_command(root, sys.executable, REPO / "harness/compose.py",
-                               "--root", root, "--fleet", "sw-fleet", "--prepare-runtime")
+                               "--root", root, "--fleet", root.name, "--prepare-runtime")
     doctor = _switch_command(root, prepared.stdout.strip(), "--root", root, "host", "doctor", "--switches")
     for text in ("update-siblings", "claudna-harvest", "code-audit-sweep", "bots.<bot>.claudna.harvest: true"):
         assert text in doctor.stdout
@@ -558,7 +568,7 @@ def test_generated_recheck_switch_reaches_both_units_and_skips_loudly(tmp_path, 
     plist = plistlib.loads((timers / "com.sw.task-recheck.plist").read_bytes())
     flag = plist["EnvironmentVariables"]["TASK_RECHECK_ENABLED"]
     assert flag == "0"
-    tick = _switch_command(root, test_cli, "--root", root, "_task-recheck-tick", "sw-fleet",
+    tick = _switch_command(root, test_cli, "--root", root, "_task-recheck-tick", root.name,
                            TASK_RECHECK_ENABLED=flag, PATH="/usr/bin:/bin")
     for text in ("task-recheck: OFF here", "TASK_RECHECK_ENABLED=0", "no re-check will be sent"):
         assert text in tick.stdout
@@ -619,16 +629,6 @@ def test_the_plane_services_compose_by_default(tmp_path):
     root = tmp_path / "h"
     root.mkdir(parents=True)
     _check_plane_services(compose_host_timers(Paths(root=root, package=git_package(root))))
-
-
-def _check_plane_services(out):
-    names = {p.name for p in out.iterdir() if p.is_file()}
-    for job in ("plane-daemon", "plane-view"):
-        assert f"claudlobby-{job}.service" in names
-        assert f"claudlobby-{job}.plist" in names
-        assert f"claudlobby-{job}.timer" not in names   # resident, not timed
-    for job in ("plane-expire", "plane-prune", "plane-host-probe"):
-        assert f"claudlobby-{job}.timer" in names
 
 
 def test_the_view_is_NOT_composed_without_its_extra(tmp_path, monkeypatch):
