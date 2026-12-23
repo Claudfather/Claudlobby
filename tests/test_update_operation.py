@@ -1043,10 +1043,9 @@ def test_initialize_database_does_not_adopt_foreign_final_file(initial_store, mo
     assert foreign.read_bytes() == b"foreign database"
 
 
-@pytest.mark.parametrize("observed", [False, True])
-def test_initialize_unknown_registry_is_reobserved_without_new_scan(initial_store, monkeypatch, observed):
+def test_an_unfinished_registry_scan_is_sent_whole_again(initial_store, monkeypatch):
+    """Even when the names read back: they alone don't prove that the scan finished."""
     from claudlobby import resources
-    from claudlobby.activation_state import ActivationError
     from claudlobby.plane.registry_emit import RegistryScanError
     store = initial_store
     store.record["initialization"] = {}
@@ -1054,38 +1053,38 @@ def test_initialize_unknown_registry_is_reobserved_without_new_scan(initial_stor
     package, calls = object(), []
     monkeypatch.setattr(resources, "get_resources", lambda **_: package)
     failure = RegistryScanError("unknown scan", {"scan_id": "original", "recording": "unknown"})
+    failing = [True, True]
+
     def scan(*_args, **_kwargs):
         assert store.load()["initialization"]["registry"] == {"state": "pending"}
         calls.append("scan")
-        raise failure
+        if failing:
+            failing.pop()
+            raise failure
+        return ["rows"]
     monkeypatch.setattr(operation, "scan_registry", scan)
-    with pytest.raises(RegistryScanError) as raised:
-        operation._initialize_identities(store, rendered)
-    assert raised.value is failure
-    assert store.load()["initialization"]["registry"]["summary"] == failure.summary
-    def read(*_args, **_kwargs):
-        calls.append("read")
-        if not observed:
-            raise ActivationError("registry incomplete")
-        return {"existing": "canonical IDs"}
-    monkeypatch.setattr(operation, "read_registry_identity_bindings", read)
+    monkeypatch.setattr(operation, "read_registry_identity_bindings",
+                        lambda *_args, **_kwargs: pytest.fail("the names were taken as proof of a whole scan"))
+    monkeypatch.setattr(operation, "identity_bindings_from_registry",
+                        lambda _plan, rows, **_kwargs: {"existing": "canonical IDs"} if rows == ["rows"] else None)
+
     def snapshot(*_args, identities, **_kwargs):
         return {**store.record["candidate_config"], "identities": identities, "fingerprint": "bound"}
     monkeypatch.setattr(operation, "snapshot_from_plan", snapshot)
-    if observed:
-        operation._initialize_identities(store, rendered)
-        assert store.load()["candidate_config"]["identities"] == {"existing": "canonical IDs"}
-        assert store.load()["initialization"]["registry"]["state"] == "complete"
-        operation._initialize_identities(store, rendered)
-    else:
-        with pytest.raises(UpdateError, match="not resent"):
+    for _ in range(2):  # Still failing: its own reason is raised again, and the next continue tries again.
+        with pytest.raises(RegistryScanError) as raised:
             operation._initialize_identities(store, rendered)
-        assert store.load()["initialization"]["registry"]["state"] == "pending"
-    assert calls == ["scan", "read"]
+        assert raised.value is failure
+        assert store.load()["initialization"]["registry"] == {"state": "pending", "summary": failure.summary}
+    operation._initialize_identities(store, rendered)
+    assert store.load()["candidate_config"]["identities"] == {"existing": "canonical IDs"}
+    assert store.load()["initialization"]["registry"]["state"] == "complete"
+    operation._initialize_identities(store, rendered)
+    assert calls == ["scan", "scan", "scan"]
 
 
 def test_an_ended_first_registry_scan_is_finished_first(initial_store, monkeypatch, ended):
-    """#3529: the scan is sent once, so one cut off would leave the first install with nothing to read."""
+    """#3529: a run asked to end lets the scan finish, so the next one has nothing to send again."""
     from claudlobby import resources
     store, sent = initial_store, []
     store.record["initialization"] = {}

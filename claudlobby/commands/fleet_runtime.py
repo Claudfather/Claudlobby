@@ -99,6 +99,9 @@ def dispatch(args) -> CommandOutput:
             # A drifted unit stopped a bot's binding inside the sweep or the
             # reconciliation, which wrap it: name every unit, as the bot doors do (#2954).
             message = f"{message}: {data['cause']}"
+        if exc.stops_withdrawn:
+            data["stops_withdrawn"] = list(exc.stops_withdrawn)
+            message = f"{message}; the stop that was waiting is taken back for {', '.join(exc.stops_withdrawn)}"
         hint = "inspect the failed bot before resuming the remaining sweep" if exc.bot else None
         raise CommandFailure("unavailable" if exc.effect_attempted or exc.unavailable else "conflict",
                              message, data=data, release_id=exc.release_id, retryable=exiting,

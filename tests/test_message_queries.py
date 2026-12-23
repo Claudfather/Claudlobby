@@ -202,22 +202,53 @@ def test_a_send_typed_then_submitted_later_reaches_a_final_verdict(estate):
     assert q.receipt(ctx, channel).integrity_verdict == "unconfirmed"
 
 
-def test_no_history_is_immediate_and_observable_missing_times_out_without_writes(estate, monkeypatch):
+def test_no_history_and_a_missing_receipt_end_with_the_wait_without_writes(estate, monkeypatch):
     ctx, conn = estate
     ident = communication(conn)
     transmission(conn, "received", fleet=None, destination="worker")  # unscoped cannot prove a fleet
     clock = Clock()
     monkeypatch.setattr(q, "time", clock)
-    none = q.receipt(ctx, ident, wait=60)
-    assert none.exit_code == 9 and clock.now == 0
+    for wait in (0, 1):  # at once without a wait, else when it is over
+        clock.now = 0
+        none = q.receipt(ctx, ident, wait=wait)
+        assert (none.receipt_observation, none.code, none.exit_code) == ("no_history", "receipt_unobservable", 9)
+        assert clock.now == wait
     assert none.destination.alias == "bot:b/worker" and str(ctx.root) in none.reason
     assert "may" in none.reason
     transmission(conn, "received", number=2)  # destination observability, not this message
-    changes = conn.total_changes
+    changes, clock.now = conn.total_changes, 0
     missing = q.receipt(ctx, ident, wait=1)
     assert (missing.receipt_observation, missing.integrity_verdict, missing.exit_code) == ("missing", "unknown", 8)
     assert clock.now == 1 and conn.total_changes == changes
     assert not list(ctx.root.rglob("*.jsonl")) and not (ctx.root / "state/requests").exists()
+
+
+def test_a_bots_first_receipt_is_waited_for(estate, monkeypatch):
+    """The first message a bot ever gets: its proof comes a moment after the send looked."""
+    ctx, conn = estate
+    ident = communication(conn)
+    transmission(conn, "pane_submitted", fleet="a")
+    clock = Clock(lambda: transmission(conn, "received"))
+    monkeypatch.setattr(q, "time", clock)
+    first = q.receipt(ctx, ident, wait=10)
+    assert (first.receipt_observation, first.integrity_verdict, first.exit_code, clock.now) == ("received", "delivered", 0, 0.25)
+
+
+def test_a_wait_reads_the_recipients_whole_history_once(estate, monkeypatch):
+    """With no receipt to stop at it reads every transmission: again at each look, a large record would end the wait early."""
+    ctx, conn = estate
+    ident = communication(conn)
+    monkeypatch.setattr(q, "time", Clock())
+    read, asked = q._snapshot, []
+
+    @contextmanager
+    def counted(*args, **kwargs):
+        with read(*args, **kwargs) as snapshot:
+            snapshot.set_trace_callback(lambda sql: asked.append("SELECT EXISTS" in sql))
+            yield snapshot
+    monkeypatch.setattr(q, "_snapshot", counted)
+    assert q.receipt(ctx, ident, wait=2).receipt_observation == "no_history"
+    assert len(asked) > 8 and sum(asked) == 1
 
 
 def received_event(number=1):

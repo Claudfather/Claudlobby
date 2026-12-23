@@ -23,6 +23,7 @@ import shutil
 import sys
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import yaml
 
@@ -416,9 +417,11 @@ class Case:
                 store, record, self.package(record["target"])
             )
         elif stage == "connectors":
-            update_entry._install_connectors(
-                store, record, self.package(record["target"])
-            )
+            # An update runs each stage in a process of its own; this one sets PATH for its process.
+            with patch.dict(os.environ):
+                update_entry._install_connectors(
+                    store, record, self.package(record["target"])
+                )
         elif stage == "prepare":
             update_operation.prepare_operation(
                 store,
