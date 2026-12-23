@@ -93,7 +93,7 @@ def test_a_bot_held_past_its_reset_pages_usage_limit_held_not_activity_stuck(
 
 @needs_tmux
 @pytest.mark.parametrize(
-    "value,reset_ago,w1_pages", [("0120", 150, False), ("090", 170, True)]
+    "value,reset_ago,w1_pages", [("01750", 1100, False), ("090", 170, True)]
 )
 @pytest.mark.parametrize(
     "key,other",
@@ -136,7 +136,7 @@ def test_a_leading_zero_in_a_wait_after_the_reset_is_read_in_base_10(
 
 @needs_tmux
 @pytest.mark.parametrize(
-    "value,held_for,w1_pages", [("0120", 90, False), ("090", 100, True)]
+    "value,held_for,w1_pages", [("01750", 1100, False), ("090", 100, True)]
 )
 def test_a_leading_zero_in_the_stuck_threshold_is_read_in_base_10_for_a_limit_with_no_reset(
     tmp_path, value, held_for, w1_pages, *, scratch_plane_env

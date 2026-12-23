@@ -333,7 +333,7 @@ def test_pid_guard_honors_fresh_claims_and_ignores_stale_ones(tmp_path, *, scrat
         holder.kill()
 
 
-@pytest.mark.parametrize("timeout, claim_age, emits", [("0120", 100, False), ("090", 110, True)])
+@pytest.mark.parametrize("timeout, claim_age, emits", [("01750", 1100, False), ("090", 110, True)])
 def test_a_leading_zero_in_the_emit_timeout_is_read_in_base_10(
     tmp_path, timeout, claim_age, emits, *, scratch_plane_env
 ):
