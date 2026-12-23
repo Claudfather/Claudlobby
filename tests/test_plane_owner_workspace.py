@@ -361,10 +361,11 @@ def test_workspace_errors_offer_local_remedies_not_repairing(local, monkeypatch,
     # CLI uses wall time; this deliberately expired synthetic assertion is denied.
     with sqlite3.connect(access.path) as conn:
         conn.execute("UPDATE workspace_challenges SET created_at=1,expires_at=2")
-    terminal(monkeypatch, iter([link_code(p.digest) + "\n"] * 3))
+    tty = terminal(monkeypatch, iter([link_code(p.digest) + "\n"] * 3))
     assert call(access, "confirm-workspace") == 4
     error = capsys.readouterr().err
-    assert "Nothing was approved" in error and "the code your page shows then" in error
+    assert tty.getvalue().count("or its time ran out. Check the code your page shows now.") == 2
+    assert "or its time ran out. Nothing was approved" in error and "the code your page shows then" in error
     assert "pairing again" not in error
     with sqlite3.connect(access.path) as conn:
         conn.execute("DROP TABLE workspace_bindings")
@@ -507,8 +508,10 @@ def test_the_code_is_worked_out_the_same_way_on_the_website():
 
 
 def test_a_code_finds_its_own_request_and_approves_only_that_one(local):
-    _, workspace, _, _ = local
-    mine, other = proposed(local), proposed(local)
+    _, workspace, _, clock = local
+    mine = proposed(local)
+    clock[0] += 1
+    other = proposed(local)
     found = workspace.inspect_code(link_code(mine.digest))
     assert found.nonce is None and found.attestation.nonce is None
     assert replace(found, nonce=mine.nonce, attestation=mine.attestation) == mine
@@ -520,6 +523,12 @@ def test_a_code_finds_its_own_request_and_approves_only_that_one(local):
         workspace.confirm(expected_proposal=replace(found, digest=other.digest))
     with pytest.raises(AccessDenied, match="workspace_proposal_changed"):
         workspace.confirm(expected_proposal=replace(mine, digest=other.digest))
+    # Without its nonce, all the rest of what was shown must still be what is stored.
+    for changed in ({"expires_at": found.expires_at + 1}, {"created_at": found.created_at - 1},
+                    {"attestation": replace(found.attestation, workspace_id=JTI)},
+                    {"attestation": replace(found.attestation, subject=JTI)}):
+        with pytest.raises(AccessDenied, match="workspace_proposal_changed"):
+            workspace.confirm(expected_proposal=replace(found, **changed))
     assert workspace.confirm(expected_proposal=found).workspace_id == WORKSPACE
 
 
@@ -570,7 +579,7 @@ def test_the_command_asks_again_for_a_wrong_or_late_code_and_stops_after_three(l
     tty = terminal(monkeypatch, script)
     assert host_owner._confirm_workspace(access, tty, owner).data["state"] == "active"
     assert workspace.status()[1].workspace_id == WORKSPACE
-    assert tty.getvalue().count("not recognized or has expired") == 2
+    assert tty.getvalue().count("No waiting request has that code, or its time ran out.") == 2
 
     workspace.revoke(expected_binding=workspace.status()[1], expected_owner=owner)
     proposed(local)
@@ -582,13 +591,84 @@ def test_the_command_asks_again_for_a_wrong_or_late_code_and_stops_after_three(l
     assert workspace.status()[0] == "revoked"
 
 
+def test_the_command_uses_neither_of_two_requests_with_one_code(local, monkeypatch):
+    from claudlobby.command_result import CommandFailure
+    from claudlobby.plane import owner_workspace
+    access, workspace, owner, _ = local
+    proposed(local)
+    proposed(local)
+    monkeypatch.setattr(owner_workspace, "link_code", lambda digest: "00000001")
+    tty = terminal(monkeypatch, iter(["0000 0001\n", "\n"]))
+    with pytest.raises(CommandFailure, match="cancelled"):
+        host_owner._confirm_workspace(access, tty, owner)
+    assert "Two waiting requests have that code, so neither was used." in tty.getvalue()
+    assert workspace.status() == ("absent", None)
+
+
+def test_the_command_takes_a_code_again_that_came_before_the_website_finished(local, monkeypatch):
+    access, workspace, owner, _ = local
+    asked = workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
+    code = link_code(_digest(asked.nonce))
+    def answers():
+        yield code + "\n"
+        issued = int(access._now())
+        workspace.stage(WorkspaceAttestation(ISSUER, USER, WORKSPACE, owner.host_uid, asked.nonce, ORIGIN,
+                                             issued, issued + 120, JTI), OWNER)
+        yield code + "\n"
+        yield "BIND-WORKSPACE\n"
+    tty = terminal(monkeypatch, answers())
+    assert host_owner._confirm_workspace(access, tty, owner).data["state"] == "active"
+    assert "The website hasn't finished sending that request." in tty.getvalue()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="owner local console requires a POSIX terminal")
+@pytest.mark.parametrize("paste", ["{code}\nBIND-WORKSPACE\n", "{code}" + " " * 24 + "BIND-WORKSPACE\n",
+                                   "{code}\n" + "BIND-WORKSPACE\n" * 3])
+def test_a_paste_at_the_code_question_never_answers_the_next_one(local, paste):
+    """The yes is typed after the details are on screen, or it is no yes."""
+    from tests.test_host_owner_terminal import _command
+    access, workspace, _, clock = local
+    clock[0] = time.time()
+    p = proposed(local)
+    typed = paste.format(code=link_code(p.digest))
+    dialogue = [("Type the eight-digit code", typed.removesuffix("\n"))]
+    if typed.startswith(link_code(p.digest) + "\n"):
+        dialogue.append(("Type BIND-WORKSPACE", "NO"))
+    else:
+        dialogue.append(("That isn't eight digits.", ""))
+    rc, output = _command(access.root, "confirm-workspace", dialogue, bootstrap=_LOCAL_OPERATOR_FIXTURE)
+    assert rc == 4 and "cancelled" in output, output
+    clock[0] = time.time()
+    assert workspace.status() == ("absent", None) and workspace.inspect(p.nonce) == p
+
+
+@pytest.mark.skipif(os.name != "posix", reason="owner local console requires a POSIX terminal")
+def test_a_long_line_or_unreadable_bytes_are_one_wrong_code(local):
+    from tests.test_host_owner_terminal import _command
+    access, workspace, _, clock = local
+    clock[0] = time.time()
+    p = proposed(local)
+    for wrong in ("https://example.test/" + "x" * 100, "\udcff" * 8):
+        rc, output = _command(access.root, "confirm-workspace", [
+            ("Type the eight-digit code", wrong), ("That isn't eight digits.", link_code(p.digest)),
+            ("Type BIND-WORKSPACE", "NO")], bootstrap=_LOCAL_OPERATOR_FIXTURE)
+        assert rc == 4 and "cancelled" in output, output
+    assert workspace.status() == ("absent", None)
+
+
 def test_the_command_says_a_link_exists_before_asking_for_a_code(local, monkeypatch, capsys):
-    access, workspace, _, _ = local
+    access, workspace, owner, _ = local
     workspace.confirm(expected_proposal=proposed(local))
-    output = terminal(monkeypatch, iter([]))
-    assert call(access, "confirm-workspace") == 4
-    assert "already has a workspace link" in capsys.readouterr().err
-    assert "eight-digit" not in output.getvalue()
+    def refused():
+        output = terminal(monkeypatch, iter([]))
+        assert call(access, "confirm-workspace") == 4
+        assert "already has a workspace link" in capsys.readouterr().err
+        assert "eight-digit" not in output.getvalue()
+    refused()
+    # Also one from an earlier pairing: it is in the way of a new link until it is ended here.
+    access.revoke_owner(expected_revision=owner.revision)
+    access.confirm_pairing(access.begin_pairing(OWNER).token, expected_principal=OWNER)
+    refused()
 
 
 def test_the_link_state_is_for_exactly_this_website_page_account_and_workspace(local):

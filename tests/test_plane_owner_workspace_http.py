@@ -129,7 +129,9 @@ def test_a_page_asks_only_whether_its_own_account_and_workspace_are_linked(http)
             return answer.status_code, answer.json()
         assert client.options("/api/owner/workspace/link", headers={"Origin": PLANE, "Access-Control-Request-Method": "POST",
             "Access-Control-Request-Headers": "x-claudlobby-owner,content-type"}).status_code == 204
+        store_before = store.path.read_bytes()
         assert asked() == (200, {"version": 1, "state": "not_linked", "host_uid": host_uid})
+        assert store.path.read_bytes() == store_before, "asking changes nothing"
         c = post(client, "challenge").json()
         post(client, "stage", {"nonce": c["nonce"], "assertion": token(http, c)})
         assert asked()[1]["state"] == "not_linked"
@@ -528,6 +530,8 @@ def test_fresh_owner_workspace_pairing_uses_no_recorder_or_read_session(tmp_path
     app.workspace_bootstrap.keys.get = keys
     fixture = (app, store, [OWNER], clock, profile)
     with TestClient(app, base_url=HOST) as client:
+        mine = {"subject": profile[3]["sub"], "workspace_id": profile[3]["workspace_id"]}
+        assert post(client, "link", mine).json()["state"] == "not_linked"
         challenge = post(client, "challenge")
         assert challenge.status_code == 202
         response = post(client, "stage", {"nonce": challenge.json()["nonce"],
@@ -535,6 +539,7 @@ def test_fresh_owner_workspace_pairing_uses_no_recorder_or_read_session(tmp_path
         assert response.status_code == 202
         proposal = store.workspace().inspect(challenge.json()["nonce"])
         store.workspace().confirm(expected_proposal=proposal)
+        assert post(client, "link", mine).json()["state"] == "linked"
         assert client.get("/api/overview").status_code == 403
         connected = client.post("/api/owner/connected/challenge", json={}, headers={
             "Origin": PLANE, "X-Claudlobby-Owner": "1", "Sec-Fetch-Site": "cross-site"})

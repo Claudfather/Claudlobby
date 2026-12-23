@@ -42,15 +42,17 @@ examples, and the website keeps a copy. The digits choose a request and approve
 nothing, so they are typed in the open. A code that no waiting request has, that
 two have, or whose request has no verified statement or has run out, is refused.
 
-`confirm-workspace` asks for that code, three times at most, and never shows one
-that is waiting. If the request runs out while its details are read, it asks for
-the code the page shows then. With a link already active it stops first. Guided
-setup takes its own request's nonce through hidden input instead.
+`confirm-workspace` takes three codes at most, and never shows one that is
+waiting. If a request runs out while its details are read, that was one of the
+three, and it asks for the code the page shows then. With a link already active it
+stops before it asks. Guided setup takes its own request's nonce through hidden
+input instead.
 
-Confirmation then displays the exact host, native principal, owner revision,
-issuer, stable application user UUID, workspace UUID, operational origin and UTC
-expiry, plus the retained previous binding state, revision and generation, then
-requires BIND-WORKSPACE.
+Before the code it displays the exact host, native principal and owner revision.
+After it come the issuer, stable application user UUID, workspace UUID, operational
+origin and UTC expiry, plus the retained previous binding state, revision and
+generation. Then it requires BIND-WORKSPACE. Every such word counts only when typed
+after its question: what was typed or pasted ahead is dropped.
 It compares the complete immutable preview, including the previous binding
 snapshot, again under the existing authority write transaction. It checks the
 final write timestamp against the challenge/proposal validity interval without
@@ -120,7 +122,8 @@ its own `{subject,workspace_id}`, both canonical UUIDs, and gets
 issuer and this page, under the current pairing; `other_link` when another link, or
 one from an earlier pairing, is in the way, without saying whose; or `not_linked`.
 It is a read. It opens no session and works before any link exists, which the
-connected routes do not.
+connected routes do not. Workspace storage must be prepared, as for the other two:
+without it the answer is `unavailable`.
 
 One fixed issuer `/api/auth/jwks` is fetched without credentials, redirects or
 ambient proxies, with verified TLS, three-second inactivity and eight-second
