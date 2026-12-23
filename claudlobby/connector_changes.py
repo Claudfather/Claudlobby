@@ -8,6 +8,8 @@ and brings the answers back:
     change = begin_set(root=, fleet=, name=)   what the save would touch; it
                                                refuses what could not be saved
     change.test(value)                         the provider's answer, unsaved
+    change.already(value)                      whether it is what the file holds:
+                                               then there is nothing to save or record
     change.save(value)                         saved, or raises with nothing changed
     change.record()                            what is recorded and told about it
     change.look()                              each bot's session and stop, now
@@ -21,7 +23,7 @@ carries any part of it, its length or its hash.
 
 from __future__ import annotations
 
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, suppress
 import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -45,6 +47,23 @@ SOURCE = "connector-keys"
 CURRENT, OLD, UNSURE, STOPPED = "current", "restart", "restart_to_be_sure", "not_running"
 #: A session's start file is written about when its shell reads the keys, not exactly then.
 _START_SLACK_S = 60
+#: Linux gives a program no longer NAME=VALUE than this, its end included (MAX_ARG_STRLEN).
+_LONGEST = 128 * 1024
+
+
+def why_again(name: str, value: str) -> str | None:
+    """Why ``value`` is to be typed or pasted again, to follow "What you typed", or None. It is asked for again
+    because nothing here changes a value: not the space, nor the path, that a person did not mean."""
+    if "\n" in value:
+        return "is more than one line, and only one can be saved"
+    ends = " and ".join(word for word, end in (("begins", value[:1]), ("ends", value[-1:])) if end == " ")
+    if ends:
+        return f"{ends} with a space, which no provider accepts in a key"
+    if name.endswith("_PATH") and value and not value.startswith("/"):
+        return "is not a file's whole path: a bot takes it as it stands, so it has to begin with /"
+    if len(f"{name}={value}") >= _LONGEST:
+        return "is longer than a bot's program can be given"
+    return None
 
 
 def _changed_at(path: Path) -> float | None:
@@ -57,30 +76,42 @@ def _changed_at(path: Path) -> float | None:
 def session_has(bot_dir: Path, changed: float | None, *, now: float) -> str:
     """Whether the session in ``bot_dir`` began before or after a key changed at ``changed``.
 
-    ``start-bot.sh`` writes ``.tmux-env``, starts the session, whose shell reads the keys through that
-    file, then writes ``data/.spawn``. So a session has the new key when ``.tmux-env`` is the newer of
-    the two, and otherwise a change within a minute of ``.spawn`` settles nothing. Nor does a time that
-    cannot be read or has not come yet, as after a clock was set back.
+    ``start-bot.sh`` reads the keys, writes ``.tmux-env``, brings the plugins up to date, starts the
+    session, whose shell reads the keys through that file, then writes ``data/.spawn``. So a session has
+    the new key when the change came before ``.tmux-env``, and an earlier one when it came more than a
+    minute after ``.spawn``. Anything else settles nothing: a level file made between the two is one the
+    shell was not told to read. Nor does a time that cannot be read or has not come yet, as after a clock
+    was set back.
     """
     started, prepared = _changed_at(bot_dir / "data/.spawn"), _changed_at(bot_dir / ".tmux-env")
     if started is None or changed is None or max(started, changed) > now:
         return UNSURE
     if prepared is not None and changed < prepared <= started:
         return CURRENT
-    if abs(started - changed) <= _START_SLACK_S:
-        return UNSURE
-    return CURRENT if changed < started else OLD
+    return OLD if changed > started + _START_SLACK_S else UNSURE
 
 
-def _shell_stops_at(path: Path) -> int | None:
-    """The line of a level file where a shell stops reading it, by ``bash -n``, which runs nothing."""
+def _shell_stops_at(path: Path, name: str) -> int | None:
+    """What keeps a shell from the line that sets ``name`` in a level file, or will once it is saved: the number
+    of a line above it, 0 when that is not known, and None when the shell gets there.
+
+    ``bash -n``, which runs nothing, is given the file up to that line. What is below it stops no shell before it,
+    and what is open above it, such as an ``if`` with no ``fi``, is told only at the end of what is read.
+    """
+    line = dotenv.key_line(name, "x")
+    text = dotenv._with_line(path.read_bytes() if path.exists() else b"", name, line + "\n", path)
+    rows = text.split(b"\n")
+    upto = rows.index(line.encode()) + 1
     try:
-        done = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True, errors="replace",
+        done = subprocess.run(["bash", "-n"], input=b"\n".join(rows[:upto]) + b"\n", capture_output=True,
                               env={"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C"})
     except OSError:
         return None
-    found = re.search(r": line (\d+): ", done.stderr) if done.returncode else None
-    return int(found[1]) if found else None
+    if done.returncode == 0 and not done.stderr:
+        return None
+    said = done.stderr.decode(errors="replace").partition("\n")[0]  # the next one repeats the line itself
+    found = re.search(r"(?:at|on) line (\d+)", said) or re.search(r"^bash: line (\d+): ", said)
+    return int(found[1]) if found and int(found[1]) < upto else 0
 
 
 @dataclass
@@ -94,14 +125,21 @@ class KeyChange:
     bots: tuple[str, ...]
     #: The bots that keep a value of their own for it, at the bot level.
     own: tuple[str, ...]
+    #: The bots an empty line of their own leaves without the key, each with the file that has the line.
+    blank: dict[str, Path]
     #: Those of ``own`` whose value is the one this change replaces.
     own_old: tuple[str, ...]
-    #: The less specific levels whose value this one takes the place of, for this fleet.
-    hides: tuple[str, ...]
+    #: The less specific levels whose value this one takes the place of, for this fleet, and their files.
+    hides: dict[str, Path]
+    #: Those of ``hides`` that hold the value this change replaces, so other fleets go on with it.
+    old_at: dict[str, Path]
     #: Whether the bots had a value before, from any level or a Telegram channel's folder.
     had_value: bool
     #: Whether this level's file had one.
     replaces: bool
+    #: Something above the key's line keeps a bot's own shell from it. The bot then has the key as
+    #: ``start-bot.sh`` read it, before the first of the files ``session_has`` goes by.
+    unread: bool = False
     level: str = "fleet"
     #: What the last ``look`` saw. Each bot's session: "ready", "absent", or "unknown" when it could not be
     #: seen. And the bots with a stop on record, which run on until it is carried out or taken back.
@@ -110,7 +148,11 @@ class KeyChange:
     check: FleetCheck | None = field(default=None, repr=False)
     #: Why the test could not run, when it could not.
     untested: str | None = None
-    saved_at: float | None = None
+    #: When the value was saved, here or, with ``kept``, by whatever wrote the file last.
+    changed_at: float | None = None
+    #: The file had the value already, so nothing is saved.
+    kept: bool = False
+    restarted: set[str] = field(default_factory=set)
     #: What was not recorded or told after the save, each as one sentence.
     gaps: list[str] = field(default_factory=list)
     _declared: dict = field(default_factory=dict, repr=False)
@@ -119,12 +161,22 @@ class KeyChange:
     def fleet(self) -> str:
         return self.context.fleet.name
 
-    def saved_already(self, value: str) -> bool:
+    def _holds(self, value: str) -> bool:
         """The file holds exactly the line that would be written."""
         try:
             return dotenv.written(self.path).get(self.name) == dotenv.key_line(self.name, value)
         except (OSError, UnicodeDecodeError):
             return False
+
+    def already(self, value: str) -> bool:
+        """Whether the file has ``value`` already. Which bots began since is still worth knowing, and for that
+        the change is as old as the file: the later of its two times, since a file put back from a copy keeps
+        the time it was modified, and the system sets the other one itself."""
+        if self._holds(value):
+            with suppress(OSError):
+                found = self.path.stat()
+                self.kept, self.changed_at = True, max(found.st_mtime, found.st_ctime)
+        return self.kept
 
     def test(self, value: str) -> list[key_problems.Group]:
         """Ask the provider about ``value`` as the bots would use it, before it is saved.
@@ -171,15 +223,15 @@ class KeyChange:
 
         try:
             dotenv.set_key(self.path, self.name, value)
-            self.saved_at = now()
+            self.changed_at = now()
         except OSError as exc:
             raise CommandFailure("unavailable", f"the key was not saved ({exc.strerror or type(exc).__name__}); "
                                                 f"{self.path} is as it was") from exc
         except KeyboardInterrupt:
-            if not self.saved_already(value):
+            if not self._holds(value):
                 raise
             # It came after the new file was in place: the key is saved, so the rest goes on.
-            self.saved_at = now()
+            self.changed_at = now()
 
     def record(self) -> None:
         """Record the save, and the answer to its test. Never raises: the key is saved whatever
@@ -194,7 +246,7 @@ class KeyChange:
         from .plane.emit_api import emit_batch
         from .plane.fleet_events import fleet_event_request
 
-        at = datetime.fromtimestamp(self.saved_at, timezone.utc).isoformat()
+        at = datetime.fromtimestamp(self.changed_at, timezone.utc).isoformat()
         try:
             raw = fleet_event_request(
                 "key_changed", fleet=self.fleet, subject_kind="fleet", subject=self.fleet, source=SOURCE,
@@ -239,11 +291,15 @@ class KeyChange:
             self.gaps.append(f"The message about this key did not reach {', '.join(missed)}.")
 
     def runs_with(self, bot: str) -> str:
-        """What ``bot`` runs with since the save: ``CURRENT``, ``OLD``, ``UNSURE`` or ``STOPPED``."""
+        """What ``bot`` runs with since the change: ``CURRENT``, ``OLD``, ``UNSURE`` or ``STOPPED``."""
         if self.sessions.get(bot) == "absent":
             return STOPPED
-        return session_has(self.context.paths.bot_runtime(bot), self.saved_at,
-                           now=datetime.now(timezone.utc).timestamp())
+        has = session_has(self.context.paths.bot_runtime(bot), self.changed_at,
+                          now=datetime.now(timezone.utc).timestamp())
+        if has == CURRENT and self.unread and bot not in self.restarted:
+            return UNSURE
+        # The file may have changed for another reason than this key.
+        return UNSURE if has == OLD and self.kept else has
 
     def restart_command(self, bot: str) -> str:
         return f"claudlobby --fleet {self.fleet} bot restart {bot}"
@@ -258,6 +314,7 @@ class KeyChange:
             return str(exc)
         except Exception as exc:  # noqa: BLE001 - one bot's restart never stops the next, or hides the save
             return f"the restart failed ({type(exc).__name__})"
+        self.restarted.add(bot)
         return None
 
 
@@ -305,12 +362,14 @@ def begin_set(*, root: Path, fleet: str | None, name: str) -> KeyChange:
             "not_found", f"no bot of {config.name} reads a key by that name, so nothing was changed",
             hint=(f"its bots read {', '.join(known) or 'no key'}. A connector just added to fleet.yaml counts "
                   "once that is applied with claudlobby host update apply"))
-    level = next(tier for tier in env_tiers.read_tiers(paths, fleet_name=config.name) if tier.tier == "fleet")
+    tiers = {tier.tier: tier for tier in env_tiers.read_tiers(paths, fleet_name=config.name)}
+    level = tiers["fleet"]
     if level.path is None:
         raise CommandFailure("conflict", f"{config.name} has no folder of its own to save a key in")
     values = {bot: declared[bot][1].get(name) for bot in users}
-    own = tuple(bot for bot in users if values[bot] is not None and values[bot].tier == "bot")
-    bots = tuple(bot for bot in users if bot not in own)
+    at_bot = {bot: found for bot, found in values.items() if found is not None and found.tier == "bot"}
+    own = tuple(bot for bot, found in at_bot.items() if not found.empty)
+    bots = tuple(bot for bot in users if bot not in at_bot)
     before = env_tiers.cascade([level]).get(name)
     had = {values[bot].value for bot in bots if values[bot] is not None} - {""}
     old = had | {before.value if before else ""} - {""}
@@ -319,31 +378,37 @@ def begin_set(*, root: Path, fleet: str | None, name: str) -> KeyChange:
     # An empty assignment hides nothing, but a shell takes it like any other.
     less = {tier: has_value for found in values.values() if found
             for tier, has_value in found.assignments if tier in ("host", "root")}
+    hides = {tier: tiers[tier].path for tier in ("host", "root") if less.get(tier)}
+
+    def holds_old(tier: str) -> bool:
+        found = env_tiers.cascade([tiers[tier]]).get(name)
+        return found is not None and found.value in old
 
     dotenv.set_key(level.path, name, "x", check_only=True)
-    if less:
-        _refuse_unread(level.path, name, "root" if "root" in less else "host")
+    stops = _shell_stops_at(level.path, name)
+    if stops is not None and less:
+        raise _unread(level.path, name, stops, "root" if "root" in less else "host")
     return KeyChange(
         context, name, level.path, bots, own, own_old=tuple(bot for bot in own if values[bot].value in old),
-        hides=tuple(tier for tier in ("host", "root") if less.get(tier)), had_value=bool(had) or elsewhere,
-        replaces=bool(before and before.value), _declared=declared)
+        blank={bot: found.path for bot, found in at_bot.items() if found.empty},
+        hides=hides, old_at={tier: path for tier, path in hides.items() if holds_old(tier)},
+        had_value=bool(had) or elsewhere, replaces=bool(before and before.value), unread=stops is not None,
+        _declared=declared)
 
 
-def _refuse_unread(path: Path, name: str, other: str) -> None:
-    """Refuse when a line above ``name`` stops a bot's shell and a less specific level has the name too.
+def _unread(path: Path, name: str, stops: int, other: str) -> CommandFailure:
+    """The refusal when something above ``name`` stops a bot's shell and a less specific level has the name too.
 
     A bot gets each key twice: from ``start-bot.sh``, which reads the levels row by row and gets past
     such a line, then from its session's own shell, which does not. The shell's word is the last, so
     the bot would run with the other level's value while every check reads this one. With no such
     value, the first reading stands and nothing is wrong.
     """
-    stops = _shell_stops_at(path) if path.exists() else None
-    if stops is None:
-        return
-    rows = path.read_bytes().split(b"\n")
-    sets = re.compile(rb"\s*(?:export\s+)?%s\s*=" % name.encode())
-    if stops < next((row for row, line in enumerate(rows, 1) if sets.match(line)), len(rows) + 1):
-        raise CommandFailure(
-            "conflict", f"line {stops} of {path} stops a bot's shell from reading the lines below it, so the bots "
-                        f"would run with the {other} level's {name}, not the one saved here; nothing was changed",
-            hint="put single quotes around the value on that line, or delete the line, then run the command again")
+    what = (f"line {stops} of {path} stops a bot's shell from reading the lines below it" if stops else
+            f"something in {path}, above the line for {name}, has no end, such as an if or a brace, and stops a bot's "
+            "shell from reading that line")
+    return CommandFailure(
+        "conflict", f"{what}, so the bots would run with the {other} level's {name}, not the one saved here; "
+                    "nothing was changed",
+        hint="put single quotes around the value on that line, or delete the line, then run the command again" if stops
+        else "end it, or delete it, then run the command again")

@@ -108,6 +108,15 @@ def test_direct_session_observations_survive_missing_plane_and_keep_orphans(publ
     selected.check.assert_called_once_with()
 
 
+def test_a_key_change_takes_each_bots_session_from_these_rows(published, monkeypatch):
+    from claudlobby import connector_changes
+
+    root, selected, native = published
+    native.observations["manager"] = "unknown"
+    monkeypatch.setattr("claudlobby.directory.published_directory", lambda *_a: selected)
+    assert connector_changes._sessions(root, "example") == {"manager": "unknown", "worker": "absent"}
+
+
 def test_stopped_socket_needs_quiet_proof_and_changed_generation_refuses(published):
     _, selected, native = published
     native.observations["worker"] = "unknown"

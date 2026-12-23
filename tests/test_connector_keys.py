@@ -8,16 +8,18 @@ the contract. Every key is made up.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import io
 import json
 import os
 from pathlib import Path
 import re
 import signal
+import shutil
 import subprocess
 import sys
 import termios
+import threading
 import time
 from types import SimpleNamespace
 from uuid import uuid4
@@ -148,11 +150,62 @@ def test_a_value_with_a_space_at_an_end_is_asked_for_again_and_not_changed(crew,
     assert set_key(f"{NEW_KEY} ", "")[0] == 0 and crew.level.read_text() == BEFORE
 
 
-def test_the_value_already_saved_is_not_a_change(crew, set_key):
+@pytest.mark.parametrize("name, value, why", [
+    ("LINEAR_API_KEY", "lin-one\n", "more than one line"),
+    ("LINEAR_API_KEY", " lin-one ", "begins and ends with a space"),
+    ("APP_KEY_PATH", "~/app.pem", "begin with /"),
+    ("APP_KEY_PATH", "app.pem", "begin with /"),
+    ("LINEAR_API_KEY", "k" * (128 * 1024), "longer"),
+    ("APP_KEY_PATH", "/keys/app.pem", None),
+    ("LINEAR_API_KEY", "~/no-path", None),
+    ("LINEAR_API_KEY", "k" * 5000, None),
+    ("APP_KEY_PATH", "", None),  # nothing typed is an answer of its own
+])
+def test_what_is_asked_for_again(name, value, why):
+    said = connector_changes.why_again(name, value)
+    assert why in said if why else said is None
+
+
+def test_a_key_files_path_that_a_bot_could_not_follow_is_asked_for_again(crew, set_key):
+    """The check would open `~/app.pem`, and the bot, which gets the text as it is, would not."""
+    crew.needs["writer"] = [decl("APP_KEY_PATH", "integration/none")]
+    status, _out, shown = set_key("~/app.pem", "app.pem", "/keys/app.pem", "yes", "", words=("APP_KEY_PATH",))
+    assert status == 0 and shown.count("begin with /") == 2 and read(crew.level)["APP_KEY_PATH"] == "/keys/app.pem"
+
+
+# --- the value that is saved already ------------------------------------------
+
+
+def test_the_value_already_saved_is_not_a_change_and_shows_which_bots_began_before_it(crew, set_key):
+    """Both bots began before the file was last changed: with this key or an earlier one, nobody can tell."""
+    status, out, shown = set_key(OLD_KEY, "tester")
+    assert status == 0 and "nothing was saved" in out and "Save it?" not in shown and "in place of" not in shown
+    assert crew.level.read_text() == BEFORE and not _events(crew, "key_changed") and crew.restarts == ["tester"]
+    assert "Restart tester and writer now?" in shown and "runs with this key" in _line(out, "tester")
+    assert "may still run with an earlier key" in _line(out, "writer") and "bot restart writer" in _line(out, "writer")
+    assert "old key" not in out + shown and "new key" not in out and "writer may still use it" in out.splitlines()[-1]
+    # Again, once the other one was restarted too: there is nothing left to do.
+    crew.started("writer")
     status, out, shown = set_key(OLD_KEY)
-    assert status == 0 and "already saved" in out
-    assert "works" in shown and "estart" not in shown and "in place of" not in shown  # it offers none of that
-    assert crew.level.read_text() == BEFORE and not _events(crew, "key_changed") and crew.restarts == []
+    assert status == 0 and "Restart" not in shown and "bot restart" not in out
+    assert out.splitlines()[-1] == "No bot of crew runs with an earlier key."
+
+
+def test_a_file_put_back_from_a_copy_is_as_new_as_its_return(crew, set_key):
+    """It keeps the time it was modified, which is before the bots began; they had what was there in between."""
+    copy = crew.level.with_name("copy")
+    copy.write_text(BEFORE)
+    os.utime(copy, (time.time() - 7200,) * 2)
+    copy.rename(crew.level)
+    _status, out, _shown = set_key(OLD_KEY, "")
+    for name in ("writer", "tester"):
+        assert "may still run with an earlier key" in _line(out, name)
+
+
+def test_a_refused_value_that_is_saved_already_does_not_let_an_earlier_one_go(crew, set_key):
+    crew.level.write_text(key_line(KEY, "lin-made-up-refused") + "\n")
+    out = set_key("lin-made-up-refused", "yes")[1]
+    assert crew.restarts == ["tester", "writer"] and out.splitlines()[-1].startswith("Keep any earlier key valid")
 
 
 def test_a_first_key_makes_the_file_and_leaves_no_old_key_to_speak_of(crew, set_key):
@@ -237,11 +290,39 @@ def test_a_telegram_token_in_the_channels_own_folder_is_the_old_key(crew, set_ke
     assert "old key" in _line(out, "writer") and "Keep the old key valid" in out
 
 
-def test_a_value_of_the_whole_computer_is_said_to_be_hidden(crew, set_key):
+@pytest.mark.parametrize("restarted", ["yes", ""])
+def test_an_old_key_the_whole_computer_has_is_never_offered_for_deletion(crew, set_key, restarted):
+    """Other fleets read it there, whatever the bots of this one run with."""
     (crew.home / ".env").write_text(key_line(KEY, OLD_KEY) + "\n")
     crew.level.write_text("")
-    shown = set_key(NEW_KEY, "")[2]
+    _status, out, shown = set_key(NEW_KEY, "yes", restarted)
     assert re.search(r"Hides .*host level", shown)
+    last = out.splitlines()[-1]
+    assert f"still saved at the host level, in {crew.home / '.env'}" in last and "keep it valid" in last
+    assert "delete" not in out and OLD_KEY[-4:] not in out
+
+
+def test_another_key_the_whole_computer_has_is_not_called_the_old_one(crew, set_key):
+    (crew.home / ".env").write_text(key_line(KEY, "lin-made-up-host-key") + "\n")
+    last = set_key(NEW_KEY, "yes", "yes")[1].splitlines()[-1]
+    assert "No bot of crew runs with the old key" in last and "still saved" not in last
+    assert "another LINEAR_API_KEY, at the host level" in last and "delete" not in last
+
+
+def test_a_bot_whose_own_line_is_empty_has_no_key_and_is_told_which_line(crew, set_key):
+    own = crew.paths.bot_runtime("tester") / ".env"
+    own.write_text(f"export {KEY}=\n")
+    status, out, shown = set_key(NEW_KEY, "yes", "yes")
+    assert status == 0 and crew.restarts == ["writer"] and re.search(r"No key +tester", shown)
+    assert "has no key" in _line(out, "tester") and str(own) in _line(out, "tester")
+    assert "Delete that line" in _line(out, "tester") and "value of its own" not in out + shown
+
+
+def test_a_key_every_bot_has_for_itself_is_not_tested_and_that_is_why(crew, set_key, fake):  # noqa: F811
+    for name in ("writer", "tester"):
+        (crew.paths.bot_runtime(name) / ".env").write_text(key_line(KEY, OLD_KEY) + "\n")
+    status, _out, shown = set_key(NEW_KEY, "yes")
+    assert status == 0 and "no bot reads it from here" in shown and "nothing checks" not in shown and fake.seen == []
 
 
 def test_a_line_that_would_keep_the_bots_on_another_levels_key_is_named_first(crew, set_key):
@@ -259,6 +340,57 @@ def test_a_line_that_would_keep_the_bots_on_another_levels_key_is_named_first(cr
     # Its own line is the one replaced, so it is in nobody's way.
     crew.level.write_text(f"{KEY}=<your-token>\n")
     assert set_key(NEW_KEY, "yes", "")[0] == 0 and read(crew.level) == {KEY: NEW_KEY}
+
+
+def _session_reads(crew, shell: str) -> str:
+    """What a bot's own shell has of the key once it read both levels."""
+    script = f'. "{crew.home}/.env"; . "{crew.level}"; printf %s "${KEY}"'
+    return subprocess.run([shell, "-c", script], stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
+
+
+@pytest.mark.parametrize("above, below", [
+    ("A=1\n", "B=2\n"),
+    ("OTHER=<your-token>\n", ""),
+    ("if true; then\n", "B=2\n"),
+    ("f() {\n", "B=2\n"),
+    (": <<END\n", ""),
+    ("", "OTHER=<your-token>\n"),
+    ("", "if true; then\n"),
+    ("", "f() {\n"),
+])
+def test_only_what_keeps_a_bots_shell_from_the_key_is_refused(crew, set_key, above, below):
+    """Held against the shells themselves. What is broken below the key keeps none from it."""
+    (crew.home / ".env").write_text(key_line(KEY, "lin-made-up-host-key") + "\n")
+    crew.level.write_text(f"{above}{key_line(KEY, OLD_KEY)}\n{below}")
+    had = {shell: _session_reads(crew, shell) for shell in ("bash", "zsh") if shutil.which(shell)}
+    refused = set(had.values()) == {"lin-made-up-host-key"}
+    assert refused or set(had.values()) == {OLD_KEY}, had
+    status, out, shown = set_key(*(() if refused else (NEW_KEY, "yes", "yes")))
+    if refused:
+        assert status == 4 and "nothing was changed" in out and "New value" not in shown and "your-token" not in out
+    else:
+        assert status == 0 and {_session_reads(crew, shell) for shell in had} == {NEW_KEY}
+
+
+def test_a_new_key_after_something_that_has_no_end_is_refused(crew, set_key):
+    """It would go last, inside what is open."""
+    (crew.home / ".env").write_text(key_line(KEY, "lin-made-up-host-key") + "\n")
+    crew.level.write_text("A=1\nif true; then\nB=2\n")
+    status, out, _shown = set_key()
+    assert status == 4 and ("has no end" in out or f"line 2 of {crew.level}" in out)  # newer shells name the line
+
+
+def test_a_bot_that_began_by_itself_under_such_a_line_may_have_the_old_key(crew, set_key):
+    """It has what start-bot.sh read before the first of the two files that tell when it began."""
+    began = "yes", lambda: crew.started("tester") or "writer"
+    out = set_key(NEW_KEY, *began)[1]
+    assert "runs with the new key" in _line(out, "tester") and "runs with the new key" in _line(out, "writer")
+    crew.level.write_text(f"OTHER=<your-token>\n{key_line(KEY, OLD_KEY)}\n")
+    crew.started("tester", seconds_ago=3600)
+    crew.started("writer", seconds_ago=3600)
+    out = set_key(NEW_KEY, *began)[1]
+    assert "may still run with the old key" in _line(out, "tester") and "runs with the new key" in _line(out, "writer")
+    assert "tester may still use it" in out.splitlines()[-1]
 
 
 def test_a_linked_file_is_refused_before_a_value_is_asked_for(crew, set_key, tmp_path):
@@ -415,6 +547,13 @@ def test_a_bot_that_is_not_running_is_not_offered_a_restart(crew, set_key):
     assert "tester is not running" in out and "No bot of crew runs with the old key" in out
 
 
+@pytest.mark.parametrize("seen", [{}, {"lead": "unknown", "writer": "unknown", "tester": "unknown"}])
+def test_a_bot_that_cannot_be_seen_is_one_that_may_run(crew, set_key, seen):
+    crew.sessions = seen
+    out = set_key(NEW_KEY, "yes", "")[1]
+    assert "not running" not in out and out.splitlines()[-1].startswith("Keep the old key valid")
+
+
 def test_a_bot_that_started_while_the_question_stood_open_is_not_called_stopped(crew, set_key):
     """It started with the key as it was then, so it is offered a restart like any other."""
     crew.sessions["tester"] = "absent"
@@ -569,8 +708,9 @@ def test_without_a_terminal_it_says_so_and_changes_nothing(crew, capsys):
 
 def test_only_the_terminal_shows_the_last_four_characters(crew, set_key):
     status, out, shown = set_key(NEW_KEY, "yes", "", as_json=True)
-    result = json.loads(out)
+    result = json.loads(out)  # and so nothing else: what a person is told is on the terminal alone
     assert status == 0 and result["ok"] and result["data"]["saved"]
+    assert "Checking this computer's services" in shown and "Checking" not in out
     assert [row["runs_with"] for row in result["data"]["bots"]] == ["restart", "restart"]
     assert NEW_KEY[-4:] in shown and NEW_KEY not in shown and NEW_KEY[-4:] not in out
     crew.level.write_text(BEFORE)
@@ -621,9 +761,9 @@ def test_what_was_typed_before_a_question_answers_nothing_and_is_not_shown(
     rest = f"made-up-second-line-{uuid4().hex}"
     terminal = _typed_while_asked(fake, f"yes\n{rest}\nyes\n")
     status, shown = _in_a_terminal(tmp_path, fake.base, KEY, [
-        ("not shown as you type: ", f"{NEW_KEY}\n{rest}"),
+        ("not shown as you type: ", f"{NEW_KEY}\n{rest}"), ("not shown as you type: ", NEW_KEY),
         *zip(("to change nothing: ", "leave them running: "), answers)], terminal)
-    assert status == 0, shown
+    assert status == 0 and "more than one line" in shown, shown
     assert crew.level.read_text() == (BEFORE.replace(OLD_KEY, NEW_KEY) if saved else BEFORE)
     assert json.loads((tmp_path / "crew.json").read_text())["restarts"] == []
     assert rest not in shown and NEW_KEY not in shown
@@ -642,17 +782,121 @@ def test_a_window_closed_while_the_save_is_recorded_loses_neither_record(tmp_pat
 
 def test_the_rest_of_a_pasted_key_does_not_reach_the_shell(tmp_path, crew, fake):  # noqa: F811
     """A shell would show it, run it and keep it in its history. Here no question came to drop it."""
+    crew.started("writer")
+    crew.started("tester")
     terminal = _typed_while_asked(fake, "made-up-second-line\n")
     status, shown = _in_a_terminal(tmp_path, fake.base, KEY, [("not shown as you type: ", OLD_KEY)], terminal, shell=True)
     assert status == 0 and "already saved" in shown
     assert "the shell got 0 characters" in shown and "made-up-second-line" not in shown
 
 
-def _in_a_terminal(folder: Path, base: str, name: str, script: list[tuple[str, str]], opened: list[int] | None = None,
+# --- the terminal --------------------------------------------------------------
+
+
+class Person:
+    """Someone at a real terminal, who types once the prompt is there."""
+
+    def __init__(self):
+        self.mine, its = os.openpty()
+        self.terminal = connector_keys.Terminal(
+            io.TextIOWrapper(io.FileIO(its, "r+"), encoding="utf-8", errors="replace", line_buffering=True))
+        self.before = termios.tcgetattr(its)
+
+    def off(self) -> set[str]:
+        """Which settings are off that were on."""
+        now = termios.tcgetattr(self.mine)[3]
+        return {name for name in ("ECHO", "ICANON", "ISIG")
+                if self.before[3] & getattr(termios, name) and not now & getattr(termios, name)}
+
+    def types(self, *pieces: bytes):
+        """What `hidden` gives back for ``pieces``, typed a little apart, and what was on screen."""
+        shown, over = b"", threading.Event()
+
+        def person():
+            nonlocal shown
+            while b"Value: " not in shown:
+                shown += os.read(self.mine, 1024)
+            self.while_typing = self.off()
+            for piece in pieces:
+                while piece:
+                    piece = piece[os.write(self.mine, piece[:512]):]
+                time.sleep(0.05)
+            if not over.wait(10):  # nobody waits for a line that never ends
+                os.close(self.mine)
+
+        typist = threading.Thread(target=person)
+        typist.start()
+        try:
+            value = self.terminal.hidden("Value: ")
+        finally:
+            over.set()
+            typist.join()
+        os.set_blocking(self.mine, False)
+        with suppress(BlockingIOError):
+            shown += os.read(self.mine, 1024)
+        os.set_blocking(self.mine, True)
+        return value, shown.decode()
+
+
+@pytest.fixture
+def person():
+    found = Person()
+    yield found
+    found.terminal.show()
+    found.terminal._stream.close()
+    with suppress(OSError):  # closed already, when a line never ended
+        os.close(found.mine)
+
+
+@pytest.mark.parametrize("typed, value", [
+    ([b"made-up-key\r"], "made-up-key"),
+    ([b"m", b"a", b"de-up\n"], "made-up"),
+    ([b"made-up\n\n"], "made-up"),                    # a second Enter is no second line
+    ([b"k" * 5000 + b"\r"], "k" * 5000),              # longer than a line the system would edit
+    ([b"made-up-1\rmade-up-2\r"], "made-up-1\n"),     # two lines, told by the break at the end
+    ([b"made-up-1\r", b"made-up-2\r"], "made-up-1\n"),
+    ([b"\rmade-up-2\r"], "\n"),
+    ([b"made-upp\x7f\r"], "made-up"),                  # Backspace, in both its forms
+    ([b"made-up\xc3\xa9\x08\r"], "made-up"),
+    ([b"\x7fmade-up\r"], "made-up"),
+    ([b"wrong\x15made-up\r"], "made-up"),              # Ctrl-U
+    ([b"made-up\x03"], ""),                            # Ctrl-C
+    ([b"made-up\x04"], ""),                            # Ctrl-D
+    ([b"made\x1a-up\r"], "made-up"),                   # Ctrl-Z
+    ([b"made\t-up\r"], "made\t-up"),                   # anything else stays, to be refused and not changed
+])
+def test_the_value_is_read_as_it_is_typed_and_never_shown(person, typed, value):
+    got, shown = person.types(*typed)
+    assert got == value and shown.replace("\r\n", "\n") == "Value: \n"
+    assert person.while_typing == {"ECHO", "ICANON", "ISIG"} and person.off() == {"ECHO"}
+    person.terminal.show()
+    assert termios.tcgetattr(person.mine) == person.before
+
+
+@pytest.mark.parametrize("script, code", [
+    ([("not shown as you type: ", NEW_KEY), ("to change nothing: ", "")], 0),
+    ([("not shown as you type: ", b"made-up\x03")], 0),
+    ([("not shown as you type: ", "made-up'quote")], 2),                      # an error
+    ([("not shown as you type: ", signal.SIGTERM)], 128 + signal.SIGTERM),
+    ([("not shown as you type: ", signal.SIGHUP)], 128 + signal.SIGHUP),
+    ([("not shown as you type: ", "slow"), ("Asking its provider...", signal.SIGTERM)], 128 + signal.SIGTERM),
+    ([("not shown as you type: ", "slow"), ("Asking its provider...", b"\x1c")], 128 + signal.SIGQUIT),
+    ([("not shown as you type: ", "slow"), ("Asking its provider...", b"\x03")], 4),
+])
+def test_the_terminal_is_left_as_it_was_found(tmp_path, crew, fake, script, code):  # noqa: F811
+    """However the command ends, or the person's shell would go on without showing what is typed."""
+    fake.on("GET", "/linear/viewer", fn=lambda _req: time.sleep(1.5) or (200, {}, {"ok": True}))
+    status, shown = _in_a_terminal(tmp_path, fake.base, KEY, script, shell=True)
+    assert "the terminal is as it was" in shown and status == code, shown
+    assert crew.level.read_text() == BEFORE
+
+
+def _in_a_terminal(folder: Path, base: str, name: str, script: list[tuple], opened: list[int] | None = None,
                    shell: bool = False) -> tuple[int, str]:
-    """Run `connector keys set NAME` on a new terminal, typing each answer when its prompt ends. ``opened`` is given
-    that terminal, to type on at any time. With ``shell``, a shell runs it and then says how much it finds typed.
-    An answer of None closes the terminal there."""
+    """Run `connector keys set NAME` on a new terminal, typing each answer when its prompt ends: text and Enter, bytes
+    as they are, or a signal, which the command gets instead. An answer of None closes the terminal there. ``opened``
+    is given the terminal, to type on at any time. With ``shell``, a shell runs it, and then says how much it finds
+    typed and whether the terminal is as it was."""
     import fcntl
 
     mine, its = os.openpty()
@@ -660,7 +904,8 @@ def _in_a_terminal(folder: Path, base: str, name: str, script: list[tuple[str, s
         opened.append(mine)
     command = [sys.executable, "-m", "tests.fixtures.key_crew", str(folder), base, "connector", "keys", "set", name]
     if shell:
-        then = '"$@"; code=$?; IFS= read -r -t 1 typed; echo "the shell got ${#typed} characters"; exit $code'
+        then = ('trap : INT QUIT; before=$(stty -g); "$@"; code=$?; [ "$before" = "$(stty -g)" ] && echo "the terminal is '
+                'as it was"; IFS= read -r -t 1 typed; echo "the shell got ${#typed} characters"; exit $code')
         command = ["bash", "-c", then, "_", *command]
     child = subprocess.Popen(
         command, stdin=its, stdout=its, stderr=its, cwd=REPO, start_new_session=True,
@@ -678,11 +923,13 @@ def _in_a_terminal(folder: Path, base: str, name: str, script: list[tuple[str, s
                 if not more:
                     break
                 shown += more
-            if prompt is not None and answer is None:
+            if prompt is None or answer is None:
                 break
-            if prompt is not None:
-                time.sleep(0.2)  # getpass flushes what was typed before it turned the echo off
-                os.write(mine, answer.encode() + b"\n")
+            time.sleep(0.2)  # a question drops what was typed before it was on screen
+            if isinstance(answer, signal.Signals):
+                os.kill(int((folder / "crew.pid").read_text()), answer)
+            else:
+                os.write(mine, answer if isinstance(answer, bytes) else answer.encode() + b"\n")
         if script[-1][1] is None:
             os.close(mine)
             mine = None
@@ -707,8 +954,10 @@ def test_the_change_is_kept_for_good():
     (5000, 4990, 4995, "restart_to_be_sure"),  # between its two files: its shell may have read either
     (5000, 4990, 4980, "current"),            # just before its shell was started
     (5000, 4990, 5030, "restart_to_be_sure"),  # within a minute after
+    (5000, 4800, 4900, "restart_to_be_sure"),  # between its two files, with minutes of plugins after it
     (5000, 5100, 4980, "restart_to_be_sure"),  # a later start that never got to its session
-    (5000, None, 4980, "restart_to_be_sure"),
+    (5000, None, 100, "restart_to_be_sure"),
+    (5000, None, 5070, "restart"),
     (None, 4990, 100, "restart_to_be_sure"),   # no session start to read
     (5000, 4990, None, "restart_to_be_sure"),  # no time for the change
     (9500, 9490, 100, "restart_to_be_sure"),   # a start still to come: the clock went back

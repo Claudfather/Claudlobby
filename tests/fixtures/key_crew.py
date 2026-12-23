@@ -64,6 +64,8 @@ class Crew:
 
     def started(self, name: str, seconds_ago: float = 0) -> None:
         """The files start-bot.sh leaves for a session that began then."""
+        if not seconds_ago:
+            time.sleep(0.02)  # a real start takes longer; here a file's time could be the same tick as the change's
         folder, at = self.paths.bot_runtime(name), time.time() - seconds_ago
         for path, when in ((folder / ".tmux-env", at), (folder / "data/.spawn", at + 0.01 if seconds_ago else None)):
             path.write_text("")
@@ -131,6 +133,7 @@ def main() -> int:
 
     folder, base, *command = sys.argv[1:]
     crew = Crew(Path(folder), base, _set, os.environ.__setitem__)
+    Path(folder, "crew.pid").write_text(str(os.getpid()))
     status = claudlobby(["--root", str(crew.root), "--fleet", FLEET, *command])
     Path(folder, "crew.json").write_text(json.dumps({"restarts": crew.restarts, "told": crew.told}))
     return status

@@ -7,16 +7,21 @@ never an argument: a shell keeps those in its history, and the computer shows th
 
 from __future__ import annotations
 
+import codecs
 from contextlib import contextmanager, suppress
 from dataclasses import asdict
-import getpass
 import io
+import os
+import select
 import signal
 import sys
 import termios
-import warnings
 
 from ..command_result import CommandFailure, CommandOutput
+
+
+#: What ends a program at once unless it says otherwise. The person's terminal would then stay as it was left.
+_ENDS = (signal.SIGHUP, signal.SIGQUIT, signal.SIGTERM)
 
 
 class Terminal:
@@ -24,7 +29,9 @@ class Terminal:
 
     def __init__(self, stream):
         self._stream = stream
-        self._showing = None  # the terminal's settings, while what is typed is not shown
+        #: The terminal's settings and what `_ENDS` did, while what is typed is not shown.
+        self._showing = None
+        self._ends: dict = {}
 
     def say(self, *lines: str) -> None:
         """Show ``lines``. A terminal that is gone stops nothing: what follows a save still has to happen,
@@ -34,25 +41,40 @@ class Terminal:
             self._stream.flush()
 
     def hidden(self, prompt: str) -> str:
-        """What is typed, without showing it; "" for Enter alone or Ctrl-C.
+        """What is typed or pasted up to Enter, without showing it; "" for Ctrl-C or Ctrl-D. It ends in a line
+        break when more lines came with it.
 
-        Nothing typed after it shows either, until `show`. A pasted key can be more than one line, and
-        getpass alone would show the lines that arrive once it has the first.
+        Nothing typed after it shows either, until `show`. The system's own editing of a line is off meanwhile:
+        macOS takes no more than 1,023 characters in one, and Linux cuts it at 4,095.
         """
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", getpass.GetPassWarning)  # it would show what is typed
-            try:
-                if self._showing is None:
-                    self._showing = termios.tcgetattr(self._stream)
-                    hiding = list(self._showing)
-                    hiding[3] &= ~termios.ECHO
-                    termios.tcsetattr(self._stream, termios.TCSAFLUSH, hiding)
-                return getpass.getpass(prompt, stream=self._stream)
-            except (getpass.GetPassWarning, termios.error) as exc:
-                raise CommandFailure("conflict", "this terminal cannot hide what is typed; nothing was changed") from exc
-            except (EOFError, KeyboardInterrupt):
-                self.say()
-                return ""
+        try:
+            self._without(termios.ECHO | termios.ICANON | termios.ISIG)
+            self._stream.write(prompt)
+            self._stream.flush()
+            typed = _one_line(self._stream.fileno())
+            self._without(termios.ECHO)
+        except termios.error as exc:
+            raise CommandFailure("conflict", "this terminal cannot hide what is typed; nothing was changed") from exc
+        except OSError:  # it is gone
+            typed = ""
+        self.say("")
+        return typed
+
+    def _without(self, settings: int) -> None:
+        """Turn ``settings`` off, out of those the terminal had, and drop what was typed until now."""
+        if self._showing is None:
+            self._showing = termios.tcgetattr(self._stream)
+            self._ends = {one: signal.signal(one, self._leave) for one in _ENDS
+                          if signal.getsignal(one) is not signal.SIG_IGN}
+        mode = [*self._showing[:6], list(self._showing[6])]
+        mode[3] &= ~settings
+        if settings & termios.ICANON:
+            mode[6][termios.VMIN], mode[6][termios.VTIME] = 1, 0
+        termios.tcsetattr(self._stream, termios.TCSAFLUSH, mode)
+
+    def _leave(self, number, _frame) -> None:
+        self.show()
+        raise SystemExit(128 + number)
 
     def show(self) -> None:
         """Show what is typed again, and drop what was typed while it was not shown."""
@@ -60,6 +82,8 @@ class Terminal:
             with suppress(termios.error):  # a terminal that is gone shows nothing
                 termios.tcsetattr(self._stream, termios.TCSAFLUSH, self._showing)
             self._showing = None
+            for one, before in self._ends.items():
+                signal.signal(one, before or signal.SIG_DFL)
 
     def ask(self, prompt: str) -> str:
         """One answer; "" for Enter alone, Ctrl-C or a terminal that is gone. What was typed or pasted
@@ -73,10 +97,33 @@ class Terminal:
             self._stream.flush()
             return self._stream.readline().strip()
         except KeyboardInterrupt:
-            self.say()
+            self.say("")
             return ""
         except OSError:
             return ""
+
+
+def _one_line(fd: int) -> str:
+    """The keys of one line, read as they come: Enter ends it, Backspace takes one back, Ctrl-U all of them,
+    Ctrl-C and Ctrl-D leave nothing, and Ctrl-Z does nothing. Any other is part of what was typed."""
+    decode, line = codecs.getincrementaldecoder("utf-8")("replace").decode, []
+    while piece := os.read(fd, 4096):
+        text = decode(piece)
+        for at, key in enumerate(text, 1):
+            if key in "\r\n":
+                rest = text[at:]
+                while select.select([fd], [], [], 0.2)[0] and (more := os.read(fd, 4096)):
+                    rest += decode(more)
+                return "".join(line) + ("\n" if rest.strip("\r\n") else "")
+            if key in "\x03\x04":
+                return ""
+            if key in "\x7f\b":
+                del line[-1:]
+            elif key == "\x15":
+                line.clear()
+            elif key != "\x1a":
+                line.append(key)
+    return ""
 
 
 class NoTerminal(CommandFailure):
@@ -138,19 +185,21 @@ def _before(change) -> list[str]:
     if change.bots:
         lines.append(f"  Used by    {_names(change.bots)}")
     else:
-        lines.append("  Used by    no bot from here: each one that reads it has a value of its own")
+        lines.append("  Used by    no bot from here: each one that reads it has a line of its own for it")
     return lines
 
 
-def _summary(change, value: str, groups, *, saves: bool) -> list[str]:
-    """What there is to say yes to, or, with nothing to save, what the test said."""
-    from ..connector_changes import STOPPED
+def _summary(change, value: str, groups) -> list[str]:
+    """What there is to say yes to: the save, or, when the file has the value already, only the restarts."""
+    from ..connector_changes import CURRENT, STOPPED
     from ..credentials import shown_ending
 
     lines = ["", f"  Key        {change.name}, {shown_ending(value)}",
-             f"  Saved in   {change.path}" + (", in place of the value there" if change.replaces and saves else "")]
+             f"  Saved in   {change.path}" + (", in place of the value there" if change.replaces and not change.kept else "")]
     if change.untested:
         lines.append(f"  Test       not known: {change.untested}")
+    elif not change.bots:
+        lines.append("  Test       not tested: no bot reads it from here")
     elif not groups:
         lines.append("  Test       not tested: nothing checks this value")
     for group in groups:
@@ -158,12 +207,15 @@ def _summary(change, value: str, groups, *, saves: bool) -> list[str]:
         lines.append(f"  Test       {about}{_tested(group)}")
     if change.hides:
         lines.append(f"  Hides      the value at the {' and '.join(change.hides)} level, for this fleet alone")
-    bots = change.bots if saves else ()
-    stopped = [bot for bot in bots if change.runs_with(bot) == STOPPED]
-    stopping = [bot for bot in bots if bot in change.stopping and bot not in stopped]
-    running = [bot for bot in bots if bot not in (*stopped, *stopping)]
-    if running:
-        lines.append(f"  Restart    {_names(running)} {_s(running, 'reads', 'read')} it only at a restart, offered after the save")
+    runs = {bot: change.runs_with(bot) for bot in change.bots}
+    stopped = [bot for bot in runs if runs[bot] == STOPPED]
+    stopping = [bot for bot in runs if bot in change.stopping and runs[bot] not in (STOPPED, CURRENT)]
+    running = [bot for bot in runs if bot not in (*stopped, *stopping) and runs[bot] != CURRENT]
+    if running and change.kept:
+        lines.append(f"  Restart    {_names(running)} may still run with an earlier key: a restart is offered next")
+    elif running:
+        lines.append(f"  Restart    {_names(running)} {_s(running, 'reads', 'read')} it only at a restart, offered after "
+                     "the save")
     if stopping:
         lines.append(f"  Stopping   {_names(stopping)} {_s(stopping, 'reads', 'read')} it at the next start after the stop")
     if stopped:
@@ -171,6 +223,8 @@ def _summary(change, value: str, groups, *, saves: bool) -> list[str]:
     if change.own:
         lines.append(f"  Unchanged  {_names(change.own)} {_s(change.own, 'keeps a value of its', 'keep values of their')} "
                      "own, at the bot level")
+    if change.blank:
+        lines.append(f"  No key     {_names(change.blank)}: an empty line at the bot level hides the one saved here")
     return [*lines, ""]
 
 
@@ -192,21 +246,25 @@ def _wanted(terminal, bots: list[str]) -> list[str]:
 
 
 def _after(change, restarted: dict[str, str | None]) -> tuple[list[str], list[dict]]:
-    """How each bot stands after the save, and whether anything still runs with the old key."""
+    """How each bot stands now, and whether anything still runs with an earlier key."""
     from ..connector_changes import CURRENT, OLD, STOPPED, UNSURE
 
-    lines, rows = [f"{change.name} is saved for {change.fleet}, in {change.path}.", *change.gaps], []
-    before = "the old key" if change.had_value else "no key"
-    said = {CURRENT: "runs with the new key.", STOPPED: "is not running, and reads the new key when it starts.",
+    if change.kept:
+        first = f"{change.name} already had this value for {change.fleet}, in {change.path}, so nothing was saved."
+        new, before = "this key", "an earlier key"
+    else:
+        first = f"{change.name} is saved for {change.fleet}, in {change.path}."
+        new, before = "the new key", "the old key" if change.had_value else "no key"
+    lines, rows, behind = [first, *change.gaps], [], []
+    said = {CURRENT: f"runs with {new}.", STOPPED: f"is not running, and reads {new} when it starts.",
             OLD: f"runs with {before} until it is restarted:", UNSURE: f"may still run with {before}. To be sure, restart it:"}
-    behind = []
     for bot in change.bots:
         runs, failed = change.runs_with(bot), restarted.get(bot)
         waits = runs in (OLD, UNSURE) and bot in change.stopping
         line = f"  {bot} " + ("was restarted and " if bot in restarted and failed is None else "")
         if waits:
-            line += (f"is stopping and {'still runs' if runs == OLD else 'may still run'} with {before}. It reads the new "
-                     "key the next time it starts after it has stopped. If you take the stop back, restart it.")
+            line += (f"is stopping and {'still runs' if runs == OLD else 'may still run'} with {before}. It reads {new} "
+                     "the next time it starts after it has stopped. If you take the stop back, restart it.")
         else:
             line += said[runs]
         if runs in (OLD, UNSURE):
@@ -218,19 +276,38 @@ def _after(change, restarted: dict[str, str | None]) -> tuple[list[str], list[di
         rows.append({"bot": bot, "runs_with": runs, "stopping": runs != STOPPED and bot in change.stopping,
                      "restarted": bot in restarted and failed is None, "problem": failed})
     for bot in change.own:
-        same = bot in change.own_old
-        lines.append(f"  {bot} runs with a value of its own, at the bot level" + (", which is the old key." if same else "."))
+        same = bot in change.own_old and not change.kept
+        lines.append(f"  {bot} runs with a value of its own, at the bot level{', which is the old key' if same else ''}.")
         rows.append({"bot": bot, "runs_with": "own_value", "own_value_is_the_old_one": same,
                      "restarted": False, "problem": None})
         behind += [bot] if same else []
-    if behind and change.had_value:
-        lines.append(f"Keep the old key valid at its provider for now: {_names(behind)} may still use it.")
-    elif change.had_value and not change.works:
-        lines.append("Keep the old key valid at its provider until this one is known to work.")
-    elif change.had_value:
-        lines.append(f"No bot of {change.fleet} runs with the old key any more. You can delete it at its provider, "
-                     "unless something else uses it.")
+    for bot, path in change.blank.items():
+        lines.append(f"  {bot} has no key: the line for {change.name} in {path} is empty, and hides the one saved here. "
+                     f"Delete that line, then restart it: {change.restart_command(bot)}")
+        rows.append({"bot": bot, "runs_with": "no_key", "restarted": False, "problem": None})
+    if change.had_value:
+        lines.append(_the_key_before(change, behind))
     return lines, rows
+
+
+def _the_key_before(change, behind: list[str]) -> str:
+    """What to do about the key this one replaced: whether anything here still needs it."""
+    where = " and ".join(f"at the {level} level, in {path}" for level, path in (change.old_at or change.hides).items())
+    it = "any earlier key" if change.kept else "the old key"
+    if change.old_at and not change.kept:
+        return (f"The old key is still saved {where}, where other teams on this computer read it: keep it valid at "
+                "its provider.")
+    if behind:
+        return f"Keep {it} valid at its provider for now: {_names(behind)} may still use it."
+    if not change.works:
+        return f"Keep {it} valid at its provider until this one is known to work."
+    if change.kept:
+        those = " that reads the key from here" if change.own else ""
+        return f"No bot of {change.fleet}{those} runs with an earlier key."
+    gone = f"No bot of {change.fleet} runs with the old key any more."
+    if change.hides:
+        return f"{gone} Other teams on this computer read another {change.name}, {where}."
+    return f"{gone} You can delete it at its provider, unless something else uses it."
 
 
 def _begin(args):
@@ -275,7 +352,8 @@ def _set(args) -> CommandOutput:
                 return _ask_and_save(terminal, change)
             except KeyboardInterrupt:
                 raise CommandFailure("conflict", "interrupted; " + (
-                    f"{change.name} is saved, and nothing after that was finished" if change and change.saved_at else
+                    f"{change.name} is saved, and nothing after that was finished"
+                    if change and change.changed_at and not change.kept else
                     "nothing was changed")) from None
     except NoTerminal:
         require_operator_context(args.root)  # a bot is refused for what it is, with or without a terminal
@@ -283,14 +361,15 @@ def _set(args) -> CommandOutput:
 
 
 def _ask_and_save(terminal, change) -> CommandOutput:
+    from ..connector_changes import why_again
+
     terminal.say(*_before(change))
     data = {"fleet": change.fleet, "key": change.name, "level": change.level, "file": str(change.path), "saved": False}
     prompt = "  New value, not shown as you type: "
     value = terminal.hidden(prompt)
-    while value != value.strip(" "):
-        ends = " and ".join(word for word, space in (("begins", value[0]), ("ends", value[-1])) if space == " ")
-        terminal.say(f"  What you typed {ends} with a space, which no provider accepts in a key. It was not tested.",
-                     "  Type or paste it again without the space, or press Enter to change nothing.")
+    while why := why_again(change.name, value):
+        terminal.say(f"  What you typed {why}. It was not tested.",
+                     "  Type or paste it again, or press Enter to change nothing.")
         value = terminal.hidden(prompt)
     if not value:
         return CommandOutput(data, lines=("Nothing was typed, so nothing was changed.",))
@@ -299,25 +378,30 @@ def _ask_and_save(terminal, change) -> CommandOutput:
     data["test"] = [{key: asdict(group)[key] for key in ("key", "level", "state", "result", "detail", "at_fault", "bots")}
                     for group in groups]
     data["untested"] = change.untested
-    same = change.saved_already(value)
-    terminal.say(*_summary(change, value, groups, saves=not same))
-    if same:
-        return CommandOutput(data, lines=("That is the value already saved there, so nothing was changed.",))
-    if terminal.ask("Save it? Type yes, or press Enter to change nothing: ").lower() not in ("yes", "y"):
+    data["already_saved"] = change.already(value)
+    terminal.say(*_summary(change, value, groups))
+    if change.kept:
+        terminal.say("That is the value already saved there, so there is nothing to save.")
+    elif terminal.ask("Save it? Type yes, or press Enter to change nothing: ").lower() not in ("yes", "y"):
         return CommandOutput(data, lines=("Nothing was changed.",))
     with _finishing():
-        change.save(value)
-        data["saved"] = True
-        terminal.say("Saved.")
-        try:
-            change.record()
-        except KeyboardInterrupt:
-            change.gaps.append("Recording it was interrupted from this terminal, so its record may be missing.")
+        if not change.kept:
+            _save(terminal, change, value)
+            data["saved"] = True
         restarted = _restart(terminal, change)
         change.look()
         lines, data["bots"] = _after(change, restarted)
     data["gaps"] = change.gaps
     return CommandOutput(data, lines=tuple(lines))
+
+
+def _save(terminal, change, value: str) -> None:
+    change.save(value)
+    terminal.say("Saved.")
+    try:
+        change.record()
+    except KeyboardInterrupt:
+        change.gaps.append("Recording it was interrupted from this terminal, so its record may be missing.")
 
 
 def _restart(terminal, change) -> dict[str, str | None]:
