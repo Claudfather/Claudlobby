@@ -1460,13 +1460,21 @@ def _start_ahead_of_stop(root: Path, fleet: str | None, bot: str, asked_ns: int)
         return False
 
 
+def _is_stopping(root: Path, fleet: str | None, bot: str) -> bool:
+    """A stop pressed after the one a start took back: then nobody may read that it is gone."""
+    if not stop_request.any_on_record(root):
+        return False
+    destination, _ = resolve_operation_scope(root=root, fleet=fleet)
+    return stop_request.request_path(root, stop_label(destination, bot)).exists()
+
+
 @contextmanager
 def _saying_the_stop_is_gone(gone):
     """A start refused after it took a stop back has to say so, unless a newer stop is why."""
     try:
         yield
     except Exception as exc:
-        exc.stop_withdrawn = gone() and getattr(exc, "skip_reason", None) != "stopping"
+        exc.stop_withdrawn = gone()
         raise
 
 
@@ -1548,7 +1556,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
     # Before the lock, which the every-minute job holds while it looks at a stopping bot: a
     # start pressed in that moment is told "busy", and must still beat the older stop.
     kept_running = running and not restart and _start_ahead_of_stop(root, fleet, bot, asked_ns)
-    with _saying_the_stop_is_gone(lambda: kept_running), \
+    with _saying_the_stop_is_gone(lambda: kept_running and not _is_stopping(root, fleet, bot)), \
             mutation_admission(root, identity=identity,
                                expected_release=os.environ.get("CLAUDLOBBY_RELEASE_ID")) as release:
         with _operation_lock(root):

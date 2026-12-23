@@ -3,6 +3,7 @@
 The worker CLI of tests/test_bot_operations.py over its fake computer: no bot is started or
 stopped. ``native.look`` is what the look finds running (tests/test_stop_look.py has the look).
 """
+import errno
 import json
 import os
 from pathlib import Path
@@ -169,6 +170,16 @@ def test_a_start_refused_by_a_newer_stop_does_not_say_that_the_stop_is_gone(work
     assert worker.request().request_id == "newer"
 
 
+def test_a_stop_at_once_needs_no_room_for_its_record(worker, monkeypatch):
+    def full(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(stop_request, "ask", full)
+    worker.native.look = "step"
+    worker.call("bot", "stop", "worker", expected=6)
+    assert worker.native.actions == []
+    assert worker.call("bot", "stop", "worker", "--now")["data"]["state"] == "stopped"
+
+
 def test_a_bot_cannot_hurry_a_stop_that_a_person_asked_for_and_is_told_so(worker, monkeypatch):
     lead = bot_stop._scope(worker.root, "example", "worker").manager
     worker.ask()
@@ -292,7 +303,7 @@ def test_a_stop_refused_before_it_did_anything_leaves_nothing_behind(worker, mon
         # One that was already waiting still waits, and its step is still its own.
         worker.ask()
         worker.call("bot", "stop", "worker", "--carry-out", expected=6)
-        assert worker.request().begun is False
+        assert (worker.request().begun, worker.request().waits_for) == (False, "failed_try")
     assert worker.call("bot", "stop", "worker", "--carry-out")["data"]["state"] == "stopped"
 
 

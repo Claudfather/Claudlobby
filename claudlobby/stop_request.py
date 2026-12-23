@@ -38,7 +38,7 @@ from .stop_record import _BY, StopRecordError, check_reason, replace_json
 AFTER_STEP, NOW = "after_step", "now"
 #: What keeps a stop waiting: what a look finds, or what kept it from looking.
 WAITS_FOR = frozenset({"step", "queued_message", "background_command", "compaction",
-                       "unsent_message", "unreadable_screen", "other_command", "update"})
+                       "unsent_message", "unreadable_screen", "other_command", "update", "failed_try"})
 _LABEL = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,200}")
 _MAX_BYTES = 16384
 
@@ -191,7 +191,8 @@ _WORDS = {None: "nobody has looked at it yet",
           "unsent_message": "a message is sitting in its box, not sent",
           "unreadable_screen": "its screen cannot be read",
           "update": "the computer is updating",
-          "other_command": "another command is changing a bot on this computer"}
+          "other_command": "another command is changing a bot on this computer",
+          "failed_try": "the last try to stop it did not work, and it is tried again every minute"}
 NOBODY_LOOKS = ("Nothing on this computer is finishing this stop: its every-minute job has not "
                 "managed to look at this bot lately.")
 #: fleet-pulse's own bound for a live bot the every-minute job stopped looking at
@@ -338,7 +339,7 @@ def begin(root: Path, label: str, *, request_id: str, mode: str) -> StopRequest 
 
 def give_back(root: Path, label: str, *, request_id: str) -> None:
     """A stop refused before its first effect has not begun: it waits again."""
-    _change(root, label, request_id, begun=False)
+    _change(root, label, request_id, begun=False, waits_for="failed_try")
 
 
 def withdraw(root: Path, label: str, *, asked: StopRequest | None = None) -> None:

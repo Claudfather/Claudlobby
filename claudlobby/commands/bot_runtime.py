@@ -9,7 +9,8 @@ from ..command_result import CommandFailure, CommandOutput
 def lifecycle_notes(result) -> tuple[str, ...]:
     """What a stop or a start owes its caller when its record did not land (#2243)."""
     if result.stop_withdrawn:
-        return (f"The stop that was waiting is taken back; {result.bot} keeps running.",
+        kept = "" if result.changed else f"; {result.bot} keeps running"
+        return (f"The stop that was waiting is taken back{kept}.",
                 *lifecycle_notes(replace(result, stop_withdrawn=None)))
     if result.stop_record_kept:
         return ("The start could not remove this bot's stop record (data/.stopped in its "
@@ -23,13 +24,14 @@ def lifecycle_notes(result) -> tuple[str, ...]:
 
 def stopping_lines(result) -> tuple[str, ...]:
     """A stop that waits: what for, and how to end the wait."""
-    from ..stop_request import waiting_hints, waiting_line
+    from ..stop_request import NOBODY_LOOKS, waiting_hints, waiting_line
 
     now, waits, begun = bool(result.stopping_now), result.waits_for, bool(result.stopping_begun)
     said = waiting_line(since=result.stopping_since, by=result.stopping_by, now=now, waits_for=waits,
                         waits_on=result.waits_on, begun=begun)
     if result.stopping_fixed:
-        return (f"{result.fleet}/{result.bot}: {said}", "A person asked for this stop, so a bot cannot change it.")
+        return (f"{result.fleet}/{result.bot}: {said}", "A person asked for this stop, so a bot cannot change it.",
+                *((f"{NOBODY_LOOKS} Tell a person.",) if result.nobody_looks else ()))
     return (f"{result.fleet}/{result.bot}: {said}",
             *waiting_hints(result.bot, now=now, waits_for=waits, nobody=bool(result.nobody_looks), begun=begun))
 

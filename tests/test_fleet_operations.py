@@ -153,12 +153,19 @@ def test_a_fleet_start_that_ends_early_names_the_bots_it_took_a_stop_back_from(t
     monkeypatch.setattr(fleet, "_scope", lambda *_a, **_k: (destination, origin, selected))
     monkeypatch.setattr(fleet, "_start_ahead_of_stop", lambda _root, _fleet, bot, _at: bot != "manager")
 
-    def busy(**_kwargs):
-        raise BotLifecycleError("another command runs", busy=True)
-    monkeypatch.setattr(fleet, "set_bot_running", busy)
-    with pytest.raises(fleet.FleetLifecycleError) as failed:
-        fleet.set_fleet_running(root=tmp_path, fleet="example", action="start")
-    assert failed.value.bot == "worker-a" and failed.value.stops_withdrawn == ("worker-a", "worker-b")
+    for refusal in (BotLifecycleError("another command runs", busy=True), ValueError("no evidence")):
+        def refuse(**_kwargs):
+            raise refusal
+        monkeypatch.setattr(fleet, "set_bot_running", refuse)
+        with pytest.raises(fleet.FleetLifecycleError) as failed:
+            fleet.set_fleet_running(root=tmp_path, fleet="example", action="start")
+        assert failed.value.bot == "worker-a" and failed.value.stops_withdrawn == ("worker-a", "worker-b")
+        # One that somebody stopped again meanwhile is not said to be kept.
+        with monkeypatch.context() as scoped:
+            scoped.setattr(fleet, "_is_stopping", lambda _root, _fleet, bot: bot == "worker-b")
+            with pytest.raises(fleet.FleetLifecycleError) as failed:
+                fleet.set_fleet_running(root=tmp_path, fleet="example", action="start")
+        assert failed.value.stops_withdrawn == ("worker-a",)
 
 
 def test_generated_worker_cannot_mutate_selected_fleet(tmp_path, monkeypatch):

@@ -92,6 +92,12 @@ def stop_bot(*, root: Path, fleet: str | None, bot: str, now: bool = False,
     try:
         request = stop_request.ask(scope.root, scope.label, request_id=mine, fleet=scope.fleet, bot=bot,
                                    mode=NOW if now else AFTER_STEP, by=scope.by, reason=reason)
+    except OSError:
+        # A full disk, say. A stop at once needs no record; one that waits does.
+        if not now or scope.by != "operator" and stop_request.on_record(scope.root, scope.bot_dir) is not None:
+            raise
+        return bot_operations.set_bot_running(root=scope.root, fleet=scope.fleet, bot=bot, running=False,
+                                              reason=reason)
     except StopRequestError as exc:
         raise _refused(exc) from exc
     try:
@@ -166,7 +172,7 @@ def _try(scope: _Scope, request: StopRequest) -> BotLifecycleResult:
     except BotLifecycleError as exc:
         if exc.busy:
             raise StopPending(f"another command is changing a bot on this computer; {scope.bot}'s stop is "
-                              "recorded, and it stops within a minute of that command's end",
+                              "recorded and comes after it",
                               busy=True, skip_reason="other_command") from exc
         raise
     except StopRequestError as exc:

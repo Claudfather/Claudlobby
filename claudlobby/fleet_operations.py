@@ -13,7 +13,7 @@ import time
 from .supervision_runtime import assert_private_endpoint_quiet, assert_quiescent
 from .activation_state import ActivationError
 from .bot_operations import (BotLifecycleError, BotLifecycleResult,
-                             _current_bot_binding, _start_ahead_of_stop, _stop_recorded, set_bot_running)
+                             _current_bot_binding, _is_stopping, _start_ahead_of_stop, _stop_recorded, set_bot_running)
 from .operation_context import resolve_operation_scope
 from .runtime_admission import GitCurrentRuntime, runtime_provenance
 from . import planned_restart
@@ -109,6 +109,12 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
                                   "run the full sweep from an operator process",
                                   release_id=_release_id(selected), **runtime_provenance(selected))
     completed, taken = [], set()
+
+    def gone(exc):
+        if getattr(exc, "stop_withdrawn", False):
+            taken.add(bot)
+        return [name for name in sorted(taken)
+                if not _is_stopping(destination.paths.root, destination.fleet.name, name)]
     if action == "start":
         # All of them first: a busy lock can end the sweep at one bot, while the every-minute
         # job is about to carry out another's older stop.
@@ -133,16 +139,14 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
                     exc.target or "", "skipped", False, "not_checked", reason=exc.skip_reason,
                     **runtime_provenance(selected)))
                 continue
-            if exc.stop_withdrawn:
-                taken.add(bot)
             raise FleetLifecycleError("fleet lifecycle stopped at an unverified bot",
-                                      completed=completed, bot=bot, stops_withdrawn=sorted(taken),
+                                      completed=completed, bot=bot, stops_withdrawn=gone(exc),
                                       effect_attempted=exc.effect_attempted,
                                       unavailable=exc.unavailable,
                                       release_id=exc.release_id or _release_id(selected), **runtime_provenance(selected)) from exc
         except Exception as exc:
             raise FleetLifecycleError("fleet lifecycle stopped at unavailable bot evidence",
-                                      completed=completed, bot=bot, unavailable=True, stops_withdrawn=sorted(taken),
+                                      completed=completed, bot=bot, unavailable=True, stops_withdrawn=gone(exc),
                                       release_id=_release_id(selected), **runtime_provenance(selected)) from exc
         completed.append(replace(result, stop_withdrawn=True) if bot in taken else result)
         taken.discard(bot)
