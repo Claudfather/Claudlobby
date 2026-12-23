@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -263,9 +264,9 @@ def test_push_picks_changed_tests_then_related_ones_and_counts_the_rest(tl, bran
     (True, [0, 0, 0], 0), (False, [0, 0, 0], 1), (True, [1, 0], 1), (True, [0, 1], 1), (True, [0, 5, 5], 0),
     (True, [0, 2], 2), (True, [2, 0], 2), (True, [0, 0, 1], 1), (True, [0, 0, None], 0), (True, [0, 0, 2], 2),
     (True, [-9, 0], 137), (True, [0, -11], 139), (True, [None, 0], 1), (True, [0, None], 1),
-    (True, [0, 0, "failed, then stopped"], 1), (True, [0, 0, "failed, then 2"], 1),
+    (True, [0, 0, "failed, then stopped"], 1), (True, [0, 0, "failed, then 2"], 1), (True, ["failed, then 2", None], 1),
 ], ids=["all-hold", "text", "pins", "quick", "nothing-selected", "quick-broken", "pins-broken", "slow", "slow-unfinished", "slow-broken",
-        "pins-killed", "quick-killed", "pins-unfinished", "quick-unfinished", "slow-failed-then-stopped", "slow-failed"])
+        "pins-killed", "quick-killed", "pins-unfinished", "quick-unfinished", "slow-failed-then-stopped", "slow-failed", "pins-failed-quick-unfinished"])
 def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys, text, codes, result):
     """One code per pytest run: the pins, the quick files, then the new or slow ones only while nothing has failed.
     None is a run stopped at its limit. One that saw a failure first still counts as failed."""
@@ -285,6 +286,7 @@ def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys
         return subprocess.CompletedProcess(cmd, code)
 
     asked = []
+    monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6))
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
     monkeypatch.setattr(tl, "say_what_the_base_fails", lambda ref, failed, *_rest: asked.append((ref, failed)))
     monkeypatch.setattr(tl, "push_text", lambda _base, _body: text)
@@ -297,8 +299,9 @@ def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys
     assert len(ran) == len(codes)
     assert "pin" in ran[0] and "tests/test_quick.py" in ran[1] and all("tests/test_slow.py" in cmd for cmd in ran[2:])
     out = capsys.readouterr().out
-    finished = len(codes) == 3 and codes[2] is not None
-    saw_a_failure = len(codes) == 3 and isinstance(codes[2], str)
+    finished = len(codes) == 3 and codes[2] not in (None, "failed, then stopped")
+    saw_a_failure = any(isinstance(code, str) for code in codes)
+    assert ("Quick tests NOT finished. Run them: python3 bin/test-local.py tests/test_quick.py" in out) is (codes[1] is None)
     assert asked == ([("origin/main", ["tests/test_slow.py::test_a"])] if saw_a_failure else [])
     assert ("NOT finished. Run them: python3 bin/test-local.py tests/test_slow.py" in out) is not finished
     assert "3 slower or never timed test file(s)" in out
@@ -362,6 +365,36 @@ def test_on_runs_the_named_tests_on_that_commit(tl, branch, tmp_path, monkeypatc
     assert ran[-1][0][-1] == "tests/test_gone.py::test_a" and ran[-1][1] == "a = 1\n"
     for wrong in ([], ["-q"], ["--push"], ["--pins"], ["tests/test_gone.py", "--push"]):
         assert tl.main(["--on", "origin/main", *wrong]) == 4
+
+
+def test_push_with_little_disk_runs_the_pins_and_says_what_it_left_out(tl, tmp_path, monkeypatch, capsys):
+    ran = []
+
+    def run(cmd, cwd, env=None, check=False, limit=None):
+        ran.extend([cmd] if "pytest" in cmd else [])
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
+    monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6 - 10**6))
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body: True)
+    monkeypatch.setattr(tl, "quick_test_files", lambda _base: (["tests/test_quick.py"], ["tests/test_slow.py"], 0))
+    monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
+    monkeypatch.setattr(tl, "_run_whole_group", run)
+    monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
+    monkeypatch.setattr(tl.signal, "signal", lambda *_args: None)
+    assert tl.main(["--push"]) == 0
+    out = capsys.readouterr().out
+    assert len(ran) == 1 and "pin" in ran[0]
+    assert "Quick tests NOT run. Run them: python3 bin/test-local.py tests/test_quick.py" in out
+    assert "NOT finished. Run them: python3 bin/test-local.py tests/test_slow.py" in out and "Push it." not in out
+
+
+def test_a_test_is_looked_for_on_the_base_by_its_own_name(tl, branch):
+    branch({"tests/test_old.py": "class TestB:\n    def test_a(self): ...\n"})
+    _git(tl.REPO, "update-ref", "refs/remotes/origin/main", "HEAD")
+    has = [node for node in ("", "::TestB", "::TestB::test_a", "::TestB::test_a[tests/x.py::TestC::test_d -q]", "::test_ab", "::TestC")
+           if tl._on_the_base("origin/main", f"tests/test_old.py{node}")]
+    assert has == ["", "::TestB", "::TestB::test_a", "::TestB::test_a[tests/x.py::TestC::test_d -q]"]
 
 
 def test_a_failure_is_known_even_if_its_run_is_stopped(tl, tmp_path):

@@ -25,7 +25,7 @@ the base branch fails the same test, or, with no time left for that, how to ask.
 Commit first: the first two read the last commit. For a branch that sits on another
 unmerged branch, name that one with --base, and open the pull request with the same base.
 --body FILE also checks a pull request's description. Tests it leaves out are named or
-counted, never passed over in silence.
+counted, never passed over in silence. With little free disk it runs only the pinned ones.
 
 --on REF runs the named tests on that commit instead of on this working tree. It needs a test path.
 
@@ -116,6 +116,9 @@ def pinned_test_files():
 PUSH_SECONDS = 80
 # --push stops its tests when this many seconds have passed.
 PUSH_LIMIT = 105
+# --push runs only the pinned tests with less free disk than this (MB): what a run took at its
+# peak when measured, about 400, and 1000 to spare.
+PUSH_DISK = 1400
 SKIP = re.compile(r"^\+.*\b(?:mark\.skip(?:if)?\b|(?:pytest\.skip|importorskip)\()")
 # Names that say nothing about which tests belong to the file.
 COMMON_NAMES = {"__init__", "conftest", "README.md", "CLAUDE.md", "AGENTS.md"}
@@ -278,10 +281,10 @@ def _export_commit(ref, dest, execute):
 
 
 def _on_the_base(ref, node):
-    """Whether REF has this test, by its function's name; one this branch adds can't fail there."""
+    """Whether REF has this test, by its function's or class's name; one this branch adds can't fail there."""
     name, _, test = node.partition("::")
     shown = subprocess.run(["git", "-C", str(REPO), "show", f"{ref}:{name}"], capture_output=True, text=True, encoding="utf-8")
-    return shown.returncode == 0 and (not test or f"def {test.split('::')[-1].split('[')[0]}(" in shown.stdout)
+    return shown.returncode == 0 and (not test or re.search(rf"\b(?:def|class) {test.split('[')[0].split('::')[-1]}\b", shown.stdout))
 
 
 def say_what_the_base_fails(ref, failed, seconds, uv, run, env, execute, build_env):
@@ -456,18 +459,19 @@ def main(argv):
 
         def part_of_push(*tests):
             code = run_tests(export, [*tests, *keep_less], PUSH_LIMIT - (time.monotonic() - started), execute, env)
-            return 1 if code not in (0, 5) and failed_tests(export) else code
+            return 1 if code not in (0, 5) and failed_tests(export) else code, code is None
 
+        cut = False  # stopped at the time limit
         if push:
-            rc = part_of_push(*args)
+            rc, cut = part_of_push(*args)
         else:
             rc = execute([".venv/bin/python", "-m", "pytest", *args], cwd=export, env=env).returncode
         if pins:
             result = {
                 0: "every pinned list that ran holds",
-                1: "a pinned list did not hold; the failed-test files named above are removed",
+                1: "a pinned list did not hold, or its test could not run; the failed-test files named above are removed",
                 None: "the pinned lists did NOT finish in time",
-            }.get(rc, f"the check did not finish (exit {rc})")
+            }.get(None if cut else rc, f"the check did not finish (exit {rc})")
             print(
                 f"test-local: {result}. Not covered: {PINS_LEFT_OUT[0]} ({PINS_LEFT_OUT[1]}). CI runs the full suite.",
                 flush=True,
@@ -476,23 +480,27 @@ def main(argv):
                 return rc
             rc = 1 if rc is None else rc
             options = ["-q", "-n", "2", "--no-header", "-rfE", "-m", "not pin and not quarantine and not harness"]
-            if quick:
-                code = part_of_push(*options, *quick)
-                if code is None:  # they had about twice the time they need, so this is no pass
+            free = shutil.disk_usage(shared).free // 10**6
+            unfinished = bool(quick) and free < PUSH_DISK
+            if unfinished:
+                print(f"test-local: only {free} MB of disk is free, less than {PUSH_DISK}, so only the pinned lists ran.\n"
+                      f"  Quick tests NOT run. Run them: python3 bin/test-local.py {shlex.join(quick)}")
+            elif quick:
+                code, cut = part_of_push(*options, *quick)
+                if cut:  # they had about twice the time they need, so this is no pass
                     print(f"  Quick tests NOT finished. Run them: python3 bin/test-local.py {shlex.join(quick)}")
                     code = 1
                 rc = max(rc, 0 if code == 5 else code)  # 5: every test there is a pin, or runs elsewhere
-            print(f"test-local: started the pinned lists and {len(quick)} quick test file(s) of what changed.", flush=True)
-            unfinished = False
+                print(f"test-local: started {len(quick)} quick test file(s) of what changed.", flush=True)
             if slow:
-                left, code = PUSH_LIMIT - (time.monotonic() - started), None
-                if rc == 0 and left >= 5:
+                left, cut = PUSH_LIMIT - (time.monotonic() - started), True
+                if rc == 0 and left >= 5 and free >= PUSH_DISK:
                     print(f"test-local: running {len(slow)} changed test file(s) that are new or slow, for up to {left:.0f} s, "
                           "to the first failure", flush=True)
-                    code = part_of_push(*options, "-x", *slow)
+                    code, cut = part_of_push(*options, "-x", *slow)
                     rc = 0 if code in (None, 5) else code
-                unfinished = code is None
-                if unfinished:
+                if cut:
+                    unfinished = True
                     print(f"  Changed and NOT finished. Run them: python3 bin/test-local.py {shlex.join(slow)}")
             if more:
                 print(f"  {more} slower or never timed test file(s) that name a changed file were not run.")
@@ -503,7 +511,7 @@ def main(argv):
             if rc == 0 and not text_holds:
                 rc = 1
             print("test-local: " + ("not ready to push: see above." if rc else
-                                    "nothing found in what ran. The changed files above did NOT finish." if unfinished else
+                                    "nothing found in what ran. The tests named above are still to run." if unfinished else
                                     "nothing found. Push it."))
             return rc
         ran = f"{len(changed)} changed file(s)" if changed else f"{len(argv)} argument(s)"
