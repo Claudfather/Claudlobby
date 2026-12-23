@@ -304,8 +304,8 @@ def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys
     asked = []
     monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6))
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
-    monkeypatch.setattr(tl, "say_what_the_base_fails", lambda base, failed, _left: asked.append((base.ref, failed)))
-    monkeypatch.setattr(tl, "push_text", lambda _base, _body: text)
+    monkeypatch.setattr(tl, "say_what_the_base_fails", lambda base, failed, _left: asked.append((base.ref, failed)) or [])
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body, _branch: text)
     monkeypatch.setattr(tl, "quick_test_files", lambda _base: (["tests/test_quick.py"], [], ["tests/test_slow.py"], {}, 3))
     monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
     monkeypatch.setattr(tl, "_run_whole_group", run)
@@ -360,8 +360,32 @@ def test_push_says_which_failures_the_base_has_too(tl, branch, tmp_path, capsys,
     assert tl.KEEP_LESS[-1] in ran[0] and ran[0][-3:] == ["--tb=no", *failed[1:3]]  # a test the base lacks is not asked for
     out = capsys.readouterr().out
     assert all(line in out for line in says), out
+    assert len(base.unknown) == sum(int(line.split()[-1]) for line in says if "for the other" in line)
     tl.say_what_the_base_fails(tl.Base("origin/main", "uv", run, {"PATH": ""}, None, None), failed, 5)  # no time left: starts nothing
     assert "--on origin/main tests/test_old.py::test_a tests/test_old.py::test_c" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("failed, theirs, unknown", [
+    (["test_a[new]", "test_b"], [], []), (["test_a[new]", "test_c[old]"], ["test_c[old]"], []), (["TestNew::test_a"], [], []),
+    ([f"test_c[{n}]" for n in range(25)], [], [f"test_c[{n}]" for n in range(20, 25)]),
+], ids=["a-new-case", "a-new-case-and-the-bases", "in-a-new-class", "many"])
+def test_a_case_the_base_lacks_does_not_hide_the_others(tl, branch, tmp_path, failed, theirs, unknown):
+    """Real pytest, which runs nothing when it is asked for a case that isn't there."""
+    text = ("import pytest\n@pytest.mark.parametrize('x', ['old'])\ndef test_a(x): ...\ndef test_b(): ...\n"
+            "@pytest.mark.parametrize('x', ['old'])\ndef test_c(x): assert False\n")
+    branch({"tests/test_v.py": text})
+    _git(tl.REPO, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def execute(cmd, cwd, env, limit, **options):
+        return subprocess.run([sys.executable, *cmd[1:]], cwd=cwd, timeout=60, **options,
+                              env=constructed_env(PYTHONPATH=tl._noter(cwd).parent))
+
+    base = tl.Base("origin/main", None, tmp_path, {"PATH": ""}, execute, None)
+    base.made = tl.COMMITTED_ONLY = True
+    _write(tmp_path / "base", {"tests/test_v.py": text, "pytest.ini": "[pytest]\n"})
+    names = [f"tests/test_v.py::{name}" for name in failed]
+    assert tl.say_what_the_base_fails(base, names, 60) == [f"tests/test_v.py::{name}" for name in theirs]
+    assert base.unknown == [f"tests/test_v.py::{name}" for name in unknown]
 
 
 def test_on_runs_the_named_tests_on_that_commit(tl, branch, tmp_path, monkeypatch):
@@ -402,6 +426,7 @@ def test_push_says_which_files_do_not_load_and_if_the_base_has_that_too(tl, bran
     base = tl.Base("origin/main", "uv", tmp_path, {"PATH": ""}, None, None)
     broken = {"tests/test_new.py": "NameError: x", "tests/test_old.py": "ImportError: cannot import name 'gone'"}
     assert tl.not_loading_there_either(base, broken, seconds) == (["tests/test_old.py"] if same else [])
+    assert set(base.unknown) <= set(broken)
     assert asked == ([["--collect-only", "tests/test_old.py"]] if seconds > 20 else [])
     assert says in capsys.readouterr().out
 
@@ -433,8 +458,8 @@ def test_a_file_that_does_not_load_refuses_unless_the_base_has_that_too(tl, tmp_
     monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6))
     monkeypatch.setattr(tl, "not_loading_there_either", lambda _base, broken, _left: list(broken) if there_too else [])
     compared = []
-    monkeypatch.setattr(tl, "say_what_the_base_fails", lambda _base, failed, _left: compared.extend(failed))
-    monkeypatch.setattr(tl, "push_text", lambda _base, _body: True)
+    monkeypatch.setattr(tl, "say_what_the_base_fails", lambda _base, failed, _left: compared.extend(failed) or [])
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body, _branch: True)
     monkeypatch.setattr(tl, "quick_test_files", lambda _base: (["tests/test_quick.py", "tests/test_b.py"], [], ["tests/test_slow.py"], {}, 0))
     monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
     monkeypatch.setattr(tl, "_run_whole_group", run)
@@ -476,7 +501,7 @@ def test_push_runs_a_branchs_own_tests_before_the_related_ones(tl, tmp_path, mon
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
     monkeypatch.setattr(tl, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep))
     monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6))
-    monkeypatch.setattr(tl, "push_text", lambda _base, _body: True)
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body, _branch: True)
     monkeypatch.setattr(tl, "quick_test_files", lambda _base: (
         ["tests/test_quick.py"], ["tests/test_new.py"], ["tests/test_slow.py"],
         {"tests/test_related.py": 5}, 2))
@@ -515,7 +540,7 @@ def test_push_never_passes_quick_tests_it_had_no_time_for(tl, tmp_path, monkeypa
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
     monkeypatch.setattr(tl, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep))
     monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6))
-    monkeypatch.setattr(tl, "push_text", lambda _base, _body: True)
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body, _branch: True)
     monkeypatch.setattr(tl, "quick_test_files", lambda _base: ([], new, [], related, 0))
     monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
     monkeypatch.setattr(tl, "_run_whole_group", run)
@@ -530,6 +555,103 @@ def test_push_never_passes_quick_tests_it_had_no_time_for(tl, tmp_path, monkeypa
     assert says is None or says in out
 
 
+A, B, NEW = "tests/test_a.py::test_a", "tests/test_b.py::test_b", "tests/test_new_one.py"
+
+
+@pytest.mark.parametrize("text, pins, quick, unloaded, theirs, result, last", [
+    (True, 0, 0, [], [], 0, "nothing found. Push it."),
+    (True, [A], 0, [], [], 10, "not ready to push"),
+    (True, [A], 0, [], [A], 0, "fails the tests named above too"),
+    (True, [A], [B], [], [A], 10, "not ready to push"),
+    (True, None, None, [], [], 11, "nothing found in what ran"),
+    (True, 0, None, [], [], 11, "nothing found in what ran"),
+    (True, 0, 1, [], [], 3, "broke off (exit 1)"),
+    (True, [A], 0, [], [f"? {A}"], 11, "not known whether origin/main fails them too"),
+    (True, [A], [B], [], [f"? {A}"], 10, "not ready to push"),
+    (True, [NEW], 0, [NEW], [f"? {NEW}"], 11, "not known whether origin/main fails them too"),
+    (True, 137, 0, [], [], 3, "broke off (exit 137)"),
+    (True, 0, 4, [], [], 3, "broke off (exit 4)"),
+    (True, 3, [B], [], [], 10, "not ready to push"),
+    (True, [NEW], 0, [NEW], [], 10, "not ready to push"),
+    (True, [NEW], 0, [NEW], [NEW], 11, "nothing found in what ran"),
+    (True, [A, NEW], 0, [NEW], [NEW], 10, "not ready to push"),
+    (True, [A, NEW], 0, [NEW], [A, NEW], 11, "nothing found in what ran"),
+], ids=["all-hold", "ours", "the-bases", "one-of-each", "no-time", "quick-cut-off", "failed-namelessly", "unknown",
+        "unknown-and-ours", "unknown-does-not-load", "killed", "broken",
+        "broken-and-ours", "ours-does-not-load", "the-bases-does-not-load", "ours-beside-that", "all-the-bases"])
+def test_the_hook_refuses_only_what_this_branch_does_wrong(tl, tmp_path, monkeypatch, capsys,
+                                                           text, pins, quick, unloaded, theirs, result, last):
+    """PINS and QUICK: the tests that fail there, or how that run of pytest ended. THEIRS: what the
+    base branch fails too, with a `?` where it could not be asked."""
+    ran, seconds, exported = [], [], []
+
+    def run(cmd, cwd, env=None, check=False, limit=None):
+        if "pytest" not in cmd:
+            return subprocess.CompletedProcess(cmd, 0)
+        ran.append(cmd)
+        if len(ran) > 2:
+            return subprocess.CompletedProcess(cmd, 0)
+        ends = (pins, quick)[len(ran) - 1]
+        if len(ran) == 1 and unloaded:
+            tl._noter(cwd).with_suffix(".unloaded").write_text("".join(json.dumps([name, "E   ImportError: x"]) + "\n" for name in unloaded))
+        if isinstance(ends, list):
+            with tl._noter(cwd).with_suffix(".failed").open("a") as notes:
+                notes.writelines(f"{node}\n" for node in ends)
+            ends = 1
+        if ends is None:
+            raise subprocess.TimeoutExpired(cmd, limit)
+        return subprocess.CompletedProcess(cmd, ends)
+
+    def compare(base, nodes, left):
+        seconds.append(left)
+        base.unknown += [node for node in nodes if f"? {node}" in theirs]
+        return [node for node in nodes if node in theirs]
+
+    monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
+    monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6))
+    monkeypatch.setattr(tl, "say_what_the_base_fails", compare)
+    monkeypatch.setattr(tl, "not_loading_there_either", compare)
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body, branch: branch == "theirs/name" and text)
+    monkeypatch.setattr(tl, "quick_test_files", lambda _base: (["tests/test_b.py"], [], [], {}, 0))
+    monkeypatch.setattr(tl, "_export_commit", lambda ref, dest, _execute: exported.append(ref) or dest.mkdir(parents=True))
+    monkeypatch.setattr(tl, "_run_whole_group", run)
+    monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
+    monkeypatch.setattr(tl.signal, "signal", lambda *_args: None)
+    assert tl.main(["--push", "--hook", "--branch", "theirs/name"]) == result
+    assert last in capsys.readouterr().out.splitlines()[-1]
+    assert exported == ["HEAD"]  # the commit, not this checkout
+    assert all(tl.PUSH_LIMIT < left <= tl.HOOK_LIMIT for left in seconds)
+
+
+def test_the_hook_refuses_at_once_for_a_text_check(tl, monkeypatch, capsys):
+    monkeypatch.setattr(tl, "push_text", lambda *_args: False)
+    monkeypatch.setattr(tl, "quick_test_files", lambda _base: {}["x"])  # a later step that breaks doesn't lose it
+    assert tl.main(["--push", "--hook"]) == tl.REFUSED
+    assert "not ready to push" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("script, breaks", [
+    ("raise RuntimeError('its own fault')", True), ("import sys; print('CANNOT CHECK'); sys.exit(2)", True),
+    ("import sys; print('content-check: 1 hit(s)'); sys.exit(1)", False),
+])
+def test_for_the_hook_a_text_check_that_breaks_is_no_finding(tl, branch, script, breaks):
+    branch({".github/actions/content-check/content_check.py": script})
+    assert tl.content_problems("main")  # by hand, it is shown as a problem
+    tl.COMMITTED_ONLY = True
+    with pytest.raises(OSError, match="could not do its work") if breaks else contextlib.nullcontext():
+        assert tl.content_problems("main") == ["content-check: 1 hit(s)"]
+
+
+def test_the_hook_looks_at_the_commit_alone(tl, branch):
+    branch({"tests/test_a.py": "a = 1\n"})
+    _git(tl.REPO, "update-ref", "refs/remotes/origin/main", "HEAD")
+    branch({"tests/test_a.py": "a = 2\n"})
+    _write(tl.REPO, {"tests/test_untracked.py": "a = 1\n"})
+    assert tl.changed_files() == ["tests/test_a.py", "tests/test_untracked.py"]
+    tl.COMMITTED_ONLY = True
+    assert tl.changed_files() == ["tests/test_a.py"]
+
+
 @pytest.mark.parametrize("rc, quick", [(0, ["tests/test_quick.py"]), (0, []), (1, ["tests/test_quick.py"])])
 def test_push_with_little_disk_runs_the_pins_and_says_what_it_left_out(tl, tmp_path, monkeypatch, capsys, rc, quick):
     ran, seconds = [], []
@@ -542,11 +664,11 @@ def test_push_with_little_disk_runs_the_pins_and_says_what_it_left_out(tl, tmp_p
             tl._noter(cwd).with_suffix(".failed").write_text("tests/test_pin.py::test_a\n")
         return subprocess.CompletedProcess(cmd, rc)
 
-    monkeypatch.setattr(tl, "say_what_the_base_fails", lambda _base, _failed, left: seconds.append(left))
+    monkeypatch.setattr(tl, "say_what_the_base_fails", lambda _base, _failed, left: seconds.append(left) or [])
 
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
     monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6 - 10**6))
-    monkeypatch.setattr(tl, "push_text", lambda _base, _body: True)
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body, _branch: True)
     monkeypatch.setattr(tl, "quick_test_files", lambda _base: (quick, ["tests/test_new.py"], ["tests/test_slow.py"], {"tests/test_related.py": 1}, 2))
     monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
     monkeypatch.setattr(tl, "_run_whole_group", run)
