@@ -382,7 +382,7 @@ The service answers `/owner` and the routes its configuration opens:
 | --- | --- |
 | Always | `/owner` |
 | Pairing origin, while nobody is paired | `POST /api/owner/bootstrap/pair` |
-| Website issuer and operational origin | `/api/owner/workspace/challenge` and `/stage` ([workspace approval](owner-workspace.md)), and everything under `/api/owner/connected/` ([connected read sessions](owner-connected-read.md)) |
+| Website issuer and operational origin | `/api/owner/workspace/challenge`, `/stage` and `/link` ([workspace approval](owner-workspace.md)), and everything under `/api/owner/connected/` ([connected read sessions](owner-connected-read.md)) |
 
 Every other address, `/` included, gets the same 403, `{"state": "denied"}`,
 whatever it carries. One table in that module lists the routes, and the service

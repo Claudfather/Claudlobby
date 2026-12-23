@@ -16,13 +16,13 @@ from ..stdio_json import unique_object
 from .owner_access import AccessDenied, PrincipalRef
 from .owner_source import inspect_source, inspect_owner_setup
 from .db import db_file
-from .workspace_assertion import (AssertionRefused,
-                                  _canonical_32_bytes, _origin, verify_workspace_assertion)
+from .workspace_assertion import (AssertionRefused, _canonical_32_bytes, _canonical_uuid, _origin,
+                                  verify_workspace_assertion)
 
 RESPONSE_SECONDS = 35
 _DEADLINE = ContextVar("workspace_bootstrap_deadline")
 
-PATHS = frozenset({"/api/owner/workspace/challenge", "/api/owner/workspace/stage"})
+PATHS = frozenset({"/api/owner/workspace/challenge", "/api/owner/workspace/stage", "/api/owner/workspace/link"})
 
 
 class InvalidRequest(ValueError):
@@ -163,6 +163,7 @@ class WorkspaceBootstrapHTTP:
     async def _perform(self, scope, receive):
         deadline = _DEADLINE.get()
         is_stage = scope["path"].endswith("/stage")
+        is_link = scope["path"].endswith("/link")
         if scope["method"] == "OPTIONS":
             requested = _header(scope, b"access-control-request-headers") or ""
             fields = [field.strip().lower() for field in requested.split(",")]
@@ -182,8 +183,18 @@ class WorkspaceBootstrapHTTP:
                     or not isinstance(payload["assertion"], str)
                     or not payload["assertion"].isascii() or not 1 <= len(payload["assertion"]) <= 8192):
                 raise InvalidRequest
+        elif is_link:
+            if set(payload) != {"subject", "workspace_id"} or not all(map(_canonical_uuid, payload.values())):
+                raise InvalidRequest
         elif payload:
             raise InvalidRequest
+        if is_link:
+            # A read: whoever asks is looked at once more, then answered from one transaction that checks the owner.
+            principal = await self._principal(scope, deadline)
+            await self._blocking(self._setup_source)
+            state, host_uid = await self._blocking(self.workspace.link_state, principal, issuer=self.config.issuer,
+                                                   operational_origin=self.config.operational_origin, **payload)
+            return {"version": 1, "state": state, "host_uid": host_uid}, 200
         if is_stage:
             expected = await self._blocking(self.workspace.expected, payload["nonce"], principal)
             if (expected.issuer != self.config.issuer

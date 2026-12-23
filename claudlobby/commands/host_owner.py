@@ -567,15 +567,34 @@ def _initialize_link_storage(store, terminal, *, consent):
     return CommandOutput({"state": "initialized"})
 
 
+_LINK_CODE_TRIES = 3
+
+
+def _link_code(terminal):
+    """The digits a page shows, typed in the open: they name a request and approve nothing."""
+    _say(terminal, "Type the eight-digit code your own claudfather.ai page shows now: ")
+    terminal.flush()
+    answer = terminal.readline(32)
+    if not answer.strip():
+        raise EOFError
+    return "".join(answer.split())
+
+
 def _confirm_workspace(store, terminal, owner, *, recover=False, consent=None):
+    """Guided setup (``recover``) takes the code its own browser holds; the command takes the page's eight digits."""
     workspace = store.workspace()
     original_binding = workspace.status()
+    if not recover and original_binding[1] is not None and original_binding[1].active:
+        raise CommandFailure("conflict", "this computer already has a workspace link; inspect host owner workspace-status, "
+                             "and end it with host owner revoke-workspace before approving another")
     attempted_codes = set()
+    tries = 0
     recoverable = {
         "invalid_credential": "The workspace approval code has an invalid format.",
         "workspace_request_expired": "The workspace approval code is not recognized or has expired.",
         "workspace_proposal_missing": "The workspace approval proposal has not been staged.",
         "workspace_code_reused": "A retry requires a NEW browser workspace approval code.",
+        "workspace_code_shared": "Two waiting requests have that code, so neither was used.",
     }
     changed = {
         "owner": "workspace approval owner changed; inspect host owner status",
@@ -588,12 +607,13 @@ def _confirm_workspace(store, terminal, owner, *, recover=False, consent=None):
         except WorkspaceConsentChanged as exc:
             raise CommandFailure("conflict", changed[exc.subject]) from None
         try:
-            code = consent.code("workspace") if consent is not None else _challenge(terminal, label="workspace approval")
+            code = (consent.code("workspace") if consent is not None
+                    else _challenge(terminal, label="workspace approval") if recover else _link_code(terminal))
             if code in attempted_codes:
                 raise AccessDenied("workspace_code_reused")
             attempted_codes.add(code)
             proposal = preview_workspace_binding(store, code, expected_owner=owner,
-                                                 expected_binding=original_binding)
+                                                 expected_binding=original_binding, by_link_code=not recover)
             binding = apply_workspace_binding(store, proposal, presenter=presenter)
             return CommandOutput({"state": "active", "binding": asdict(binding)},
                                  lines=("Local workspace bound. No connected session was issued.",))
@@ -606,11 +626,16 @@ def _confirm_workspace(store, terminal, owner, *, recover=False, consent=None):
             if message is None:
                 raise CommandFailure("conflict", "workspace request or binding changed; inspect host owner "
                                      "workspace-status; no owner pairing was replaced") from exc
+            if not recover:
+                tries += 1
+                if tries < _LINK_CODE_TRIES:
+                    _say(terminal, message + " The page shows a new code every two minutes.\n")
+                    continue
+                raise CommandFailure("conflict", message + " Nothing was approved, and the owner pairing remains. "
+                                     "Run this again with the code your page shows then.") from exc
             guidance = (message + " Inspect host owner workspace-status. Obtain a fresh verified proposal "
                         "in this browser: forget the old approval code if still shown, then choose Prepare local approval. "
                         "The existing owner pairing remains; no workspace binding was approved by this attempt.")
-            if not recover:
-                raise CommandFailure("conflict", guidance) from exc
             if consent is not None:
                 consent.state("workspace_refused", code=exc.code)
                 continue
