@@ -34,6 +34,7 @@ from claudlobby.plane.starter_team import first_team_source, starter_team
 from tests.test_owner_computer_run import HOST, Computer, lasting_service
 from tests.test_plane_owner_setup import ALIAS, FakeCard
 from tests.settle_clock import moving_catalog_gate
+from tests.test_update_addition import _nothing_pending
 
 GOAL = 'Build a "small" page: it lists my reading, newest first, and nothing else'
 
@@ -304,6 +305,7 @@ def test_a_project_name_taken_since_the_plan_lapses_the_plan(tmp_path, monkeypat
     computer = Started(tmp_path, monkeypatch)
     case = computer.case
     plan = computer.plan()
+    finished = read_update(case.installation)["request_id"]
     if taken == "after the plan":
         computer.take()
     else:
@@ -316,10 +318,10 @@ def test_a_project_name_taken_since_the_plan_lapses_the_plan(tmp_path, monkeypat
     with pytest.raises(AccessDenied, match="preview_lapsed"):
         computer.start(plan)
     record = read_update(case.installation)
-    if taken == "after the plan":  # refused before anything was written
-        assert record["phase"] == "done" and record.get("addition_scope") is None and computer.rows() == []
-    else:  # the cleared addition's record is gone, and its start's row reads cleared
-        assert record is None and [state for _rid, state in computer.rows()] == ["cleared"]
+    # The update that had finished before stands, never the refused addition.
+    assert (record["request_id"], record["phase"], record.get("addition_scope")) == (finished, "done", None)
+    # Refused after the plan, nothing was written; after the render, the start's row reads cleared.
+    assert [state for _rid, state in computer.rows()] == ([] if taken == "after the plan" else ["cleared"])
     assert not (computer.root / "local/web-app/fleet.yaml").exists()
     assert (computer.project / "notes.txt").read_text() == "mine\n"
     assert computer.state() == "started"
@@ -458,7 +460,7 @@ def test_a_start_stopped_before_finalizing_is_cleared_and_never_counts(tmp_path,
     assert updater.unfinalized_addition(record) and computer.rows() == [(record["request_id"], "prepared")]
     assert computer.state() == "started" and computer.team() == {"state": "none"}
     assert team_start.team_added(computer.root, case.installation, record) is False
-    assert updater.apply_or_continue(case.installation) == {"update": None, "dispatch": "nothing_pending"}
+    assert _nothing_pending(case)
     assert not (computer.root / "local/web-app").exists()
     # The project folder stays, empty, and is reused.
     later = case.add_target()

@@ -58,9 +58,9 @@ For each bot the user wants to create, collect:
 4. **Model** — Explain the trade-offs: Opus (most capable, highest cost), Sonnet (balanced), Haiku (fastest, cheapest). Default: Sonnet.
 5. **Timezone** — Ask: "What timezone are you in? e.g., America/New_York, Europe/London, Asia/Tokyo". Used for human-friendly timestamps in bot output. Set as `env: { TZ: "<value>" }` in the bot's fleet.yaml stanza.
 
-Edit the authoring manifest for the initial bots. After the fleet is active,
-`bot create` can author another bot in `$DATA/local/<fleet-name>/fleet.yaml`.
-Hand the source change to the operator for review and publication.
+Edit the authoring manifest for the initial bots, or let `bot create` write one
+into `$DATA/local/<fleet-name>/fleet.yaml` before the fleet first starts. Once the
+fleet runs, the operator adds a bot with `bot add` instead (the `add-bot` skill).
 
 ```bash
 "$CLI" --root "$DATA" --fleet <name> bot create \

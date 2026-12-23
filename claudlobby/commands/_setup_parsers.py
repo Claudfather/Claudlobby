@@ -39,3 +39,29 @@ def register_fleet_setup(children):
     parser.add_argument("--replace-config", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.set_defaults(func=_dispatch, public_command="fleet.setup")
+
+
+def _dispatch_add(args):
+    args.activation_id = None
+    name = args.public_command.replace(".", "_")
+    return execute(args.public_command,
+                   lambda: getattr(import_module(f".{name}", __package__), name)(args),
+                   json_output=args.json, request_id=None)
+
+
+def register_fleet_add(children):
+    _register_add(children, "fleet.add", help="Add a team to this computer: show the plan, then start it",
+                  config="The new team's fleet.yaml, kept outside local/")
+
+
+def register_bot_add(children):
+    _register_add(children, "bot.add", help="Add a bot to the selected --fleet: show the plan, then start it",
+                  config="The new bot as YAML: its name, and the settings it would have in fleet.yaml")
+
+
+def _register_add(children, command, *, help, config):
+    parser = children.add_parser("add", help=help)
+    parser.add_argument("--config", required=True, metavar="FILE", help=config)
+    parser.add_argument("--start", metavar="REVIEW", help="Start the plan this review came from")
+    parser.add_argument("--json", action="store_true", help="One schema-1 result object")
+    parser.set_defaults(func=_dispatch_add, public_command=command)

@@ -807,7 +807,7 @@ def test_independent_quiet_rechecks_added_consumer_absence(update, monkeypatch, 
     catalog = "manager\tLinux\ndirectory\t" + str(units)
     (package / "_runtime_scripts/supervisor.sh").write_text(
         "svc_inventory_catalog() { printf '%s\\n' " + shlex.quote(catalog) + "; }\n"
-        "svc_inventory_state() { printf 'not-found not-found inactive\\n'; }\n"
+        f"svc_inventory_state() {{ sleep {0 if occupied else 1.5}; printf 'not-found not-found inactive\\n'; }}\n"
         "svc_activation_quiet() { return 99; }\n")
     target = commit("Retained read-only absence observer")
     with UpdateStore(installation) as store:
@@ -827,8 +827,8 @@ def test_independent_quiet_rechecks_added_consumer_absence(update, monkeypatch, 
             seen = _limits(monkeypatch)
             _independent_quiet(store)
             assert store.load()["quiet"]["example.service"]["identity"] == record["scope"]["example.service"]
-            # The bots are down here: a slow native read must not end the run (#3529).
-            assert seen and not any(limit for _, limit in seen)
+            # The bots are down here: a slow native read must not end the run (#3529). This one outlived a wait.
+            assert {limit for _, limit in seen} == {1} and len(seen) > len({id(command) for command, _ in seen})
 
 
 def test_runner_waits_for_previously_admitted_start_before_quiescing(update, monkeypatch):
@@ -2240,14 +2240,15 @@ def test_an_update_that_holds_bots_stopped_says_so_and_what_starts_them(rows, sa
 
 def _refusing_git(monkeypatch, line):
     """Git as it is, except that `git status` fails and writes `line`."""
-    from claudlobby import installation as policy
-    run = subprocess.run
-    def refuse(command, **options):
-        if Path(str(command[0])).name == "git" and "status" in command:
-            raise subprocess.CalledProcessError(128, command, stderr=line)
-        return run(command, **options)
-    monkeypatch.setattr(policy.subprocess, "run", refuse)
-    return run
+    start = subprocess.Popen
+    class Refusing(start):
+        def __init__(self, command, *args, **options):
+            refused = Path(str(command[0])).name == "git" and "status" in command
+            super().__init__(["/bin/sh", "-c", 'printf %s "$1" >&2; exit 128', "git", line] if refused else command,
+                             *args, **options)
+            self.args = command
+    monkeypatch.setattr(subprocess, "Popen", Refusing)
+    return start
 
 
 def test_an_error_between_two_stages_keeps_its_reason_until_the_next_run(update, monkeypatch, capsys):
@@ -2258,12 +2259,12 @@ def test_an_error_between_two_stages_keeps_its_reason_until_the_next_run(update,
     install_updater(installation, interpreter=Path(sys.executable).resolve())
     monkeypatch.setattr(updater, "_epoch", lambda: 1_800_000_000)
     monkeypatch.setenv("HOME", str(installation.directory.parent))
-    run = _refusing_git(monkeypatch, "warning: slow\nfatal: cannot read "
-                        f"{installation.directory.parent}/.gitconfig with ghp_xxxxxxxxxxxxxxxxxxxx\n")
+    start = _refusing_git(monkeypatch, "warning: slow\nfatal: cannot read "
+                          f"{installation.directory.parent}/.gitconfig with ghp_xxxxxxxxxxxxxxxxxxxx\n")
     saved = _saves(monkeypatch)
     with pytest.raises(UpdateError, match="^explicit installation Git checkout is unavailable$"):
         updater._run_native_update(installation)
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", start)
     record = read_update(installation)
     # One write holds the outcome, in the only shape older updaters read, and the reason.
     assert [save for save in saved if "job_outcome" in save] == [record]
@@ -2478,8 +2479,11 @@ def test_the_updaters_local_commands_run_to_their_end(update, monkeypatch):
     seen = _limits(monkeypatch)
     updater._head(installation)
     updater._git(installation, "rev-parse", "HEAD")
-    updater.run_dependency_command([sys.executable, "-c", ""])
-    assert len(seen) == 6 and not any(limit for _, limit in seen)
+    assert updater.run_dependency_command(
+        [sys.executable, "-c", "import time; print(1, flush=True); time.sleep(2.5); print(2)"]) == b"1\n2\n"
+    # Each wait of a second is one more look, never a limit: the last command outlived one.
+    assert len(seen) > 6 and {limit for _, limit in seen} == {1}
+    assert len({id(command) for command, _ in seen}) == 6
     assert all(tuple(command[1:len(_GIT_FLAGS) + 1]) == _GIT_FLAGS for command, _ in seen[:5])
     assert "core.fsmonitor=false" in _GIT_FLAGS and tuple(_managed_git_flags()[:len(_GIT_FLAGS)]) == _GIT_FLAGS
 
@@ -2779,6 +2783,46 @@ def test_a_leftover_index_lock_is_told_before_any_bot_stops(update, monkeypatch,
     assert "If `pgrep -x git` prints nothing, no Git is at work: remove the file, then run claudlobby host update continue" in message
     assert ("The team is stopped" in message) is down
     assert _index_files(installation) == ["index", "index.lock"]
+
+
+@pytest.mark.parametrize("of", ["any-command", "the-look-at-the-checkout"])
+def test_a_signal_that_another_thread_takes_still_ends_the_held_command(update, tmp_path, monkeypatch, of):
+    """Linux can give a SIGTERM to any thread of the updater. Here the main thread blocks it, so another one always
+    takes it, and nothing interrupts the main thread's wait."""
+    import signal
+    import threading
+    from claudlobby import git_update as updater
+    installation, _, _, _ = update
+    started, slept, tools = tmp_path / "started", tmp_path / "slept", tmp_path / "tools"
+    tools.mkdir()
+    (tools / "git").write_text(  # it would inherit the block
+        f"#!{sys.executable}\nimport pathlib, signal, time\n"
+        "signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})\n"
+        f"pathlib.Path({str(started)!r}).touch()\ntime.sleep(20)\npathlib.Path({str(slept)!r}).touch()\n")
+    (tools / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+
+    def person():
+        until = time.monotonic() + 15
+        while not started.exists() and time.monotonic() < until:
+            time.sleep(0.05)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    sender = threading.Thread(target=person)
+    with pytest.raises(SystemExit) as ended, updater._ending_with_a_reason():
+        assert callable(signal.getsignal(signal.SIGTERM))  # or the signal would end the test run itself
+        sender.start()
+        blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        try:
+            if of == "any-command":
+                updater._run_local(["git"], env=dict(os.environ))
+            else:
+                updater._head(installation)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+            sender.join()
+    assert ended.value.code == 143 and started.exists()
+    assert not slept.exists(), "the held command ended by itself, not by the signal"
 
 
 @pytest.mark.parametrize("held, stopped", [("git", False), ("git", True), ("native read", True)],
@@ -3636,7 +3680,9 @@ def test_failure_before_retirement_never_records_a_successor(update, rollover, m
 
     with monkeypatch.context() as patch:
         patch.setattr(updater, "_run_stage", interrupt)
-        with pytest.raises(UpdateError, match=f"stage {stage} interrupted"):
+        said = ("stage authorize interrupted before an update operation was recorded" if stage == "authorize"
+                else f"^The update stopped during {stage}: interrupted: .* Run host update continue to go on.$")
+        with pytest.raises(UpdateError, match=said):
             updater.apply_or_continue(installation, target=target)
     retained = read_update(installation)
     if stage == "authorize":

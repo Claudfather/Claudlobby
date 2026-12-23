@@ -2338,12 +2338,12 @@ def test_a_first_installation_that_stops_early_goes_on_later(tmp_path, monkeypat
     assert updater.healthy_done(updater._run_native_update(case.installation))
 
 
-def _team_preparation(case, kind, bound):
+def _team_preparation(case, kind, bound, monkeypatch):
     """A team preparation left undispatched: a Preview, or (`bound`) a prepared team whose Launch never dispatched.
 
-    The record's render is a no-team render, made the way a start makes one; only
-    its scope names a team file (a first install's manifests, or phase 10's
-    `addition_scope`). What `continue` decides reads that scope and the dispatch.
+    A first team's render is a no-team render, made the way a start makes one; only its scope names a team
+    file. What `continue` decides reads that scope and the dispatch. An addition is a real one, whose start
+    ended just before its dispatch.
     """
     import json
     from claudlobby import git_update as updater
@@ -2362,16 +2362,20 @@ def _team_preparation(case, kind, bound):
             updater._write(store.state / "update.json",
                            json.dumps(record, sort_keys=True, separators=(",", ":")).encode())
     else:
+        from tests.test_update_addition import _start
+        home = case.root.parent / "home"
+        (home / "project").mkdir(parents=True)
+        (home / "account").mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.delenv("PLANE_EMIT_DISABLED", raising=False)
         case.start()
-        later = case.add_target()
-        team.parent.mkdir(parents=True)
-        team.write_text("# a fixture team file\n")
-        with UpdateStore(case.installation) as store:
-            record = updater._prepare_update_locked(store, target=later)
-            # The store refuses to change a frozen scope, so the record is written as the store writes it.
-            record["addition_scope"] = {"manifests": {str(team): updater._digest(team.read_bytes())}}
-            updater._write(store.state / "update.json",
-                           json.dumps(record, sort_keys=True, separators=(",", ":")).encode())
+
+        def ended(*_args):
+            raise updater.UpdateError("the start ended here")
+        with monkeypatch.context() as patch:
+            patch.setattr(updater, "_dispatch_locked", ended)
+            with pytest.raises(updater.UpdateError, match="the start ended here"):
+                _start(case)
     if bound:
         with UpdateStore(case.installation) as store:
             case._job_support(store)
@@ -2393,7 +2397,7 @@ def test_continue_never_dispatches_a_team_nobody_approved(tmp_path, monkeypatch,
     from claudlobby.git_update import NotContinuable, read_update
     from tests.no_team_start import Case
     case = Case(tmp_path, monkeypatch, home=tmp_path / "account")
-    record = _team_preparation(case, kind, bound)
+    record = _team_preparation(case, kind, bound, monkeypatch)
     path = case.root / "state/update.json"
     raw, dispatches = path.read_bytes(), list(case.dispatches)
     for _ in range(2):
