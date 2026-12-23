@@ -376,6 +376,8 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | a change's `kind` in `equipment` | `updated`, *`deleted`*, *`recreated`* |
 | a report's `status` | `progress`, `blocked`, `completed`, `failed` |
 | `teams`, `team.requests_waiting` in `setup/state` | a number, or null: can't tell |
+| a team's `attention`, `overdue` in `overview`, and the two in `totals` | a number; *null* when the team's task records can't be read, and `attention_reason` says so. A total is null while one team's number is |
+| an issue's `code` in `tasks`, for what can't be read | *`unresolved_task`* (one task), *`unreadable_team`* (a whole team, named in `fleet`; its tasks come as cards with a null `state`). Asked for that team alone, `tasks` refuses with `unreadable` |
 | `computer`, `helper.state` in `setup/state` | `not_started`, `started`; `asleep` (Claude is not linked, or the computer can't tell: read `provider.state`), `later` (one is saved) |
 | `presence` | `working`, `idle`, `signed_out` (Claude refused its sign-in: a person has to sign in again), `stopped` (on purpose: normal), `down` (not running, and nobody stopped it: a problem), `unknown`, *`stale`*, *`sampling`* (not looked at yet) |
 | `provider.state`, `provider.link` | `linked`, `not_linked`, `signed_out` (a sign-in is saved and Claude refused it: offer a new one), *`unknown`* (the settings file is there and can't be read: say you can't tell); `available`, `not_here` |

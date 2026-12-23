@@ -121,16 +121,20 @@ _CHANNEL_LINEAGE_INCOMPLETE = frozenset({
 # carrier structure, not prose (gauntlet: the client-side strip leaked the
 # tail on the two most common real message shapes). The verbatim body stays
 # in the payload as evidence; `body_words` is the derived render form.
-_FRAME_RE = re.compile(r"^\[BOT(?:COMMAND|REPORT)\]\s*[^|\n]*\|\s*[^|\n]*\|\s*")
-_TAIL_RE = re.compile(r"(?:\s*\|\s*[A-Za-z_][A-Za-z0-9_-]*:[^|\n]*)+\s*$")
+# Each pattern has one way to match a text and the tail is read from its end, so a
+# text takes time in step with its length: nothing limits a title when it is written.
+_FRAME_RE = re.compile(r"^\[BOT(?:COMMAND|REPORT)\]\s*(?:[^|\s][^|\n]*)?\|\s*(?:[^|\s][^|\n]*)?\|\s*")
+_TAIL_FIELD_RE = re.compile(r"\s*[A-Za-z_][A-Za-z0-9_-]*:[^\n]*")
 
 
 def body_words(text: str | None) -> str | None:
     if not text:
         return text
     out = _FRAME_RE.sub("", text)
-    out = _TAIL_RE.sub("", out)
-    return out.strip() or text
+    end = len(out)
+    while (bar := out.rfind("|", 0, end)) >= 0 and _TAIL_FIELD_RE.fullmatch(out[bar + 1:end].rstrip()):
+        end = bar
+    return out[:end].strip() or text
 
 
 def _qualified(alias: str | None) -> str | None:
@@ -1151,16 +1155,24 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
             reducer_fleets.add(selected_uid)
         if not reducer_fleets and fleet is None:
             reducer_fleets.update(fleet_names)
-        snapshots = {uid: read_tasks(conn, fleet_uid=uid,
-                                    task_ids=tuple(row[0] for row in candidates if row[1] == uid)
-                                    if candidates or cursor else None)
-                     for uid in reducer_fleets}
+        snapshots, unreadable = {}, {}
+        for uid in reducer_fleets:
+            try:
+                snapshots[uid] = read_tasks(conn, fleet_uid=uid,
+                                            task_ids=tuple(row[0] for row in candidates if row[1] == uid)
+                                            if candidates or cursor else None)
+            except TaskStateError as exc:  # one team's: its tasks come as unresolved, and an issue names it
+                unreadable[uid] = exc
+        if unreadable and not snapshots:
+            raise next(iter(unreadable.values()))
         escalations = {item.task_id: item for snapshot in snapshots.values()
                        for item in task_escalations_from_snapshot(snapshot).items}
         tasks = [task for snapshot in snapshots.values() for task in snapshot.tasks
                  if task.task_id in selected]
         by_id = {task.task_id: task for task in tasks}
-        issues = [issue for snapshot in snapshots.values() for issue in snapshot.issues]
+        issues = [{"code": "unreadable_team", "fleet": fleet_names.get(uid), "task_id": None,
+                   "assignment_id": None, "event_id": None, "blocking": True} for uid in unreadable]
+        issues += [issue for snapshot in snapshots.values() for issue in snapshot.issues]
         for task_id, uid in candidates:
             if uid is None or task_id not in by_id:
                 issues.append({"code": "unresolved_task", "task_id": task_id,
@@ -1904,6 +1916,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
       shared bounded query and canonical attention/permission definitions.
       Overdue is tasks with the deadline arm; `attention_truncated` discloses
       the same task cap as the board, without building its presentation.
+      None + `attention_reason` when this fleet's task records cannot be read.
     * `orphaned` — the watchdog's split (#835): an id'd overdue dispatch
       older than the bot's `.spawn` was lost to a restart. It needs the
       bot's DIRECTORY, so a fleet with none under the view's root reports
@@ -1964,8 +1977,13 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
         open_n = len(open_rows)
         # Ownership-axis summary shares the board's bounded canonical task and
         # permission reduction, without constructing its cards/evidence.
-        task_summary = phase("task_summary", lambda: _fetch_task_summary(
-            conn, alias, root=root, _candidate_page=task_pages[f["uid"]]))
+        attention_reason = None
+        try:
+            task_summary = phase("task_summary", lambda: _fetch_task_summary(
+                conn, alias, root=root, _candidate_page=task_pages[f["uid"]]))
+        except TaskStateError as exc:  # this fleet's alone; the others keep their figures
+            task_summary = {"attention_count": None, "overdue_count": None, "truncated": True}
+            attention_reason = f"this fleet's task records cannot be read: {exc}"
         attention = task_summary["attention_count"]
         overdue = task_summary["overdue_count"]
         orphaned: int | None = 0
@@ -2037,6 +2055,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
             "attention": attention, "overdue": overdue,
             "attention_scope": "owning_fleet_tasks",
             "attention_truncated": task_summary["truncated"],
+            "attention_reason": attention_reason,
             "orphaned": orphaned, "orphaned_reason": orphaned_reason,
             "newest_report_at": newest[0] if newest else None,
             "reports_24h": reports_24h,
@@ -2083,9 +2102,14 @@ def _totals(rows: list[dict], live_poll: str) -> dict:
     `bots`/`working`/`attention`/`overdue` itself and dropped the unconfirmed
     part and the live-poll state on the way — one definition of a total, and
     it ships the caveats with the number. `fleets` is the count summed over,
-    so a header can say "no fleet recorded" rather than four zeros."""
+    so a header can say "no fleet recorded" rather than four zeros. A sum over
+    a fleet that cannot tell its own figure is None: a smaller number would
+    pass for the whole."""
     def _sum(pick) -> int:
         return sum(int(pick(r) or 0) for r in rows)
+
+    def _sum_known(key) -> int | None:
+        return None if any(r[key] is None for r in rows) else _sum(lambda r: r[key])
 
     worst = max((r["presence"]["live_poll"] for r in rows),
                 key=lambda s: _POLL_RANK.get(s, 3), default=live_poll)
@@ -2094,8 +2118,8 @@ def _totals(rows: list[dict], live_poll: str) -> dict:
         "bots": _sum(lambda r: r["bots"]),
         "provisional": _sum(lambda r: r["provisional"]),
         "working": _sum(lambda r: r["presence"]["counts"].get("working")),
-        "attention": _sum(lambda r: r["attention"]),
-        "overdue": _sum(lambda r: r["overdue"]),
+        "attention": _sum_known("attention"),
+        "overdue": _sum_known("overdue"),
         "live_poll": worst,
     }
 
