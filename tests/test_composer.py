@@ -454,6 +454,7 @@ def _expected_default_fleet_ops_allow() -> list[str]:
         "Bash(claudlobby --json fleet stop --workers)",
         "Bash(claudlobby --json fleet restart --workers)",
         "Bash(claudlobby --json fleet stop --workers --now)",
+        "Bash(claudlobby --json fleet stop --workers --cancel)",
         "Bash(claudlobby --json bot session solo)",
         "Bash(claudlobby --json bot logs solo)",
         "Bash(claudlobby --json bot logs solo --lines *)",

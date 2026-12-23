@@ -52,6 +52,7 @@ def test_the_command_says_that_every_running_bot_restarts_then_starts_that_plan(
     plan = _command(case, tmp_path, monkeypatch)
     at = plan.lines.index("Every running bot on this computer finishes its step, stops and starts again:")
     assert plan.lines[at + 1:at + 4] == tuple(f"  {name}" for name in FIRST)
+    assert plan.lines[0] == "Team docs-site, led by lead." and plan.lines[1] == f"Mission: {' '.join(plan.data['mission'].split())}"
     assert plan.lines[-1] == f"Nothing has started. To start it, add: --start {plan.data['review']}"
     assert _state(case) == before
     started = _command(case, tmp_path, monkeypatch, start=plan.data["review"])
@@ -283,6 +284,33 @@ def test_a_refusal_keeps_its_reason(tmp_path, monkeypatch):
     assert _state(case) == before
 
 
+def test_status_shows_the_last_update_again_after_a_refused_start(tmp_path, monkeypatch):
+    from claudlobby.git_update import read_update, status_view
+    case = _in_use(tmp_path, monkeypatch)
+    finished, path = read_update(case.installation), case.root / "state/update.json"
+    os.utime(path, (1_700_000_000, 1_700_000_000))
+    # A copy that another start left behind is never the one put back.
+    (path.parent / "update-before-another.json").write_text("{}")
+    content = _file(case)
+    review = plan_team(_package(case), content)["review"]
+
+    def refused(*_args, **_kwargs):
+        raise updater.UpdateError("no room")
+    with monkeypatch.context() as patch:
+        patch.setattr(updater, "prepare_application_operation", refused)
+        with pytest.raises(updater.UpdateError, match="no room"):
+            start_team(_package(case), content, review)
+    status = status_view(read_update(case.installation))["update"]
+    assert (status["request_id"], status["phase"]) == (finished["request_id"], "done")
+    assert path.stat().st_mtime == 1_700_000_000 and not list(path.parent.glob("update-before-*"))
+    # An ordinary update goes on from it, and so does the same team.
+    assert case.update(case.add_target())["phase"] == "done"
+    package = case.package(updater._head(case.installation))
+    start_team(package, content, plan_team(package, content)["review"])
+    assert not list((case.root / "state").glob("update-before-*"))
+    assert case.run_job()["phase"] == "done" and len(_bots(case)) == 6
+
+
 def test_a_start_that_may_have_begun_never_reads_as_not_started(tmp_path, monkeypatch):
     case = _in_use(tmp_path, monkeypatch)
     content = _file(case)
@@ -350,26 +378,36 @@ def test_a_bot_at_its_limit_is_named_before_anything_stops(tmp_path, monkeypatch
     assert plan_team(_package(case), _file(case))["restart"] == FIRST
 
 
-def test_a_bot_that_is_stopping_is_named_and_stays_stopping(tmp_path, monkeypatch):
+@pytest.mark.parametrize("asked", [["engineer"], ["engineer", "reviewer", "lead"]], ids=["one bot", "the whole team"])
+def test_a_bot_that_is_stopping_is_named_and_stays_down(tmp_path, monkeypatch, asked):
     from claudlobby import stop_request
     from claudlobby.paths import tmux_socket_for_bot
     case = _in_use(tmp_path, monkeypatch)
-    folder = next(Path(unit["working_directory"]) for unit in _config(case)["units"]
-                  if unit["scope"] == "bot" and unit["bot"] == "engineer")
-    label = tmux_socket_for_bot(folder)
+    labels = {unit["bot"]: tmux_socket_for_bot(Path(unit["working_directory"])) for unit in _config(case)["units"]
+              if unit["scope"] == "bot" and unit["platform"] == "Linux"}
     review = _command(case, tmp_path, monkeypatch).data["review"]
-    asked = stop_request.ask(case.root, label, request_id="one", fleet="web-app", bot="engineer",
-                             mode=stop_request.AFTER_STEP, by="operator")
+    for bot in asked:  # as `bot stop` and `fleet stop` do: the lead waits for its team
+        stop_request.ask(case.root, labels[bot], request_id="one", fleet="web-app", bot=bot,
+                         mode=stop_request.AFTER_STEP, by="operator", team=bot == "lead")
     plan = _command(case, tmp_path, monkeypatch)
-    assert plan.data["stopping"] == ["web-app/engineer"] and plan.data["restart"] == FIRST
-    assert "  web-app/engineer (asked to stop: it stops again once it is back)" in plan.lines
-    assert "  web-app/lead" in plan.lines
+    named = sorted(f"web-app/{bot}" for bot in asked)
+    assert plan.data["stopping"] == named and plan.data["restart"] == FIRST
+    for name in FIRST:
+        assert f"  {name}" + (" (asked to stop: it stays down)" if name in named else "") in plan.lines
     # Asked after the plan was read, it does not undo the plan.
     assert plan.data["review"] == review
     _command(case, tmp_path, monkeypatch, start=review)
     assert case.run_job()["phase"] == "done" and len(_bots(case)) == 6
-    # Still there for the every-minute job to carry out.
-    assert stop_request.read_request(case.root, label) == asked
+    down = {name for name in FIRST + ["docs-site/engineer", "docs-site/lead", "docs-site/reviewer"]
+            if not case.native.states[f"com.claudlobby.{name.replace('/', '.')}.service"].endswith(" active")}
+    assert down == set(named)
+    # Down is not enough: the update ended well, and each unit is back for its stop to finish.
+    assert not updater.read_update(case.installation).get("health_errors")
+    assert all((case.directory / f"com.claudlobby.{name.replace('/', '.')}.service").is_file() for name in named)
+    # Each stop has begun, so nothing takes it back and the every-minute job finishes it.
+    for bot, label in labels.items():
+        standing = stop_request.read_request(case.root, label)
+        assert (standing is not None and standing.begun) if bot in asked else standing is None
 
 
 def test_a_team_added_at_the_terminal_leaves_setup_as_it_was(tmp_path, monkeypatch):

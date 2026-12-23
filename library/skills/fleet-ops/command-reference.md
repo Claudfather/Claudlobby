@@ -132,10 +132,11 @@ state as they are. To take a bot out of service, use `bot stop` with a
 
 The manager can operate its workers serially with one standalone call:
 `claudlobby --json fleet start --workers`,
-`claudlobby --json fleet stop --workers` (or
-`claudlobby --json fleet stop --workers --now`, with `--now` last; a plain
-fleet stop also stops every bot at once), or
-`claudlobby --json fleet restart --workers`. A generated manager must keep
+`claudlobby --json fleet stop --workers`, or
+`claudlobby --json fleet restart --workers`. The stop lets each worker finish its
+step: `state: "stopping"` means that it waits, and the computer tries again every
+minute. End it with `--now` to stop them at once, or with `--cancel` to take back
+the stops that still wait; a stop that a person asked for stays as it is. A generated manager must keep
 `--workers` so the sweep cannot stop its own caller midway; whole-fleet sweeps
 belong to an operator outside the fleet. A partial sweep reports completed bots
 and the failed bot; inspect those outcomes before retrying.

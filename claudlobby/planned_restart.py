@@ -57,14 +57,13 @@ def clear_marker(bot_dir: Path) -> bool:
     return True
 
 
-def _update_running(root: Path, request_id: str) -> bool:
-    """The lock-free update record still names this update, unfinished. Unreadable is no."""
+def _running_update(root: Path) -> dict:
+    """The lock-free record of an unfinished update; empty when there is none, or it is unreadable."""
     try:
         record = json.loads((Path(root) / "state/update.json").read_bytes())
     except (OSError, ValueError):
-        return False
-    return (isinstance(record, dict) and record.get("request_id") == request_id
-            and record.get("phase") not in (None, "done"))
+        return {}
+    return record if isinstance(record, dict) and record.get("phase") not in (None, "done") else {}
 
 
 def active(bot_dir: Path, root: Path, *, now: float | None = None) -> dict | None:
@@ -75,7 +74,25 @@ def active(bot_dir: Path, root: Path, *, now: float | None = None) -> dict | Non
     started = marker.get("started_epoch")
     if type(started) is not int or not 0 <= (time.time() if now is None else now) - started < MAX_AGE_S:
         return None
-    return marker if _update_running(root, marker["request_id"]) else None
+    return marker if _running_update(root).get("request_id") == marker["request_id"] else None
+
+
+def holding(bot_dir: Path, root: Path) -> bool:
+    """Has an update taken this bot down, and not brought it back yet? Its own record says
+    so, however long it takes. The bot is down, so a stop that waits for it holds up nothing."""
+    try:
+        return any(
+            (row["intent"].get("bot_binding") or [None])[0] == str(bot_dir)
+            and (row.get("park") is not None or row.get("stop") is not None) and row.get("restore") != "done"
+            for row in _running_update(root).get("consumers", {}).values())
+    except (KeyError, TypeError, AttributeError):
+        return False
+
+
+def held_by_update(bot_dir: Path, root: Path) -> bool:
+    """Must a stop wait, because the update stops this bot and starts it again itself? Its
+    restore then finds the stop on record and leaves the bot down."""
+    return active(bot_dir, root) is not None or holding(bot_dir, root)
 
 
 def describe(bot: str) -> str:
