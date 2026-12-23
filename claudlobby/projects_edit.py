@@ -200,9 +200,9 @@ def _proven(path, updated, projects_yaml, listed, change):
     return team
 
 
-def _render(package, snapshot, path, content):
+def _render(package, snapshot, path, content, updated=None):
     """Every committed team rendered in memory, as the updater renders a reviewed edit, but with the
-    declaration at ``path`` kept as ``content``. No output is written."""
+    declaration at ``path`` as ``updated``, or kept as ``content``. No output is written."""
     from .config_plan import ConfigPlanBuilder
     from .config_staging import _render_configuration
 
@@ -211,7 +211,7 @@ def _render(package, snapshot, path, content):
                          else Path(item["manifest"]).parent) for item in snapshot["fleets"].values()]
     return _render_configuration(fleet_paths, ConfigPlanBuilder(root, effects={}), root=root, package=package,
                                  log=lambda _message: None, validation_warning=None,
-                                 declaration_edit=(path, content, content))
+                                 declaration_edit=(path, content, content if updated is None else updated))
 
 
 def _team_files(effects, fleet):
