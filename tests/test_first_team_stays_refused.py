@@ -9,7 +9,7 @@ import pytest
 from claudlobby import activation_identity, git_update as updater, update_operation
 from claudlobby.active_config import read_current_config
 from claudlobby.git_update import read_update
-from tests.test_update_addition import _boots_again, _computer, _local, _start, _updates_again
+from tests.test_update_addition import _boots_again, _computer, _local, _nothing_pending, _start, _updates_again
 
 
 @pytest.mark.parametrize("check", ["publication", "dependencies"])
@@ -33,7 +33,7 @@ def test_a_start_refused_by_the_last_checks_stays_refused(tmp_path, monkeypatch,
             patch.setattr(updater.UpdateStore, "prepare_dependencies", refused_late)
         with pytest.raises(updater.UpdateError, match="the last check refused"):
             _start(case)
-    assert updater.apply_or_continue(case.installation) == {"update": None, "dispatch": "nothing_pending"}
+    assert _nothing_pending(case)
     assert _local(case) == [] and len(case.dispatches) == 1 and case.native.states == states
     _updates_again(case)
     _boots_again(case)
@@ -52,7 +52,7 @@ def test_a_start_interrupted_in_the_last_checks_is_cleared_by_the_next_entry(tmp
             _start(case)
     record = read_update(case.installation)
     assert record["phase"] == "prepare" and record["finalized"] and updater.unfinalized_addition(record)
-    assert updater.apply_or_continue(case.installation) == {"update": None, "dispatch": "nothing_pending"}
+    assert _nothing_pending(case)
     assert _local(case) == [] and len(case.dispatches) == 1
     _boots_again(case)
 
