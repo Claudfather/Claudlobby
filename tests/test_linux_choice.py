@@ -20,7 +20,7 @@ RULE = macos_choice._test_local()
 @pytest.mark.parametrize("path", [
     "tests/scenarios/test_canary.py", "tests/test_validate_harness.py", "harness/validate-bot-change.sh",
     "harness/fleet-canary/fixture/expected.json", "harness/new/deep/file.py", "claudlobby/canary_agent.py",
-    "claudlobby/commands/canary.py", ".github/workflows/test.yml"])
+    "claudlobby/commands/canary.py", "tests/conftest.py", ".github/workflows/test.yml"])
 def test_a_change_to_what_the_harness_tests_runs_it(path):
     choice = linux_choice.choose(["claudlobby/cli.py", path])
     assert choice["harness"] == [path] and choice["suite"]
