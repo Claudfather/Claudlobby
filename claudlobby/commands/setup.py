@@ -188,7 +188,8 @@ TEAM_KICKOFF = (
     "(write what is, not the short form). If the command answers opening_format, rewrite the greeting by that rule "
     "and run it once more. If a message from them has already reached "
     "you, or the command answers already_opened or not_a_goalless_start, skip this. Their answer reaches you as "
-    "an explicit delivered human request; acknowledge it and admit only what they ask for, as the mission says.")
+    "an explicit delivered human request; acknowledge it and admit only what they ask for, as your "
+    "project-team rules say.")
 #: The one tool rule that lets the lead run ``message open``: the text form only (the command takes no file).
 OPENING_RULE = "Bash(claudlobby --json message open --text *)"
 
@@ -205,9 +206,9 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
     template from (the installed package when omitted).
 
     ``goal_optional``: only the workspace's team start (``plane/starter_team.py``) passes it, for
-    ``project-team``. With no goal the template's mission is kept exactly as it is (no ``Approved goal:``
-    prefix), and the lead's first prompt also asks it to greet the person once and ask what the team
-    should work on (``TEAM_KICKOFF``), through ``message open``, which only its tool rules allow.
+    ``project-team``. That team's mission is the goal's own words; with no goal it has none, and the
+    lead's first prompt also asks it to greet the person once and ask what the team should work on
+    (``TEAM_KICKOFF``), through ``message open``, which only its tool rules allow.
     """
     import yaml
 
@@ -246,7 +247,10 @@ def _template_content(template: str, fleet: str, repository: str | None, goal: s
         body = document["fleet"]
         body["name"] = fleet
         body["service_prefix"] = f"com.claudlobby.{fleet}"
-        if not goalless:
+        if template == "project-team":
+            if not goalless:
+                body["mission"] = goal
+        else:
             body["mission"] = f"Approved goal: {goal}. {body['mission']}"
         if account is not None:
             body["accounts"]["default"] = str(account)
