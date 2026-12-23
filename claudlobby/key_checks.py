@@ -24,7 +24,8 @@ provider does not know: "The key works. PROJECT was not found." That opens a
 problem as a refusal does (``KeyResult.failing``).
 
 **The same levels as a bot.** Each bot's values come from ``env_tiers``, the
-cascade its session starts with, so a key is named with the level that
+cascade its session starts with and what fleet.yaml gives the bot itself over
+that, so a key is named with the level, or the part of fleet.yaml, that
 supplies it. Bots share one request, and one answer, only when every value the
 check reads is the same.
 
@@ -142,8 +143,9 @@ class KeyResult:
     key: str
     service: str
     #: host, root, fleet or bot (the ``.env`` level that supplies the value),
+    #: env or secret_files (what fleet.yaml gives the bot itself),
     #: channel (a Telegram channel's own ``.env``), computer (the ``gh``
-    #: sign-in, the alert chat), or "" when no level sets it.
+    #: sign-in, the alert chat), or "" when none of them sets it.
     level: str
     result: str
     detail: str
@@ -164,15 +166,15 @@ class KeyResult:
     @property
     def where(self) -> str:
         """The level, in words: "fleet", "bot worker-1", "not set"."""
-        if self.level == "bot":
-            return f"bot {self.bot}"
-        return self.level or "not set"
+        return env_tiers.place(self.level, self.bot) or "not set"
 
     @property
     def problem(self) -> str:
         """The identity of the problem this row belongs to: one key at one
-        level, since a bot-level value is that bot's alone."""
-        return f"{self.key}@{self.level}:{self.bot}" if self.level == "bot" else f"{self.key}@{self.level}"
+        level, since a bot-level value is that bot's alone, and so is what
+        fleet.yaml gives a bot itself."""
+        alone = self.level in ("bot", *env_tiers.IN_FLEET_YAML)
+        return f"{self.key}@{self.level}:{self.bot}" if alone else f"{self.key}@{self.level}"
 
     @property
     def failing(self) -> bool:
@@ -1030,9 +1032,25 @@ def _set_unseen(session: _Session, values: dict, name: str, may_set: Callable[[s
 
 def _none(session: _Session, values: dict, name: str) -> Answer:
     """The answer for a name no level gives a value: ``missing``, a definite
-    answer, only when every line of every level is one that cannot set it."""
+    answer, only when every line of every level is one that cannot set it, or
+    fleet.yaml, which wins over them, sets it empty."""
+    if _in_fleet_yaml(values, name):
+        return _missing(values[name], name)
     return (_set_unseen(session, values, name, lambda line, n: _may_set(line, n) or not _PLAIN.fullmatch(line))
             or _missing(values.get(name), name))
+
+
+def _in_fleet_yaml(values: dict, name: str) -> bool:
+    return getattr(values.get(name), "tier", "") in env_tiers.IN_FLEET_YAML
+
+
+def _a_path(values: dict, name: str) -> Answer | None:
+    """The answer for a key that ``secret_files:`` gives as the path of a file
+    while its check takes the key itself: the path is no key, and is not sent."""
+    if getattr(values.get(name), "tier", "") != env_tiers.YAML_FILE or name.endswith("_PATH"):
+        return None
+    return Answer("unknown", f"Not checked: secret_files: in fleet.yaml gives the bot the path of a file as {name}, "
+                             "and this check takes the value itself")
 
 
 def _bot_value(session: _Session, values: dict, name: str, *, exported: bool = True) -> str | Answer:
@@ -1045,8 +1063,15 @@ def _bot_value(session: _Session, values: dict, name: str, *, exported: bool = T
     start-bot.sh exports each level line its own reader takes, and that reader
     refuses ``$(``, a backtick, ``|`` and ``;``: such a line without
     ``export`` reaches a bot that reads ``name`` from its environment
-    (``exported``) only if another line exports the name."""
+    (``exported``) only if another line exports the name. What fleet.yaml gives
+    is taken as it is: the composer quotes it, and no level wins over it."""
     res = values.get(name)
+    if _in_fleet_yaml(values, name) and res.value:
+        if (not_a_key := _a_path(values, name)) is not None:
+            return not_a_key
+        if name.endswith("_PATH") and not os.path.isabs(res.value):
+            return Answer("unknown", f"{name} is a relative path, read from the folder the bot runs in")
+        return res.value
     if (unseen := _set_unseen(session, values, name, _may_set)) is not None:
         return unseen
     if unset(res):
@@ -1086,7 +1111,8 @@ def _missing(res, name: str) -> Answer:
     either way the bot has no key, so both read ``missing``."""
     if unset(res) == "missing":
         return Answer("missing", f"no level sets {name}")
-    return Answer("missing", f"the {res.tier} level sets {name} empty")
+    where = f"{res.tier}: in fleet.yaml" if res.tier in env_tiers.IN_FLEET_YAML else f"the {res.tier} level"
+    return Answer("missing", f"{where} sets {name} empty")
 
 
 def _canonical(service: str, instance: str | None, short: str, per_instance: bool) -> str:
@@ -1138,8 +1164,9 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
             detail += _stray_github(values)
         target.answer = Answer("missing", detail)
         return target
-    if row.not_checked:
-        target.answer, target.checked = Answer("unknown", f"Not checked: {row.not_checked}"), False
+    not_checked = Answer("unknown", f"Not checked: {row.not_checked}") if row.not_checked else _a_path(values, decl.name)
+    if not_checked is not None:
+        target.answer, target.checked = not_checked, False
         return target
     inputs: dict[str, str] = {}
     for name, short in [(decl.name, row.short), *reads,
@@ -1150,6 +1177,7 @@ def _service_target(session: _Session, bot_id: str, decl, row: Row,
             target.answer = Answer("unknown", f"{value.detail}, so {decl.name} "
                                               f"{'cannot be' if missing else 'was not'} tested",
                                    at_fault=name if missing else None)
+            target.checked = _a_path(values, name) is None
             return target
         inputs[short] = value
     session.hold(res.value, inputs[row.short])
@@ -1200,7 +1228,9 @@ def _telegram_target(session: _Session, bot_id: str, bot, values: dict) -> tuple
     token = _bot_value(session, values, name, exported=not bot.telegram.token_env)
     if isinstance(token, Answer) and token.result == "unknown":
         target = _Target(bot_id, name, "telegram", level)
-        target.answer = Answer("unknown", f"{token.detail}, so it was not tested")
+        not_a_key = _a_path(values, name)
+        target.answer = not_a_key or Answer("unknown", f"{token.detail}, so it was not tested")
+        target.checked = not_a_key is None
         return "", target
     missing = token if isinstance(token, Answer) else None
     if missing is not None:
@@ -1484,6 +1514,8 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
                                        hosts=_github_hosts(session)))
         targets.extend(bot_targets)
     manager_values = read[fleet.manager][1] if fleet.manager in read else {}
+    # The fleet's notifications go where the manager's four levels say, whatever fleet.yaml gives its session.
+    manager_values = getattr(manager_values, "levels", manager_values)
     return FleetPlan(session, fleet, targets, telegram_targets, manager_values, started)
 
 

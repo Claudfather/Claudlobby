@@ -239,12 +239,14 @@ def declared_by_bot(name: str, bot, paths, *, projects) -> list:
 
 
 def declared_and_resolved(fleet, paths, *, resolve=None) -> dict[str, tuple[list, dict]]:
-    """Each bot's declarations (`declared_by_bot`) and the values its four `.env`
-    levels resolve to (`env_tiers.resolve`, the levels its session starts with),
-    by bot id.
+    """Each bot's declarations (`declared_by_bot`) and the values it gets, by bot
+    id: what its four `.env` levels resolve to (`env_tiers.resolve`, the levels
+    its session starts with), and over those what fleet.yaml gives the bot itself
+    (`env_tiers.with_fleet_yaml`).
 
-    The hourly key check and doctor's `env-vars` rung both read this, so they
-    see the same keys at the same levels; one doctor run reads it once. One
+    The hourly key check, doctor's `env-vars` rung, `connector keys` and the
+    reconcile all read this, so they see the same keys with the same values and
+    the same origins; one doctor run reads it once. One
     resolver run per bot, as many at a time as the key check sends requests.
     Raises `DeclarationsUnreadable` or `env_tiers.ResolverUnavailable`.
     """
@@ -258,8 +260,9 @@ def declared_and_resolved(fleet, paths, *, resolve=None) -> dict[str, tuple[list
     projects = getattr(fleet, "projects", None) or {}
 
     def read(bot_id):
-        return (declared_by_bot(bot_id, fleet.bots[bot_id], paths, projects=projects),
-                resolve(paths, bot_name=bot_id, fleet_name=fleet.name))
+        bot = fleet.bots[bot_id]
+        return (declared_by_bot(bot_id, bot, paths, projects=projects),
+                env_tiers.with_fleet_yaml(resolve(paths, bot_name=bot_id, fleet_name=fleet.name), bot_id, bot, paths))
 
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
         return dict(zip(names, pool.map(read, names)))
@@ -382,7 +385,8 @@ def resolved_view(paths) -> tuple[str, dict, dict]:
     establish. NOTE the bot tier is not included: reconciliation is fleet-scoped
     and there is no single bot to name, so a var overridden only inside one bot
     is deliberately out of view here and ``claudlobby config explain --bot`` is
-    the door that answers per-bot.
+    the door that answers per-bot. A declared key that is not in this view is
+    called absent only after each bot that declares it was asked (`_own_way`).
     """
     resolutions = paths.env_resolved()
     return (
@@ -395,6 +399,21 @@ def resolved_view(paths) -> tuple[str, dict, dict]:
 # ----------------------------------------------------------------------
 # Reconciliation
 # ----------------------------------------------------------------------
+
+
+def _own_way(var: str, bot_name: str, bot, needs, values) -> str | None:
+    """Where the bot gets ``var``, in words, when the fleet's own levels do not
+    give it: its own `.env`, fleet.yaml, or, for its Telegram token, its
+    channel's `.env`. None when it gets it nowhere."""
+    from .env_tiers import place
+    from .key_checks import channel_token
+
+    found = values.get(var)
+    if not unset(found):
+        return place(found.tier, bot_name)
+    if any(need.name == var and need.origin == f"telegram/{bot_name}" for need in needs) and channel_token(bot):
+        return f"the channel of {bot_name}"
+    return None
 
 
 def reconcile(
@@ -416,6 +435,7 @@ def reconcile(
 
     # ---- shape 1: declared, no value ---------------------------------
     seen: set[str] = set()
+    each: dict = {}  # what each bot gets, read once and only when some key is not in the fleet's own levels
     for decl in sorted(declarations, key=lambda d: (d.var, d.source)):
         if decl.var in seen:
             continue
@@ -435,6 +455,14 @@ def reconcile(
                     f"{res.tier if res else '?'} tier",
                 )
             )
+            continue
+        each = each or declared_and_resolved(fleet, paths)
+        users = sorted({bot for d in declarations if d.var == decl.var for bot in d.equipped_by})
+        ways = {bot: _own_way(decl.var, bot, fleet.bots[bot], *each[bot]) for bot in users}
+        without = [bot for bot, way in ways.items() if way is None]
+        if not without:
+            findings.append(Finding(1, "OK", decl.var, f"declared by {sources}; each bot that declares it has a value "
+                                                       f"of its own: {', '.join(ways.values())}"))
             continue
         if res is not None and res.blanked_upstream:
             # "Shadowed, not missing" used to be reported here as a special
@@ -479,7 +507,7 @@ def reconcile(
                     "FAIL",
                     decl.var,
                     f"declared by {sources}; absent from every tier "
-                    f"({label})",
+                    f"({label}), and none of its own was found for {', '.join(without)}",
                 )
             )
 

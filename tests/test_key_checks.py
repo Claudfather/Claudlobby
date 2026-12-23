@@ -644,6 +644,64 @@ class TestTelegramTokens:
         assert estate.check().results == ()
 
 
+class TestWhatFleetYamlGivesTheBot:
+    """`env:` and `secret_files:` of the bot win over its four levels, as `bot.conf` does (#3401)."""
+
+    EXAMPLE = (decl("TOKEN", "integration/example"), decl("PROJECT", "integration/example", secret=False))
+
+    def test_the_value_that_env_gives_is_the_one_that_is_sent(self, estate, fake):
+        fake.on("GET", "/example/projects/12", body={"ok": 1})
+        estate.add("manager", *self.EXAMPLE, env={"TOKEN": "tok-from-yaml", "PROJECT": 12})
+        # No level wins over it, and no line of one makes it uncertain.
+        estate.sourced("manager", "export TOKEN='tok-of-the-level'\n[ 1 ] && TOKEN=another\n")
+        answer = one(estate.check(), "TOKEN")
+        assert (answer.result, answer.level, answer.where, answer.problem) == (
+            "works", "env", "env: of manager in fleet.yaml", "TOKEN@env:manager")
+        assert fake.seen[-1].headers["authorization"] == "Bearer tok-from-yaml"
+
+    def test_an_empty_one_leaves_the_bot_without_the_key(self, estate, fake):
+        estate.add("manager", *self.EXAMPLE, env={"TOKEN": ""},
+                   levels={"TOKEN": ("tok-123456", "fleet"), "PROJECT": ("12", "fleet")})
+        answer = one(estate.check(), "TOKEN")
+        assert (answer.result, answer.level, answer.detail) == (
+            "missing", "env", "env: in fleet.yaml sets TOKEN empty")
+        assert fake.count(r"/example/.*") == 0
+
+    @pytest.mark.parametrize("name", ["TOKEN", "PROJECT", "MANAGER_TG"])
+    def test_the_path_that_secret_files_gives_for_a_key_is_not_sent(self, estate, fake, name):
+        levels = {"TOKEN": ("tok-123456", "fleet"), "PROJECT": ("12", "fleet"), "MANAGER_TG": (TG, "fleet")}
+        telegram(fake, {TG: "manager_bot"})
+        fake.on("GET", "/example/projects/12", body={"ok": 1})
+        estate.add("manager", *self.EXAMPLE, telegram=True, token_env="MANAGER_TG", levels=levels,
+                   secret_files={name: "secrets/one"})
+        found = estate.check()
+        answer = one(found, name if name != "PROJECT" else "TOKEN")
+        assert (answer.result, answer.checked, answer.at_fault) == ("unknown", False, None)
+        assert answer.detail.startswith(f"Not checked: secret_files: in fleet.yaml gives the bot the path of a file as {name}")
+        assert not any("secrets" in str(vars(seen)) for seen in fake.seen) and "secrets/one" not in repr(found)
+        assert fake.count(r"/tg/.*") == (name != "MANAGER_TG") and fake.count(r"/example/.*") == (name == "MANAGER_TG")
+
+    def test_a_key_that_is_a_files_path_is_checked_with_it(self, estate, fake, app_key, tmp_path):
+        key, pub = app_key
+        github_app(fake, pub, tmp_path)
+        needs, levels = app_needs(key)
+        shutil.copyfile(key, estate.home / "app.pem")
+        levels.pop("GITHUB_APP_PRIVATE_KEY_PATH")
+        estate.add("manager", *needs, levels=levels, secret_files={"GITHUB_APP_PRIVATE_KEY_PATH": "app.pem"})
+        answer = one(estate.check(), "GITHUB_APP_PRIVATE_KEY_PATH")
+        assert (answer.result, answer.level) == ("works", "secret_files")
+
+    def test_the_alert_chat_is_still_the_one_the_managers_levels_name(self, estate, fake):
+        """A fleet notification reads those four alone, whatever fleet.yaml gives the manager's session."""
+        chat, state = TestAlertChat.CHAT, estate.home / ".claude/channels/telegram-pair"
+        telegram(fake, {TG: "pair_bot"}, {TG: {chat}})
+        estate.add("manager", env={"TELEGRAM_GROUP_CHAT_ID": "-1009999999999", "TELEGRAM_BOT_TOKEN": "made-up"},
+                   levels={"TELEGRAM_GROUP_CHAT_ID": (chat, "fleet"), "TELEGRAM_STATE_DIR": (str(state), "fleet"),
+                           "TELEGRAM_BOT_TOKEN": (TG, "bot")})
+        route = estate.check().route
+        assert (route.chat, route.answer.result, route.tiers["TELEGRAM_BOT_TOKEN"]) == (chat, "works", TG)
+
+
 class TestAlertChat:
     CHAT = "-1001234567890"
 

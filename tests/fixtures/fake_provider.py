@@ -131,11 +131,11 @@ def decl(name, origin, *, secret=True, instance=None):
 
 
 def bot(bot_id, *, telegram=False, handle=None, token_env=None, chat=None, env=None,
-        projects=(), github_app=None):
+        secret_files=None, projects=(), github_app=None):
     return BotConfig(bot_id=bot_id, name=bot_id, expertise=["x"],
                      channels=["telegram"] if telegram else [],
                      telegram=TelegramConfig(handle=handle, token_env=token_env, chat_id=chat),
-                     env=dict(env or {}), github_app=github_app,
+                     env=dict(env or {}), secret_files=dict(secret_files or {}), github_app=github_app,
                      **({"projects": list(projects)} if projects else {}))
 
 
@@ -188,6 +188,6 @@ class Estate:
         manager = "manager" if "manager" in self.bots else sorted(self.bots)[0]
         fleet = FleetConfig(name="f", manager=manager, service_prefix="t", bots=self.bots,
                             telegram_group_chat_id=self.chat, fleet_pulse=self.pulse)
-        return kc.check_fleet(SimpleNamespace(), fleet, endpoints=endpoints(self.fake),
+        return kc.check_fleet(SimpleNamespace(fleet_config_dir=self.home), fleet, endpoints=endpoints(self.fake),
                               table=self.table or table(self.fake), resolve=self.resolve, gh=gh,
                               **kwargs)

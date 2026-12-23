@@ -16,6 +16,10 @@ A bot's tools count now: a key that a tool lists under `env:` in its `tool.yaml`
 `host doctor`, `host credentials reconcile` and the hourly key check say when it is missing, and it can be
 replaced this way too.
 
+These also count what `env:` and `secret_files:` in fleet.yaml give a bot, and the reconcile a bot's own `.env`
+and its Telegram channel's. A key that a bot gets there is no longer called missing, and the advice for it is to
+change it there. The path that `secret_files:` gives for a key is not sent to a provider as the key.
+
 The message about a key that stopped working now names this command.
 
 A key check that was already under way when a key was replaced no longer reports the old key's answer.

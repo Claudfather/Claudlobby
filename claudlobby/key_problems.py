@@ -44,6 +44,7 @@ from typing import Callable
 from uuid import uuid4
 
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR
+from .env_tiers import IN_FLEET_YAML, YAML_FILE
 from .key_checks import ALERT_CHAT, DEFINITE, SIGN_IN, FleetCheck, KeyResult
 from .plane.ids import derive_uid
 
@@ -180,10 +181,14 @@ def _fix(group: Group, fleet: str) -> str:
     key = group.at_fault or group.key
     # The command saves for one fleet: a refused key at a wider level would stay there, for every other fleet.
     # A Telegram token with a name of its own is read before the channel folder's, so the command fixes that one.
+    again = f"run `claudlobby --fleet {fleet} host credentials check`"
+    if group.level in IN_FLEET_YAML:
+        file = f"replace the file that {group.where} names for {key}, or " if group.level == YAML_FILE else ""
+        return (f"{file}{'correct' if group.at_fault or file else 'set'} {key} under {group.where} and apply that with "
+                f"`claudlobby host update apply`, then {again}")
     if group.level in ("host", "root", "bot") or key == TELEGRAM_PLUGIN_TOKEN_VAR:
         what = f"correct {key}" if group.at_fault else f"set {key}"
-        return (f"{what} in the {group.where if group.level else 'channel'} .env, then run "
-                f"`claudlobby --fleet {fleet} host credentials check`")
+        return f"{what} in the {group.where if group.level else 'channel'} .env, then {again}"
     # The bots read this too, and the command refuses them.
     return (f"a person runs `claudlobby --fleet {fleet} connector keys set {key}` in a terminal on this computer; "
             "it asks for the value, tests it and saves it")

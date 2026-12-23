@@ -264,6 +264,19 @@ def test_the_fix_names_the_level_the_key_is_kept_at(run, level, where):
     assert ("a person runs `claudlobby --fleet f connector keys set LINEAR_API_KEY`" in text) == (where is None)
 
 
+@pytest.mark.parametrize("level, at_fault, fix", [
+    ("env", None, "set LINEAR_API_KEY under env: of worker in fleet.yaml and"),
+    ("env", "LINEAR_TEAM", "correct LINEAR_TEAM under env: of worker in fleet.yaml and"),
+    ("secret_files", None, "replace the file that secret_files: of worker in fleet.yaml names for LINEAR_API_KEY, or correct "
+                           "LINEAR_API_KEY under secret_files: of worker in fleet.yaml and")])
+def test_the_fix_of_a_key_in_fleet_yaml_is_made_there(run, level, at_fault, fix):
+    run(check(row(level=level, result="rejected", at_fault=at_fault)), at())
+    text = run.sent[0][1].split("To fix: ")[1]
+    assert text.startswith(f"{fix} apply that with `claudlobby host update apply`, then run `claudlobby --fleet f host "
+                           "credentials check`")
+    assert "connector keys set" not in text and ".env" not in text
+
+
 def test_the_fix_of_a_telegram_token_names_the_place_it_is_read_from(run):
     run(check(row(key="WRITER_TG", service="telegram", level="channel", result="rejected"),
               row(bot="tester", key="TELEGRAM_BOT_TOKEN", service="telegram", level="", result="missing"),

@@ -117,7 +117,8 @@ def _read_declared(fleet: FleetConfig, paths: Paths) -> _Declared:
 def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport,
                    declared: _Declared | None = None) -> None:
     """Every value each bot declares it needs, resolved through the four `.env`
-    levels its session starts with: host, root, fleet and the bot's own.
+    levels its session starts with, host, root, fleet and the bot's own, and
+    what fleet.yaml gives the bot itself.
 
     Missing and empty keys are reported in the same run (#1661, #1662), and
     either fails the rung: a bot runs without an empty key as without a missing
@@ -131,6 +132,7 @@ def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport,
     source, never the value.
     """
     from .credentials import unset
+    from .env_tiers import IN_FLEET_YAML, place
     from .key_checks import channel_token
 
     declared = declared if declared is not None else _read_declared(fleet, paths)
@@ -156,9 +158,9 @@ def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport,
                 shell = ", set only in your shell" if os.environ.get(decl.name) else ""
                 found[state].setdefault(f"{decl.name} ({decl.origin}{shell}{unread})", []).append(bot_id)
             elif state == "empty":
-                where = f"bot {bot_id}" if res.tier == "bot" else res.tier
-                found[state].setdefault(f"{decl.name} ({decl.origin}, set empty at the {where} level{unread})",
-                                        []).append(bot_id)
+                where = place(res.tier, bot_id)
+                where = f"under {where}" if res.tier in IN_FLEET_YAML else f"at the {where} level"
+                found[state].setdefault(f"{decl.name} ({decl.origin}, set empty {where}{unread})", []).append(bot_id)
     listed = [_listed(state, keys) for state, keys in found.items() if keys]
     channel = [_listed("token(s) read from the channel's own .env", from_channel)] if from_channel else []
     if listed:

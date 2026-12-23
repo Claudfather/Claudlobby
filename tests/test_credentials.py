@@ -957,3 +957,89 @@ class TestAToolsKeysAreDeclared:
         manifest.unlink() if breaks == "gone" else manifest.write_text("env: [unclosed\n")
         with pytest.raises(creds.DeclarationsUnreadable, match="bot worker"):
             creds.declared_by_bot("worker", fleet.bots["worker"], paths, projects={})
+
+
+class TestWhatABotGetsOutsideTheFleetsOwnLevels:
+    """#3401: a key that a bot has in its own `.env`, by `env:` or `secret_files:` in fleet.yaml, or, for its Telegram
+    token, in its channel's folder, is one it gets. The reconcile, doctor and the key check all say so, and each
+    still says when a bot gets one nowhere."""
+
+    NAMES = ("ACME_TOKEN", "BANK_ACCESS_KEY", "WORKER_TG_TOKEN")  # a connector's, a tool's, and the bot's Telegram token
+    TELEGRAM = "      channels: [telegram]\n      telegram: {handle: w_bot, token_env: WORKER_TG_TOKEN}\n"
+
+    @pytest.mark.parametrize("place, where", [
+        ("its own .env", "bot worker"), ("env", "env: of worker in fleet.yaml"),
+        ("secret_files", "secret_files: of worker in fleet.yaml"), ("channel", "the channel of worker"),
+        ("env, empty", None), ("nowhere", None)])
+    def test_a_key_is_missing_only_for_a_bot_that_gets_it_nowhere(self, estate, place, where):
+        from claudlobby import doctor, key_checks
+
+        given = {"env": "made-up-{}", "env, empty": "", "secret_files": "secrets/{}"}.get(place)
+        part = "secret_files" if place == "secret_files" else "env"
+        lines = "".join(f"        {name}: '{given.format(name.lower())}'\n" for name in self.NAMES)
+        _fleet_dir, fleet, paths = _with_tool(
+            estate, self.TELEGRAM + (f"      {part}:\n{lines}" if given is not None else ""))
+        bot_dir, channel = paths.bot_runtime("worker"), Path(os.environ["HOME"]) / ".claude/channels/telegram-w_bot"
+        for folder in (bot_dir, channel):
+            folder.mkdir(parents=True)
+        if place == "its own .env":
+            _write_env(bot_dir / ".env", **{name: f"made-up-{at}" for at, name in enumerate(self.NAMES)})
+        if place == "channel":
+            _write_env(channel / ".env", TELEGRAM_BOT_TOKEN="made-up-token")
+        gets = set(self.NAMES if place != "channel" else self.NAMES[2:]) if where else set()
+
+        rows, _scope = creds.reconcile(paths, fleet)
+        said = {row.subject: row for row in _shape(rows, 1)}
+        assert {name for name in self.NAMES if said[name].verdict == "OK"} == gets
+        for name in self.NAMES:
+            assert (where in said[name].detail if name in gets else
+                    "absent from every tier" in said[name].detail and said[name].detail.endswith("found for worker"))
+
+        read = creds.declared_and_resolved(fleet, paths)
+        report = doctor.DoctorReport()
+        doctor.check_env_vars(fleet, paths, report, doctor._Declared(read))
+        (rung,) = report.checks
+        assert rung.status == ("pass" if len(gets) == 3 else "fail")
+        for name in self.NAMES:
+            assert (f"{name} (" in rung.detail) == (name not in gets)
+        assert ("set empty under env: of worker in fleet.yaml" in rung.detail) == (place == "env, empty")
+
+        targets = key_checks.plan_fleet(paths, fleet, gh=None, declared=read).targets
+        missing = {t.key for t in targets if t.answer and t.answer.result == "missing"}
+        assert missing == set(self.NAMES) - gets
+        if place != "channel":
+            assert {t.level for t in targets} == {{"its own .env": "bot", "nowhere": "", "env, empty": "env"}.get(place, place)}
+        for text in (repr(rows), rung.detail, repr([t.answer for t in targets])):
+            assert "made-up" not in text and "secrets/" not in text
+
+    def test_the_bots_that_get_a_key_nowhere_are_named(self, estate):
+        _fleet_dir, fleet, paths = _refleet(
+            estate, "      env: {ACME_TOKEN: made-up}\n    second:\n      integrations: [acme]\n      expertise: [x]\n")
+        rows, _scope = creds.reconcile(paths, fleet)
+        row = next(f for f in _shape(rows, 1) if f.subject == "ACME_TOKEN")
+        assert row.verdict == "FAIL" and row.detail.endswith("none of its own was found for second"), row
+
+    def test_the_values_are_those_a_shell_gets_from_the_composed_bot_conf(self, estate):
+        """The composer decides what wins and how a value is written, so its file is asked, by the shell that reads it."""
+        import subprocess
+
+        from claudlobby import env_tiers
+        from claudlobby.composer import compose_bot_conf
+
+        texts = {"ONE": "it's \"$HOME\" `id` #1 ", "TWO": "${FLEET_ROOT}/keys/two", "THREE": "$BOT_DIR/three", "FOUR": "",
+                 "FIVE": "$OTHER/five", "SIX": "both", "SEVEN": "${CLAUDLOBBY_ROOT}"}
+        extra = "".join(f"        {name}: {json.dumps(text)}\n" for name, text in texts.items())
+        _fleet_dir, fleet, paths = _refleet(
+            estate, f"      env:\n        EIGHT: 8\n{extra}      secret_files: {{SIX: keys/six, NINE: keys/nine}}\n")
+        names = [*texts, "EIGHT", "NINE"]
+        conf = estate[0] / "bot.conf"
+        conf.write_text(compose_bot_conf(fleet.bots["worker"], fleet, paths))
+        levels = {name: env_tiers.Resolution(name, "from a level", "bot", None, (("bot", True),)) for name in (*names, "TEN")}
+        shell = subprocess.run(["bash", "-c", f"set -a; . '{conf}'; env -0"], capture_output=True, text=True, check=True,
+                               env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "TEN": "from a level"}).stdout
+        gets = dict(one.split("=", 1) for one in shell.split("\0") if "=" in one)
+        found = env_tiers.with_fleet_yaml(levels, "worker", fleet.bots["worker"], paths)
+        assert {name: found[name].value for name in (*names, "TEN")} == {name: gets[name] for name in (*names, "TEN")}
+        assert {name: found[name].tier for name in ("ONE", "SIX", "NINE", "TEN")} == {
+            "ONE": "env", "SIX": "secret_files", "NINE": "secret_files", "TEN": "bot"}
+        assert found["SIX"].assigned_by == ("bot", "env", "secret_files") and found.levels is levels
