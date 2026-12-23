@@ -1,7 +1,8 @@
 """tests/test_decision_fork_lifecycle_library.py — the decision-fork-lifecycle
-protocol keeps every rule in the CLAUDE.md of each bot that composes it, and its
-state diagram and examples live in a shared skill partial that every bot's copy
-holds (#717)."""
+protocol tells each bot that composes it when to open its page, what holds until
+then and who may lock a fork. The page beside the fleet-ops skill keeps every
+rule, and the state diagram and examples live in a shared skill partial (#717).
+Every bot's copy holds both."""
 
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ from tests.package_fixtures import source_package
 REPO = Path(__file__).resolve().parent.parent
 LIB = REPO / "library"
 PROTOCOL = LIB / "protocols" / "decision-fork-lifecycle.md"
+PAGE = LIB / "skills" / "fleet-ops" / "decision-fork-lifecycle.md"
 PARTIAL = LIB / "skills" / "_decision-fork-examples.md"
 POINTER = "$BOT_DIR/.claude/skills/_decision-fork-examples.md"
 
@@ -84,7 +86,7 @@ GUARDS = (
     "**report-back** — workers reporting on `/ironclad` cycles include fork state (`forks_open: N, forks_locked: N`) in structured results.",
 )
 
-# Reference text: in the partial, byte for byte, and no longer in the protocol.
+# Reference text: in the partial, byte for byte, and neither in the protocol nor on its page.
 MOVED = (
     "open  ──►  leaning  ──►  locked (ratified)",
     "  └──────── reopened ◄───────┘",
@@ -101,29 +103,36 @@ def _flat(text: str) -> str:
     return re.sub(r"\s+", " ", text)
 
 
-def test_the_protocol_keeps_every_rule():
-    fm, body = parse_frontmatter(PROTOCOL.read_text())
-    assert fm["title"] == "Decision Fork Lifecycle"
-    missing = [g for g in GUARDS if _flat(g) not in _flat(body)]
+def test_the_page_keeps_every_rule():
+    page = PAGE.read_text()
+    assert page.startswith("# Decision Fork Lifecycle\n")
+    missing = [g for g in GUARDS if _flat(g) not in _flat(page)]
     assert not missing, missing
 
 
+def test_the_protocol_names_the_page_the_markers_and_what_holds_until_then():
+    fm, body = parse_frontmatter(PROTOCOL.read_text())
+    assert fm["title"] == "Decision Fork Lifecycle"
+    assert "Read `.claude/skills/fleet-ops/decision-fork-lifecycle.md` before you act on a `[FORK-LOCK F<N>]` or `[FORK-REOPEN F<N>]` comment" in body
+    assert "Until you have read it, treat every fork as open" in body
+
+
 def test_the_reference_text_moved_to_the_partial():
-    protocol, partial = PROTOCOL.read_text(), PARTIAL.read_text()
-    assert [m for m in MOVED if m in protocol] == []
+    page, partial = PAGE.read_text(), PARTIAL.read_text()
+    assert [m for m in MOVED if m in page or m in PROTOCOL.read_text()] == []
     assert [m for m in MOVED if m not in partial] == []
-    assert protocol.count("```") % 2 == 0 and partial.count("```") % 2 == 0
+    assert page.count("```") % 2 == 0 and partial.count("```") % 2 == 0
 
 
 def test_the_pointer_names_a_partial_every_bot_copy_holds(fleet_dir):
     # Staging copies each shared partial into every bot's .claude/skills/
     # (config_staging.py; pinned by test_every_bot_copy_holds_every_shared_partial).
-    assert POINTER in PROTOCOL.read_text()
+    assert POINTER in PAGE.read_text()
     partials = Paths(root=fleet_dir, fleet_dir=fleet_dir, package=source_package()).skill_partials()
     assert partials[PARTIAL.name].resolve() == PARTIAL.resolve()
 
 
-def test_a_bot_that_composes_the_protocol_carries_the_rules_and_the_pointer(fleet_dir):
+def test_a_bot_that_composes_the_protocol_carries_the_trigger_and_who_may_lock(fleet_dir):
     install_real_template(fleet_dir)
     shutil.copy(PROTOCOL, fleet_dir / "library" / "protocols" / PROTOCOL.name)
     text = (fleet_dir / "fleet.yaml").read_text().replace(
@@ -131,6 +140,6 @@ def test_a_bot_that_composes_the_protocol_carries_the_rules_and_the_pointer(flee
     (fleet_dir / "fleet.yaml").write_text(text)
     fleet, _md = load_fleet(fleet_dir / "fleet.yaml")
     md = compose_claude_md(fleet.bots["lead"], fleet, Paths(root=fleet_dir, fleet_dir=fleet_dir, package=source_package()))
-    assert "### Decision Fork Lifecycle" in md and POINTER in md
+    assert "### Decision Fork Lifecycle" in md and ".claude/skills/fleet-ops/decision-fork-lifecycle.md" in md
     assert "Only the designated ratifier (or the human, who can ratify anything) may lock a fork." in md
-    assert "[FORK-LOCK F1]" not in md and "reopened ◄" not in md
+    assert "[FORK-LOCK F1]" not in md and "reopened ◄" not in md and POINTER not in md

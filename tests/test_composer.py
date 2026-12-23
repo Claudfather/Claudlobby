@@ -70,8 +70,11 @@ class TestRevenueWebAppCandidate:
 
         assert "example-org/revenue-web-app" in instructions
         assert fleet.mission in instructions
-        assert "claudlobby --json task permission request TASK_ID" in instructions
-        assert "claudlobby --json task permission check PERMISSION_ID" in instructions
+        # The guide keeps the rule; the page it names, beside the skill that every bot gets, has the commands.
+        assert "a comment or a passing review does not grant permission: §Rules by command. Read it before you act on an approval, too" in " ".join(instructions.split())
+        commands = (paths.package.library / "skills/fleet-ops/command-reference.md").read_text()
+        assert "claudlobby --json task permission request TASK_ID" in commands
+        assert "claudlobby --json task permission check PERMISSION_ID" in commands
         allowed = settings["permissions"]["allow"]
         assert "Bash(claudlobby --json request show *)" in allowed
         for verb in ("request", "show", "check"):

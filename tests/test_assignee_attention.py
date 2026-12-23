@@ -207,15 +207,16 @@ def _report_back() -> str:
 def _fleet_ops() -> str:
     # Completion/handoff guidance now spans several paragraphs. Include its
     # final assignment/deadline paragraph, not only the first Ending it paragraph.
-    return _flat(_span(_text("library/skills/fleet-ops/SKILL.md"), "**The deadline watch.**",
-                       "`complete`, `fail` and `return` leave your open assignments."))
+    return _flat(_span(_text("library/skills/fleet-ops/SKILL.md"), "**Ending it.**",
+                       "Only your manager or an operator moves a"))
 
 
-def _status_table() -> str:
-    """The status table the guide's deadline watch points at: its command reference's §Deadline watch."""
-    text = _text("library/skills/fleet-ops/command-reference.md")
-    assert "\n## Deadline watch\n" in text, "no ## Deadline watch section"
-    start = text.index("\n## Deadline watch\n")
+def _deadline_watch() -> str:
+    """The section the guide sends a bot to when `attention` reads one of the watch's words: its answers page's
+    deadline watch, the status table included."""
+    text = _text("library/skills/fleet-ops/answers.md")
+    assert text.count("\n## Deadline watch: ") == 1, "no ## Deadline watch section"
+    start = text.index("\n## Deadline watch: ")
     end = text.find("\n## ", start + 1)
     return _flat(text[start:end if end != -1 else len(text)])
 
@@ -247,26 +248,27 @@ def test_a_workers_composed_instructions_carry_the_paragraph(fleet_dir):
 
 
 def test_fleet_ops_explains_every_attention_status():
-    section, table = _fleet_ops(), _status_table()
-    assert "is in §Deadline watch" in section              # the guide points at the table
+    guide, section, watch = _flat(_text("library/skills/fleet-ops/SKILL.md")), _fleet_ops(), _deadline_watch()
+    assert "read its section in `.claude/skills/fleet-ops/answers.md` before you act on it" in guide
+    assert "| `attention` reads `overdue`, `orphaned`, `past_due` or `unknown` | The assignment is still open and still yours." in guide
     for cell in ("`not_due`", "`overdue`", "`orphaned` (`respawned_after_dispatch`)", "`past_due` (`progress_grace`)",
                  "`past_due` (`max_age_cap`)", "`unknown`"):
-        assert cell in table, cell
-    assert "on any assignment of yours" in section          # the clock is the bot's, not the assignment's
-    assert "past-deadline assignments dispatched before it" in section     # and only those (the claims above)
-    assert "one dispatched after it waits for a newer report" in section
-    assert "no progress since its dispatch in the last 45 minutes" in table
-    assert "held back by a progress report made since its dispatch and under 45 minutes old" in table
-    assert "`block` is not progress" in section
+        assert cell in watch, cell
+    assert "on any assignment of yours" in watch            # the clock is the bot's, not the assignment's
+    assert "past-deadline assignments dispatched before it" in watch       # and only those (the claims above)
+    assert "one dispatched after it waits for a newer report" in watch
+    assert "no progress since its dispatch in the last 45 minutes" in watch
+    assert "held back by a progress report made since its dispatch and under 45 minutes old" in watch
+    assert "`block` is not progress" in watch
     assert "`assignment complete` closes the whole task, not just your part of it" in section
     assert "`fail` also ends the task; `return` ends only your assignment" in section
-    assert "`complete`, `fail` and `return` leave your open assignments" in section
+    assert "`complete`, `fail` and `return` leave your open assignments" in watch
     assert "Report implementation-ready work with `assignment progress`" in section
     assert "reassigns that same open task to the reviewer" in section
     assert "reassigns the same task to itself, accepts that final assignment" in section
     assert "Only complete once the reviewed outcome is verified" in section
     assert "`assignment reschedule`" in section and "`block --reason`" in section
-    assert "task nudge" not in section and "task nudge" not in table
+    assert "task nudge" not in section and "task nudge" not in watch
 
 
 def test_the_status_skill_points_at_that_explanation():
@@ -389,7 +391,7 @@ def test_the_numbers_the_surfaces_print_are_the_matchers_defaults(capsys):
     doors = load_lib_module("dispatch-overdue")
     assert (doors.DEFAULT_PROGRESS_GRACE_S, doors.DEFAULT_OVERDUE_MAX_AGE_S) == (GRACE_S, CAP_S)
     minutes, hours = f"{GRACE_S // 60} minutes", f"{CAP_S // 3600} hours"
-    assert minutes in _report_back() and minutes in _fleet_ops() and hours in _status_table()
+    assert minutes in _report_back() and minutes in _deadline_watch() and hours in _deadline_watch()
     progress_help = _help(capsys, "assignment", "progress")
     assert minutes in progress_help and hours in progress_help
     assert minutes in BOOT_ORPHANED_HINT
@@ -401,6 +403,6 @@ def test_every_attention_status_the_brief_can_print_is_in_the_skill():
     body = source[source.index("def assignment_attention"):source.index("def overdue_all")]
     statuses = set(re.findall(r'status="(\w+)"', body)) | set(re.findall(r'"status": "(\w+)"', body))
     assert statuses == {"not_due", "past_due", "overdue", "orphaned", "unknown"}, statuses   # the scan sees all five
-    section = _status_table()
+    section = _deadline_watch()
     for status in sorted(statuses):
         assert f"`{status}`" in section, status

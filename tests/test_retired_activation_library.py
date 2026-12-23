@@ -20,11 +20,12 @@ from tests.package_fixtures import source_package
 REPO = Path(__file__).resolve().parent.parent
 LIB = REPO / "library"
 GUARDRAIL = LIB / "guardrails" / "claudlobby-dev-in-projects.md"
-CANARY = LIB / "protocols" / "canary-rollout.md"
+CANARY = LIB / "protocols" / "canary-rollout.md"          # when to open the page, and what holds until then
+CANARY_PAGE = LIB / "skills" / "fleet-ops" / "canary-rollout.md"
 INTEGRATIONS = tuple(LIB / "integrations" / f"{name}.md" for name in (
     "google-analytics", "google-search-console", "meta-ads", "posthog"))
 ADD_BOT = LIB / "skills" / "add-bot" / "SKILL.md"
-FILES = (GUARDRAIL, CANARY, *INTEGRATIONS, ADD_BOT)
+FILES = (GUARDRAIL, CANARY, CANARY_PAGE, *INTEGRATIONS, ADD_BOT)
 
 # The sealed-release route the git runtime retired (#2695): main's parser has
 # neither `config plan` nor `host activate`, and no plan or release to name.
@@ -41,6 +42,11 @@ GUARDS = {
         "`claudlobby --root <data-root> host update apply FULL_COMMIT` from their own shell outside a generated bot session.",
     ),
     CANARY: (
+        "would a bad version of this change hurt more than one running bot at once? Yes → canary. No → ship it.",
+        "read `.claude/skills/fleet-ops/canary-rollout.md`. Until you have read it, the change does not go live.",
+        "Never share a production bot directory or token.",
+    ),
+    CANARY_PAGE: (
         "**Hard gate.** Mandatory for every runtime change, before merge.",
         "**Strong default.** Do it when a bad fleet-wide rollout would hurt the fleet",
         "names its check before merge; the merger posts PASS, FAIL or PENDING once the change is live.",
@@ -93,7 +99,7 @@ def test_every_rule_stays():
 
 
 def test_the_protocol_and_the_skill_say_update_not_activation():
-    assert [p.name for p in (CANARY, ADD_BOT) if re.search(r"activat", p.read_text(), re.I)] == []
+    assert [p.name for p in (CANARY, CANARY_PAGE, ADD_BOT) if re.search(r"activat", p.read_text(), re.I)] == []
 
 
 def test_each_walkthrough_step_names_the_operators_update():
@@ -103,7 +109,7 @@ def test_each_walkthrough_step_names_the_operators_update():
         assert "host update apply" in step, path.name
 
 
-def test_a_bot_composing_the_guardrail_and_the_protocol_is_told_the_update(fleet_dir):
+def test_a_bot_composing_the_guardrail_and_the_protocol_is_told_the_update_and_the_page(fleet_dir):
     install_real_template(fleet_dir)
     shutil.copy(GUARDRAIL, fleet_dir / "library" / "guardrails" / GUARDRAIL.name)
     shutil.copy(CANARY, fleet_dir / "library" / "protocols" / CANARY.name)
@@ -116,6 +122,7 @@ def test_a_bot_composing_the_guardrail_and_the_protocol_is_told_the_update(fleet
                            Paths(root=fleet_dir, fleet_dir=fleet_dir, package=source_package()))
     assert "### Canary Rollout" in md and "### Claudlobby dev work uses projects/ checkout" in md
     assert "host update apply FULL_COMMIT` from their own shell outside a generated bot session." in md
-    assert "with `host update continue` from an external shell" in md
+    assert ".claude/skills/fleet-ops/canary-rollout.md" in md
+    assert "with `host update continue` from an external shell" not in md   # a step of the page
     assert "config plan --release" not in md
     assert "host activate <plan-id>" not in md and "host activate PLAN_ID --install-directory" not in md
