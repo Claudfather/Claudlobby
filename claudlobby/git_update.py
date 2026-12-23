@@ -251,12 +251,11 @@ def _git_command(installation):
     policy = _installation_policy()
     try:
         profile = policy.managed_browser_runtime(installation)
+        if profile is not None:
+            env = policy._managed_environment(profile)
     except policy.InstallationError as exc:
         raise UpdateError(str(exc)) from None
-    command = ["git", *policy._GIT_FLAGS]
-    if profile is not None:
-        env = policy._managed_environment(profile)
-        command = [str(profile.git), *policy._managed_git_flags()]
+    command = ["git", *policy._GIT_FLAGS] if profile is None else [str(profile.git), *policy._managed_git_flags()]
     return [*command, "-C", str(installation.source)], env
 
 
