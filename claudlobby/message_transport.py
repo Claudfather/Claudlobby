@@ -301,11 +301,16 @@ _REFUSALS = {
     b"pane_send: recipient-unreadable; no payload or Enter was sent\n": NOT_IDLE["unknown"],
 }
 
-# The native helper's rc 3 after it typed the payload and kept the Enter back
-# because the pane was, or could not be shown not to be, in a tmux mode (#3301):
-# its stderr line, and what the unknown outcome names. The text may still be in
-# the recipient's box, unsubmitted, so the outcome stays unknown.
+# The native helper's rc 3 after it typed the payload and kept the Enter back:
+# its stderr line, and what the unknown outcome names. Either the end of the
+# payload was never seen in the box (#1236; the key leaves out the start of that
+# line, which holds the session's name), or the pane was, or could not be shown
+# not to be, in a tmux mode (#3301). The text may still be in the recipient's
+# box, unsubmitted, so the outcome stays unknown.
 _UNSUBMITTED = {
+    b" never showed the typed payload, so the Enter was withheld and nothing was submitted; ":
+        "the end of the text was never seen in the recipient's input box, so Enter was not pressed; "
+        "the text may sit there unsent",
     b"pane_send: recipient-copy-mode; payload typed, Enter not pressed\n":
         "recipient pane entered tmux copy mode with a client attached after the payload was typed; "
         "Enter not pressed",
@@ -447,7 +452,7 @@ _repair_look_and_press() {
     if [ "$ok" = 1 ]; then
         match="$verdict"
         if [ "$verdict" = chip ]; then
-            match="chip$(printf '%s\n' "$(pane_input_region "$pane")" | LC_ALL=C grep -oE '\[Pasted text #[0-9]+' | head -1 | LC_ALL=C sed 's/.*#/#/')"
+            match="chip$(_held_box_squeezed "$(_held_box_region "$pane")" | LC_ALL=C sed -nE 's/^[[]Pastedtext(#[0-9]+).*/\1/p')"
         fi
         if [ -n "${5:-}" ] && [ "$match" != "$5" ]; then verdict=changed; ok=0; fi
     fi
