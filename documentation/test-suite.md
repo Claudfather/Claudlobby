@@ -24,14 +24,19 @@ what four of GitHub's checks would find, in under two minutes:
 - *content-check*: addresses, keys and home folders in the added lines. The operator's private list is on GitHub only.
 - *Rollout check*, with `--body FILE` holding the pull request's description.
 - *tests*: every pinned list (below), then the test files you changed and those that name a changed file,
-  cheapest first, for up to 160 seconds of test time shared by four workers.
+  cheapest first, for up to 80 seconds of test time shared by two workers.
 
 It names the changed test files it leaves out, because they are slow or new, with the command that runs them, and it
-says when a test file gains a skip, which GitHub counts. It is no full run, and it can't show what only Linux or only
+says when a test file gains a skip, which GitHub counts. When a test fails, it runs that test on the base branch too
+and says if it fails there, so you know a fault that is not yours. It is no full run, and it can't show what only Linux or only
 a Mac does.
 
 A branch that sits on another unmerged branch adds `--base <that branch>`, and its pull request opens with the same
-base. Opened against `main`, it also shows the lower branch's changelog note, and *Changelog fragment* fails.
+base. Opened against `main`, it also shows the lower branch's changelog note, and *Changelog fragment* fails. Its base
+is set to `main` once the lower branch is merged, before it is merged itself.
+
+**Nothing merges before its own Linux run has passed**, on the exact commit that merges. A fault that reaches `main`
+fails every other branch's run until it is fixed.
 
 **A throwaway or measuring branch never ends in a failed run.** A failed run alerts the person whose account pushed it.
 Such a branch opens no pull request, not even a draft. Its own workflow runs on a push to that branch only, sets

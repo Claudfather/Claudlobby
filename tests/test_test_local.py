@@ -285,6 +285,33 @@ def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys
     assert list(tmp_path.glob("tl-*")) == []
 
 
+@pytest.mark.parametrize("rc, kept, says", [
+    (1, ["tests/test_old.py::test_a"], ["fails on origin/main too: tests/test_old.py::test_a", "the other 1 pass(es) there"]),
+    (0, [], ["the other 2 pass(es) there"]),
+    (4, [], ["did not finish there (exit 4)"]),
+])
+def test_push_says_which_failures_the_base_has_too(tl, branch, tmp_path, capsys, rc, kept, says):
+    branch({"tests/test_old.py": "def test_a(): ...\n"})
+    _git(tl.REPO, "update-ref", "refs/remotes/origin/main", "HEAD")
+    run, ran = tmp_path / "run", []
+    run.mkdir()
+
+    def execute(cmd, cwd, check=False, env=None):
+        if "pytest" in cmd:
+            assert (cwd / "tests/test_old.py").is_file()  # the base's own files are there
+            assert env["PATH"].startswith(str(run / "base/.venv/bin"))
+            ran.append(cmd)
+            _write(cwd, {".pytest_cache/v/cache/lastfailed": json.dumps(dict.fromkeys(kept, True))})
+            return subprocess.CompletedProcess(cmd, rc)
+        return subprocess.run(cmd, cwd=cwd, check=check) if cmd[0] == "bash" else subprocess.CompletedProcess(cmd, 0)
+
+    failed = ["tests/test_new.py::test_b", "tests/test_old.py::test_a", "tests/test_old.py::test_c"]
+    tl.say_what_the_base_fails("main", failed, "uv", run, {"PATH": f"{run / 'export'}/.venv/bin:/bin"}, execute, None)
+    assert ran[0][-2:] == failed[1:]  # a file the base lacks is not asked for
+    out = capsys.readouterr().out
+    assert all(line in out for line in says), out
+
+
 @pytest.mark.parametrize("stop", ["INT", "TERM"])
 def test_a_stopped_pins_run_leaves_no_files_and_no_process(tmp_path, stop):
     """Stops the command while a setup step's own child is still writing files. `uv` is a

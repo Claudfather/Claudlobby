@@ -19,7 +19,8 @@ the shared temp root, bounded by tests/conftest.py (#3102). CI runs the full sui
 --push is the check to run before every push. It finds in under two minutes most of what
 GitHub would refuse: a missing or misnamed changelog note, an address or key in the added
 lines, a list or count to refresh (every `pin` test) and a broken quick test of a changed
-file. Commit first: the first two read the last commit. For a branch that sits on another
+file. When a test fails, it runs that test on the base branch too, and says if it fails there.
+Commit first: the first two read the last commit. For a branch that sits on another
 unmerged branch, name that one with --base, and open the pull request with the same base.
 --body FILE also checks a pull request's description. Tests it leaves out are named or
 counted, never passed over in silence.
@@ -105,8 +106,8 @@ def pinned_test_files():
 
 
 # --push: how many seconds of tests, by the times in .test_durations, it adds to the pinned
-# ones. Four at a time, so they take about a quarter of that.
-PUSH_SECONDS = 160
+# ones. Two at a time, so they take about half of that.
+PUSH_SECONDS = 80
 SKIP = re.compile(r"^\+.*\b(?:mark\.skip(?:if)?|pytest\.skip|importorskip)\(")
 
 
@@ -203,6 +204,56 @@ def quick_test_files(base):
         else:
             more += 1
     return fits, slow, more
+
+
+def _prepare(uv, export, execute, env):
+    """Make an exported tree ready to test: indexed, installed in its own venv, resources built."""
+    for cmd in (
+        ("git", "init", "--quiet"),
+        ("git", "add", "--all"),
+        (uv, "venv", "--quiet", "--python", "3.11", ".venv"),
+        (uv, "pip", "install", "--quiet", "--python", ".venv/bin/python", "-e", ".[dev]"),
+        (".venv/bin/python", "tests/prepare_resources.py", "--disposable-checkout", str(export)),
+    ):
+        execute(cmd, cwd=export, check=True, env=env)
+
+
+def failed_tests(export):
+    """The node ids pytest kept as failed in this export; a file that could not be read has its name alone."""
+    try:
+        return sorted(json.loads((export / ".pytest_cache/v/cache/lastfailed").read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return []
+
+
+def say_what_the_base_fails(base, failed, uv, run, env, execute, build_env):
+    """Run the failed tests on origin/BASE and say which fail there too: those are not this branch's doing."""
+    there = [node for node in failed if subprocess.run(
+        ["git", "-C", str(REPO), "cat-file", "-e", f"origin/{base}:{node.split('::')[0]}"], stderr=subprocess.DEVNULL
+    ).returncode == 0]
+    if not there or len(there) > 20:
+        return
+    print(f"test-local: running {len(there)} failed test(s) on origin/{base} too", flush=True)
+    export = run / "base"
+    export.mkdir()
+    try:
+        execute(["bash", "-c", 'set -o pipefail; git -C "$1" archive "$2" | tar -x', "_", str(REPO), f"origin/{base}"],
+                cwd=export, check=True, env=build_env)
+        _prepare(uv, export, execute, build_env)
+    except subprocess.CalledProcessError:
+        print(f"  origin/{base} could not be prepared, so nothing is known about it.")
+        return
+    env = dict(env, PATH=env["PATH"].replace(str(run / "export"), str(export)))
+    rc = execute([".venv/bin/python", "-m", "pytest", "-q", "--tb=no", "--no-header", "-r", "N", *there],
+                 cwd=export, env=env).returncode
+    if rc not in (0, 1):  # 4: a test that origin/BASE does not have stops them all
+        print(f"  they did not finish there (exit {rc}), so nothing is known about origin/{base}.")
+        return
+    both = failed_tests(export)
+    for node in both:
+        print(f"  fails on origin/{base} too: {node}")
+    if len(both) < len(there):
+        print(f"  the other {len(there) - len(both)} pass(es) there: this branch breaks them.")
 
 
 def push_text(base, body):
@@ -309,14 +360,7 @@ def main(argv):
             execute, step_env = _run_whole_group, dict(os.environ, TMPDIR=str(run / "scratch" / "tmp"))
         export = export_working_tree(REPO, run / "export")
 
-        def step(*cmd):
-            execute(cmd, cwd=export, check=True, env=step_env)
-
-        step("git", "init", "--quiet")
-        step("git", "add", "--all")
-        step(uv, "venv", "--quiet", "--python", "3.11", ".venv")
-        step(uv, "pip", "install", "--quiet", "--python", ".venv/bin/python", "-e", ".[dev]")
-        step(".venv/bin/python", "tests/prepare_resources.py", "--disposable-checkout", str(export))
+        _prepare(uv, export, execute, step_env)
         env = dict(
             os.environ,
             PLANE_EMIT_DISABLED="1",
@@ -341,7 +385,7 @@ def main(argv):
                 return rc
             if quick:
                 quick_rc = execute(
-                    [".venv/bin/python", "-m", "pytest", "-q", "-n", "4", "--no-header", "-rfE",
+                    [".venv/bin/python", "-m", "pytest", "-q", "-n", "2", "--no-header", "-rfE",
                      "-m", "not pin and not quarantine and not harness", *quick], cwd=export, env=env,
                 ).returncode
                 rc = max(rc, 0 if quick_rc == 5 else quick_rc)  # 5: every test there is a pin
@@ -351,6 +395,9 @@ def main(argv):
                       f"python3 bin/test-local.py {' '.join(slow)}")
             if more:
                 print(f"  {more} slower test file(s) that name a changed file were not run.")
+            failed = failed_tests(export)
+            if rc == 1 and failed:
+                say_what_the_base_fails(asked.base, failed, uv, run, env, execute, step_env)
             if rc == 0 and not text_holds:
                 rc = 1
             print("test-local: " + ("nothing found. Push it." if rc == 0 else "not ready to push: see above."))
