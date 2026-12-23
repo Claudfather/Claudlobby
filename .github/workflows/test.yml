@@ -118,8 +118,9 @@ jobs:
     # A hung push would hold up main's next run for GitHub's six hours. The Linux
     # 3.10 suite took 27 to 30 minutes in four shards on 2026-12-23. The rest is for
     # a slow runner. The nightly's one process was cut off at 180 minutes on
-    # 2026-12-23 with 88% of the tests done, so it needs about 250. Nothing waits
-    # for it, and GitHub itself ends a job at 360.
+    # 2026-12-23 with 88% of the tests done, so it needs about 250. No push or
+    # pull request waits for it, only the nightly's own report. GitHub itself ends
+    # a job at 360.
     timeout-minutes: ${{ github.event_name == 'push' && 60 || 350 }}
     strategy:
       fail-fast: false
