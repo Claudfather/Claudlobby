@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import signal
 import shutil
 import subprocess
@@ -916,6 +917,7 @@ def _in_a_terminal(folder: Path, base: str, name: str, script: list[tuple], open
         for prompt, answer in [*script, (None, None)]:
             waited = shown.count(prompt.encode()) if prompt else 0
             while prompt is None or shown.count(prompt.encode()) == waited:
+                assert select.select([mine], [], [], 60)[0], f"nothing for a minute, waiting for {prompt!r}: {shown!r}"
                 try:
                     more = os.read(mine, 4096)
                 except OSError:  # Linux's word for a terminal whose program is gone
