@@ -248,12 +248,14 @@ def _wanted(terminal, bots: list[str]) -> list[str]:
 
 def _stands(change, bot: str) -> str:
     """How ``bot`` was seen to run, and what its files give it at a start."""
-    from ..connector_changes import ANOTHER, NEW, NONE, OLD, OWN, STOPPED, UNSEEN
+    from ..connector_changes import ANOTHER, NEW, NONE, OLD, OWN, SETTINGS, STOPPED, UNSEEN
+    from ..env_tiers import IN_FLEET_YAML
 
     what, has, own, blank = change.what, change.saw(bot).has, change.own.get(bot), change.blank.get(bot)
     gets = f"the value of its own in {own}" if own else f"no {what}" if blank else f"the new {what}"
     line = f"  {bot} {'was restarted and ' if change.is_back(bot) else ''}" + {
-        NEW: f"runs with the new {what}", OLD: f"runs with the old {what}", OWN: f"runs with {gets}",
+        NEW: f"runs with the new {what}", OLD: f"runs with the old {what}",
+        OWN: f"gets {gets}, which wins over what its session has" if change.source.get(bot) == SETTINGS else f"runs with {gets}",
         ANOTHER: f"runs with another {what}", NONE: f"runs without {change.name}",
         STOPPED: f"is not running, and when it starts it reads {gets}",
         UNSEEN: "could not be looked at, so what it runs with is not known"}[has]
@@ -264,13 +266,16 @@ def _stands(change, bot: str) -> str:
         line += f". It reads {gets} when it is restarted{'.' if blank else again}"
     elif change.late(bot) and has != UNSEEN:
         line += f", so something in the files it starts from wins over {own or blank or change.path}."
-    elif has in (UNSEEN, ANOTHER):
+    elif has == OLD and own and (change.is_back(bot) or bot in change.own_values):  # its own line gives the old one
+        line += f", which is {gets}."
+    elif has in (UNSEEN, ANOTHER) or has == OLD and own:
         line += f". It reads {gets} when it starts."
     else:
-        line += f", which is {gets}." if own and has == OLD else "."
+        line += "."
     if blank:
-        line += (f"\n    The line for {change.name} in {blank} is empty, and hides the one saved here. Delete that line, "
-                 f"then {'start it.' if has == STOPPED else 'restart it' + again}")
+        apply = " and apply that with `claudlobby host update apply`" if change.source.get(bot) in IN_FLEET_YAML else ""
+        line += (f"\n    The line for {change.name} in {blank} is empty, and hides the one saved here. Delete that line"
+                 f"{apply}, then {'start it.' if has == STOPPED else 'restart it' + again}")
     if failed := change.restarted.get(bot):
         line += f"\n    Its restart reported: {failed.rstrip('.')}."
     return line
@@ -283,6 +288,7 @@ def _after(change) -> tuple[list[str], list[dict]]:
     first = (f"{change.name} already had this value for {change.fleet}, in {change.path}, so nothing was saved." if change.kept
              else f"{change.name} is saved for {change.fleet}, in {change.path}.")
     lines, rows, keep, unused = [first, *change.gaps], [], change.keep, change.unused_in
+    not_seen = change.unused_not_seen
     for bot in change.users:
         has = change.saw(bot).has
         lines.append(_stands(change, bot))
@@ -297,7 +303,9 @@ def _after(change) -> tuple[list[str], list[dict]]:
         lines.append("No bot that uses it still runs with the old key, and no file they start from has it. You can delete it at "
                      "its provider, unless something else uses it." + (
                          f" {_names(unused)} still {_s(unused, 'has', 'have')} it too, until {_s(unused, 'its', 'their')} next "
-                         f"start, though nothing in {_s(unused, 'its', 'their')} setup uses it." if unused else ""))
+                         f"start, though nothing {_s(unused, 'it declares', 'they declare')} uses it." if unused else "")
+                     + (f" What {_names(not_seen)} {_s(not_seen, 'runs', 'run')} with could not be seen." if not_seen
+                        else ""))
     return lines, rows
 
 
@@ -389,6 +397,7 @@ def _ask_and_save(terminal, change) -> CommandOutput:
             data["saved"], change.seen = not change.kept, {}  # a look that was not finished has seen nothing
         lines, data["bots"] = _after(change)
         data["keep_the_old_one"], data["unused_old_one_in"] = change.keep, change.unused_in
+        data["unused_not_seen"] = change.unused_not_seen
     data["gaps"] = change.gaps
     return CommandOutput(data, lines=tuple(lines))
 

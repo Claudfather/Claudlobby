@@ -7,9 +7,9 @@ be saved.
 
 After that it looks at the key each running bot really has, offers to restart those without the new one,
 and restarts only those you name. It ends with what each bot runs with. It says that you can delete the old
-key at its provider only when no bot that uses it still has it, under any name, and no file they start from
-does. Otherwise it says to keep the old key, and names each bot and file that is a reason to. A bot that has
-the old key and does not use it is named too, but keeps nothing back. Run the command again with the same
+key at its provider only when no bot that uses it still has it, under a name it uses, and no file they start
+from has it. Otherwise it says to keep the old key, and names each bot that is a reason to, and each file with the
+number of the line. A bot that has the old key and does not use it is named too, but keeps nothing back. Run the command again with the same
 value to see what each bot runs with once more: it then saves nothing.
 
 A bot's tools count now: a key that a tool lists under `env:` in its `tool.yaml` is one the bot needs, so

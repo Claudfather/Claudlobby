@@ -38,7 +38,11 @@ _UNAVAILABLE = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
 _LIVE = {"ready": "up", "absent": "down", "unknown": "sampling"}
 
 
-def _adapter(package, deadline):
+#: What one question for a session's process may take, whatever the look before it took.
+_PROCESS_S = 5.0
+
+
+def _adapter(package, deadline, gui=None):
     # The adapter's runner owns the entire process group on timeout. Its
     # selected-GUI form also reuses this runner, including the same deadline.
     def run(command, *, timeout, **kwargs):
@@ -58,7 +62,7 @@ def _adapter(package, deadline):
                 return Adapter._run(command, timeout=min(remaining, timeout), **kwargs)
         return Adapter._run(command, timeout=min(remaining, timeout), **kwargs)
 
-    return Adapter(package, runner=run)
+    return Adapter(package, runner=run, _selected_gui_uid=gui)
 
 
 class _InventoryStart:
@@ -183,9 +187,10 @@ def _sessions(directory, targets, deadline, pool):
 
 def _process(binding) -> int | None:
     """The process in the bot's session now, 0 or None when that is not known (``session_process``)."""
-    spec = binding.spec
+    spec, native = binding.spec, binding.adapter
+    adapter = _adapter(native.package, monotonic() + _PROCESS_S, native._selected_gui_uid)
     try:
-        return binding.adapter.session_process(spec.bot_dir, spec.label, spec.environment["TMUX_TMPDIR"])
+        return adapter.session_process(spec.bot_dir, spec.label, spec.environment["TMUX_TMPDIR"])
     except _UNAVAILABLE:
         return 0
 

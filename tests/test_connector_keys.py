@@ -124,7 +124,7 @@ def test_when_every_bot_restarted_the_old_key_can_go(set_key, crew):
     assert status == 0 and crew.restarts == ["tester", "writer"]
     assert out.splitlines()[-1] == (
         "No bot that uses it still runs with the old key, and no file they start from has it. You can delete it at its "
-        "provider, unless something else uses it. lead still has it too, until its next start, though nothing in its setup "
+        "provider, unless something else uses it. lead still has it too, until its next start, though nothing it declares "
         "uses it.")
     assert "bot restart" not in out
 
@@ -276,7 +276,7 @@ def test_a_bot_with_its_own_value_is_named_and_not_restarted_or_tested(crew, set
     assert {seen.headers["authorization"] for seen in fake.seen} == {NEW_KEY}
     # Its own value is the one being replaced, so the old key is still in use, and that file has it.
     assert _line(out, "tester") == f"  tester runs with the old key, which is the value of its own in {own}."
-    assert out.endswith(f"Keep the old key valid at its provider:\n  - tester runs with it.\n  - {own} has it, as {KEY}, so "
+    assert out.endswith(f"Keep the old key valid at its provider:\n  - tester runs with it.\n  - {own} has it, in line 1, so "
                         "replace or delete it there first.\n")
 
 
@@ -337,7 +337,7 @@ def test_an_old_key_written_in_a_form_that_only_a_shell_reads_is_known_from_the_
     crew.started("writer")
     out = set_key(NEW_KEY, "yes", "yes")[1]
     assert (CAN_GO in out) == (elsewhere is None)
-    assert (f"{crew.level} has it, as {elsewhere}" in out) == bool(elsewhere)
+    assert (f"{crew.level} has it, in line 1," in out) == bool(elsewhere)
 
 
 def test_an_old_key_under_a_second_name_is_found_in_this_team_and_in_another(crew, set_key):
@@ -350,7 +350,7 @@ def test_an_old_key_under_a_second_name_is_found_in_this_team_and_in_another(cre
     crew.started("dan", team="others")
     out = set_key(NEW_KEY, "yes", "yes")[1]
     assert "- lead runs with it, as SECOND." in out and "- dan of others runs with it, as THIRD." in out and CAN_GO not in out
-    assert f"- {conf} has it, as THIRD, so replace or delete it first in the fleet's own files" in out
+    assert f"- {conf} has it, in line 1, so replace or delete it first in the fleet's own files" in out
     crew.sessions["others", "dan"] = "absent"
     crew.process.pop(("others", "dan"))
     crew.level.write_text(BEFORE)
@@ -358,47 +358,97 @@ def test_an_old_key_under_a_second_name_is_found_in_this_team_and_in_another(cre
     assert "dan of others" not in out and f"- {conf} has it" in out and CAN_GO not in out
 
 
-def test_a_bot_that_does_not_use_the_key_has_it_too_and_is_told_but_not_offered_a_restart(crew, set_key):
+@pytest.mark.parametrize("seen", [True, False])
+def test_a_bot_that_does_not_use_the_key_has_it_too_and_is_told_but_not_offered_a_restart(crew, set_key, seen):
     """The whole team's file is in every session, and only the bots that a change affects restart."""
+    if not seen:
+        crew.unseen("lead")
     status, out, shown = set_key(NEW_KEY, "yes", "yes", as_json=True)
     assert status == 0 and crew.restarts == ["tester", "writer"] and "lead" not in shown
     data = json.loads(out)["data"]
-    assert (data["keep_the_old_one"], data["unused_old_one_in"]) == ([], ["lead"])
+    assert (data["keep_the_old_one"], data["unused_old_one_in"], data["unused_not_seen"]) == (
+        ([], ["lead"], []) if seen else ([], [], ["lead"]))
     assert [row["bot"] for row in data["bots"]] == ["tester", "writer"]
 
 
 @pytest.mark.parametrize("where, value", [("env", "lin-made-up-third-key"), ("secret_files", "secrets/linear"), ("env", "")])
-def test_what_a_bots_conf_gives_wins_over_every_env_file(crew, set_key, where, value):
-    """It is read last, so that bot keeps it, whatever is saved here or in the bot's own .env."""
-    folder = crew.paths.bot_runtime("tester")
+def test_what_fleet_yaml_gives_a_bot_wins_over_every_env_file(crew, set_key, where, value):
+    """`bot.conf` has it and is read last, so that bot keeps it, whatever is saved here or in the bot's own .env."""
+    folder, place = crew.paths.bot_runtime("tester"), f"in the {where}: of tester in {crew.paths.fleet_yaml}"
     setattr(crew.fleet.bots["tester"], where, {KEY: value})
     (folder / ".env").write_text(key_line(KEY, OLD_KEY) + "\n")
-    (folder / "bot.conf").write_text(f"export {KEY}='{value}'\n")
+    gives = crew.paths.fleet_config_dir / value if where == "secret_files" else value
+    (folder / "bot.conf").write_text(f"export {KEY}='{gives}'\n")
     crew.started("tester")
     out, shown = set_key(NEW_KEY, "yes", "yes")[1:]
-    assert crew.restarts == ["writer"] and "Used by    writer" in shown and f"{folder / 'bot.conf'}" in shown
-    assert f"in {folder / 'bot.conf'}" in _line(out, "tester") if value else f"runs without {KEY}." in _line(out, "tester")
-    assert f"{folder / '.env'} has it, as {KEY}" in out  # which is of no use to it, and still holds the old key
+    assert crew.restarts == ["writer"] and "Used by    writer" in shown and place in shown
+    if value:
+        assert _line(out, "tester") == f"  tester runs with the value of its own {place}."
+    else:
+        assert f"runs without {KEY}." in _line(out, "tester")
+        assert f"{place} is empty" in out and "Delete that line and apply that with `claudlobby host update apply`, then" in out
+    assert f"{folder / '.env'} has it, in line 1," in out  # which is of no use to it, and still holds the old key
 
 
-@pytest.mark.parametrize("folders_file", ["stays", "cannot be read", "is gone"])
-def test_a_telegram_token_in_the_channels_own_folder_is_the_old_key(crew, set_key, fake, folders_file):  # noqa: F811
-    """The channel reads that folder while the bot's own variable is unset."""
+@pytest.mark.parametrize("name", [".claude/settings.local.json", "the account's settings"])
+def test_a_value_in_claudes_settings_wins_over_the_session(crew, set_key, name):
+    """So nobody can say which key that bot's connectors get by its session, and it keeps the one there."""
+    crew.fleet.accounts = {"default": str(crew.home / ".claude"), "testers": str(crew.home / "testers")}
+    crew.fleet.bots["tester"].account = "testers"
+    path = crew.home / "testers/settings.json" if "account" in name else crew.paths.bot_runtime("tester") / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"env": {KEY: "lin-made-up-third-key"}}))
+    out, shown = set_key(NEW_KEY, "yes", "yes")[1:]
+    assert f"Unchanged  tester keeps a value of its own, in {path}" in shown and "Used by    writer" in shown
+    assert crew.restarts == ["tester", "writer"]  # it had the old key in its session
+    assert _line(out, "tester") == ("  tester was restarted and gets the value of its own in "
+                                    f"{path}, which wins over what its session has.")
+    assert CAN_GO in out and "lin-made-up-third-key" not in out + shown
+
+
+def _telegram_writer(crew, fake) -> Path:  # noqa: F811
+    """``writer`` is a Telegram bot with no token by the name that is changed: its channel's folder has the token."""
     fake.on("GET", r"/tg/bot.+/getMe", 200, {"ok": True, "result": {"username": "writer"}})
     crew.fleet.bots["writer"] = bot("writer", telegram=True, handle="writer", token_env="WRITER_TG")
     crew.needs["writer"] = [decl("WRITER_TG", "telegram")]
     path = crew.home / ".claude/channels/telegram-writer/.env"
     path.parent.mkdir(parents=True)
     path.write_text("TELEGRAM_BOT_TOKEN=made-up-old-token\n")
+    crew.started("writer")
+    return path
+
+
+@pytest.mark.parametrize("folders_file", ["stays", "cannot be read", "is gone"])
+def test_a_telegram_token_in_the_channels_own_folder_is_the_old_key(crew, set_key, fake, folders_file):  # noqa: F811
+    """The channel reads that folder while the bot's own variable is unset."""
+    path = _telegram_writer(crew, fake)
     if folders_file == "cannot be read":
         path.write_bytes(b"TELEGRAM_BOT_TOKEN=\xff\n")
-    crew.started("writer")
     out = set_key("made-up-new-token", "yes", lambda: folders_file == "is gone" and path.unlink() or "yes", words=("WRITER_TG",))[1]
     assert _line(out, "writer") == "  writer was restarted and runs with the new key."
     assert out.splitlines()[-1].startswith({
-        "stays": f"Keep the old key valid at its provider: {path} has it, as TELEGRAM_BOT_TOKEN, so replace or delete it there",
+        "stays": f"Keep the old key valid at its provider: {path} has it, in line 1, so replace or delete it there",
         "cannot be read": f"Keep the old key valid at its provider: what it was cannot be told from {path}",
         "is gone": "No bot that uses it still runs with the old key"}[folders_file])
+
+
+def test_a_telegram_bot_that_runs_on_with_its_channel_folders_token_keeps_that_valid(crew, set_key, fake):  # noqa: F811
+    """Its session has no token, and its channel read the folder when it began, so the file can be gone by now."""
+    path = _telegram_writer(crew, fake)
+    out = set_key("made-up-new-token", "yes", lambda: path.unlink() or "", words=("WRITER_TG",))[1]
+    assert crew.restarts == [] and "runs without WRITER_TG" in _line(out, "writer")
+    assert out.splitlines()[-1] == ("Keep the old key valid at its provider: what writer's Telegram channel runs with is not in "
+                                    "its session, and it read its token when it started.")
+
+
+def test_a_telegram_token_counts_under_the_channels_name_and_cannot_be_saved_under_it(crew, set_key, fake):  # noqa: F811
+    _telegram_writer(crew, fake)
+    crew.started("writer", TELEGRAM_BOT_TOKEN="made-up-old-token")
+    out = set_key("made-up-new-token", "yes", "", words=("WRITER_TG",))[1]
+    assert "- writer runs with it, as TELEGRAM_BOT_TOKEN." in out
+    before = crew.level.read_text()
+    status, out, shown = set_key(words=("TELEGRAM_BOT_TOKEN",))
+    assert status == 3 and "WRITER_TG" in out and "New value" not in shown and crew.level.read_text() == before
 
 
 @pytest.mark.parametrize("name", [".mcp.json", ".claude/settings.local.json", "the account's settings"])
@@ -408,7 +458,7 @@ def test_a_connectors_own_value_is_found_in_the_file_that_gives_it(crew, set_key
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"env": {"SECOND": OLD_KEY}}, indent=2))
     out = set_key(NEW_KEY, "yes", "yes")[1]
-    assert f"Keep the old key valid at its provider: {path} has it, as SECOND" in out.splitlines()[-1]
+    assert f"Keep the old key valid at its provider: {path} has it, in line 3," in out.splitlines()[-1]
 
 
 def test_an_old_key_the_whole_computer_has_is_not_let_go(crew, set_key):
@@ -417,7 +467,7 @@ def test_an_old_key_the_whole_computer_has_is_not_let_go(crew, set_key):
     crew.level.write_text("")
     _status, out, shown = set_key(NEW_KEY, "yes", "yes")
     assert re.search(r"Hides .*host level", shown) and OLD_KEY[-4:] not in out
-    assert f"Keep the old key valid at its provider: {crew.home / '.env'} has it, as {KEY}" in out.splitlines()[-1]
+    assert f"Keep the old key valid at its provider: {crew.home / '.env'} has it, in line 1," in out.splitlines()[-1]
     # Another key there is not the old one, and says nothing about it.
     (crew.home / ".env").write_text(key_line(KEY, "lin-made-up-host-key") + "\n")
     crew.level.write_text(BEFORE)
@@ -883,10 +933,45 @@ def test_only_the_terminal_shows_the_last_four_characters(crew, set_key):
     assert "7q9z" not in set_key("short7q9z", "")[2]
 
 
-def test_the_key_is_nowhere_but_in_its_file(tmp_path, crew, fake):  # noqa: F811
+@pytest.mark.parametrize("as_json", [False, True])
+def test_no_text_of_a_file_that_has_the_old_key_is_shown(crew, set_key, as_json):
+    """Each kind of file a bot starts from has it, on a line of another form. The end names each file and line."""
+    old = "QWxhMADEb3BlUPsesOLDamZQ=="  # what stands before = looks like a variable's name
+    lead, secret = crew.paths.bot_runtime("lead"), crew.paths.fleet_config_dir / "secrets/linear"
+    crew.fleet.bots["lead"].secret_files = {"HUSHFILE": "secrets/linear"}
+    files = {crew.level: f"HUSHNAME=hushword\nHUSHLINK={old}  # hushword\n{key_line(KEY, old)}\n",
+             crew.root / ".env": f'\nHUSHNAME="{old}"\n', lead / ".env": f"HUSHNAME=hushword\n{old}\n",
+             lead / "bot.conf": f"TMUX_SOCKET=t-lead\nexport HUSHNAME='{old}'\n",
+             lead / ".mcp.json": json.dumps({"mcpServers": {"hushword": {"args": ["--hushword", old]}}}, indent=2),
+             lead / ".claude/settings.local.json": json.dumps({"env": {"HUSHNAME": old}}, indent=2),
+             secret: f"\n{old}\n"}
+    for path, text in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    for name in crew.needs:
+        crew.started(name)
+    status, out, shown = set_key(NEW_KEY, "yes", "yes", as_json=as_json)
+    said = out + shown
+    assert status == 0 and "has it, in line" in out
+    for path, text in files.items():
+        lines = [at for at, line in enumerate(text.splitlines(), 1) if old in line and line != key_line(KEY, old)]
+        assert f"{path} has it, in line {lines[0]}, so" in out
+    for hidden in (old, NEW_KEY, "HUSHNAME", "HUSHLINK", "hushword"):
+        assert not [hidden[at:at + 6] for at in range(len(hidden) - 5) if hidden[at:at + 6] in said]
+    # Nor in what is said of a line that cannot be replaced.
+    crew.level.write_text(f"HUSHNAME=hushword\n{KEY}=$(echo {old})\n")
+    status, out, shown = set_key(as_json=as_json)
+    assert status == 4 and "line 2" in out
+    assert not [old[at:at + 6] for at in range(len(old) - 5) if old[at:at + 6] in out + shown] and "hushword" not in out + shown
+
+
+def test_neither_key_is_anywhere_but_in_its_file(tmp_path, crew, fake):  # noqa: F811
     """The command in a process and a terminal of its own, with every process listed while its provider
-    is being asked: the key is in no terminal output, process, record, log or other file."""
-    key, listed = f"lin-made-up-{uuid4().hex}", []  # its own, so no other process here can hold it
+    is being asked: no key is in any terminal output, process, record, log or other file."""
+    key, old, listed = f"lin-made-up-{uuid4().hex}", f"lin-made-up-{uuid4().hex}", []  # its own: no other process has them
+    crew.level.write_text(BEFORE.replace(OLD_KEY, old))
+    kept = crew.paths.bot_runtime("lead") / ".mcp.json"
+    kept.write_text(json.dumps([old]))
 
     def viewer(req):
         found = subprocess.run(["ps", "-Awwo", "pid,command"], capture_output=True, text=True, timeout=60)
@@ -901,10 +986,10 @@ def test_the_key_is_nowhere_but_in_its_file(tmp_path, crew, fake):  # noqa: F811
     assert read(crew.level)[KEY] == key and f"ending in {key[-4:]}" in shown
     assert json.loads((tmp_path / "crew.json").read_text())["restarts"] == ["writer"]
     assert len(listed) == 1 and "connector keys set" in listed[0]
-    assert key not in shown
-    assert [line.split()[0] for line in listed[0].splitlines() if key in line] == []
-    holds = [path for path in tmp_path.rglob("*") if path.is_file() and key.encode() in path.read_bytes()]
-    assert holds == [crew.level]
+    assert key not in shown and old not in shown and f"{kept} has it, in line 1," in shown
+    assert [line.split()[0] for line in listed[0].splitlines() if key in line or old in line] == []
+    for one, file in ((key, crew.level), (old, kept)):
+        assert [path for path in tmp_path.rglob("*") if path.is_file() and one.encode() in path.read_bytes()] == [file]
 
 
 def _typed_while_asked(fake, text: str) -> list[int]:  # noqa: F811

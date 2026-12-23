@@ -10,20 +10,24 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Barrier
 import time
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import pytest
 
-from claudlobby import dotenv, session_environment
+from claudlobby import connector_changes, dotenv, session_environment
 from claudlobby.commands import connector_keys
-from claudlobby.connector_changes import (ANOTHER, NEW, NONE, OLD, OWN, STOPPED, UNSEEN, KeyChange, Seen, _names_a_key, _told,
-                                          what_it_has, written_in)
+from claudlobby.connector_changes import (ANOTHER, NEW, NONE, OLD, OWN, SETTINGS, STOPPED, UNSEEN, KeyChange, Seen,
+                                          _names_a_key, _processes, _told, start_files, what_it_has, written_in)
 from claudlobby.env_tiers import Resolution
 from claudlobby.key_checks import FleetCheck, KeyResult
 from claudlobby.supervision_inventory import Adapter
 
 KEY, OLD_KEY, NEW_KEY = "MADE_UP_KEY", "made-up-old-key-0001", "made-up-new-key-7q9z"
+#: Old keys in the other forms a provider gives them. What stands before ``=`` or ``:`` looks like a variable's name.
+FORMS = ("QWxhMADEb3BlUPsesOLDamZQ==", "madeupid7031:9secretOld5512", "madeUpOldKey4471Zx", "x9/made+up=old:key%22")
 FLEET_FILE = Path("/home/example/fleet/.env")
 ADAS_FILE = Path("/home/example/fleet/runtime/bots/ada/.env")
 
@@ -167,6 +171,12 @@ def test_what_a_session_has_of_a_key(variables, has, old_in):
     assert what_it_has({"PATH": "/bin", **variables}, KEY, NEW_KEY, {OLD_KEY}, True) == Seen(has, old_in)
 
 
+@pytest.mark.parametrize("old", FORMS)
+def test_a_key_of_any_form_is_found_in_an_address_too_where_it_is_percent_encoded(old):
+    variables = {KEY: old, "URL": f"https://me:{quote(old, safe='')}@example.com/", "PATH": "/bin"}
+    assert what_it_has(variables, KEY, NEW_KEY, {old}, True) == Seen(OLD, (KEY, "URL"))
+
+
 @pytest.mark.parametrize("has, own, says", [
     ("made-up-third-key", "made-up-third-key", OWN), ("made-up-third-key", "made-up-fourth-key", ANOTHER),
     (OLD_KEY, OLD_KEY, OLD), (NEW_KEY, NEW_KEY, NEW), ("made-up-third-key", None, ANOTHER)])
@@ -175,8 +185,8 @@ def test_a_value_is_called_the_bots_own_only_when_it_is_what_its_file_says(has, 
 
 
 def test_a_short_key_is_found_whole_and_a_value_that_is_no_key_under_its_own_name_only():
-    variables = {KEY: "x", "SECOND": "ab12", "OTHER": "tab12c", "LEVEL": "1"}
-    assert what_it_has(variables, KEY, NEW_KEY, {"ab12"}, True).old_in == ("SECOND",)
+    variables = {KEY: "x", "SECOND": "ab12", "OTHER": "tab12c", "PORTS": "1:ab12", "LEVEL": "1", "URL": "db://me:ab12@host/"}
+    assert what_it_has(variables, KEY, NEW_KEY, {"ab12"}, True).old_in == ("SECOND", "URL")
     assert what_it_has(variables, KEY, "2", {"1"}, False) == Seen(ANOTHER)
     assert what_it_has({KEY: "1", "LEVEL": "1"}, KEY, "2", {"1"}, False) == Seen(OLD, (KEY,))
 
@@ -184,36 +194,79 @@ def test_a_short_key_is_found_whole_and_a_value_that_is_no_key_under_its_own_nam
 # --- where an old key is written -----------------------------------------------
 
 
-@pytest.mark.parametrize("text, variables", [
-    (f"{KEY}={OLD_KEY}\n", [KEY]),
-    (f"  export SECOND='{OLD_KEY}'  # mine\n", ["SECOND"]),
-    ("SECOND=made-up-'old-key'-0001\n", ["SECOND"]),
-    ("SECOND=made\\-up-old-key\\\n-0001\n", ["SECOND"]),
-    (f'export URL="https://me:{OLD_KEY}@example.com/"\n', ["URL"]),
-    (f'{{\n  "env": {{\n    "SECOND": "{OLD_KEY}",\n    "THIRD": "x"\n  }}\n}}\n', ["SECOND"]),
-    (f'{{"env": {{"SECOND": "{OLD_KEY}", "THIRD": "x"}}}}', [None]),
-    (f"if true; then export SECOND={OLD_KEY}; fi\n", [None]),
-    (f"A={OLD_KEY}\nB={OLD_KEY}\n", ["A", "B"]),
-    (f"#{KEY}={OLD_KEY}\n  # was {OLD_KEY}\n", []),  # a comment gives it to nobody
+@pytest.mark.parametrize("text, lines", [
+    (f"{KEY}={OLD_KEY}\n", [1]),
+    (f"A=1\n\n  export SECOND='{OLD_KEY}'  # mine\n", [3]),
+    ("SECOND=made-up-'old-key'-0001\n", [1]),
+    ("A=1\nSECOND=made\\-up-old-key\\\n-0001\nB=1\n", [2]),     # carried on to the next line
+    (f"run \\\n  --key={OLD_KEY}\n", [2]),                       # it is whole in the second
+    (f'export URL="https://me:{OLD_KEY}@example.com/"\n', [1]),
+    (f"if true; then export SECOND={OLD_KEY}; fi\n", [1]),
+    (f"A={OLD_KEY}\nB={OLD_KEY}\n", [1, 2]),
+    (f"#{KEY}={OLD_KEY}\n  # was {OLD_KEY} \\\n", []),            # a comment gives it to nobody
+    (f"# mine \\\n{KEY}={OLD_KEY}\n", [2]),                      # and no backslash carries one on
     (f"{KEY}={NEW_KEY}\nSECOND=$OTHER\n", []),
 ])
-def test_an_old_key_is_found_as_text_and_its_variable_is_named(tmp_path, text, variables):
+def test_an_old_key_is_found_as_text_in_its_line(tmp_path, text, lines):
     path = tmp_path / "a file"
     path.write_text(text)
-    assert written_in([path], {OLD_KEY}, True) == ([(path, one) for one in variables], [])
+    assert written_in([path], {OLD_KEY}, True) == ([(path, line) for line in lines], [])
+
+
+def _shows(text: str, *secrets: str) -> list[str]:
+    """The parts of ``secrets`` that ``text`` has, six characters each, and so from any place in them."""
+    return [secret[at:at + 6] for secret in secrets for at in range(len(secret) - 5) if secret[at:at + 6] in text]
+
+
+@pytest.mark.parametrize("old", [*FORMS, "sh0rt=="])
+@pytest.mark.parametrize("name, line", [
+    (".env", "HUSHNAME={}"), (".env", "HUSHNAME='{}'"), (".env", 'export HUSHNAME="{}"'),
+    (".env", "HUSHNAME={}  # hushword"), (".env", "{}"),
+    ("bot.conf", "export HUSHNAME='{}'"),
+    (".mcp.json", '      "HUSHNAME": "{}",'), (".mcp.json", '      "{}"'),
+    (".mcp.json", '      "args": ["--hushword", "{}"],'),
+    ("settings.json", '    "HUSHNAME": "{}"'), ("settings.local.json", '{{"env": {{"HUSHNAME": "{}"}}}}'),
+    ("secrets/linear", "{}"), ("channels/telegram-ada/.env", "TELEGRAM_BOT_TOKEN={}"),
+])
+def test_no_text_of_a_file_is_ever_said_or_kept(tmp_path, old, name, line):
+    """Whatever kind of line has the old key, only the file and the line's number are named."""
+    path = tmp_path / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"hushword\n{line.format(old)}\n")
+    written, unreadable = written_in([path], {old}, True)
+    assert (written, unreadable) == ([(path, 2)], [])
+    change = _change(old={old}, written=written)
+    lines, rows = connector_keys._after(change)
+    said = "\n".join((*lines, repr(rows), repr(change.keep), repr(change), repr(written)))
+    assert f"{path} has it, in line 2, so replace or delete it " in said
+    assert _shows(said.replace(str(path), ""), old, NEW_KEY, "HUSHNAME", "hushword") == []
 
 
 def test_a_short_key_is_not_found_inside_another_text(tmp_path):
     path = tmp_path / ".env"
-    path.write_text("A=tab12c\nB='ab12'\nC=ab12 # mine\nab12\n")
-    assert written_in([path], {"ab12"}, True)[0] == [(path, "B"), (path, "C"), (path, None)]
+    path.write_text("A=tab12c\nB='ab12'\nC=ab12 # mine\nab12\nD=db://me:ab12@host/\nE=1:ab12\n")
+    assert written_in([path], {"ab12"}, True)[0] == [(path, line) for line in (2, 3, 4, 5)]
 
 
 def test_a_file_that_cannot_be_read_is_told_and_stops_no_other(tmp_path):
     folder, path = tmp_path / "folder", tmp_path / ".env"
     folder.mkdir()
     path.write_text(f"{KEY}={OLD_KEY}\n")
-    assert written_in([folder, tmp_path / "none", path / "under a file", path], {OLD_KEY}, True) == ([(path, KEY)], [folder])
+    assert written_in([folder, tmp_path / "none", path / "under a file", path], {OLD_KEY}, True) == ([(path, 1)], [folder])
+
+
+def test_every_file_a_bot_starts_from_is_looked_in(tmp_path, monkeypatch):
+    from claudlobby.config import FleetConfig
+    from tests.fixtures.fake_provider import bot
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    ada = bot("ada", telegram=True, handle="ada_bot", secret_files={"BANK_FILE": "secrets/bank"})
+    paths = SimpleNamespace(root=tmp_path / "root", fleet_config_dir=tmp_path / "crew", bot_runtime=tmp_path.joinpath)
+    context = SimpleNamespace(paths=paths, fleet=FleetConfig(name="crew", manager="ada", service_prefix="t", bots={"ada": ada}))
+    assert {str(path.relative_to(tmp_path)) for path in start_files([context])} == {
+        "home/.env", "root/.env", "crew/.env", "ada/.env", "ada/bot.conf", "ada/.mcp.json", "ada/.claude/settings.local.json",
+        "home/.claude/settings.json", "home/.claude/channels/telegram-ada_bot/.env", "crew/secrets/bank"}
 
 
 @pytest.mark.parametrize("name, declared, is_key", [
@@ -229,6 +282,8 @@ def test_only_what_every_declaration_calls_a_key_is_one_to_delete(name, declared
 @pytest.mark.parametrize("line, told", [
     (f"{KEY}={OLD_KEY}", OLD_KEY), (f"export {KEY}='a key with $signs'", "a key with $signs"),
     (f"{KEY}=$OTHER_KEY", None), (f"{KEY}=made-up-'old'-key-0001", None), (f"{KEY}=made\\-up-old-key-0001", None),
+    (f"{KEY}={OLD_KEY}  # mine", OLD_KEY), (f'{KEY}="{OLD_KEY}"\t# mine', OLD_KEY), (f"{KEY}='a # b' # mine", "a # b"),
+    (f"{KEY}={OLD_KEY}#1", None), (f"{KEY}= # none", ""), *((f"export {KEY}='{old}'  # mine", old) for old in FORMS),
 ])
 def test_what_a_line_gives_is_told_only_when_every_shell_reads_it_so(tmp_path, line, told):
     path = tmp_path / ".env"
@@ -255,7 +310,7 @@ def _with(*bot, has, old_in=()):
 
 
 ADA, CLEO, OTHERS = ("crew", "ada"), ("crew", "cleo"), ("others", "dan")
-AT_ADA = dict(bots=("ben",), own={"ada": ADAS_FILE}, own_values={"ada": "made-up-third-key"})
+AT_ADA = dict(bots=("ben",), own={"ada": str(ADAS_FILE)}, own_values={"ada": "made-up-third-key"}, source={"ada": "bot"})
 
 
 @pytest.mark.parametrize("fields, says", [
@@ -283,11 +338,20 @@ AT_ADA = dict(bots=("ben",), own={"ada": ADAS_FILE}, own_values={"ada": "made-up
     (dict(seen=_with(*OTHERS, has=STOPPED)), []),
     (dict(seen=_with(*ADA, has=OWN), **AT_ADA), []),
     (dict(seen=_with(*ADA, has=NONE), bots=("ben",), blank={"ada": ADAS_FILE}), []),
+    # A channel read its token when it began, whatever its folder has by now.
+    (dict(seen=_with(*ADA, has=NONE), channel=frozenset({"ada"})), [
+        "what ada's Telegram channel runs with is not in its session, and it read its token when it started"]),
+    (dict(seen=_with(*ADA, has=NONE, old_in=("SECOND",)), channel=frozenset({"ada"})), ["ada runs with it, as SECOND"]),
+    (dict(channel=frozenset({"ada"})), []),
+    (dict(seen=_with("others", "ada", has=NONE), channel=frozenset({"ada"})), []),
     # A file has it, or may have it.
-    (dict(written=[(ADAS_FILE, "SECOND")]), [f"{ADAS_FILE} has it, as SECOND, so replace or delete it there first"]),
-    (dict(written=[(ADAS_FILE.with_name("bot.conf"), None)]), [
-        f"{ADAS_FILE.with_name('bot.conf')} has it, so replace or delete it first in the fleet's own files, which that one is "
-        "made from"]),
+    (dict(written=[(ADAS_FILE, 4)]), [f"{ADAS_FILE} has it, in line 4, so replace or delete it there first"]),
+    (dict(written=[(ADAS_FILE, 4), (FLEET_FILE, 1), (ADAS_FILE, 9)]), [
+        f"{ADAS_FILE} has it, in lines 4, 9, so replace or delete it there first",
+        f"{FLEET_FILE} has it, in line 1, so replace or delete it there first"]),
+    (dict(written=[(ADAS_FILE.with_name("bot.conf"), 7)]), [
+        f"{ADAS_FILE.with_name('bot.conf')} has it, in line 7, so replace or delete it first in the fleet's own files, which "
+        "that one is made from"]),
     (dict(unreadable=[ADAS_FILE]), [f"{ADAS_FILE} could not be read, and may have it"]),
     # Which one it was is not known.
     (dict(old=set(), unclear=(FLEET_FILE, "$OTHER")), [f"what it was cannot be told from {FLEET_FILE}"]),
@@ -313,23 +377,35 @@ def test_an_old_key_can_go_only_when_nothing_here_has_it_or_may_have_it(fields, 
 
 
 @pytest.mark.parametrize("seen, unused, says", [
-    ({CLEO: Seen(OLD, (KEY,))}, ["cleo"], " cleo still has it too, until its next start, though nothing in its setup uses it."),
+    ({CLEO: Seen(OLD, (KEY,))}, ["cleo"], " cleo still has it too, until its next start, though nothing it declares uses it."),
     ({CLEO: Seen(OLD, (KEY,)), ("crew", "dot"): Seen(OLD, (KEY,))}, ["cleo", "dot"],
-     " cleo and dot still have it too, until their next start, though nothing in their setup uses it."),
-    ({ADA: Seen(NEW, ("THIRD",))}, ["ada"], " ada still has it too, until its next start, though nothing in its setup uses it."),
+     " cleo and dot still have it too, until their next start, though nothing they declare uses it."),
+    ({ADA: Seen(NEW, ("THIRD",))}, ["ada"], " ada still has it too, until its next start, though nothing it declares uses it."),
     ({CLEO: Seen(NEW, (KEY, "SECOND"))}, [], None),      # it uses the second name, so it is a reason to keep it
     ({OTHERS: Seen(OLD, (KEY,))}, [], None),               # and what another team's bot uses is not known here
-    ({CLEO: Seen(UNSEEN)}, [], ""),
+    ({CLEO: Seen(UNSEEN)}, [], " What cleo runs with could not be seen."),
+    ({CLEO: Seen(UNSEEN), ADA: Seen(NEW, ("THIRD",))}, ["ada"], " ada still has it too, until its next start, though nothing it "
+     "declares uses it. What cleo runs with could not be seen."),
+    ({CLEO: Seen(STOPPED)}, [], ""),
     ({}, [], ""),
 ])
 def test_a_bot_that_has_an_old_key_and_does_not_use_it_is_told_and_keeps_nothing_back(seen, unused, says):
     change = _change(seen={**_change().seen, **seen})
     last = connector_keys._after(change)[0][-1]
     assert change.unused_in == unused
+    assert change.unused_not_seen == (["cleo"] if change.saw("cleo").has == UNSEEN else [])
     assert last.startswith("Keep the old key valid") if says is None else last.endswith(f"unless something else uses it.{says}")
 
 
-BLANK_ADA = dict(bots=("ben",), blank={"ada": ADAS_FILE})
+def test_bots_that_do_not_use_a_key_and_could_not_be_seen_are_told_together():
+    change = _change(reads={**_change().reads, "dot": set()})
+    change.seen.pop(CLEO)
+    assert change.unused_not_seen == ["cleo", "dot"] and change.keep == []
+    assert connector_keys._after(change)[0][-1].endswith("it. What cleo and dot run with could not be seen.")
+    assert _change(what="value", seen={}).unused_not_seen == []
+
+
+BLANK_ADA = dict(bots=("ben",), blank={"ada": str(ADAS_FILE)}, source={"ada": "bot"})
 AGAIN = "claudlobby --fleet crew bot restart ada"
 
 
@@ -347,8 +423,22 @@ AGAIN = "claudlobby --fleet crew bot restart ada"
     ({**AT_ADA, "own_values": {}}, ANOTHER, False,                 # it is written in a form that only a shell reads
      f"runs with another key. It reads the value of its own in {ADAS_FILE} when it starts."),
     (AT_ADA, OLD, True, f"runs with the old key. It reads the value of its own in {ADAS_FILE} when it is restarted: {AGAIN}"),
-    ({**AT_ADA, "written": [(ADAS_FILE, KEY)]}, OLD, False, f"runs with the old key, which is the value of its own in {ADAS_FILE}."),
-    ({**AT_ADA, "written": [(ADAS_FILE, "SECOND")]}, OLD, True, "runs with the old key. It reads the value of its own"),
+    # A restart gives it nothing better when its own line has an old key, or one that nobody can tell.
+    ({**AT_ADA, "own_values": {"ada": OLD_KEY}}, OLD, False,
+     f"runs with the old key, which is the value of its own in {ADAS_FILE}."),
+    ({**AT_ADA, "own_values": {"ada": OLD_KEY}}, ANOTHER, False,
+     f"runs with another key. It reads the value of its own in {ADAS_FILE} when it starts."),
+    ({**AT_ADA, "own_values": {}}, OLD, False,
+     f"runs with the old key. It reads the value of its own in {ADAS_FILE} when it starts."),
+    ({**AT_ADA, "own_values": {}, "restarted": {"ada": None}}, OLD, False,
+     f"was restarted and runs with the old key, which is the value of its own in {ADAS_FILE}."),
+    # Another line of that file has the old key, and its own one does not.
+    ({**AT_ADA, "written": [(ADAS_FILE, 3)]}, OLD, True, "runs with the old key. It reads the value of its own"),
+    # Claude's settings win over the session, so what that has is not what its connectors get.
+    ({**AT_ADA, "source": {"ada": SETTINGS}}, OWN, False,
+     f"gets the value of its own in {ADAS_FILE}, which wins over what its session has."),
+    ({**AT_ADA, "source": {"ada": SETTINGS}, "restarted": {"ada": None}}, OWN, False,
+     f"was restarted and gets the value of its own in {ADAS_FILE}, which wins over what its session has."),
     (AT_ADA, NONE, True, f"runs without {KEY}. It reads the value of its own in {ADAS_FILE} when it is restarted: {AGAIN}"),
     (AT_ADA, UNSEEN, False, "could not be looked at, so what it runs with is not known. It reads the value of its own in "
      f"{ADAS_FILE} when it starts."),
@@ -357,6 +447,9 @@ AGAIN = "claudlobby --fleet crew bot restart ada"
     (BLANK_ADA, NONE, False, f"runs without {KEY}."),
     (BLANK_ADA, OLD, True, "runs with the old key. It reads no key when it is restarted."),
     (BLANK_ADA, UNSEEN, False, "could not be looked at, so what it runs with is not known. It reads no key when it starts."),
+    ({**BLANK_ADA, "source": {"ada": "env"}}, NONE, False, f"runs without {KEY}.\n    The line for {KEY} in {ADAS_FILE} is empty, "
+     "and hides the one saved here. Delete that line and apply that with `claudlobby host update apply`, then restart it: "
+     + AGAIN),
     # It is stopping, or it was restarted and something else won.
     (dict(stopping=frozenset({"ada"})), OLD, True, "runs with the old key, and is stopping. It reads the new key at its next start. "
      "If you take the stop back, restart it."),
@@ -376,3 +469,55 @@ def test_each_bot_is_told_as_it_was_seen(fields, has, late, says):
     said = connector_keys._stands(change, "ada")
     assert change.late("ada") == late and said.startswith(f"  ada {says}"), said
     assert (f"The line for {KEY} in {ADAS_FILE} is empty" in said) == ("blank" in fields)
+
+
+# --- one look at the sessions ---------------------------------------------------
+
+
+@pytest.fixture
+def look(tmp_path, monkeypatch):
+    """One look at ``ada``: what `bot list` says of its session, the process it is found with each time it is asked,
+    and the variables of that."""
+    def run(session: str, processes: list, variables: dict, **fields) -> KeyChange:
+        asked = iter(processes)
+        paths = SimpleNamespace(root=tmp_path, bot_runtime=tmp_path.joinpath)
+        monkeypatch.setattr(connector_changes, "_sessions", lambda _root: ((), {ADA: (session, lambda: next(asked))}))
+        monkeypatch.setattr(connector_changes, "_is_stopping", lambda *_: False)
+        monkeypatch.setattr(connector_changes, "start_files", lambda _contexts: [])
+        monkeypatch.setattr(session_environment, "read", lambda _process: {"PATH": "/bin", **variables})
+        change = _change(context=SimpleNamespace(paths=paths, fleet=SimpleNamespace(name="crew")), **fields)
+        change.look()
+        return change
+    return run
+
+
+@pytest.mark.parametrize("changed_at, has, old", [
+    (None, OLD, {OLD_KEY, "made-up-third-key"}),        # before the save, what a bot has is an old key
+    (1.0, ANOTHER, {OLD_KEY}),                          # and after it, a key that came from elsewhere
+])
+def test_a_key_seen_before_the_save_is_an_old_one(look, changed_at, has, old):
+    change = look("ready", [7, 7], {KEY: "made-up-third-key"}, changed_at=changed_at)
+    assert (change.saw("ada").has, change.old) == (has, old)
+
+
+@pytest.mark.parametrize("session, processes, has", [
+    ("absent", [0, 0], STOPPED), ("absent", [None, None], STOPPED),
+    ("absent", [7, 0], UNSEEN),                         # it was there a moment ago, so nobody knows what it is now
+    ("absent", [0, 7], UNSEEN), ("ready", [7, 8], UNSEEN), ("unknown", [0, 0], UNSEEN), ("ready", [7, 7], NEW),
+])
+def test_a_bot_is_called_stopped_only_when_no_process_was_there(look, session, processes, has):
+    assert look(session, processes, {KEY: NEW_KEY}).saw("ada").has == has
+
+
+@pytest.mark.parametrize("variables, has", [({KEY: NEW_KEY}, OWN), ({}, OWN), ({KEY: "made-up-other"}, OWN), ({KEY: OLD_KEY}, OLD)])
+def test_a_bot_with_a_value_in_claudes_settings_is_never_said_to_run_with_the_new_key(look, variables, has):
+    """Claude puts that value over what the session has, which so does not show what a connector gets."""
+    change = look("ready", [7, 7], variables, **{**AT_ADA, "source": {"ada": SETTINGS}})
+    assert change.saw("ada").has == has and "the new key" not in connector_keys._stands(change, "ada")
+    blank = look("ready", [7, 7], variables, **{**BLANK_ADA, "source": {"ada": SETTINGS}})
+    assert blank.saw("ada").has == (OLD if has == OLD else NONE)
+
+
+def test_a_session_that_hangs_holds_up_no_other():
+    both = Barrier(2, timeout=20)  # each waits until the other was asked too
+    assert _processes({who: ("ready", lambda: 7 + 0 * both.wait()) for who in (ADA, CLEO)}) == {ADA: 7, CLEO: 7}

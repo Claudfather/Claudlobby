@@ -123,6 +123,12 @@ def test_a_key_change_gets_every_teams_sessions_and_asks_for_their_processes_eac
     process = sessions["example", "manager"][1]
     assert process() + 1 == process()
     assert asked[-1][:2] == (selected.contexts[0].paths.bot_runtime("manager"), "com.example.manager")
+    # Each of these questions has time of its own, however long the look before it took.
+    with monkeypatch.context() as later:
+        later.setattr(directory, "monotonic", lambda: monotonic() + 1000)
+        later.setattr(Adapter, "_run", staticmethod(lambda _command, *, timeout, **_: asked.append(timeout) or 7))
+        later.setattr(Adapter, "session_process", lambda self, *_of: self.runner(["tmux"], timeout=30))
+        assert process() == 7 and 0 < asked[-1] <= directory._PROCESS_S
     # One that cannot be asked is not known, and what cannot be read at all has seen nothing.
     monkeypatch.setattr(Adapter, "session_process", Mock(side_effect=InventoryError("made up")))
     assert process() == 0
