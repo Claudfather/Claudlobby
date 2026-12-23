@@ -28,7 +28,7 @@ import yaml
 
 from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
 from tests.conftest import constructed_env, read_fleet_events
-from tests.test_credential_echo_guard import _decision
+from tests.test_credential_echo_guard import _decision, _env_with_no_temp_folder
 from tests.test_plane_events_door import _serving
 
 REPO = Path(__file__).resolve().parent.parent
@@ -346,6 +346,12 @@ def test_a_missing_decider_fails_open(tmp_path):
     shutil.copy2(GUARD, lone)
     p = _run("pkill -f watcher", guard=lone)
     assert p.returncode == 0 and _decision(p) is None, p.stderr
+
+
+def test_a_refusal_is_printed_when_no_temp_folder_can_be_made(tmp_path):
+    p = _run("pkill -f watcher", env=_env_with_no_temp_folder(tmp_path))
+    assert p.returncode == 0, (p.returncode, p.stderr)
+    assert _decision(p) is not None and _decision(p)[0] == "deny", p.stdout
 
 
 def test_the_guard_event_is_registered_as_a_notice():

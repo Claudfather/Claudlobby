@@ -297,7 +297,7 @@ or are one look at something that moves. Every example file lists its own under 
 | `presence`, and the counts made from it | The last heartbeat, a look at the terminal, what Claude answered the bot last and, for a bot that isn't running, the computer's record of a stop. |
 | `team.start.live` | A look at the terminals: `up` when one of the team's is. `team.start.state: running` only means the start finished. |
 | `provider.state` | `linked`: a sign-in line is saved, and the computer knows of no bot that started with it and was refused. Claude may still turn it down at the next message, and a team folder nobody can open hides every refusal here. `signed_out`: a bot that started with it was refused, and no other bot's running session has used a tool on it since; a stopped bot counts too. `signed_out_since` says when. It reads `linked` again once a new one is saved, or while another bot's running session has used a tool on this one since; it can read `signed_out` again after that bot restarts, until its next tool call. Here `signed_out_since` is left out in every other state; in `presence` it is null. |
-| `attention`, `attention_reason`, `stale_tier`, `overdue` | Rules over times. Only `escalated` and `permission_pending` wait for the person. |
+| `attention`, `attention_reason`, `stale_tier`, `overdue` | Rules over times. Only `escalated` and `permission_pending` wait for the person. A request nobody can approve any more, because its task ended or moved on, no longer counts. |
 | `default` team | The one with the newest message, or the first by name. Nobody chose it. |
 | `delivery` | Sent and received words compared. `unconfirmed` is missing proof. |
 | a thread's task | Found by following replies back. |

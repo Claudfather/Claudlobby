@@ -55,33 +55,33 @@ esac
 _bail() { # <reason> — fail open, but leave a breadcrumb
     # lib-common is sourced HERE, not at the top: it is thousands of lines of
     # bash and every tool call whose payload merely CONTAINS "git" would
-    # otherwise pay to parse it.
-    # shellcheck source=lib-common.sh
-    . "$LIB_DIR/lib-common.sh" 2>/dev/null || true
-    if command -v emit_script_error >/dev/null 2>&1; then
-        emit_script_error "" "vault-git-guard.sh" 1 \
-            "$1 — vault git-state guard INACTIVE" 2>/dev/null || true
-    fi
+    # otherwise pay to parse it. And in a subshell: an `exit` inside it ends the
+    # subshell, not this hook.
+    (
+        # shellcheck source=lib-common.sh
+        . "$LIB_DIR/lib-common.sh" &&
+            emit_script_error "" "vault-git-guard.sh" 1 \
+                "$1 — vault git-state guard INACTIVE"
+    ) >/dev/null 2>&1 || true
     _allow
 }
 
 _event() { # <event> <detail> — count a fail-open or a denial on the plane
-    . "$LIB_DIR/lib-common.sh" 2>/dev/null || true
-    if command -v emit_fleet_event >/dev/null 2>&1; then
-        # The door is <type> <source> <data_json>: the source names this script,
-        # and the detail is data, built by jq because a detail can carry quotes.
-        # Guarded: sourcing lib-common re-armed set -e, and an exit here would
-        # skip the _deny that follows.
-        local data
-        data=$(jq -nc --arg detail "$2" '{detail: $detail}' 2>/dev/null) || data='{}'
-        emit_fleet_event "$1" vault-git-guard "$data" 2>/dev/null || true
-    fi
+    # The door is <type> <source> <data_json>: the source names this script,
+    # and the detail is data, built by jq because a detail can carry quotes.
+    local data
+    data=$(jq -nc --arg detail "$2" '{detail: $detail}' 2>/dev/null) || data='{}'
+    # A subshell, as in _bail.
+    (
+        # shellcheck source=lib-common.sh
+        . "$LIB_DIR/lib-common.sh" &&
+            emit_fleet_event "$1" vault-git-guard "$data"
+    ) >/dev/null 2>&1 || true
 }
 
-_deny() { # <reason>
+_deny() { # <reason> — print the refusal; the caller then records it and exits
     jq -nc --arg r "$1" \
         '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
-    exit 0
 }
 
 # --- the vault must exist for this hook to have a subject -------------------
@@ -117,8 +117,9 @@ unresolved)
     _allow
     ;;
 deny)
-    _event vault_guard_denied "$detail"
     _deny "git ${detail} inside the vault is refused by the vault git-state guardrail: the vault clone stays on its default branch and is only ever fast-forwarded. Branch, rebase and reset in a projects/ checkout, and use \`claudron sync\` to move the vault. If the vault looks wedged, do NOT abort or reset it — report it. Ask the operator if you believe this is wrong."
+    _event vault_guard_denied "$detail"
+    exit 0
     ;;
 esac
 _allow

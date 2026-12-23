@@ -160,10 +160,11 @@ def list_task_permissions(conn, task_id, *, root, host_uid, fleet_uid):
 
     Unproven generic events cannot hide another request by poisoning its list.
     A genuine request with ambiguous later history is shown as unavailable,
-    never as an older approval. The caller owns source admission and a snapshot.
+    never as an older approval. ``open`` is false on one whose work has ended or
+    moved on. The caller owns source admission and a snapshot.
     """
     _id(task_id, ID_PATTERNS["work_item"], "task")
-    show_task(conn, task_id, fleet_uid=fleet_uid).require_resolved()
+    task = show_task(conn, task_id, fleet_uid=fleet_uid).require_resolved()
     rows = conn.execute(
         "SELECT * FROM events WHERE kind='system' AND emitter=? "
         "AND host_uid=? AND fleet_uid=? AND event='permission_requested' "
@@ -191,7 +192,7 @@ def list_task_permissions(conn, task_id, *, root, host_uid, fleet_uid):
             permission = _reduce(conn, permission_id, histories[ref], root=root)
             if permission.task_id != task_id:
                 raise TaskConflictError("permission request belongs to a different task")
-            item = permission.as_dict()
+            item = {**permission.as_dict(), "open": asks_for_open_work(task, permission)}
         except TaskConflictError:
             item = {"permission_id": permission_id, "task_id": task_id, "state": "unavailable"}
         items.append(item)
