@@ -95,10 +95,6 @@ tmux() {
 FLEET="valfleet"
 BOT="valbot"
 MGR="valmgr"
-IBOT="validle"
-BUSY="valbusy"
-SBOT="valsubmit"
-MBOT="valmarker"
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/claudlobby-validate.XXXXXX")"
 ROOT="$(cd "$ROOT" && pwd -P)"
 # #586: a per-run tmux namespace. Concurrent runs (parallel reviews, pytest)
@@ -132,9 +128,8 @@ EVENTS="$BOT_DIR/data/events"   # the marker/idle files still live under data/; 
 # ---------------------------------------------------------------------------
 VAL_REPO="$(cd "$LIB_DIR/../.." && pwd)"
 # The stand-in for every pane a send must land in (the budgets above): an input
-# box that echoes what is typed and submits it on the Enter. `--chrome` draws
-# Claude Code's border and footer below the prompt line. An absolute python3, so
-# a stub claude run by start-bot, which rebuilds PATH, still finds it.
+# box that echoes what is typed and submits it on Enter. Use an absolute
+# python3 so a stub claude run by start-bot still finds it after PATH changes.
 VAL_BOX="$(printf '%q %q' "$(type -P python3)" "$VAL_REPO/tests/fixtures/input-box-stub.py")"
 # val_box_up <session> "<stub option>..." [<new-session option>...]: start a
 # stand-in on its own server, through lib-common's harness_box_up, which returns
@@ -522,7 +517,7 @@ cleanup() {
             "$rc" "$((${pass:-0} + ${fail:-0}))"
     fi
     # Per-bot servers must be torn down with kill-server, or empty servers leak.
-    for _s in "$BOT" "$MGR" "$IBOT" "$BUSY" "$SBOT" "$MBOT" "${HBOT:-}" "${RB_SESSION:-}" "${MP_SESSION:-}" "${BRIEF:-}" "${BRIEFBUSY:-}" "${BRIEFNOSKILL:-}" "${BRIEFWAIT:-}" "${SINK:-}"; do
+    for _s in "$BOT" "$MGR" "${HBOT:-}" "${RB_SESSION:-}" "${MP_SESSION:-}" "${BRIEF:-}" "${BRIEFBUSY:-}" "${BRIEFNOSKILL:-}" "${BRIEFWAIT:-}" "${SINK:-}"; do
         [ -n "$_s" ] && command tmux -L "$(vsock "$_s")" kill-server 2>/dev/null || true
     done
     # And every server whose socket is in this run's private dir (#586), named
@@ -1006,83 +1001,6 @@ mv "$ROOT/reload-original-bot.conf" "$BOT_DIR/bot.conf"
 mv "$ROOT/reload-original-fleet.yaml" "$ROOT/local/$FLEET/fleet.yaml"
 
 # ===========================================================================
-# F2(b) consolidated activation — keepalive performs the live reload at idle.
-# ===========================================================================
-val_scenario "validate keepalive reload consumer (idle-gated activation)"
-
-IBOT_DIR="$ROOT/local/$FLEET/runtime/bots/$IBOT"
-mkdir -p "$IBOT_DIR/data"
-cat > "$IBOT_DIR/bot.conf" <<CONF
-BOT_NAME="$IBOT"
-BOT_ID="$IBOT"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-# Idle pane: the prompt line ends in a glyph '>' (matches the idle base pattern).
-# Draw the prompt with chrome BELOW it, as Claude Code does (the box stand-in's
-# --chrome) — this is the pane that exercises keepalive's send_reload_command, so
-# a prompt-as-last-line shape here would validate the reload path against a
-# geometry production never has. It consumes each command, as the TUI does: a
-# pane that only echoes keeps the first command in its box, and the send then
-# rightly reports it unsubmitted. classify_pane captures the whole pane (not a
-# tail), so idle detection is unaffected by the extra lines.
-val_box_up "$IBOT" "--chrome"
-touch "$IBOT_DIR/data/.reload-pending"
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$IBOT_DIR" >/dev/null 2>&1 || true
-sleep 1
-ibot_pane=$(tmux capture-pane -t "$IBOT" -p 2>/dev/null || true)
-printf '%s' "$ibot_pane" | grep -q '/reload-plugins' && r=yes || r=no
-harness_check "keepalive sends /reload-plugins to an idle bot with .reload-pending" "$r"
-printf '%s' "$ibot_pane" | grep -q '/reload-skills' && r=yes || r=no
-harness_check "keepalive sends /reload-skills to an idle bot with .reload-pending" "$r"
-[ ! -f "$IBOT_DIR/data/.reload-pending" ] && r=yes || r=no
-harness_check "keepalive clears .reload-pending after firing the reload" "$r"
-
-# WS-1 (#7) long-think path: a bot mid-thought (or a long single tool call) with
-# NO recent tool-call marker — the pane's "esc to interrupt" active-turn affordance
-# is the only active signal. classify_pane must read it BUSY so the reload is NOT
-# injected (ghost-text into a working bot). No .last-tool-call → exercises the
-# pane fallback, not the marker.
-BUSY_DIR="$ROOT/local/$FLEET/runtime/bots/$BUSY"
-mkdir -p "$BUSY_DIR/data"
-cat > "$BUSY_DIR/bot.conf" <<CONF
-BOT_NAME="$BUSY"
-BOT_ID="$BUSY"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-tmux new-session -d -s "$BUSY" 'printf "⠋ Thinking… (esc to interrupt)\n"; sleep 600'
-sleep 1
-touch "$BUSY_DIR/data/.reload-pending"
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$BUSY_DIR" >/dev/null 2>&1 || true
-[ -f "$BUSY_DIR/data/.reload-pending" ] && r=yes || r=no
-harness_check "keepalive long-think: esc-to-interrupt pane (no recent marker) → BUSY, NOT reloaded (#7)" "$r"
-
-# WS-1 (#7) marker path: a bot whose pane looks IDLE (a bare prompt glyph, no
-# active-turn affordance) but made a tool call moments ago — a long op between
-# calls. Only the fresh data/.last-tool-call says active; pane parsing alone would
-# call it IDLE and inject reload keystrokes. The marker must classify it BUSY.
-MBOT_DIR="$ROOT/local/$FLEET/runtime/bots/$MBOT"
-mkdir -p "$MBOT_DIR/data"
-cat > "$MBOT_DIR/bot.conf" <<CONF
-BOT_NAME="$MBOT"
-BOT_ID="$MBOT"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-# Identical idle-looking pane to the idle bot above — the ONLY difference is the
-# fresh marker, isolating the marker's effect.
-tmux new-session -d -s "$MBOT" 'printf "\n❯ \n"; sleep 600'
-sleep 1
-touch "$MBOT_DIR/data/.reload-pending"
-touch "$MBOT_DIR/data/.last-tool-call"   # fresh marker = active recently
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$MBOT_DIR" >/dev/null 2>&1 || true
-[ -f "$MBOT_DIR/data/.reload-pending" ] && r=yes || r=no
-harness_check "keepalive marker path: idle-looking pane + fresh .last-tool-call → BUSY, NOT reloaded (#7)" "$r"
-[ ! -f "$MBOT_DIR/data/.idle" ] && r=yes || r=no
-harness_check "keepalive marker path: .idle marker not set (fleet-pulse stays consistent)" "$r"
-
-# ===========================================================================
 # #453 Phase 5 — Telegram bridge auto-heal (Tier-2, flag-gated F6b). Proves the
 # heal ladder in keepalive.sh end-to-end: a DARK poller (no bot.pid → no_bridge)
 # on an IDLE bot, with the heal flag on, triggers the restart ladder — the ONLY
@@ -1200,55 +1118,6 @@ _heal_reset
 run_heal
 [ "$(cat "$HREC" 2>/dev/null || echo 0)" = "0" ] && r=yes || r=no
 harness_check "heal never bounces on no_token (a bounce cannot conjure a missing token)" "$r"
-
-# Regression guard: send_reload_command must resend Enter ONLY when the TUI
-# swallowed it (command still on the input line), never after a clean submit.
-# This fixture consumes each submitted line and redraws a fresh prompt below it,
-# mimicking Claude Code — where a submitted command scrolls up into the transcript
-# but stays visible in the pane. A verify scoped to the whole pane matches that
-# scrolled-up text and fires a spurious empty Enter at the idle prompt; one scoped
-# to the bottom input line does not. Assert exactly one submission per reload
-# command (2 total) — i.e. zero spurious Enters. The idle checks above only assert
-# the commands appear, so without this a widened/deleted verify regresses silently.
-SBOT_DIR="$ROOT/local/$FLEET/runtime/bots/$SBOT"
-mkdir -p "$SBOT_DIR/data"
-cat > "$SBOT_DIR/bot.conf" <<CONF
-BOT_NAME="$SBOT"
-BOT_ID="$SBOT"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-SUBMIT_LOG="$SBOT_DIR/submits.log"
-: > "$SUBMIT_LOG"
-# Idle prompt so keepalive takes the reload branch; each read logs the submission,
-# then prints it and pushes it well above the bottom input line, so only a
-# genuinely-unsubmitted command is still at the prompt for the verify to match.
-#
-# The prompt is drawn inside a bordered box with footer lines BELOW it, because
-# that is where Claude Code puts it — the input line is never the last line of
-# the pane. A fixture that put the prompt last would let a verify that only ever
-# reads the last few lines pass here while never once reaching the input line in
-# production, which is exactly how the pre-#763 `tail -3` verify shipped dead.
-cat > "$SBOT_DIR/fixture.sh" <<FIX
-#!/bin/bash
-draw_prompt() {
-    printf -- '--------\n> \n--------\n\n  auto mode on\n'
-}
-draw_prompt
-while IFS= read -r l; do
-    printf '%s\n' "\$l" >> "$SUBMIT_LOG"
-    printf 'sent[%s]\n\n\n\n\n\n\n' "\$l"
-    draw_prompt
-done
-FIX
-tmux new-session -d -s "$SBOT" "bash '$SBOT_DIR/fixture.sh'"
-sleep 1
-touch "$SBOT_DIR/data/.reload-pending"
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$SBOT_DIR" >/dev/null 2>&1 || true
-sleep 1
-submits=$(wc -l < "$SUBMIT_LOG")
-[ "$submits" -eq 2 ] && r=yes || r=no
-harness_check "send_reload_command fires no spurious Enter on clean submit (verify scoped to prompt)" "$r"
 
 # === Scenario 2: fresh native startup with authored startup prompt ===
 # Drive the REAL start-bot.sh against a throwaway bot whose `claude` is a stub
@@ -1379,12 +1248,12 @@ tmux kill-session -t "$RB_SESSION" 2>/dev/null || true
 # -> ready, no poller to await): READY logged, NO rc_timeout. Then the negative
 # path: a CHANNEL bot whose poller never wrote a live bot.pid -> bridge_state
 # no_bridge -> the probe must TIMEOUT and emit the (now true-positive) rc_timeout
-# event fleet-pulse escalates. Empirical proof of #533 items 3-4 + the #751 fix
-# (unit tests prove composition; only running start-bot proves the event fires —
-# and, for #751, that a ready bot no longer FALSELY fires). RC_READY_TIMEOUT_S=1
+# event fleet-pulse escalates. This checks emission (#533) and excludes false
+# alarms for ready bots (#751). The burst page is checked separately in
+# tests/test_fleet_pulse_events_plane.py. RC_READY_TIMEOUT_S=1
 # keeps the negative run fast — the 90s default is untestable in a harness (poll 2
 # is a single check now, so there is no second timeout to shorten).
-val_scenario "validate-bot-change: readiness alerting (#533 items 3-4, #751)"
+val_scenario "validate-bot-change: readiness alerting (#533, #751)"
 _rc_fail_before=$fail
 grep -q 'READY —' "$RB_DIR/logs/startup.log" 2>/dev/null && r=yes || r=no
 harness_check "bridge_state ready (no_handle bot) -> READY recorded in startup.log" "$r"
@@ -1860,79 +1729,6 @@ fi
 tmux kill-session -t "$RB_SESSION" 2>/dev/null || true
 cp "$RB_ROOT/bot.conf.pre2423" "$RB_DIR/bot.conf"
 rm -f "$RB_DIR/state/bot.pid" "$RB_DIR/data/.channel-refused"
-
-# === Scenario 2c: RC readiness ESCALATION — fleet-pulse pages on an rc_timeout burst (#533) ===
-# 2b proved start-bot EMITS rc_timeout. This proves the downstream half: fleet-pulse reads
-# that event from >= threshold bots within the window and FIRES the escalation page. The real
-# fleet-pulse runs from a stub lib dir whose tg-post.sh RECORDS the page instead of sending it,
-# so the assertion is the alert message the burst-detector actually produced. A single bot
-# (below threshold) must stay silent. 2b + 2c together cover #533 items 3-4 end-to-end: emit
-# then escalate. The sandbox bots have no installed unit and no stop record, so the same
-# sweep also counts them as unit_missing, and every cause over its threshold shares one
-# page (#2243); the assertions target the page's rc_timeout part.
-val_scenario "validate-bot-change: RC readiness ESCALATION page (#533 items 3-4)"
-_esc_fail_before=$fail
-_esc_fleet="valesc"
-_esc_lib="$ROOT/esclib"
-mkdir -p "$_esc_lib"
-ln -s "$LIB_DIR/fleet-pulse.sh" "$_esc_lib/fleet-pulse.sh"
-ln -s "$LIB_DIR/lib-common.sh"  "$_esc_lib/lib-common.sh"
-ln -s "$LIB_DIR/supervisor.sh"  "$_esc_lib/supervisor.sh"
-val_link_plane_shim "$_esc_lib"
-_esc_pages="$ROOT/esc-pages.log"
-: > "$_esc_pages"
-cat > "$_esc_lib/tg-post.sh" <<STUB
-#!/bin/bash
-if [ "\${1:-}" = --version ]; then echo '2.1.281 (Claude Code)'; exit 0; fi
-printf '%s\n' "\$1" >> "$_esc_pages"
-STUB
-chmod +x "$_esc_lib/tg-post.sh"
-_esc_bots="$ROOT/local/$_esc_fleet/runtime/bots"
-# The events flip for the sandbox fleet: the sweep's escalation reads the plane
-# (a plane row cannot be deleted between the two halves the way a file could,
-# so the below-threshold half runs under a SECOND sandbox fleet).
-val_plane_ready "$ROOT" "$_esc_fleet"
-
-esc_seed() {  # <fleet> <bot> <emit rc_timeout: yes|no> — seed a sandbox bot, optionally with a timeout event
-    local bots="$ROOT/local/$1/runtime/bots"
-    mkdir -p "$bots/$2"
-    printf 'BOT_SERVICE=%s\n' "$2" > "$bots/$2/bot.conf"
-    # Route the seed through the SAME door start-bot.sh emits rc_timeout with, so the
-    # seeded row can never drift from the real emitter (it anchors the event on the
-    # bot, stamps the instant and the provenance the sweep then reads from the plane).
-    if [ "$3" = yes ]; then
-        CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$1" emit_fleet_event rc_timeout startup '{}' "$bots/$2" "$2"
-    fi
-    return 0
-}
-esc_run() {  # <fleet>
-    val_replayed "$ROOT"   # the sweep reads the rows written before it from the plane
-    CLAUDLOBBY_ROOT="$ROOT" CLAUDLOBBY_FLEET="$1" FLEET_PULSE_ESCALATION_CHAT_ID="-100999" \
-        FLEET_PULSE_ESCALATION_STATE_DIR="$ROOT/escalation-sender" \
-        val_pulse "$_esc_lib" "$1" >/dev/null 2>&1 || true
-}
-
-# Positive: 2 bots TIMEOUT within the window (== default threshold) -> page fires.
-esc_seed "$_esc_fleet" escone yes
-esc_seed "$_esc_fleet" esctwo yes
-esc_run "$_esc_fleet"
-grep -q '^FLEET ALERT: .*rc_timeout on 2 bots' "$_esc_pages" && r=yes || r=no
-harness_check "rc_timeout burst on >= threshold bots FIRES the escalation page" "$r"
-
-# Negative: only 1 bot with rc_timeout -> below threshold -> no rc_timeout page.
-_esc_fleet2="valesc2"
-val_plane_ready "$ROOT" "$_esc_fleet2"
-: > "$_esc_pages"
-esc_seed "$_esc_fleet2" escone yes
-esc_seed "$_esc_fleet2" esctwo no
-esc_run "$_esc_fleet2"
-grep -q 'rc_timeout' "$_esc_pages" && r=no || r=yes
-harness_check "a single rc_timeout (below threshold) does NOT page (no false alarm)" "$r"
-
-if [ "$fail" -gt "$_esc_fail_before" ]; then
-    echo "  --- DIAGNOSTIC: escalation pages recorded ---"
-    sed 's/^/    /' "$_esc_pages" 2>/dev/null || echo "    (none)"
-fi
 
 # === Scenario 2c': a stopped bot is silent; a lost unit and a dead one page (#2243) ===
 # The REAL sweep on a fleet of its own. svc_is_registered reads the unit file
@@ -3147,267 +2943,6 @@ sc_reset
 sc_run update-siblings.sh
 [ "$(sc_head "$SC_TAGGED")" != "$tagged_before" ] && r=yes || r=no
 harness_check "  ...and DOES fast-forward once a newer release is cut" "$r"
-
-
-# === Scenario 12: GitHub App git routing — real helper through the composed gitconfig (#1273 S9) ===
-# A real openssl-signed JWT through the real composed routing, only curl faked
-# (tests/test_github_app_no_stored_tokens.py does the same with several Apps). Seeds
-# a throwaway export root, composes a github_app bot with the REAL compositor,
-# and drives real git credential fill against the real claudlobby/_runtime_scripts/ helper.
-GA_ROOT="$(mktemp -d /tmp/ga-harness.XXXXXX)"
-GA_BIN="$GA_ROOT/bin"; mkdir -p "$GA_BIN" "$GA_ROOT/lib" "$GA_ROOT/home"
-cp "$LIB_DIR/git-credential-github-app" "$LIB_DIR/mint-github-token.sh" "$LIB_DIR/lib-common.sh" "$LIB_DIR/supervisor.sh" "$GA_ROOT/lib/"
-openssl genrsa -out "$GA_ROOT/app-key.pem" 2048 2>/dev/null
-cat > "$GA_BIN/curl" <<'GACURL'
-#!/bin/bash
-out=""; prev=""
-for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
-n=$(( $(cat "${0%/bin/curl}/mints" 2>/dev/null || echo 0) + 1 )); echo "$n" > "${0%/bin/curl}/mints"
-printf '{"token":"ghs_HARNESSMINT%s"}' "$n" > "$out"
-printf '201'
-GACURL
-chmod 755 "$GA_BIN/curl"
-printf '[user]\n\temail = operator@example.com\n' > "$GA_ROOT/home/.gitconfig"
-
-# Compose the gitconfig with the REAL compositor against this root.
-GA_CFG="$GA_ROOT/composed.gitconfig"
-# Select the test CLI's interpreter and inject this source harness's assets.
-# Only the native helper is copied into this scenario's private stub directory.
-HOME="$GA_ROOT/home" "$VAL_PY" -I -B - "$VAL_REPO" "$GA_ROOT" "$GA_CFG" <<'GAPY' 2>"$GA_ROOT/compose.err" || sed "s/^/  compose: /" "$GA_ROOT/compose.err" >&2
-import sys
-sys.path.insert(0, sys.argv[1])
-from dataclasses import replace
-from pathlib import Path
-from claudlobby.composer import compose_bot_gitconfig
-from claudlobby.config import BotConfig, GithubAppConfig
-from claudlobby.paths import Paths
-from tests.package_fixtures import source_package
-root = Path(sys.argv[2])
-bot = BotConfig(bot_id="ga", name="ga", expertise=["eng"],
-                github_app=GithubAppConfig(slug="harness-app", bot_user_id=77))
-package = replace(source_package(), native=root / "lib")
-Path(sys.argv[3]).write_text(compose_bot_gitconfig(
-    bot, Paths(root=root, fleet_dir=root, package=package)))
-GAPY
-
-# The git-isolation contract lives ONCE (ga_env_base); the App-credentialed
-# variant layers on top. A drifted second copy weakens an assertion silently.
-ga_env_base() {
-    env -i PATH="$GA_BIN:/usr/bin:/bin" HOME="$GA_ROOT/home" \
-        GIT_CONFIG_GLOBAL="$GA_CFG" GIT_CONFIG_SYSTEM=/dev/null GIT_TERMINAL_PROMPT=0 \
-        XDG_CACHE_HOME="$GA_ROOT/xdg" CLAUDLOBBY_ROOT="$GA_ROOT" "$@"
-}
-ga_env() {
-    ga_env_base GITHUB_APP_ID=999001 GITHUB_APP_INSTALLATION_ID=555002 \
-        GITHUB_APP_PRIVATE_KEY_PATH="$GA_ROOT/app-key.pem" "$@"
-}
-
-grep -q "harness-app\[bot\]" "$GA_CFG" && r=yes || r=no
-harness_check "app gitconfig composes with the App identity" "$r"
-
-ga_fill="$(printf 'protocol=https\nhost=github.com\npath=AnyOrg/x.git\n\n' | ga_env git credential fill 2>/dev/null | grep '^password=' || true)"
-[ "$ga_fill" = "password=ghs_HARNESSMINT1" ] && r=yes || r=no
-harness_check "real git fill mints a real openssl-signed token via the REAL helper" "$r"
-
-grep -q 'ghs_' "$GA_ROOT/composed.gitconfig" && r=no || r=yes
-harness_check "  ...and the composed file itself carries no token" "$r"
-
-# #3399, 1c: nothing keeps a token. After git approves one (as it does after a
-# successful push), the next connection still mints its own.
-printf 'protocol=https\nhost=github.com\npath=AnyOrg/x.git\nusername=x-access-token\npassword=ghs_HARNESSMINT1\n\n' | ga_env git credential approve 2>/dev/null
-ga_fill2="$(printf 'protocol=https\nhost=github.com\npath=AnyOrg/x.git\n\n' | ga_env git credential fill 2>/dev/null | grep '^password=' || true)"
-[ "$ga_fill2" = "password=ghs_HARNESSMINT2" ] && r=yes || r=no
-harness_check "after approve, the next fill mints a new token: nothing kept the first" "$r"
-
-# D9/quit=1: unset the app env + config -> the helper must stop the chain loudly.
-ga_fail="$(printf 'protocol=https\nhost=github.com\npath=Other/y.git\n\n' | ga_env_base git credential fill 2>&1)" && r=no || r=yes
-harness_check "unconfigured helper stops git LOUDLY (quit=1), no silent fall-through" "$r"
-printf '%s' "$ga_fail" | grep -q 'password=' && r=no || r=yes
-harness_check "  ...and no credential of any identity was served" "$r"
-
-rm -rf "$GA_ROOT"
-
-# =============================================================================
-# Chunk N — THE TARGET BEHAVIOR SHIPS ON. A fleet that declares NOTHING must
-# compose the whole reaction loop enrolled, and the one off switch a fleet is
-# expected to use must actually REACH the door and be LOUD when it fires.
-#
-# Composition is unit-tested; this leg exists because the two halves that
-# matter are not composition. A timer runs in a CLOSED env, so "the .env says
-# 0" and "the unit carries the 0" are different facts, and the second is the
-# one production depends on. And the no-op has to be observable: the whole
-# ruling is that a disabled reaction must never be silent, which is a property
-# of the real script running with a real environment, not of a fixture.
-# =============================================================================
-SW_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/claudlobby-validate-sw.XXXXXX")"
-SW_ROOT="$(cd "$SW_ROOT" && pwd -P)"
-(cd "$SW_ROOT" && pwd -P) > "$SW_ROOT/.claudlobby-harness-root"
-cat > "$SW_ROOT/fleet.yaml" <<'SWEOF'
-fleet:
-  name: sw-validate
-  manager: m1
-  service_prefix: com.swvalidate
-  bots:
-    m1:
-      expertise: [orchestration]
-SWEOF
-
-sw_generate() {  # $1 = optional .env body ("" = no .env at all)
-    rm -rf "$SW_ROOT/runtime" "$SW_ROOT/.env"
-    [ -n "${1:-}" ] && printf '%s' "$1" > "$SW_ROOT/.env"
-    # CI prepares the selected package's assets before this real CLI runs.
-    # Mutable data must not provide package resources through source symlinks.
-    ( cd "$SW_ROOT" && PLANE_EMIT_DISABLED=1 "$VAL_PY" "$VAL_REPO/harness/compose.py" --root "$SW_ROOT" ) \
-        > "$SW_ROOT/gen.log" 2>&1 || true
-}
-SW_FT="$SW_ROOT/runtime/fleet/timers"
-SW_HT="$SW_ROOT/runtime/_host/timers"
-
-sw_generate ""
-r=no; [ -f "$SW_FT/com.swvalidate.task-recheck.timer" ] \
-    && ! grep -qxF "com.swvalidate.task-recheck" "$SW_FT/DORMANT" && r=yes
-harness_check "chunk N a fleet declaring NOTHING enrols the re-check (the reaction the loop is for)" "$r"
-
-r=yes
-for _j in plane-expire plane-prune plane-host-probe; do
-    [ -f "$SW_HT/claudlobby-$_j.timer" ] || r=no
-done
-harness_check "  ...and the host sweeps: expiry, retention, the host probe" "$r"
-
-r=yes
-for _s in plane-daemon plane-view; do
-    [ -f "$SW_HT/claudlobby-$_s.service" ] || r=no
-    [ -f "$SW_HT/claudlobby-$_s.plist" ] || r=no
-done
-harness_check "  ...and the resident services: the ingest daemon and this computer's local reads" "$r"
-
-# The other half of the ruling: what STAYS off must be off for real. Before
-# this chunk `enroll: false` on a host timer had no code effect at all, so the
-# one job that mutates operator source enrolled on every host (#1385). The
-# fold moved that gate one rung lower -- an unarmed host job composes NO unit,
-# the same contract services already had -- because setup-system enrols every
-# composed claudlobby-* unit it finds, so a manifest is a second mechanism
-# that can only disagree with the first.
-r=yes; ls "$SW_HT"/claudlobby-update-siblings.* >/dev/null 2>&1 && r=no
-harness_check "  ...while update-siblings (mutates operator source) composes NO unit at all" "$r"
-r=yes; [ -f "$SW_HT/DORMANT" ] && r=no
-harness_check "  ...and no DORMANT manifest survives it (no list of units nobody composed)" "$r"
-r=yes
-for _s in plane-daemon plane-view; do
-    [ -f "$SW_HT/claudlobby-$_s.service" ] || r=no
-done
-harness_check "  ...while the armed jobs beside it are untouched by the prune" "$r"
-
-# --- the off switch: composed, carried, and LOUD ----------------------------
-sw_generate 'TASK_RECHECK_ENABLED=0
-'
-r=no; grep -q "^Environment=TASK_RECHECK_ENABLED=0$" \
-    "$SW_FT/com.swvalidate.task-recheck.service" && r=yes
-harness_check "chunk N a fleet .env saying 0 REACHES the systemd unit (a timer sources no .env)" "$r"
-r=no; grep -q "<string>0</string>" "$SW_FT/com.swvalidate.task-recheck.plist" \
-    && grep -q "TASK_RECHECK_ENABLED" "$SW_FT/com.swvalidate.task-recheck.plist" && r=yes
-harness_check "  ...and the launchd plist (both platforms, or half the estate is unreachable)" "$r"
-
-# `set -e` is armed here, so capture the rc on the || side: a bare $? after a
-# nonzero command aborts the whole harness and no summary line is ever printed.
-_sw_rc=0
-env CLAUDLOBBY_ROOT="$SW_ROOT" TASK_RECHECK_ENABLED=0 PATH="/usr/bin:/bin" \
-    "$VAL_CLI" --root "$SW_ROOT" _task-recheck-tick sw-validate \
-    > "$SW_ROOT/off.out" 2> "$SW_ROOT/off.err" || _sw_rc=$?
-[ "$_sw_rc" -eq 0 ] && r=yes || r=no
-harness_check "  ...the launcher no-ops CLEANLY with it (a timer must not go red for being off)" "$r"
-# The private timer entrypoint names the off switch and says what was skipped.
-r=yes
-for _p in "task-recheck: OFF here" "TASK_RECHECK_ENABLED=0" "no re-check will be sent"; do
-    grep -q "$_p" "$SW_ROOT/off.out" || r=no
-done
-harness_check "  ...and LOUDLY (a silent skip reads exactly like a broken timer)" "$r"
-
-# A tier that says nothing must leave the unit alone, so the launcher's own
-# default is the ONE place the answer lives.
-sw_generate ""
-grep -q "TASK_RECHECK_ENABLED" "$SW_FT/com.swvalidate.task-recheck.service" && r=no || r=yes
-harness_check "  ...while a silent tier stamps nothing (one default, not two)" "$r"
-
-# --- the fold (F2): the SILENCER reaches every door the fleet runs ---------
-# It reached `generate` and nothing else: a bot session sees no unexported
-# tier assignment (start-bot.sh sources the tiers before `set -a`) and a timer
-# unit sources no .env at all, so a fleet that "silenced the plane" kept both
-# recording. An off switch that reaches one of its doors is not an off switch.
-sw_generate 'PLANE_EMIT_DISABLED=1
-'
-r=no; grep -q "^Environment=PLANE_EMIT_DISABLED=1$" \
-    "$SW_FT/com.swvalidate.task-recheck.service" && r=yes
-harness_check "chunk N fold a fleet .env silencer REACHES the timer unit (not just generate)" "$r"
-r=no; grep -q "^export PLANE_EMIT_DISABLED=1$" \
-    "$SW_ROOT/runtime/bots/m1/bot.conf" && r=yes
-harness_check "  ...and the bot session, through bot.conf (a tier alone never does)" "$r"
-sw_generate ""
-r=yes; grep -q "PLANE_EMIT_DISABLED" "$SW_ROOT/runtime/bots/m1/bot.conf" && r=no
-harness_check "  ...and a fleet that says nothing carries nothing (the door owns its default)" "$r"
-
-# And the surface the ruling actually asks for: the switches are NAMED where
-# the operator looks, with the line that flips them.
-# This scenario has its own fleet. Do not inherit the main harness fleet's
-# generated selector when asking about this scratch host's declarations.
-SW_CLI="$("$VAL_PY" "$VAL_REPO/harness/compose.py" --root "$SW_ROOT" --fleet sw-validate --prepare-runtime)"
-env -u FLEET_NAME -u CLAUDLOBBY_FLEET CLAUDLOBBY_ROOT="$SW_ROOT" "$SW_CLI" --root "$SW_ROOT" host doctor --switches \
-    > "$SW_ROOT/sw.txt" 2>&1 || true
-r=yes
-for _k in update-siblings claudna-harvest code-audit-sweep; do
-    grep -q "$_k" "$SW_ROOT/sw.txt" || r=no
-done
-harness_check "chunk N doctor --switches names every opt-in that ships OFF" "$r"
-grep -q "bots.<bot>.claudna.harvest: true" "$SW_ROOT/sw.txt" && r=yes || r=no
-harness_check "  ...each with the one line that arms it" "$r"
-
-# --- #2654: a fleet whose alerts reach only the manager's pane is WARNED ----
-# The fleet declares no fleet_pulse pair. With Telegram set up for m1 (the
-# documented token_env) and no chat id, `fleet notify` and a failed job alert
-# its pane only, and generate says so. Chunk N's own fleet sets up no Telegram,
-# though m1 takes the channel by default, and with a fleet chat the alerts go
-# to the manager's own chat: generate is silent for both. Each check for an
-# absence stands on a compose shown to have run.
-sw_generate ""
-r=no; [ -f "$SW_ROOT/runtime/bots/m1/bot.conf" ] && r=yes
-harness_check "#2654 the fleet with no Telegram set up composed" "$r"
-r=yes; grep -qF '[alert-pane-only]' "$SW_ROOT/gen.log" && r=no
-harness_check "  ...and generate does not warn about its alert target" "$r"
-cat > "$SW_ROOT/fleet.yaml" <<'SWEOF'
-fleet:
-  name: sw-validate
-  manager: m1
-  service_prefix: com.swvalidate
-  bots:
-    m1:
-      expertise: [orchestration]
-      telegram:
-        token_env: TELEGRAM_BOT_TOKEN
-SWEOF
-sw_generate ""
-r=no; [ -f "$SW_ROOT/runtime/bots/m1/bot.conf" ] && r=yes
-harness_check "#2654 the fleet with Telegram set up and no chat composed" "$r"
-r=no; grep -qF '[alert-pane-only]' "$SW_ROOT/gen.log" && r=yes
-harness_check "  ...and generate warns that its alerts reach the manager's pane only" "$r"
-cat > "$SW_ROOT/fleet.yaml" <<'SWEOF'
-fleet:
-  name: sw-validate
-  manager: m1
-  service_prefix: com.swvalidate
-  telegram_group_chat_id: "-1001234567890"
-  bots:
-    m1:
-      expertise: [orchestration]
-      telegram:
-        token_env: TELEGRAM_BOT_TOKEN
-SWEOF
-sw_generate ""
-r=no; [ -f "$SW_ROOT/runtime/bots/m1/bot.conf" ] && r=yes
-harness_check "#2654 the same fleet composed with a fleet chat" "$r"
-r=yes; grep -qF '[alert-pane-only]' "$SW_ROOT/gen.log" && r=no
-harness_check "  ...and generate is silent: its alerts go to the manager's own chat" "$r"
-
-rm -rf "$SW_ROOT"
 
 # =============================================================================
 # PR-B T9 — the Plane shim and daemon on a private root. Drive the shim

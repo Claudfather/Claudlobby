@@ -304,18 +304,21 @@ is_own_tree() {
     fi
 }
 
-# Called before the tree is deleted, while it still has its inode. The list is
-# left in place when empty, so that run.env no longer counts.
+# Drops every entry for the resolved path: an earlier tree's inode may belong to
+# another directory by now. Called before the tree is deleted, because a run cut
+# off in between then leaves a tree nobody claims, not a claim to no tree. The
+# list is left in place when empty, so that run.env no longer counts.
 forget_tree() {
-    local id
-    id="$(tree_id "$1")"
-    { grep -vxF -- "$id" "$STATE_DIR/trees" 2>/dev/null || true; } > "$STATE_DIR/trees.new"
+    { REAL="$1" awk '{ path = $0; sub(/^[^ ]* /, "", path) } path != ENVIRON["REAL"]' \
+        "$STATE_DIR/trees" 2>/dev/null || true; } > "$STATE_DIR/trees.new"
     mv "$STATE_DIR/trees.new" "$STATE_DIR/trees"
 }
 
 check_tree_dir() {
     local dir="$1" leaf="$1" real home_real
     [ -n "$dir" ] || die "refusing an empty tree directory"
+    # `$(...)` drops a trailing newline, and the list of trees has one a line.
+    case "$dir" in *$'\n'*) die "refusing $dir: its path has a newline" ;; esac
     # `missing/../x` does not exist until mkdir -p runs, and then names x.
     case "/$dir/" in */../*) die "refusing $dir: give the path without '..'" ;; esac
     while [ "${leaf%/}" != "$leaf" ]; do leaf="${leaf%/}"; done
@@ -328,7 +331,7 @@ check_tree_dir() {
     [ "$real" != "$home_real" ] || die "refusing $dir: it is the home directory"
     [ -n "$(ls -A "$dir")" ] || return 0
     is_own_tree "$real" && return 0
-    die "refusing $dir: it is not empty and this harness did not make it. Name a new or empty directory, or remove it yourself."
+    die "refusing $dir: it is not empty and this harness did not make it, or was cut off while deleting it. Name a new or empty directory, or remove it yourself."
 }
 
 cmd_prepare() {
@@ -346,6 +349,7 @@ cmd_prepare() {
         local base="${TMPDIR:-/tmp}"
         dir="${base%/}/claudlobby-coldstart/tree"
     fi
+    case "$dir" in /*) ;; *) dir="./$dir" ;; esac # `cd -` is another directory
     check_tree_dir "$dir"
 
     git -C "$CLAUDLOBBY_SRC" rev-parse --verify "$ref" >/dev/null 2>&1 \
@@ -353,11 +357,13 @@ cmd_prepare() {
 
     preflight
 
-    rm -rf "$dir"; mkdir -p "$dir"
     # From here on the tree goes by its resolved path, which reap can delete
     # from any working directory.
+    mkdir -p "$dir" "$STATE_DIR"
     dir="$(real_dir "$dir")"
-    mkdir -p "$STATE_DIR"
+    check_tree_dir "$dir" # again: this is the path that gets deleted
+    forget_tree "$dir"
+    rm -rf "$dir"; mkdir "$dir"
     tree_id "$dir" >> "$STATE_DIR/trees"
     # Export, never clone: a .git carries the commit messages that describe the
     # very defects the run is supposed to rediscover.

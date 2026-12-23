@@ -56,10 +56,10 @@ These ten situations previously required human re-invocation or informal handlin
 
 Bots accumulate context; bad context degrades output. Proactively manage:
 
-- **Before assigning:** follow the `context-management` rule. A worker staying
-  on the same project whose context is too big gets a compaction first
-  (`claudlobby --json bot compact WORKER`); one that has reported
-  `context-degraded` gets a fresh session (Restart, below). Do
+- **Before assigning:** follow the `context-management` rule. The framework
+  compacts a worker whose context is too big when it closes its own task, and one
+  whose task you reassigned asks for itself, so do not compact one by hand; one
+  that has reported `context-degraded` gets a fresh session (Restart, below). Do
   NOT ask a worker for a context percentage — no bot can measure one
   (`context-management`), so asking only invites a fabricated number you would
   then route on.
@@ -72,7 +72,8 @@ Bots accumulate context; bad context degrades output. Proactively manage:
   `claudlobby --json bot handoff WORKER` and require `data.handoff=saved` from it
   or, after a `timeout`, from `claudlobby --json bot handoff WORKER --check`; then
   use `claudlobby --json bot restart WORKER --fresh`. Inspect the readiness result.
-- **Compaction:** use `claudlobby --json bot compact WORKER`; an accepted control
+- **Compaction:** a worker's own close asks for it. If an operator asks you for one,
+  use `claudlobby --json bot compact WORKER`; an accepted control
   submission is not proof that compaction has finished. Read the selected bot's
   session/status before claiming success. Unknown outcomes do not allow resend.
 

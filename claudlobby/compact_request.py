@@ -16,6 +16,11 @@ away and writes `compact_cancelled`.
   file is written first, and a plane that refuses the row does not refuse the
   request (`recording: degraded`), as with the stop door's record (#2243).
 
+A close makes the same request (build PR 5): once `assignment complete`, `fail` or
+`return` has committed, `request_at_close` reads the caller's own context and, at
+`close_floor()` tokens or more, records a request `by` `assignment:<ID>` under the
+report's own request ID, so a replayed report cannot ask twice.
+
 keepalive's compaction executor (keepalive.sh, compact_tick; build PR 4) acts on
 this file: it types `/compact` at the bot's next idle, empty prompt once every
 guard holds, and takes the request away with `take_request`, through
@@ -32,6 +37,17 @@ import tempfile
 import time
 
 RECORD_NAME = ".compact-request"
+CLOSE_FLOOR_DEFAULT = 250000  # a close asks, and its request acts, at this context or more
+CLOSE_BY = "assignment:"      # a close's request is `by` this and its assignment ID
+
+
+def close_floor() -> int:
+    """The floor a close asks at, which compact-guard.py checks again before the
+    send: COMPACT_AT_CLOSE_TOKENS, or the default when it is unset or no integer."""
+    try:
+        return int(os.environ.get("COMPACT_AT_CLOSE_TOKENS") or CLOSE_FLOOR_DEFAULT)
+    except ValueError:
+        return CLOSE_FLOOR_DEFAULT
 
 
 class CompactRequestError(ValueError):
@@ -155,15 +171,17 @@ def _row(root: Path, event: str, *, fleet: str, bot: str, request_id: str, data:
 
 
 def record_own_compaction(root: Path, *, fleet: str, bot: str, bot_dir: Path, request_id: str,
-                          cancel: bool, context, now: float | None = None
+                          cancel: bool, context, now: float | None = None,
+                          by: str | None = None
                           ) -> tuple[str, dict | None, str | None]:
     """Record (or with `cancel`, withdraw) the bot's request for its own compaction.
 
     Returns (outcome, request, recording). `context` is called once, for a new
     request only, and returns the bot's live context as `current_context` does;
-    a reader fault costs that field, never the request.
+    a reader fault costs that field, never the request. `by` is who or what asks:
+    the bot itself, unless a close names its assignment.
     """
-    by = f"bot:{fleet}/{bot}"
+    by = by or f"bot:{fleet}/{bot}"
     if cancel:
         taken = take_request(bot_dir)
         if taken is None:
@@ -201,3 +219,35 @@ def record_own_compaction(root: Path, *, fleet: str, bot: str, bot_dir: Path, re
         take_request(bot_dir)
         return "replayed", None, None
     return "requested", record, recording
+
+
+def request_at_close(paths, fleet, bot: str, *, assignment_id: str, request_id: str) -> str:
+    """Ask for the bot's own compaction at a close, when its context is at the floor
+    or over it, and say what happened. The report has committed, so nothing here raises:
+
+    - ``requested``: the request and its row are recorded.
+    - ``degraded``: the request stands, and the plane refused its row.
+    - ``below_floor``: the context is under the floor; nothing is recorded.
+    - ``unread``: the context cannot be read; nothing is recorded.
+    - ``pending``: an earlier request was still pending, and stands.
+    - ``replayed``: this report asked before; nothing new is recorded.
+    - ``unrecorded``: the request could not be written; nothing is pending from it.
+    """
+    try:
+        from .transcript_usage import current_context
+        live = current_context(paths, fleet, bot)
+        tokens = live["tokens"]
+    except Exception:  # noqa: BLE001 - an unread context is named, not raised
+        return "unread"
+    if tokens is None:
+        return "unread"
+    if tokens < close_floor():
+        return "below_floor"
+    try:
+        outcome, _, recording = record_own_compaction(
+            paths.root, fleet=fleet.name, bot=bot, bot_dir=paths.bot_runtime(bot),
+            request_id=request_id, cancel=False, context=lambda: live,
+            by=CLOSE_BY + assignment_id)
+    except Exception:  # noqa: BLE001 - a close never fails on its compaction request
+        return "unrecorded"
+    return "degraded" if recording == "degraded" else outcome

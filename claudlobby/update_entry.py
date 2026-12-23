@@ -339,9 +339,25 @@ def _inspect(argv):
     return 0
 
 
+def _switches(argv):
+    """Read-only entry, like `_inspect`: the switches this checkout's render recorded, against the `.env`
+    levels now (config_staging.changed_switches). It takes no lock and names a changed switch's file alone."""
+    from .config_plan import read_rendered
+    from .config_staging import changed_switches
+    from .resources import get_resources
+
+    directory, _, fingerprint = argv
+    installation = read_installation(Path(directory))
+    package = get_resources(limit=None, installation=installation, checkout=Path(__file__).absolute().parent.parent)
+    print(json.dumps(changed_switches(read_rendered(installation.data_root, fingerprint), package)))
+    return 0
+
+
 def main(argv=None):
     if argv is not None and argv[1:2] == ["inspect"]:
         return _inspect(argv)
+    if argv is not None and argv[1:2] == ["switches"]:
+        return _switches(argv)
     parser = argparse.ArgumentParser(description="Private updater application stage")
     parser.add_argument("installation")
     parser.add_argument("stage", choices=["authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "check-inputs", "quiesce", "quiet", "publish", "restore"])

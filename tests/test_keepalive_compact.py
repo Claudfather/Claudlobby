@@ -25,7 +25,9 @@ from pathlib import Path
 
 import pytest
 
+from claudlobby.plane.emit_api import emit_batch
 from tests.fixtures.native_admission import admit_watchdog_fixture
+from tests.plane_setup import initialize_plane
 
 REPO = Path(__file__).resolve().parent.parent
 LIB = REPO / "claudlobby/_runtime_scripts"
@@ -228,6 +230,23 @@ class Rig:
                      "uuid": "u-1", "sessionId": "s1",
                      "compactMetadata": {"trigger": "manual", "preTokens": pre,
                                          "postTokens": post}}])
+
+    def written_back(self, *ages: float) -> None:
+        """What Claude Code writes after a boundary, with times from before it."""
+        self._rows([{"type": "attachment", "timestamp": _iso(self.now - age), "sessionId": "s1",
+                     "attachment": {"type": "task_status"}} for age in ages])
+
+    def message(self, **kind) -> None:
+        """A real plane under the root, which the guard reads in place of the
+        seam, with one message to the bot that names an assignment."""
+        initialize_plane(self.tmp)
+        emit_batch(self.tmp, [{
+            "event_type": "communication", "emitter": "test", "fleet": "kfleet",
+            "source_ref": "test:1", "occurred_at": _iso(self.now - 20),
+            "payload": {"msg_id": "msg_" + "1" * 32, "sender": "bot:kfleet/b2",
+                        "recipient": "bot:kfleet/b1", "work_item_id": "wi_" + "1" * 32,
+                        "assignment_id": "asg_" + "1" * 32, "body": "t", **kind}}])
+        del self.env["COMPACT_GUARD_DELIVERIES"]
 
     def load(self, load1: float) -> None:
         (self.proc / "loadavg").write_text(f"{load1:.2f} 1.00 1.00 1/100 42\n")
@@ -453,6 +472,27 @@ def test_5_a_delivery_before_the_request_does_not_drop_it(rig):
     assert _sent(rig.keys()) == 1 and rig.rows("compaction_skipped") == []
 
 
+@pytest.mark.parametrize("kind", [
+    {"message_class": "report"},
+    {"message_class": "task_request", "command_type": "query"},  # a nudge, the overdue digest
+    {"message_class": "chat"},  # a comment on the task
+], ids=["report", "nudge", "comment"])
+def test_5_a_message_about_an_assignment_is_no_delivery(rig, kind):
+    rig.request(ago=60)
+    rig.message(**kind)
+    rig.tick()
+    assert _sent(rig.keys()) == 1 and rig.rows("compaction_skipped") == []
+
+
+def test_5_a_delivery_recorded_on_the_plane_drops_the_request(rig):
+    rig.request(ago=60)
+    rig.message(message_class="task_request", command_type="task")
+    rig.tick()
+    assert rig.keys() == [] and not rig.pending()
+    [row] = rig.rows("compaction_skipped")
+    assert row["data"]["reason"] == "delivered_since_request"
+
+
 def test_5_a_plane_it_cannot_read_keeps_the_request_and_sends_nothing(rig):
     del rig.env["COMPACT_GUARD_DELIVERIES"]   # and no plane under the root
     rig.request()
@@ -578,6 +618,17 @@ def test_9_a_boundary_row_after_the_send_proves_it_with_its_sizes(rig):
     assert rig.slot()["state"] == "free"
 
 
+def test_9_a_boundary_row_with_older_rows_after_it_proves_the_send(rig):
+    rig.request()
+    rig.tick()
+    rig.boundary(time.time() + 1, pre=652000, post=71500)
+    rig.written_back(2000, 20)
+    rig.tick()
+    [row] = rig.rows("compaction_proven")
+    assert row["data"]["pre_tokens"] == 652000 and row["data"]["post_tokens"] == 71500
+    assert not (rig.data / ".compact-sent").exists() and rig.slot()["state"] == "free"
+
+
 def test_9_a_boundary_row_older_than_the_send_proves_nothing(rig):
     rig.request()
     rig.tick()
@@ -647,9 +698,11 @@ def test_10_an_unknown_or_refusing_hook_gets_no_keys(rig, case, reason, hook):
 
 # --- the request's other guards ---------------------------------------------------
 
-def test_a_compaction_since_the_request_drops_it(rig):
+@pytest.mark.parametrize("ages", [(), (900,)], ids=["last-row", "older-row-after-it"])
+def test_a_compaction_since_the_request_drops_it(rig, ages):
     rig.request(ago=60)
     rig.boundary(rig.now - 30)
+    rig.written_back(*ages)
     rig.tick()
     assert rig.keys() == [] and not rig.pending()
     [row] = rig.rows("compaction_skipped")
@@ -667,6 +720,19 @@ def test_a_close_request_under_the_floor_is_dropped_and_one_over_it_sends(rig):
     rig.env["COMPACT_AT_CLOSE_TOKENS"] = "450010"
     rig.tick()
     assert _sent(rig.keys()) == 1
+
+
+def test_a_close_request_waits_while_the_bot_is_stopping(rig):
+    """#3726: a stop comes first. The request stays, for a cancelled stop or a next start."""
+    stop = rig.tmp / "state" / "stop-requests" / "com.k.b1.json"
+    stop.parent.mkdir(mode=0o700)
+    stop.write_text("{}")
+    rig.request(by="assignment:asg_1")
+    rig.tick()
+    assert rig.keys() == [] and rig.pending() and rig.rows() == []
+    stop.unlink()
+    rig.tick()
+    assert _sent(rig.keys()) == 1 and not rig.pending()
 
 
 def test_a_usage_limit_tick_sends_nothing(rig):

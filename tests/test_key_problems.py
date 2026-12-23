@@ -10,12 +10,14 @@ replaced by recorders: what is sent, and to whom, is the contract.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
 
 from claudlobby import key_problems as kp
-from claudlobby.key_checks import ALERT_CHAT, Answer, AlertRoute, FleetCheck, KeyResult
+from claudlobby.key_checks import ALERT_CHAT, TOOL_FILE, Answer, AlertRoute, FleetCheck, KeyResult
+from tests.fixtures.key_crew import like
 from tests.plane_fixtures import plane_root, ro
 
 T0 = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
@@ -35,8 +37,8 @@ def alert_row(result, detail):
     return KeyResult("manager", ALERT_CHAT, "telegram", "computer", result, detail)
 
 
-def check(*rows, route=None):
-    return FleetCheck(tuple(rows), route, len(rows), 0.1)
+def check(*rows, route=None, whole=True):
+    return FleetCheck(tuple(rows), route, len(rows), 0.1, whole)
 
 
 class Run:
@@ -72,6 +74,23 @@ def run(tmp_path):
     return Run(plane_root(tmp_path, initialize=True))
 
 
+def test_a_message_goes_to_the_carrier_in_a_call_that_it_takes(run, monkeypatch):
+    """A call that it does not take would read as a message that did not arrive, and nothing more."""
+    carrier, sent = "claudlobby.recording_alerts.send_fleet_notification", []
+
+    def send(_context, _package, manager, *, message, event, trusted_tiers, **_rest):
+        sent.append((manager, event, message, trusted_tiers))
+        return SimpleNamespace(manager=SimpleNamespace(status="submitted"), telegram=SimpleNamespace(status="unconfigured"))
+
+    transport = "claudlobby.message_context._transport"
+    monkeypatch.setattr(transport, like(transport, lambda _context, bot: bot))
+    monkeypatch.setattr(carrier, like(carrier, send))
+    route = AlertRoute("-1001234567890", "manager", {"TELEGRAM_GROUP_CHAT_ID": "-1001234567890"})
+    said = kp._notify(run.context, check(route=route), "key_problem_opened", "a key fails")
+    assert said == "key_problem_opened: manager submitted, telegram unconfigured"
+    assert sent == [("manager", "key_problem_opened", "a key fails", route.tiers)]
+
+
 def test_the_reminder_ladder_is_1_3_7_days_then_weekly():
     assert [kp.reminder_due(n) for n in range(6)] == [1, 3, 7, 14, 21, 28]
 
@@ -82,7 +101,7 @@ def test_one_message_opens_a_problem_and_24_hourly_runs_send_no_more(run):
         run(dead, at(hours=hour))
     assert run.events() == ["key_problem_opened"]
     assert "Bots: worker" in run.sent[0][1] and "LINEAR_API_KEY (fleet)" in run.sent[0][1]
-    assert "To fix: set LINEAR_API_KEY in the fleet .env" in run.sent[0][1]
+    assert "`claudlobby --fleet f connector keys set LINEAR_API_KEY`" in run.sent[0][1]
     # The worker that needs it is told to pause, once.
     assert [bot for bot, _ in run.delivered] == ["worker"]
 
@@ -112,6 +131,48 @@ def test_works_ends_the_problem_once_and_the_bots_take_the_work_up_again(run):
     assert run.events()[-1] == "key_problem_opened"
 
 
+def test_a_key_that_works_for_one_bot_ends_its_problem_beside_a_use_that_has_no_check(run):
+    """A second bot has it for a tool, and nothing checks that. Its row comes first, and is no answer about the key."""
+    unchecked = row(bot="tester", result="unknown", checked=False, service="bank", detail="Not checked: no check is written")
+    refused = row(result="rejected", detail="HTTP 401: the provider refused the key")
+    (group,) = kp.group_results([unchecked, row()])
+    assert (group.state, group.result, group.service, group.detail) == ("works", "works", "linear", "HTTP 200")
+    assert kp.group_results([unchecked])[0].state == "unchecked"
+    assert kp.group_results([unchecked, row(), row(bot="writer", result="no_answer")])[0].state == "unverified"
+    run(check(unchecked, refused), at())
+    run(check(unchecked, row()), at(hours=1))
+    assert run.events() == ["key_problem_opened", "key_problem_recovered"]
+    assert [bot for bot, text in run.delivered if "[key problem ended]" in text] == ["tester", "worker"]
+    with ro(run.root) as conn:
+        assert kp.open_problems(conn, FLEET) == []
+
+
+def test_a_problem_stays_open_while_a_tool_that_may_use_the_key_cannot_be_read(run):
+    """Only the tool uses it, so a run that cannot read the tool has no row for the key, and that ends nothing."""
+    tool = row(key="tool bank", level=TOOL_FILE, result="unknown", service="bank", detail="which keys it reads is not known")
+    run(check(row(level="", result="missing"), row(bot="writer", level="", result="missing")), at())
+    for hour in (1, 2):
+        run(check(tool, row(bot="writer", key="OTHER_KEY")), at(hours=hour))
+    assert run.events() == ["key_problem_opened"] and [bot for bot, _ in run.delivered] == ["worker", "writer"]
+    with ro(run.root) as conn:
+        assert [problem["key"] for problem in kp.open_problems(conn, FLEET)] == ["LINEAR_API_KEY"]
+    # The tool can be read again, and its key has a value by now, which nothing checks.
+    run(check(row(result="unknown", checked=False), row(bot="writer", key="OTHER_KEY")), at(hours=3))
+    assert run.events() == ["key_problem_opened", "key_problem_recovered"]
+
+
+def test_a_tool_that_cannot_be_read_keeps_no_problem_open_that_its_bot_has_an_answer_for(run):
+    """A bot gets a key from one place, so a row that works at another level ends the problem."""
+    tool = row(key="tool bank", level=TOOL_FILE, result="unknown", service="bank", detail="which keys it reads is not known")
+    run(check(row(level="", result="missing"), tool), at())
+    run(check(row(), tool), at(hours=1))
+    assert run.events() == ["key_problem_opened", "key_problem_recovered"]
+    # The tool of a bot that the problem does not name keeps nothing open.
+    run(check(row(bot="writer", result="rejected"), tool), at(hours=2))
+    run(check(tool), at(hours=3))
+    assert run.events()[2:] == ["key_problem_opened", "key_problem_recovered"]
+
+
 def test_a_problem_no_bot_uses_any_more_is_closed_once_and_its_bots_are_told(run):
     """A key removed from the fleet, or moved to another level, never reads as
     open for good: its problem closes on the first run without it."""
@@ -133,6 +194,50 @@ def test_a_closed_problem_is_not_told_to_a_bot_the_fleet_no_longer_has(run):
     run(check(), at(hours=1))
     assert run.events() == ["key_problem_opened", "key_problem_recovered"]
     assert run.delivered == []
+
+
+def test_a_run_cut_to_one_key_leaves_every_other_problem_open(run):
+    """Saving one key tests that key alone. What it did not ask about, another key or the same key
+    as another bot has it, is not over because this run is silent about it."""
+    run(check(row(result="rejected"), row(key="RAILWAY_TOKEN", service="railway", result="rejected"),
+              row(bot="tester", level="bot", result="rejected")), at())
+    run(check(row(result="works"), whole=False), at(hours=1))
+    assert run.events()[3:] == ["key_problem_recovered"] and "LINEAR_API_KEY (fleet)" in run.sent[-1][1]
+    with ro(run.root) as conn:
+        assert {p["problem"] for p in kp.open_problems(conn, FLEET)} == {"RAILWAY_TOKEN@fleet", "LINEAR_API_KEY@bot:tester"}
+
+
+def test_a_run_cut_to_one_key_ends_a_problem_only_for_all_its_bots(run):
+    run(check(row(result="rejected"), row(bot="writer", result="rejected")), at())
+    run(check(row(result="works"), whole=False), at(hours=1))
+    assert run.events() == ["key_problem_opened"]
+    run(check(row(result="works"), row(bot="writer"), whole=False), at(hours=2))
+    assert run.events() == ["key_problem_opened", "key_problem_recovered"]
+
+
+def test_a_whole_run_that_began_before_a_key_was_tested_alone_takes_the_newer_answer(run):
+    """It read the old value of a key that was replaced while it asked: what it says of that one is over."""
+    def longer(*rows):
+        return FleetCheck(tuple(rows), None, len(rows), 600)
+
+    other = row(bot="tester", key="RAILWAY_TOKEN", service="railway", result="rejected")
+    run(check(row(result="rejected"), row(bot="writer", result="rejected")), at())
+    run(check(row(), row(bot="writer"), whole=False), at(hours=1))
+    run(longer(row(result="rejected"), row(bot="writer", result="rejected"), other), at(hours=1.1))
+    assert run.events() == ["key_problem_opened", "key_problem_recovered", "key_problem_opened"]
+    assert "RAILWAY_TOKEN" in run.sent[-1][1]  # the rest of that run counts as before
+    found = {(r.bot, r.key): r.result for r in kp.last_run(run.root, FLEET).results}
+    assert found["worker", "LINEAR_API_KEY"] == found["writer", "LINEAR_API_KEY"] == "works"
+    # One that began after it is the newer one.
+    run(longer(row(result="rejected"), row(bot="writer"), other), at(hours=2))
+    assert run.events()[3:] == ["key_problem_opened"] and "LINEAR_API_KEY" in run.sent[-1][1]
+
+
+def test_a_key_saved_where_none_was_ends_the_problem_that_it_was_missing(run):
+    """Missing at every level is a problem of its own (``KEY@``), which the saved key ends."""
+    run(check(row(level="", result="missing"), row(bot="writer", level="", result="missing")), at())
+    run(check(row(), row(bot="writer"), whole=False), at(hours=1))
+    assert run.events() == ["key_problem_opened", "key_problem_recovered"]
 
 
 def test_no_answer_neither_opens_nor_ends_a_problem(run):
@@ -205,7 +310,43 @@ def test_another_value_at_fault_opens_a_problem_naming_it(run):
     run(check(row(key="POSTHOG_API_KEY", result="works", at_fault="POSTHOG_PROJECT_ID",
                   detail="The key works. POSTHOG_PROJECT_ID was not found (HTTP 404)")), at())
     (event, text), = run.sent
-    assert event == "key_problem_opened" and "To fix: correct POSTHOG_PROJECT_ID" in text
+    assert event == "key_problem_opened" and "connector keys set POSTHOG_PROJECT_ID`" in text
+
+
+@pytest.mark.parametrize("level, where", [
+    ("host", "host"), ("root", "root"), ("bot", "bot worker"), ("fleet", None), ("", None)])
+def test_the_fix_names_the_level_the_key_is_kept_at(run, level, where):
+    """The command saves for one fleet, so it cannot mend a key that others read from a wider level."""
+    run(check(row(level=level, result="missing" if level == "" else "rejected")), at())
+    text = run.sent[0][1]
+    if where:
+        assert f"set LINEAR_API_KEY in the {where} .env" in text and "host credentials check`" in text
+    assert ("a person runs `claudlobby --fleet f connector keys set LINEAR_API_KEY`" in text) == (where is None)
+
+
+@pytest.mark.parametrize("level, at_fault, fix", [
+    ("env", None, "set LINEAR_API_KEY under env: of worker in fleet.yaml,"),
+    ("env", "LINEAR_TEAM", "correct LINEAR_TEAM under env: of worker in fleet.yaml,"),
+    ("secret_files", None, "replace the file that secret_files: of worker, or of defaults:, in fleet.yaml names for "
+                           "LINEAR_API_KEY, or correct LINEAR_API_KEY under secret_files: of worker, or of defaults:, in "
+                           "fleet.yaml,")])
+def test_the_fix_of_a_key_in_fleet_yaml_is_made_there(run, level, at_fault, fix):
+    run(check(row(level=level, result="rejected", at_fault=at_fault)), at())
+    text = run.sent[0][1].split("To fix: ")[1]
+    assert text.startswith(f"{fix} which a person applies with `claudlobby host update apply`, then run `claudlobby "
+                           "--fleet f host credentials check`")
+    assert "connector keys set" not in text and ".env" not in text
+
+
+def test_the_fix_of_a_telegram_token_names_the_place_it_is_read_from(run):
+    run(check(row(key="WRITER_TG", service="telegram", level="channel", result="rejected"),
+              row(bot="tester", key="TELEGRAM_BOT_TOKEN", service="telegram", level="", result="missing"),
+              row(bot="lead", key="LEAD_TG", service="telegram", level="bot", result="rejected")), at())
+    said = {text.split(" (")[0].rsplit(" ", 1)[-1]: text.split("To fix: ")[1] for _event, text in run.sent}
+    # The channel's folder is read for TELEGRAM_BOT_TOKEN alone, and after a token with a name of its own.
+    assert "connector keys set WRITER_TG`" in said["WRITER_TG"]
+    assert "set TELEGRAM_BOT_TOKEN in the channel .env" in said["TELEGRAM_BOT_TOKEN"]
+    assert "set LEAD_TG in the bot lead .env" in said["LEAD_TG"]
 
 
 def test_every_answer_is_a_sample_with_names_and_never_a_value(run):
@@ -250,6 +391,59 @@ class TestTheLastRun:
         assert set(found.results) == set(newest.results) and len(found.results) == 5
         assert kp.group_results(found.results) == list(job.groups)
 
+    def test_a_key_tested_alone_since_has_its_newer_answer_and_the_others_keep_theirs(self, run):
+        run(check(row(result="rejected"), row(bot="writer", key="RAILWAY_TOKEN", service="railway")), at())
+        run(check(row(result="works"), whole=False), at(hours=1))
+        found = kp.last_run(run.root, FLEET)
+        assert found.at == at()  # the last time every key was asked about
+        assert {(r.bot, r.key): r.result for r in found.results} == {
+            ("worker", "LINEAR_API_KEY"): "works", ("writer", "RAILWAY_TOKEN"): "works"}
+        run(check(row(result="rejected")), at(hours=2))
+        assert [r.result for r in kp.last_run(run.root, FLEET).results] == ["rejected"]
+
+    def test_before_a_whole_run_it_is_the_newest_answer_of_each_key_tested_alone(self, run):
+        """The first hour of an installation: a key that is saved is tested, and the hourly job has not run."""
+        railway = row(bot="writer", key="RAILWAY_TOKEN", service="railway")
+        run(check(row(result="rejected"), whole=False), at())
+        run(check(railway, whole=False), at(hours=1))
+        run(check(row(), whole=False), at(hours=2))
+        found = kp.last_run(run.root, FLEET)
+        assert {(r.bot, r.key): r.result for r in found.results} == {
+            ("worker", "LINEAR_API_KEY"): "works", ("writer", "RAILWAY_TOKEN"): "works"}
+        assert found.at == at(hours=1)  # the oldest answer that still counts
+        assert found.times == {("worker", "LINEAR_API_KEY"): at(hours=2), ("writer", "RAILWAY_TOKEN"): at(hours=1)}
+        # The first whole run takes its place, with what it asked about and no more.
+        run(check(row()), at(hours=3))
+        found = kp.last_run(run.root, FLEET)
+        assert (found.at, found.times) == (at(hours=3), {("worker", "LINEAR_API_KEY"): at(hours=3)})
+        run(check(row(), whole=False), at(hours=4))
+        assert kp.last_run(run.root, FLEET).at == at(hours=3)  # still when every key was asked about
+
+    @staticmethod
+    def _break_the_newest(root) -> None:
+        with sqlite3.connect(root / "state/plane/plane.db") as conn:
+            changed = conn.execute("UPDATE metric_samples SET value = 'not json' WHERE ingest_seq ="
+                                   " (SELECT max(ingest_seq) FROM metric_samples WHERE metric = 'env.key_state')").rowcount
+        conn.close()
+        assert changed == 1
+
+    def test_a_broken_sample_of_a_key_tested_alone_hides_no_whole_run(self, run):
+        """What run it was of cannot be read, so it is not taken for a newer whole one, of that key alone."""
+        run(check(row(result="rejected"), row(bot="writer", key="RAILWAY_TOKEN", service="railway")), at())
+        run(check(row(), row(bot="tester"), whole=False), at(hours=1))
+        self._break_the_newest(run.root)
+        found = kp.last_run(run.root, FLEET)
+        assert found.at == at() and {(r.bot, r.key): r.result for r in found.results} == {
+            ("worker", "LINEAR_API_KEY"): "works", ("writer", "RAILWAY_TOKEN"): "works"}
+        # Nor does it keep the next run from its record.
+        assert run(check(row(result="no_answer")), at(hours=2)).record_unusable is None
+
+    def test_a_broken_sample_and_nothing_else_is_unusable_never_no_run(self, run):
+        run(check(row(), whole=False), at())
+        self._break_the_newest(run.root)
+        with pytest.raises(kp.RecordUnusable, match="none of the 1 newest key answer"):
+            kp.last_run(run.root, FLEET)
+
     @staticmethod
     def _write(root, *values, now):
         """Samples written as an older or a foreign writer left them."""
@@ -277,10 +471,24 @@ class TestTheLastRun:
         (newest,) = kp.last_run(run.root, FLEET).results
         assert newest.checked
 
+    def test_a_sample_that_is_no_json_is_left_out_and_the_others_are_read(self, run):
+        run(check(row(), row(bot="writer"), row(bot="tester")), at())
+        run(check(row(result="rejected"), row(bot="writer"), row(bot="tester", key="X")), at(hours=1))
+        with sqlite3.connect(run.root / "state/plane/plane.db") as conn:
+            changed = conn.execute(
+                "UPDATE metric_samples SET value = 'not json' WHERE metric = 'env.key_state' AND ingest_seq IN"
+                " (SELECT min(ingest_seq) FROM metric_samples UNION SELECT max(ingest_seq) FROM metric_samples)").rowcount
+        conn.close()
+        run(check(row(result="works"), whole=False), at(hours=2))
+        found = kp.last_run(run.root, FLEET)
+        assert changed == 2 and found.at == at(hours=1)
+        assert {(r.bot, r.key): r.result for r in found.results} == {
+            ("worker", "LINEAR_API_KEY"): "works", ("writer", "LINEAR_API_KEY"): "works"}
+
     def test_a_run_none_of_whose_samples_can_be_read_is_unusable_never_empty(self, run):
         """Read as a run with no answers, it would pass as "0 work"."""
         self._write(run.root, {"name": "LINEAR_API_KEY"}, {"key": "X"}, now=at())
-        with pytest.raises(kp.RecordUnusable, match="none of the newest key check's 2 sample"):
+        with pytest.raises(kp.RecordUnusable, match="none of the 2 newest key answer"):
             kp.last_run(run.root, FLEET)
 
     def test_another_fleets_run_is_not_read(self, run, tmp_path):
@@ -312,6 +520,9 @@ class TestThePlaneCannotBeUsed:
         assert "LINEAR_API_KEY (fleet): HTTP 401" in text and "disk I/O error" in text
         assert result.notices == () and result.record_unusable
         assert run.delivered == []
+        # One that asked about one key alone cannot say which keys fail: its caller tells the person who asked.
+        result = run(check(row(result="rejected"), whole=False), at(hours=1), read=unreadable)
+        assert result.record_unusable and len(run.sent) == 1
 
     def test_a_record_that_cannot_be_written_says_so_and_opens_nothing(self, run):
         def refuses(root, raws, require_commit=False):
@@ -365,7 +576,7 @@ def test_open_problems_returns_only_open_ones_oldest_first(run):
     with ro(run.root) as conn:
         problems = kp.open_problems(conn, FLEET)
     assert [p["key"] for p in problems] == ["B"]
-    assert problems[0]["fix"].startswith("set B in the fleet .env")
+    assert "connector keys set B`" in problems[0]["fix"]
     assert problems[0]["bots"] == ["worker"]
 
 

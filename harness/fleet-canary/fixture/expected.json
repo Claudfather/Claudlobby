@@ -44,7 +44,7 @@
   },
   "bots": {
     "manager": {
-      "instruction_sha256": "e4b7731f88285ecf79bdd24a76defea37a384350149c3ae0024c8350512c02f8",
+      "instruction_sha256": "bcebe238adf98bf826e15c78949933cd795abffaf69cf557e9cd7c8bfff23b7e",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -79,9 +79,9 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "2457beb7794b04c89b2a287dbcc11f39528b1d0bc78e851da51f4d158998a526",
+            "SKILL.md": "be7f7a324698a20111fdb331ec2cc21b2eb3cf1834bc6ae9066d4a3b65137f0e",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "ecd72d20587c4bc60464e60dae5fd09547aa670d2c47a36bf07c8ee4c3b39cdc",
+            "command-reference.md": "981b0c09fa0cd2ca6ec5a088a58d0bd8d0d724db254d77184a917161d7a69e47",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-cases.md": "39e57add799a00e402bc5119613fd366724d70700e40ff778dd79b8589d24ecd",
             "github-reference.md": "3c595553e685013fc3e9e814051bbdee4a1817f25a349350ee223804de356565",
@@ -404,7 +404,7 @@
       ]
     },
     "worker": {
-      "instruction_sha256": "83bfdb7d3d961277dfa71bca1a99ad8fd7efce0178a94005362649e3e4ec5a7b",
+      "instruction_sha256": "54c0eea3807bfe15afdb58d6cc772af654156b8d841c4d44f9d5e24d0a930aab",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -439,9 +439,9 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "2457beb7794b04c89b2a287dbcc11f39528b1d0bc78e851da51f4d158998a526",
+            "SKILL.md": "be7f7a324698a20111fdb331ec2cc21b2eb3cf1834bc6ae9066d4a3b65137f0e",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "ecd72d20587c4bc60464e60dae5fd09547aa670d2c47a36bf07c8ee4c3b39cdc",
+            "command-reference.md": "981b0c09fa0cd2ca6ec5a088a58d0bd8d0d724db254d77184a917161d7a69e47",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-cases.md": "39e57add799a00e402bc5119613fd366724d70700e40ff778dd79b8589d24ecd",
             "github-reference.md": "3c595553e685013fc3e9e814051bbdee4a1817f25a349350ee223804de356565",
