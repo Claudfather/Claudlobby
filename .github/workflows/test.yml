@@ -187,7 +187,9 @@ jobs:
             cat collection.txt collection-stderr.txt
           fi
           if [ "$result" -eq 0 ]; then
-            .venv/bin/python -m pytest -v -n "$TEST_WORKERS" --basetemp "$base" \
+            # Tests are handed out one at a time: in larger blocks, one worker
+            # ends with a block of slow tests while the others have none left.
+            .venv/bin/python -m pytest -v -n "$TEST_WORKERS" --maxschedchunk=1 --basetemp "$base" \
               --maxfail=20 --junitxml=pytest-results.xml \
               -m "not quarantine and not harness" \
               --splits "$PYTEST_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
