@@ -158,6 +158,7 @@ def test_dark_bridge_restart_budget(tmp_path, scratch_plane_env, case):
     # A fallback launch cannot count as the selected service restart.
     (lib / "start-bot.sh").write_text("#!/bin/bash\nexit 1\n")
     restarts = bot / "start-stub.log"
+    # _manager_box supplies only the idle pane; no manager or vault is under test.
     with (_manager_box(tmp_path, sockets, "kfleet", "b1", tmp_path / "vault"),
           _serving(tmp_path, scratch_plane_env) as socket):
         env.update(TMUX_BIN=shutil.which("tmux"), TMUX_TMPDIR=str(sockets), PLANE_SOCKET=str(socket))
@@ -167,7 +168,7 @@ def test_dark_bridge_restart_budget(tmp_path, scratch_plane_env, case):
             assert result.returncode == 0, result.stderr
             calls = restarts.read_text().splitlines() if restarts.exists() else []
             assert calls == ["started"] * total
-    states = [json.loads(row["value"])["state"] for row in _samples(tmp_path) if row["metric"] == "bot.heartbeat"]
+    states = [json.loads(row["value"])["state"] for row in _wait_samples(tmp_path) if row["metric"] == "bot.heartbeat"]
     # Consecutive ticks can share an in-flight heartbeat writer.
     assert set(states) == {"IDLE"}
     rows = [json.loads(line) for line in read_fleet_events(tmp_path).splitlines()]
