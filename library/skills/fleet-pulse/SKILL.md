@@ -95,7 +95,7 @@ If scoped to a single bot, only report that bot's status.
 
 ## Event reference
 
-Reference that the `fleet-observability` protocol points to, not a step of the pulse run above. The protocol keeps the guards.
+Reference that the `fleet-observability` protocol points to, not a step of the pulse run above. The protocol and `fleet-events.md` keep the guards.
 
 ### Event Schema
 

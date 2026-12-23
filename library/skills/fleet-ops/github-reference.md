@@ -1,6 +1,6 @@
 # GitHub reference
 
-Reference that the `github` integration points to. The integration keeps the rules; nothing here is a step.
+Reference that `github-cases.md` points to. The integration and that page keep the rules; nothing here is a step.
 
 ## Gotcha: reading a piped `gh` call's exit status
 
@@ -8,7 +8,7 @@ Verified live under a fleet-wide 401: two bots independently ran `gh api ... | h
 
 ## Gotcha: a 403 blocks REST, not GitHub
 
-In the table, "the rung below" is the integration's section "Gotcha: `permissions` describes the ACCOUNT, not the credential you are holding".
+In the table, "the rung below" is the section "Gotcha: `permissions` describes the ACCOUNT, not the credential you are holding" in `github-cases.md`.
 
 | divergence cause | code | correct response |
 |---|---|---|
@@ -18,7 +18,7 @@ In the table, "the rung below" is the integration's section "Gotcha: `permission
 
 ## Gotcha: `permissions` describes the ACCOUNT, not the credential you are holding
 
-Of the integration's statement that a fine-grained PAT can report `admin: true` and still 403 on that repo's secrets:
+Of the statement in `github-cases.md` that a fine-grained PAT can report `admin: true` and still 403 on that repo's secrets:
 
 Measured twice in one night, two different tokens, same repo.
 
@@ -29,6 +29,6 @@ be wrong, and the field looks authoritative every time.
 
 ## Gotcha: a 401 kills every door — there is nothing to reroute to
 
-Of the integration's statement that under a 401 no bucket survives:
+Of the statement in `github-cases.md` that under a 401 no bucket survives:
 
 Verified live fleet-wide.
