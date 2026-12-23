@@ -959,7 +959,8 @@ def test_a_window_closed_while_a_bot_restarts_stops_no_restart(tmp_path, crew, f
 def test_the_rest_of_a_pasted_key_does_not_reach_the_shell(tmp_path, crew, fake):  # noqa: F811
     """A shell would show it, run it and keep it in its history. Here no question came to drop it."""
     terminal = _typed_while_asked(fake, "made-up-second-line\n")
-    status, shown = _in_a_terminal(tmp_path, fake.base, KEY, [("not shown as you type: ", OLD_KEY)], terminal, shell=True)
+    status, shown = _in_a_terminal(tmp_path, fake.base, KEY, [("not shown as you type: ", OLD_KEY)], terminal,
+                                   shell="IFS= read -r -t 1 typed; echo \"the shell got ${#typed} characters\"")
     assert status == 0 and "already saved" in shown
     assert "the shell got 0 characters" in shown and "made-up-second-line" not in shown
 
@@ -1062,19 +1063,19 @@ def test_the_value_is_read_as_it_is_typed_and_never_shown(person, typed, value):
 ])
 def test_the_terminal_is_left_as_it_was_found(tmp_path, crew, fake, script, code):  # noqa: F811
     """However the command ends, or the person's shell would go on without showing what is typed."""
-    fake.on("GET", "/linear/viewer", fn=lambda req: time.sleep(1.5 * (req.headers["authorization"] == "slow")) or (
+    fake.on("GET", "/linear/viewer", fn=lambda req: time.sleep(0.5 * (req.headers["authorization"] == "slow")) or (
         200, {}, {"ok": True}))
-    status, shown = _in_a_terminal(tmp_path, fake.base, KEY, script, shell=True)
+    status, shown = _in_a_terminal(tmp_path, fake.base, KEY, script, shell=":")
     assert "the terminal is as it was" in shown and status == code, shown
     assert crew.level.read_text() == BEFORE
 
 
 def _in_a_terminal(folder: Path, base: str, name: str, script: list[tuple], opened: list[int] | None = None,
-                   shell: bool = False) -> tuple[int, str]:
+                   shell: str = "") -> tuple[int, str]:
     """Run `connector keys set NAME` on a new terminal, typing each answer when its prompt ends: text and Enter, bytes
     as they are, or a signal, which the command gets instead. An answer of None closes the terminal there. ``opened``
-    is given the terminal, to type on at any time. With ``shell``, a shell runs it, and then says how much it finds
-    typed and whether the terminal is as it was."""
+    is given the terminal, to type on at any time. With ``shell``, a shell runs it, says whether the terminal is as it
+    was, and then does that."""
     import fcntl
 
     mine, its = os.openpty()
@@ -1083,7 +1084,7 @@ def _in_a_terminal(folder: Path, base: str, name: str, script: list[tuple], open
     command = [sys.executable, "-m", "tests.fixtures.key_crew", str(folder), base, "connector", "keys", "set", name]
     if shell:
         then = ('trap : INT QUIT; before=$(stty -g); "$@"; code=$?; [ "$before" = "$(stty -g)" ] && echo "the terminal is '
-                'as it was"; IFS= read -r -t 1 typed; echo "the shell got ${#typed} characters"; exit $code')
+                f'as it was"; {shell}; exit $code')
         command = ["bash", "-c", then, "_", *command]
     child = subprocess.Popen(
         command, stdin=its, stdout=its, stderr=its, cwd=REPO, start_new_session=True,
