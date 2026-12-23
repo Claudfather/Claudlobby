@@ -41,10 +41,10 @@ REAL_OBSERVED = bot_operations._observed
 DENIED = PermissionError(13, "Permission denied", "/example/user-units")
 COMMANDS = {
     "bot start": ["bot", "start", "worker"],
-    "bot stop": ["bot", "stop", "worker"],
+    "bot stop": ["bot", "stop", "worker", "--now"],
     "bot restart": ["bot", "restart", "worker"],
     "fleet start": ["fleet", "start", "--workers"],
-    "fleet stop": ["fleet", "stop", "--workers"],
+    "fleet stop": ["fleet", "stop", "--workers", "--now"],
     "fleet restart": ["fleet", "restart", "--workers"],
     "fleet reconcile": ["fleet", "reconcile"],
 }
@@ -54,6 +54,8 @@ def _refusal(command, failure):
     """What the command printed before the cause was added to it."""
     if command.startswith("bot "):
         return "bot native state cannot be established"
+    if command == "fleet stop":
+        return "not every bot is down: worker"
     if command != "fleet reconcile":
         return "fleet lifecycle stopped at unavailable bot evidence"
     # Reconciliation reads each bot's binding, the catalogue first, before it reads
@@ -156,10 +158,10 @@ def test_a_stop_reads_again_when_the_bot_service_moves_during_its_read(moves, co
         harness, after = bot_operations._observed, SimpleNamespace(installed=(), properties=())
         monkeypatch.setattr(bot_operations, "_observed",
                             lambda *args: after if "stop" in native.actions else harness(*args))
-        assert worker.call("bot", "stop", "worker")["data"]["state"] == "stopped"
+        assert worker.call("bot", "stop", "worker", "--now")["data"]["state"] == "stopped"
         assert (len(moved), waits, native.actions) == (1, [1.0], ["stop"])
         return
-    data = worker.call("bot", "stop", "worker", expected=6)["data"]
+    data = worker.call("bot", "stop", "worker", "--now", expected=6)["data"]
     assert data["native_outcome"] == "unattempted" and native.actions == []
     assert "selected installed/loaded catalog changed during inventory" in data["cause"]
     assert sum(waits) == bot_operations._STOP_SETTLE_S
@@ -200,11 +202,11 @@ def test_a_fleet_sweep_keeps_the_text_of_any_other_failure_private(cold, monkeyp
     stays private."""
     worker = _worker_cli(cold, monkeypatch, capsys)
     _native_inventory(worker, monkeypatch, "timeout")
-    rc = main(["--root", str(worker.root), "--json", "fleet", "stop", "--workers"])
+    rc = main(["--root", str(worker.root), "--json", "fleet", "stop", "--workers", "--now"])
     out = capsys.readouterr().out
     body = json.loads(out)
     assert (rc, body["error"]["code"]) == (6, "unavailable")
-    assert body["error"]["message"] == "fleet lifecycle stopped at unavailable bot evidence"
+    assert body["error"]["message"] == "not every bot is down: worker"
     assert "cause" not in body["data"]
     assert "private-argument" not in out
 
@@ -251,6 +253,8 @@ def _drift_refusal(command):
         return 6, "unavailable", "private session or native enrollment could not be established"
     if command == "fleet reconcile":
         return 6, "unavailable", "fleet reconciliation has unavailable committed bot evidence"
+    if command == "fleet stop":
+        return 6, "unavailable", "not every bot is down: worker"
     if command.startswith("fleet "):
         return 6, "unavailable", "fleet lifecycle stopped at unavailable bot evidence"
     return 4, "conflict", "selected bot configuration or activation is incomplete"

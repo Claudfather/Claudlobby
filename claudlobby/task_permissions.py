@@ -160,10 +160,11 @@ def list_task_permissions(conn, task_id, *, root, host_uid, fleet_uid):
 
     Unproven generic events cannot hide another request by poisoning its list.
     A genuine request with ambiguous later history is shown as unavailable,
-    never as an older approval. The caller owns source admission and a snapshot.
+    never as an older approval. ``open`` is false on one whose work has ended or
+    moved on. The caller owns source admission and a snapshot.
     """
     _id(task_id, ID_PATTERNS["work_item"], "task")
-    show_task(conn, task_id, fleet_uid=fleet_uid).require_resolved()
+    task = show_task(conn, task_id, fleet_uid=fleet_uid).require_resolved()
     rows = conn.execute(
         "SELECT * FROM events WHERE kind='system' AND emitter=? "
         "AND host_uid=? AND fleet_uid=? AND event='permission_requested' "
@@ -191,7 +192,7 @@ def list_task_permissions(conn, task_id, *, root, host_uid, fleet_uid):
             permission = _reduce(conn, permission_id, histories[ref], root=root)
             if permission.task_id != task_id:
                 raise TaskConflictError("permission request belongs to a different task")
-            item = permission.as_dict()
+            item = {**permission.as_dict(), "open": asks_for_open_work(task, permission)}
         except TaskConflictError:
             item = {"permission_id": permission_id, "task_id": task_id, "state": "unavailable"}
         items.append(item)
@@ -205,6 +206,8 @@ def _histories(conn, refs, *, host_uid, fleet_uid):
     the fleet's records, however many are asked for, since nothing indexes them by reference. A reference that
     is not text is left out: its row is no request, and must not cost the others their answer."""
     histories = {ref: [] for ref in refs if isinstance(ref, str)}
+    if not histories:
+        return histories
     for row in conn.execute(
             "SELECT * FROM events WHERE kind='system' AND emitter=? AND host_uid=? AND fleet_uid=? "
             "AND source_ref IN (SELECT value FROM json_each(?)) ORDER BY ingest_seq",
@@ -394,10 +397,16 @@ def _read(ctx, conn, permission_id):
     return read_permission(conn, permission_id, root=ctx.root, host_uid=ctx.host_uid, fleet_uid=ctx.fleet_uid)
 
 
+def asks_for_open_work(task, permission) -> bool:
+    """Whether a request's task is still open and still with the assignment it was asked for. When it is not,
+    nobody can approve the request."""
+    assignment = task.current_assignment.assignment_id if task.current_assignment else None
+    return task.open and assignment == permission.assignment_id
+
+
 def _current(ctx, conn, permission):
     task = show_task(conn, permission.task_id, fleet_uid=ctx.fleet_uid).require_resolved()
-    assignment = task.current_assignment.assignment_id if task.current_assignment else None
-    if task.host_uid != ctx.host_uid or not task.open or assignment != permission.assignment_id:
+    if task.host_uid != ctx.host_uid or not asks_for_open_work(task, permission):
         raise TaskConflictError("permission request belongs to closed work or a different assignment")
     requester = permission.requester
     if requester not in ctx.bots.values():

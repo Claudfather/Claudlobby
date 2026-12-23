@@ -36,7 +36,10 @@ send calls to overlap and both message IDs to have delivered byte integrity.
 With `--worker-activity turn`, verify a fresh control receipt after both sends.
 In `bot logs manager`, expect exactly three new `other` lines in
 `canary-input.log` after the first control, including the closing control.
-Keep the shell control that deliberately splits the lock.
+For the lock control, run `test_overlapping_chunked_sends_to_one_pane`
+in `tests/test_message_transport.py`. With independent locks the second
+sender must refuse held input. With a shared lock both messages arrive intact.
+Keep the separate held-input control in `tests/test_pane_send_lock.sh`.
 
 For a manual run, use `claudlobby --json canary up` without a root, fleet or seed
 selector. Keep the launching Python environment available until teardown.
@@ -56,8 +59,9 @@ has a channel, token or destination. Only the manager expects the omission.
 It starts with `BRIDGE_SKIP` in `bot logs manager`. The worker starts
 separately so the test can observe the failure.
 
-Run `bot start worker` in this private installation. Allow several minutes
-for the normal readiness timeout. Expect an unverified start. Check
+Run `bot start worker` in this private installation. Expect it to fail
+without waiting for the readiness limit, and to say that the worker has no
+Telegram token. Check
 `bot logs worker` for `BRIDGE_MISSING no_token` and require one worker
 readiness timeout and one bring-up alert before `fleet pulse`. After the
 pulse, check `event list --type bridge_down --source pulse` for the worker
@@ -71,7 +75,7 @@ with `config explain CANARY_TIER_CONTEST --bot worker` and the other
 `CANARY_TIER_` keys. Each tier supplies its own label. `CONTEST` resolves
 at the bot and `GUARDED` keeps the host assignment after scaffolding.
 Expect `config explain CANARY_TIER_BLANK --bot worker` to report
-`BLANKED` and exit 4. Run `bot stop worker` and `bot start worker`.
+`BLANKED` and exit 4. Run `bot stop worker --now` and `bot start worker`.
 Check for a different worker pane and two identical log entries.
 The log contains fixed labels, an empty string, or null for an unknown
 or missing value. The boolean `host_placeholder` must be true on both
@@ -187,7 +191,10 @@ to be marked. Run `canary tick ID`, waiting two seconds first only for
 held and stalled workers so the simulated Reads age past their one-second
 activity window. Only the idle manager should receive both reload commands.
 The turn and tool workers must stay BUSY on an interrupt hint alone or
-a recent Read at an empty prompt, respectively.
+a recent Read at an empty prompt, respectively. The corresponding public
+scenario is `test_pane_stuck_spares_busy_worker`. To check the pending
+and idle markers directly, run `test_busy_tick_keeps_reload_pending` in
+`tests/test_plane_keepalive_door.py`.
 
 For the tool case, pulse again after the BUSY tick while the Read is
 still recent. Expect no worker `pane_stuck`. Wait just over two seconds
@@ -284,7 +291,7 @@ submissions and just one `absent unit_missing`, even though the missing
 unit was recorded on all eight sweeps. Recover the worker before teardown.
 
 For a recorded stop (#2243), start a fresh `--with-legacy-pulse` fixture.
-Run `bot stop worker --reason "offline maintenance"` on `canary`. Verify
+Run `bot stop worker --now --reason "offline maintenance"` on `canary`. Verify
 the operator and reason on the committed `bot_stopped` event. Pulse the
 owning roster first so shared alert history cannot mask a push. Before
 three days, the worker should read `stopped stopped` and only the two
@@ -303,7 +310,7 @@ Check for one new `bot_started` event from the operator.
 
 The separate `test_stale_stop_cannot_hide_a_later_unit_loss` case keeps
 a private copy of the canary's two unit registrations. After a real
-`bot stop worker`, the first pulse sees those files with the native
+`bot stop worker --now`, the first pulse sees those files with the native
 service down and a clock just past the 15-minute stop grace period.
 Expect one `service_down` alert carrying the missing session. The next
 pulse sees the original home with the worker registration gone. Expect
@@ -420,7 +427,12 @@ bash harness/validate-bot-change.sh   # exit 0 = behavior matched intent
 
 Use `tests/test_fleet_pulse_overdue_episode.py` for expired, overdue and orphaned
 assignments and for idle workers. It checks the manager’s submitted alerts against
-Plane events. Extend the relevant Python test or canary scenario for new pulse behavior.
+Plane events.
+
+Cover new pulse checks, event types and watchdog decisions with a public
+canary scenario when the CLI exposes the behavior. For internal observations,
+extend an existing Python test. Keep the shell checks until their replacements
+demonstrate the same effects.
 
 > This harness already earned its keep: it caught a `fleet-pulse.sh` bug where a `bot.conf` missing a `BOT_SERVICE` line aborted the **entire** fleet sweep under `set -euo pipefail` — invisible to every composer unit test, because composition was fine; only *running* the sweep exposed it.
 
@@ -462,7 +474,7 @@ Any change that affects **how a bot behaves at runtime** (claudlobby/_runtime_sc
 2. **Add config** — set the relevant field(s) in the canary's authored `fleet.yaml`.
 3. **Apply in an independent canary** — a separate installation with its own data root and native labels (distinct fleet/bot labels, host `unit_prefix`, Plane state and throwaway channels). Prepare it per [Getting started](getting-started.md) and apply the reviewed commit with `host update apply FULL_COMMIT` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)); inspect with `host update status`. Confirm config, skills and permissions in the published output; `config diff` covers published-output drift only. An update is a whole-installation operation, so never use a production root to simulate a single-bot canary.
 4. **Observe** — run it and watch the real behavior:
-   - For observability/trust-loop behaviors: `bash harness/validate-bot-change.sh` stands up a throwaway bot + tmux sessions and asserts the events fire end-to-end. For a new event or check, extend the relevant Python test or canary scenario.
+   - For observability/trust-loop behaviors: `bash harness/validate-bot-change.sh` stands up a throwaway bot + tmux sessions and asserts the events fire end-to-end. For new coverage, follow [the rule above](#harnessvalidate-bot-changesh--the-observe-step-runnable).
    - For other behavior: use the canary's stable CLI to drive the affected path, then inspect `event list --bot BOT` and the receiving session. Keep existing production no-restart holds in force.
 
 **Cite the observation in the PR body** ("ran `validate-bot-change.sh` → activity_stuck and bridge_down fired and the manager received the alert") — claimed evidence is not evidence.

@@ -1,6 +1,6 @@
 # fleet.yaml — schema reference
 
-`fleet.yaml` is the recipe. It tells the compositor which bots to compose, which library pieces to assemble, and how to wire them up. One file at the repo root, hand-edited or authored with `claudlobby bot create`. Source edits reach a host only through the managed Git update: apply the reviewed commit with `host update apply FULL_COMMIT`, inspect it with `host update status`, and continue an interrupted one with `host update continue` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). `host update apply` is effectful, not a preview, and `config diff` reports drift of published output only, never edited authored source. First-fleet preparation (`fleet setup --plan-only`, then the original operation continues) is in [Getting started](getting-started.md).
+`fleet.yaml` is the recipe. It tells the compositor which bots to compose, which library pieces to assemble, and how to wire them up. One file at the repo root, hand-edited or, before the team first starts, authored with `claudlobby bot create`; `bot add` adds a bot to a running team. Source edits reach a host only through the managed Git update: apply the reviewed commit with `host update apply FULL_COMMIT`, inspect it with `host update status`, and continue an interrupted one with `host update continue` ([Managed Git delivery](fleet-update-lifecycle.md#managed-git-delivery)). `host update apply` is effectful, not a preview, and `config diff` reports drift of published output only, never edited authored source. First-fleet preparation (`fleet setup --plan-only`, then the original operation continues) is in [Getting started](getting-started.md).
 
 ## Top-level shape
 
@@ -72,7 +72,7 @@ fleet:
     <bot-name>:
       name: <display-name>              # OPTIONAL — defaults to dict key
       expertise: [<list>]               # REQUIRED — area(s) of expertise from library/expertise/
-      role: <string>                    # OPTIONAL — what it does, in its GitHub signature
+      role: <string>                    # OPTIONAL — what it does; signs its GitHub posts
       voice: voices/<file>.md           # OPTIONAL — personality overlay from library/voices/
       mission: <string>                 # OPTIONAL — one-paragraph charter
       reports_to: <bot-name>            # OPTIONAL — organizational reporting metadata
@@ -401,7 +401,9 @@ Add new ones by dropping markdown files in `library/expertise/`. Combine: `exper
 
 What the bot does, in a word or a few: `role: reviewer`. One line of text, set per bot. It
 signs the bot's GitHub posts, and is public wherever the bot posts. Without it the bot signs
-as "manager" (the bot `fleet.manager` names) or "worker". It changes no routing or permission.
+as "manager" (the bot `fleet.manager` names) or "worker". Library text can name it as
+`{{BOT_ROLE}}`: the `project-team` rules use it to tell each bot whether it is the engineer or
+the reviewer, and `bot show` lists it for the lead. It changes no routing or permission.
 
 **The gh wrapper.** Every bot gets a composed `tools/gh` wrapper, ahead of the system `gh`
 on its PATH, and keeps the login it would have without it (an App bot mints its App's token
@@ -597,7 +599,7 @@ silently never match. A declared var that is unset in every `.env` tier is a `va
 (not an error): a missing token is an operator gap, and generation still succeeds.
 
 Full root cause and the open design forks:
-[`plans/2026-07-27-per-org-git-credential-routing.md`](plans/2026-07-27-per-org-git-credential-routing.md).
+[`plans/archive/2026-07-27-per-org-git-credential-routing.md`](plans/archive/2026-07-27-per-org-git-credential-routing.md).
 
 ### `bots.<name>.model_strategy`
 
@@ -1353,7 +1355,7 @@ fleet:
 
   defaults:
     model: opus
-    effort: max
+    effort: xhigh
     guardrails: [no-push-main, no-destructive-git, pii-protection]
     protocols: [report-back, context-management, telegram-routing]
 

@@ -14,7 +14,8 @@
 #
 # Reports sizes to stdout and to $CLAUDLOBBY_ROOT/state/logs/data-sweep.log.
 # A folder that cannot be read, or whose old files cannot be deleted, is named
-# there and the run goes on to the next bot. The script then exits 1, so the
+# there and the run goes on to the next bot. A log that cannot be written, as
+# on a full disk, does not end the run either. The script then exits 1, so the
 # failed job still raises its alert.
 set -euo pipefail
 
@@ -52,6 +53,13 @@ LOG="$CLAUDLOBBY_ROOT/state/logs/data-sweep.log"
 setup_log_dir "$LOG"
 TS=$(ts_iso)
 
+# One line to stdout and to the log. On a full disk the log loses the line, and
+# the sweep goes on: it is the job that frees space.
+LOG_LOST=""
+log_line() {
+    printf '%s\n' "$1" | tee -a "$LOG" || LOG_LOST=1
+}
+
 # The only file classes purge may remove — protect by default. A pattern
 # belongs here only when the class is regenerable or append-only history
 # nothing reads back after the retention window:
@@ -80,30 +88,29 @@ unreadable_folders() {
         'for d; do [ -r "$d" ] && [ -x "$d" ] || printf "%s\0" "$d"; done' sh {} + 2>/dev/null
 }
 
-# left_undone <could not read|could not delete from> <folder>
-# Name the folder once in the log, and remember it for the end of the run.
+# left_undone <could not read|could not delete from|could not write> <path>
+# Name the path once in the log, and remember it for the end of the run.
 UNDONE=""
 left_undone() {
     local line="$1 ${2#"$BOTS_DIR"/}"
     line="${line//$'\n'/ }"      # one folder, one log line
     case "$UNDONE" in *"; $line;"*) return 0 ;; esac
     UNDONE="${UNDONE:-;} $line;"
-    printf '    %s\n' "$line" | tee -a "$LOG"
+    log_line "    $line"
 }
 
 BOTS_DIR=$(resolve_bots_dir "$FLEET")
 
 if [ ! -d "$BOTS_DIR" ]; then
-    echo "$TS ERROR — bots dir not found: $BOTS_DIR" | tee -a "$LOG"
+    log_line "$TS ERROR — bots dir not found: $BOTS_DIR"
     exit 1
 fi
 
-echo "$TS DATA SWEEP (purge=$PURGE, days=$DAYS)" | tee -a "$LOG"
+log_line "$TS DATA SWEEP (purge=$PURGE, days=$DAYS)"
 
 if [ ! -r "$BOTS_DIR" ] || [ ! -x "$BOTS_DIR" ]; then
     left_undone "could not read" "$BOTS_DIR"
 fi
-OLD_FILES=$(safe_mktemp)      # lib-common.sh removes it at exit
 
 for bot_dir in "$BOTS_DIR"/*/; do
     [ -d "$bot_dir" ] || continue
@@ -112,7 +119,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
     bot_name="$(basename "$bot_dir")"
     if [ ! -x "$bot_dir" ]; then
         # Whether it has a data/ folder cannot be told.
-        echo "  $bot_name: unknown" | tee -a "$LOG"
+        log_line "  $bot_name: unknown"
         left_undone "could not read" "$bot_dir"
         continue
     fi
@@ -127,7 +134,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
     partial=""
     size=$(trap - ERR; du -sh "$data_dir" 2>/dev/null | cut -f1) || partial=", incomplete"
     file_count=$(trap - ERR; find "$data_dir" -type f 2>/dev/null | wc -l | tr -d ' ') || partial=", incomplete"
-    echo "  $bot_name: ${size:-unknown} ($file_count files$partial)" | tee -a "$LOG"
+    log_line "  $bot_name: ${size:-unknown} ($file_count files$partial)"
     if [ -n "$partial" ]; then
         named=0
         while IFS= read -r -d '' folder; do
@@ -139,31 +146,38 @@ for bot_dir in "$BOTS_DIR"/*/; do
     fi
 
     if [ "$PURGE" -eq 1 ]; then
-        # A scan that fails here and not above is named too, and still purges what it found.
-        find_stale_ephemeral "$data_dir" "$DAYS" >"$OLD_FILES" \
-            || [ -n "$partial" ] || left_undone "could not read" "$data_dir"
-        # Only whole names go to rm: on a full disk the list can end in the middle
-        # of one, and that part can be the name of a file to keep.
-        failed=""
-        while IFS= read -r -d '' file; do printf '%s\0' "$file"; done <"$OLD_FILES" \
-            | xargs -0 rm -f 2>/dev/null || failed="$data_dir"
-        purged=0
+        # The names stay in memory: a full disk would cut a list in a file short.
+        # Only whole names go to rm: a search that breaks off can end in the middle
+        # of one, and that part can be the name of a file to keep. An empty name,
+        # which no file has, comes last and says that the search finished.
+        old_files=()
+        searched=0
         while IFS= read -r -d '' file; do
+            if [ -n "$file" ]; then old_files+=("$file"); else searched=1; fi
+        done < <(trap - ERR; find_stale_ephemeral "$data_dir" "$DAYS" && printf '\0')
+        # A scan that fails here and not above is named too, and still purges what it found.
+        [ "$searched" -eq 1 ] || [ -n "$partial" ] || left_undone "could not read" "$data_dir"
+        [ "${#old_files[@]}" -gt 0 ] || continue      # bash 3.2 calls an empty array unbound
+        failed=""
+        printf '%s\0' "${old_files[@]}" | xargs -0 rm -f 2>/dev/null || failed="$data_dir"
+        purged=0
+        for file in "${old_files[@]}"; do
             if [ -e "$file" ]; then
                 left_undone "could not delete from" "${file%/*}"
                 failed=""
             else
                 purged=$((purged + 1))
             fi
-        done <"$OLD_FILES"
+        done
         # A delete failed, and no file above says where.
         [ -z "$failed" ] || left_undone "could not delete from" "$failed"
         if [ "$purged" -gt 0 ]; then
-            echo "    purged $purged ephemeral files older than $DAYS days" | tee -a "$LOG"
+            log_line "    purged $purged ephemeral files older than $DAYS days"
         fi
     fi
 done
 
+[ -z "$LOG_LOST" ] || left_undone "could not write" "$LOG"
 if [ -n "$UNDONE" ]; then
     undone="${UNDONE#; }"
     emit_script_error "" "data-sweep.sh" 1 "${undone%;}" >/dev/null || true

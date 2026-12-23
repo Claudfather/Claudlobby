@@ -6,7 +6,7 @@ import argparse
 def register_bot_create(children, dispatch):
     pn = children.add_parser(
         "create",
-        help="Interactive bot creation (or flag-driven for scripts/skills)",
+        help="Write a bot into the file of a team that has not started yet (a running team: bot add)",
     )
     pn.add_argument("--name", help="Bot name (lowercase, e.g. 'eng-1')")
     pn.add_argument("--expertise", help="Comma-separated expertise areas (required)")
@@ -18,7 +18,7 @@ def register_bot_create(children, dispatch):
     )
     pn.add_argument("--mission", help="One-paragraph charter")
     pn.add_argument("--model", help="opus / sonnet / haiku")
-    pn.add_argument("--effort", help="max / default")
+    pn.add_argument("--effort", help="low / medium / high / xhigh / max")
     pn.add_argument("--account", help="Account key from fleet.accounts (e.g. work)")
     pn.add_argument("--mcp", help="Comma-separated MCP fragments")
     pn.add_argument("--skills", help="Comma-separated skills")

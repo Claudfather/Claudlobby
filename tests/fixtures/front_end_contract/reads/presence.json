@@ -5,7 +5,8 @@
   "guesses": {
     "answer.data.bots[].presence": "Worked out when asked, from the bot's last heartbeat, a look at its terminal and the computer's record of a stop. `signed_out` comes from what Claude answered the bot last; `stopped` was asked for and `down` was not; a heartbeat older than 180 seconds, unless the computer is set otherwise, reads `stale`.",
     "answer.data.counts": "Worked out when asked, from the bot's last heartbeat, a look at its terminal and the computer's record of a stop. `signed_out` comes from what Claude answered the bot last; `stopped` was asked for and `down` was not; a heartbeat older than 180 seconds, unless the computer is set otherwise, reads `stale`.",
-    "answer.data.bots[].live": "One look at the bot's terminal, a few seconds old."
+    "answer.data.bots[].live": "One look at the bot's terminal, a few seconds old.",
+    "answer.data.bots[].step": "Worked out when asked, from the marks the bot's own hooks leave as a step begins and ends, and a look at its screen a few seconds old. An Escape pressed in the bot's own window leaves it `running`. A command or a helper left in the background doesn't count."
   },
   "cases": {
     "no-team-yet": {
@@ -51,7 +52,14 @@
               "live": "up",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             },
             {
               "alias": "bot:web-app/lead",
@@ -61,7 +69,14 @@
               "live": "up",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             },
             {
               "alias": "bot:web-app/reviewer",
@@ -71,7 +86,14 @@
               "live": "down",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             }
           ],
           "counts": {
@@ -109,7 +131,14 @@
               "live": "up",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             },
             {
               "alias": "bot:web-app/lead",
@@ -119,7 +148,14 @@
               "live": "up",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             },
             {
               "alias": "bot:web-app/reviewer",
@@ -129,7 +165,93 @@
               "live": "down",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
+            }
+          ],
+          "counts": {
+            "working": 1,
+            "idle": 1,
+            "signed_out": 0,
+            "stopped": 0,
+            "down": 1,
+            "stale": 0,
+            "unknown": 0,
+            "sampling": 0
+          },
+          "sampler_available": true
+        },
+        "state": "ok",
+        "provenance": {
+          "source": "heartbeat samples + live sampler",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        }
+      }
+    },
+    "a-team-in-the-middle-of-a-step": {
+      "about": "The same team, asked while the engineer works: it is in the middle of a step. The lead's last step is marked ended and its screen shows no other: `none`. The reviewer isn't running and nobody stopped it, so nobody can tell what became of its last step: `cant_tell`.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/presence?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "data": {
+          "bots": [
+            {
+              "alias": "bot:web-app/engineer",
+              "presence": "working",
+              "marker_age_s": 12,
+              "heartbeat_age_s": 60.0,
+              "live": "up",
+              "stopped_since": null,
+              "stopped_by": null,
+              "signed_out_since": null,
+              "step": "running",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
+            },
+            {
+              "alias": "bot:web-app/lead",
+              "presence": "idle",
+              "marker_age_s": null,
+              "heartbeat_age_s": 60.0,
+              "live": "up",
+              "stopped_since": null,
+              "stopped_by": null,
+              "signed_out_since": null,
+              "step": "none",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
+            },
+            {
+              "alias": "bot:web-app/reviewer",
+              "presence": "down",
+              "marker_age_s": null,
+              "heartbeat_age_s": 2460.0,
+              "live": "down",
+              "stopped_since": null,
+              "stopped_by": null,
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             }
           ],
           "counts": {
@@ -167,7 +289,14 @@
               "live": "up",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": "2027-01-15T07:40:00Z"
+              "signed_out_since": "2027-01-15T07:40:00Z",
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             },
             {
               "alias": "bot:web-app/lead",
@@ -177,7 +306,14 @@
               "live": "up",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "none",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             },
             {
               "alias": "bot:web-app/reviewer",
@@ -187,7 +323,14 @@
               "live": "down",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             }
           ],
           "counts": {
@@ -225,7 +368,14 @@
               "live": "down",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             },
             {
               "alias": "bot:web-app/lead",
@@ -235,7 +385,14 @@
               "live": "down",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             },
             {
               "alias": "bot:web-app/reviewer",
@@ -245,7 +402,14 @@
               "live": "down",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             }
           ],
           "counts": {
@@ -283,7 +447,14 @@
               "live": "down",
               "stopped_since": "2027-01-15T07:00:01Z",
               "stopped_by": "operator",
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "none",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             },
             {
               "alias": "bot:web-app/lead",
@@ -293,7 +464,14 @@
               "live": "down",
               "stopped_since": "2027-01-15T07:00:00Z",
               "stopped_by": "operator",
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "none",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             },
             {
               "alias": "bot:web-app/reviewer",
@@ -303,7 +481,14 @@
               "live": "down",
               "stopped_since": "2027-01-15T07:00:02Z",
               "stopped_by": "operator",
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "none",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             }
           ],
           "counts": {
@@ -312,6 +497,164 @@
             "signed_out": 0,
             "stopped": 3,
             "down": 0,
+            "stale": 0,
+            "unknown": 0,
+            "sampling": 0
+          },
+          "sampler_available": true
+        },
+        "state": "ok",
+        "provenance": {
+          "source": "heartbeat samples + live sampler",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        }
+      }
+    },
+    "a-bot-that-is-stopping": {
+      "about": "The engineer was asked to stop four minutes ago. It is still at work, and stops when the npm command it started ends.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/presence?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "data": {
+          "bots": [
+            {
+              "alias": "bot:web-app/engineer",
+              "presence": "working",
+              "marker_age_s": 12,
+              "heartbeat_age_s": 60.0,
+              "live": "up",
+              "stopped_since": null,
+              "stopped_by": null,
+              "signed_out_since": null,
+              "step": "none",
+              "stopping": "waiting",
+              "stopping_since": "2027-01-15T07:56:00Z",
+              "stopping_by": "operator",
+              "stopping_waits_for": "background_command",
+              "stopping_waits_on": "npm",
+              "stopping_looked_at": "2027-01-15T07:59:40Z"
+            },
+            {
+              "alias": "bot:web-app/lead",
+              "presence": "idle",
+              "marker_age_s": null,
+              "heartbeat_age_s": 60.0,
+              "live": "up",
+              "stopped_since": null,
+              "stopped_by": null,
+              "signed_out_since": null,
+              "step": "none",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
+            },
+            {
+              "alias": "bot:web-app/reviewer",
+              "presence": "down",
+              "marker_age_s": null,
+              "heartbeat_age_s": 2460.0,
+              "live": "down",
+              "stopped_since": null,
+              "stopped_by": null,
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
+            }
+          ],
+          "counts": {
+            "working": 1,
+            "idle": 1,
+            "signed_out": 0,
+            "stopped": 0,
+            "down": 1,
+            "stale": 0,
+            "unknown": 0,
+            "sampling": 0
+          },
+          "sampler_available": true
+        },
+        "state": "ok",
+        "provenance": {
+          "source": "heartbeat samples + live sampler",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00"
+        }
+      }
+    },
+    "a-bot-whose-stop-cannot-be-read": {
+      "about": "A stop is on record for the engineer and cannot be read: nothing carries it out, and new messages to it are refused.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/presence?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "data": {
+          "bots": [
+            {
+              "alias": "bot:web-app/engineer",
+              "presence": "working",
+              "marker_age_s": 12,
+              "heartbeat_age_s": 60.0,
+              "live": "up",
+              "stopped_since": null,
+              "stopped_by": null,
+              "signed_out_since": null,
+              "step": "none",
+              "stopping": "unreadable",
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
+            },
+            {
+              "alias": "bot:web-app/lead",
+              "presence": "idle",
+              "marker_age_s": null,
+              "heartbeat_age_s": 60.0,
+              "live": "up",
+              "stopped_since": null,
+              "stopped_by": null,
+              "signed_out_since": null,
+              "step": "none",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
+            },
+            {
+              "alias": "bot:web-app/reviewer",
+              "presence": "down",
+              "marker_age_s": null,
+              "heartbeat_age_s": 2460.0,
+              "live": "down",
+              "stopped_since": null,
+              "stopped_by": null,
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
+            }
+          ],
+          "counts": {
+            "working": 1,
+            "idle": 1,
+            "signed_out": 0,
+            "stopped": 0,
+            "down": 1,
             "stale": 0,
             "unknown": 0,
             "sampling": 0

@@ -24,6 +24,7 @@ from tests.plane_setup import initialize_plane
 from claudlobby.plane.presence import (
     STALE_AFTER_S, derive_presence, presence_counts,
 )
+from claudlobby.stop_request import StopRequest
 
 NOW = datetime(2026, 9, 2, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -85,6 +86,28 @@ def test_a_dead_session_reads_by_its_stop_record(live, stop, presence):
         (stop["since"], stop["by"]) if presence == "stopped" else (None, None))
 
 
+@pytest.mark.parametrize("live, stop, said", [
+    ("up", None, True), ("down", None, True), ("down", RECORDED, False)])  # stopped: nothing waits any more
+def test_a_stop_that_waits_is_said_beside_the_verdict(live, stop, said):
+    waits = StopRequest(request_id="1", fleet="f", bot="erlich", mode="after_step", by="operator", reason="private",
+                        requested_ns=60 * 10**9, asked_ns=90 * 10**9, waits_for="background_command",
+                        waits_on="npm", looked_ns=120 * 10**9)
+    rows = [derive_presence([_hb(BOT, "BUSY")], [_pane("f", "erlich", live)], now=NOW, stopping=stopping,
+                            stops={BOT: stop} if stop else {})[0] for stopping in ({BOT: waits}, {})]
+    assert rows[0].presence == rows[1].presence
+    assert [r.stopping for r in rows] == ["waiting" if said else None, None]
+    said_of = [(r.stopping_since, r.stopping_by, r.stopping_waits_for, r.stopping_waits_on, r.stopping_looked_at)
+               for r in rows]
+    assert said_of[0] == (("1970-01-01T00:01:00Z", "operator", "background_command", "npm", "1970-01-01T00:02:00Z")
+                          if said else (None,) * 5)
+    assert said_of[1] == (None,) * 5
+
+
+def test_a_stop_that_cannot_be_read_is_said_as_that():
+    (r,) = derive_presence([_hb(BOT, "IDLE")], [_pane("f", "erlich", "up")], now=NOW, stopping={BOT: "unreadable"})
+    assert (r.presence, r.stopping, r.stopping_since, r.stopping_waits_for) == ("idle", "unreadable", None, None)
+
+
 @pytest.mark.parametrize("heartbeat, live, presence", [
     ([_hb(BOT, "IDLE")], "up", "signed_out"), ([_hb(BOT, "UNKNOWN")], "up", "signed_out"),
     ([_hb(BOT, "BUSY")], "up", "signed_out"), ([_hb(BOT, "IDLE", age_s=900)], "up", "signed_out"),
@@ -94,6 +117,20 @@ def test_a_refused_sign_in_is_said_of_every_bot_that_is_not_down(heartbeat, live
                            signed_out={BOT: {"since": "2026-09-02T11:00:00Z"}})
     assert (r.presence, r.signed_out_since) == (
         presence, "2026-09-02T11:00:00Z" if presence == "signed_out" else None)
+
+
+@pytest.mark.parametrize("live, marks, stop, says, presence", [
+    ("up", ("running", 0), None, "running", "idle"),
+    ("up", ("none", 1.0), None, "none", "idle"),
+    ("up", None, None, "cant_tell", "idle"),
+    ("down", ("running", 0), None, "cant_tell", "down"),    # crashed in a step, or a look that timed out
+    ("down", ("none", 1.0), None, "cant_tell", "down"),
+    ("down", None, {"state": "recorded", "since": None, "by": None}, "none", "stopped")])
+def test_a_step_is_said_beside_the_verdict_and_never_changes_it(live, marks, stop, says, presence):
+    pane = {**_pane("f", "erlich", live), "captured_ago_s": 1.0, "no_turn": live == "up"}
+    (r,) = derive_presence([_hb(BOT, "IDLE")], [pane], now=NOW, marks={BOT: marks} if marks else {},
+                           stops={BOT: stop} if stop else {})
+    assert (r.step, r.presence) == (says, presence)
 
 
 def test_a_quiet_recording_is_stale_not_its_last_guess():

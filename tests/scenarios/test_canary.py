@@ -1,13 +1,14 @@
 """Black-box checks on the current runtime. A real user supervisor is required."""
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 import json
 import os
 from pathlib import Path
 import re
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -46,10 +47,11 @@ def result(cli, env, *args, expected_error=None):
         if isinstance(cause, str) and "declared launchd activity changed during inventory" in cause:
             raise ChangingInventory(cause)
     if expected_error:
-        status, code = expected_error
+        status, code, *said = expected_error
         assert run.returncode == status, (run.stdout, run.stderr)
         response = json.loads(run.stdout)
         assert response["ok"] is False and response["error"]["code"] == code
+        assert all(text in response["error"]["message"] for text in said), response["error"]
         return response["data"]
     assert run.returncode == 0, (run.stdout, run.stderr)
     response = json.loads(run.stdout)
@@ -126,7 +128,13 @@ def fleet(test_cli, request):
             with pulse_clock(command_env, clock_epoch) as child_env:
                 return result(fixture["cli"], child_env, "--root", root, "--fleet", scope, "fleet", "pulse")
 
+        def worker_unit(action, *options):
+            run = subprocess.run(["systemctl", "--user", action, *options, fixture["prefix"] + ".worker.service"],
+                                 env=env, text=True, capture_output=True, timeout=30)
+            return run.returncode, run.stdout + run.stderr
+
         call.registered_units = registered_units
+        call.worker_unit = worker_unit
         call.pulse = pulse
         call.home = Path(fixture["home"])
         call.prime_manager = prime_manager
@@ -216,10 +224,10 @@ def test_only_declared_tokenless_bot_is_exempt(tokenless_fleet):
     manager = fleet.exercise("servers")["servers"]["manager"]
     assert manager["pane"]
     assert fleet("event", "list", "--type", "bridge_down")["items"] == []
-    failure = fleet("bot", "start", "worker", expected_error=(6, "unavailable"))
+    failure = fleet("bot", "start", "worker", expected_error=(6, "unavailable", "worker has no Telegram token"))
     assert failure["native_outcome"] == "unknown"
     for bot, verdict in (("manager", "BRIDGE_SKIP — no token by design"),
-                         ("worker", "BRIDGE_MISSING no_token")):
+                         ("worker", "BRIDGE_MISSING no_token — escalated tmux-first; keepalive CANNOT heal")):
         wait_for_log(fleet, bot, "startup.log", lambda lines: any(verdict in line for line in lines), verdict)
     timeout, = fleet("event", "list", "--type", "rc_timeout")["items"]
     assert timeout["bot"] == "worker" and timeout["data"]["last_state"] == "no_token"
@@ -449,7 +457,7 @@ def test_unreadable_manager_after_idle_is_not_a_stalled_turn(fleet):
 
 def stop_start_before_tick(fleet, before, bot, peer, since):
     # A planned restart requires an idle pane. Use an explicit stop here.
-    assert fleet("bot", "stop", bot)["state"] == "stopped"
+    assert fleet("bot", "stop", bot, "--now")["state"] == "stopped"
     stopped = roster(fleet)
     assert not stopped[bot]["enrolled"] and stopped[bot]["session"] == "absent"
     assert stopped[peer]["session"] == "ready"
@@ -592,7 +600,7 @@ def test_environment_tiers_survive_worker_stop_and_start(fleet):
     assert finding["shape"] == 1 and finding["verdict"] == "OK"
     assert "host tier" in finding["detail"]
 
-    assert fleet("bot", "stop", "worker")["state"] == "stopped"
+    assert fleet("bot", "stop", "worker", "--now")["state"] == "stopped"
     assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
     assert fleet("bot", "start", "worker")["state"] == "running"
     after = fleet.exercise("servers")["servers"]
@@ -618,7 +626,7 @@ def test_stopped_worker_stays_down_through_pulse(fleet):
     # Bracket the whole-second stop record with the two simulated epochs.
     reminder = 3 * 24 * 3600
     early = int(time.time()) + reminder - 1
-    stop = fleet("bot", "stop", "worker", "--reason", "offline maintenance")
+    stop = fleet("bot", "stop", "worker", "--now", "--reason", "offline maintenance")
     assert stop["state"] == "stopped" and stop["recording"] == "committed"
     due = int(time.time()) + reminder
     record, = bot_events(fleet, "worker", "bot_stopped")
@@ -667,7 +675,7 @@ def test_stale_stop_cannot_hide_a_later_unit_loss(fleet):
     """#2243. Observe stop cleanup through the next public loss verdict."""
     before = manager_receipts_after_control(fleet)
     with fleet.registered_units() as home:
-        stop = fleet("bot", "stop", "worker")
+        stop = fleet("bot", "stop", "worker", "--now")
         assert stop["state"] == "stopped" and stop["recording"] == "committed"
         assert fleet.exercise("servers")["servers"]["worker"] is None
         # The registered files still exist in this view. The native service
@@ -1285,7 +1293,7 @@ def test_forecast_reads_the_installed_offline_fleet_without_disruption(fleet):
     assert before["manager"] and before["worker"]
     forecast(stopped=False)
     assert fleet.exercise("servers")["servers"] == before
-    assert fleet("bot", "stop", "worker")["state"] == "stopped"
+    assert fleet("bot", "stop", "worker", "--now")["state"] == "stopped"
     with manifest.open("a") as f:
         f.write("\n# pending author edit\n")
     forecast(stopped=True)
@@ -1293,7 +1301,7 @@ def test_forecast_reads_the_installed_offline_fleet_without_disruption(fleet):
 
 
 def test_explicit_stop_survives_watchdog_tick(fleet):
-    assert fleet("bot", "stop", "worker")["state"] == "stopped"
+    assert fleet("bot", "stop", "worker", "--now")["state"] == "stopped"
     time.sleep(60)  # allow one full production interval before the due sweep
     fleet.exercise("tick")
     assert_watchdog_samples(fleet, 1, 0)
@@ -1302,6 +1310,72 @@ def test_explicit_stop_survives_watchdog_tick(fleet):
 
     # Reuse this proven stop and its first sweep instead of booting a second fleet.
     check_running_only_reload(fleet)
+
+
+@contextmanager
+def time_limit(seconds):
+    def expired(*_):
+        raise TimeoutError(f"not done after {seconds} s")
+
+    previous = signal.signal(signal.SIGALRM, expired)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def worker_unit_state(fleet, *names):
+    status, text = fleet.worker_unit("show", "--property=" + ",".join(names))
+    assert status == 0, text
+    return dict(line.split("=", 1) for line in text.splitlines())
+
+
+@contextmanager
+def held_in_start_delay(fleet):
+    """Let systemd start the worker's unit, and pause the delay's own process, so
+    that the delay cannot end before the caller's command. Only a time limit
+    around it ends its waits."""
+    status, text = fleet.worker_unit("restart", "--no-block")
+    assert status == 0, text
+    delay = None
+    try:
+        while True:
+            unit = worker_unit_state(fleet, "SubState", "ControlPID", "ControlGroup")
+            if unit["SubState"] == "start-pre" and int(unit["ControlPID"]) > 1:
+                break
+            time.sleep(0.1)
+        delay = int(unit["ControlPID"])
+        os.kill(delay, signal.SIGSTOP)
+        # The session that the restart stopped can still be exiting in this
+        # cgroup, and a stop that leaves processes is refused.
+        processes = Path("/sys/fs/cgroup" + unit["ControlGroup"], "cgroup.procs")
+        while processes.read_text().split() != [str(delay)]:
+            time.sleep(0.1)
+        # That wait takes time: the caller's command must still meet the delay.
+        assert worker_unit_state(fleet, "SubState", "ControlPID") == {"SubState": "start-pre", "ControlPID": str(delay)}
+        yield
+    finally:
+        if delay:
+            with suppress(ProcessLookupError):
+                os.kill(delay, signal.SIGCONT)
+        # A unit left failed without its file would block the fleet's removal.
+        fleet.worker_unit("reset-failed")
+
+
+@pytest.mark.skipif(sys.platform != "linux" or not os.environ.get("GITHUB_ACTIONS"),
+                    reason="acts on a real systemd unit: only on a Linux CI runner (GITHUB_ACTIONS set)")
+def test_stop_and_fresh_start_in_the_start_delay_leave_no_failed_unit(fleet):
+    with time_limit(240):
+        with held_in_start_delay(fleet):
+            assert fleet("bot", "stop", "worker", "--now")["state"] == "stopped"
+            assert worker_unit_state(fleet, "LoadState", "ActiveState") == {
+                "LoadState": "not-found", "ActiveState": "inactive"}
+            assert fleet("bot", "start", "worker")["state"] == "running"
+        with held_in_start_delay(fleet):
+            assert fleet("bot", "start", "worker", "--fresh")["state"] == "running"
+        assert roster(fleet)["worker"]["session"] == "ready"
 
 
 def check_running_only_reload(fleet):

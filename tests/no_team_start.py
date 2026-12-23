@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import base64
 from contextlib import contextmanager, redirect_stderr, suppress
-from copy import deepcopy
+from copy import copy, deepcopy
 from dataclasses import replace
 import hashlib
 import os
@@ -23,6 +23,7 @@ import shutil
 import sys
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import yaml
 
@@ -199,13 +200,9 @@ class Case:
         """`home`: lay the computer out as the preparation script does, under
         `home/.local/share/claudlobby-browser` (`install`, `data`, and the
         settings at `host-policy/system.yaml`)."""
-        import platform
-        from claudlobby import composer, env_tiers, supervision_inventory
-        from claudlobby.commands import operator_context
         from claudlobby.plane.ids import ensure_host_uid
         from claudlobby.plane.owner_access import OwnerAccess
 
-        self.monkeypatch = monkeypatch
         self.home = home
         if home is None:
             installation = _source_installation(tmp_path)
@@ -262,12 +259,22 @@ class Case:
         elif owner == "off":
             settings.write_text(OWNER_OFF)
         self.settings = settings
-        monkeypatch.setenv("CLAUDLOBBY_HOST_SYSTEM_YAML", str(settings))
+        self.stub_extras = stub_extras
         self.native = Native(self.directory, self.package(self.before))
         self.trace, self.dispatches = [], []
         self.job_state = "inactive"
         #: An exception the native layer raises for the next job run, once.
         self.refuse_run = None
+        self._stand_ins(monkeypatch)
+
+    def _stand_ins(self, monkeypatch):
+        """This computer in place of the one the tests run on, until `monkeypatch` is undone."""
+        import platform
+        from claudlobby import composer, env_tiers, supervision_inventory
+        from claudlobby.commands import operator_context
+
+        self.monkeypatch = monkeypatch
+        monkeypatch.setenv("CLAUDLOBBY_HOST_SYSTEM_YAML", str(self.settings))
         # The rendering environment of tests/test_config_staging.py.
         monkeypatch.setattr(
             env_tiers,
@@ -282,7 +289,7 @@ class Case:
         )
         monkeypatch.setattr(composer, "_host_cpu_count", lambda: 4)
         monkeypatch.setattr(composer, "_git", lambda *_: None)
-        if stub_extras:
+        if self.stub_extras:
             monkeypatch.setattr(composer._switches, "missing_extra", lambda *_: None)
         # The native layer.
         monkeypatch.setattr(platform, "system", lambda: "Linux")
@@ -303,6 +310,19 @@ class Case:
         monkeypatch.setattr(
             updater, "_authorize_retained_operator", lambda store, adapter: None
         )
+
+    def again(self, monkeypatch=None):
+        """This computer as it is now, for tests/prepared_computer.py: its own unit table and lists, so that what
+        happens to either changes nothing of the other. With `monkeypatch`, it is the computer in use."""
+        case = copy(self)
+        case.native, case.monkeypatch = copy(self.native), None
+        for owner in (case, case.native):
+            for name, value in vars(owner).items():
+                if isinstance(value, (dict, list)):
+                    setattr(owner, name, deepcopy(value))
+        if monkeypatch is not None:
+            case._stand_ins(monkeypatch)
+        return case
 
     def package(self, revision):
         """This checkout's resources, bound to the fixture installation at `revision`."""
@@ -366,7 +386,24 @@ class Case:
             require_complete=lambda: SimpleNamespace(payload=lambda: deepcopy(payload))
         )
 
-    def stage(
+    def stage(self, store, stage, **options):
+        """One application stage and what `_application_stage` keeps of it: a refused edit's reason stays on
+        the record, and a stage that worked clears its own earlier error."""
+        try:
+            result = self._stage(store, stage, **options)
+        except updater.MissionConflict as exc:
+            record = store.load()
+            if record.get("mission_edit") and stage in {"render", "prepare"}:
+                updater._keep_stage_error(store, record, stage, str(exc))
+            raise
+        record = store.load()
+        if record is not None and (record.get("stage_error") or {}).get("stage") == stage:
+            record.pop("stage_error")
+            store.save(record)
+            return result if stage == "authorize" else record
+        return result
+
+    def _stage(
         self,
         store,
         stage,
@@ -409,6 +446,8 @@ class Case:
             return {**authorized, "interpreter": str(self.python)}
         if stage == "retire-render" and record["phase"] == "prepare":
             update_entry._retire_unconsented_render(store)
+        elif stage == "retire-render" and record["phase"] == "quiesce":
+            update_entry._retire_closed_update(store)
         elif stage == "retire-render":
             update_entry._retire_completed_render(store)
         elif stage == "render":
@@ -416,9 +455,11 @@ class Case:
                 store, record, self.package(record["target"])
             )
         elif stage == "connectors":
-            update_entry._install_connectors(
-                store, record, self.package(record["target"])
-            )
+            # An update runs each stage in a process of its own; this one sets PATH for its process.
+            with patch.dict(os.environ):
+                update_entry._install_connectors(
+                    store, record, self.package(record["target"])
+                )
         elif stage == "prepare":
             update_operation.prepare_operation(
                 store,
@@ -429,6 +470,8 @@ class Case:
                 record["request_id"],
                 initialize=record.get("initialization_scope") is not None,
             )
+        elif stage == "check-inputs":
+            update_operation.note_changed_input(store, self.native)
         elif stage == "quiesce":
             update_operation.quiesce_operation(store, self.native)
         elif stage == "quiet":

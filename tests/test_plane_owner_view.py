@@ -93,7 +93,7 @@ def test_every_registered_unknown_and_future_route_is_guarded(protected):
 
 
 @pytest.mark.parametrize("path", [
-    "/api/summary", "/api/channel", "/api/tasks", "/api/identities", "/api/fleets",
+    "/api/summary", "/api/channel", "/api/tasks", "/api/waiting", "/api/identities", "/api/fleets",
     "/api/grid", "/api/presence", "/api/overview", "/api/inventory",
     "/api/equipment?alias=bot:engineering/one", "/api/org", "/api/utilization",
     "/api/search?q=work", "/api/trust", "/healthz", "/api/stream?once=1&cursor=0"])
@@ -510,7 +510,7 @@ server.run(sockets=[socket.socket(fileno=int(sys.argv[2]))])
     assert session.token not in log.read_text()
 
 
-@pytest.mark.parametrize("path", ["/api/tasks", "/api/channel", "/api/identities",
+@pytest.mark.parametrize("path", ["/api/tasks", "/api/waiting", "/api/channel", "/api/identities",
     "/api/fleets", "/api/summary", "/api/grid", "/api/presence", "/api/overview",
     "/api/inventory", "/api/equipment?alias=foreign", "/api/org", "/api/utilization",
     "/api/search?q=foreign", "/api/trust", "/healthz", "/api/stream?once=1&cursor=0"])

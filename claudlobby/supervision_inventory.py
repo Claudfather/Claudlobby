@@ -257,7 +257,7 @@ class Adapter:
         "svc_activation_bot_ready", "svc_activation_handoff", "svc_bot_native_session",
         "svc_activation_stop_private_server",
         "svc_bot_enroll_exact", "svc_bot_disenroll_exact", "svc_bot_session_observe",
-        "svc_bot_control_exact",
+        "svc_bot_control_exact", "svc_stop_look",
         "svc_host_job_run_exact", "svc_job_witness", "svc_job_stop_exact", "svc_job_reload",
         "svc_update_job_enroll_exact", "svc_update_job_run_exact", "svc_update_job_exec",
     })
@@ -905,6 +905,7 @@ def _properties(text, *, foreign=False, parked=False):
     required = set(_SHOWN_PROPERTIES)
     service_fields = set(_SHOWN_SERVICE_PROPERTIES)
     allowed = required | service_fields
+    remedy = ""
     if result.get("Id", "").endswith(".service"):
         # systemctl show omits an empty ExecStart list. An absent unit (not-found,
         # inactive, no fragment) has no definition and runs nothing, whether a
@@ -926,9 +927,14 @@ def _properties(text, *, foreign=False, parked=False):
                 and (absent or parked_shape or masked_shape
                      or foreign and result.get("LoadState") in {"loaded", "not-found", "masked"})):
             result["ExecStart"] = ""
+        elif not (foreign or parked) and result.get("LoadState") == "not-found" and result.get("ActiveState") == "failed":
+            # systemd keeps a failed unit after its file is gone until this command
+            # clears it. The inventory only names it.
+            remedy = ("; it failed and its unit file is gone: "
+                      f"run systemctl --user reset-failed {result['Id']}")
         required |= service_fields
     if not required <= result.keys() or not result.keys() <= allowed:
-        raise InventoryError("missing/unknown native unit properties")
+        raise InventoryError(f"missing/unknown native unit properties{remedy}")
     return result
 
 

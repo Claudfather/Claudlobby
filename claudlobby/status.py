@@ -30,6 +30,7 @@ from .config import FleetConfig
 from .plane.presence import derive_presence
 from .paths import Paths, tmux_socket_for_bot
 from .claude_signin import signed_out
+from . import stop_request
 from .stop_record import read_stop, stop_evidence, unit_installed
 from .task_work_queries import CurrentWork, read_fleet_work
 from .uptime import _fmt_duration
@@ -123,6 +124,10 @@ class BotStatus:
     stopped_since: str | None = None
     stopped_by: str | None = None
     stop_reason: str | None = None
+    # the stop that waits for this bot's step to end (bot_stop.py), and whether the
+    # every-minute job, which would finish it, has stopped looking
+    stopping: stop_request.StopRequest | str | None = None  # or stop_request.UNREADABLE
+    stopping_nobody_looks: bool = False
     # state "signed_out": when Claude first refused this bot's sign-in
     signed_out_since: str | None = None
     # the live context (#2206): transcript_usage.current_context's answer,
@@ -597,6 +602,11 @@ def collect_fleet_status(
                 value if isinstance(value, str) else None
                 for value in (record.get("stopped_at"), record.get("by"), record.get("reason")))
 
+        if bs.state != "stopped":
+            bs.stopping = stop_request.on_record(paths.root, bot_dir)
+            bs.stopping_nobody_looks = (isinstance(bs.stopping, stop_request.StopRequest)
+                                        and stop_request.nobody_looks(bot_dir, bs.stopping))
+
         results.append(bs)
 
     return results
@@ -896,6 +906,13 @@ def format_table(statuses: list[BotStatus], fleet_name: str,
         )
         lines.append(row)
 
+    waiting = [bs for bs in statuses if bs.stopping is not None]
+    if waiting:
+        lines.append("")
+    for bs in waiting:
+        lines.append(f"  {bs.name}: {_stopping_note(bs)}"
+                     + (f" {stop_request.NOBODY_LOOKS}" if bs.stopping_nobody_looks else ""))
+
     # Summary
     up_count = sum(1 for bs in statuses if bs.tmux_alive and bs.service_active)
     total = len(statuses)
@@ -940,6 +957,16 @@ def _stopped_note(bs: BotStatus) -> str:
     return f"stopped since {bs.stopped_since or 'unknown'} by {bs.stopped_by or 'unknown'}"
 
 
+def _stopping_note(bs: BotStatus) -> str:
+    """The stop that waits, as `bot stop` said it."""
+    stop = bs.stopping
+    if stop == stop_request.UNREADABLE:
+        return stop_request.unreadable_line(bs.name)
+    return stop_request.waiting_line(since=stop_request.iso(stop.requested_ns), by=stop.by,
+                                     now=stop.mode == stop_request.NOW, waits_for=stop.waits_for,
+                                     waits_on=stop.waits_on, begun=stop.begun)
+
+
 def format_bot_detail(bs: BotStatus) -> str:
     """Detailed view for a single bot (claudlobby status --bot <name>)."""
     lines: list[str] = []
@@ -949,6 +976,12 @@ def format_bot_detail(bs: BotStatus) -> str:
     if bs.state == "stopped":
         lines.append(f"  Stopped:    {_stopped_note(bs)}"
                      + (f" ({bs.stop_reason})" if bs.stop_reason else ""))
+    if bs.stopping is not None:
+        lines.append(f"  Stopping:   {_stopping_note(bs)}")
+        if bs.stopping != stop_request.UNREADABLE:
+            lines += [f"              {hint}" for hint in stop_request.waiting_hints(
+                bs.name, now=bs.stopping.mode == stop_request.NOW, waits_for=bs.stopping.waits_for,
+                nobody=bs.stopping_nobody_looks, begun=bs.stopping.begun)]
     if bs.state == "signed_out":
         lines.append(f"  Claude:     signed out since {bs.signed_out_since or 'unknown'}; it needs a new sign-in")
     lines.append(f"  Service:    {_service_display(bs)} ({bs.service_sub})")
@@ -985,6 +1018,7 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
     """JSON output for scripting."""
     bots = []
     for bs in statuses:
+        stop = bs.stopping if isinstance(bs.stopping, stop_request.StopRequest) else None
         bots.append(
             {
                 "name": bs.name,
@@ -1020,6 +1054,16 @@ def format_json(statuses: list[BotStatus], fleet_name: str,
                 "stopped_since": bs.stopped_since,
                 "stopped_by": bs.stopped_by,
                 "stop_reason": bs.stop_reason,
+                # The stop that waits for its step to end, as `presence` names it;
+                # null for every other bot, and all but `stopping` when it is `unreadable`.
+                "stopping": "waiting" if stop else bs.stopping,
+                "stopping_since": stop and stop_request.iso(stop.requested_ns),
+                "stopping_by": stop and stop.by,
+                "stopping_now": stop and stop.mode == stop_request.NOW,
+                "stopping_waits_for": stop and stop.waits_for,
+                "stopping_waits_on": stop and stop.waits_on,
+                "stopping_looked_at": stop and stop_request.iso(stop.looked_ns),
+                "stopping_nobody_looks": stop and bs.stopping_nobody_looks,
                 # null unless state is "signed_out"
                 "signed_out_since": bs.signed_out_since,
             }

@@ -125,7 +125,7 @@ def test_project_team_template_declares_the_new_project(tmp_path):
     body = yaml.safe_load(content)["fleet"]
     path = str(Path.home().resolve() / "claudfather-projects" / "first-project.git")
     assert body["defaults"]["projects"] == [{"name": "first-project", "origin": {"local": path}, "merge": "ask"}]
-    assert body["name"] == "web-app" and body["mission"].startswith("Approved goal: Build it.")
+    assert body["name"] == "web-app" and body["mission"] == "Build it"
     assert not (Path.home() / "claudfather-projects").exists()  # the template alone writes nothing
     for kwargs, message in (({"project_new": "Bad Name"}, "--project-new NAME"),
                             ({}, "--project-new NAME"),

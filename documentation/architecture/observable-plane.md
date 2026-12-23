@@ -11,7 +11,7 @@ outright with the F18 closure (R1: no door writes a file any more).
 
 Design of record: `documentation/plans/2026-08-18-observable-plane-design-v2.md`
 (the forks F1–F18 are LOCKED there; this page describes what shipped). The
-cutover walk is `documentation/plans/2026-09-02-plane-cutover-f18-design-walk.md`.
+cutover walk is `documentation/plans/archive/2026-09-02-plane-cutover-f18-design-walk.md`.
 The local reads' runbook:
 `documentation/runbooks/plane-view.md`. Every screen belongs to the website; what a
 screen can read and do is listed in [the front-end contract](front-end-contract.md).
@@ -382,7 +382,7 @@ The service answers `/owner` and the routes its configuration opens:
 | --- | --- |
 | Always | `/owner` |
 | Pairing origin, while nobody is paired | `POST /api/owner/bootstrap/pair` |
-| Website issuer and operational origin | `/api/owner/workspace/challenge` and `/stage` ([workspace approval](owner-workspace.md)), and everything under `/api/owner/connected/` ([connected read sessions](owner-connected-read.md)) |
+| Website issuer and operational origin | `/api/owner/workspace/challenge`, `/stage` and `/link` ([workspace approval](owner-workspace.md)), and everything under `/api/owner/connected/` ([connected read sessions](owner-connected-read.md)) |
 
 Every other address, `/` included, gets the same 403, `{"state": "denied"}`,
 whatever it carries. One table in that module lists the routes, and the service
@@ -403,8 +403,9 @@ for it before they rely on the service. No path serves a page.
 
 `host owner serve` is an explicit foreground server for Tailscale Serve's Unix
 socket backend. It requires an initialized owner authority, a locally bound
-recorder database, an absolute native Tailscale executable and the exact external
-HTTPS origin. It neither enrolls a service nor configures Serve. The existing
+recorder database and an absolute native Tailscale executable. `--origin` is the
+exact external HTTPS origin; without it, the server uses this computer's own name
+on Tailscale (below). It neither enrolls a service nor configures Serve. The existing
 `plane view` service continues to use its original factory.
 
 Before starting it, the operator uses `host owner bind-source` in a terminal.
@@ -421,6 +422,18 @@ copying even a fully pruned database under another host's grant is refused.
 claudlobby --root /path/to/data host owner bind-source
 claudlobby --root /path/to/data host owner serve --origin https://plane.example.ts.net --tailscale /path/to/tailscale
 ```
+
+**The computer's own name.** Without `--origin` the server asks the native client
+for its name when it starts. The client must use the official control server, be
+signed in and online, and report a name that ends in `.ts.net`. Until then the
+server waits, opens no socket and says why, once per reason. A request that Serve hands over
+for another name is refused, and makes the server ask again, at most every 10
+seconds. When the name has changed, the server ends, and the service manager
+starts it under the new one. Serve's own entry keeps the old name until someone
+configures it again. An explicit origin is used as it is and never asked about: give one to hold the
+server to that address, also when the computer joins another network on Tailscale.
+A guided setup or pairing server always needs one, and the setup guide only accepts
+a service whose settings hold the exact address it set.
 
 If a separate native Tailscale daemon owns the private Serve route, pass its
 absolute control socket with `--tailscale-socket /path/to/tailscaled.socket`.
@@ -455,7 +468,7 @@ host:
   jobs:
     plane-owner:
       enroll: true
-      origin: https://host.example.test
+      origin: https://host.example.test # optional; default: this computer's own name on Tailscale
       tailscale: /absolute/path/to/tailscale
       tailscale_socket: /absolute/path/to/tailscaled.socket # optional native control socket
       socket: /absolute/private/directory/owner.sock
@@ -463,8 +476,8 @@ host:
       workspace_origin: https://plane.example.test
 ```
 
-The socket and workspace pair are optional; without the workspace fields the
-service answers only `/owner`. Retain the foreground server's exact socket path when Serve
+The origin, socket and workspace pair are optional; without the workspace fields
+the service answers only `/owner`. Retain the foreground server's exact socket path when Serve
 already points at it. The socket directory must exist with mode 0700. Configuration
 uses literal arguments, not shell expansion; `script` is fixed to the sealed CLI.
 Missing required configuration refuses planning. Without the `plane-ui` release
@@ -832,7 +845,7 @@ unreachable plane refuses, never an empty answer.** The recorded
 `cutover_declared`, `legacy_write_retired` and `shadow_parity_*` rows on a
 host that lived through the transition stay registered so they still classify;
 nothing emits or reads them. The per-chunk design record is the CHANGELOG and
-the walk in `documentation/plans/2026-09-02-plane-cutover-f18-design-walk.md`.
+the walk in `documentation/plans/archive/2026-09-02-plane-cutover-f18-design-walk.md`.
 
 ## Operations
 
@@ -849,7 +862,7 @@ family-scoped metric-sample retention.
 | Switch | Ships | Scope | Carrier | Flip it with |
 |---|---|---|---|---|
 | `manager-checkin` | **off** — model spend — one manager turn per idle beat — and it injects into a live session | fleet job | fleet.yaml | defaults.jobs.manager-checkin.enroll: true in fleet.yaml, then claudlobby --root <data-root> host update apply FULL_COMMIT_SHA |
-| `plane-owner` | **off** — private write-capable endpoint can spend model budget and mutate operator configuration | host service | system.yaml enroll | host.jobs.plane-owner.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge) (plus origin, tailscale and optional socket/workspace origins), then host update apply FULL_COMMIT_SHA |
+| `plane-owner` | **off** — private write-capable endpoint can spend model budget and mutate operator configuration | host service | system.yaml enroll | host.jobs.plane-owner.enroll: true in this host's override, ~/.config/claudlobby/system.yaml (host jobs bypass the fleet merge) (plus tailscale and optional origin, socket and workspace origins), then host update apply FULL_COMMIT_SHA |
 | `plane-prune-system-events` | **off** — deletes data — and unlike the sample lane beside it, this one could delete a RECORD rather than a sample, which is why it is an allowlist: a wrongly-pruned type breaks selfstart-snapshot.sh's boot gate, which fails closed on an unreachable receipt read but reads an ABSENT receipt as a certain no-receipt | door | host/root .env | PLANE_PRUNE_SYSTEM_EVENTS_ENABLED=1 in the host or root .env |
 | `plane-daemon` | **on** | host service | system.yaml enroll | host.jobs.plane-daemon.enroll: false in this host's override, ~/.config/claudlobby/system.yaml; removing an existing native consumer is currently refused by Git update |
 | `plane-expire` | **on** | host job | host/root .env | PLANE_EXPIRE_ENABLED=0 in the host or root .env |
@@ -1320,8 +1333,10 @@ read-only one). Owner sessions rotate on the host through the existing endpoint;
 read-only session is replaced with a fresh website statement. When to renew or
 reconnect is the website client's decision, within these limits:
 
-- Only an unexpired session renews. Each reconnect is a fresh challenge and website
-  statement, never a replay.
+- Only an unexpired session renews, and only for 30 days from its sign-in. Each
+  reconnect is a fresh challenge and website statement, never a replay.
+- A refused renewal alone does not show that the person is refused. The client may
+  keep using the session until it ends, and can make a fresh connection at any time.
 - Renewal rotates the credential, so it waits for an action, a setup call or a
   Claude sign-in that is still using the old one; its answer would be lost.
 - A renewal whose answer was lost may have rotated the credential away. A computer

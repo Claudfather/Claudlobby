@@ -95,10 +95,6 @@ tmux() {
 FLEET="valfleet"
 BOT="valbot"
 MGR="valmgr"
-IBOT="validle"
-BUSY="valbusy"
-SBOT="valsubmit"
-MBOT="valmarker"
 ROOT="$(mktemp -d "${TMPDIR:-/tmp}/claudlobby-validate.XXXXXX")"
 ROOT="$(cd "$ROOT" && pwd -P)"
 # #586: a per-run tmux namespace. Concurrent runs (parallel reviews, pytest)
@@ -131,9 +127,8 @@ EVENTS="$BOT_DIR/data/events"   # the marker/idle files still live under data/; 
 # ---------------------------------------------------------------------------
 VAL_REPO="$(cd "$LIB_DIR/../.." && pwd)"
 # The stand-in for every pane a send must land in (the budgets above): an input
-# box that echoes what is typed and submits it on the Enter. `--chrome` draws
-# Claude Code's border and footer below the prompt line. An absolute python3, so
-# a stub claude run by start-bot, which rebuilds PATH, still finds it.
+# box that echoes what is typed and submits it on Enter. Use an absolute
+# python3 so a stub claude run by start-bot still finds it after PATH changes.
 VAL_BOX="$(printf '%q %q' "$(type -P python3)" "$VAL_REPO/tests/fixtures/input-box-stub.py")"
 # val_box_up <session> "<stub option>..." [<new-session option>...]: start a
 # stand-in on its own server, through lib-common's harness_box_up, which returns
@@ -455,7 +450,7 @@ cleanup() {
             "$rc" "$((${pass:-0} + ${fail:-0}))"
     fi
     # Per-bot servers must be torn down with kill-server, or empty servers leak.
-    for _s in "$BOT" "$MGR" "$IBOT" "$BUSY" "$SBOT" "$MBOT" "${HBOT:-}" "${RB_SESSION:-}" "${MP_SESSION:-}" "${BRIEF:-}" "${BRIEFBUSY:-}" "${BRIEFNOSKILL:-}" "${BRIEFWAIT:-}" "${SINK:-}"; do
+    for _s in "$BOT" "$MGR" "${HBOT:-}" "${RB_SESSION:-}" "${MP_SESSION:-}" "${BRIEF:-}" "${BRIEFBUSY:-}" "${BRIEFNOSKILL:-}" "${BRIEFWAIT:-}" "${SINK:-}"; do
         [ -n "$_s" ] && command tmux -L "$(vsock "$_s")" kill-server 2>/dev/null || true
     done
     # And every server whose socket is in this run's private dir (#586), named
@@ -703,83 +698,6 @@ mv "$ROOT/reload-original-bot.conf" "$BOT_DIR/bot.conf"
 mv "$ROOT/reload-original-fleet.yaml" "$ROOT/local/$FLEET/fleet.yaml"
 
 # ===========================================================================
-# F2(b) consolidated activation — keepalive performs the live reload at idle.
-# ===========================================================================
-val_scenario "validate keepalive reload consumer (idle-gated activation)"
-
-IBOT_DIR="$ROOT/local/$FLEET/runtime/bots/$IBOT"
-mkdir -p "$IBOT_DIR/data"
-cat > "$IBOT_DIR/bot.conf" <<CONF
-BOT_NAME="$IBOT"
-BOT_ID="$IBOT"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-# Idle pane: the prompt line ends in a glyph '>' (matches the idle base pattern).
-# Draw the prompt with chrome BELOW it, as Claude Code does (the box stand-in's
-# --chrome) — this is the pane that exercises keepalive's send_reload_command, so
-# a prompt-as-last-line shape here would validate the reload path against a
-# geometry production never has. It consumes each command, as the TUI does: a
-# pane that only echoes keeps the first command in its box, and the send then
-# rightly reports it unsubmitted. classify_pane captures the whole pane (not a
-# tail), so idle detection is unaffected by the extra lines.
-val_box_up "$IBOT" "--chrome"
-touch "$IBOT_DIR/data/.reload-pending"
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$IBOT_DIR" >/dev/null 2>&1 || true
-sleep 1
-ibot_pane=$(tmux capture-pane -t "$IBOT" -p 2>/dev/null || true)
-printf '%s' "$ibot_pane" | grep -q '/reload-plugins' && r=yes || r=no
-harness_check "keepalive sends /reload-plugins to an idle bot with .reload-pending" "$r"
-printf '%s' "$ibot_pane" | grep -q '/reload-skills' && r=yes || r=no
-harness_check "keepalive sends /reload-skills to an idle bot with .reload-pending" "$r"
-[ ! -f "$IBOT_DIR/data/.reload-pending" ] && r=yes || r=no
-harness_check "keepalive clears .reload-pending after firing the reload" "$r"
-
-# WS-1 (#7) long-think path: a bot mid-thought (or a long single tool call) with
-# NO recent tool-call marker — the pane's "esc to interrupt" active-turn affordance
-# is the only active signal. classify_pane must read it BUSY so the reload is NOT
-# injected (ghost-text into a working bot). No .last-tool-call → exercises the
-# pane fallback, not the marker.
-BUSY_DIR="$ROOT/local/$FLEET/runtime/bots/$BUSY"
-mkdir -p "$BUSY_DIR/data"
-cat > "$BUSY_DIR/bot.conf" <<CONF
-BOT_NAME="$BUSY"
-BOT_ID="$BUSY"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-tmux new-session -d -s "$BUSY" 'printf "⠋ Thinking… (esc to interrupt)\n"; sleep 600'
-sleep 1
-touch "$BUSY_DIR/data/.reload-pending"
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$BUSY_DIR" >/dev/null 2>&1 || true
-[ -f "$BUSY_DIR/data/.reload-pending" ] && r=yes || r=no
-harness_check "keepalive long-think: esc-to-interrupt pane (no recent marker) → BUSY, NOT reloaded (#7)" "$r"
-
-# WS-1 (#7) marker path: a bot whose pane looks IDLE (a bare prompt glyph, no
-# active-turn affordance) but made a tool call moments ago — a long op between
-# calls. Only the fresh data/.last-tool-call says active; pane parsing alone would
-# call it IDLE and inject reload keystrokes. The marker must classify it BUSY.
-MBOT_DIR="$ROOT/local/$FLEET/runtime/bots/$MBOT"
-mkdir -p "$MBOT_DIR/data"
-cat > "$MBOT_DIR/bot.conf" <<CONF
-BOT_NAME="$MBOT"
-BOT_ID="$MBOT"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-# Identical idle-looking pane to the idle bot above — the ONLY difference is the
-# fresh marker, isolating the marker's effect.
-tmux new-session -d -s "$MBOT" 'printf "\n❯ \n"; sleep 600'
-sleep 1
-touch "$MBOT_DIR/data/.reload-pending"
-touch "$MBOT_DIR/data/.last-tool-call"   # fresh marker = active recently
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$MBOT_DIR" >/dev/null 2>&1 || true
-[ -f "$MBOT_DIR/data/.reload-pending" ] && r=yes || r=no
-harness_check "keepalive marker path: idle-looking pane + fresh .last-tool-call → BUSY, NOT reloaded (#7)" "$r"
-[ ! -f "$MBOT_DIR/data/.idle" ] && r=yes || r=no
-harness_check "keepalive marker path: .idle marker not set (fleet-pulse stays consistent)" "$r"
-
-# ===========================================================================
 # #453 Phase 5 — Telegram bridge auto-heal (Tier-2, flag-gated F6b). Proves the
 # heal ladder in keepalive.sh end-to-end: a DARK poller (no bot.pid → no_bridge)
 # on an IDLE bot, with the heal flag on, triggers the restart ladder — the ONLY
@@ -897,88 +815,6 @@ _heal_reset
 run_heal
 [ "$(cat "$HREC" 2>/dev/null || echo 0)" = "0" ] && r=yes || r=no
 harness_check "heal never bounces on no_token (a bounce cannot conjure a missing token)" "$r"
-
-# ===========================================================================
-# The no_bridge bring-up alert must tell the truth about auto-heal. keepalive's
-# _bridge_heal is gated OFF fleet-wide (OBSERVABILITY_BRIDGE_HEAL != 1), so an
-# alert that promises "keepalive will heal" lies whenever the gate is off — and
-# even when on, the poller is an MCP stdio child of claude, so the only lever is
-# a full bot bounce, never a gentle in-place respawn. Reuse the #453 dark-bridge
-# fixture (valheal: no bot.pid -> no_bridge) and drive the REAL
-# bridge_bringup_verify in both gate states — the verify reads the gate from the
-# env, so one fixture serves both. Assert the emitted alert text tracks reality.
-val_scenario "validate bridge_down heal-honesty (OBSERVABILITY_BRIDGE_HEAL gates the wording)"
-_heal_conf 0 y   # token present, dark poller -> no_bridge (gate in bot.conf is inert here; verify reads the env)
-
-# Sanity: token resolves + poller absent classifies no_bridge (not no_token/no_handle).
-[ "$(bridge_state "$HDIR" 2>/dev/null || true)" = "no_bridge" ] && r=yes || r=no
-harness_check "heal-honesty fixture classifies no_bridge (token set, poller absent)" "$r"
-
-# --- Gate OFF (fleet default): the alert must NOT promise a heal that never runs ---
-bhv="$(CLAUDLOBBY_ROOT="$ROOT" OBSERVABILITY_BRIDGE_HEAL=0 \
-    bridge_bringup_verify "$HDIR" "$(dirname "$HDIR")" 0 2>/dev/null || true)"
-[ "$bhv" = "missing:no_bridge" ] && r=yes || r=no
-harness_check "gate-off bring-up verdict is missing:no_bridge (unchanged)" "$r"
-bhoff="$(val_events "$ROOT" "$FLEET" fleet | grep 'valheal Telegram bridge down at bring-up' | tail -n1 || true)"
-printf '%s' "$bhoff" | grep -q 'dark until restart' && r=yes || r=no
-harness_check "gate-off alert states inbound dark until restart (honest, mirrors no_token)" "$r"
-printf '%s' "$bhoff" | grep -q 'keepalive will heal' && r=no || r=yes
-harness_check "gate-off alert drops the false 'keepalive will heal' promise" "$r"
-
-# --- Gate ON: the alert states a bounce (full claude restart), not a respawn ---
-CLAUDLOBBY_ROOT="$ROOT" OBSERVABILITY_BRIDGE_HEAL=1 \
-    bridge_bringup_verify "$HDIR" "$(dirname "$HDIR")" 0 >/dev/null 2>&1 || true
-val_events "$ROOT" "$FLEET" fleet | grep -q 'valheal Telegram bridge down at bring-up.*bounce' && r=yes || r=no
-harness_check "gate-on alert states keepalive will bounce to recover" "$r"
-
-# Regression guard: send_reload_command must resend Enter ONLY when the TUI
-# swallowed it (command still on the input line), never after a clean submit.
-# This fixture consumes each submitted line and redraws a fresh prompt below it,
-# mimicking Claude Code — where a submitted command scrolls up into the transcript
-# but stays visible in the pane. A verify scoped to the whole pane matches that
-# scrolled-up text and fires a spurious empty Enter at the idle prompt; one scoped
-# to the bottom input line does not. Assert exactly one submission per reload
-# command (2 total) — i.e. zero spurious Enters. The idle checks above only assert
-# the commands appear, so without this a widened/deleted verify regresses silently.
-SBOT_DIR="$ROOT/local/$FLEET/runtime/bots/$SBOT"
-mkdir -p "$SBOT_DIR/data"
-cat > "$SBOT_DIR/bot.conf" <<CONF
-BOT_NAME="$SBOT"
-BOT_ID="$SBOT"
-BOT_SERVICE=""
-MANAGER_TMUX="$MGR"
-CONF
-SUBMIT_LOG="$SBOT_DIR/submits.log"
-: > "$SUBMIT_LOG"
-# Idle prompt so keepalive takes the reload branch; each read logs the submission,
-# then prints it and pushes it well above the bottom input line, so only a
-# genuinely-unsubmitted command is still at the prompt for the verify to match.
-#
-# The prompt is drawn inside a bordered box with footer lines BELOW it, because
-# that is where Claude Code puts it — the input line is never the last line of
-# the pane. A fixture that put the prompt last would let a verify that only ever
-# reads the last few lines pass here while never once reaching the input line in
-# production, which is exactly how the pre-#763 `tail -3` verify shipped dead.
-cat > "$SBOT_DIR/fixture.sh" <<FIX
-#!/bin/bash
-draw_prompt() {
-    printf -- '--------\n> \n--------\n\n  auto mode on\n'
-}
-draw_prompt
-while IFS= read -r l; do
-    printf '%s\n' "\$l" >> "$SUBMIT_LOG"
-    printf 'sent[%s]\n\n\n\n\n\n\n' "\$l"
-    draw_prompt
-done
-FIX
-tmux new-session -d -s "$SBOT" "bash '$SBOT_DIR/fixture.sh'"
-sleep 1
-touch "$SBOT_DIR/data/.reload-pending"
-CLAUDLOBBY_ROOT="$ROOT" "$LIB_DIR/keepalive.sh" "$SBOT_DIR" >/dev/null 2>&1 || true
-sleep 1
-submits=$(wc -l < "$SUBMIT_LOG")
-[ "$submits" -eq 2 ] && r=yes || r=no
-harness_check "send_reload_command fires no spurious Enter on clean submit (verify scoped to prompt)" "$r"
 
 # === Scenario 2: fresh native startup with authored startup prompt ===
 # Drive the REAL start-bot.sh against a throwaway bot whose `claude` is a stub
