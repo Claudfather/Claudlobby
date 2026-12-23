@@ -430,6 +430,7 @@ class TestKnobDisclosure:
         assert "PANE_SEND_SETTLE_S=0.9" in r.stdout
         assert "forwarded" in r.stdout
 
+    @pytest.mark.pin("the pane settings lib-common.sh reads", steps="_FORWARDED_PANE_KNOBS and _UNFORWARDED_PANE_KNOBS in harness/boot-strand-sampler.sh")
     def test_knob_lists_match_lib_common_env_reads(self):
         # Currency pin: the disclosure lists are constants, so lib-common
         # growing a sixth pane knob must fail HERE rather than let the new

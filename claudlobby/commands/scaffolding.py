@@ -9,6 +9,18 @@ from ._helpers import _resolve_paths
 
 log = logging.getLogger("claudlobby")
 
+def _runs_here(paths, fleet):
+    """Whether this computer's published configuration has the team."""
+    from ..active_config import read_current_config
+    installation = paths.package.installation
+    if installation is None or installation.data_root != paths.root:
+        return False
+    try:
+        return fleet in read_current_config(paths.root, installation=installation)["fleets"]
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 _SLUG_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 
 
@@ -48,6 +60,12 @@ def cmd_new_bot(args):
         raise CommandFailure("invalid_argument", "invalid root or fleet selector") from exc
     except (OSError, ValueError, yaml.YAMLError) as exc:
         raise CommandFailure("conflict", "fleet source cannot be loaded") from exc
+    if _runs_here(paths, context.fleet.name):
+        # An update refuses a bot that only the team's file names, and so every later update with it.
+        raise CommandFailure("conflict", f"The team {context.fleet.name} already runs on this computer. "
+                             "bot create is for a team that has not started yet; nothing was written.",
+                             hint="write the bot's name and settings in a file of its own, then plan it with "
+                             f"claudlobby --fleet {context.fleet.name} bot add --config FILE")
 
     if interactive:
         try:

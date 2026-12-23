@@ -540,7 +540,17 @@ def _initialization_scope(value):
 
 
 def _addition_scope(value):
-    """One explicit addition: each new team file by exact absolute path, with the sha256 of the bytes approved."""
+    """One explicit addition: each new team file by exact absolute path, with the sha256 of the bytes approved.
+    Or one new bot: its settings as YAML text, whose order the record keeps, and its team's file by exact
+    absolute path, with its sha256 as it is and with that bot."""
+    if type(value) is dict and set(value) == {"bot"}:
+        bot = value["bot"]
+        if (type(bot) is not dict or set(bot) != {"manifest", "source", "proposed", "fleet", "name", "entry"}
+                or any(not isinstance(text, str) or not text for text in bot.values())
+                or not all(_SHA.fullmatch(bot[key]) for key in ("source", "proposed"))
+                or not _exact_absolute(bot["manifest"]) or Path(bot["manifest"]).name != "fleet.yaml"):
+            raise UpdateError("adding a bot requires its entry and its team's file as approved")
+        return {"bot": dict(bot)}
     manifests = value.get("manifests") if type(value) is dict and set(value) == {"manifests"} else None
     if (type(manifests) is not dict or not manifests
             or any(not isinstance(path, str) or not isinstance(digest, str) or not _SHA.fullmatch(digest)
@@ -2621,6 +2631,7 @@ def _require_continuable(record, expected_request_id):
 
 #: What `host update continue` and `host update status` say of a first team that is ready to start.
 TEAM_PREPARED = "The team is prepared, not started."
+BOT_PREPARED = "The bot is prepared, not started."
 
 
 def _undispatched_first_team(record):
@@ -2635,6 +2646,11 @@ def unprepared_first_team(record):
     `prepared_untold` stands from before its preparation until a command answers "prepared", so a stage that
     outlived the command that ran it counts as well."""
     return _undispatched_first_team(record) and (record["phase"] == "prepare" or record.get("prepared_untold", False))
+
+
+def added_bot(record):
+    """The one bot this record's addition brings to a team already here; None for any other record."""
+    return (record.get("addition_scope") or {}).get("bot")
 
 
 def unfinalized_addition(record):
@@ -2731,7 +2747,7 @@ def clear_unfinalized_addition(store, *, admitted=False):
     if record.get("candidate_source") is not None:
         _discard_candidate_checkout(store, record)
     kept = []
-    for name, digest in record["addition_scope"]["manifests"].items():
+    for name, digest in record["addition_scope"].get("manifests", {}).items():
         aside = _clear_team_file(Path(name), digest, record["request_id"])
         if aside is not None:
             kept.append(str(aside))
@@ -2881,10 +2897,17 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
                                              prepare_only=prepare_only, expected_request_id=expected_request_id,
                                              from_prepared_remote=from_prepared_remote, convert_sealed=convert_sealed)
         except UpdateError as exc:
-            detail = _refusal_detail(store, exc) if unprepared else ""
-            if detail:
+            detail = _refusal_detail(store, exc)
+            if not detail:
+                raise
+            if unprepared:
                 raise UpdateError(f"The team could not be prepared, and nothing has started: {detail}") from exc
-            raise
+            stage = store.load()["stage_error"]["stage"]
+            # A stage that was cut off leaves nothing to put right.
+            way_on = ("Run host update continue to go on." if f"stage {stage} interrupted;" in str(exc)
+                      else "Once that is put right, run host update continue.")
+            raise UpdateError(f"The update stopped during {stage}: {detail}" + (
+                "" if "host update continue" in detail else (" " if detail.endswith(".") else ". ") + way_on)) from exc
         if unprepared:
             record.pop("prepared_untold", None)
             record.pop("stage_error", None)  # of a stage that ended badly after it had prepared the team
@@ -2917,10 +2940,11 @@ def _refusal_detail(store, exc):
 
 def _check_addition(store, settings, inputs):
     """The unfinalized render against the plan: the installed revision, exactly the approved team
-    files beside the committed teams, everything those teams are made from as it was when it was
-    last seen live (``inputs``, ``published_state.require_live``), and the host settings file every
-    render reads (``host_override_path``), whose sha256 the plan read (None for absent). An edit to
-    a committed team is named (ChangesNotLive); any other difference raises AdditionLapsed."""
+    files beside the committed teams (for a new bot, its own team's file with that bot), everything
+    those teams are made from as it was when it was last seen live (``inputs``,
+    ``published_state.require_live``), and the host settings file every render reads
+    (``host_override_path``), whose sha256 the plan read (None for absent). An edit to a committed
+    team is named (ChangesNotLive); any other difference raises AdditionLapsed."""
     from .active_config import read_current_config
     from .config import host_override_path
     from .config_plan import read_rendered
@@ -2930,9 +2954,12 @@ def _check_addition(store, settings, inputs):
     sources = rendered.effects.get("fleet_sources", {})
     committed = read_current_config(store.root, installation=store.installation)["fleets"]
     require_same_inputs(inputs, rendered, {name: item["manifest"] for name, item in committed.items()})
-    frozen = {item["fleet"]["path"]: item["fleet"]["sha256"] for name, item in sources.items() if name not in committed}
-    if rendered.revision != record["target"] or frozen != record["addition_scope"]["manifests"]:
-        raise AdditionLapsed("the team's render differs from its plan; nothing was started")
+    frozen = {item["fleet"]["path"]: item["fleet"]["sha256"] for item in sources.values()}
+    approved = {item["manifest"]: _digest(item["fleet"].encode()) for item in committed.values()}
+    bot = added_bot(record)
+    approved.update({bot["manifest"]: bot["proposed"]} if bot else record["addition_scope"]["manifests"])
+    if rendered.revision != record["target"] or frozen != approved:
+        raise AdditionLapsed("the render differs from its plan; nothing was started")
     node = rendered.inputs.get(str(host_override_path()), {}).get("state", {}).get("node", {})
     while node.get("kind") == "symlink":
         node = node.get("content", {})
@@ -2940,8 +2967,12 @@ def _check_addition(store, settings, inputs):
         raise AdditionLapsed("a setting the plan read has changed; nothing was started")
 
 
-def start_addition(installation, *, files, previous_config, settings, package=None, recorded=None, checked=None):
+def start_addition(installation, *, files, previous_config, settings, package=None, recorded=None, checked=None,
+                   bot=None):
     """Add new teams to this computer, beside any it has: record first, checked against the plan.
+
+    ``bot`` (``_addition_scope``) adds one bot to a team already here instead, with no ``files``: its
+    team's file keeps its bytes until publication.
 
     ``files`` maps each new team's exact absolute ``fleet.yaml`` path to the exact bytes the person
     approved; ``previous_config`` is the committed configuration's fingerprint the plan was made on;
@@ -2965,7 +2996,10 @@ def start_addition(installation, *, files, previous_config, settings, package=No
     files = {str(_plain(Path(path))): content for path, content in files.items()}
     if any(type(content) is not bytes or not content for content in files.values()):
         raise UpdateError("an addition requires the exact bytes of each team file")
-    scope = _addition_scope({"manifests": {path: _digest(content) for path, content in files.items()}})
+    if bot is not None and files:
+        raise UpdateError("an addition brings new teams or one bot, never both")
+    scope = _addition_scope({"manifests": {path: _digest(content) for path, content in files.items()}}
+                            if bot is None else {"bot": bot})
     with UpdateStore(installation) as store:
         authorized = _authorize_operator(store)
         record = clear_unfinalized_addition(store, admitted=True)
@@ -3017,7 +3051,7 @@ def start_addition(installation, *, files, previous_config, settings, package=No
             detail = _refusal_detail(store, exc)  # clearing drops the record that holds it
             _clear_quietly(store)  # only an addition whose preparation did not finish is ever cleared
             if detail:
-                raise UpdateError(f"the new team could not be prepared: {detail}") from exc
+                raise UpdateError(f"the new {'team' if bot is None else 'bot'} could not be prepared: {detail}") from exc
             raise
         _drop_replaced(store)
         observed, dispatch = _dispatch_locked(store, record)
@@ -3803,7 +3837,8 @@ def status_view(record, *, action="status", written_at=None):
     if stopped := stopped_view(record):
         view["stopped"] = stopped
     elif team_preparation(record) and record["phase"] == "quiesce" and record.get("job_dispatch") is None:
-        view["prepared"] = {"message": TEAM_PREPARED, "next": "claudlobby host update continue"}
+        view["prepared"] = {"message": BOT_PREPARED if added_bot(record) else TEAM_PREPARED,
+                            "next": "claudlobby host update continue"}
     if kept:
         view["finished"] = {"message": kept}
     view["read_only"] = True

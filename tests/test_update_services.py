@@ -656,6 +656,34 @@ def test_candidate_initial_and_added_bindings_allow_but_removal_refuses():
         services.validate_candidate_consumers(candidate, {**candidate, "units": []}, "Linux")
 
 
+def test_a_bot_taken_out_of_its_teams_file_is_named_with_the_way_back():
+    def unit(name, fleet=None, bot=None):
+        return {"platform": "Linux", "source": f"/generated/{name}.service", "working_directory": "/root",
+                "scope": "bot" if bot else "host", "fleet": fleet, "bot": bot}
+
+    def snapshot(*units, fleets=("web-app", "docs-site")):
+        return {"installation": "/install", "data_root": "/root", "units": list(units),
+                "fleets": {name: {"manifest": f"/root/local/{name}/fleet.yaml"} for name in fleets}}
+    lead, scout, briefing, job = (unit("a", "web-app", "lead"), unit("b", "web-app", "scout"),
+                                  unit("briefing-scout", "web-app"), unit("nightly"))
+    writer = unit("d", "docs-site", "writer")
+    old = snapshot(lead, scout, briefing, writer, job)
+
+    def refusal(*units, **kinds):
+        with pytest.raises(UpdateError) as caught:
+            services.validate_candidate_consumers(old, snapshot(*units, **kinds), "Linux")
+        return str(caught.value)
+    assert refusal(lead, writer, job) == (
+        "scout was taken out of /root/local/web-app/fleet.yaml. Taking a bot out isn't supported yet. "
+        "Put it back, then run host update continue. To leave it down, use bot stop.")
+    assert refusal(lead, job).startswith("writer was taken out of /root/local/docs-site/fleet.yaml. "
+                                         "scout was taken out of /root/local/web-app/fleet.yaml. ")
+    # Anything else keeps the units' names: a host job, a timer of a bot that stays, a whole team.
+    for kept in ((lead, scout, briefing, writer), (lead, scout, writer, job)):
+        assert "candidate removes native consumers" in refusal(*kept)
+    assert "candidate removes native consumers" in refusal(lead, scout, briefing, job, fleets=("web-app",))
+
+
 def test_new_darwin_schedule_loads_without_kickstart(tmp_path, monkeypatch):
     import plistlib
     row, native = added_intent(tmp_path, monkeypatch)
@@ -674,6 +702,37 @@ def test_new_darwin_schedule_loads_without_kickstart(tmp_path, monkeypatch):
     assert native.state == "unchanged loaded inactive"
     assert sum(name == "svc_activation_resume" for name, _ in native.calls) == 1
     assert not any(name == "svc_activation_start" for name, _ in native.calls)
+
+
+@pytest.mark.parametrize("manager, state", [("Linux", "not-found not-found inactive"),
+                                            ("Darwin", "unchanged unloaded inactive")])
+@pytest.mark.parametrize("disposition", ["running", "stopped"])
+@pytest.mark.parametrize("recorded", [True, False])
+def test_the_stop_accepts_a_bot_only_when_a_recorded_stop_took_its_unit_away(tmp_path, monkeypatch, manager, state,
+                                                                             recorded, disposition):
+    """`bot stop` came after the update noted the bot, running or with only its session down, and before its turn."""
+    from claudlobby.stop_record import write_stop
+    row = intent(tmp_path)
+    row.update(manager=manager, bot_binding=[str(tmp_path), "example", str(tmp_path / "tmux")], disposition=disposition,
+               saved_native="enabled loaded active", restore_native="enabled loaded active")
+    key, store, native = row["target"], Store(tmp_path, row), Native()
+    monkeypatch.setattr(services, "_darwin", lambda *_: None)
+    monkeypatch.setattr(services, "assert_quiescent", lambda *_, **__: SimpleNamespace(details={}))
+    (tmp_path / "data").mkdir()
+    if recorded:
+        write_stop(tmp_path, by="operator", reason=None, request_id="one")
+    Path(services._file(row)).unlink()
+    native.state = state
+    if not recorded:
+        with pytest.raises((UpdateError, OSError, RuntimeError)):
+            services.quiesce_consumer(store, key, native)
+        assert "stop" not in store.record["consumers"][key]
+        return
+    services.quiesce_consumer(store, key, native)
+    now = store.record["consumers"][key]
+    assert (now["stop"], now["stop_asked"], now["session_gone"]) == ("done", True, True) and "park" not in now
+    assert services.restore_consumer(store, key, native, {"data_root": str(tmp_path)})["restore"] == "done"
+    assert not Path(services._file(row)).exists() and native.state == state
 
 
 @pytest.mark.parametrize("cut_off", [False, True])

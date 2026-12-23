@@ -1,4 +1,4 @@
-"""Adding a second team on a computer already in use.
+"""Adding a second team, or a bot to a running team, on a computer already in use.
 
 The computer is tests/no_team_start.py's, with its first team added and running. An addition is the
 one route that may bring new names; everything here also proves what an ordinary update still refuses.
@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from claudlobby import activation_identity, git_update as updater
+from claudlobby import activation_identity, bot_add, git_update as updater
 from claudlobby.active_config import read_current_config
 from claudlobby.git_update import read_update
 from tests.test_update_addition import _computer, _start, _team
@@ -68,8 +68,14 @@ def _bots(case):
             if unit["scope"] == "bot" and unit["platform"] == "Linux"}
 
 
+def _add_bot(case, bot=DESIGNER, fleet="web-app"):
+    package, content = case.package(case.target), yaml.safe_dump(bot).encode()
+    plan = bot_add.plan_bot(package, fleet, content)
+    return bot_add.start_bot(package, fleet, content, plan["review"])
+
+
 #: How many bots run after each addition. ``first`` is the first team on an empty computer, by the same road.
-BOTS = {"first": 3, "team": 6}
+BOTS = {"first": 3, "team": 6, "bot": 4}
 
 
 def _ready(tmp_path, monkeypatch, which):
@@ -77,7 +83,10 @@ def _ready(tmp_path, monkeypatch, which):
 
 
 def _add(case, which):
-    _start(case, None if which == "first" else _second(case))
+    if which == "bot":
+        _add_bot(case)
+    else:
+        _start(case, None if which == "first" else _second(case))
 
 
 # What each finishes with.
@@ -101,6 +110,28 @@ def test_a_second_team_is_added_beside_the_first(tmp_path, monkeypatch):
     # An ordinary update still goes through with both teams.
     later = case.update(case.add_target())
     assert later["phase"] == "done" and set(_config(case)["fleets"]) == {"web-app", "docs-site"}
+
+
+def test_a_bot_is_added_to_a_running_team(tmp_path, monkeypatch):
+    case = _in_use(tmp_path, monkeypatch)
+    before, authored = _config(case), _authored(case)
+    plan = _add_bot(case)
+    # The person was told which bots restart, and the team's file waits for publication.
+    assert set(plan["restart"]) == {"web-app/lead", "web-app/engineer", "web-app/reviewer"}
+    assert _authored(case) == authored
+    done = case.run_job()
+    assert done["phase"] == "done" and done["health_errors"] == {}
+    after = _config(case)
+    assert _bots(case) == {("web-app", bot) for bot in ("lead", "engineer", "reviewer", "designer")}
+    old, new = (item["identities"]["fleets"]["web-app"] for item in (before, after))
+    assert {**new, "bots": {name: uid for name, uid in new["bots"].items() if name != "designer"}} == old
+    team = yaml.safe_load((case.root / "local/web-app/fleet.yaml").read_bytes())["fleet"]
+    # The lead can hand it work.
+    assert "designer" in team["bots"]["lead"]["manages"]
+    assert "designer" in team["teams"]["project"]["workers"]
+    assert case.native.states["com.claudlobby.web-app.designer.service"].endswith(" active")
+    # The next update archives this record and goes through.
+    assert case.update(case.add_target())["phase"] == "done" and len(_bots(case)) == 4
 
 
 # A refused one changes nothing.
@@ -174,12 +205,13 @@ def test_a_failed_registration_is_finished_by_continue(tmp_path, monkeypatch, wh
                for fleet, bot in _bots(case))
 
 
-def test_a_registration_that_changes_another_team_is_never_published(tmp_path, monkeypatch):
+@pytest.mark.parametrize("which", ["team", "bot"])
+def test_a_registration_that_changes_what_was_here_is_never_published(tmp_path, monkeypatch, which):
     from copy import deepcopy
     from claudlobby import update_operation
     case = _in_use(tmp_path, monkeypatch)
     before, real = _config(case), update_operation.read_registry_identity_bindings
-    _add(case, "team")
+    _add(case, which)
 
     def changed(*args, **kwargs):
         identities = deepcopy(real(*args, **kwargs))
@@ -187,18 +219,19 @@ def test_a_registration_that_changes_another_team_is_never_published(tmp_path, m
         return identities
     with monkeypatch.context() as patch:
         patch.setattr(update_operation, "read_registry_identity_bindings", changed)
-        with pytest.raises(updater.UpdateError, match="changed another team's identities"):
+        with pytest.raises(updater.UpdateError, match="changed identities this computer already had"):
             case.run_job()
     assert _config(case) == before
     updater.apply_or_continue(case.installation)
-    assert case.run_job()["phase"] == "done" and len(_bots(case)) == 6
+    assert case.run_job()["phase"] == "done" and len(_bots(case)) == BOTS[which]
 
 
-def test_an_edit_after_the_start_stops_the_job_before_any_bot(tmp_path, monkeypatch):
+@pytest.mark.parametrize("which", ["team", "bot"])
+def test_an_edit_after_the_start_stops_the_job_before_any_bot(tmp_path, monkeypatch, which):
     """Undoing the edit and continuing is the way on, as for any update."""
     case = _in_use(tmp_path, monkeypatch)
     before = _config(case)
-    _add(case, "team")
+    _add(case, which)
     path = case.root / "local/web-app/fleet.yaml"
     content = path.read_bytes()
     path.write_bytes(content + b"# a note\n")
@@ -209,7 +242,7 @@ def test_an_edit_after_the_start_stops_the_job_before_any_bot(tmp_path, monkeypa
                for bot in ("lead", "engineer", "reviewer"))
     path.write_bytes(content)
     updater.apply_or_continue(case.installation)
-    assert case.run_job()["phase"] == "done" and len(_bots(case)) == 6
+    assert case.run_job()["phase"] == "done" and len(_bots(case)) == BOTS[which]
 
 
 class _Killed(BaseException):
@@ -323,3 +356,55 @@ def test_an_ordinary_update_still_refuses_a_bot_nobody_added(tmp_path, monkeypat
     with pytest.raises(Exception, match="identity changes require an explicit configuration scope"):
         updater.apply_or_continue(case.installation)
     assert _config(case) == before and os.path.exists(path)
+
+
+@pytest.mark.parametrize("bot", ["engineer", "lead"])
+def test_a_bot_stopped_after_the_update_looked_stays_down_and_the_update_goes_on(tmp_path, monkeypatch, bot):
+    """The update notes which bots run, then prepares for minutes, and nothing holds a stop back meanwhile."""
+    from claudlobby.stop_record import read_stop, write_stop
+    case = _in_use(tmp_path, monkeypatch)
+    _start(case, _second(case))
+    folder = next(Path(unit["working_directory"]) for unit in _config(case)["units"]
+                  if unit["scope"] == "bot" and unit["bot"] == bot)
+    # What `bot stop` leaves, with --now or without.
+    unit = f"com.claudlobby.web-app.{bot}.service"
+    (case.directory / unit).unlink()
+    case.native.states[unit] = "not-found not-found inactive"
+    write_stop(folder, by="operator", reason=None, request_id="one")
+    assert case.run_job()["phase"] == "done"
+    assert not read_update(case.installation).get("health_errors")
+    assert not (case.directory / unit).exists() and not case.native.states[unit].endswith(" active")
+    assert read_stop(folder) is not None
+    assert all(case.native.states[f"com.claudlobby.{fleet}.{name}.service"].endswith(" active")
+               for fleet, name in _bots(case) - {("web-app", bot)})
+
+
+def test_a_bot_taken_out_by_hand_is_named_and_put_back_the_update_goes_on(tmp_path, monkeypatch):
+    case = _in_use(tmp_path, monkeypatch)
+    before, stage = _config(case), updater._application_stage
+
+    def told(store, name, **options):
+        """A refusing stage ends as its own process does: its reason on the record, its name in the error."""
+        try:
+            return stage(store, name, **options)
+        except updater.UpdateError as exc:
+            updater._keep_stage_error(store, store.load(), name, f"{exc}\n")
+            raise updater.UpdateError(f"application stage {name} refused; continue the retained operation") from exc
+    monkeypatch.setattr(updater, "_application_stage", told)
+    path = case.root / "local/web-app/fleet.yaml"
+    whole = path.read_bytes()
+    document = yaml.safe_load(whole)
+    del document["fleet"]["bots"]["reviewer"]
+    document["fleet"]["bots"]["lead"]["manages"].remove("reviewer")
+    document["fleet"]["teams"]["project"]["workers"].remove("reviewer")
+    path.write_bytes(yaml.safe_dump(document, sort_keys=False).encode())
+    said = "^The update stopped during prepare: reviewer was taken out of .*web-app/fleet.yaml. Taking a bot out " \
+           "isn't supported yet. Put it back, then run host update continue. To leave it down, use bot stop.$"
+    with pytest.raises(updater.UpdateError, match=said):
+        updater.apply_or_continue(case.installation, target=case.add_target())
+    with pytest.raises(updater.UpdateError, match=said):
+        updater.apply_or_continue(case.installation)
+    assert _config(case) == before
+    path.write_bytes(whole)
+    assert updater.apply_or_continue(case.installation)["job"] == {"dispatch": "started"}
+    assert case.run_job()["phase"] == "done" and len(_bots(case)) == 3
