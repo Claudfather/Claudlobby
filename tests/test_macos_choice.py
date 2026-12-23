@@ -85,7 +85,7 @@ def test_a_changed_file_whose_own_test_does_not_fit_gets_those_that_use_it(small
     monkeypatch.setattr(macos_choice, "_average_test", lambda: 1)
     monkeypatch.setattr(small, "known_seconds", lambda names: {name: 60 * minutes.get(name, 1) for name in names})
     choice = macos_choice.choose([path, "claudlobby/lonely.py"])
-    assert (choice["named"], choice["nothing"]) == (["tests/test_a.py"], [])
+    assert (choice["named"], choice["nothing"], choice["spared"]) == (["tests/test_a.py"], [], {})
     assert choice["dropped"] == ["tests/test_config.py", "tests/test_config_staging.py"]
     minutes["tests/test_a.py"] = 100
     choice = macos_choice.choose([path, "claudlobby/lonely.py"])
@@ -93,9 +93,10 @@ def test_a_changed_file_whose_own_test_does_not_fit_gets_those_that_use_it(small
     said = macos_choice.described(choice)
     assert f"No test runs here for these changed files, because theirs did not fit: {path}" in said
     assert "No test runs here for these changed files, because none was found: claudlobby/lonely.py" in said
-    minutes.update({"tests/test_config.py": 1})  # its own fits, so the file that only uses it is not even named
+    minutes.update({"tests/test_config.py": 1})  # its own fits, so the file that only uses it is counted and not named
     choice = macos_choice.choose([path])
     assert (choice["named"], choice["dropped"]) == (["tests/test_config.py"], ["tests/test_config_staging.py"])
+    assert "Left to the nightly, 1 test file(s) that only use claudlobby/config.py, whose own tests run here" in macos_choice.described(choice)
 
 
 def _timed(monkeypatch, minutes, step=(), changed_tests=()):
@@ -307,7 +308,7 @@ def _results(root, outcomes, rc=0, part="suite", listed=None):
 
 GREEN = dict.fromkeys([*ONLY, DARWIN, OWN], "passed")
 CHOICE = {"run": True, "changed": ["tests/test_own.py"], "tests": ["tests/test_own.py"], "named": [], "parts": [], "cut": [],
-          "parts_left": [], "dropped": [], "untested": [], "nothing": [], "untimed": [], "minutes": 1, "harness": []}
+          "parts_left": [], "dropped": [], "untested": [], "nothing": [], "spared": {}, "untimed": [], "minutes": 1, "harness": []}
 
 
 def test_a_run_of_every_chosen_test_passes(tmp_path, merge):

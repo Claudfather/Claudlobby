@@ -195,7 +195,8 @@ the shortest first within each step, until they are full:
    `_runtime_scripts`, or one whose test file of exactly its name does not exist or fit. When there are none, those with
    its name anywhere in them.
 
-The log names what is left to the nightly, and the changed files for which no test runs. `conftest.py` counts as
+The log names what did not fit and is left to the nightly, and the changed files for which no test runs. It counts the
+test files that only use a changed file whose own tests run here. `conftest.py` counts as
 one of these, because nearly every test uses it. A file with no recorded time counts as an average test for each it holds, and the log
 names it. The job stops the tests after 15 minutes, and says that it was the limit and not a failed test. No harness test runs
 here: none has a recorded time, and the canary's take about 50 minutes. The check `changed tests (macos-latest, py3.11)` is green only when every

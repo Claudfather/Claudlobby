@@ -12,7 +12,8 @@ order, until LIMIT_MINUTES are full:
    `_runtime_scripts`, or one whose test file of exactly its name does not exist or fit. Failing
    that, those with its name anywhere.
 
-Within each step the shortest go first, and one that does not fit is passed over. The log names what is left to the nightly. No harness test
+Within each step the shortest go first, and one that does not fit is passed over. The log names what did not fit and is left to the nightly, and counts the test files that only
+use a changed file. No harness test
 runs here: none has a recorded time, and the canary's take 50 minutes.
 
     python3 tests/macos_choice.py choose          the job `choose`: what to run
@@ -279,8 +280,9 @@ def choose(paths, base="HEAD^1"):
     more, more_dropped = fitting(spare - set(named) - set(dropped), seconds)
     named, dropped = sorted(named + more), sorted(dropped + more_dropped)
     considered = {*here, *named, *dropped}
+    unsaid = {path: sum(at == SPARE and name not in considered for name, at in mine.items()) for path, mine in found.items()}
     return {"run": True, "changed": whole, "cut": cut, "parts": parts, "parts_left": parts_left, "named": named,
-            "dropped": dropped, "tests": tests, "harness": [name for name in changed if has_harness_tests(name)],
+            "dropped": dropped, "spared": {path: count for path, count in unsaid.items() if count}, "tests": tests, "harness": [name for name in changed if has_harness_tests(name)],
             "untested": [path for path, mine in found.items() if path not in tests and not mine],
             "nothing": without_a_test() + [name for name in cut if not any(test.startswith(f"{name}::") for test in parts)],
             "untimed": sorted(considered - rule.known_seconds(considered).keys()),
@@ -304,6 +306,8 @@ def described(choice):
     ):
         if names:
             lines.append(f"{said}: {', '.join(names)}")
+    for path, count in choice["spared"].items():
+        lines.append(f"Left to the nightly, {count} test file(s) that only use {path}, whose own tests run here")
     return lines
 
 
