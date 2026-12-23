@@ -1,11 +1,11 @@
 ---
 title: Decision Fork Examples (Shared Partial)
-description: The decision-fork-lifecycle protocol's state diagram, example lock and reopen comments, and sample Evidence fields. Reference only; the rules are in the protocol.
+description: The decision-fork-lifecycle protocol's state diagram, example lock and reopen comments, and sample Evidence fields. Reference only; the rules are on the protocol's page.
 ---
 
 # Decision Fork Examples
 
-Reference for the `decision-fork-lifecycle` protocol, which holds every rule; nothing here adds one. Each heading below is the protocol section its text illustrates.
+Reference for the `decision-fork-lifecycle` protocol, whose page (`fleet-ops/decision-fork-lifecycle.md`) holds every rule; nothing here adds one. Each heading below is the page section its text illustrates.
 
 ## Fork States
 

@@ -481,15 +481,17 @@ class TestGrantUnion:
         assert '"Bash(claudlobby --json message send *)"' in text.split("---", 2)[1]   # the skill grants it to every bot
         start = text.index("For a setback,")
         para = " ".join(text[start:text.index("\n\n", start)].split())
+        guide, reference = _fleet_ops_texts()
+        assert "`task withdraw`, `reassign`, `move`, `escalate` or `nudge`" in guide.split("**For the fleet manager.**")[1]
+        rules, forms = reference["Rules by command"], reference["Task lifecycle"]
         assert ("The manager records a request for human guidance (`task escalate`) and a nudge on an open task "
-                "(`task nudge`).") in para
-        forms = _fleet_ops_texts()[1]["Task lifecycle"]
+                "(`task nudge`).") in rules
         assert "The manager records a request for human guidance" in forms and "`task escalate TASK_ID" in forms
         assert "The manager records a nudge on an open task" in forms and "task nudge TASK_ID" in forms
-        for place in (para, forms):
+        for place in (para, rules, forms):
             assert ", use `task escalate" not in place and ", use `claudlobby --json task nudge" not in place
-        assert "Fleet-ops grants both commands only to the manager" in para and "granted neither" not in para
-        assert "a worker leaves them to the manager even where its own permissions would let it run them" in para
+        assert "Fleet-ops grants both commands only to the manager" in rules and "granted neither" not in rules
+        assert "a worker leaves them to the manager even where its own permissions would let it run them" in rules
         assert "A worker that waits on something outside its assignment records" in para
         assert "`assignment block ASSIGNMENT_ID --reason TEXT`" in para and "(`message send`, below)" in para
 
@@ -513,6 +515,25 @@ class TestGrantUnion:
         guide, reference = _fleet_ops_texts()
         for after in guide.split("§")[1:]:
             assert after.startswith(("X` below means", *reference)), after[:40]
+
+    def test_the_fleet_ops_guide_and_its_answers_page_name_the_same_things_a_bot_sees(self):
+        """The guide says what a bot sees and what holds until it has read the page. A page without that heading
+        leaves the bot with the short rule only, and nothing reports it."""
+        skill = source_package().library / "skills" / "fleet-ops"
+        rows = re.findall(r"(?m)^\| (.+?) \| (.+?) \|$", (skill / "SKILL.md").read_text(encoding="utf-8"))
+        assert rows[0] == ("You see", "Until you have read it") and all(until for _seen, until in rows)
+        headings = re.findall(r"(?m)^## (.+)$", (skill / "answers.md").read_text(encoding="utf-8"))
+        assert [heading.removeprefix("Deadline watch: ").lower() for heading in headings] == [
+            seen.lower() for seen, _until in rows[1:]]
+
+    def test_every_page_a_standing_text_names_is_beside_its_skill(self):
+        """A guide, protocol, guardrail or integration that sends a bot to a page keeps only the trigger and a safe
+        state. Every bot gets the whole skill folder, so a page in it reaches each bot that is told to read it."""
+        library = source_package().library
+        named = {(text.relative_to(library).as_posix(), *page) for text in library.rglob("*.md")
+                 for page in re.findall(r"\.claude/skills/([\w-]+)/([\w.-]+\.md)", text.read_text(encoding="utf-8"))}
+        assert ("skills/fleet-ops/SKILL.md", "fleet-ops", "answers.md") in named      # the scan sees a pointer
+        assert [n for n in sorted(named) if not (library / "skills" / n[1] / n[2]).is_file()] == []
 
     def test_a_required_skill_is_symlinked(self, fleet_dir):
         _write_protocol(fleet_dir, "needs-gadget", requires_skills=["gadget"])
