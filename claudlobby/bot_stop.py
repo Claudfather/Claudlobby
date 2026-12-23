@@ -6,7 +6,8 @@ job (keepalive-all.sh, `bot stop BOT --carry-out`) looks again until the step en
 stop itself is `bot_operations.set_bot_running`, under its lock and with its proof.
 
 - A stop that cannot be made this moment, because another command or an update is
-  restarting bots, stays on record and is carried out after it. While an update replaces
+  restarting bots, stays on record and is carried out after it; an update leaves such a
+  bot down (`update_operation._asked_to_stop`). While an update replaces
   the code itself, the launcher refuses every command before this runs: then nothing is
   recorded, and the stop has to be asked for again.
 - A stop refused before anything was stopped leaves nothing behind, unless it was already
@@ -22,13 +23,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
+import time
 from uuid import uuid4
 
 from . import bot_operations, planned_restart, stop_request
 from .activation_state import ActivationError
 from .bot_operations import BotLifecycleError, BotLifecycleResult, SessionStillExiting, check_operator, stop_label
 from .operation_context import resolve_operation_scope
-from .stop_record import StopRecordError, check_reason
+from .stop_record import StopRecordError, check_reason, read_stop
 from .stop_request import AFTER_STEP, NOW, StopRequest, StopRequestDenied, StopRequestError
 
 
@@ -53,6 +55,8 @@ class StopCancelResult:
     bot: str
     #: cancelled, begun (too late: it is being stopped) or none_pending
     outcome: str
+    #: the lead that keeps running too: its team was to stop, and this bot runs on
+    lead_kept: str | None = None
 
 
 @dataclass(frozen=True)
@@ -64,6 +68,7 @@ class _Scope:
     bot_dir: Path
     label: str
     by: str
+    destination: object
 
 
 def _scope(root, fleet, bot) -> _Scope:
@@ -72,7 +77,7 @@ def _scope(root, fleet, bot) -> _Scope:
     destination, origin = resolve_operation_scope(root=root, fleet=fleet)
     by = check_operator(destination, origin, bot)
     return _Scope(destination.paths.root, destination.fleet.name, destination.fleet.manager, bot,
-                  destination.paths.bot_runtime(bot), stop_label(destination, bot), by)
+                  destination.paths.bot_runtime(bot), stop_label(destination, bot), by, destination)
 
 
 def _refused(exc: StopRequestError) -> BotLifecycleError:
@@ -103,7 +108,7 @@ def stop_bot(*, root: Path, fleet: str | None, bot: str, now: bool = False,
             pass
         if not now or scope.by != "operator" and stop_request.on_record(scope.root, scope.bot_dir) is not None:
             raise
-        if planned_restart.active(scope.bot_dir, scope.root):  # as in _try
+        if planned_restart.held_by_update(scope.bot_dir, scope.root):  # as in _try
             raise BotLifecycleError(f"the computer is updating; stop {scope.bot} when the update is done", busy=True)
         return bot_operations.set_bot_running(root=scope.root, fleet=scope.fleet, bot=bot, running=False,
                                               reason=reason)
@@ -148,6 +153,16 @@ def carry_out(*, root: Path, fleet: str | None, bot: str) -> BotLifecycleResult 
         if request.by.startswith("bot:") and request.by != f"bot:{scope.fleet}/{scope.manager}":
             stop_request.withdraw(scope.root, scope.label, asked=request)
             return StopCancelResult(scope.fleet, bot, "cancelled")
+        if request.team and not request.begun and bot == scope.manager:
+            goes = team_goes(scope.destination)
+            if goes is None:
+                kept = bot_operations.keep_lead(scope.destination, None, by=scope.by, asked_ns=request.asked_ns)
+                return StopCancelResult(scope.fleet, bot, "cancelled" if kept else "none_pending")
+            # Noted before the look: from here on messages are turned away, so none slips in behind it.
+            request = stop_request.looked(scope.root, scope.label, request_id=request.request_id,
+                                          waits_for=None if goes else "team") or request
+            if not goes:
+                return _stopping(scope, request, waits_for="team")
         return _try(scope, request)
     except StopPending as exc:
         _put_off(scope, request, exc)
@@ -156,13 +171,29 @@ def carry_out(*, root: Path, fleet: str | None, bot: str) -> BotLifecycleResult 
         raise _refused(exc) from exc
 
 
+def team_goes(destination) -> bool | None:
+    """May the lead go now? True once its team is down, False while a stop still waits for one
+    of them, None when one runs on: started again, taken back, or new in the team."""
+    down = True
+    for bot in destination.fleet.bots:
+        if bot == destination.fleet.manager:
+            continue
+        if stop_request.request_path(destination.paths.root, stop_label(destination, bot)).exists():
+            down = False
+        elif read_stop(destination.paths.bot_runtime(bot)) is None:
+            return None
+    return down
+
+
 def cancel_stop(*, root: Path, fleet: str | None, bot: str) -> StopCancelResult:
-    scope = _scope(root, fleet, bot)
+    scope, asked_ns = _scope(root, fleet, bot), time.time_ns()
     try:
         outcome, _ = stop_request.cancel(scope.root, scope.label, by=scope.by)
     except StopRequestError as exc:
         raise _refused(exc) from exc
-    return StopCancelResult(scope.fleet, bot, outcome)
+    kept = (bot_operations.keep_lead(scope.destination, bot, by=scope.by, asked_ns=asked_ns)
+            if outcome == "cancelled" else None)
+    return StopCancelResult(scope.fleet, bot, outcome, kept)
 
 
 def _try(scope: _Scope, request: StopRequest) -> BotLifecycleResult:
@@ -170,8 +201,9 @@ def _try(scope: _Scope, request: StopRequest) -> BotLifecycleResult:
         return StopPending(f"the computer is updating; {scope.bot}'s stop is recorded, and it stops when the "
                            "update is done", busy=True, skip_reason="update")
 
-    if planned_restart.active(scope.bot_dir, scope.root):
+    if planned_restart.held_by_update(scope.bot_dir, scope.root):
         # The update stops this bot and brings it back itself: a stop of ours would break it.
+        # Its restore finds this one on record and leaves the bot down.
         raise updating()
     try:
         result = bot_operations.set_bot_running(root=scope.root, fleet=scope.fleet, bot=scope.bot, running=False,
@@ -187,7 +219,7 @@ def _try(scope: _Scope, request: StopRequest) -> BotLifecycleResult:
     except StopRequestError as exc:
         raise _refused(exc) from exc
     except ActivationError:
-        if planned_restart.active(scope.bot_dir, scope.root):
+        if planned_restart.held_by_update(scope.bot_dir, scope.root):
             raise updating() from None
         raise
     if result.state != "stopping":

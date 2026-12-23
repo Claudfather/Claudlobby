@@ -168,8 +168,11 @@ def register_orientation_subparsers(sub, *, list_only=None):
                     route.add_argument("--workers", action="store_true",
                                        help="Operate workers serially, leaving the manager running")
                 if action == "stop":
-                    route.add_argument("--now", action="store_true",
-                                       help=_STOP_NOW + " (a plain fleet stop does the same today)")
+                    how = route.add_mutually_exclusive_group()
+                    how.add_argument("--now", action="store_true",
+                                     help=_STOP_NOW + "; without it each bot finishes its step first, the lead last")
+                    how.add_argument("--cancel", action="store_true",
+                                     help="Take back every stop in the team that is still waiting; starts nothing")
                 route.set_defaults(func=_fleet_runtime_dispatch, public_command=f"fleet.{action}")
             from ._message_write_parsers import register_report_write_subparsers
             register_report_write_subparsers(children)

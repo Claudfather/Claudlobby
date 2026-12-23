@@ -202,8 +202,8 @@ def test_a_door_that_meets_a_stopped_session_still_exiting_says_it_is_temporary(
 
 
 def test_a_stop_sweep_names_a_session_that_outlasted_its_wait(cold, monkeypatch, capsys):  # noqa: F811
-    """`fleet stop --workers` runs the stop for each worker. A worker whose session outlasts
-    the stop's wait stops the sweep, as before, and the answer now says why and is retryable."""
+    """`fleet stop --workers --now` runs the stop for each worker. When a worker's session
+    outlasts the stop's wait, the answer says why and is retryable."""
     worker = _worker_cli(cold, monkeypatch, capsys)
     _plane_rows(monkeypatch)
     monkeypatch.setattr(bot_operations, "assert_quiescent", _quiet_refuses)
@@ -214,7 +214,7 @@ def test_a_stop_sweep_names_a_session_that_outlasted_its_wait(cold, monkeypatch,
     assert (rc, error["code"], error["retryable"]) == (6, "unavailable", True)
     cause = "the stopped session is still exiting: 3 processes left in its unit's cgroup"
     assert (data["cause"], data["failed_bot"]) == (cause, "worker")
-    assert error["message"] == f"fleet lifecycle stopped at an unverified bot: {cause}"
+    assert error["message"] == f"not every bot is down: worker: {cause}"
     assert error["hint"].startswith(f"a stopped bot's session is still exiting: wait {SETTLE} s, "
                                     "then run the sweep again")
     assert worker.native.actions == ["stop"]
@@ -239,6 +239,8 @@ def _refusal(command):
         return "bot native state cannot be established"
     if command == "fleet reconcile":
         return "fleet native state cannot be established"
+    if command == "fleet stop":
+        return "not every bot is down: worker"
     return "fleet lifecycle stopped at unavailable bot evidence"
 
 
