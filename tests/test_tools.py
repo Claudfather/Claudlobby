@@ -130,7 +130,7 @@ class TestToolResolve:
         with pytest.raises(ValueError) as said:
             load_tool_manifest(tmp_path)
         assert str(said.value) == f"tool '{tmp_path.name}': {tmp_path / 'tool.yaml'}{where}"
-        assert said.value.__suppress_context__  # so a traceback does not show it either
+        assert said.value.__suppress_context__ and said.value.__cause__ is None  # so a traceback does not show it either
 
     def test_unknown_type_raises(self, tmp_path):
         tool_dir = tmp_path / "t"
