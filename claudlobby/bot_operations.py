@@ -56,6 +56,7 @@ class BotLifecycleError(RuntimeError):
                  unavailable: bool = False, release_id: str | None = None,
                  target: str | None = None, handoff_reason: str | None = None,
                  busy: bool = False, skip_reason: str | None = None,
+                 stop_refused: bool = False, stop_on_record: bool = False,
                  source_revision: str | None = None, config_fingerprint: str | None = None):
         self.effect_attempted = effect_attempted
         self.unavailable = unavailable
@@ -68,6 +69,9 @@ class BotLifecycleError(RuntimeError):
         self.busy = busy
         # A deliberate operator state (for example de-enrolled) refused this verb.
         self.skip_reason = skip_reason
+        # A stop ran, left something and said what. On record, the every-minute job runs it
+        # again; without a record, keepalive starts the bot again.
+        self.stop_refused, self.stop_on_record = stop_refused, stop_on_record
         # A start that was refused after it took back a stop that was waiting.
         self.stop_withdrawn = False
         super().__init__(reason)
@@ -242,6 +246,8 @@ class BotLifecycleResult:
     nobody_looks: bool | None = None
     # A start that took back a stop still waiting: the bot keeps running.
     stop_withdrawn: bool | None = None
+    # ... or that took the lead's part of a team stop back: this lead keeps running too.
+    lead_kept: str | None = None
 
 
 @dataclass(frozen=True)
@@ -939,9 +945,13 @@ def _operation_lock(root: Path):
         info = os.fstat(fd)
         linked = path.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or stat.S_IMODE(info.st_mode) != 0o600
                 or (info.st_dev, info.st_ino) != (linked.st_dev, linked.st_ino)):
             raise BotLifecycleError("bot lifecycle lock is not private or changed")
+        if stat.S_IMODE(info.st_mode) & 0o022:
+            raise BotLifecycleError("only this account may change the file state/bot-lifecycle.lock; "
+                                    "run chmod 600 on it, then try again")
+        if stat.S_IMODE(info.st_mode) != 0o600:
+            os.fchmod(fd, 0o600)  # a copy or a restore opened it
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
@@ -1109,12 +1119,14 @@ def _native(adapter, function, *args, timeout=30):
         raise BotLifecycleError(f"{function} native observation is unavailable",
                                 effect_attempted=effect, unavailable=True) from exc
     if result.returncode:
+        refused = None
         if function == "svc_bot_disenroll_exact":
             effect = result.stdout.startswith("effect-attempted\n")
+            refused = re.search(r"^refused: (.+)$", result.stdout, re.MULTILINE)
         detail = (f"{function} failed after beginning a native effect"
                   if effect else f"{function} refused before a native effect")
-        raise BotLifecycleError(f"{detail} (rc {result.returncode})",
-                                effect_attempted=effect, unavailable=True)
+        raise BotLifecycleError(refused[1] if refused else f"{detail} (rc {result.returncode})",
+                                effect_attempted=effect, unavailable=True, stop_refused=bool(refused))
     return result.stdout.strip()
 
 
@@ -1449,10 +1461,44 @@ def _start_past_stop(root: Path, label: str, bot: str, *, by: str, asked_ns: int
     except stop_request.StopRequestError:
         # One nobody can read: a person's start removes it, as a person's cancel does.
         if by == "operator":
-            stop_request.withdraw(root, label)
+            try:
+                stop_request.withdraw(root, label)
+            except stop_request.StopRequestError as exc:
+                raise BotLifecycleError(str(exc)) from exc
             return True
         raise BotLifecycleError(f"{bot} may be stopping: its stop cannot be read", unavailable=True) from None
     raise BotLifecycleError(f"{bot} was asked to stop after this start; it stops", skip_reason="stopping")
+
+
+def _lead_with_a_stop(destination, bot: str | None) -> tuple[str, str] | None:
+    lead = destination.fleet.manager
+    if bot == lead or lead not in destination.fleet.bots:
+        return None
+    label = stop_label(destination, lead)
+    return (lead, label) if stop_request.request_path(destination.paths.root, label).exists() else None
+
+
+def _refuse_past_team_stop(destination, bot: str, *, by: str) -> None:
+    waiting = _lead_with_a_stop(destination, bot)
+    try:
+        if waiting:
+            stop_request.refuse_past_team_stop(destination.paths.root, waiting[1], by=by)
+    except stop_request.StopRequestDenied as exc:
+        raise BotLifecycleError("a person asked for this team to stop; a bot cannot start one of its bots",
+                                skip_reason="stopping") from exc
+    except stop_request.StopRequestError:
+        pass  # nobody can read it, so nothing carries it out
+
+
+def keep_lead(destination, bot: str | None, *, by: str, asked_ns: int) -> str | None:
+    """A bot of the team runs on, so a lead that was to stop after its team does too."""
+    waiting = _lead_with_a_stop(destination, bot)
+    try:
+        if waiting and stop_request.leave_team_stop(destination.paths.root, waiting[1], by=by, asked_ns=asked_ns):
+            return waiting[0]
+    except (OSError, stop_request.StopRequestError):
+        pass  # the bot runs all the same; the every-minute job looks at the lead again
+    return None
 
 
 def _start_ahead_of_stop(root: Path, fleet: str | None, bot: str, asked_ns: int) -> bool:
@@ -1494,7 +1540,7 @@ def _saying_the_stop_is_gone(gone):
 
 def _refuse_while_stopping(root: Path, bot_dir: Path, bot: str) -> None:
     """Before anything is recorded or typed: the send itself would be refused."""
-    if stop_request.on_record(root, bot_dir) is not None:
+    if stop_request.takes_nothing_new(root, bot_dir):
         raise BotLifecycleError(f"a stop is on record for {bot}, so nothing was sent; "
                                 f"bot status {bot} says what it waits for", skip_reason="stopping")
 
@@ -1587,14 +1633,24 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
             if restart:
                 _give_way(root, label, bot)
             elif running:
+                bot_dir = destination.paths.bot_runtime(bot)
+                if (getattr(stop_request.on_record(root, bot_dir), "begun", False)
+                        and planned_restart.held_by_update(bot_dir, root)):
+                    # The update leaves it down, so clearing the stop would strand it.
+                    raise BotLifecycleError(f"{bot} is being stopped while an update runs; "
+                                            "start it when the update is done", busy=True)
+                _refuse_past_team_stop(destination, bot, by=by)
                 kept_running |= _start_past_stop(root, label, bot, by=by, asked_ns=asked_ns)
             elif (_request_id is not None
-                    and planned_restart.active(destination.paths.bot_runtime(bot), destination.paths.root)):
+                    and planned_restart.held_by_update(destination.paths.bot_runtime(bot), destination.paths.root)):
                 raise BotLifecycleError("an update is restarting this bot", busy=True)
             if running and planned_restart.active(destination.paths.bot_runtime(bot), destination.paths.root):
                 # The update holds this bot and starts it itself; a second start would race it.
                 raise BotLifecycleError(f"{planned_restart.describe(bot)}; there is nothing to start. "
                                         "Messages sent to it meanwhile reach it when it is back.")
+
+            def lead_kept():  # once the bot runs: a start that fails leaves the lead's stop alone
+                return None if restart else keep_lead(destination, bot, by=by, asked_ns=asked_ns)
             binding = _current_bot_binding(root, release, destination, bot, adapter)
             adapter, manager = binding.adapter, binding.manager
             declaration, entry, declarations, spec = (binding.declaration, binding.entry,
@@ -1657,6 +1713,9 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                         stage = str(exc) if isinstance(exc, BotLifecycleError) else type(exc).__name__
                         raise BotLifecycleError(f"bot stop refused or proof is incomplete: {stage}",
                                                 effect_attempted=attempted,
+                                                stop_refused=getattr(exc, "stop_refused", False),
+                                                stop_on_record=getattr(
+                                                    stop_request.on_record(root, spec.bot_dir), "begun", False),
                                                 unavailable=True,
                                                 release_id=_release_id(release), **_provenance(release),
                                                 target=entry["target"]) from exc
@@ -1776,7 +1835,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                                   entry["target"], "running", False,
                                                   "current_session_ready",
                                                   recording=recording, stop_record_kept=kept,
-                                                  stop_withdrawn=kept_running or None)
+                                                  stop_withdrawn=kept_running or None, lead_kept=lead_kept())
                     if fresh:
                         # #2713: loaded with no ready session, as a start the service
                         # manager keeps relaunching leaves it: stopped first, below.
@@ -1846,6 +1905,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                         f"bot start --fresh could not first stop the job that has no ready session: {stage}",
                         effect_attempted=stopping or (isinstance(exc, BotLifecycleError)
                                                       and exc.effect_attempted),
+                        stop_refused=getattr(exc, "stop_refused", False),
                         unavailable=True, release_id=_release_id(release), **_provenance(release),
                         target=entry["target"]) from exc
             # A stop asked for since this began wins: the last look before the effect.
@@ -1905,4 +1965,4 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                       entry["target"], "running", True,
                                       readiness.replace("-", "_"), handoff,
                                       recording=recording, stop_record_kept=kept,
-                                      stop_withdrawn=kept_running or None)
+                                      stop_withdrawn=kept_running or None, lead_kept=lead_kept())

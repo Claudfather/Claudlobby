@@ -42,6 +42,25 @@ def bind_native_parking(rows, request_id, *, frozen_scope=None):
             and row.get("installed") else row for row in rows]
 
 
+def _bots_taken_out(old_snapshot, candidate_snapshot, candidate, gone):
+    """The refusal when a bot is gone whose team is still here; empty for anything else. ``gone`` is each
+    removed unit's committed (team, bot). The bot's own timers leave with it, and name no bot. A unit that is
+    gone for another reason is told once the bot is back."""
+    kept = {row[2:4] for row in candidate.values()}
+    bots = sorted((fleet, bot) for fleet, bot in set(gone.values()) - kept
+                  if bot is not None and fleet in candidate_snapshot.get("fleets", {}))
+    if not bots:
+        return ""
+    files = {}
+    for fleet, bot in bots:
+        files.setdefault(old_snapshot["fleets"][fleet]["manifest"], []).append(bot)
+    one = len(bots) == 1
+    told = " ".join(f"{', '.join(names)} {'was' if len(names) == 1 else 'were'} taken out of {path}."
+                    for path, names in files.items())
+    return (f"{told} Taking a bot out isn't supported yet. Put {'it' if one else 'them'} back, then run host update "
+            f"continue. To leave {'it' if one else 'one'} down, use bot stop.")
+
+
 def validate_candidate_consumers(old_snapshot, candidate_snapshot, manager, *, baseline=None):
     """Reject unsupported roster or placement changes before maintenance."""
     if manager not in {"Linux", "Darwin"}:
@@ -68,8 +87,11 @@ def validate_candidate_consumers(old_snapshot, candidate_snapshot, manager, *, b
             raise UpdateError("sealed conversion must preserve native enrollment policy")
     if baseline is not None and (baseline.manager != manager or set(old) != set(candidate)):
         raise UpdateError('sealed conversion must preserve the exact native consumer roster')
-    removed = sorted(Path(source).name for source in set(old) - set(candidate))
+    gone = {source: old[source][2:4] for source in set(old) - set(candidate)}
+    removed = sorted(Path(source).name for source in gone)
     if removed:
+        if baseline is None and (by_hand := _bots_taken_out(old_snapshot, candidate_snapshot, candidate, gone)):
+            raise UpdateError(by_hand)
         from .config import HOST_OVERRIDE_ENV
         named = ", ".join(removed[:10]) + (f" and {len(removed) - 10} more" if len(removed) > 10 else "")
         # The units by name, and one likely cause for a host job: a job armed only
@@ -496,6 +518,17 @@ def _preserved_mask_quiet(row, adapter):
 _PAUSED = "paused, runtime mask preserved; installed publication withheld"
 
 
+def _bot_runs(adapter, row, installed, key):
+    """Does this bot run with a ready session, and what was read."""
+    state = _native(adapter, row, "svc_inventory_state", installed, key)
+    # launchd's job ends once it has launched the session, which lives on.
+    if state.split()[1:] != ["loaded", "active"] and not (
+            row["manager"] == "Darwin" and state == "unchanged loaded inactive"):
+        return False, state
+    session = _native(adapter, row, "svc_bot_session_observe", *row["bot_binding"], installed, key)
+    return session == "ready", f"{state}, session {session}"
+
+
 def _paused_bot_decided(store, key, adapter):
     """A bot this update left paused is a health error until someone decides (#2699).
 
@@ -514,10 +547,7 @@ def _paused_bot_decided(store, key, adapter):
         installed = row["preserved_mask"]["installed_path"]
         running = False
         try:
-            state = _native(adapter, row, "svc_inventory_state", installed, key)
-            if state.split()[1:] == ["loaded", "active"]:
-                session = _native(adapter, row, "svc_bot_session_observe", *row["bot_binding"], installed, key)
-                running, state = session == "ready", f"{state}, session {session}"
+            running, state = _bot_runs(adapter, row, installed, key)
         except RuntimeEvidenceError as exc:
             state = f"unreadable, {exc}"
         if not running:
@@ -601,24 +631,52 @@ def _drifted(subject, key, saved, observed, remedy):
                        f'and reads "{observed}" now. {remedy}')
 
 
+def session_gone(row, key, adapter):
+    """Whether a bot's session is gone. The proof is the one the quiet check takes after a stop: the bot's private
+    socket missing, or owned and refusing a connection, so no tmux server is listening. The session observer, which
+    also checks the bot's binding, must not read it ready. A socket that still accepts, or a read that fails, is no
+    proof."""
+    binding = row["bot_binding"]
+    if _native(adapter, row, "svc_bot_session_observe", *binding) == "ready":
+        return False
+    try:
+        assert_private_endpoint_quiet(Path(binding[2]) / f"tmux-{os.getuid()}" / binding[1], target=key)
+    except RuntimeEvidenceError:
+        return False
+    return True
+
+
+def bots_that_went_down(record, adapter):
+    """The bots this update froze running whose session is gone, and that nobody stopped. Nothing but the update's
+    own restore starts them again as they were."""
+    from .stop_record import read_stop
+    return sorted(row["declaration"]["bot"] for key, row in
+                  ((key, item["intent"]) for key, item in record["consumers"].items())
+                  if row["bot_binding"] and row.get("kind") != "added" and row["disposition"] == "running"
+                  and read_stop(Path(row["bot_binding"][0])) is None and session_gone(row, key, adapter))
+
+
 def mark_session_gone(store, key, adapter):
-    """Mark a bot this update froze running whose session is gone. Nothing can start it again while the fence is
-    up, so its stop needs no checkpoint and the restore starts it as frozen. The proof is the one the quiet check
-    takes after a stop: the bot's private socket missing, or owned and refusing a connection, so no tmux server
-    is listening. The session observer, which also checks the bot's binding, must not read it ready. A socket that
-    still accepts, or a read that fails, is no proof: the bot keeps its checkpoint and every refusal."""
+    """Mark a bot this update froze running whose session is gone (``session_gone``). Nothing can start it again
+    while the fence is up, so its stop needs no checkpoint and the restore starts it as frozen. Without the proof
+    the bot keeps its checkpoint and every refusal."""
     record, progress, row = _row(store, key)
     if not progress.get("session_gone"):
-        binding = row["bot_binding"]
-        if _native(adapter, row, "svc_bot_session_observe", *binding) == "ready":
-            return False
-        try:
-            assert_private_endpoint_quiet(Path(binding[2]) / f"tmux-{os.getuid()}" / binding[1], target=key)
-        except RuntimeEvidenceError:
+        if not session_gone(row, key, adapter):
             return False
         progress["session_gone"] = True
         store.save(record)
     return True
+
+
+def _stop_carried_out(adapter, row, key):
+    """Has a stop taken this bot's unit away? The stop's record alone proves nothing, as a stop writes
+    it first, and a unit this update parked still has its mask."""
+    from .stop_record import read_stop
+    installed = Path(_file(row))
+    return (read_stop(Path(row["bot_binding"][0])) is not None and not os.path.lexists(installed)
+            and _native(adapter, row, "svc_inventory_state", installed, key)
+            in {"not-found not-found inactive", "unchanged unloaded inactive"})
 
 
 def quiesce_consumer(store, key, adapter):
@@ -636,6 +694,15 @@ def quiesce_consumer(store, key, adapter):
         return progress
     if not row["installed"]:
         progress["stop"] = "done"
+        store.save(record)
+        return progress
+    if (row["bot_binding"] and progress.get("stop") is None and not row.get("legacy_parked")
+            and not os.path.lexists(_park_path(store, row))
+            and _stop_carried_out(adapter, row, key)):
+        # Stopped after this update noted its unit: it is quiet, and the restore leaves it down.
+        observe_quiet(store, key, adapter)
+        record, progress, row = _row(store, key)
+        progress.update(stop="done", stop_asked=True, session_gone=True)
         store.save(record)
         return progress
     _check(row["generated"])
@@ -700,8 +767,34 @@ def quiesce_consumer(store, key, adapter):
     return progress
 
 
+#: The outcome of a bot that was asked to stop, and that somebody started before the restore ended.
+STARTED_SINCE = "started again since"
+
+
 def restore_consumer(store, key, adapter, current_snapshot):
     record, progress, row = _row(store, key)
+    asked, retry = progress.get("stop_asked"), progress.get("restore") in ("files", "pending")
+    # Until the unit is back on Linux, a missing file means that this update parked it.
+    back = retry and row["disposition"] == "running" and (
+        row["manager"] == "Darwin" or progress.get("publication_complete"))
+    if row["bot_binding"] and row["installed"] and (asked or back):
+        from .stop_record import read_stop
+        from .stop_request import request_path
+        if _stop_carried_out(adapter, row, key):
+            # Publishing the unit again would revive the bot. One that is only parked has to be put
+            # back for its stop to end.
+            progress.update(restore="done", stop_asked=True)
+            store.save(record)
+            return progress
+        if (asked and retry and read_stop(Path(row["bot_binding"][0])) is None
+                and not request_path(store.root, row["bot_binding"][1]).exists()
+                and _bot_runs(adapter, row, Path(_file(row)), key)[0]):
+            # Somebody has started the bot since: it runs, so nothing is left to restore.
+            progress.update(restore="done", outcome=STARTED_SINCE)
+            store.save(record)
+            return progress
+    if asked:  # restored as a bot that was stopped before (update_operation.py)
+        row = {**row, "disposition": "stopped"}
     if row.get("kind") == "added":
         return _restore_added(store, record, progress, row, adapter, current_snapshot)
     if row.get("preserved_mask"):
@@ -736,7 +829,8 @@ def restore_consumer(store, key, adapter, current_snapshot):
             or getattr(declaration, "bot", row["declaration"].get("bot")) != row["declaration"].get("bot")):
         raise UpdateError("restored consumer binding differs from committed configuration")
     source = Path(_file(row))
-    parked = _park_path(store, row)
+    # Parked under the frozen intent, which ``row`` may no longer equal (``stop_asked`` above).
+    parked = _park_path(store, progress["intent"])
     if progress.get("restore") is None:
         progress["restore"] = "files"
         store.save(record)

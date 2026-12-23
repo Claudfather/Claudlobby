@@ -42,27 +42,6 @@ def _bindings(monkeypatch,destination,current,*,directory,tmux_dir=None,per_bot=
     monkeypatch.setattr(fleet,"_current_bot_binding",bound)
 
 
-def test_fleet_stop_is_serial_and_retains_partial_persistent_outcomes(tmp_path, monkeypatch):
-    destination, origin, selected = _scope(tmp_path)
-    monkeypatch.setattr(fleet, "_scope", lambda *_a, **_k: (destination, origin, selected))
-    calls = []
-    def stop(**kwargs):
-        assert kwargs["running"] is False and kwargs["restart"] is False
-        calls.append(kwargs["bot"])
-        if kwargs["bot"] == "worker-b":
-            raise BotLifecycleError("private native failure", effect_attempted=True,
-                                    release_id="selected-release", target="worker-b-unit")
-        return BotLifecycleResult("example", kwargs["bot"], "selected-release",
-                                  kwargs["bot"] + "-unit", "stopped", True, "not_running")
-    monkeypatch.setattr(fleet, "set_bot_running", stop)
-    with pytest.raises(fleet.FleetLifecycleError) as failed:
-        fleet.set_fleet_running(root=tmp_path, fleet="example", action="stop")
-    assert calls == ["worker-a", "worker-b"]  # manager is last and was not reached
-    assert failed.value.bot == "worker-b" and failed.value.effect_attempted
-    assert [(row.bot, row.state, row.changed) for row in failed.value.completed] == [
-        ("worker-a", "stopped", True)]
-
-
 def test_manager_origin_requires_workers_before_any_fleet_effect(tmp_path, monkeypatch):
     manager = SimpleNamespace(fleet=SimpleNamespace(name="example"), bot_id="manager")
     destination, _, selected = _scope(tmp_path)

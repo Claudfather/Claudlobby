@@ -4,11 +4,13 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 import io
+import os
 from pathlib import Path
 import shlex
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from tempfile import TemporaryDirectory
 
@@ -475,7 +477,13 @@ def test_overlapping_chunked_sends_to_one_pane(shared):
 
         def runner(command, *, env, **kwargs):
             if env["PLANE_MSG_ID"] == MSG:
-                env["PANE_SEND_CHUNK_SETTLE_S"] = "0.5"
+                if shared:
+                    env["PANE_SEND_CHUNK_SETTLE_S"] = "0.5"
+                else:
+                    # This one-shot hook holds A after its first chunk until
+                    # B has checked the input box.
+                    native("set-hook", "-g", "after-send-keys",
+                           "set-hook -gu after-send-keys ; wait-for b-finished")
             else:
                 # Launch B once the box shows A's first chunk, before its last.
                 assert "A0300" not in wait_for("A0001")
@@ -486,8 +494,12 @@ def test_overlapping_chunked_sends_to_one_pane(shared):
         with ThreadPoolExecutor(max_workers=1) as pool:
             first = pool.submit(transport.send, package, destination, message_id=MSG,
                                 body=a, timeout=30, runner=runner)
-            second = transport.send(package, destination, message_id=other,
-                                    body=b, timeout=30, runner=runner)
+            try:
+                second = transport.send(package, destination, message_id=other,
+                                        body=b, timeout=30, runner=runner)
+            finally:
+                if not shared:
+                    native("wait-for", "-S", "b-finished")
         assert first.result().status == "submitted", first.result()
         expected = f"{a} ⟦plane:{MSG}⟧\n".encode()
         if shared:
@@ -497,6 +509,84 @@ def test_overlapping_chunked_sends_to_one_pane(shared):
             assert second == transport.TransportOutcome(
                 "failed", reason="recipient input already held text; nothing was sent")
         assert _read_submissions(log, expected) == expected
+
+
+@pytest.mark.parametrize(("mode", "expected"), [("fresh", ["/resume-it", "set +H; Begin.", "a task"]),
+                                                ("resume", ["a task"])])
+def test_a_message_sent_while_a_start_waits_for_telegram_goes_in_after_the_starts_own_input(
+        monkeypatch, mode, expected):
+    """Runs start-bot.sh itself, from the end of the old session to its idle mark: it spawns
+    the new session, waits, then types what only a fresh session gets. The wait for Telegram
+    is a stand-in, and the input box plays Claude Code."""
+    with _private_recipient("-start-") as (_, wait_for, log, destination, package):
+        script = (package.native / "start-bot.sh").read_text(encoding="utf-8")
+        script = script[script.index("\n", script.index("\nCLAUDE_FLAGS=") + 1):script.index("# Mark bot as idle")]
+        root, bot = destination.root, destination.root / "bot"
+        (bot / ".claude").mkdir(parents=True)
+        (bot / ".claude/session.md").touch()
+        (bot / "bot.conf").touch()
+        env = {"PATH": "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin", "HOME": str(root / "h"),
+               "TMUX_TMPDIR": str(destination.tmux_tmpdir), "CLAUDLOBBY_ROOT": str(root), "BOT_DIR": str(bot),
+               "BOT_LABEL": "worker", "TMUX_SOCKET": destination.socket, "TMUX_SESSION": destination.session,
+               "PLANE_EMIT_DISABLED": "1", "SESSION_RESUME_COMMAND": "/resume-it", "STARTUP_PROMPT": "Begin.",
+               "CLAUDE_BIN": str(Path(__file__).resolve().parent / "fixtures/input-box-stub.py"),
+               "CLAUDE_FLAGS": f"--log {shlex.quote(str(log))}", "_native_mode": mode,
+               "_native_session_id": "", "_sb_plugin_startup_policy": "manage", "_start_cause": "test"}
+        telegram = 'wait_bridge_ready_state() { until [ -e "$BOT_DIR/up" ]; do sleep 0.05; done; printf up; }\n'
+        with (root / "out").open("wb") as out:
+            start = subprocess.Popen(["/bin/bash", "-c", '. "$0"; set -euo pipefail\n' + telegram + script,
+                                      str(package.native / "lib-common.sh")],
+                                     env=env, stdout=out, stderr=out, start_new_session=True)
+        waits = threading.Event()
+        monkeypatch.setattr(transport, "_sleep", lambda seconds: (waits.set(), time.sleep(0.02)))
+
+        def until(ready):
+            deadline = time.monotonic() + 30
+            while not ready():
+                assert start.poll() is None and time.monotonic() < deadline, (root / "out").read_text()
+                time.sleep(0.02)
+
+        try:
+            until((bot / "data/.spawn").exists)
+            wait_for(">")
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                sent = pool.submit(transport.send, package, destination, message_id=None, body="a task")
+                until(lambda: waits.is_set() or sent.done())
+                (bot / "up").touch()
+            assert sent.result().status == "submitted", sent.result()
+            assert start.wait(timeout=60) == 0, (root / "out").read_text()
+        finally:
+            if start.poll() is None:
+                os.killpg(start.pid, signal.SIGKILL)  # the subshell that waits for Telegram, too
+                start.wait()
+        received = _read_submissions(log, "".join(f"{line}\n" for line in expected).encode())
+        assert received.decode().splitlines() == expected
+        assert waits.is_set() is (mode == "fresh")
+        assert not list((root / "state/pane-send").glob("*.starting"))
+
+
+@pytest.mark.parametrize(("alive", "sends", "ends"), [(True, 0, 60.0), (False, 1, 10.0)],
+                         ids=["still-starting", "a-start-that-died"])
+def test_a_start_holds_a_message_back_until_60_s_after_the_send_began(destination, monkeypatch, alive, sends, ends):
+    """A compaction that took 10 of those seconds counts in."""
+    died = subprocess.Popen(["true"])
+    died.wait()
+    marker = destination.root / "state/pane-send/com.test.worker--worker.starting"
+    marker.parent.mkdir(parents=True)
+    marker.write_text(f"{os.getpid() if alive else died.pid}\n")
+    now, calls, leases = [0.0], [], iter([1.0] * 10)
+    monkeypatch.setattr(transport, "_clock", lambda: now[0])
+    monkeypatch.setattr(transport, "_sleep", lambda seconds: now.append(now.pop() + seconds))
+
+    def runner(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 1, b"", b"")
+
+    outcome = transport.send(source_package(), destination, message_id=None, body="a task",
+                             runner=runner, lease=lambda *_: next(leases, None))
+    assert (len(calls), now) == (sends, [ends])
+    if alive:
+        assert outcome == transport.TransportOutcome("failed", reason=transport.SESSION_ABSENT)
 
 
 @pytest.mark.parametrize("body", ["a whole message typed into a pane in copy mode",

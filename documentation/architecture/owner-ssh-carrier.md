@@ -361,7 +361,9 @@ update record on disk, read as strictly as a named one (`installation_changed`
 otherwise). A retained setup approval or an unrecognised state refuses
 `use_full_guide` first. Then, in this order: `not_here` (not Linux, or over SSH),
 `not_started`, `use_full_guide` when the update record is anything but a clean
-finish (an update or a team launch under way, or one that stopped), and
+finish (an update or a team launch under way, or one that stopped; a mission or
+project change refused over a clean finish changed nothing and still counts as
+one, here and at the admission), and
 `start_failed` when the lasting service does not answer within 3 seconds as
 `computer_ready` requires. Only then does the run take its intent, with its own refusals and
 card. A page may answer any refusal before the card once with its full
@@ -475,7 +477,7 @@ client reads: `request_id`, `kind` (`update`, `start`, `first_team` or
 
 | Field | Values | Read from the record |
 |---|---|---|
-| `stage` | an updater stage (`authorize`, `retire-render`, `render`, `connectors`, `prepare`, `conversion-check`, `quiesce`, `quiet`, `publish`, `restore`), `other`, or `null` | `stage_error.stage`; `null` when there is no stage error |
+| `stage` | an updater stage (`authorize`, `retire-render`, `render`, `connectors`, `prepare`, `conversion-check`, `check-inputs`, `quiesce`, `quiet`, `publish`, `restore`), `other`, or `null` | `stage_error.stage`; `null` when there is no stage error |
 | `units` | `{"done": n, "total": n}` or `null` | `consumers`: during `quiesce` the units whose `stop` is done, during `restore` those whose `restore` is done; a unit with a `restore_error` is not done. `null` in any other phase or with no units |
 | `runner` | `none`, `pending`, `entered` or `finished` | `job_dispatch.state` |
 | `pending_seconds`, `entered_seconds` | whole seconds, or `null` | the computer's clock less `job_clock.pending_at` / `job_clock.entered_at` |

@@ -84,7 +84,7 @@ fleet:
 
   defaults:
     model: opus
-    effort: max
+    effort: xhigh
     guardrails: [no-push-main, pii-protection]
     protocols: [report-back, telegram-routing]
 
@@ -178,7 +178,7 @@ Inspect the generated file to see the instructions the bot receives, then make a
 
 #### Templating
 
-Expertise / protocol / guardrail files may use `{{BOT_NAME}}`, `{{SERVICE_PREFIX}}`, `{{CLAUDLOBBY_ROOT}}`, `{{TELEGRAM_GROUP_CHAT_ID}}`, `{{FLEET_NAME}}` placeholders. The compositor expands them per bot.
+Expertise / protocol / guardrail files may use `{{BOT_NAME}}`, `{{BOT_ROLE}}`, `{{SERVICE_PREFIX}}`, `{{CLAUDLOBBY_ROOT}}`, `{{TELEGRAM_GROUP_CHAT_ID}}`, `{{FLEET_NAME}}` placeholders. The compositor expands them per bot.
 
 ### 4. The host — systemd / launchd
 

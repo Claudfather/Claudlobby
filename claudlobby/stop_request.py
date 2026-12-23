@@ -17,6 +17,8 @@ write, never while a bot stops.
   is still here, and is finished under the same request ID.
 - `asked_ns` is the last time anyone asked. A start clears only what was asked before it,
   so the later of a Stop and a Start wins, whichever gets the lock first.
+- A stop of a whole team is one request per bot. The lead's is marked ``team``: it goes last,
+  and is taken back when one of its bots runs on. A stop pressed for the lead itself is not.
 
 Who may operate which bot is the caller's check, as for every lifecycle command.
 """
@@ -38,7 +40,7 @@ from .stop_record import _BY, StopRecordError, check_reason, replace_json
 AFTER_STEP, NOW = "after_step", "now"
 #: What keeps a stop waiting: what a look finds, or what kept it from looking.
 WAITS_FOR = frozenset({"step", "queued_message", "background_command", "compaction",
-                       "unsent_message", "unreadable_screen", "other_command", "update", "failed_try"})
+                       "unsent_message", "unreadable_screen", "other_command", "update", "failed_try", "team"})
 _LABEL = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,200}")
 _MAX_BYTES = 16384
 
@@ -67,9 +69,13 @@ class StopRequest:
     waits_for: str | None = None
     waits_on: str | None = None
     looked_ns: int | None = None
+    # A lead's, from a stop of its whole team: it goes last. While ``waits_for`` is
+    # ``team`` it still works and takes messages, so its team's last reports reach it.
+    team: bool = False
 
 
 _FIELDS = {field.name for field in fields(StopRequest)}
+_REQUIRED = _FIELDS - {"team"}  # which a stop recorded before there were team stops lacks
 
 
 def _is_bot(by: str) -> bool:
@@ -83,7 +89,7 @@ def _check(request: StopRequest) -> StopRequest:
             or request.mode not in (AFTER_STEP, NOW)
             or not isinstance(request.by, str) or not _BY.fullmatch(request.by)
             or not all(type(value) is int and 0 <= value < 2**63 for value in times)
-            or type(request.begun) is not bool
+            or type(request.begun) is not bool or type(request.team) is not bool
             or request.waits_for is not None and not (
                 isinstance(request.waits_for, str) and request.waits_for in WAITS_FOR)
             or request.waits_on is not None and not (
@@ -113,8 +119,11 @@ def _locked(root: Path, label: str):
     fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
-        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077:
-            raise StopRequestError("the stop request folder is not private")
+        if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o022:
+            raise StopRequestError("only this account may own and change the folder state/stop-requests; "
+                                   "make it yours, run chmod 700 on it, then try again")
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            os.fchmod(fd, 0o700)  # a copy or a restore opened it; each file is still checked
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield path
         os.fsync(fd)
@@ -137,7 +146,7 @@ def _read(path: Path) -> StopRequest | None:
         value = json.loads(raw, object_pairs_hook=unique_object)
     except (ValueError, RecursionError) as exc:
         raise StopRequestError("the stop request cannot be read") from exc
-    if not isinstance(value, dict) or set(value) != _FIELDS:
+    if not isinstance(value, dict) or not _REQUIRED <= set(value) <= _FIELDS:
         raise StopRequestError("the stop request is not valid")
     return _check(StopRequest(**value))
 
@@ -182,6 +191,12 @@ def on_record(root: Path, bot_dir: Path) -> StopRequest | str | None:
         return UNREADABLE
 
 
+def takes_nothing_new(root: Path, bot_dir: Path) -> bool:
+    """Is a stop on record that turns messages away? The shell's twin is stop_is_waiting."""
+    standing = on_record(root, bot_dir)
+    return standing is not None and getattr(standing, "waits_for", None) != "team"
+
+
 #: What a stop waits for, in words.
 _WORDS = {None: "nobody has looked at it yet",
           "step": "it is in the middle of a step",
@@ -192,7 +207,8 @@ _WORDS = {None: "nobody has looked at it yet",
           "unreadable_screen": "its screen cannot be read",
           "update": "the computer is updating",
           "other_command": "another command is changing a bot on this computer",
-          "failed_try": "the last try to stop it did not work"}
+          "failed_try": "the last try to stop it did not work",
+          "team": "it goes last, once the rest of its team has stopped"}
 NOBODY_LOOKS = ("Nothing on this computer is finishing this stop: its every-minute job has not "
                 "managed to look at this bot lately.")
 #: fleet-pulse's own bound for a live bot the every-minute job stopped looking at
@@ -222,6 +238,8 @@ def waiting_line(*, since: str, by: str, now: bool, waits_for: str | None, waits
     """One stop that waits, in the words every command uses for it."""
     if begun:
         return f"being stopped now (asked {since} by {by}). If that is cut short, it is tried again every minute."
+    if waits_for == "team":
+        return f"stopping after its team (asked {since} by {by}): {_WORDS[waits_for]}."
     why = f"{waits_on}, which it started, is still running" if waits_on else _WORDS[waits_for]
     return f"stopping {'as soon as it can' if now else 'after this step'} (asked {since} by {by}): {why}."
 
@@ -254,11 +272,13 @@ def iso(at_ns: int | None) -> str | None:
 
 
 def ask(root: Path, label: str, *, request_id: str, fleet: str, bot: str, mode: str, by: str,
-        reason: str | None = None, now_ns: int | None = None) -> StopRequest:
-    """Record a stop, or join the one that is waiting, and return what now stands."""
+        reason: str | None = None, now_ns: int | None = None, team: bool = False) -> StopRequest:
+    """Record a stop, or join the one that is waiting, and return what now stands. ``team``
+    is a lead's own part of a stop of its whole team; any other stop of it goes first."""
     now_ns = time.time_ns() if now_ns is None else now_ns
     asked = _check(StopRequest(request_id=request_id, fleet=fleet, bot=bot, mode=mode, by=by,
-                               reason=reason, requested_ns=now_ns, asked_ns=now_ns))
+                               reason=reason, requested_ns=now_ns, asked_ns=now_ns, team=team,
+                               waits_for="team" if team else None))
     with _locked(root, label) as path:
         try:
             standing = _read(path)
@@ -273,6 +293,8 @@ def ask(root: Path, label: str, *, request_id: str, fleet: str, bot: str, mode: 
         joined = replace(standing, asked_ns=max(now_ns, standing.asked_ns),
                          mode=NOW if NOW in (mode, standing.mode) else AFTER_STEP,
                          reason=standing.reason if reason is None else reason)
+        if standing.team and not team:
+            joined = replace(joined, team=False, waits_for=None if standing.waits_for == "team" else standing.waits_for)
         if _is_bot(standing.by) and not _is_bot(by):
             joined = replace(joined, by=by, reason=reason)
         return _write(path, joined)
@@ -317,12 +339,32 @@ def clear_for_start(root: Path, label: str, *, by: str, asked_ns: int,
         return None
 
 
+def refuse_past_team_stop(root: Path, label: str, *, by: str) -> None:
+    """A bot cannot start one of a team that a person asked to stop. ``label`` is the lead's."""
+    standing = read_request(root, label)
+    if standing is not None and standing.team:
+        _may_undo(standing, by)
+
+
+def leave_team_stop(root: Path, label: str, *, by: str, asked_ns: int) -> bool:
+    """A lead keeps running after all, because a bot of its team does. Only its part of a
+    stop of the whole team is taken back, only before it has begun, and never one asked for
+    after ``asked_ns``: the later of a stop and a start wins."""
+    with _locked(root, label) as path:
+        standing = _read(path)
+        if standing is None or not standing.team or standing.begun or standing.asked_ns > asked_ns:
+            return False
+        _may_undo(standing, by)
+        path.unlink()
+        return True
+
+
 def _may_undo(standing: StopRequest, by: str) -> None:
     if _is_bot(by) and not _is_bot(standing.by):
         raise StopRequestDenied("a person asked for this stop; a bot cannot undo it")
 
 
-def looked(root: Path, label: str, *, request_id: str, waits_for: str,
+def looked(root: Path, label: str, *, request_id: str, waits_for: str | None,
            waits_on: str | None = None, now_ns: int | None = None) -> StopRequest | None:
     """Note what the stop is waiting for. None when the request has gone or changed."""
     return _change(root, label, request_id, waits_for=waits_for, waits_on=waits_on,

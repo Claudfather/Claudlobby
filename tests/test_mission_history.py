@@ -183,7 +183,7 @@ def test_a_damaged_kept_file_is_named_not_skipped(tmp_path, content):
     root = tmp_path.resolve()
     path = root / "state/mission-texts" / f"{_kept(root, 1, 'other', 'team', '', 'One')}.json"
     path.write_text(content)
-    with pytest.raises(mission_texts.DamagedText, match=path.stem):
+    with pytest.raises(mission_texts.DamagedText, match=path.stem + r".json\. Move that file somewhere else"):
         mission_texts.texts(SimpleNamespace(data_root=root), "sample", "team")
 
 

@@ -95,12 +95,8 @@ def _targets(destination, *, workers_only: bool) -> tuple[str, ...]:
     return workers if workers_only else (*workers, manager)
 
 
-def set_fleet_running(*, root: Path, fleet: str | None, action: str,
-                      workers_only: bool = False) -> FleetLifecycleResult:
-    """Run one bot at a time; a later refusal cannot erase earlier outcomes."""
-    if action not in {"start", "stop", "restart"} or type(workers_only) is not bool:
-        raise FleetLifecycleError("select start, stop or restart and a boolean worker scope")
-    asked_ns = time.time_ns()
+def scope_for_sweep(root: Path, fleet: str | None, *, workers_only: bool):
+    """The team, who asks, the running configuration and the bots in order, the lead last."""
     destination, origin, selected = _scope(root, fleet, mutating=True)
     if origin is not None and not workers_only:
         # A manager's own stop cuts off this process; its detached self-restart
@@ -108,6 +104,17 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
         raise FleetLifecycleError("manager-origin fleet lifecycle requires --workers; "
                                   "run the full sweep from an operator process",
                                   release_id=_release_id(selected), **runtime_provenance(selected))
+    by = "operator" if origin is None else f"bot:{origin.fleet.name}/{origin.bot_id}"
+    return destination, by, selected, _targets(destination, workers_only=workers_only)
+
+
+def set_fleet_running(*, root: Path, fleet: str | None, action: str,
+                      workers_only: bool = False) -> FleetLifecycleResult:
+    """Run one bot at a time; a later refusal cannot erase earlier outcomes."""
+    if action not in {"start", "restart"} or type(workers_only) is not bool:
+        raise FleetLifecycleError("select start or restart and a boolean worker scope")
+    asked_ns = time.time_ns()
+    destination, _, selected, targets = scope_for_sweep(root, fleet, workers_only=workers_only)
     completed, taken = [], set()
 
     def gone(exc):
@@ -118,13 +125,13 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
     if action == "start":
         # All of them first: a busy lock can end the sweep at one bot, while the every-minute
         # job is about to carry out another's older stop.
-        for bot in _targets(destination, workers_only=workers_only):
+        for bot in targets:
             if _start_ahead_of_stop(destination.paths.root, destination.fleet.name, bot, asked_ns):
                 taken.add(bot)
-    for bot in _targets(destination, workers_only=workers_only):
+    for bot in targets:
         try:
             result = set_bot_running(root=destination.paths.root, fleet=destination.fleet.name,
-                                     bot=bot, running=action != "stop",
+                                     bot=bot, running=True,
                                      restart=action == "restart", _asked_ns=asked_ns,
                                      _expected_provenance=(None, runtime_provenance(selected)))
         except BotLifecycleError as exc:

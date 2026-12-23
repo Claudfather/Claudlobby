@@ -86,7 +86,7 @@ scoped to one.
   communication sent by the fleet or to it.
   `_`-prefixed scope sentinels (the `_host` fleet the host probe emits under) are
   never fleets or participants.
-- **One axis, every route.** `/api/tasks`, `/api/identities`, `/api/channel`,
+- **One axis, every route.** `/api/tasks`, `/api/waiting`, `/api/identities`, `/api/channel`,
   `/api/search`, `/api/grid`, `/api/presence`, `/api/inventory`, `/api/org` and
   `/api/utilization` take `?fleet=<name>`. A fleet's bots are the aliases in
   `bot:<fleet>/…` — one case-sensitive rule on every arm (`queries.fleet_alias_range`
@@ -113,8 +113,8 @@ scoped to one.
   fleet-pulse and `dispatch-overdue.py` show), `attention` and `overdue` (the
   attention queue's rows and its deadline arm), `orphaned` (the watchdog's
   `.spawn` split; `null` with a reason when the view's root holds no bot
-  directories for the fleet, or an overdue dispatch went to a bot whose folder
-  can't be opened), the newest report and the 24-hour report count,
+  directories for the fleet, or an overdue dispatch went to a bot whose folder,
+  or the `data` folder in it, can't be opened), the newest report and the 24-hour report count,
   `last_activity_at` (ledger time) and the capture policy. The host card: recorder
   up/down, spool, rows, ingest lag with its state (`none` / `ok` / `warn` past
   120s, stamped by the API), and the host probe's newest facets (load, RAM, disk,
@@ -162,8 +162,16 @@ selected fleet room (or across fleets in the host-wide read), so the count and c
 describe that window. `truncated` warns that older work may still
 need attention. `issue_count` and the labeled `issues` disclose unresolved
 Task history; at most the first 50 issues are answered, and `issue_scope` says
-whether they cover the answered Tasks or the selected fleet. A zero card count
+whether they cover the answered Tasks or the selected fleet. In the host-wide read a
+fleet whose Task records cannot be read is an `unreadable_team` issue, with its Tasks as
+unresolved cards beside the other fleets' own; asked for by itself it refuses, and so
+does the host-wide read when no fleet can be read. A zero card count
 does not establish that older work or unresolved history is clear.
+
+`/api/waiting` is the list of what a person has to answer: every waiting request and
+raised question, however old its Task is. It names in `unread` each team that could not
+be read in full. A request shows its target in the bot's own words whatever the team's
+capture policy, as the approval card does; its conditions and reason stay on the card.
 
 ## The grid answers raw terminals — operators only
 

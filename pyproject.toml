@@ -24,8 +24,9 @@ dev = ["pytest>=7.0", "tomli; python_version < '3.11'",
        # CI's shards: each runs its share of a platform's suite, divided by the
        # times in .test_durations (.github/workflows/test.yml, tests/ci_shards.py).
        "pytest-split==0.11.0",
-       # CI's shards run several tests at a time (-n in test.yml); nothing else
-       # passes -n, so local runs stay serial.
+       # CI's shards run several tests at a time (-n in test.yml), and so does
+       # bin/test-local.py --push. Nothing else passes -n, so other local runs
+       # stay serial.
        "pytest-xdist==3.9.0",
        # the plane-ui battery runs in CI; self-extra keeps ONE copy of the
        # pins (httpx = starlette TestClient engine)
@@ -78,6 +79,10 @@ testpaths = ["tests"]
 # ways, and pinned by tests/test_pytest_reportchars.py so a future -r edit
 # cannot silently blank the names again.
 addopts = "-rsfE"
+# A test still running after 5 minutes prints every thread's stack, so that a hang
+# names itself. It stops and fails nothing. The slowest test takes 223 seconds, on
+# GitHub's Macs.
+faulthandler_timeout = 300
 # The markers that decide which CI lane runs a test (pinned by
 # tests/test_ci_lanes.py). `vault` tests importorskip/skipif on the [vault]
 # extra, so they SKIP in the default `.[dev]` lane and RUN in the vault-tests

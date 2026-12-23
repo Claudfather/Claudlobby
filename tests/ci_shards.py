@@ -1,7 +1,8 @@
 """Check that a lane's shards ran its collected suite, each test once.
 
-CI runs each supported platform's suite, and the Linux harness, in shards
-(.github/workflows/test.yml: TEST_SPLITS, MACOS_TEST_SPLITS, HARNESS_SPLITS).
+CI runs each supported platform's suite, the Linux harness, and main's Linux
+3.11 suite in shards (.github/workflows/test.yml: TEST_SPLITS, MACOS_TEST_SPLITS,
+HARNESS_SPLITS, PYTEST_SPLITS; the nightly's 3.11 suite is one shard).
 pytest-split hands each shard a share of the collected suite by the times in
 .test_durations, or by count where it holds none, and the shares add up to the
 suite only while every shard collects the same tests in the same order. So each
@@ -50,11 +51,16 @@ import xml.etree.ElementTree as ET
 # a margin above it. A change that adds a skip raises the ceiling here and says
 # why in its pull request; when a change removes skips, the check prints a
 # notice until the ceiling comes down to the count.
+#
+# Linux skips the same tests on 3.10 and 3.11, and a pull request runs only 3.10:
+# one number, so that raising it there cannot leave main's 3.11 behind.
+_LINUX_SKIPS = 34
 SKIP_CEILINGS = {
     # 34: 17, +16 Darwin-only BSD-stat/Bash-3.2 cases (8 + 3 + 4 + 1), and +1
     # from #2977: the zsh case in tests/test_telegram_token_env_name.py needs zsh,
     # which the Ubuntu runner image does not install; the macOS lane runs it.
-    "supported (ubuntu-latest, py3.10)": 34,
+    "supported (ubuntu-latest, py3.10)": _LINUX_SKIPS,
+    "pytest": _LINUX_SKIPS,  # Linux 3.11, on main only
     # 145 from #2930: three tests in tests/test_stand_in_fixtures.py read a
     # running stand-in's Linux /proc name, and macOS keeps copies. 146 from
     # #3112: its test of a list read that runs out of memory needs an
@@ -71,8 +77,13 @@ SKIP_CEILINGS = {
     # parent-death signal or the address-space limit (RLIMIT_AS), or start a
     # render's scope, and only Linux has them. 194: a plain run starts a browser
     # on Linux only, so the ten cases that run a browser through plain run in
-    # tests/test_heavy_slot_render.py run there alone.
-    "supported (macos-latest, py3.11)": 194,
+    # tests/test_heavy_slot_render.py run there alone. 195 from #3710: a test in
+    # that file left quarantine, and it stops a render's scope. 197 from #3668:
+    # two cases in tests/test_replace_claude_signin.py need os.waitid, which a
+    # Mac's Python has from 3.13, and the sign-in they test runs on Linux only.
+    # 209 from #3728: twelve cases in tests/test_bridge_state.py read a live
+    # bridge's owner from /proc; its token half has a test that runs on macOS too.
+    "supported (macos-latest, py3.11)": 209,
     # The heavy-slot render case that needs a sandboxed Chromium, which the Ubuntu
     # runner image does not allow.
     "harness": 1,

@@ -6,8 +6,17 @@ from pathlib import Path
 from ..command_result import CommandFailure, CommandOutput
 
 
+def lead_line(result) -> str:
+    """The team was to stop, and one of its bots runs on."""
+    because = getattr(result, "bot", None)
+    return (f"{result.lead_kept} was to stop after its team; it keeps running too"
+            + (f", because {because} does." if because else "."))
+
+
 def lifecycle_notes(result) -> tuple[str, ...]:
     """What a stop or a start owes its caller when its record did not land (#2243)."""
+    if result.lead_kept:
+        return (*lifecycle_notes(replace(result, lead_kept=None)), lead_line(result))
     if result.stop_withdrawn:
         kept = "" if result.changed else f"; {result.bot} keeps running"
         return (f"The stop that was waiting is taken back{kept}.",
@@ -290,6 +299,13 @@ def _dispatch(args) -> CommandOutput:
                 else:
                     hint = (f"the handoff can still land: read claudlobby --json bot handoff {args.bot_id} "
                             "--check until it reads saved; do not automatically resend the handoff")
+            elif exc.stop_refused:
+                message = str(exc)
+                then = f", then bot start {args.bot_id} --fresh" if action == "start" else ""
+                hint = (f"it is tried again every minute; bot stop {args.bot_id} --now tries at once"
+                        if exc.stop_on_record else
+                        f"run bot stop {args.bot_id} --now again{then}, or keepalive starts the bot again; "
+                        "if the stop refuses again, inspect what is left")
             else:
                 message = "bot lifecycle effect is unverified; inspect native state"
                 hint = "inspect the exact bot's native unit and private session before retrying"
@@ -354,8 +370,10 @@ def _dispatch(args) -> CommandOutput:
         line = {"cancelled": "the stop is taken back; it keeps running.",
                 "begun": "too late: it is already being stopped.",
                 "none_pending": "no stop is waiting; nothing was changed."}[result.outcome]
-        return CommandOutput({**asdict(result), "native_outcome": "unattempted"},
-                             lines=(f"{result.fleet}/{result.bot}: {line}",))
+        data = {key: value for key, value in asdict(result).items() if value is not None}
+        return CommandOutput({**data, "native_outcome": "unattempted"},
+                             lines=(f"{result.fleet}/{result.bot}: {line}",
+                                    *((lead_line(result),) if result.lead_kept else ())))
     data = {key: value for key, value in asdict(result).items() if value is not None}
     attempted = result.state not in {"requested", "stopping"} and result.readiness != "not_checked"
     data["native_outcome"] = "observed" if attempted else "unattempted"

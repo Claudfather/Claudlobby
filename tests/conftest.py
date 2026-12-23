@@ -3,10 +3,12 @@
 from __future__ import annotations
 import argparse
 import hashlib
+import http.server
 import json
 import os
 import shutil
 import shlex
+import socketserver
 import stat
 import subprocess
 import sys
@@ -206,6 +208,20 @@ def pytest_terminal_summary(terminalreporter, config):
     kept = config.stash.get(_KEPT_SESSION_DIRECTORY, None)
     if kept is not None:
         terminalreporter.write_line(f"retained failed-test files: {kept}")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _web_servers_start_without_a_name_lookup():
+    """A web server that a test starts in this process would look up the name of its address,
+    which no test reads. Where that lookup gets no answer it takes 35 seconds, as on GitHub's
+    Macs."""
+    def bind(server):
+        socketserver.TCPServer.server_bind(server)
+        server.server_name, server.server_port = server.server_address[:2]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(http.server.HTTPServer, "server_bind", bind)
+        yield
 
 
 @pytest.fixture(autouse=True)
