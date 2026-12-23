@@ -215,8 +215,8 @@ the event yet.
 
 ## Step 5b — Time from a recovery prompt to the next report
 
-When a restart cuts off a bot's turn, keepalive sends it one recovery prompt
-once it is idle and records `work_resume_prompt`. The measure is the time from
+When a restart cuts off a bot's turn, or Claude refuses it for its sign-in,
+keepalive sends the bot one recovery prompt once it is idle and records `work_resume_prompt`. The measure is the time from
 each such prompt to that bot's next task event: its first report after the
 prompt.
 
