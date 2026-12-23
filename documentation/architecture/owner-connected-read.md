@@ -261,7 +261,7 @@ settled (the computer run's team intent with no goal sends it:
 `unfinished`, the same for a start with no goal (the same intent finishes it, and
 nothing is sent);
 `failed` with `request_id` and core's `line` (an update that stopped, a
-start that stopped after it was finalized, or a team file kept aside, whose line
+start that stopped after its preparation finished, or a team file kept aside, whose line
 names where); `running` once the finish settled, with its `goal`
 (`state` and `reason` only; `state` is `none` for a start with no goal); and
 `unknown` when it cannot be read. A start cleared before dispatch reads as nothing
