@@ -2307,8 +2307,9 @@ def test_a_run_that_returns_but_cannot_save_its_outcome_still_tells_and_raises(u
         updater._run_native_update(installation)
     record = read_update(installation)
     assert "job_outcome" not in record and record["job_dispatch"]["state"] == "entered"
-    (posted,) = _posted(installation)
-    assert "The service example of this computer could not start" in posted[3]
+    (posted,), (event,) = _posted(installation), _events(installation)
+    for words in (posted[3], event["reason"]):
+        assert "The service example of this computer could not start" in words
     assert "this run's outcome was not recorded: OSError" in capsys.readouterr().err
 
 
