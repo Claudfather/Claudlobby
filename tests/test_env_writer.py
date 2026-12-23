@@ -867,6 +867,30 @@ def test_a_saved_key_reaches_a_bot_through_every_level(tmp_path, shell):
     assert not list(tmp_path.rglob("pwned"))
 
 
+@pytest.mark.parametrize("shell", [shell for shell in SHELLS if shell != "dash"])
+def test_a_line_that_stops_the_shell_leaves_a_key_below_it_to_a_less_specific_level(tmp_path, shell):
+    """Why ``connector keys set`` names such a line only when another level has the key too
+    (``connector_changes._unread``). start-bot.sh exports what its own reader takes, row by row,
+    past the line. The session's shell then reads each level again and stops at it, so the last word is
+    the less specific level's where that has the name, and otherwise the first reading stands."""
+    home, root = tmp_path / "home", tmp_path / "root"
+    fleet = root / "local" / "crew"
+    bot = fleet / "runtime" / "bots" / "solo"
+    bot.mkdir(parents=True)
+    home.mkdir()
+    (bot / "bot.conf").write_text(f"CLAUDLOBBY_ROOT='{root}'\nFLEET_ROOT='{fleet}'\nFLEET_NAME=crew\nBOT_DIR='{bot}'\n")
+    _env(fleet, "OTHER=<your-token>\nexport ALONE='fleet'\nexport TWICE='fleet'\n")
+    _env(home, "export TWICE='host'\n")
+    launch = 'set -euo pipefail\n. "$1"\nload_bot_conf "$2"\n' + _start_bot_lines("source_env_tiered", "source_env_tiered")
+    launch += _start_bot_lines('BOT_ENV_FILE="$BOT_DIR/.tmux-env"', "TGTOKEOF")
+    launcher = _environment(tmp_path, "bash", launch, LIB_COMMON, bot, HOME=home)
+    # A new tmux server starts with the launcher's environment.
+    session = _environment(tmp_path, shell, '. "$1"', bot / ".tmux-env", HOME=home,
+                           **{name: launcher[name] for name in ("ALONE", "TWICE")})
+    assert (launcher["ALONE"], launcher["TWICE"]) == ("fleet", "fleet")
+    assert (session["ALONE"], session["TWICE"]) == ("fleet", "host")
+
+
 # --- keys that are files -----------------------------------------------------
 
 
@@ -959,6 +983,9 @@ def test_only_these_functions_write_a_env_file():
         "composer.py:_scaffold_env_merge",             # a render: the empty lines of missing keys
         "canary_fixture.py:_env_tiers",                # the canary's made-up keys
         "plane/provider_signin.py:store_token",        # Claude's sign-in, the first one or a new one in its place
+        "connector_changes.py:begin_set",              # connector keys set: could the file take the key, unasked
+        "connector_changes.py:test",                   # could it take this value; neither of these two writes
+        "connector_changes.py:save",                   # the save itself, on the owner's yes
     }
     assert private == {
         "dotenv.py:edit", "dotenv.py:set_key_file",

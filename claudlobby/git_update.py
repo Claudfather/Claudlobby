@@ -195,7 +195,7 @@ def _end(process, until=None):
             process.communicate(timeout=1)
 
 
-def _run_local(command, *, env, text=False, whole=False):
+def _run_local(command, *, env, text=False, whole=False, cwd=None):
     """Run one local command to its end, with no time limit (#3529).
 
     It wakes every second. Linux can hand a SIGTERM to another thread of this process, such as the one that looks for
@@ -203,7 +203,7 @@ def _run_local(command, *, env, text=False, whole=False):
     When the run is ended, its command is ended first, by SIGTERM, which lets Git remove its lock files. A `whole`
     command is only waited for: no later run can repair it half done.
     """
-    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=text) as process:
+    with subprocess.Popen(command, env=env, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=text) as process:
         try:
             while True:
                 with suppress(subprocess.TimeoutExpired):
@@ -1225,6 +1225,7 @@ _STAGE_UNITS = {"quiesce": "stop", "restore": "restore"}
 _STAGES = {"authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "check-inputs",
            "quiesce", "quiet", "publish", "restore"}
 _MISSION_CONFLICT_EXIT = 8
+_LEVEL_UNOPENED_EXIT = 9  # config_plan.LevelUnopened: a `.env` file that no bot could start with
 
 
 def _interruption(exc, stage):
@@ -1267,6 +1268,7 @@ except (OSError,ValueError,RuntimeError) as exc:
     line=(str(exc).strip().splitlines() or [''])[0]
     print((line[:997]+'...' if len(line)>1000 else line) or type(exc).__name__,file=sys.stderr)
     code=8 if isinstance(exc,getattr(update_entry,'MissionConflict',())) else 6
+    code=9 if isinstance(exc,getattr(sys.modules.get('claudlobby.config_plan'),'LevelUnopened',())) else code
 raise SystemExit(code)
 """
 
@@ -1809,13 +1811,71 @@ def prepare_candidate_render(store, *, interpreter):
     record["candidate_python"] = str(python)
     store.save(record)
     record = _application_stage(store, "render", source=source, python=python)
-    # A reviewed edit changes no server, and a person is waiting for it.
-    if record.get("mission_edit") is None and _install_connectors(store, source=source, python=python):
-        # A download can outlast an input of the render, such as a bot's access.json, which the
-        # prepare stage would then refuse as changed: it gets a render made after the downloads.
+    if record.get("mission_edit") is not None:
+        return record  # It changes no server and no switch, and a person is waiting for it.
+    # A download can outlast an input of the render, such as a bot's access.json, which the
+    # prepare stage would then refuse as changed: it gets a render made after the downloads.
+    again, moved = _install_connectors(store, source=source, python=python), []
+    # So does a switch changed since the render: nobody has approved what it was.
+    while again or (moved := _switch_moved(store, moved, source=source, python=python)):
         _retire_candidate_render(store, store.load())
         record = _application_stage(store, "render", source=source, python=python)
+        again = False
     return record
+
+
+def _changed_switches(installation, fingerprint, *, source, python, timeout=None):
+    """Each `.env` switch that says something else now than the render `fingerprint` was made with, in
+    words. The checkout that rendered it answers from its own table, and writes nothing. A run waits for it
+    without a `timeout`, and can be told to end meanwhile."""
+    command = [str(python), "-I", "-B", "-c", _STAGE_IMPORT, str(source), str(installation.directory), "switches", fingerprint]
+    options = {"cwd": installation.data_root, "env": _application_environment(installation, python), "text": True}
+    answer = (_run_local(command, **options) if timeout is None
+              else subprocess.run(command, capture_output=True, timeout=timeout, **options))
+    answer.check_returncode()
+    said = {"0": "is now 0 in {}", "1": "is now 1 in {}"}
+    return [f"{row['switch']} for {'this computer' if row['team'] is None else 'team ' + row['team']} was "
+            f"{row['was'] or 'not set'} and "
+            + (said.get(row["now"], "is no longer 0 or 1 in {}").format(row["file"]) if row["file"]
+               else "no .env file sets it now") for row in json.loads(answer.stdout)]
+
+
+def _unread(exc):
+    """Why the switches could not be compared, in one line: a level's file, never what is in it."""
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return f"no answer within {exc.timeout:g} s"
+    said = (exc.stderr if isinstance(exc, subprocess.CalledProcessError) else str(exc)) or ""
+    return _redacted(said.strip().rpartition("\n")[2])[:_ERROR_LIMIT] or type(exc).__name__
+
+
+def _unopened(exc):
+    """Whether the comparison found a `.env` file that cannot be opened, so that no bot could start with it."""
+    return isinstance(exc, subprocess.CalledProcessError) and exc.returncode == _LEVEL_UNOPENED_EXIT
+
+
+def _switch_moved(store, before, *, source, python):
+    """What to render again for, in words, or nothing: each switch changed since the candidate was rendered, or
+    a `.env` file that cannot be opened, which the render then refuses with every bot still up. Any other failure
+    to compare stops nothing.
+
+    Only a line that the look `before` this one did not say brings a render. One that a new render left as it was
+    comes from two processes that read the files differently, and would come back after every render.
+    """
+    left = "and a new render still has the old value"
+    try:
+        moved = _changed_switches(store.installation, store.load()["candidate_render"], source=source, python=python)
+    except _READ_ERRORS as exc:
+        if not _unopened(exc):
+            _say(f"update: the switches in the .env files could not be compared with this render, so the update goes "
+                 f"on with it as it is: {_unread(exc)}")
+            return []
+        # Which one, the new render says when it refuses.
+        moved, left = ["a .env file cannot be opened"], "but a new render opened each of them"
+    new = [line for line in moved if line not in before]
+    for line in new or moved:
+        _say(f"update: {line}: rendering again" if new else
+             f"update: {line}, {left}, so the update goes on with it as it is")
+    return moved if new else []
 
 
 def _install_connectors(store, *, source, python):
@@ -3490,6 +3550,12 @@ def _bots_down(record):
     return "The team is stopped" if down == len(bots) else f"{down} of {len(bots)} bots are stopped"
 
 
+def _continues(record):
+    """Whether a plain `host update continue` goes on with this unfinished update."""
+    return (not team_preparation(record) or record.get("job_dispatch") is not None
+            or _undispatched_first_team(record))
+
+
 def stopped_view(record):
     """What `host update status` says of an update whose last run ended early: why, and the command that
     goes on with it. None when no run did, or nothing is left to go on with (#3529)."""
@@ -3509,7 +3575,7 @@ def stopped_view(record):
     at = f" at {_utc(outcome['at'])}" if ended and during != "authorize" else ""
     view = {"message": f"The update stopped during {during}{at}"
             + (f": {reason}" if reason else ". That run kept no reason.") + _bring_back(record, reason)}
-    if not (team_preparation(record) and record.get("job_dispatch") is None) or _undispatched_first_team(record):
+    if _continues(record):
         view["next"] = "claudlobby host update continue"
     return view
 
@@ -4857,9 +4923,39 @@ def _status(installation, action):
     written_at = None
     if record is not None and before is not None and update_record_stamp(installation) == before:
         written_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(before[2] // 1_000_000_000))
-    return {**status_view(record, action=action, written_at=written_at,
-                          closing=closing_update(UpdateStore(installation), record)),
-            **_status_now(installation, record)}
+    closing = closing_update(UpdateStore(installation), record)
+    view = {**status_view(record, action=action, written_at=written_at, closing=closing), **_status_now(installation, record)}
+    # A closed update publishes nothing any more, and its render may be gone in part.
+    return view if closing is not None else {**view, **_switches_now(installation, record, view)}
+
+
+def _switches_now(installation, record, view):
+    """{"switches": ...} for an approved configuration whose switches the `.env` levels have changed since: which,
+    and that the next update uses them. {} when none did, before the approval, and while a run is at work or
+    about to be, whose end is the time to ask: each team's levels cost a shell.
+
+    Only the plain status asks. `--full` answers programs, in a loop, with an exact set of fields, and
+    `--progress` and `--watch` follow the run.
+    """
+    if (record is None or not record.get("finalized", True) or not record.get("config_fingerprint")
+            or not os.path.lexists(installation.data_root / "state/update-work/render") or "running" in view
+            or record["phase"] != "done" and record.get("job_dispatch") and "stopped" not in view):
+        return {}
+    source, python = installation.source, installation.environment / "bin/python"
+    # Until the update moves the checkout, the candidate's is the one that rendered this.
+    if record.get("git_complete") is not True and (candidate := Path(record.get("candidate_source") or source)).is_dir():
+        source, python = candidate, Path(record.get("candidate_python") or python)
+    try:
+        moved = _changed_switches(installation, record["config_fingerprint"], source=source, python=python, timeout=30)
+    except _READ_ERRORS as exc:
+        why = _unread(exc)
+        said = f"The switches in the .env files could not be compared with this configuration: {why}"
+        if _unopened(exc):  # it ends with what to mend
+            said = why + (", then: claudlobby host update continue" if _pending(record) and _continues(record) else ".")
+    else:
+        said = "; ".join(moved) + (". This configuration keeps what it was approved with. The next update uses the "
+                                   "change.") if moved else None
+    return {"switches": {"message": said}} if said else {}
 
 
 def _mission_status_cli(installation, argv):

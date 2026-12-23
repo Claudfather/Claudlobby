@@ -316,6 +316,13 @@ class Adapter:
 
     def plain_session(self, bot_dir: Path, label: str, tmpdir: str) -> str | None:
         """Observe an exact unbridged session. Missing sockets need the full observer."""
+        process = self.session_process(bot_dir, label, tmpdir)
+        # Stale sockets and failed or ambiguous reads need independent quiet proof.
+        return None if process is None else "ready" if process else "unknown"
+
+    def session_process(self, bot_dir: Path, label: str, tmpdir: str) -> int | None:
+        """The process in the only pane of the bot's exact session: 0 when tmux names no one live pane, and
+        None when there is no socket of this user's, or no tmux, to ask."""
         if not bot_dir.is_absolute() or not Path(tmpdir).is_absolute() or not re.fullmatch(r"[a-zA-Z0-9_.-]+", label):
             raise InventoryError("invalid private session binding")
         socket = private_socket_path(tmpdir, label)
@@ -342,10 +349,8 @@ class Adapter:
             result = self._invoke(argv, 30, tmux_tmpdir=tmpdir)
         except FileNotFoundError:
             return None
-        # Stale sockets and failed or ambiguous reads need independent quiet proof.
-        if result.returncode or not re.fullmatch(r"0:[1-9][0-9]*\n?", result.stdout):
-            return "unknown"
-        return "ready"
+        found = re.fullmatch(r"0:([1-9][0-9]*)\n?", result.stdout)
+        return int(found[1]) if found and not result.returncode else 0
 
     def _invoke(self, argv, timeout, *, tmux_tmpdir=None):
         # Inherited shell functions must not replace uname or the manager.
@@ -905,6 +910,7 @@ def _properties(text, *, foreign=False, parked=False):
     required = set(_SHOWN_PROPERTIES)
     service_fields = set(_SHOWN_SERVICE_PROPERTIES)
     allowed = required | service_fields
+    remedy = ""
     if result.get("Id", "").endswith(".service"):
         # systemctl show omits an empty ExecStart list. An absent unit (not-found,
         # inactive, no fragment) has no definition and runs nothing, whether a
@@ -926,9 +932,14 @@ def _properties(text, *, foreign=False, parked=False):
                 and (absent or parked_shape or masked_shape
                      or foreign and result.get("LoadState") in {"loaded", "not-found", "masked"})):
             result["ExecStart"] = ""
+        elif not (foreign or parked) and result.get("LoadState") == "not-found" and result.get("ActiveState") == "failed":
+            # systemd keeps a failed unit after its file is gone until this command
+            # clears it. The inventory only names it.
+            remedy = ("; it failed and its unit file is gone: "
+                      f"run systemctl --user reset-failed {result['Id']}")
         required |= service_fields
     if not required <= result.keys() or not result.keys() <= allowed:
-        raise InventoryError("missing/unknown native unit properties")
+        raise InventoryError(f"missing/unknown native unit properties{remedy}")
     return result
 
 

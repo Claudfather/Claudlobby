@@ -134,7 +134,10 @@ def _iso(epoch: float) -> str:
 def deliveries_since(root: str, fleet: str, bot: str, since: int) -> list:
     """The assignment deliveries recorded to the bot after ``since``, oldest
     first, at most 5: each a communication that names an assignment and the
-    bot as its recipient. Raises when the plane cannot answer."""
+    bot as its recipient, with the ``command_type`` ``task`` that only
+    `assignment deliver` writes. A report, a nudge, a comment and the overdue
+    digest name an assignment too and go to the manager: none is a delivery.
+    Raises when the plane cannot answer."""
     seam = os.environ.get("COMPACT_GUARD_DELIVERIES")
     if seam:
         with open(seam, encoding="utf-8") as fh:
@@ -150,7 +153,7 @@ def deliveries_since(root: str, fleet: str, bot: str, since: int) -> list:
             return []
         uids = entry["uids"]
         sql = ("SELECT msg_id, occurred_at FROM communications"
-               " WHERE assignment_id IS NOT NULL AND occurred_at > ?"
+               " WHERE assignment_id IS NOT NULL AND command_type = 'task' AND occurred_at > ?"
                " AND recipient_uid IN (" + ",".join("?" * len(uids)) + ")"
                " ORDER BY occurred_at LIMIT 5")
         rows = conn.execute(sql, (readers.since_form(_iso(since)), *uids)).fetchall()

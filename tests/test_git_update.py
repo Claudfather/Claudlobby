@@ -432,6 +432,184 @@ def test_status_time_is_the_record_save_only_when_the_record_held_still(update, 
         assert view["record_written_at"] == expected and view["update"]["target"] == target
 
 
+# The `.env` switches (#3401) in an update whose stages and render are stand-ins. Whole updates that compare them are in
+# tests/test_update_operation.py, and the comparison itself is in tests/test_config_staging.py.
+
+
+_UNOPENED = object()
+
+
+def _answers(*rounds):
+    """A comparison that finds these lines, one round after the other, or a file that cannot be opened."""
+    from claudlobby import git_update as updater
+    left = list(rounds)
+
+    def compares(*_args, **_kwargs):
+        lines = left.pop(0)  # a round too many is an answer that cannot be read, and ends the renders
+        if lines is _UNOPENED:
+            raise subprocess.CalledProcessError(updater._LEVEL_UNOPENED_EXIT, "switches", stderr="it cannot be opened")
+        return lines
+    return compares
+
+
+def _candidate_render(store, target, monkeypatch, compares):
+    """Prepare a candidate with `compares` in place of the comparison; the names of the stages that ran, in order."""
+    from claudlobby import git_update as updater
+    ran = []
+
+    def stage(store, name, **_options):
+        ran.append(name)
+        record = store.load()
+        record.pop("candidate_render", None)
+        if name == "render":
+            record["candidate_render"] = SHA
+        store.save(record)
+        return record
+    monkeypatch.setattr(updater, "_fresh_index", lambda *_args: None)  # it waits for the end of the index's second
+    monkeypatch.setattr(updater, "_application_stage", stage)
+    monkeypatch.setattr(updater, "_install_connectors", lambda *_args, **_kwargs: bool(ran.append("connectors")))
+    monkeypatch.setattr(updater, "_changed_switches", compares)
+    store.prepare_target(target, request_id="00000000-0000-4000-8000-000000000001")
+    updater.prepare_candidate_render(store, interpreter=Path(sys.executable).resolve())
+    return ran
+
+
+def test_a_level_that_opens_again_before_the_second_render_lets_the_update_go_on(update, monkeypatch, capsys):
+    """It is compared once more after that render, which refuses only while the file is still shut."""
+    installation, _, target, _ = update
+    with UpdateStore(installation) as store:
+        assert _candidate_render(store, target, monkeypatch, _answers(_UNOPENED, [])) == [
+            "render", "connectors", "retire-render", "render"]
+        assert store.load()["candidate_render"] == SHA
+    assert capsys.readouterr().err == "update: a .env file cannot be opened: rendering again\n"
+
+
+_ONE = "ONE_ENABLED for this computer was 0 and is now 1 in /data/.env"
+_TWO = "TWO_ENABLED for team web-app was 1 and no .env file sets it now"
+_KEPT = "and a new render still has the old value"
+
+
+@pytest.mark.parametrize("rounds, told", [
+    ([[_ONE], [_ONE]], [f"{_ONE}: rendering again", f"{_ONE}, {_KEPT}, so the update goes on with it as it is"]),
+    ([[_ONE, _TWO], [_TWO]], [f"{_ONE}: rendering again", f"{_TWO}: rendering again",
+                              f"{_TWO}, {_KEPT}, so the update goes on with it as it is"]),
+    ([[_ONE], [_ONE, _TWO], [_ONE]], [f"{_ONE}: rendering again", f"{_TWO}: rendering again",
+                                      f"{_ONE}, {_KEPT}, so the update goes on with it as it is"]),
+    ([_UNOPENED, _UNOPENED], ["a .env file cannot be opened: rendering again",
+                              "a .env file cannot be opened, but a new render opened each of them, so the update goes on "
+                              "with it as it is"]),
+], ids=["the same one", "one of two", "a new one beside it", "a file that cannot be opened"])
+def test_what_a_new_render_left_as_it_was_brings_no_further_one(update, monkeypatch, capsys, rounds, told):
+    """The comparison and the render are two processes, so they can read the files differently for ever. A switch that
+    somebody keeps changing says another line each time: tests/test_update_operation.py has three in a row."""
+    installation, _, target, _ = update
+    with UpdateStore(installation) as store:
+        ran = _candidate_render(store, target, monkeypatch, _answers(*rounds))
+        assert ran == ["render", "connectors"] + ["retire-render", "render"] * (len(rounds) - 1)
+        record = store.finalize_prepare(config_fingerprint=store.load()["candidate_render"], scope={})
+    assert record["finalized"] and "stage_error" not in record  # the update goes on with that render
+    assert capsys.readouterr().err.splitlines() == [f"update: {line}" for line in told]
+
+
+def test_a_checkout_that_cannot_compare_the_switches_stops_nothing(update, monkeypatch, capsys):
+    """One from before the comparison: its entry refuses the name, as argparse does. The run says why once and goes on
+    with the render it has, and status shows the rest."""
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    asks = updater._changed_switches
+    monkeypatch.setattr(updater, "_STAGE_IMPORT", (
+        "import argparse, sys\nparser = argparse.ArgumentParser(prog='update_entry')\n"
+        "parser.add_argument('installation'); parser.add_argument('stage', choices=['render', 'prepare'])\n"
+        "parser.parse_args(sys.argv[2:4])\n"))
+
+    def compares(installation, fingerprint, *, source, python, timeout=None):
+        return asks(installation, fingerprint, source=source, python=Path(sys.executable).resolve(), timeout=timeout)
+    why = "update_entry: error: argument stage: invalid choice: 'switches'"
+    with UpdateStore(installation) as store:
+        assert _candidate_render(store, target, monkeypatch, compares) == ["render", "connectors"]
+        [told] = capsys.readouterr().err.splitlines()
+        assert told.startswith("update: the switches in the .env files could not be compared with this render, so the "
+                               f"update goes on with it as it is: {why}")
+        store.finalize_prepare(config_fingerprint=SHA, scope={})
+        (store.work / "render").mkdir()
+    view = updater._status(installation, "status")
+    assert view["update"]["target"] == target and view["switches"]["message"].startswith(
+        f"The switches in the .env files could not be compared with this configuration: {why}")
+
+
+def test_status_asks_the_candidate_s_checkout_only_until_the_update_moves_the_installed_one(update, monkeypatch):
+    """A folder that a clean-up left behind, in part, never answers for a finished update."""
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    asked = []
+    monkeypatch.setattr(updater, "_changed_switches",
+                        lambda *_args, source, python, timeout=None: asked.append((source, python)) or [])
+
+    def asks():
+        asked.clear()
+        assert "switches" not in updater._status(installation, "status")
+        return asked
+    installed = installation.source, installation.environment / "bin/python"
+    with UpdateStore(installation) as store:
+        record = prepare(store, target)
+        candidate = store.work / ("candidate-" + record["request_id"]), store.work / "dependency-check/bin/python"
+        for folder in (candidate[0], store.work / "render"):
+            folder.mkdir()
+        store.save({**record, "candidate_source": str(candidate[0]), "candidate_python": str(candidate[1])})
+        assert asks() == [candidate]
+        quiet(store)
+        assert asks() == [candidate]
+        store.cutover_git()
+        assert asks() == [installed]
+        store.save({**store.load(), "phase": "done", "maintenance": False, "config_committed": True, "health_errors": {}})
+        assert asks() == [installed] and candidate[0].is_dir()
+
+
+def test_only_a_plain_status_of_an_approved_update_that_nobody_runs_asks_the_levels(update, monkeypatch, capsys):
+    """Each level costs a shell. `--full` is also read by programs, in a loop, with an exact set of fields."""
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    install_launcher(installation, interpreter=Path(sys.executable).resolve())
+    monkeypatch.setattr(updater, "__file__", str(installation.bin / "update.py"))
+    for key in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE", "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT"):
+        monkeypatch.delenv(key, raising=False)  # `--progress` refuses inside a bot
+    asked = []
+    monkeypatch.setattr(updater, "_changed_switches", lambda *_args, **_kwargs: asked.append(1) or ["X changed"])
+
+    def asks(*flags):
+        asked.clear()
+        capsys.readouterr()
+        updater.main(["--root", str(installation.data_root), "host", "update", "status", *flags])
+        return len(asked), json.loads(capsys.readouterr().out)
+
+    def saved(**fields):
+        with UpdateStore(installation) as store:
+            store.save({**store.load(), **fields})
+    with UpdateStore(installation) as store:
+        store.prepare_target(target, request_id="00000000-0000-4000-8000-000000000001")
+        (store.work / "render").mkdir()
+    assert asks()[0] == 0  # nobody has approved it, so there is nothing to compare
+    with UpdateStore(installation) as store:
+        store.finalize_prepare(config_fingerprint=SHA, scope={})
+    saved(phase="quiesce")
+    count, answer = asks()
+    assert count == 1 and answer["switches"]["message"].startswith("X changed. ")
+    count, answer = asks("--full", "--json")
+    assert count == 0 and set(answer) == {"update", "read_only"}
+    assert asks("--browser-status")[0] == asks("--progress", "--json")[0] == 0
+    saved(job_dispatch={"state": "pending", "attempt": 1})
+    assert asks()[0] == 0  # its run is about to begin
+    saved(job_dispatch={"state": "finished", "attempt": 1}, job_outcome={"attempt": 1, "at": 1, "result": "unfinished"},
+          stage_error={"stage": "publish", "detail": "fixture job failure"})
+    count, answer = asks()
+    assert count == 1 and "stopped" in answer  # a person decides what is next
+    with monkeypatch.context() as patch:
+        patch.setattr(updater, "job_now", lambda *_args: {"running": {"message": "at work", "can_end": True}})
+        assert asks()[0] == 0
+    saved(phase="done", config_committed=True, health_errors={}, stage_error=None)
+    assert asks()[0] == 1
+
+
 def _installed_door(installation):
     """`claudlobby --json host update ...` through the installed stable launcher and updater."""
     interpreter = Path(sys.executable).resolve()
@@ -2539,7 +2717,7 @@ def test_a_refused_git_command_keeps_what_git_wrote(update):
 def _hold_git(installation, directory):
     """A clean filter that holds each Git command that reads one file of the checkout, until `release` exists."""
     release, hold = directory / "release", directory / "hold.sh"
-    hold.write_text(f'#!/bin/sh\nwhile [ ! -e "{release}" ]; do sleep 0.05; done\ncat\n')
+    hold.write_text(f'#!/bin/sh\nwhile [ -d "{directory}" ] && [ ! -e "{release}" ]; do sleep 0.05; done\ncat\n')
     hold.chmod(0o755)
     _run(["git", "-C", installation.source, "config", "filter.hold.clean", str(hold)], directory)
     (installation.source / ".git/info").mkdir(exist_ok=True)
@@ -2556,7 +2734,7 @@ def _hold_native_read(installation, directory):
         record = store.load()
         support = store.work / f"quiet-{record['request_id']}" / "supervisor.sh"
         support.write_text(support.read_text() + "svc_activation_quiet() {\n"
-                           f"    /bin/sh -c 'while [ ! -e \"{release}\" ]; do sleep 0.05; done'\n"
+                           f"    /bin/sh -c 'while [ -d \"{directory}\" ] && [ ! -e \"{release}\" ]; do sleep 0.05; done'\n"
                            "    printf 'inactive\\tno-cgroup-witness\\n'\n}\n")
         record["quiet_support"]["supervisor.sh"] = hashlib.sha256(support.read_bytes()).hexdigest()
         record.update(phase="publish", maintenance=True)
@@ -2602,7 +2780,7 @@ VERSION = "OLD"
 def held(name):
     if (HOLD/"at").read_text()==name:
         (HOLD/"held").touch()
-        while not (HOLD/"release").exists():
+        while HOLD.is_dir() and not (HOLD/"release").exists():
             time.sleep(0.02)
 def main(args):
     directory,stage,fd,parent,request,*_=args
@@ -2645,7 +2823,7 @@ def _held_update(update, monkeypatch, tmp_path, at):
     (installation.source / "claudlobby/_runtime_scripts").mkdir(parents=True, exist_ok=True)
     _, target = _runner_source(installation, commit, entry=_HELD_ENTRY.replace("@HOLD@", str(hold)), quiet_read=(
         f'if [ "$(cat "{hold}/at")" = svc_activation_quiet ]; then\n    : > "{hold}/held"\n'
-        f'    while [ ! -e "{hold}/release" ]; do sleep 0.05; done\nfi\n'))
+        f'    while [ -d "{hold}" ] && [ ! -e "{hold}/release" ]; do sleep 0.05; done\nfi\n'))
     with UpdateStore(installation) as store:
         record = prepare(store, target, consumers={"bot.service": {"intent": {
             "installed": [{"path": str(installation.data_root / "bot.service")}], "disposition": "running",
@@ -2659,7 +2837,8 @@ def _held_update(update, monkeypatch, tmp_path, at):
     monkeypatch.setattr(updater, "_send_notice", lambda *_args: ("carrier_accepted", "1"))
     if at.startswith("git "):
         script = hold / "hold.sh"
-        script.write_text(f'#!/bin/sh\n: > "{hold}/held"\nwhile [ ! -e "{hold}/release" ]; do sleep 0.05; done\ncat\n')
+        script.write_text(f'#!/bin/sh\n: > "{hold}/held"\n'
+                          f'while [ -d "{hold}" ] && [ ! -e "{hold}/release" ]; do sleep 0.05; done\ncat\n')
         script.chmod(0o755)
         # The merge writes the stage entry; the refresh reads a file that changed since the index was written.
         side, path = ("smudge", "update_entry.py") if at == "git merge" else ("clean", "__init__.py")
@@ -2785,7 +2964,7 @@ def test_a_leftover_index_lock_is_told_before_any_bot_stops(update, monkeypatch,
     assert _index_files(installation) == ["index", "index.lock"]
 
 
-@pytest.mark.parametrize("of", ["any-command", "the-look-at-the-checkout"])
+@pytest.mark.parametrize("of", ["any-command", "the-look-at-the-checkout", "the-look-at-the-switches"])
 def test_a_signal_that_another_thread_takes_still_ends_the_held_command(update, tmp_path, monkeypatch, of):
     """Linux can give a SIGTERM to any thread of the updater. Here the main thread blocks it, so another one always
     takes it, and nothing interrupts the main thread's wait."""
@@ -2816,6 +2995,8 @@ def test_a_signal_that_another_thread_takes_still_ends_the_held_command(update, 
         try:
             if of == "any-command":
                 updater._run_local(["git"], env=dict(os.environ))
+            elif of == "the-look-at-the-switches":
+                updater._changed_switches(installation, "a-render", source=installation.source, python=tools / "git")
             else:
                 updater._head(installation)
         finally:
@@ -3389,10 +3570,18 @@ def _shared_write(top):
     return found
 
 
+def _written(path):
+    """The second a file carries. The clock can show another one, even right before or after the write."""
+    return int(path.stat().st_mtime)
+
+
+def _index(checkout):
+    return checkout / _run(["git", "-C", checkout, "rev-parse", "--git-path", "index"], checkout).strip()
+
+
 def _racy(checkout):
     """The files Git reads again on every look: its index holds them with the index's own second or a later one."""
-    index = checkout / _run(["git", "-C", checkout, "rev-parse", "--git-path", "index"], checkout).strip()
-    second = int(index.stat().st_mtime)
+    second = _written(_index(checkout))
     listed = _run(["git", "-C", checkout, "ls-files", "--debug"], checkout)
     return [name for name, seconds in re.findall(r"^(\S.*)\n(?:  .*\n)*?  mtime: (\d+):", listed, re.MULTILINE)
             if int(seconds) >= second]
@@ -3408,11 +3597,11 @@ def test_a_refreshed_index_leaves_git_no_file_to_read_again(update, tmp_path, wo
         _run(["git", "-C", installation.source, "worktree", "add", "--detach", checkout, target], tmp_path)
     for _ in range(10):
         time.sleep(1 - time.time() % 1)
-        started = int(time.time())
-        for path in sorted((checkout / "templates").iterdir()):
+        files = sorted((checkout / "templates").iterdir())
+        for path in files:
             path.write_bytes(path.read_bytes())
         _run(["git", "-C", checkout, "update-index", "-q", "--refresh", "--force-write-index"], tmp_path)
-        if int(time.time()) == started:
+        if _written(_index(checkout)) in map(_written, files):
             break
     else:
         pytest.skip("this computer cannot write and refresh a checkout within one second")
@@ -3428,11 +3617,11 @@ def test_a_refresh_never_hides_a_change_nor_another_gits_index(update, monkeypat
     path, index = installation.source / "templates/changed.txt", installation.source / ".git/index"
     for _ in range(10):
         time.sleep(1 - time.time() % 1)
-        started = int(time.time())
         path.write_text("one\n")
+        first = _written(path)
         _run(["git", "-C", installation.source, "add", path], tmp_path)
         path.write_text("two\n")
-        if int(time.time()) == started:
+        if first == _written(index) == _written(path):
             break
     else:
         pytest.skip("this computer cannot stage a file and change it within one second")

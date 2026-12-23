@@ -350,6 +350,14 @@ def test_a_lane_with_no_ceiling_is_refused(shards):
         ci_shards.check(shards / "out", "a lane nobody named", SPLITS, [])
 
 
+def test_a_chosen_part_of_the_suite_has_no_ceiling_and_every_other_check(copy):
+    lines = ci_shards.check(copy, "a chosen part", SPLITS, [], whole=False)
+    assert f"Skipped: {SKIPS}." in lines and not any("::notice::" in line for line in lines)
+    (copy / "pytest-probe-shard-1" / "pytest.rc").write_text("1\n")
+    with pytest.raises(ci_shards.ShardError, match="exited 1"):
+        ci_shards.check(copy, "a chosen part", SPLITS, [], whole=False)
+
+
 def test_required_evidence_passes_once_it_ran_once_and_passed(shards, ceiling):
     assert "Ran once and passed: test_params[a b]" in _check(shards / "out", "test_params[a b]")
 
@@ -388,10 +396,12 @@ def test_junit_key_is_pytests_own_for_every_probe_id(shards):
 def test_the_merged_durations_are_every_shards_times(tmp_path):
     # Every shard lists the suite; each report holds the tests that shard ran,
     # and a module skipped at collection, which is no test.
-    listed = "tests/t.py::a\ntests/t.py::T::b[x]\ntests/t.py::c[https://u:p@host.test]\n"
+    address = ".".join(["100", "64", "0", "42"])  # the content check would refuse it here as well
+    listed = f"tests/t.py::a\ntests/t.py::T::b[x]\ntests/t.py::c[https://u:p@host.test]\ntests/t.py::d[{address}]\n"
     shard_cases = (
         (1, '<testcase classname="tests.t.T" name="b[x]" time="1.235"/>'
             '<testcase classname="tests.t" name="c[https://u:p@host.test]" time="0.500"/>'
+            f'<testcase classname="tests.t" name="d[{address}]" time="0.500"/>'
             '<testcase classname="" name="tests.skipped" time="0.000"/>'),
         (2, '<testcase classname="tests.t" name="a" time="0.000"/>'),
     )
@@ -403,7 +413,8 @@ def test_the_merged_durations_are_every_shards_times(tmp_path):
     out = tmp_path / ".test_durations"
     assert ci_shards.main(["durations", str(tmp_path), str(out)]) == 0
     text = out.read_text()
-    assert json.loads(text) == {"tests/t.py::T::b[x]": 1.235, "tests/t.py::a": 0.0001}
+    assert json.loads(text) == {"tests/t.py::T::b[x]": 1.235, "tests/t.py::a": 0.0001,
+                                "tests/t.py::c[https://u:p@host.test]": 0.5}
     assert text == json.dumps(json.loads(text), sort_keys=True, indent=4) + "\n"
 
 
@@ -431,7 +442,7 @@ def test_the_committed_durations_are_pytest_split_input():
     assert list(durations) == sorted(durations)
     bad = [
         nodeid for nodeid, seconds in durations.items()
-        if not ci_shards._NODE_ID.match(nodeid) or "@" in nodeid
+        if not ci_shards._NODE_ID.match(nodeid) or not ci_shards._publishable(nodeid)
         or not isinstance(seconds, float) or seconds <= 0
     ]
-    assert not bad, bad[:5]
+    assert not bad, ("delete these entries, their tests then count as average", bad[:5])
