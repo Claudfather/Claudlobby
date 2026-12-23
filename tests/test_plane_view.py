@@ -12,6 +12,7 @@ from __future__ import annotations
 from tests.plane_setup import initialize_plane
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -151,7 +152,7 @@ def test_connections_are_query_only(tmp_path):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("path", ["/api/summary", "/api/channel",
-                                  "/api/tasks", "/api/identities",
+                                  "/api/tasks", "/api/waiting", "/api/identities",
                                   "/api/fleets", "/api/overview"])
 def test_absent_db_is_a_typed_state(client, path):
     body = client.get(path).json()
@@ -958,6 +959,18 @@ def test_body_words_strips_real_door_shapes():
     assert body_words("plain words, no framing") == "plain words, no framing"
     assert body_words("keep | this: colon | prose") is not None
     assert body_words(None) is None
+    assert body_words("[BOTCOMMAND]\n | | Two lines\nof it |a:1\n| b:2 \n") == "Two lines\nof it"
+    assert body_words("| a:1") == "| a:1", "a text that is all framing stays"
+
+
+@pytest.mark.parametrize("start, end", [("a", "b"), ("| k:", "\nx"), ("[BOTCOMMAND]", ""), ("[BOTCOMMAND]|", "\nx")])
+def test_a_long_text_costs_time_in_step_with_its_length(start, end):
+    """A run of spaces this long took minutes, and nothing else in the process ran meanwhile."""
+    from claudlobby.plane.view import body_words
+    text = start + " " * 400_000 + end
+    before = time.process_time()
+    assert body_words(text) == text.strip()
+    assert time.process_time() - before < 5
 
 
 def test_tasks_restriction_matches_unrestricted_derivation(tmp_path):
@@ -983,6 +996,36 @@ def test_tasks_restriction_matches_unrestricted_derivation(tmp_path):
         assert r["state"] == lifecycle[r["task_id"]]
         aid = r["current_assignment"]["assignment_id"] if r["current_assignment"] else None
         assert r["attention"] == (aid in unrestricted_att)
+
+
+def test_one_teams_unreadable_record_hides_only_its_own_tasks(tmp_path):
+    """The view of every team still answers, and says which tasks it could not read; that team's own view says
+    that it cannot be read at all."""
+    initialize_plane(tmp_path)
+    mine, other = f"wi_{'1' * 32}", f"wi_{'2' * 32}"
+    emit_batch(tmp_path, [{"event_type": "work_item", "emitter": "t", "fleet": fleet, "payload": {
+        "work_item_id": task, "title": title, "workstream_id": "ws-test", "created_by": f"bot:{fleet}/lead"}}
+        for fleet, task, title in (("example", mine, "List the hours"), ("another", other, "Pick a plan"))])
+    client = TestClient(create_app(tmp_path, package=source_package()))
+    cards = lambda: {card["task_id"]: card for card in client.get("/api/tasks").json()["data"]["tasks"]}  # noqa: E731
+    assert {task: card["title"] for task, card in cards().items()} == {mine: "List the hours", other: "Pick a plan"}
+    unreadable = lambda fleet: {"event_type": "system", "emitter": "claudlobby.tasks.v1", "fleet": fleet, "payload": {  # noqa: E731
+        "event": "task_moved", "subject_kind": "fleet", "subject": fleet, "data": {"task_id": "not a move"}}}
+    emit_batch(tmp_path, [unreadable("example")])
+    assert cards()[other]["title"] == "Pick a plan"
+    assert (cards()[mine]["state"], cards()[mine]["resolved"], cards()[mine]["attention"]) == (None, False, True)
+    assert [(issue["code"], issue.get("fleet")) for issue in client.get("/api/tasks").json()["data"]["issues"]] == [
+        ("unreadable_team", "example"), ("unresolved_task", None)]
+    strip = client.get("/api/overview").json()["data"]
+    row, beside = ({fleet["alias"]: fleet for fleet in strip["fleets"]}[name] for name in ("example", "another"))
+    assert (row["attention"], row["overdue"], row["attention_truncated"]) == (None, None, True)
+    assert "cannot be read" in row["attention_reason"]
+    assert (type(beside["attention"]), beside["attention_reason"]) == (int, None)
+    assert (strip["totals"]["attention"], strip["totals"]["overdue"]) == (None, None), "a part is not the whole"
+    assert client.get("/api/tasks?fleet=example").json()["state"] == "unreadable"
+    assert client.get("/api/tasks?fleet=another").json()["state"] == "ok"
+    emit_batch(tmp_path, [unreadable("another")])
+    assert client.get("/api/tasks").json()["state"] == "unreadable", "with no team left to show it is no longer a list"
 
 
 def test_spool_count_excludes_quarantine_and_sidecars(tmp_path):
@@ -1448,7 +1491,7 @@ def test_overview_is_one_row_per_fleet_plus_the_host(tmp_path, monkeypatch):
     real = Path.stat
 
     def answer(path, **options):  # as the system answers for a folder of mode 000, whoever runs the test
-        if path.name == "bot.conf" and str(path.parent.relative_to(tmp_path / "local")) in shut:
+        if path.name in ("bot.conf", ".spawn") and str(path.parent.relative_to(tmp_path / "local")) in shut:
             raise PermissionError(13, "Permission denied")
         return real(path, **options)
     monkeypatch.setattr(Path, "stat", answer)
@@ -1457,7 +1500,13 @@ def test_overview_is_one_row_per_fleet_plus_the_host(tmp_path, monkeypatch):
     assert rows["engineering"]["orphaned"] is None
     assert "one's folder can't be opened" in rows["engineering"]["orphaned_reason"]
     assert (rows["data"]["orphaned"], rows["data"]["orphaned_reason"]) == (0, None)
-    shut.add("engineering/runtime/bots/two")
+    # only its data folder is shut
+    shut = {"engineering/runtime/bots/one/data"}
+    rows = {r["alias"]: r
+            for r in client.get("/api/overview").json()["data"]["fleets"]}
+    assert rows["engineering"]["orphaned"] is None
+    assert "one's folder can't be opened" in rows["engineering"]["orphaned_reason"]
+    shut = {"engineering/runtime/bots/one", "engineering/runtime/bots/two"}
     rows = {r["alias"]: r
             for r in client.get("/api/overview").json()["data"]["fleets"]}
     assert rows["engineering"]["orphaned"] is None

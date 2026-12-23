@@ -34,7 +34,9 @@ loopback fixtures. No email/display name is accepted as identity.
 
 PyJWT owns signature and registered-claim validation, with fixed EdDSA,
 strict single audience, exact issuer, required claims and five seconds of
-leeway. There is no caller-selected clock. Additional checks require positive
+leeway. The stores that keep a request or open a session allow the same five
+seconds for when the note was signed, so a clock a little off is not a refusal; a
+note's end is never stretched there. There is no caller-selected clock. Additional checks require positive
 integer time fields (excluding booleans), equal issuance/not-before times and a
 positive lifetime of at most 120 seconds. Signed ordinary user JWTs are refused.
 Token headers allow only `alg`, bounded `kid` and optional standard `typ: JWT`;

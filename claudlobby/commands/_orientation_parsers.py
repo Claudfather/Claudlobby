@@ -153,8 +153,9 @@ def register_orientation_subparsers(sub, *, list_only=None):
                      " and the cursor; record nothing and leave the cursor as it is")
             record.set_defaults(func=_compactions_dispatch,
                                 public_command="fleet.compactions.record")
-            from ._setup_parsers import register_fleet_setup
+            from ._setup_parsers import register_fleet_add, register_fleet_setup
             register_fleet_setup(children)
+            register_fleet_add(children)
             move = children.add_parser("move", help="Move an unselected cold fleet into a system container")
             move.add_argument("--system", required=True, metavar="SYSTEM",
                               help="Destination local/SYSTEM/FLEET container")
