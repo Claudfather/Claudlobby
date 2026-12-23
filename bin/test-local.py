@@ -20,20 +20,20 @@ the shared temp root, bounded by tests/conftest.py (#3102). CI runs the full sui
 --push is the check to run before every push. It finds in under two minutes most of what
 GitHub would refuse: a missing or misnamed changelog note, an address or key in the added
 lines, a list or count to refresh (every `pin` test) and a broken quick test of a changed
-file. Changed test files that are new or slow run for as long as its time allows. When a test
-fails, it runs that test on the base branch too, and says if it fails there.
+file. Changed test files that are new or slow run for as long as its time allows. It says if
+the base branch fails the same test, or, with no time left for that, how to ask.
 Commit first: the first two read the last commit. For a branch that sits on another
 unmerged branch, name that one with --base, and open the pull request with the same base.
 --body FILE also checks a pull request's description. Tests it leaves out are named or
 counted, never passed over in silence.
 
---on REF runs the named tests on that commit instead of on this working tree.
+--on REF runs the named tests on that commit instead of on this working tree. It needs a test path.
 
 --pins runs only the tests marked `pin`: exact lists and counts that ordinary changes
 have to refresh. It never refreshes one, and finding none is a failure. The files of
 --push and --pins, kept test directories included, all go when they end or are stopped.
 
-Exit codes: pytest's own code is passed through; 2 means uv is missing, 3 a setup
+Exit codes: pytest's own code is passed through; 2 means uv is missing or an unknown option, 3 a setup
 step failed, 5 there was nothing to run. Only 0 and 1 are test results.
 """
 
@@ -94,6 +94,7 @@ def changed_test_files(base="main"):
     return [n for n in changed_files(base) if _is_test_file(n) and (REPO / n).is_file()]
 
 
+ELSEWHERE = re.compile(r"\bmark\.(?:harness|quarantine)\b")
 PIN = re.compile(r"^\s*@pytest\.mark\.pin\(", re.M)
 PINS_LEFT_OUT = ("tests/test_front_end_contract.py", "the front-end samples, which take minutes")
 
@@ -113,9 +114,24 @@ def pinned_test_files():
 # --push: how many seconds of tests, by the times in .test_durations, it adds to the pinned
 # ones. Two at a time, so they take about half of that.
 PUSH_SECONDS = 80
-# --push starts nothing it can leave out once this many seconds have passed, and stops it then.
+# --push stops its tests when this many seconds have passed.
 PUSH_LIMIT = 105
-SKIP = re.compile(r"^\+.*\b(?:mark\.skip(?:if)?|pytest\.skip|importorskip)\(")
+SKIP = re.compile(r"^\+.*\b(?:mark\.skip(?:if)?\b|(?:pytest\.skip|importorskip)\()")
+# Names that say nothing about which tests belong to the file.
+COMMON_NAMES = {"__init__", "conftest", "README.md", "CLAUDE.md", "AGENTS.md"}
+# Notes each failed test the moment pytest reports it. Pytest's own record is written at its
+# end, so a run that is stopped or killed would lose a failure it had already shown.
+NOTER = '''from pathlib import Path
+
+
+def pytest_runtest_logreport(report):
+    if report.failed:
+        with Path(__file__).with_suffix(".failed").open("a", encoding="utf-8") as notes:
+            notes.write(report.nodeid + "\\n")
+
+
+pytest_collectreport = pytest_runtest_logreport
+'''
 
 
 def _load(path):
@@ -173,18 +189,21 @@ def new_skips(base):
     found, name = set(), ""
     for line in _git("diff", "--unified=0", f"origin/{base}...HEAD", "--", "tests").splitlines():
         if line.startswith("+++ "):
-            name = line[6:]
+            name = line[6:].rstrip("\t")  # git ends a name that has a space with a tab
         elif SKIP.match(line):
             found.add(name)
     return sorted(found)
 
 
+def _called(name):
+    """What a test calls a file: a Python module by its name, any other by its file name."""
+    return Path(name).stem if name.endswith(".py") else Path(name).name
+
+
 def related_test_files(changed):
-    """Test files that name a changed file: a Python module by its name, any other by its file
-    name. A changed test file counts too, since others import helpers from it."""
-    names = {Path(n).stem if n.endswith(".py") else Path(n).name for n in changed
-             if not n.startswith(("changelog.d/", "documentation/"))}
-    names -= {"__init__", "conftest", "README.md", "CLAUDE.md", "AGENTS.md"}
+    """Test files that name a changed file. A changed test file counts too, since others import
+    helpers from it."""
+    names = {_called(n) for n in changed if not n.startswith("changelog.d/")} - COMMON_NAMES
     if not names:
         return []
     named = re.compile(r"(?<!\w)(?:%s)(?!\w)" % "|".join(map(re.escape, sorted(names))))
@@ -225,58 +244,87 @@ def _prepare(uv, export, execute, env):
         execute(cmd, cwd=export, check=True, env=env)
 
 
+def _noter(export):
+    """Where NOTER goes: in the export's own Python, so no test sees another file in the tree."""
+    return export / ".venv/lib/python3.11/site-packages/claudlobby_noter.py"
+
+
 def failed_tests(export):
-    """The node ids pytest kept as failed in this export; a file that could not be read has its name alone."""
+    """The node ids seen to fail in this export; a file that could not be read has its name alone."""
     try:
-        return sorted(json.loads((export / ".pytest_cache/v/cache/lastfailed").read_text(encoding="utf-8")))
-    except (OSError, ValueError):
+        return sorted(set(_noter(export).with_suffix(".failed").read_text(encoding="utf-8").splitlines()))
+    except FileNotFoundError:
         return []
 
 
-def _export_commit(ref, dest):
+def run_tests(export, args, limit, execute, env):
+    """Run pytest for at most LIMIT seconds. Its exit code, never negative (a killed pytest),
+    or None when it ran out of time. failed_tests has what it saw fail, however it ended."""
+    noter = _noter(export)
+    noter.parent.mkdir(parents=True, exist_ok=True)
+    noter.write_text(NOTER, encoding="utf-8")
+    try:
+        code = execute([".venv/bin/python", "-m", "pytest", "-p", noter.stem, *args], cwd=export, env=env, limit=max(1, limit)).returncode
+    except subprocess.TimeoutExpired:
+        return None
+    return code if code >= 0 else 128 - code
+
+
+def _export_commit(ref, dest, execute):
     """Write the files of a commit of this repository to a new directory."""
     dest.mkdir(parents=True)
-    subprocess.run(["bash", "-c", 'set -o pipefail; git -C "$1" archive "$2" | tar -x -C "$3"', "_", str(REPO), ref, str(dest)],
-                   check=True)
+    execute(["bash", "-c", 'set -o pipefail; git -C "$1" archive "$2" | tar -x -C "$3"', "_", str(REPO), ref, str(dest)],
+            cwd=dest, check=True)
+
+
+def _on_the_base(ref, node):
+    """Whether REF has this test, by its function's name; one this branch adds can't fail there."""
+    name, _, test = node.partition("::")
+    shown = subprocess.run(["git", "-C", str(REPO), "show", f"{ref}:{name}"], capture_output=True, text=True, encoding="utf-8")
+    return shown.returncode == 0 and (not test or f"def {test.split('::')[-1].split('[')[0]}(" in shown.stdout)
 
 
 def say_what_the_base_fails(ref, failed, seconds, uv, run, env, execute, build_env):
     """Run the failed tests on the base branch and say which fail there too: those are not this
     branch's doing. With too little time left, say how to ask instead."""
-    there = [node for node in failed if subprocess.run(
-        ["git", "-C", str(REPO), "cat-file", "-e", f"{ref}:{node.split('::')[0]}"], stderr=subprocess.DEVNULL
-    ).returncode == 0]
+    there = [node for node in failed if _on_the_base(ref, node)]
     if not there:
         return
-    ask = f"To see if {ref} fails them too: python3 bin/test-local.py --on {ref} {shlex.join(there[:20])}"
+    names = there if len(there) <= 20 else sorted({node.split("::")[0] for node in there})
+    ask = f"To see if {ref} fails them too: python3 bin/test-local.py --on {ref} {shlex.join(names)}"
     if seconds < 20 or len(there) > 20:
         print(f"test-local: {ask}")
         return
     print(f"test-local: running {len(there)} failed test(s) on {ref} too", flush=True)
     export, ends = run / "base", time.monotonic() + seconds
     try:
-        _export_commit(ref, export)
+        _export_commit(ref, export, execute)
         _prepare(uv, export, execute, build_env)
-        rc = execute([".venv/bin/python", "-m", "pytest", "-q", "--tb=no", "--no-header", "-r", "N", *there], cwd=export,
-                     env=dict(env, PATH=env["PATH"].replace(str(run / "export"), str(export))),
-                     limit=max(1, ends - time.monotonic())).returncode
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        rc = run_tests(export, ["-q", "--tb=no", "--no-header", "-r", "N", "--continue-on-collection-errors", *there],
+                       ends - time.monotonic(), execute, dict(env, PATH=env["PATH"].replace(str(run / "export"), str(export))))
+    except subprocess.CalledProcessError:
         rc = None
-    if rc not in (0, 1):  # 4: one that the base does not have stops them all
-        print(f"  that did not finish, so nothing is known about {ref}. {ask}")
-        return
-    both = failed_tests(export)
+    seen = failed_tests(export)
+    both = [node for node in there if node in seen or node.split("::")[0] in seen]
     for node in both:
         print(f"  fails on {ref} too: {node}")
-    if len(both) < len(there):
-        print(f"  {len(there) - len(both)} of them passed there: look at this branch first.")
+    rest = [node for node in there if node not in both]
+    if rest and rc in (0, 1):  # it ran them all
+        print(f"  {len(rest)} of them passed there: look at this branch first.")
+    elif rest:
+        print(f"  Nothing is known about {ref} for the other {len(rest)}: they did not all run there. {ask}")
 
 
 def push_text(base, body):
     """The part of --push that runs no test: says what it found, True when nothing is wrong."""
+    if subprocess.run(["git", "-C", str(REPO), "rev-parse", "-q", "--verify", f"origin/{base}^{{commit}}"],
+                      stdout=subprocess.DEVNULL).returncode:
+        raise FileNotFoundError(f"there is no origin/{base} here. Fetch it: git fetch origin {base}:refs/remotes/origin/{base}")
     print(f"test-local: comparing the last commit with origin/{base}, as of your last fetch", flush=True)
     if _git("status", "--porcelain"):
         print("  note: there are uncommitted changes. The tests below include them; the changelog and content checks don't.")
+    if subprocess.run(["git", "-C", str(REPO), "merge-base", "--is-ancestor", f"origin/{base}", "HEAD"]).returncode:
+        print(f"  note: origin/{base} has commits this branch lacks. GitHub tests the two together, so merge it in first.")
     found = {"Changelog fragment": changelog_problems(base, body), "content-check": content_problems(base)}
     if body is not None:
         found["Rollout check"] = body_problems(base, body)
@@ -286,6 +334,12 @@ def push_text(base, body):
             print(textwrap.indent(problem, "    "))
     for name in new_skips(base):
         print(f"  note: {name} gains a skip. GitHub counts skips on Linux and on macOS: see SKIP_CEILINGS in tests/ci_shards.py.")
+    unsought = [name for name in changed_files(base, deleted=True) if _called(name) in COMMON_NAMES]
+    if unsought:
+        print(f"  note: too many tests could belong to these, so none was looked up: {', '.join(unsought)}")
+    for name in changed_test_files(base):
+        if ELSEWHERE.search((REPO / name).read_text(encoding="utf-8")):
+            print(f"  note: {name} holds harness or quarantine tests. Those are not run here.")
     sys.stdout.flush()
     return not any(found.values())
 
@@ -333,8 +387,8 @@ def _names_tests(arg):
 def main(argv):
     ref = None
     if argv[:1] == ["--on"]:
-        if len(argv) < 3:
-            print("test-local: --on needs a commit and the tests to run", file=sys.stderr)
+        if {"--push", "--pins"} & set(argv) or not any(a.startswith("tests/") for a in argv[2:]):
+            print("test-local: --on needs a commit and the path of a test, and no --push or --pins", file=sys.stderr)
             return 4
         ref, argv = argv[1], argv[2:]
     started = time.monotonic()
@@ -384,7 +438,7 @@ def main(argv):
             execute, step_env = _run_whole_group, dict(os.environ, TMPDIR=str(run / "scratch" / "tmp"))
         export = run / "export"
         if ref:
-            _export_commit(ref, export)
+            _export_commit(ref, export, execute)
         else:
             export = export_working_tree(REPO, export)
 
@@ -399,13 +453,20 @@ def main(argv):
         keep_less = ["-o", "tmp_path_retention_policy=failed"] if push else []
         for key, name in _SCRATCH:
             env[key] = str(run / "scratch" / name)
-        rc = execute(
-            [".venv/bin/python", "-m", "pytest", *args, *keep_less], cwd=export, env=env
-        ).returncode
+
+        def part_of_push(*tests):
+            code = run_tests(export, [*tests, *keep_less], PUSH_LIMIT - (time.monotonic() - started), execute, env)
+            return 1 if code not in (0, 5) and failed_tests(export) else code
+
+        if push:
+            rc = part_of_push(*args)
+        else:
+            rc = execute([".venv/bin/python", "-m", "pytest", *args], cwd=export, env=env).returncode
         if pins:
             result = {
                 0: "every pinned list that ran holds",
                 1: "a pinned list did not hold; the failed-test files named above are removed",
+                None: "the pinned lists did NOT finish in time",
             }.get(rc, f"the check did not finish (exit {rc})")
             print(
                 f"test-local: {result}. Not covered: {PINS_LEFT_OUT[0]} ({PINS_LEFT_OUT[1]}). CI runs the full suite.",
@@ -413,32 +474,37 @@ def main(argv):
             )
             if not push:
                 return rc
-            pytest = [".venv/bin/python", "-m", "pytest", "-q", "-n", "2", "--no-header", "-rfE",
-                      "-m", "not pin and not quarantine and not harness", *keep_less]
+            rc = 1 if rc is None else rc
+            options = ["-q", "-n", "2", "--no-header", "-rfE", "-m", "not pin and not quarantine and not harness"]
             if quick:
-                quick_rc = execute([*pytest, *quick], cwd=export, env=env).returncode
-                rc = max(rc, 0 if quick_rc == 5 else quick_rc)  # 5: every test there is a pin
-            print(f"test-local: ran the pinned lists and {len(quick)} quick test file(s) of what changed.", flush=True)
+                code = part_of_push(*options, *quick)
+                if code is None:  # they had about twice the time they need, so this is no pass
+                    print(f"  Quick tests NOT finished. Run them: python3 bin/test-local.py {shlex.join(quick)}")
+                    code = 1
+                rc = max(rc, 0 if code == 5 else code)  # 5: every test there is a pin, or runs elsewhere
+            print(f"test-local: started the pinned lists and {len(quick)} quick test file(s) of what changed.", flush=True)
+            unfinished = False
             if slow:
-                left, slow_rc = PUSH_LIMIT - (time.monotonic() - started), None
+                left, code = PUSH_LIMIT - (time.monotonic() - started), None
                 if rc == 0 and left >= 5:
                     print(f"test-local: running {len(slow)} changed test file(s) that are new or slow, for up to {left:.0f} s, "
                           "to the first failure", flush=True)
-                    with contextlib.suppress(subprocess.TimeoutExpired):
-                        slow_rc = execute([*pytest, "-x", *slow], cwd=export, env=env, limit=left).returncode
-                        # Stopped at its first failure, pytest says 2 when it runs several at a time.
-                        rc = {5: 0, 2: 1 if failed_tests(export) else 2}.get(slow_rc, slow_rc)
-                if slow_rc is None:
-                    print(f"  Changed and NOT finished. Run them: python3 bin/test-local.py {' '.join(slow)}")
+                    code = part_of_push(*options, "-x", *slow)
+                    rc = 0 if code in (None, 5) else code
+                unfinished = code is None
+                if unfinished:
+                    print(f"  Changed and NOT finished. Run them: python3 bin/test-local.py {shlex.join(slow)}")
             if more:
-                print(f"  {more} slower test file(s) that name a changed file were not run.")
+                print(f"  {more} slower or never timed test file(s) that name a changed file were not run.")
             failed = failed_tests(export)
             if rc == 1 and failed:
                 say_what_the_base_fails(f"origin/{asked.base}", failed, PUSH_LIMIT - (time.monotonic() - started),
                                         uv, run, env, execute, step_env)
             if rc == 0 and not text_holds:
                 rc = 1
-            print("test-local: " + ("nothing found. Push it." if rc == 0 else "not ready to push: see above."))
+            print("test-local: " + ("not ready to push: see above." if rc else
+                                    "nothing found in what ran. The changed files above did NOT finish." if unfinished else
+                                    "nothing found. Push it."))
             return rc
         ran = f"{len(changed)} changed file(s)" if changed else f"{len(argv)} argument(s)"
         print(

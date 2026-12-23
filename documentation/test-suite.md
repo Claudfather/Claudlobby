@@ -27,10 +27,10 @@ what four of GitHub's checks would find, in under two minutes:
   cheapest first, for up to 80 seconds of test time shared by two workers.
 
 Changed test files that are new or slow run last, for the time that is left and to the first failure. It names those
-it could not finish, with the command that runs them, and it
-says when a test file gains a skip, which GitHub counts. When a test fails, it runs that test on the base branch too
-and says if it fails there, so you know a fault that is not yours. It is no full run, and it can't show what only Linux or only
-a Mac does.
+it could not finish, with the command that runs them. It says when an added line skips a test, which GitHub counts,
+though it misses a skip marker that is only reused. When tests fail and time is left, it runs them on the base branch
+too and says which fail there, so you know a fault that is not yours. Otherwise it prints the `--on` command that does.
+It is no full run: it leaves out `harness` and `quarantine` tests, and it can't show what only Linux or only a Mac does.
 
 A branch that sits on another unmerged branch adds `--base <that branch>`, and its pull request opens with the same
 base. Opened against `main`, it also shows the lower branch's changelog note, and *Changelog fragment* fails. Its base
