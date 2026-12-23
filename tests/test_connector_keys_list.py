@@ -1209,7 +1209,7 @@ def test_the_answer_for_a_bot_with_neither_key_of_a_pair_is_the_one_for_both(cre
     assert [data["key"] for _event, data in _events(crew, "key_problem_opened")] == [key]
     for words in ((key,), ()):  # its own answer, which a check of every key has once
         status, out = keys("test", *words)
-        assert status == 4 and f"no level sets {key}\n" in out and path not in out
+        assert status == 4 and f"no level sets {key}\n" in out and path not in out and "of both" not in out
     # Where a line may set one of them that is not read here, neither is missing.
     crew.level.write_text(f"true; {path}=/home/example/none.pem\n")
     status, out = keys("test", path)
