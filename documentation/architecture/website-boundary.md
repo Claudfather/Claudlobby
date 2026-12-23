@@ -125,7 +125,7 @@ card carries `replaces: true` when there is a saved sign-in, so the page can say
 so, and the approval records it. The saved one stays in `.env`, and in use,
 until the new one has worked once: the computer asks Claude one short question
 with it, and only after an answer does the new `.env` take the old one's place,
-in one step. When Claude turns the new one down the sign-in ends as
+in one step. When the question ends, whatever it started is stopped too. When Claude turns the new one down the sign-in ends as
 `needs_attention` with `new_signin_refused`; with no answer either way (offline,
 overloaded, an account at its limit) it is `new_signin_untested`. Those, a no, a
 cancel and a timeout leave the saved one, and so does a `.env` that can't take
@@ -205,6 +205,41 @@ begins the sign-in only when that read offers one. Core's answers mean:
   in a parts read, or shows Claude linked.
 - An attempt read as `unknown` after a restart is over. A read that names no attempt, or
   another one, says nothing about the earlier one.
+
+### An answer to a waiting request
+
+The computer run's `answer` intent answers one permission request on a started
+computer: the start carries `{"permission_id", "decision"}`, the decision
+`approve` or `decline`. It is refused `not_here` (not Linux, or over SSH) or
+`not_started`, then by the computer's operator gate, then, before any card,
+`setup_denied`, `no_team`, `request_gone`, `not_waiting`, `no_alias`,
+`request_unreadable`, `branch_moved` or `busy` (`request_unreadable` and
+`branch_moved` only for an `approve`). An approval shows one `answer_request`
+card built from this computer's records; if anything the plan stood on changes
+before it is recorded, it is `preview_lapsed` and nothing is recorded. On its
+yes the answer is recorded under the name the team was started with, and the bot
+that asked is sent a notice. A decline shows no card and is recorded the same
+way. Repeating an answer this computer already recorded shows no card: it
+answers `answered` again and resends an unconfirmed notice. The result is
+`state: "answered"` with `decision` and `notified`. The run never does the
+approved work, and neither reads nor writes a standing grant.
+
+### A project change
+
+The `project` intent makes one change to one team's projects: the start carries
+`{"intent", "fleet", "name"}`, the intent `add_project`, `new_project` or
+`remove_project`. It is refused `not_here` or `not_started` as above, then by the
+computer's operator gate, then by the change's plan, before any card
+(`plan_change` in `plane/team_projects.py` lists those refusals in order). The one card, named after the intent, shows the team,
+the project and its origin, the team's projects after the change and every bot
+that restarts. On its yes the computer checks that the change still stands,
+makes or guards the repository for a new or added project, and dispatches the
+reviewed update, answering `projects_changing` with its request ID without
+waiting for the restart. Once a repository was made or guarded, a later refusal
+is prefixed `ready_` (`change_unconfirmed` is not).
+
+Either intent may be the first guide a page sends to a started computer
+([intent-first](owner-ssh-carrier.md#the-computer-run)).
 
 ## Setup, availability and current limits
 

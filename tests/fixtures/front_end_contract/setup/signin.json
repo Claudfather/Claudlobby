@@ -286,7 +286,8 @@
         "computer": "started",
         "provider": {
           "state": "linked",
-          "link": "available"
+          "link": "available",
+          "can_replace": true
         },
         "team": {
           "state": "none",

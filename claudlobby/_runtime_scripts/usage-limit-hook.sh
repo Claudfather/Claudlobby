@@ -17,8 +17,12 @@
 #   StopFailure, error authentication_failed
 #                                  writes data/.signed-out: the epoch of the
 #                                  first such failure since a turn last
-#                                  succeeded. The file's own time is the newest
-#                                  one's (claudlobby/claude_signin.py reads it)
+#                                  succeeded (line 1), and when the session this
+#                                  one refused had started, in nanoseconds
+#                                  (line 2, data/.spawn's time; a later restart
+#                                  moves that one). The file's own time is the
+#                                  newest one's (claudlobby/claude_signin.py
+#                                  reads it)
 #   StopFailure, any other error   leaves both markers as they are: an
 #                                  overloaded or network error says nothing
 #                                  about a limit or a sign-in
@@ -97,10 +101,15 @@ if error == "authentication_failed":
     since = ""
     try:
         with open(signed_out) as fh:
-            since = fh.read(32).strip()
+            since = fh.read(32).split("\n", 1)[0].strip()
     except (OSError, ValueError):
         pass
-    write(signed_out, "%d\n" % (int(since) if since.isascii() and since.isdigit() else time.time()))
+    started = ""
+    try:
+        started = "%d\n" % os.stat(os.path.join(data, ".spawn")).st_mtime_ns
+    except OSError:
+        pass
+    write(signed_out, "%d\n%s" % (int(since) if since.isascii() and since.isdigit() else time.time(), started))
     sys.exit(0)
 text = str(p.get("last_assistant_message") or "").split("\n", 1)[0]
 text = "".join(c for c in text if c.isprintable())[:300]
