@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 from textwrap import dedent
 
@@ -154,8 +155,11 @@ def _sweep_session_roots(parent, own, now):
             continue
     marked.sort(reverse=True)
     for root in [root for _, root in marked[_KEPT_ROOTS - 1:]] + stale:
-        # Another session may be sweeping the same root.
-        shutil.rmtree(root, ignore_errors=True)
+        # Another session may be sweeping the same root. Python 3.11 then still raises, whatever
+        # ignore_errors says, when a folder goes between its open and its fstat. Another session's
+        # leftovers are no reason to fail a test.
+        with suppress(OSError):
+            shutil.rmtree(root, ignore_errors=True)
 
 
 # Set to 1 where the host itself is thrown away after the run (test.yml). A
