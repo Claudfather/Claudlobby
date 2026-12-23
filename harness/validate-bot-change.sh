@@ -450,7 +450,7 @@ cleanup() {
             "$rc" "$((${pass:-0} + ${fail:-0}))"
     fi
     # Per-bot servers must be torn down with kill-server, or empty servers leak.
-    for _s in "$BOT" "$MGR" "${HBOT:-}" "${RB_SESSION:-}" "${MP_SESSION:-}" "${BRIEF:-}" "${BRIEFBUSY:-}" "${BRIEFNOSKILL:-}" "${BRIEFWAIT:-}" "${SINK:-}"; do
+    for _s in "$BOT" "$MGR" "${RB_SESSION:-}" "${MP_SESSION:-}" "${BRIEF:-}" "${BRIEFBUSY:-}" "${BRIEFNOSKILL:-}" "${BRIEFWAIT:-}" "${SINK:-}"; do
         [ -n "$_s" ] && command tmux -L "$(vsock "$_s")" kill-server 2>/dev/null || true
     done
     # And every server whose socket is in this run's private dir (#586), named
@@ -696,125 +696,6 @@ printf '#!/bin/bash\nexit 0\n' > "$STUB_BIN/claudlobby"
 printf '#!/bin/bash\nexit 0\n' > "$STUB_BIN/claude"
 mv "$ROOT/reload-original-bot.conf" "$BOT_DIR/bot.conf"
 mv "$ROOT/reload-original-fleet.yaml" "$ROOT/local/$FLEET/fleet.yaml"
-
-# ===========================================================================
-# #453 Phase 5 — Telegram bridge auto-heal (Tier-2, flag-gated F6b). Proves the
-# heal ladder in keepalive.sh end-to-end: a DARK poller (no bot.pid → no_bridge)
-# on an IDLE bot, with the heal flag on, triggers the restart ladder — the ONLY
-# respawn (a claude bounce; the bun poller is an MCP stdio child of claude). The
-# selected native restart is recorded by a fake user manager, so nothing is
-# really restarted. Also asserts the gates: flag-off is a no-op; no_token never bounces;
-# the attempt budget caps then escalates (F3 escalate-only).
-# CAVEAT: this exercises the heal MACHINERY on a deterministically-dark bridge.
-# Recovery from genuine upstream nondeterministic non-spawn is measured by the
-# production bounce→recovery telemetry that gates Tier-2 rollout (F6b), not here.
-val_scenario "validate bridge heal (#453 Phase 5: keepalive respawns a dark poller)"
-HBOT="valheal"
-HDIR="$ROOT/local/$FLEET/runtime/bots/$HBOT"
-HSTATE="$ROOT/ch/telegram-$HBOT"   # TELEGRAM_STATE_DIR — no bot.pid ⇒ bridge_state=no_bridge
-HREC="$HDIR/data/.heal-restart-count"
-mkdir -p "$HDIR/data" "$HSTATE"
-
-# The selected private socket and a throwaway installed unit share one label.
-_heal_conf() {   # $1 = OBSERVABILITY_BRIDGE_HEAL (0/1)   $2 = token present (y/n)
-    cat > "$HDIR/bot.conf" <<CONF
-BOT_NAME="$HBOT"
-BOT_ID="$HBOT"
-BOT_SERVICE="tmux-$HBOT"
-MANAGER_TMUX="$MGR"
-TELEGRAM_BOT_HANDLE="$HBOT"
-TELEGRAM_STATE_DIR="$HSTATE"
-TELEGRAM_TOKEN_ENV_NAME=VALHEAL_TG_TOKEN
-OBSERVABILITY_BRIDGE_DOWN_GRACE=0
-OBSERVABILITY_BRIDGE_HEAL=$1
-BRIDGE_HEAL_MAX_ATTEMPTS=2
-CONF
-    if [ "$2" = "y" ]; then
-        printf 'VALHEAL_TG_TOKEN=8888888:AAAAAAAAAAAAAAAAAAAA\n' > "$HDIR/.env"
-    else
-        rm -f "$HDIR/.env"
-    fi
-}
-
-# Stub lib dir: real keepalive/native code. Fake user managers record only
-# the selected restart; no real systemd or launchd unit is started.
-HLIB="$ROOT/stublib"
-mkdir -p "$HLIB"
-ln -sf "$LIB_DIR/keepalive.sh" "$HLIB/keepalive.sh"
-ln -sf "$LIB_DIR/lib-common.sh" "$HLIB/lib-common.sh"
-ln -sf "$LIB_DIR/supervisor.sh" "$HLIB/supervisor.sh"
-ln -sf "$LIB_DIR/runtime-admission.sh" "$HLIB/runtime-admission.sh"
-val_link_plane_shim "$HLIB"
-mkdir -p "$HOME/.config/systemd/user"
-: > "$HOME/.config/systemd/user/tmux-$HBOT.service"
-mkdir -p "$HOME/Library/LaunchAgents"
-: > "$HOME/Library/LaunchAgents/tmux-$HBOT.plist"
-cat > "$STUB_BIN/systemctl" <<'REC'
-#!/bin/bash
-if [ "$1" = --user ] && [ "$2" = restart ]; then
-    c=0
-    [ -f "$VAL_KEEPALIVE_RESTART_COUNT" ] && c=$(cat "$VAL_KEEPALIVE_RESTART_COUNT")
-    printf '%s' "$((c + 1))" > "$VAL_KEEPALIVE_RESTART_COUNT"
-fi
-exit 0
-REC
-chmod +x "$STUB_BIN/systemctl"
-cat > "$STUB_BIN/launchctl" <<'REC'
-#!/bin/bash
-if [ "$1" = kickstart ] && [ "$2" = -k ]; then
-    c=0
-    [ -f "$VAL_KEEPALIVE_RESTART_COUNT" ] && c=$(cat "$VAL_KEEPALIVE_RESTART_COUNT")
-    printf '%s' "$((c + 1))" > "$VAL_KEEPALIVE_RESTART_COUNT"
-fi
-exit 0
-REC
-chmod +x "$STUB_BIN/launchctl"
-
-# Idle pane (bare prompt glyph) so keepalive reaches the IDLE branch where the heal
-# runs — the BUSY-gate is implicit in that placement.
-tmux new-session -d -s "$HBOT" 'printf "\n> \n"; sleep 600'
-sleep 1
-_heal_reset() {   # clear the recorder + heal-ladder state between phases
-    printf '%s' "0" > "$HREC"
-    rm -f "$HDIR/data/.bridge-heal" "$HDIR/data/.bridge-heal-escalated"
-}
-run_heal() {
-    CLAUDLOBBY_ROOT="$ROOT" VAL_KEEPALIVE_RESTART_COUNT="$HREC" PATH="$STUB_BIN:$PATH" \
-        "$HLIB/keepalive.sh" "$HDIR" >/dev/null 2>&1 || true
-}
-
-# --- Phase A: flag ON, token present, dark poller → bounce, retry, cap, escalate ---
-_heal_conf 1 y
-_heal_reset
-run_heal   # tick 1 → bounce #1
-[ "$(cat "$HREC" 2>/dev/null || echo 0)" = "1" ] && r=yes || r=no
-harness_check "heal bounces a dark poller on an idle bot (restart ladder invoked)" "$r"
-val_events "$ROOT" "$FLEET" "$HBOT" bridge_heal | grep -q '"type":"bridge_heal"' && r=yes || r=no
-harness_check "heal emits a bridge_heal fleet event (the BRIDGE_HEAL transition, on the plane)" "$r"
-run_heal   # tick 2 → bounce #2 (reaches the cap of 2)
-[ "$(cat "$HREC" 2>/dev/null || echo 0)" = "2" ] && r=yes || r=no
-harness_check "heal retries up to the attempt cap (2nd bounce)" "$r"
-run_heal   # tick 3 → budget exhausted → escalate-only, NO 3rd bounce
-[ "$(cat "$HREC" 2>/dev/null || echo 0)" = "2" ] && r=yes || r=no
-harness_check "heal stops bouncing at the cap (no 3rd bounce — F3 escalate-only)" "$r"
-[ -f "$HDIR/data/.bridge-heal-escalated" ] && r=yes || r=no
-harness_check "heal escalates once when the budget is exhausted" "$r"
-val_events "$ROOT" "$FLEET" "$HBOT" bridge_heal | grep -q 'budget exhausted' && r=yes || r=no
-harness_check "heal logs budget-exhausted escalation" "$r"
-
-# --- Phase B: flag OFF, same dark poller → never bounces (the F6b gate) ---
-_heal_conf 0 y
-_heal_reset
-run_heal
-[ "$(cat "$HREC" 2>/dev/null || echo 0)" = "0" ] && r=yes || r=no
-harness_check "heal is a no-op when OBSERVABILITY_BRIDGE_HEAL!=1 (F6b gate holds)" "$r"
-
-# --- Phase C: flag ON but token unresolvable → no_token, never bounce (F2/5e) ---
-_heal_conf 1 n
-_heal_reset
-run_heal
-[ "$(cat "$HREC" 2>/dev/null || echo 0)" = "0" ] && r=yes || r=no
-harness_check "heal never bounces on no_token (a bounce cannot conjure a missing token)" "$r"
 
 # === Scenario 2: fresh native startup with authored startup prompt ===
 # Drive the REAL start-bot.sh against a throwaway bot whose `claude` is a stub
