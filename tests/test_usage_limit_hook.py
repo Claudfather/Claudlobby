@@ -253,6 +253,18 @@ def test_an_account_limit_after_a_new_sign_in_is_not_a_refused_sign_in(bot):
     assert not (bot / "data/.signed-out").exists() and (bot / "data/.usage-limit").exists()
 
 
+def test_a_refusal_keeps_when_its_session_started(bot):
+    marker, spawn = bot / "data/.signed-out", bot / "data/.spawn"
+    spawn.touch()
+    os.utime(spawn, ns=(5, 1791578400123456789))
+    marker.write_text("1791578000\n")
+    _run(bot, REFUSED)
+    assert marker.read_text() == "1791578000\n1791578400123456789\n"
+    os.utime(spawn, ns=(5, 1791578500000000000))
+    _run(bot, REFUSED)  # another session, refused as well: the first time stays
+    assert marker.read_text() == "1791578000\n1791578500000000000\n"
+
+
 def test_a_damaged_refusal_record_starts_again_at_the_next_refusal(bot):
     (bot / "data/.signed-out").write_bytes(b"\xffnot a time")
     _run(bot, REFUSED)

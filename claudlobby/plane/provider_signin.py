@@ -438,28 +438,53 @@ def environment_ready(root, *, replaces=False):
     finally: os.close(fd)
 
 
-def environment_linked(root):
-    """The parts read's Linked: a sign-in line with a value is saved in ``.env``. Reads only; never returns the value.
-
-    The same file checks as ``environment_ready``: a file that is not a single-link
-    regular file of this user with mode 0600 and at most 64 KiB, a line before the sign-in line it cannot read, or
-    a file that changed while read, is not linked. An empty value (``CLAUDE_CODE_OAUTH_TOKEN=``, ``''`` or ``""``)
-    is not a sign-in. An API key or Claude's own login files are not this line, so they are not linked either.
-    """
-    fd,before=_open_file(root/".env")
+def replacement_ready(root, installation):
+    """May a page offer to replace the saved sign-in? The quick checks ``_link_claude`` makes before its card: a sign-in line to replace (an empty one too), every line readable, no sign-in under way, and no
+    update in the way. The run checks Claude's own program too, and it, the writer and begin each check again."""
+    from ..installation import InstallationError, _check_maintenance
     try:
-        raw=os.read(fd,65537)
-        if _node(before)!=_node(os.fstat(fd)) or _node(before)!=_node((root/".env").lstat()): return False
-    finally: os.close(fd)
-    try: _environment_format(raw.decode("utf-8"))
-    except UnicodeError: return False
+        environment_ready(root)
+        return False  # nothing to replace: a first sign-in
     except SigninRefused as exc:
         if exc.code!="credential_already_present": return False
+    except OSError: return False
+    try:
+        environment_ready(root,replaces=True)
+        _check_maintenance(installation,native=True)
+        return not signin_running(root)
+    except (SigninRefused,InstallationError,AccessUnavailable,OSError): return False
+
+
+def saved_signin(root):
+    """Is a Claude sign-in saved in ``.env``? ``linked``, ``not_linked`` or ``unknown``. Never returns the value.
+
+    ``linked``: a sign-in line with a value. ``not_linked``: no file, no such line, or an empty value
+    (``CLAUDE_CODE_OAUTH_TOKEN=``, ``''`` or ``""``); an API key or Claude's own login files are not this line.
+    ``unknown``: there is a file, but it could not be read, is not a single-link regular file of this user with
+    mode 0600 and at most 64 KiB, changed while read, or has a line before the sign-in line that cannot be read.
+    """
+    try: fd,before=_open_file(root/".env")
+    except FileNotFoundError: return "not_linked"
+    except (SigninRefused,OSError): return "unknown"
+    try:
+        raw=os.read(fd,65537)
+        if _node(before)!=_node(os.fstat(fd)) or _node(before)!=_node((root/".env").lstat()): return "unknown"
+    except OSError: return "unknown"
+    finally: os.close(fd)
+    try: _environment_format(raw.decode("utf-8"))
+    except UnicodeError: return "unknown"
+    except SigninRefused as exc:
+        if exc.code!="credential_already_present": return "unknown"
         # The check stopped at the first sign-in line, which it read as well formed: that line decides.
         for line in _lines(raw.decode("utf-8")):
             match=re.fullmatch(r"(?:export )?CLAUDE_CODE_OAUTH_TOKEN=(.*)",line)
-            if match: return match[1] not in ("","''",'""')
-    return False
+            if match: return "linked" if match[1] not in ("","''",'""') else "not_linked"
+    return "not_linked"
+
+
+def environment_linked(root):
+    """Is a sign-in known to be saved? For a check that must refuse when it cannot tell."""
+    return saved_signin(root)=="linked"
 
 
 # One short question asked with a replacing sign-in before it is saved, in a folder of its own: no
