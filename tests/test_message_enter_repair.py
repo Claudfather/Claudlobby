@@ -131,6 +131,8 @@ def test_the_recipe_a_second_enter_only_for_the_same_match(active, monkeypatch, 
     out = _send(capsys, root, expected=0)
     assert box.enters == 2 and box.expects == [None, "chip#1"]
     # The receipt wait between the looks is the owner's 12 s, asked for after each press.
+    # The first look already waited for the receipt.
+    assert box.waits[0] == 10
     assert box.waits[1:] == [message_operations._REPAIR_RECHECK_S] * 2 == [12, 12]
     assert box.befores == ["empty", "empty"]
     assert out["data"]["delivery"] == "received"

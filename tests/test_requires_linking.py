@@ -431,6 +431,7 @@ class TestGrantUnion:
                     "Bash(claudlobby --json bot stop worker-1 --reason *)",
                     "Bash(claudlobby --json bot stop worker-1 --now)",
                     "Bash(claudlobby --json bot stop worker-1 --now --reason *)",
+                    "Bash(claudlobby --json bot stop worker-1 --cancel)",
                     "Bash(claudlobby --json bot restart worker-1 --ceiling *)",
                     "Bash(claudlobby --json bot restart worker-1 --fresh)",
                 }
@@ -908,6 +909,7 @@ def test_a_fleet_with_no_requires_composes_exactly_the_declared_grants(fleet_dir
         "Bash(claudlobby --json bot stop worker-1 --reason *)",
         "Bash(claudlobby --json bot stop worker-1 --now)",
         "Bash(claudlobby --json bot stop worker-1 --now --reason *)",
+        "Bash(claudlobby --json bot stop worker-1 --cancel)",
         "Bash(claudlobby --json bot restart worker-1 --ceiling *)",
         "Bash(claudlobby --json bot restart worker-1 --fresh)",
         "Bash(claudlobby --json bot session lead)",

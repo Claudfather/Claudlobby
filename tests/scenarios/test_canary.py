@@ -46,10 +46,11 @@ def result(cli, env, *args, expected_error=None):
         if isinstance(cause, str) and "declared launchd activity changed during inventory" in cause:
             raise ChangingInventory(cause)
     if expected_error:
-        status, code = expected_error
+        status, code, *said = expected_error
         assert run.returncode == status, (run.stdout, run.stderr)
         response = json.loads(run.stdout)
         assert response["ok"] is False and response["error"]["code"] == code
+        assert all(text in response["error"]["message"] for text in said), response["error"]
         return response["data"]
     assert run.returncode == 0, (run.stdout, run.stderr)
     response = json.loads(run.stdout)
@@ -216,10 +217,10 @@ def test_only_declared_tokenless_bot_is_exempt(tokenless_fleet):
     manager = fleet.exercise("servers")["servers"]["manager"]
     assert manager["pane"]
     assert fleet("event", "list", "--type", "bridge_down")["items"] == []
-    failure = fleet("bot", "start", "worker", expected_error=(6, "unavailable"))
+    failure = fleet("bot", "start", "worker", expected_error=(6, "unavailable", "worker has no Telegram token"))
     assert failure["native_outcome"] == "unknown"
     for bot, verdict in (("manager", "BRIDGE_SKIP — no token by design"),
-                         ("worker", "BRIDGE_MISSING no_token")):
+                         ("worker", "BRIDGE_MISSING no_token — escalated tmux-first; keepalive CANNOT heal")):
         wait_for_log(fleet, bot, "startup.log", lambda lines: any(verdict in line for line in lines), verdict)
     timeout, = fleet("event", "list", "--type", "rc_timeout")["items"]
     assert timeout["bot"] == "worker" and timeout["data"]["last_state"] == "no_token"

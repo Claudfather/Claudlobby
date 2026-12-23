@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from claudlobby import message_operations, operation_context, task_recheck
+from claudlobby import application_tasks, message_operations, operation_context, task_recheck
 from claudlobby.__main__ import main
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane import PLANE_SCHEMA_VERSION
@@ -23,6 +23,12 @@ from tests.test_releases import installed  # noqa: F401 — dependency of cold
 from tests.test_task_write_cli import _call, active  # noqa: F401 — shared private activated fixture
 from tests.test_task_state import (_assignment, _deadline_fact, _read, _task,  # noqa: F401 — reducer rows
                                    conn)
+
+
+@pytest.fixture(autouse=True)
+def no_receipt_to_wait_for(monkeypatch):
+    """No bot runs here to confirm anything, so a send only looks once."""
+    monkeypatch.setattr(application_tasks, "_RECEIPT_WAIT_S", 0)
 
 
 def _admit(capsys, root, title):
