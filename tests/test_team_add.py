@@ -378,6 +378,18 @@ def test_a_bot_at_its_limit_is_named_before_anything_stops(tmp_path, monkeypatch
     assert plan_team(_package(case), _file(case))["restart"] == FIRST
 
 
+def test_a_bot_somebody_stopped_is_not_among_those_that_restart(tmp_path, monkeypatch):
+    case = _in_use(tmp_path, monkeypatch)
+    folder = next(Path(unit["working_directory"]) for unit in _config(case)["units"]
+                  if unit["scope"] == "bot" and unit["bot"] == "engineer")
+    review = plan_team(_package(case), _file(case))["review"]
+    monkeypatch.setattr(team_add, "read_stop", lambda bot_dir: {"by": "operator"} if bot_dir == folder else None)
+    plan = _command(case, tmp_path, monkeypatch)
+    assert plan.data["restart"] == ["web-app/lead", "web-app/reviewer"]
+    assert "  web-app/engineer" not in plan.lines and "A bot that is stopped now stays stopped." in plan.lines
+    assert plan.data["review"] == review  # a stop after the plan doesn't undo it
+
+
 def test_a_bot_that_is_stopping_is_named_and_stays_stopping(tmp_path, monkeypatch):
     from claudlobby import stop_request
     from claudlobby.paths import tmux_socket_for_bot

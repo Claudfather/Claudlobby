@@ -42,12 +42,13 @@ def _command(case, tmp_path, monkeypatch, start=None, fleet="web-app", **changes
 
 
 def _team_edit(case, edit):
-    """The team's file changed by hand and made live by an ordinary update."""
+    """The team's file changed by hand and made live by an ordinary update. Returns the version that installed."""
     path = case.root / "local/web-app/fleet.yaml"
     document = yaml.safe_load(path.read_bytes())
     edit(document["fleet"])
     path.write_bytes(yaml.safe_dump(document, sort_keys=False).encode())
     assert case.update(case.add_target())["phase"] == "done"
+    return case.package(updater._head(case.installation))
 
 
 def test_the_command_shows_every_setting_then_starts_that_plan(tmp_path, monkeypatch):
@@ -86,7 +87,7 @@ def test_the_command_needs_the_team(tmp_path, monkeypatch):
     ("permissions", {"extra_flags": ["--dangerously-skip-permissions"]}),
     ("permissions", {"extra_flags": ["--permission-mode=bypassPermissions"]}),
     ("permissions", {"extra_flags": ["--settings other.json"]}),
-    ("permissions", {"extra_flags": ["--plugin-dir /somewhere"]}),
+    ("permissions", {"extra_flags": ["--plugin-dir plugins"]}),
     ("permissions", {"extra_flags": ["a first message"]}),
     ("permissions", {"model": "opus;touch"}), ("permissions", {"model": "$(touch)"}),
     ("permissions", {"hooks": {"SessionStart": [{"command": "true"}]}}),
@@ -109,8 +110,11 @@ def test_a_refused_bot_changes_nothing(tmp_path, monkeypatch, code, changes):
 def test_the_teams_own_defaults_count_for_the_new_bot(tmp_path, monkeypatch, defaults, said):
     """The bot's file says nothing of them."""
     case = _in_use(tmp_path, monkeypatch)
-    _team_edit(case, lambda team: team["defaults"].update(defaults))
-    assert said in _refused("permissions", bot_add.plan_bot, case.package(case.target), "web-app", _file())
+    earlier = case.package(case.target)
+    package = _team_edit(case, lambda team: team["defaults"].update(defaults))
+    assert said in _refused("permissions", bot_add.plan_bot, package, "web-app", _file())
+    # A command that began before that update finished says so in plain words.
+    assert "If an update just finished, try again" in _refused("busy", bot_add.plan_bot, earlier, "web-app", _file())
 
 
 def test_known_options_and_plain_values_pass():
@@ -160,7 +164,9 @@ def test_what_the_bot_may_do_is_checked_again_on_the_final_render(tmp_path, monk
     monkeypatch.setattr(bot_add, "_rendered_permissions", lambda *args: {**real(*args), "allow": ["Bash(*)"]})
     _refused("plan_changed", bot_add.start_bot, package, "web-app", content, review)
     # The refusal closed its own record: the last update is the one on record, and nothing waits.
-    assert _state(case) == before and read_update(case.installation) == record
+    after = read_update(case.installation)
+    after.pop("render_retirement")  # which files of its render went, noted before the addition began
+    assert _state(case) == before and after == record
     assert updater.apply_or_continue(case.installation)["dispatch"] == "nothing_pending"
 
 
