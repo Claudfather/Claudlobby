@@ -104,10 +104,13 @@ plane_presence_samples() {
     # long-lived process; zero heartbeats across every sweep while eight
     # siblings recorded). A stale claim means wedge-or-reuse and both want
     # one new emit; pileup stays bounded at ~one background proc per 120s.
+    local _eto="${KEEPALIVE_EMIT_TIMEOUT_S:-110}"
+    case "$_eto" in ''|*[!0-9]*) _eto=110 ;; esac
+    _eto=$((10#$_eto))
     local pidf="$BOT_DIR/data/.plane-presence.pid" prev
     prev="$(cat "$pidf" 2>/dev/null || true)"
     if [ -n "$prev" ] && kill -0 "$prev" 2>/dev/null \
-       && marker_age_within "$pidf" $(( ${KEEPALIVE_EMIT_TIMEOUT_S:-110} + 10 )); then
+       && marker_age_within "$pidf" $(( _eto + 10 )); then
         return 0
     fi
     local fleet_esc subj payload
@@ -145,7 +148,6 @@ plane_presence_samples() {
     # The staleness window derives from the SAME knob (+10s), keeping the
     # guard and the reaper coupled by construction rather than by twin
     # constants.
-    local _eto="${KEEPALIVE_EMIT_TIMEOUT_S:-110}"
     (
         printf '%s' '{"events":[{"event_type":"metric_sample","emitter":"keepalive","fleet":"'"$fleet_esc"'","payload":'"$payload"'}]}' \
             | PLANE_EMIT_COOLDOWN_STAGE=1 plane_emit_events keepalive >>"$LOG" 2>&1 &   # #1657: fire-and-forget

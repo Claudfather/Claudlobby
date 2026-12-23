@@ -4190,6 +4190,8 @@ _pane_send_verified_locked() {
     fi
     local tick=0 pane repair=1
     local ticks="${PANE_SEND_VERIFY_TICKS:-$_PANE_SEND_VERIFY_TICKS_DEFAULT}"
+    case "$ticks" in ''|*[!0-9]*) ticks=$_PANE_SEND_VERIFY_TICKS_DEFAULT ;; esac
+    ticks=$((10#$ticks))
     # A zero budget means "do not verify", not "skip straight to the blind
     # resend": it turns off every automatic repair, the retry Enters below and
     # the pre-draw resend in the wait alike. Without this the knob would invert,

@@ -712,6 +712,8 @@ done < "$TMP/declared"
 # than applied silently, and it is overridable. On a 21-bot host the two gates
 # together land at boot+120s, matching the operating rule.
 FIRST_TURN_ALLOWANCE_S="${SELFSTART_FIRST_TURN_ALLOWANCE_S:-60}"
+case "$FIRST_TURN_ALLOWANCE_S" in ''|*[!0-9]*) FIRST_TURN_ALLOWANCE_S=60 ;; esac
+FIRST_TURN_ALLOWANCE_S=$((10#$FIRST_TURN_ALLOWANCE_S))
 MAX_RUNG=0
 if [ -s "$TMP/rungs" ]; then
     MAX_RUNG="$(sort -n "$TMP/rungs" | tail -1)"

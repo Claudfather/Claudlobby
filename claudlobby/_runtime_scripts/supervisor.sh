@@ -688,6 +688,7 @@ svc_stop_look() (
     # whose mark is in the future, waits for nothing.
     settle="${COMPACT_TURN_SETTLE_S:-10}"
     case "$settle" in ''|*[!0-9]*) settle=10 ;; esac
+    settle=$((10#$settle))
     ended=$(stat_mtime "$bot_dir/data/.turn-ended" 2>/dev/null) || ended=0
     wait=$(( ended + settle - $(date +%s) ))
     if [ "$wait" -gt 0 ] && [ "$wait" -le "$settle" ] && [ ! -e "$bot_dir/data/.turn-open" ]; then

@@ -125,6 +125,7 @@ esac
 unset FLEET_NAME CLAUDLOBBY_FLEET
 BOUND_S="${BOOT_CAPTURE_BOUND_S:-900}"
 case "$BOUND_S" in ""|*[!0-9]*) BOUND_S=900 ;; esac
+BOUND_S=$((10#$BOUND_S))
 
 NOW="$(date +%s)"
 BOOT_EPOCH="$(resolve_boot_epoch)"

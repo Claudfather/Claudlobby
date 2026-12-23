@@ -26,7 +26,7 @@ from tests.test_fleet_pulse_events_plane import (
 from tests.plane_fixtures import ro
 
 
-def _held(bot_dir, *, first: int, reset: int, text: str, tool_call: int):
+def _held(bot_dir, *, first: int, reset: int | str, text: str, tool_call: int):
     (bot_dir / "data" / ".limit").write_text(
         f"{first} {reset} limit -\nsession limit\n{text}\n"
     )
@@ -121,6 +121,41 @@ def test_a_leading_zero_in_a_wait_after_the_reset_is_read_in_base_10(
             text="10:50pm (America/New_York)",
             tool_call=now - 7200,
         )
+    libdir = _pulse_lib(tmp_path, tmp_path / "pages")
+    r = _pulse(root, libdir, scratch_plane_env=scratch_plane_env)
+    assert r.returncode == 0, r.stderr
+    deadline = time.monotonic() + 30
+    paged = []
+    while time.monotonic() < deadline and "w2" not in paged:
+        paged = [
+            alias.rsplit("/", 1)[-1] for alias, _d in _events(root, "usage_limit_held")
+        ]
+        time.sleep(0.25)
+    assert paged == (["w1", "w2"] if w1_pages else ["w2"])
+
+
+@needs_tmux
+@pytest.mark.parametrize(
+    "value,held_for,w1_pages", [("0120", 90, False), ("090", 100, True)]
+)
+def test_a_leading_zero_in_the_stuck_threshold_is_read_in_base_10_for_a_limit_with_no_reset(
+    tmp_path, value, held_for, w1_pages, *, scratch_plane_env
+):
+    """With no readable reset, w1 is due this long after the limit was first seen. w2 is long
+    past its reset and is judged after w1, so its page shows the sweep got there."""
+    root, paths = _two_dead_bots(tmp_path)
+    now = int(time.time())
+    w1 = paths.runtime_bots / "w1"
+    with (w1 / "bot.conf").open("a") as conf:
+        conf.write(f"OBSERVABILITY_ACTIVITY_STUCK_THRESHOLD={value}\n")
+    _held(w1, first=now - held_for, reset="-", text="-", tool_call=now - 7200)
+    _held(
+        paths.runtime_bots / "w2",
+        first=now - 3600,
+        reset=now - 1200,
+        text="10:50pm (America/New_York)",
+        tool_call=now - 7200,
+    )
     libdir = _pulse_lib(tmp_path, tmp_path / "pages")
     r = _pulse(root, libdir, scratch_plane_env=scratch_plane_env)
     assert r.returncode == 0, r.stderr

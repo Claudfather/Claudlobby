@@ -82,6 +82,9 @@ not_ready() {
 # The env overrides are a harness and test seam: the timer's env is closed.
 RETRY_WINDOW_S="${BRIEFING_RETRY_WINDOW_S:-1800}"
 RETRY_POLL_S="${BRIEFING_RETRY_POLL_S:-60}"
+case "$RETRY_WINDOW_S" in ''|*[!0-9]*) RETRY_WINDOW_S=1800 ;; esac
+case "$RETRY_POLL_S" in ''|*[!0-9]*) RETRY_POLL_S=60 ;; esac
+RETRY_WINDOW_S=$((10#$RETRY_WINDOW_S)) RETRY_POLL_S=$((10#$RETRY_POLL_S))
 not_ready
 if [ -n "$REASON" ]; then
     echo "$TS DEFER $BOT/$SLOT — $REASON; retrying for up to ${RETRY_WINDOW_S}s" >> "$LOG"
