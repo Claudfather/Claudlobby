@@ -49,9 +49,11 @@ simply resolves. What replaces it is strictly worse and previously unreportable:
 BLANKING, an empty assignment at a more specific tier beating a real value
 upstream.
 
-NO VALUE IS EVER EMITTED. Presence, emptiness and tier are facts about a
+NO VALUE IS EVER EMITTED here. Presence, emptiness and tier are facts about a
 credential; the credential itself is not, and this output goes into PR bodies
-and chat.
+and chat. One door shows more: ``connector keys`` prints a key's last four
+characters (``shown_ending``), to a person's own terminal only, so they can tell
+one key from another. A pipe, a file, ``--json`` and a bot get "set".
 """
 
 from __future__ import annotations
@@ -241,6 +243,12 @@ def declared_and_resolved(fleet, paths, *, resolve=None) -> dict[str, tuple[list
 
     with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
         return dict(zip(names, pool.map(read, names)))
+
+
+def shown_ending(value: str) -> str:
+    """What a person's own terminal shows of a key, and nothing else may: its last
+    four characters, or "set" for a value under 12, of which four say too much."""
+    return f"ending in {value[-4:]}" if len(value) >= 12 else "set"
 
 
 def unset(res) -> str | None:

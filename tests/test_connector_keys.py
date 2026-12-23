@@ -1,0 +1,482 @@
+"""`connector keys set NAME` from start to end (#3401): asked for, tested, summed up, saved on a yes,
+recorded, and the bots that use it offered a restart.
+
+The level files, their resolver and the Plane are real, and the provider is a local fake
+(``tests/fixtures/key_crew.py``). What a person sees, what the files hold and what the Plane keeps are
+the contract. Every key is made up.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import termios
+import time
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from claudlobby import connector_changes, key_problems
+from claudlobby.commands import connector_keys
+from claudlobby.commands.operator_context import require_operator_context
+from claudlobby.dotenv import key_line, read
+from claudlobby.key_checks import FleetCheck, KeyResult
+from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
+from claudlobby.plane.retention import PRUNABLE_SYSTEM_EVENTS
+from tests.conftest import constructed_env
+from tests.fixtures.fake_provider import decl, fake  # noqa: F401 - a fixture
+from tests.fixtures.key_crew import FLEET, KEY, NEW_KEY, OLD_KEY, Crew, scripted
+from tests.plane_fixtures import plane_root, ro
+
+REPO = Path(__file__).resolve().parents[1]
+BEFORE = f"# keys\nOTHER=kept  # a comment\n{key_line(KEY, OLD_KEY)}\nLAST=1\n"
+
+
+@pytest.fixture
+def crew(tmp_path, fake, monkeypatch):  # noqa: F811
+    for name in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE"):
+        monkeypatch.delenv(name, raising=False)
+    plane_root(tmp_path, initialize=True)
+    made = Crew(tmp_path, fake.base, monkeypatch.setattr, monkeypatch.setenv)
+    made.level.write_text(BEFORE)
+    for name in ("writer", "tester"):
+        made.started(name, seconds_ago=3600)
+    fake.on("GET", "/linear/viewer", fn=lambda req: (
+        (200, {}, {"ok": True}) if req.headers["authorization"] in (NEW_KEY, OLD_KEY) else (401, {}, {"error": "no"})))
+    return made
+
+
+@pytest.fixture
+def set_key(crew, monkeypatch, capsys):
+    """Run the command with a script of answers: its status, its output and what the terminal showed."""
+    from claudlobby.__main__ import main
+
+    def run(*answers, words=(KEY,), as_json=False):
+        shown: list[str] = []
+        monkeypatch.setattr(connector_keys, "open_terminal", lambda: scripted(answers, shown))
+        status = main(["--root", str(crew.root), "--fleet", FLEET, "connector", "keys", "set", *words,
+                       *(["--json"] if as_json else [])])
+        out = capsys.readouterr()
+        return status, out.out + out.err, "\n".join(shown)
+    return run
+
+
+def _events(crew, *names) -> list[tuple[str, dict]]:
+    with ro(crew.root) as conn:
+        rows = conn.execute("SELECT event, detail FROM events WHERE kind = 'system' ORDER BY ingest_seq").fetchall()
+    return [(event, json.loads(detail)["data"]) for event, detail in rows if event in names]
+
+
+def _samples(crew) -> int:
+    with ro(crew.root) as conn:
+        return conn.execute("SELECT count(*) FROM metric_samples").fetchone()[0]
+
+
+def _problem(crew, key=KEY, bots=("writer", "tester")) -> None:
+    """An open problem, as an hourly run leaves it."""
+    rows = [KeyResult(name, key, "linear", "fleet", "rejected", "HTTP 401") for name in bots]
+    context = SimpleNamespace(fleet=crew.fleet, paths=crew.paths)
+    key_problems.report(context, FleetCheck(tuple(rows), None, 1, 0.1))
+    crew.told.clear()
+
+
+# --- start to end ------------------------------------------------------------
+
+
+def test_a_key_is_replaced_and_one_of_its_two_bots_restarted(crew, set_key, fake):  # noqa: F811
+    _problem(crew)
+    status, out, shown = set_key(NEW_KEY, "yes", "writer")
+    assert status == 0
+    # The one line changed, and nothing else in the file.
+    assert crew.level.read_text() == BEFORE.replace(OLD_KEY, NEW_KEY)
+    # The yes came after the provider's answer and the bots that need a restart, and no bot without the key.
+    summary = shown[:shown.index("Save it?")]
+    assert "works" in summary and "writer" in summary and "tester" in summary and "lead" not in summary
+    assert crew.restarts == ["writer"]
+    # The end names the bot that runs the new key, and the other with the command that restarts it.
+    of = {line.split()[0]: line for line in out.splitlines() if line.startswith("  ")}
+    assert "new key" in of["writer"] and "bot restart" not in of["writer"]
+    assert "old key" in of["tester"] and of["tester"].endswith("claudlobby --fleet crew bot restart tester")
+    assert "Keep the old key valid" in out and "tester" in out.splitlines()[-1]
+    # One request in all: both bots' test, asked once, before the save, and nothing asked again after it.
+    assert fake.count("/linear/viewer") == 1
+    assert _events(crew, "key_changed") == [
+        ("key_changed", {"key": KEY, "level": "fleet", "action": "set", "by": "terminal"})]
+    # The test's answer ended the problem, and the bots that paused were told what they still run with.
+    assert _events(crew, "key_problem_recovered")[0][1]["problem"] == f"{KEY}@fleet"
+    assert {name for name, _ in crew.told} == {"key_problem_recovered", "writer", "tester"}
+    assert all("restarted" in text for name, text in crew.told if name in ("writer", "tester"))
+
+
+def test_when_every_bot_restarted_the_old_key_can_go(set_key, crew):
+    status, out, _shown = set_key(NEW_KEY, "yes", "yes")
+    assert status == 0 and crew.restarts == ["tester", "writer"]
+    assert "No bot of crew runs with the old key any more" in out and "bot restart" not in out
+
+
+@pytest.mark.parametrize("answer", ["", "no", "n", "maybe"])
+def test_anything_but_yes_changes_nothing(crew, set_key, answer):
+    _problem(crew)
+    samples = _samples(crew)
+    status, out, _shown = set_key(NEW_KEY, answer)
+    assert status == 0 and "Nothing was changed" in out
+    assert crew.level.read_text() == BEFORE
+    assert not _events(crew, "key_changed", "key_problem_recovered") and _samples(crew) == samples
+    assert crew.restarts == [] and crew.told == []
+
+
+def test_nothing_typed_changes_nothing_and_asks_the_provider_nothing(crew, set_key, fake):  # noqa: F811
+    status, _out, _shown = set_key("")
+    assert status == 0 and crew.level.read_text() == BEFORE and fake.seen == []
+
+
+def test_the_value_already_saved_is_not_a_change(crew, set_key):
+    status, out, _shown = set_key(OLD_KEY)
+    assert status == 0 and "already saved" in out
+    assert crew.level.read_text() == BEFORE and not _events(crew, "key_changed") and crew.restarts == []
+
+
+def test_a_first_key_makes_the_file_and_leaves_no_old_key_to_speak_of(crew, set_key):
+    crew.level.unlink()
+    status, out, _shown = set_key(NEW_KEY, "yes", "")
+    assert status == 0 and read(crew.level) == {KEY: NEW_KEY}
+    assert "old key" not in out and out.count("bot restart") == 2
+
+
+# --- what the provider says --------------------------------------------------
+
+
+def test_a_refused_key_can_be_saved_and_the_old_one_is_still_wanted(crew, set_key):
+    status, out, shown = set_key("lin-made-up-refused", "yes", "yes")
+    assert status == 0 and read(crew.level)[KEY] == "lin-made-up-refused"
+    assert "the provider refuses it" in shown and "HTTP 401" in shown
+    assert [data["key"] for _event, data in _events(crew, "key_problem_opened")] == [KEY]
+    assert "Keep the old key valid" in out and "delete" not in out
+
+
+def test_no_answer_is_not_told_as_a_refusal(crew, set_key, fake):  # noqa: F811
+    fake.on("GET", "/linear/viewer", 503, "down")
+    status, out, shown = set_key(NEW_KEY, "yes", "yes")
+    assert status == 0 and read(crew.level)[KEY] == NEW_KEY
+    assert "no answer" in shown and "refuses" not in shown
+    assert not _events(crew, "key_problem_opened") and "delete" not in out
+
+
+def test_a_test_that_breaks_stops_nothing(crew, set_key, monkeypatch):
+    from claudlobby.key_checks import FleetPlan
+
+    def broken(self):
+        raise RuntimeError(NEW_KEY)
+
+    monkeypatch.setattr(FleetPlan, "run", broken)
+    status, out, shown = set_key(NEW_KEY, "yes", "")
+    assert status == 0 and read(crew.level)[KEY] == NEW_KEY
+    assert "RuntimeError" in shown and NEW_KEY not in out + shown
+
+
+def test_a_value_the_key_is_tested_with_is_tested_through_that_key(crew, set_key, fake):  # noqa: F811
+    """A project's number is no key, but the key's check reads it: the test runs with the new number,
+    and no other key's provider is asked anything."""
+    crew.needs["writer"] = [decl("TOKEN", "integration/example"), decl("PROJECT", "integration/example", secret=False)]
+    crew.level.write_text(f"export TOKEN='made-up-token-1234'\nexport PROJECT='1'\n{key_line(KEY, OLD_KEY)}\n")
+    fake.on("GET", "/example/projects/1", 404, {"error": "none"})
+    fake.on("GET", "/example/projects/2", 200, {"ok": True})
+    status, _out, shown = set_key("2", "yes", "", words=("PROJECT",))
+    assert status == 0 and "TOKEN" in shown and "works" in shown and read(crew.level)["PROJECT"] == "2"
+    assert [seen.path for seen in fake.seen] == ["/example/projects/2"]
+
+
+# --- levels ------------------------------------------------------------------
+
+
+def test_a_bot_with_its_own_value_is_named_and_not_restarted_or_tested(crew, set_key, fake):  # noqa: F811
+    own = crew.paths.bot_runtime("tester") / ".env"
+    own.write_text(key_line(KEY, OLD_KEY) + "\n")
+    status, out, shown = set_key(NEW_KEY, "yes", "yes")
+    assert status == 0 and crew.restarts == ["writer"]
+    assert re.search(r"Unchanged +tester", shown)
+    assert {seen.headers["authorization"] for seen in fake.seen} == {NEW_KEY}
+    # Its own value is the one being replaced, so the old key is still in use.
+    assert "Keep the old key valid" in out.splitlines()[-1] and "tester" in out.splitlines()[-1]
+    own.write_text(key_line(KEY, "lin-made-up-third-key") + "\n")
+    crew.level.write_text(BEFORE)
+    assert "No bot of crew runs with the old key" in set_key(NEW_KEY, "yes", "yes")[1]
+
+
+def test_a_value_of_the_whole_computer_is_said_to_be_hidden(crew, set_key):
+    (crew.home / ".env").write_text(key_line(KEY, OLD_KEY) + "\n")
+    crew.level.write_text("")
+    shown = set_key(NEW_KEY, "")[2]
+    assert re.search(r"Hides .*host level", shown)
+
+
+def test_a_line_that_would_keep_the_bots_on_another_levels_key_is_named_first(crew, set_key):
+    crew.level.write_text(f"# one\nOTHER=<your-token>\n{key_line(KEY, OLD_KEY)}\n")
+    # With no other level's value, the bots do get the key, so nothing stops it (tests/test_env_writer.py).
+    assert set_key(NEW_KEY, "yes", "")[0] == 0
+    (crew.home / ".env").write_text(key_line(KEY, "lin-made-up-host-key") + "\n")
+    before = crew.level.read_text()
+    status, out, shown = set_key()  # refused before a value is asked for
+    assert status == 4 and f"line 2 of {crew.level}" in out and "your-token" not in out + shown
+    assert crew.level.read_text() == before
+    # An empty one there would leave the bots with no key at all.
+    (crew.home / ".env").write_text(f"{KEY}=\n")
+    assert set_key()[0] == 4 and crew.level.read_text() == before
+    # Its own line is the one replaced, so it is in nobody's way.
+    crew.level.write_text(f"{KEY}=<your-token>\n")
+    assert set_key(NEW_KEY, "yes", "")[0] == 0 and read(crew.level) == {KEY: NEW_KEY}
+
+
+def test_a_linked_file_is_refused_before_a_value_is_asked_for(crew, set_key, tmp_path):
+    real = tmp_path / "elsewhere.env"
+    crew.level.rename(real)
+    crew.level.symlink_to(real)
+    status, out, shown = set_key()
+    assert status == 4 and "symlink" in out and shown == "" and real.read_text() == BEFORE
+
+
+# --- after the save ----------------------------------------------------------
+
+
+def test_a_plane_that_is_down_does_not_stop_or_hide_the_save(tmp_path, fake, crew, set_key):  # noqa: F811
+    (crew.root / "state/plane").rename(tmp_path / "plane-away")
+    (crew.root / "state/plane").write_text("not a folder")
+    status, out, _shown = set_key(NEW_KEY, "yes", "writer")
+    assert status == 0 and read(crew.level)[KEY] == NEW_KEY and crew.restarts == ["writer"]
+    assert out.startswith(f"{KEY} is saved") and out.count("was not recorded") == 2
+    assert "host credentials check" in out  # what to do about it
+
+
+def test_a_change_the_plane_takes_later_is_said_to_wait(crew, set_key, monkeypatch):
+    from claudlobby.plane import emit_api
+
+    monkeypatch.setattr(emit_api, "emit_batch", lambda root, raws, **_k: [
+        emit_api.EmitOutcome("e", "spooled") for _raw in raws])
+    status, out, _shown = set_key(NEW_KEY, "yes", "")
+    assert status == 0 and "waits until the Plane can take it" in out
+
+
+def test_a_restart_that_fails_stops_neither_the_next_one_nor_the_word_that_it_is_saved(crew, set_key):
+    from claudlobby.bot_operations import BotLifecycleError
+
+    crew.refuses["tester"] = BotLifecycleError("bot is de-enrolled; use bot start")
+    status, out, _shown = set_key(NEW_KEY, "yes", "yes")
+    assert status == 0 and crew.restarts == ["tester", "writer"]
+    assert out.startswith(f"{KEY} is saved") and "de-enrolled; use bot start" in out
+    assert "bot restart tester" in out and "bot restart writer" not in out
+
+
+def test_a_save_that_fails_says_that_nothing_was_saved(crew, set_key, monkeypatch):
+    def full(*_args, **kwargs):
+        if not kwargs.get("check_only"):
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr("claudlobby.dotenv.set_key", full)
+    status, out, _shown = set_key(NEW_KEY, "yes")
+    assert status == 6 and "not saved" in out and "No space left" in out
+    assert crew.level.read_text() == BEFORE and not _events(crew, "key_changed") and crew.restarts == []
+
+
+def test_ctrl_c_while_the_provider_is_asked_changes_nothing(crew, set_key, monkeypatch):
+    from claudlobby.key_checks import FleetPlan
+
+    def interrupted(self):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(FleetPlan, "run", interrupted)
+    status, out, _shown = set_key(NEW_KEY)
+    assert status == 4 and "nothing was changed" in out and crew.level.read_text() == BEFORE
+
+
+def test_ctrl_c_just_after_the_file_was_replaced_does_not_say_nothing_changed(crew, set_key, monkeypatch):
+    from claudlobby import dotenv
+
+    save = dotenv.set_key
+
+    def interrupted_after(*args, **kwargs):
+        save(*args, **kwargs)
+        if not kwargs.get("check_only"):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(dotenv, "set_key", interrupted_after)
+    status, out, _shown = set_key(NEW_KEY, "yes", "")
+    assert status == 0 and out.startswith(f"{KEY} is saved") and _events(crew, "key_changed")
+
+
+def test_ctrl_c_during_a_restart_still_ends_with_where_each_bot_stands(crew, set_key):
+    crew.refuses["tester"] = KeyboardInterrupt()
+    status, out, _shown = set_key(NEW_KEY, "yes", "yes")
+    assert status == 0 and crew.restarts == ["tester"] and out.startswith(f"{KEY} is saved")
+    assert "bot restart tester" in out and "bot restart writer" in out
+
+
+def test_a_bot_that_is_not_running_is_not_offered_a_restart(crew, set_key):
+    crew.sessions["tester"] = "absent"
+    status, out, shown = set_key(NEW_KEY, "yes", "yes")
+    assert status == 0 and crew.restarts == ["writer"] and "Restart writer now?" in shown
+    assert "tester is not running" in out and "No bot of crew runs with the old key" in out
+
+
+def test_a_bot_that_started_while_the_question_stood_open_is_not_called_stopped(crew, set_key, monkeypatch):
+    """It started with the key as it was then, so it is offered a restart like any other."""
+    seen = [{"writer": "ready", "tester": "absent"}, {"writer": "ready", "tester": "ready"}]
+    monkeypatch.setattr("claudlobby.connector_changes._sessions", lambda *_a: seen.pop(0))
+    _status, out, shown = set_key(NEW_KEY, "yes", "writer")
+    assert "tester reads it when started" in shown and "Restart tester and writer now?" in shown
+    assert "tester runs with the old key" in out and "delete" not in out
+
+
+def test_an_answer_that_names_no_bot_offered_restarts_none_and_is_asked_again(crew, set_key):
+    status, _out, shown = set_key(NEW_KEY, "yes", "lead", "tester writer")
+    assert status == 0 and crew.restarts == ["tester", "writer"] and shown.count("Restart tester and writer now?") == 2
+
+
+# --- who, and what may be typed ----------------------------------------------
+
+
+@pytest.mark.parametrize("words", [(KEY, NEW_KEY), (f"{KEY}={NEW_KEY}",), (NEW_KEY,), ("AKIA0MADEUPKEY00",), (KEY, "--" + NEW_KEY)])
+@pytest.mark.parametrize("as_json", [False, True])
+def test_a_value_on_the_command_line_is_refused_and_not_repeated(crew, set_key, words, as_json, capsys):
+    try:
+        status, out, shown = set_key(words=words, as_json=as_json)
+    except SystemExit as usage:  # argparse's own refusal of an option
+        captured = capsys.readouterr()
+        status, out, shown = usage.code, captured.out + captured.err, ""
+    assert status in (2, 3) and shown == "" and crew.level.read_text() == BEFORE
+    assert not any(word.removeprefix(KEY).strip("=-") in out for word in words if word != KEY)
+
+
+def test_a_name_no_bot_reads_is_refused_with_the_names_they_do(crew, set_key):
+    status, out, shown = set_key(words=("LINEAR_API_KEYS_",))
+    assert status == 3 and "LINEAR_API_KEYS_" not in out and KEY in out and shown == ""
+
+
+def test_a_value_no_line_can_hold_is_refused_without_it(crew, set_key):
+    status, out, shown = set_key("lin-made-up'quote")
+    assert status == 2 and "single quote" in out and "made-up" not in out + shown and crew.level.read_text() == BEFORE
+
+
+def test_a_bot_is_refused_before_anything_is_read(crew, set_key, monkeypatch):
+    monkeypatch.setattr("claudlobby.commands.operator_context.require_operator_context", require_operator_context)
+    monkeypatch.setenv("BOT_ID", "writer")
+    status, _out, shown = set_key()
+    assert status == 4 and shown == ""
+
+
+def test_without_a_terminal_it_says_so_and_changes_nothing(crew, capsys):
+    from claudlobby.__main__ import main
+
+    assert main(["--root", str(crew.root), "--fleet", FLEET, "connector", "keys", "set", KEY]) == 2
+    assert "terminal" in capsys.readouterr().err and crew.level.read_text() == BEFORE
+
+
+# --- the value, nowhere ------------------------------------------------------
+
+
+def test_only_the_terminal_shows_the_last_four_characters(crew, set_key):
+    status, out, shown = set_key(NEW_KEY, "yes", "", as_json=True)
+    result = json.loads(out)
+    assert status == 0 and result["ok"] and result["data"]["saved"]
+    assert [row["runs_with"] for row in result["data"]["bots"]] == ["restart", "restart"]
+    assert NEW_KEY[-4:] in shown and NEW_KEY not in shown and NEW_KEY[-4:] not in out
+    crew.level.write_text(BEFORE)
+    assert "7q9z" not in set_key("short7q9z", "")[2]
+
+
+def test_the_key_is_nowhere_but_in_its_file(tmp_path, crew, fake):  # noqa: F811
+    """The command in a process and a terminal of its own, with every process listed while its provider
+    is being asked: the key is in no terminal output, process, record, log or other file."""
+    key, listed = f"lin-made-up-{uuid4().hex}", []  # its own, so no other process here can hold it
+
+    def viewer(req):
+        found = subprocess.run(["ps", "-Awwo", "pid,command"], capture_output=True, text=True, timeout=60)
+        listed.append(found.stdout)
+        return 200, {}, {"echo": req.headers["authorization"]}
+
+    fake.on("GET", "/linear/viewer", fn=viewer)
+    _problem(crew)
+    status, shown = _in_a_terminal(tmp_path, fake.base, KEY, [
+        ("not shown as you type: ", key), ("to change nothing: ", "yes"), ("leave them running: ", "writer")])
+    assert status == 0, shown
+    assert read(crew.level)[KEY] == key and f"ending in {key[-4:]}" in shown
+    assert json.loads((tmp_path / "crew.json").read_text())["restarts"] == ["writer"]
+    assert len(listed) == 1 and "connector keys set" in listed[0]
+    assert key not in shown
+    assert [line.split()[0] for line in listed[0].splitlines() if key in line] == []
+    holds = [path for path in tmp_path.rglob("*") if path.is_file() and key.encode() in path.read_bytes()]
+    assert holds == [crew.level]
+
+
+def _in_a_terminal(folder: Path, base: str, name: str, script: list[tuple[str, str]]) -> tuple[int, str]:
+    """Run `connector keys set NAME` on a new terminal, typing each answer when its prompt ends."""
+    import fcntl
+
+    mine, its = os.openpty()
+    child = subprocess.Popen(
+        [sys.executable, "-m", "tests.fixtures.key_crew", str(folder), base, "connector", "keys", "set", name],
+        stdin=its, stdout=its, stderr=its, cwd=REPO, start_new_session=True,
+        preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0), env=constructed_env())
+    os.close(its)
+    shown = b""
+    try:
+        for prompt, answer in [*script, (None, None)]:
+            waited = shown.count(prompt.encode()) if prompt else 0
+            while prompt is None or shown.count(prompt.encode()) == waited:
+                try:
+                    more = os.read(mine, 4096)
+                except OSError:  # Linux's word for a terminal whose program is gone
+                    more = b""
+                if not more:
+                    break
+                shown += more
+            if prompt is not None:
+                time.sleep(0.2)  # getpass flushes what was typed before it turned the echo off
+                os.write(mine, answer.encode() + b"\n")
+        return child.wait(timeout=60), shown.decode(errors="replace").replace("\r\n", "\n")
+    finally:
+        child.kill()
+        child.wait()
+        os.close(mine)
+
+
+def test_the_change_is_kept_for_good():
+    assert "key_changed" in SYSTEM_EVENT_SEVERITY and "key_changed" not in PRUNABLE_SYSTEM_EVENTS
+
+
+# --- old key or new key ------------------------------------------------------
+
+
+@pytest.mark.parametrize("spawned, prepared, changed, says", [
+    (100, 90, 5000, "restart"),               # began long before the change
+    (5000, 4990, 100, "current"),             # and long after
+    (5000, 4990, 4995, "restart_to_be_sure"),  # between its two files: its shell may have read either
+    (5000, 4990, 4980, "current"),            # just before its shell was started
+    (5000, 4990, 5030, "restart_to_be_sure"),  # within a minute after
+    (5000, 5100, 4980, "restart_to_be_sure"),  # a later start that never got to its session
+    (5000, None, 4980, "restart_to_be_sure"),
+    (None, 4990, 100, "restart_to_be_sure"),   # no session start to read
+    (5000, 4990, None, "restart_to_be_sure"),  # no time for the change
+    (9500, 9490, 100, "restart_to_be_sure"),   # a start still to come: the clock went back
+    (5000, 4990, 9500, "restart_to_be_sure"),
+])
+def test_what_a_session_has_of_a_changed_key(tmp_path, spawned, prepared, changed, says):
+    (tmp_path / "data").mkdir()
+    for path, at in ((tmp_path / "data/.spawn", spawned), (tmp_path / ".tmux-env", prepared)):
+        if at is not None:
+            path.write_text("")
+            os.utime(path, (at, at))
+    assert connector_changes.session_has(tmp_path, changed, now=9000) == says
+
+
+def test_a_start_writes_its_two_files_on_either_side_of_the_session():
+    """What ``session_has`` reads into them, held against the script that writes them."""
+    text = (REPO / "claudlobby/_runtime_scripts/start-bot.sh").read_text()
+    prepared = text.rindex('>> "$BOT_ENV_FILE"')
+    session = text.index('\nbot_session_spawn "$TMUX_SOCKET"')
+    assert prepared < session < text.index('>"$BOT_DIR/data/.spawn"')
+    assert text.count('BOT_ENV_FILE="$BOT_DIR/.tmux-env"') == 1
