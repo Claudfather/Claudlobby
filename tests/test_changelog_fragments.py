@@ -593,7 +593,8 @@ def test_the_workflow_runs_mains_checker_read_only_with_a_timeout():
     (_, job), = workflow["jobs"].items()
     assert job["name"] == "Changelog fragment"
     assert 0 < job["timeout-minutes"] <= 10
-    assert job["concurrency"]["cancel-in-progress"] is True
+    # A newer check waits for the one going; a cancelled one would leave a red mark.
+    assert job["concurrency"]["queue"] == "max" and "cancel-in-progress" not in job["concurrency"]
     checkout = next(s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/checkout"))
     assert checkout["with"]["fetch-depth"] == 0
     script = "\n".join(s.get("run", "") for s in job["steps"])
