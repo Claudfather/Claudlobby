@@ -820,6 +820,7 @@ def test_only_the_full_suite_lanes_run_tests_in_parallel_under_a_short_base():
     for lane, workers in ((MACOS_SHARDS, "3"), (UBUNTU_SHARDS, "4")):
         run = _run_argvs(_shard_step(lane)["run"])[1]
         assert run[run.index("-n") + 1] == workers, run
+        assert "--maxschedchunk=1" in run, run  # no worker ends with a block of slow tests
         assert "/tmp/pt." in run[run.index("--basetemp") + 1], run
         assert "--store-durations" not in run, run
     whole, = _pytest_argvs(PYTEST)
