@@ -6,7 +6,8 @@ answered, and saves the key for the whole team when you type `yes`. A key that f
 be saved.
 
 After that it looks at the key each running bot really has, offers to restart those without the new one,
-and restarts only those you name. It ends with what each bot runs with. It says that you can delete the old
+and restarts only those you name. It says first that a restart stops what a bot is doing, and that the bot goes on in
+the same conversation. It ends with what each bot runs with. It says that you can delete the old
 key at its provider only when no bot that uses it still has it, under a name it uses, and no file they start
 from has it. Otherwise it says to keep the old key, and names each bot that is a reason to, and each file with the
 number of the line. A bot that has the old key and does not use it is named too, but keeps nothing back. Run the command again with the same

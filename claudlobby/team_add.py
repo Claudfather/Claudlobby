@@ -163,11 +163,19 @@ def _ready(package, current, *, live):
     return None if settings is None else _digest(settings)
 
 
+def _recording_on(paths, team, what):
+    """The updater records an added ``what`` (team or bot) before it starts. A setting that stops that is
+    named here, before anything begins."""
+    from .plane.registry_emit import activation_scan_refusal
+    refusal = activation_scan_refusal(paths, team, adding=what)
+    if refusal is not None:
+        raise TeamAddRefused("recording_off", f"{refusal}.")
+
+
 def _review(package, content, *, live=True):
     """The plan and what its ``review`` binds. A start leaves ``live`` to ``start_addition``, which
     checks it under the update lock."""
     from . import claudron_compat
-    from .plane.registry_emit import activation_scan_refusal
     from .validator import validate
 
     root = package.installation.data_root
@@ -185,8 +193,7 @@ def _review(package, content, *, live=True):
         raise TeamAddRefused("team_file", "The team file could not be checked.") from exc
     if report.has_errors:
         raise TeamAddRefused("team_file", "The team file is not valid: " + "; ".join(map(str, report.errors)))
-    if activation_scan_refusal(paths, team) is not None:
-        raise TeamAddRefused("recording_off", "Recording is switched off for this team, and a new team needs it.")
+    _recording_on(paths, team, "team")
     settings = _ready(package, current, live=live)
     plan = {"team": name, "lead": team.manager, "mission": team.mission, "path": str(path),
             "bots": [{"name": bot, "expertise": list(item.expertise), "voice": item.voice, "model": item.model}
