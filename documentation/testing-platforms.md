@@ -5,7 +5,7 @@ The default suite runs on three GitHub-hosted platforms: Ubuntu with Python
 `supported (ubuntu-latest, py3.10)`, where a change to documents alone runs only [their tests](test-suite.md); macOS with Python 3.11 on PRs with the
 `macos-on-draft` label and in release runs, of which the nightly is one,
 as `supported (macos-latest, py3.11)`; and Ubuntu with
-Python 3.11 as `pytest`, on main only, in its Linux runs and in release runs (#1945). Any other ready PR runs only
+Python 3.11 as `pytest`, in release runs only. Any other ready PR runs only
 the macOS tests of what it changes, as `changed tests (macos-latest, py3.11)`
 ([what that proves](test-suite.md)). Each supported
 platform's suite runs in shards (six on Linux, each running four tests at a time, and two on macOS, each running three),

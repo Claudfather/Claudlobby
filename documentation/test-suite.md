@@ -160,7 +160,7 @@ validation harness (`@pytest.mark.harness`) beside them, on Linux with Python 3.
 shards behind a gate; below) and on macOS; on a pull request it runs only for a change to what it tests (below);
 a pull request runs the whole macOS side only with a label, and otherwise a part of it (below);
 and `quarantine.yml` runs every test marked `@pytest.mark.quarantine(issue=<N>)`. The `pytest`
-job runs the shards' selection on Linux with Python 3.11, on main only, in shards. The `[vault]`
+job runs the shards' selection on Linux with Python 3.11, in release runs only (below), in shards. The `[vault]`
 tests skip in the shards and in `pytest`, and run in conformance's `vault-tests`. Fix a flaky
 test when its cause is clear and small. Otherwise quarantine it: it leaves the required lanes
 (the shards, both platforms' harness, `pytest`, conformance's `vault-tests`) but still runs on every
@@ -199,8 +199,14 @@ macOS job did not finish, and when the PR adds tests that skip on macOS without 
 A PR that changes only `documentation/**`, `changelog.d/**` or a `.md` file at the top of the
 repository starts no macOS job.
 
-**What only the nightly and a release run prove.** The whole suite and the whole harness run on macOS
-only there (below). So a change that breaks a macOS test which neither changed nor names a changed
+**What only the nightly and a release run prove.** The whole suite and the Git installation rehearsal on Linux with
+Python 3.11 run only there. A fault of that version alone therefore shows up about a day after its merge, a little
+more on a quiet night, unless the harness, which runs on 3.11, or a PR's macOS job meets it. So does a test that
+leaves files nobody can delete: only the 3.11 suite and the nightly one-process run check that. A test that fails
+only now and then, or only after certain others, also takes longer to show up, because main's runs have the suite
+once and not twice. A branch cannot run the Linux 3.11 suite on GitHub: merge the fix, then start a release run of
+that commit (below). The whole suite and the whole harness run on macOS
+only there too (below). So a change that breaks a macOS test which neither changed nor names a changed
 file shows up to a day after its merge, not on the PR and not in main's Linux run. Cold-host validation still applies to changes to onboarding commands.
 
 Open a PR as a draft while you iterate and mark it ready when its Linux lanes are green. Marking
@@ -250,8 +256,9 @@ limit, it ends `cancelled` and the issue says that it did not finish.
 **Main's Linux runs take turns.** A merge starts no run itself. `main-tests.yml` looks at every
 merge, at the end of every Linux run and every three hours, and starts `test.yml` for main's newest
 commit when no such run is going and that commit has had none (`tests/main_runs.py`). So nothing is
-started only to be cancelled, and a run tests every merge since the last one. It runs Linux 3.10, Linux 3.11 and the
-Linux harness, and nothing on macOS. Its event is
+started only to be cancelled, and a run tests every merge since the last one. It runs Linux 3.10 and the
+Linux harness. It leaves out Linux 3.11 (`pytest`) and macOS on purpose, and its last job, `Every part's result`, turns
+the run red when any other part is missing. Its event is
 `workflow_dispatch`: `gh run list --workflow tests --branch main --event workflow_dispatch`.
 
 Each commit on main carries the status `linux tests on main` (`full tests on main` until 2026-12-23, when the runs still
@@ -272,7 +279,7 @@ by hand: `gh workflow run main-tests.yml --ref main`.
 `supported (ubuntu-latest, py3.10) shard 1` to `shard 6`, and macOS's in `MACOS_TEST_SPLITS` (two),
 `supported (macos-latest, py3.11) shard 1` and `shard 2`. A shard runs one test per core of its
 runner at a time (pytest-xdist: `-n 4` on Linux, `-n 3` on macOS, with a short `--basetemp` because
-xdist's nested worker directories push Unix socket paths past macOS's 104-byte limit). In main's Linux runs and in release
+xdist's nested worker directories push Unix socket paths past macOS's 104-byte limit). In release
 runs the Linux 3.11 suite runs the same way, in six jobs, `pytest shard 1` to `shard 6`, behind a gate named
 `pytest`. Besides these, only a PR's macOS job passes `-n`, so local runs stay serial. pytest-split
 hands each shard a share by the recorded times in `.test_durations`. Each shard first lists the
