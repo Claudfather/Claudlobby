@@ -13,7 +13,7 @@ from claudlobby.plane import view
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.identity import resolve, resolve_party
 from claudlobby.report_payload import ReportPayload
-from claudlobby.task_state import TASK_EMITTER
+from claudlobby.task_state import TASK_EMITTER, TASK_MOVED
 from tests.package_fixtures import source_package
 from tests.test_task_operations import _manager_route, estate  # noqa: F401
 
@@ -27,7 +27,7 @@ class Team:
     def __init__(self, ctx, conn):
         self.lead, self.conn = ctx, conn
         self.worker = replace(ctx, caller=ctx.bots["worker"])
-        uid = resolve_party(conn, "human:owner", now=DAY, fleet_uid=ctx.fleet_uid)
+        uid = resolve_party(conn, "human:owner", now=DAY)
         self.human = replace(ctx, caller=tasks.TaskActor(uid, "human:owner"), caller_fleet_uid=None)
 
     def beside(self, name):
@@ -36,7 +36,8 @@ class Team:
         bots = {bot: tasks.TaskActor(resolve_party(self.conn, f"bot:{name}/{bot}", now=DAY, fleet_uid=fleet_uid),
                                      f"bot:{name}/{bot}") for bot in self.lead.bots}
         context = replace(self.lead.context, fleet=replace(self.lead.context.fleet, name=name))
-        return Team(replace(self.lead, context=context, fleet_uid=fleet_uid, caller=bots["manager"], bots=bots), self.conn)
+        return Team(replace(self.lead, context=context, fleet_uid=fleet_uid, caller_fleet_uid=fleet_uid,
+                            caller=bots["manager"], bots=bots), self.conn)
 
     def task(self, title):
         task = tasks.admit(self.lead, str(uuid4()), title=title)
@@ -150,6 +151,25 @@ def test_a_team_that_cannot_be_read_in_full_is_named_and_the_rest_still_comes(te
     assert [row["task_title"] for row in data["waiting"]] == ["Add the prices", "Pick a plan"]
     assert data["unread"] == ["example"] and data["more"] is False
     assert read("?fleet=another")["unread"] == []
+
+
+def test_a_record_nobody_can_read_hides_only_its_own_team(team, read):
+    other = team.beside("another")
+    team.raise_(team.task("List the hours")), other.ask(other.task("Pick a plan"))
+    emit_batch(team.lead.root, [{"event_type": "system", "emitter": TASK_EMITTER, "fleet": "example", "payload": {
+        "event": TASK_MOVED, "subject_kind": "fleet", "subject": "example", "data": {"task_id": "not a move"}}}])
+    data = read()
+    assert titles(data) == [("merge", "Pick a plan")] and data["unread"] == ["example"]
+
+
+def test_a_title_is_shown_as_written_and_a_long_text_says_that_it_is_cut(team, read):
+    team.raise_(team.task("Add the prices | then: drop the old ones"))
+    team.raise_(team.task("t" * 200_000), "q" * 4000)
+    team.raise_(team.task("t" * 300), "q" * 2000)
+    whole, cut, fits = read()["waiting"]
+    assert whole["task_title"] == "Add the prices | then: drop the old ones"
+    assert (cut["task_title"], cut["question"]) == ("t" * 299 + "…", "q" * 1999 + "…")
+    assert (fits["task_title"], fits["question"]) == ("t" * 300, "q" * 2000)
 
 
 @pytest.mark.parametrize("ask", ["raise_", "ask"])

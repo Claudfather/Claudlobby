@@ -525,7 +525,7 @@ def cli_rows(conn, root, fleet, bindings):
 
 def waiting(access, package):
     """The ``setup-requests`` answer: at most 20 waiting requests, newest first, with no scope, reason or
-    review text (the card is the only place those appear). ``unread`` names the teams that could not be
+    review text: the card shows those, and of them ``/api/waiting`` shows the target. ``unread`` names the teams that could not be
     read in full, so more may wait than is listed; None when the computer cannot say even which teams it
     has."""
     rows, more, unread = _waiting_rows(access, package)
