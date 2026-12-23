@@ -65,7 +65,9 @@ def _key_lines(result) -> list[str]:
     return lines
 
 
-def _run_check(args, *, tick: bool) -> CommandOutput:
+def run_check(args, *, tick: bool = False, name: str | None = None, say=_key_lines, record=None) -> CommandOutput:
+    """The key check now, of every key or of what tests ``name``. ``say`` gives its lines, and ``record`` is what
+    records the answers in place of ``key_problems.report``."""
     from ..activation_state import ActivationError
     from ..config_plan import PlanError
     from ..context import resolve_paths
@@ -78,7 +80,7 @@ def _run_check(args, *, tick: bool) -> CommandOutput:
         raise CommandFailure("invalid_argument", "selected credential check cannot use the seed fleet")
     try:
         root = resolve_paths(root=args.root).root
-        result = check_credentials(root=root, fleet=args.fleet)
+        result = check_credentials(root=root, fleet=args.fleet, name=name, record=record)
     except CredentialCheckError as exc:
         raise CommandFailure("conflict", str(exc), data={"fleet": args.fleet}) from exc
     except InvalidPathSelector as exc:
@@ -88,7 +90,7 @@ def _run_check(args, *, tick: bool) -> CommandOutput:
         # under the refusal: an activation holding the host clears by itself (#2515).
         raise CommandFailure("conflict", "selected credential scope cannot be verified",
                              hint=str(exc)) from exc
-    lines = _key_lines(result)
+    lines = say(result)
     if result.fleet_source_changed:
         lines.append((f"{result.fleet}: fleet.yaml differs from current configuration; this run checked "
                       "the committed roster. Apply the authored change through host update."
@@ -126,12 +128,12 @@ def tick(args) -> int:
 
     args.fleet = args.tick_fleet
     args.seed = None
-    return execute("host.credentials.check", lambda: _run_check(args, tick=True), json_output=False)
+    return execute("host.credentials.check", lambda: run_check(args, tick=True), json_output=False)
 
 
 def dispatch(args) -> CommandOutput:
     if args.public_command == "host.credentials.reconcile":
         return _reconcile(args)
     if args.public_command == "host.credentials.check":
-        return _run_check(args, tick=False)
+        return run_check(args)
     raise CommandFailure("invalid_argument", "unsupported credential command")

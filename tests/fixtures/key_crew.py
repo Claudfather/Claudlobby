@@ -1,14 +1,15 @@
 """A fleet whose keys `connector keys` can change (#3401): real level files, the real level resolver
 and a real Plane under one temporary folder, with the fake provider of ``fake_provider`` in place of
-the real ones. Replaced: the applied configuration's scope, the native sessions with what each one's
-Claude has, the restart, and the carriers of messages. Every key is made up.
+the real ones. Replaced: the applied configuration's scope and its admission, the native sessions with what
+each one's Claude has, the restart, and the carriers of messages. Every key is made up.
 
 Run as a program, it runs one command line in this process, so a test can hold its terminal.
 """
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from copy import copy
 from functools import partial
 from itertools import count
 import json
@@ -58,13 +59,24 @@ class Crew:
         self.slow_restart = folder / "slow-restart"
         self.refuses: dict[str, Exception] = {}
         self.told: list[tuple[str, str]] = []
+        self.gh = None                                     # this computer's gh, which signs in to GitHub
 
-        provider = SimpleNamespace(base=base)
-        patch("claudlobby.credentials.declared_by_bot", lambda name, *_a, **_k: list(self.needs[name]))
-        patch("claudlobby.connector_changes.resolve_operation_scope",
-              lambda **_k: (self.contexts[0], None))
-        patch("claudlobby.connector_changes.plan_fleet", partial(
-            key_checks.plan_fleet, endpoints=endpoints(provider), table=table(provider), gh=None))
+        provider, real_plan = SimpleNamespace(base=base), key_checks.plan_fleet
+
+        def plan(paths, fleet, **more):
+            return real_plan(paths, fleet, endpoints=endpoints(provider), table=table(provider), gh=self.gh, **more)
+
+        patch("claudlobby.credentials.declared_by_bot", lambda name, *_a, **_k: copy(self.needs[name]))
+        for module in ("connector_changes", "key_listing", "credential_check"):
+            patch(f"claudlobby.{module}.resolve_operation_scope", lambda **_k: (self.contexts[0], None))
+        for module in ("connector_changes", "key_listing", "key_checks"):
+            patch(f"claudlobby.{module}.plan_fleet", plan)
+        patch("claudlobby.credential_check.mutation_admission", lambda *_a, **_k: nullcontext(SimpleNamespace(
+            snapshot={"fleets": {}}, release_id="r-made-up")))
+        for done in ("bound_runtime_release", "native_environment", "_source_changed"):
+            patch(f"claudlobby.credential_check.{done}", lambda *_a, **_k: None)
+        patch("claudlobby.credential_check.runtime_release_id", lambda _release: "r-made-up")
+        patch("claudlobby.credential_check.runtime_provenance", lambda _release: {})
         patch("claudlobby.connector_changes._sessions", lambda *_a: (tuple(self.contexts), {
             who: (session, partial(self.process.get, who)) for who, session in self.sessions.items()}))
         patch("claudlobby.connector_changes.managed_settings_path", lambda: self.home / "managed-settings.json")

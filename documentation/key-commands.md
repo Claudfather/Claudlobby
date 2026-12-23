@@ -76,6 +76,9 @@ claudlobby plane schema  # JSON Schemas of the plane's event envelope and famili
 claudlobby host doctor [--switches] [--live]  # pre-flight diagnostic; --switches: every switch and its arming line; --live: test the fleet's keys now instead of reading the key check's record
 claudlobby host spec  # the host's facts with their sources, and what its OS can enforce; changes nothing
 claudlobby host credentials reconcile  # declared vs stored vs equipped credentials
+claudlobby --fleet F connector keys list [--bot BOT]  # where each key comes from, its last test and the running bots without it
+claudlobby --fleet F connector keys test [NAME]  # test the saved keys now, or one of them, and record the answers
+claudlobby --fleet F connector keys set NAME  # ask for a key at your terminal, test it, save it for the team and offer the restarts
 claudlobby config validate --runtime  # self-containment audit (--strict, --bot)
 claudlobby host supervision reap-orphans --dry-run  # stale supervision units; --apply removes
 claudlobby fleet reports list [--since <RFC3339>]  # the fleet's reports, from the plane
@@ -108,6 +111,41 @@ claudlobby library create --kind <skill|guardrail>
 claudlobby migration <status|workstreams>
 claudlobby --fleet F migration workstream-backfill [--apply --request-id UUID]  # once per fleet after the update: each open task with no open workstream gets its own
 ```
+
+## A team's keys
+
+`connector keys list` reads only: it asks no provider and changes nothing. It has one block per key and place, by name:
+
+- **Where the value comes from.** The least specific place first: this computer, this installation, the team, the
+  bot's own `.env`, `env:` or `secret_files:` in fleet.yaml, the folder of the bot's Telegram channel, or a Claude
+  settings file. For a key that nothing sets, it gives the command that sets it.
+- **The value.** Its last four characters, only in a person's own terminal and only for a value of 12 characters or
+  more. A pipe, `--json` and a bot get "set".
+- **The last test.** What the last key check answered, and when. "Never tested" and "nothing tests this value" are two
+  different answers. An answer that was recorded while the value came from another place does not count. A value that was
+  edited in the same file since the test looks the same here, so compare the time.
+- **The bots.** Which bots use the key. Of those, which ones run with another value or without it, each with its restart
+  command. A bot that is stopped, is stopping or could not be seen is named as that, and never as up to date.
+
+The sign-ins of GitHub and Claude come last, with the command or the step that signs in again.
+
+`connector keys test` is the same check as `host credentials check`, with the same record and messages. With a name it
+tests that key, and each key whose test uses that value. It exits with 4 when a key fails.
+
+With `--json`, `connector keys list` puts these in `data`. No field has a value, a part of one or its length.
+
+| Field | What it has |
+| --- | --- |
+| `keys[].key`, `used_for` | The key's name, and what declares it |
+| `keys[].level` | `host`, `root`, `fleet`, `bot`, `env`, `secret_files`, `channel` or `settings`; empty when nothing sets it |
+| `keys[].file` | The file with the value or with the empty line, or null |
+| `keys[].set` | Whether there is a value; null when that cannot be told |
+| `keys[].instead` | The key that the bots have in the place of this one, or null |
+| `keys[].test` | Null without a value. `state` is `works`, `failing`, `unverified`, `never_tested`, `not_checked` or `not_known`; beside it are `result`, `detail`, `at` and `tested_with`, the key whose test uses this value |
+| `keys[].bots[]` | `bot`; `runs_with`: `current`, `another`, `none`, `not_running` or `not_known`; `stopping`; `restart`, the command that gives it the value, or null |
+| `sign_ins[]` | `service` (`github` or `claude`), `level` (`computer` or `account`, or the place of the variable in `key`), `file`, `test`, `refused`, `bots` and `to_sign_in` |
+| `unread[]` | Each `bot` and `tool` whose keys are not listed, because the tool cannot be read, and the `problem` |
+| `record_unusable` | Why the last tests cannot be read, or null |
 
 ## Preview a managed update
 
