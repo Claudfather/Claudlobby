@@ -17,6 +17,8 @@ Use the exact approved repository and a bounded goal, replacing the example valu
 
 Review the original request ID, target revision, configuration fingerprint, team, repository, goal and native consumers. Preparation starts no agents and grants no owner/browser access. Stop before continuing until credentials, repository access and the exact native scope are approved. Starting agents can consume provider usage.
 
+GitHub MCP uses the shipped `github` fragment and its credential contract: put `GITHUB_PAT` in the team's private `.env` file, `$DATA/local/<fleet>/.env`, here `$DATA/local/example/.env` (create the folder if needed), before the team starts, never in Git or a command argument.
+
 ```bash
 "$CLI" --root "$DATA" host update status --json
 "$CLI" --root "$DATA" host update continue --json
