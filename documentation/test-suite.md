@@ -242,10 +242,9 @@ canaries on one computer share its systemd user manager and can disturb one anot
 the tests by count: `.test_durations` holds none of them. The macOS harness is still one job.
 
 **Refreshing `.test_durations`.** A test missing from it gets the average time, so stale times
-make the shards uneven but never skip a test. The file's times are macOS's, from before
-the macOS shards ran under xdist (which cannot store times). The artifact now holds the times in the
-Linux shards' JUnit reports, which put tests that are quick on Linux but slow on macOS into one macOS shard,
-so refresh only when a shard is a long way behind. Judge drift over several green runs, not one:
+make the shards uneven but never skip a test. The file's times come from the Linux shards'
+JUnit reports, last on 2026-12-23. xdist cannot store times, and tests that are quick on Linux but slow on macOS
+can end up in one macOS shard, so compare both platforms' shards after a refresh. Judge drift over several green runs, not one:
 runner speed alone moves a shard a long way (with the same tests, one macOS shard took 10
 minutes in one run and 16 in the next). When the macOS shards stay more than about a quarter
 apart run after run, take the `test-durations` artifact of a green `tests` run (the
