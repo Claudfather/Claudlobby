@@ -1815,9 +1815,9 @@ def prepare_candidate_render(store, *, interpreter):
         return record  # It changes no server and no switch, and a person is waiting for it.
     # A download can outlast an input of the render, such as a bot's access.json, which the
     # prepare stage would then refuse as changed: it gets a render made after the downloads.
-    again = _install_connectors(store, source=source, python=python)
+    again, moved = _install_connectors(store, source=source, python=python), []
     # So does a switch changed since the render: nobody has approved what it was.
-    while again or _switch_moved(store, source=source, python=python):
+    while again or (moved := _switch_moved(store, moved, source=source, python=python)):
         _retire_candidate_render(store, store.load())
         record = _application_stage(store, "render", source=source, python=python)
         again = False
@@ -1853,21 +1853,29 @@ def _unopened(exc):
     return isinstance(exc, subprocess.CalledProcessError) and exc.returncode == _LEVEL_UNOPENED_EXIT
 
 
-def _switch_moved(store, *, source, python):
-    """Whether to render again: a switch changed since the candidate was rendered, or a `.env` file cannot be
-    opened, which the render then refuses with every bot still up. Any other failure to compare stops nothing."""
+def _switch_moved(store, before, *, source, python):
+    """What to render again for, in words, or nothing: each switch changed since the candidate was rendered, or
+    a `.env` file that cannot be opened, which the render then refuses with every bot still up. Any other failure
+    to compare stops nothing.
+
+    Only a line that the look `before` this one did not say brings a render. One that a new render left as it was
+    comes from two processes that read the files differently, and would come back after every render.
+    """
+    left = "and a new render still has the old value"
     try:
         moved = _changed_switches(store.installation, store.load()["candidate_render"], source=source, python=python)
     except _READ_ERRORS as exc:
-        if _unopened(exc):
-            _say("update: a .env file cannot be opened: rendering again")  # which one, if that render refuses
-            return True
-        _say(f"update: the switches in the .env files could not be compared with this render, so the update goes on "
-             f"with it as it is: {_unread(exc)}")
-        return False
-    for line in moved:
-        _say(f"update: {line}: rendering again")
-    return bool(moved)
+        if not _unopened(exc):
+            _say(f"update: the switches in the .env files could not be compared with this render, so the update goes "
+                 f"on with it as it is: {_unread(exc)}")
+            return []
+        # Which one, the new render says when it refuses.
+        moved, left = ["a .env file cannot be opened"], "but a new render opened each of them"
+    new = [line for line in moved if line not in before]
+    for line in new or moved:
+        _say(f"update: {line}: rendering again" if new else
+             f"update: {line}, {left}, so the update goes on with it as it is")
+    return moved if new else []
 
 
 def _install_connectors(store, *, source, python):

@@ -436,6 +436,22 @@ def test_status_time_is_the_record_save_only_when_the_record_held_still(update, 
 # tests/test_update_operation.py, and the comparison itself is in tests/test_config_staging.py.
 
 
+_UNOPENED = object()
+
+
+def _answers(*rounds):
+    """A comparison that finds these lines, one round after the other, or a file that cannot be opened."""
+    from claudlobby import git_update as updater
+    left = list(rounds)
+
+    def compares(*_args, **_kwargs):
+        lines = left.pop(0)  # a round too many is an answer that cannot be read, and ends the renders
+        if lines is _UNOPENED:
+            raise subprocess.CalledProcessError(updater._LEVEL_UNOPENED_EXIT, "switches", stderr="it cannot be opened")
+        return lines
+    return compares
+
+
 def _candidate_render(store, target, monkeypatch, compares):
     """Prepare a candidate with `compares` in place of the comparison; the names of the stages that ran, in order."""
     from claudlobby import git_update as updater
@@ -460,19 +476,39 @@ def _candidate_render(store, target, monkeypatch, compares):
 
 def test_a_level_that_opens_again_before_the_second_render_lets_the_update_go_on(update, monkeypatch, capsys):
     """It is compared once more after that render, which refuses only while the file is still shut."""
-    from claudlobby import git_update as updater
     installation, _, target, _ = update
-    answers = [subprocess.CalledProcessError(updater._LEVEL_UNOPENED_EXIT, "switches", stderr="it cannot be opened"), []]
-
-    def compares(*_args, **_kwargs):
-        answer = answers.pop(0)
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
     with UpdateStore(installation) as store:
-        assert _candidate_render(store, target, monkeypatch, compares) == ["render", "connectors", "retire-render", "render"]
-        assert store.load()["candidate_render"] == SHA and answers == []
+        assert _candidate_render(store, target, monkeypatch, _answers(_UNOPENED, [])) == [
+            "render", "connectors", "retire-render", "render"]
+        assert store.load()["candidate_render"] == SHA
     assert capsys.readouterr().err == "update: a .env file cannot be opened: rendering again\n"
+
+
+_ONE = "ONE_ENABLED for this computer was 0 and is now 1 in /data/.env"
+_TWO = "TWO_ENABLED for team web-app was 1 and no .env file sets it now"
+_KEPT = "and a new render still has the old value"
+
+
+@pytest.mark.parametrize("rounds, told", [
+    ([[_ONE], [_ONE]], [f"{_ONE}: rendering again", f"{_ONE}, {_KEPT}, so the update goes on with it as it is"]),
+    ([[_ONE, _TWO], [_TWO]], [f"{_ONE}: rendering again", f"{_TWO}: rendering again",
+                              f"{_TWO}, {_KEPT}, so the update goes on with it as it is"]),
+    ([[_ONE], [_ONE, _TWO], [_ONE]], [f"{_ONE}: rendering again", f"{_TWO}: rendering again",
+                                      f"{_ONE}, {_KEPT}, so the update goes on with it as it is"]),
+    ([_UNOPENED, _UNOPENED], ["a .env file cannot be opened: rendering again",
+                              "a .env file cannot be opened, but a new render opened each of them, so the update goes on "
+                              "with it as it is"]),
+], ids=["the same one", "one of two", "a new one beside it", "a file that cannot be opened"])
+def test_what_a_new_render_left_as_it_was_brings_no_further_one(update, monkeypatch, capsys, rounds, told):
+    """The comparison and the render are two processes, so they can read the files differently for ever. A switch that
+    somebody keeps changing says another line each time: tests/test_update_operation.py has three in a row."""
+    installation, _, target, _ = update
+    with UpdateStore(installation) as store:
+        ran = _candidate_render(store, target, monkeypatch, _answers(*rounds))
+        assert ran == ["render", "connectors"] + ["retire-render", "render"] * (len(rounds) - 1)
+        record = store.finalize_prepare(config_fingerprint=store.load()["candidate_render"], scope={})
+    assert record["finalized"] and "stage_error" not in record  # the update goes on with that render
+    assert capsys.readouterr().err.splitlines() == [f"update: {line}" for line in told]
 
 
 def test_a_checkout_that_cannot_compare_the_switches_stops_nothing(update, monkeypatch, capsys):
