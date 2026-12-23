@@ -134,6 +134,9 @@ def _inputs(args) -> dict:
     return {"assignment_id": _reference(args.assignment_id, "ASSIGNMENT_ID")}
 
 
+# The reports that end the caller's assignment. Each asks for the caller's own
+# compaction once its context is past the floor (#1053).
+_CLOSES = {"assignment.complete", "assignment.fail", "assignment.return"}
 _REPORTS = {"assignment.progress": "progress", "assignment.block": "blocked",
             "assignment.return": "blocked", "assignment.complete": "completed",
             "assignment.fail": "failed"}
@@ -154,7 +157,9 @@ def _task_output(result, *, fleet_name, release_id, notification_data=None, prov
     data = outcome.data
     lines = (f"{result.task_id}\t{result.assignment_id or '-'}\t{result.task.state}\t"
              f"recording={data['recording']}\tdelivery={result.delivery}\t"
-             f"notification={data['notification']}",)
+             f"notification={data['notification']}"
+             + (f"\tcompaction_request={data['compaction_request']}"
+                if "compaction_request" in data else ""),)
     return CommandOutput(data, release_id=release_id, lines=lines)
 
 
@@ -187,6 +192,7 @@ def feedback_bound_task(ctx, route, package, *, request_id, task_id, body,
 
 
 def dispatch(args) -> CommandOutput:
+    from ..compact_request import request_at_close
     from ..config_plan import PlanError
     from ..context import BotNotFoundError
     from ..message_context import MessageContextError, resolve_message_route
@@ -254,10 +260,16 @@ def dispatch(args) -> CommandOutput:
                              "assignment.complete": complete, "assignment.fail": fail}
                 result = reporters[args.public_command](ctx, args.request_id, values["assignment_id"],
                                                         values["report"], route=route.receipt_binding())
+                # After the commit and before the notification, whose failure must not lose it.
+                closed = ({"compaction_request": request_at_close(
+                    origin.paths, origin.fleet, origin.bot_id,
+                    assignment_id=result.assignment_id, request_id=args.request_id)}
+                    if args.public_command in _CLOSES else {})
                 notification_data = _committed_notification(
                     ctx, route, selected.paths.package, result,
                     _report_envelope(result, route, values["report"]),
                     retry_uncertain=args.retry_uncertain)
+                notification_data.update(closed)
             elif args.public_command == "task.feedback":
                 return feedback_bound_task(ctx, route, selected.paths.package,
                                            request_id=args.request_id, **values)

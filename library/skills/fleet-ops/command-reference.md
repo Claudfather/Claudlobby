@@ -11,6 +11,7 @@ Reference that the fleet-ops guide (`SKILL.md`) points to: command forms, flags,
 - Interrupt and compact: a successful result means only that the control was
   submitted; inspect the session before claiming the effect. An unknown result may
   have reached the pane, so do not automatically retry.
+  Do not compact workers by hand between tasks (§Bot lifecycle).
 - Removal: `bot remove` refuses. Keep the bot's declaration and state as they are;
   to take it out of service, use `bot stop` with a `--reason`.
 - Sweeps must keep `--workers` so the sweep cannot stop its own caller midway;
@@ -298,6 +299,8 @@ worker's selected private session, or `claudlobby --json bot compact WORKER`
 to submit `/compact`. A successful result means only that the control was
 submitted; inspect the session before claiming interruption or compaction.
 An unknown result may have reached the pane, so do not automatically retry.
+Do not compact workers by hand between tasks: a worker's own close asks for its
+compaction at about 250k tokens or more (`context-management`).
 
 Permanent removal is not available: `bot remove` refuses, because the Git
 updater does not yet support roster changes. Keep the bot's declaration and

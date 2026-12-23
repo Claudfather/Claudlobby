@@ -157,7 +157,7 @@ exactly one CI lane, chosen by its markers (pinned by `tests/test_ci_lanes.py`).
 request, `test.yml` runs `-m "not quarantine and not harness"` on each supported platform, Linux
 with Python 3.10 and macOS with Python 3.11, in shards (below); a `harness` job runs the
 validation harness (`@pytest.mark.harness`) beside them, on Linux with Python 3.11 (in three
-shards behind a gate; below) and on macOS;
+shards behind a gate; below) and on macOS; on a pull request it runs only for a change to what it tests (below);
 a pull request runs the whole macOS side only with a label, and otherwise a part of it (below);
 and `quarantine.yml` runs every test marked `@pytest.mark.quarantine(issue=<N>)`. The `pytest`
 job runs the shards' selection on Linux with Python 3.11, on main only, in shards. The `[vault]`
@@ -170,6 +170,19 @@ stops matching deselects nothing and says so nowhere. The suite still runs every
 and `pytest -m "not quarantine and not harness"` mirrors the required lanes. A quarantined test
 that shows up in your before/after name diff is a known flake, so rerun it on both arms before
 attributing it.
+
+**What a pull request leaves out on Linux.** Two things, chosen by the job `choose` (`tests/linux_choice.py`), whose log
+says why:
+
+- **The harness**, unless the PR changes what it tests: a test file that holds harness tests, or a file on the list
+  `HARNESS`. A test fails when only harness tests name a file and the list does not have it. The check `harness`
+  is then green, and its log says that nothing ran. Main's next Linux run has the harness.
+- **Most of the suite, when the PR changes only documents**: `documentation/**`, `README.md`, `CHANGELOG.md` or
+  `changelog.d/**`. One job then runs the test files with pinned lists and those whose code names a changed document, a folder of
+  documents or the README. The check `supported (ubuntu-latest, py3.10)` is green only when each of their tests ran. A
+  `.md` file in the library, the skills or the templates gets everything, because the product reads it.
+
+When `choose` fails, everything runs.
 
 **What a pull request proves on a Mac.** A ready PR gets one macOS job (`macos-changes.yml`,
 `tests/macos_choice.py`). It runs the test files the PR changes, the test files that name a changed

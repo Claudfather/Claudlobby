@@ -1,4 +1,5 @@
-"""`connector keys`: change a key at a person's terminal, on the one operation in `connector_changes`.
+"""`connector keys`: change a key at a person's terminal, on the one operation in `connector_changes`. What only reads
+the saved ones, `list` and `test`, is in `connector_keys_read`.
 
 What the person is told and asked goes to the terminal itself, apart from the command's output, so a
 pipe or `--json` holds no character of a key. The value is typed there too, without being shown. It is
@@ -311,11 +312,12 @@ def _after(change) -> tuple[list[str], list[dict]]:
     return lines, rows
 
 
-def _begin(args):
+@contextmanager
+def reading(unknown: str):
+    """Refuse, as a ``CommandFailure``, a fleet that cannot be selected, and one whose bots' keys cannot be read,
+    which leaves ``unknown``: unreadable is never empty (#2968)."""
     from ..activation_state import ActivationError
     from ..config_plan import PlanError
-    from ..connector_changes import begin_set
-    from ..context import resolve_paths
     from ..credentials import DeclarationsUnreadable
     from ..env_tiers import ResolverUnavailable
     from ..operation_context import OperationContextError
@@ -323,14 +325,21 @@ def _begin(args):
     from ..releases import ReleaseError
 
     try:
-        return begin_set(root=resolve_paths(root=args.root).root, fleet=args.fleet, name=args.name)
+        yield
     except InvalidPathSelector as exc:
         raise CommandFailure("invalid_argument", "invalid fleet or root selector") from exc
     except (DeclarationsUnreadable, ResolverUnavailable) as exc:
-        # Unreadable is never empty: which bots read the key is not known (#2968).
-        raise CommandFailure("unavailable", f"which bots read this key cannot be told: {exc}") from exc
+        raise CommandFailure("unavailable", f"{unknown}: {exc}") from exc
     except (ActivationError, PlanError, ReleaseError, OperationContextError) as exc:
         raise CommandFailure("conflict", "the selected fleet cannot be verified", hint=str(exc)) from exc
+
+
+def _begin(args):
+    from ..connector_changes import begin_set
+    from ..context import resolve_paths
+
+    with reading("which bots read this key cannot be told"):
+        return begin_set(root=resolve_paths(root=args.root).root, fleet=args.fleet, name=args.name)
 
 
 def _set(args) -> CommandOutput:
@@ -434,4 +443,12 @@ def _restart(terminal, change) -> None:
 def dispatch(args) -> CommandOutput:
     if args.public_command == "connector.keys.set":
         return _set(args)
+    from . import connector_keys_read
+
+    if args.seed:
+        raise CommandFailure("invalid_argument", "the seed fleet keeps no keys")
+    if args.public_command == "connector.keys.list":
+        return connector_keys_read.list_keys(args)
+    if args.public_command == "connector.keys.test":
+        return connector_keys_read.check_keys(args)
     raise CommandFailure("invalid_argument", "unsupported connector keys command")

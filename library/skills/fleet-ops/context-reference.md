@@ -121,9 +121,9 @@ claudlobby --json assignment progress ASSIGNMENT_ID --summary "context-degraded 
 
 Then state whether a fresh session is safe **right now**: is your work committed,
 is a report pending, is a PR half-open? The manager relieves
-your context with a compaction (`bot compact`) or a fresh session (`bot restart
-BOT --fresh`, which resumes from your saved handoff); a plain restart continues
-this same conversation and relieves nothing.
+your context with a fresh session (`bot restart BOT --fresh`, which resumes from
+your saved handoff); a plain restart continues this same conversation and
+relieves nothing.
 
 Then take no further major task until the manager answers. Raising it early is
 the cheap path — a fresh session costs minutes, a degraded review cycle costs more —

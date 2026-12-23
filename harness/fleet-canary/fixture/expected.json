@@ -44,7 +44,7 @@
   },
   "bots": {
     "manager": {
-      "instruction_sha256": "f6c84a17e4f0497a899ba26cff2f4fe6d52f0ccc02cb792da15b86a3f6953c6b",
+      "instruction_sha256": "41ce28ea2a32b36dd89c7f2d934871b733d69431668d88f5ab8b629a34bf815a",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -79,13 +79,13 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "fc6f2126053e25ecc40eedc0fb6b55a146cbc88c90ecfe6e74c4dc818346d6f6",
+            "SKILL.md": "bc28f3b3d4984a66162d49d55abbe7de6d20ce8f4284c6e36c15bc22e30056e0",
             "answers.md": "d2ff3c4332ce4d1de43dd80fc8074fb77552cd443e2f02df265ef1590ad59d8c",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
             "canary-rollout.md": "1820409ecb8a1b750486b88de3ffacdf191f1cce2036cf36cc411fc6b5802c3d",
-            "command-reference.md": "50283629a91e5254e73383c608237aecc41141bb0695e09910463b1f31980777",
+            "command-reference.md": "8637fb9018ce17d1dc0fd349e5988efba00cea5c8d921224f7d8105f81d6545a",
             "consensus-loop.md": "2d449ad73c6022fe15adc4f3ab678a7daedacbd3e6ccb4b8258389c3c72af9ec",
-            "context-reference.md": "cac79c2c25ff07f5560349bf75baf6c879434a67266a19e0170bedd6599ff812",
+            "context-reference.md": "d652badb2ab1839c9a9f500cc67c131bcfd2701fc92eecb675feb9756708a709",
             "decision-fork-lifecycle.md": "df6ed20a1acc7fd1555d8a7de3e47875d9496fbb26d1e1ff5cf3ed87e88c220b",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
             "merge-policy-reference.md": "8edb5925d424519350c323eea5644a7b39c8c338bab0eed900f0052c84ee89be",
@@ -410,7 +410,7 @@
       ]
     },
     "worker": {
-      "instruction_sha256": "506816f3c1ce4ad7703700584f09d5e9035fd073e0e95b89b1891e4ece0aaa84",
+      "instruction_sha256": "b7348e3f34c8e5b4787b6d352ff8e183d57e5b5622488206f572adbe0c569d89",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -445,13 +445,13 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "fc6f2126053e25ecc40eedc0fb6b55a146cbc88c90ecfe6e74c4dc818346d6f6",
+            "SKILL.md": "bc28f3b3d4984a66162d49d55abbe7de6d20ce8f4284c6e36c15bc22e30056e0",
             "answers.md": "d2ff3c4332ce4d1de43dd80fc8074fb77552cd443e2f02df265ef1590ad59d8c",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
             "canary-rollout.md": "1820409ecb8a1b750486b88de3ffacdf191f1cce2036cf36cc411fc6b5802c3d",
-            "command-reference.md": "50283629a91e5254e73383c608237aecc41141bb0695e09910463b1f31980777",
+            "command-reference.md": "8637fb9018ce17d1dc0fd349e5988efba00cea5c8d921224f7d8105f81d6545a",
             "consensus-loop.md": "2d449ad73c6022fe15adc4f3ab678a7daedacbd3e6ccb4b8258389c3c72af9ec",
-            "context-reference.md": "cac79c2c25ff07f5560349bf75baf6c879434a67266a19e0170bedd6599ff812",
+            "context-reference.md": "d652badb2ab1839c9a9f500cc67c131bcfd2701fc92eecb675feb9756708a709",
             "decision-fork-lifecycle.md": "df6ed20a1acc7fd1555d8a7de3e47875d9496fbb26d1e1ff5cf3ed87e88c220b",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
             "merge-policy-reference.md": "8edb5925d424519350c323eea5644a7b39c8c338bab0eed900f0052c84ee89be",

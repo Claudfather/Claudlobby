@@ -10,7 +10,8 @@ end-to-end harness is marked ``harness`` and runs in a job of its own on each
 platform.
 
 A pull request runs the rest of the suite on Linux with Python 3.10, in shards
-that pytest-split divides it into. The macOS Python 3.11 lane runs on PRs with the
+that pytest-split divides it into. A change to documents alone runs only their tests, and the
+harness runs only for a change to what it tests (tests/test_linux_choice.py). The macOS Python 3.11 lane runs on PRs with the
 ``macos-on-draft`` label, and on main in release runs, of which the nightly is one
 (release-tests.yml, tests/test_release_runs.py). Any other
 ready PR runs the macOS tests of what it changes (macos-changes.yml,
@@ -69,8 +70,9 @@ MACOS_SHARDS = ("test.yml", "supported-macos-shard")
 VAULT = ("conformance.yml", "vault-tests")
 QUARANTINE = ("quarantine.yml", "quarantine")
 ONE_PROCESS = ("one-process.yml", "pytest")
+DOCUMENTS = ("test.yml", "documents")  # in place of the Linux shards, for a change to documents alone
 MACOS_CHANGES = ("macos-changes.yml", "macos")  # one job: chosen tests, then a changed harness
-REQUIRED = (PYTEST, HARNESS, HARNESS_MACOS, UBUNTU_SHARDS, MACOS_SHARDS, VAULT, MACOS_CHANGES, ONE_PROCESS)
+REQUIRED = (PYTEST, HARNESS, HARNESS_MACOS, UBUNTU_SHARDS, MACOS_SHARDS, VAULT, MACOS_CHANGES, ONE_PROCESS, DOCUMENTS)
 
 # Each sharded lane's gate: its job id, and the check name the merge gate reads.
 GATES = {
@@ -282,6 +284,13 @@ def test_the_macos_job_of_a_change_selects_as_the_whole_macos_lane():
         assert listing[:2] == ["--collect-only", "--verbosity=-1"] and "--collect-only" not in run
 
 
+def test_the_job_of_a_change_to_documents_selects_as_the_linux_shards():
+    listing, run = _pytest_argvs(DOCUMENTS)
+    assert _expression(DOCUMENTS) == _expression(UBUNTU_SHARDS)
+    assert "@chosen.txt" in listing and "@chosen.txt" in run and "--collect-only" not in run
+    assert "3.10" in str(_steps(DOCUMENTS)) and _job(DOCUMENTS)["needs"] == ["choose"]
+
+
 def test_the_vault_lane_leaves_quarantine_out(tmp_path):
     proc, selected = _collect(_probe_dir(tmp_path), _expression(VAULT))
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
@@ -420,7 +429,14 @@ def test_the_linux_311_lane_runs_on_main_only():
         job: spec.get("if") for job, spec in jobs.items()
         if job not in {PYTEST[1], GATES[PYTEST][0], "complete", "next", *MACOS_LANE}
     }
-    assert set(others.values()) <= {None, "${{ !cancelled() }}"}, others
+    # On a pull request `choose` may leave some out. On main it is skipped and says nothing.
+    chosen = {
+        "choose": "github.event_name == 'pull_request'",
+        DOCUMENTS[1]: "needs.choose.outputs.suite == 'false'",
+        UBUNTU_SHARDS[1]: "${{ !cancelled() && needs.choose.outputs.suite != 'false' }}",
+        HARNESS[1]: "${{ !cancelled() && needs.choose.outputs.harness != 'false' }}",
+    }
+    assert others == {**dict.fromkeys(others, "${{ !cancelled() }}"), **chosen}
 
 
 def _remove_base(base):
@@ -783,7 +799,8 @@ def test_only_the_full_suite_lanes_run_tests_in_parallel_under_a_short_base():
     one process. Every other job is serial: the harness's canaries share one service
     manager."""
     changes, changed_harness = _pytest_argvs(MACOS_CHANGES)[1::2]
-    for run, workers in ((_pytest_argvs(MACOS_SHARDS)[1], "3"), (_pytest_argvs(UBUNTU_SHARDS)[1], "4"), (changes, "3")):
+    for run, workers in ((_pytest_argvs(MACOS_SHARDS)[1], "3"), (_pytest_argvs(UBUNTU_SHARDS)[1], "4"), (changes, "3"),
+                         (_pytest_argvs(DOCUMENTS)[1], "4")):
         assert run[run.index("-n") + 1] == workers, run
         assert "/tmp/pt." in run[run.index("--basetemp") + 1], run
         assert "--store-durations" not in run, run
@@ -796,7 +813,7 @@ def test_only_the_full_suite_lanes_run_tests_in_parallel_under_a_short_base():
     assert "--splits" not in alone and _job(ONE_PROCESS)["env"]["PYTHONHASHSEED"] == "random"
     addopts = [line for line in CONFIG.read_text().splitlines() if line.startswith("addopts")]
     assert not any(" -n" in line for line in addopts), addopts  # local runs stay serial
-    parallel = {MACOS_SHARDS, UBUNTU_SHARDS, PYTEST, MACOS_CHANGES}
+    parallel = {MACOS_SHARDS, UBUNTU_SHARDS, PYTEST, MACOS_CHANGES, DOCUMENTS}
     for lane in (set(_jobs_running_pytest()) - parallel) | {MACOS_CHANGES}:
         for argv in [changed_harness] if lane == MACOS_CHANGES else _pytest_argvs(lane):
             assert not any(arg.startswith(("-n", "--numprocesses")) for arg in argv), (lane, argv)
@@ -815,7 +832,7 @@ def test_each_gate_carries_its_check_name_and_waits_for_every_shard(lane):
         assert gate["strategy"]["matrix"][MACOS_GATE_NAME_KEY] == [check_name]
     else:
         assert gate["name"] == check_name
-    assert gate["needs"] == [lane[1]]
+    assert gate["needs"] == {UBUNTU_SHARDS: ["choose", lane[1], DOCUMENTS[1]], HARNESS: ["choose", lane[1]]}.get(lane, [lane[1]])
     # !cancelled(), so a failed or timed-out shard never skips it: a skipped job
     # reports success. GitHub marks a cancelled run's gate cancelled; under
     # always() it ran and read as a failure. The macOS gate skips with its shards
@@ -834,10 +851,12 @@ def test_each_gate_carries_its_check_name_and_waits_for_every_shard(lane):
 )
 def test_a_gate_passes_only_when_every_shard_passed(lane, results, passes):
     first = _workflow(lane[0])["jobs"][GATES[lane][0]]["steps"][0]
-    if lane == MACOS_SHARDS:
-        assert first["env"]["RESULTS"] == f"${{{{ needs.{lane[1]}.result }}}}"
-    else:
+    if lane == PYTEST:
         assert first["env"]["RESULTS"] == "${{ join(needs.*.result, ' ') }}"
+    else:
+        # The job that stands in for the shards counts only when `choose` said that it does.
+        instead = "needs.choose.outputs.suite == 'false' && needs.documents.result || " if lane == UBUNTU_SHARDS else ""
+        assert first["env"]["RESULTS"] == f"${{{{ {instead}needs.{lane[1]}.result }}}}"
     proc = subprocess.run(
         ["bash", "-e", "-c", first["run"]],
         env={"PATH": "/usr/bin:/bin", "RESULTS": results}, capture_output=True, text=True,
@@ -870,6 +889,21 @@ def test_each_gate_checks_its_own_shards_against_its_own_ceiling(lane):
     assert check[check.index("tests/ci_shards.py") + 1] == "check"
     assert check[check.index("--lane") + 1] == check_name
     assert check[check.index("--splits") + 1] == f"${SPLITS_ENV[lane]}"
+
+
+def test_a_linux_gate_leaves_a_step_out_only_when_the_choice_says_so():
+    """`choose` says 'false' or nothing at all, as on main and when it fails. Then everything runs."""
+    jobs = _workflow("test.yml")["jobs"]
+    for lane, part in ((UBUNTU_SHARDS, "suite"), (HARNESS, "harness")):
+        steps = jobs[GATES[lane][0]]["steps"]
+        said = f"needs.choose.outputs.{part} == 'false'"
+        whole = [step for step in steps if step.get("if") != said]
+        assert {step.get("if") for step in whole} <= {None, said.replace("==", "!=")}
+        assert any("ci_shards.py check" in step.get("run", "") for step in whole)
+        instead = [step["run"] for step in steps if step.get("if") == said and "run" in step]
+        assert len(instead) == 1 and ("linux_choice.py check documents" in instead[0]) is (lane == UBUNTU_SHARDS)
+    # Without a choice of its own the suite's first step always judges a result.
+    assert "if" not in jobs["supported-ubuntu"]["steps"][0]
 
 
 def test_every_skip_ceiling_belongs_to_a_gate():

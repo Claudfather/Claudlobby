@@ -211,6 +211,9 @@ class FleetCheck:
     #: False for a run cut to one key (``FleetPlan.only``): a key or a bot it
     #: has no answer for was not asked about, and nothing follows for it.
     whole: bool = True
+    #: The keys it asked nothing about, because a bot has another one in their place, or neither: ``FleetPlan``'s own.
+    instead: dict[tuple[str, str], str] = field(default_factory=dict)
+    neither: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1120,6 +1123,12 @@ def _missing(res, name: str) -> Answer:
     return Answer("missing", f"{where} sets {name} empty")
 
 
+def without_value(detail: str) -> set[str]:
+    """The names that an answer says had no value when it was given, by the words of ``_missing``. A file that a value
+    names and that could not be read is not one of them: there was a value then."""
+    return {name for found in re.findall(r"\bno level sets (\w+)|\bsets (\w+) empty\b", detail) for name in found if name}
+
+
 def _canonical(service: str, instance: str | None, short: str, per_instance: bool) -> str:
     if not per_instance:
         return short
@@ -1219,13 +1228,18 @@ def channel_token(bot) -> str | None:
     return _channel_token(str(Path.home() / telegram_channel_rel(handle)))
 
 
+def runs_without_token(bot) -> bool:
+    """Whether a Telegram bot has no token by design, so nobody misses one."""
+    return str(bot.env.get("EXPECT_NO_TOKEN", "")) == "1"
+
+
 def _telegram_target(session: _Session, bot_id: str, bot, values: dict) -> tuple[str, _Target] | None:
     """The token the bot's channel runs with, and its target: the variable
     ``token_env`` names, as ``start-bot.sh`` exports it, else the token the
     channel's own ``.env`` holds, which the channel reads when none is
     exported."""
     handle = telegram_handle(bot)
-    if handle is None or str(bot.env.get("EXPECT_NO_TOKEN", "")) == "1":
+    if handle is None or runs_without_token(bot):
         return None  # not a channel bot, or one that runs without a token by design
     name = bot.telegram.token_env or TELEGRAM_PLUGIN_TOKEN_VAR
     level = _level(values.get(name))
@@ -1370,14 +1384,34 @@ class FleetPlan:
     manager_values: dict = field(repr=False)
     started: float
     whole: bool = True
+    #: What each bot declares that it needs (``credentials.Declared``): names, no value.
+    needs: dict[str, list] = field(default_factory=dict, repr=False)
+    #: The other key that a bot has in the place of one it lacks (``Row.either``), by bot and that one's name.
+    instead: dict[tuple[str, str], str] = field(default_factory=dict, repr=False)
+    #: The same for a bot that has neither. The other one's row says so, and this one has none.
+    neither: dict[tuple[str, str], str] = field(default_factory=dict, repr=False)
+
+    @property
+    def reads(self) -> dict[str, set[str]]:
+        """The names of the values each bot uses: those it declares, and those the check of one of them reads."""
+        names = {bot: {need.name for need in needs} for bot, needs in self.needs.items()}
+        for target in self.targets:
+            names[target.bot].update(target.reads)
+        return names
 
     def only(self, name: str, bots) -> FleetPlan:
         """This plan cut to what the value ``name`` can change for ``bots``: its
-        own test, and that of each key whose check reads it. The alert chat is
-        not asked; the run's messages go where every fleet notification goes."""
+        own test, and that of each key whose check reads it. For a bot with
+        neither key of a pair, the other one's row is the answer for both. The
+        alert chat is not asked; the run's messages go where every fleet
+        notification goes."""
+        def of_it(others: dict) -> dict:
+            return {who: other for who, other in others.items() if who[0] in bots and who[1] == name}
+
+        neither = of_it(self.neither)
         main = {(t.bot, t.part_of or t.key) for t in self.targets
-                if t.bot in bots and name in (t.key, *t.reads)}
-        return replace(self, whole=False, targets=[
+                if t.bot in bots and (name in (t.key, *t.reads) or t.key == neither.get((t.bot, name)))}
+        return replace(self, whole=False, instead=of_it(self.instead), neither=neither, targets=[
             t for t in self.targets if (t.bot, t.part_of or t.key) in main])
 
     @property
@@ -1445,7 +1479,7 @@ class FleetPlan:
             results.append(KeyResult(fleet.manager, ALERT_CHAT, "telegram", "computer", answer.result,
                                      detail, answer.at_fault))
         return FleetCheck(tuple(results), route, session.requests, time.monotonic() - self.started,
-                          self.whole)
+                          self.whole, self.instead, self.neither)
 
 
 def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
@@ -1468,6 +1502,8 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
     table = load_table() if table is None else table
 
     targets: list[_Target] = []
+    instead: dict[tuple[str, str], str] = {}
+    neither: dict[tuple[str, str], str] = {}
     telegram_targets: dict[str, tuple[str, _Target]] = {}
     read = declared if declared is not None else declared_and_resolved(fleet, paths, resolve=resolve)
     for bot_id in sorted(fleet.bots):
@@ -1494,6 +1530,7 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
                 row = _row_for(table, service, decl.name, decl.instance)
             if row is not None and row.either and unset(values.get(decl.name)) and (
                     row.either in seen or not unset(values.get(row.either))):
+                (neither if unset(values.get(row.either)) else instead)[bot_id, decl.name] = row.either
                 continue  # the bot has the other key, or is told once that it has neither
             reads = _read_names(row, decl, names) if row else []
             planned.append((decl, service, row, reads))
@@ -1525,7 +1562,8 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
     manager_values = read[fleet.manager][1] if fleet.manager in read else {}
     # The fleet's notifications go where the manager's four levels say, whatever fleet.yaml gives its session.
     manager_values = getattr(manager_values, "levels", manager_values)
-    return FleetPlan(session, fleet, targets, telegram_targets, manager_values, started)
+    return FleetPlan(session, fleet, targets, telegram_targets, manager_values, started,
+                     needs={bot_id: read[bot_id][0] for bot_id in fleet.bots}, instead=instead, neither=neither)
 
 
 def check_fleet(paths, fleet, **kwargs) -> FleetCheck:
