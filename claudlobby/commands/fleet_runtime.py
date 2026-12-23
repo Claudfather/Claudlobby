@@ -7,7 +7,7 @@ from dataclasses import asdict
 from ..command_result import CommandFailure, CommandOutput
 from ..runtime_admission import runtime_provenance
 from ..stop_request import NOBODY_LOOKS
-from .bot_runtime import (drift_cause, exiting_hint, failure_cause, lifecycle_notes, native_state_refusal,
+from .bot_runtime import (drift_cause, exiting_hint, failure_cause, lead_line, lifecycle_notes, native_state_refusal,
                           stopping_lines)
 
 
@@ -83,8 +83,9 @@ def dispatch(args) -> CommandOutput:
             return CommandOutput(
                 {"fleet": result.fleet, "requested": action, "workers_only": result.workers_only,
                  "bots": [{"bot": bot, "outcome": outcome} for bot, outcome in result.bots],
-                 "native_outcome": "unattempted"},
-                lines=tuple(f"{result.fleet}/{bot}: {said[outcome]}" for bot, outcome in result.bots))
+                 **({"lead_kept": result.lead_kept} if result.lead_kept else {}), "native_outcome": "unattempted"},
+                lines=(*(f"{result.fleet}/{bot}: {said[outcome]}" for bot, outcome in result.bots),
+                       *((lead_line(result),) if result.lead_kept else ())))
         else:
             if action == "stop":
                 from ..fleet_stop import stop_fleet
@@ -104,7 +105,8 @@ def dispatch(args) -> CommandOutput:
             waiting = [bot for bot in result.completed if bot.state == "stopping"]
             if waiting:
                 stop = f"fleet stop{' --workers' if result.workers_only else ''}"
-                lines += (f"To stop them at once, run {stop} --now; to keep them running, run {stop} --cancel.",
+                lines += (*((f"To stop them at once, run {stop} --now; to keep them running, run {stop} --cancel.",)
+                            if not all(bot.stopping_fixed for bot in waiting) else ()),
                           *((NOBODY_LOOKS,) if any(bot.nobody_looks for bot in waiting) else ()))
         return CommandOutput(data, release_id=result.release_id, lines=lines)
     except FleetLifecycleError as exc:

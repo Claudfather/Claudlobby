@@ -779,7 +779,7 @@ def _asked_to_stop(store, key, package):
     progress = record["consumers"][key]
     row = progress["intent"]
     if (not row["bot_binding"] or row["disposition"] != "running" or row.get("kind") == "added"
-            or progress.get("restore") is not None):
+            or progress.get("restore") not in (None, "files")):
         return
     label = row["bot_binding"][1]
     try:
@@ -787,14 +787,16 @@ def _asked_to_stop(store, key, package):
         if standing is None:
             return
         if standing.team and not standing.begun:
-            context = _fleets(store.root, record, package)[row["declaration"]["fleet"]]
-            if team_goes(context) is None:
-                stop_request.leave_team_stop(store.root, label, by="operator")
+            # A team that cannot be read cannot say that it runs on: its lead stays down, as asked.
+            context = _fleets(store.root, record, package).get(row["declaration"]["fleet"])
+            if (context is not None and team_goes(context) is None
+                    and stop_request.leave_team_stop(store.root, label, by="operator", asked_ns=standing.asked_ns)):
                 return
         if stop_request.begin(store.root, label, request_id=standing.request_id, mode=standing.mode) is None:
             return  # taken back meanwhile
-    except (OSError, stop_request.StopRequestError):
-        return  # nothing carries out a stop nobody can read
+    except Exception as exc:  # never holds an update up: a stop still on record is carried out after it
+        print(f"stop-requests: a stop was not looked at ({type(exc).__name__})", file=sys.stderr, flush=True)
+        return
     progress["stop_asked"] = True
     store.save(record)
 

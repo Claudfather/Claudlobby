@@ -4079,11 +4079,13 @@ stop_is_waiting() {
     [ -n "${1:-}" ] && [ -e "$request" ] && ! grep -q '"waits_for": "team"' "$request" 2>/dev/null
 }
 
-# bot_is_stopping <bot_dir>: the same, for a caller that holds the bot's folder.
+# bot_is_stopping <bot_dir>
+# Is any stop on record for this bot? For a caller that would restart it: a lead that
+# waits for its team is not restarted either.
 bot_is_stopping() {
     local socket
     socket=$(tmux_socket_for_bot "$1" 2>/dev/null) || return 1
-    stop_is_waiting "$socket"
+    [ -n "$socket" ] && [ -e "${CLAUDLOBBY_ROOT:-.}/state/stop-requests/$socket.json" ]
 }
 
 # _pane_send_verified_locked <socket> <session> <text>

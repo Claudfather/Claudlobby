@@ -12,5 +12,6 @@ stopping and what it waits for.
 - With `--workers` each of them leaves the lead running. A lead can't hurry or take back a stop that a person asked for.
 - A bot that is started, kept running or added while its team stops keeps the lead running too. The answer to that start
   or cancel says so.
-- An update never brings back a bot that was asked to stop, however long the update takes.
+- An update doesn't bring back a bot that was asked to stop before the update got to starting it again, however long the
+  update takes.
 - `presence` has a new `stopping_waits_for`, `team`, for a lead that stops after its team.

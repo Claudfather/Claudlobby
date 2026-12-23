@@ -8,7 +8,9 @@ from ..command_result import CommandFailure, CommandOutput
 
 def lead_line(result) -> str:
     """The team was to stop, and one of its bots runs on."""
-    return f"{result.lead_kept} was to stop after its team; it keeps running too, because {result.bot} does."
+    because = getattr(result, "bot", None)
+    return (f"{result.lead_kept} was to stop after its team; it keeps running too"
+            + (f", because {because} does." if because else "."))
 
 
 def lifecycle_notes(result) -> tuple[str, ...]:

@@ -336,12 +336,20 @@ def clear_for_start(root: Path, label: str, *, by: str, asked_ns: int,
         return None
 
 
-def leave_team_stop(root: Path, label: str, *, by: str) -> bool:
+def refuse_past_team_stop(root: Path, label: str, *, by: str) -> None:
+    """A bot cannot start one of a team that a person asked to stop. ``label`` is the lead's."""
+    standing = read_request(root, label)
+    if standing is not None and standing.team:
+        _may_undo(standing, by)
+
+
+def leave_team_stop(root: Path, label: str, *, by: str, asked_ns: int) -> bool:
     """A lead keeps running after all, because a bot of its team does. Only its part of a
-    stop of the whole team is taken back, and only before it has begun."""
+    stop of the whole team is taken back, only before it has begun, and never one asked for
+    after ``asked_ns``: the later of a stop and a start wins."""
     with _locked(root, label) as path:
         standing = _read(path)
-        if standing is None or not standing.team or standing.begun:
+        if standing is None or not standing.team or standing.begun or standing.asked_ns > asked_ns:
             return False
         _may_undo(standing, by)
         path.unlink()

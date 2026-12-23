@@ -676,6 +676,37 @@ def test_new_darwin_schedule_loads_without_kickstart(tmp_path, monkeypatch):
     assert not any(name == "svc_activation_start" for name, _ in native.calls)
 
 
+@pytest.mark.parametrize("cut_off", [False, True])
+@pytest.mark.parametrize("manager", ["Linux", "Darwin"])
+def test_a_bot_that_was_asked_to_stop_is_published_and_left_down(tmp_path, monkeypatch, manager, cut_off):
+    """It ran when the update began; the stop came since (update_operation._asked_to_stop)."""
+    import plistlib
+    row = intent(tmp_path)
+    states = {"Linux": ("enabled loaded active", "enabled loaded inactive"),
+              "Darwin": ("unchanged loaded active", "unchanged unloaded inactive")}[manager]
+    row.update(manager=manager, bot_binding=[str(tmp_path), "example", str(tmp_path / "tmux")], disposition="running",
+               saved_native=states[0], restore_native=states[0])
+    if manager == "Darwin":
+        Path(row["generated"]["path"]).write_bytes(
+            plistlib.dumps({"RunAtLoad": True, "ProgramArguments": ["/bin/true"]}))
+        monkeypatch.setattr(services, "_darwin", lambda *_: None)
+    store, native = Store(tmp_path, row), Native()
+    declarations(monkeypatch, row)
+    native.state = "unchanged unloaded inactive" if manager == "Darwin" else "masked-runtime masked inactive"
+    store.record["consumers"][row["target"]]["stop_asked"] = True
+    if cut_off:
+        store.record["consumers"][row["target"]]["restore"] = "files"
+    assert services.restore_consumer(store, row["target"], native, {"data_root": str(tmp_path)})["restore"] == "done"
+    assert native.state == states[1] and Path(services._file(row)).is_file()
+    assert store.record["consumers"][row["target"]]["intent"]["disposition"] == "running"
+    called = [name for name, _ in native.calls]
+    assert not {"svc_activation_start", "svc_activation_bot_fence", "svc_activation_bot_ready"} & set(called)
+    assert all(args[3:] == () for name, args in native.calls if name == "svc_activation_resume")
+    before = len(called)
+    services.restore_consumer(store, row["target"], native, {"data_root": str(tmp_path)})  # a second pass
+    assert not {"svc_activation_start", "svc_activation_resume"} & {name for name, _ in native.calls[before:]}
+
+
 class StartingBotNative(Native):
     """launchd acknowledges bootstrap before the private bot session is ready."""
     def __init__(self, store, target, *, fail_ready=False):

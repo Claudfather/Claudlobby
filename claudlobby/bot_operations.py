@@ -1457,22 +1457,35 @@ def _start_past_stop(root: Path, label: str, bot: str, *, by: str, asked_ns: int
     raise BotLifecycleError(f"{bot} was asked to stop after this start; it stops", skip_reason="stopping")
 
 
-def keep_lead(destination, bot: str, *, by: str) -> str | None:
-    """A bot of the team runs on, so a lead that was to stop after its team does too."""
+def _lead_with_a_stop(destination, bot: str | None) -> tuple[str, str] | None:
     lead = destination.fleet.manager
-    root = destination.paths.root
     if bot == lead or lead not in destination.fleet.bots:
         return None
     label = stop_label(destination, lead)
-    if not stop_request.request_path(root, label).exists():
-        return None
+    return (lead, label) if stop_request.request_path(destination.paths.root, label).exists() else None
+
+
+def _refuse_past_team_stop(destination, bot: str, *, by: str) -> None:
+    waiting = _lead_with_a_stop(destination, bot)
     try:
-        return lead if stop_request.leave_team_stop(root, label, by=by) else None
+        if waiting:
+            stop_request.refuse_past_team_stop(destination.paths.root, waiting[1], by=by)
     except stop_request.StopRequestDenied as exc:
         raise BotLifecycleError("a person asked for this team to stop; a bot cannot start one of its bots",
                                 skip_reason="stopping") from exc
     except stop_request.StopRequestError:
-        return None  # nobody can read it, so nothing carries it out
+        pass  # nobody can read it, so nothing carries it out
+
+
+def keep_lead(destination, bot: str | None, *, by: str, asked_ns: int) -> str | None:
+    """A bot of the team runs on, so a lead that was to stop after its team does too."""
+    waiting = _lead_with_a_stop(destination, bot)
+    try:
+        if waiting and stop_request.leave_team_stop(destination.paths.root, waiting[1], by=by, asked_ns=asked_ns):
+            return waiting[0]
+    except (OSError, stop_request.StopRequestError):
+        pass  # the bot runs all the same; the every-minute job looks at the lead again
+    return None
 
 
 def _start_ahead_of_stop(root: Path, fleet: str | None, bot: str, asked_ns: int) -> bool:
@@ -1607,6 +1620,13 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
             if restart:
                 _give_way(root, label, bot)
             elif running:
+                bot_dir = destination.paths.bot_runtime(bot)
+                if (getattr(stop_request.on_record(root, bot_dir), "begun", False)
+                        and planned_restart.held_by_update(bot_dir, root)):
+                    # The update leaves it down, so clearing the stop would strand it.
+                    raise BotLifecycleError(f"{bot} is being stopped while an update runs; "
+                                            "start it when the update is done", busy=True)
+                _refuse_past_team_stop(destination, bot, by=by)
                 kept_running |= _start_past_stop(root, label, bot, by=by, asked_ns=asked_ns)
             elif (_request_id is not None
                     and planned_restart.held_by_update(destination.paths.bot_runtime(bot), destination.paths.root)):
@@ -1615,7 +1635,9 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 # The update holds this bot and starts it itself; a second start would race it.
                 raise BotLifecycleError(f"{planned_restart.describe(bot)}; there is nothing to start. "
                                         "Messages sent to it meanwhile reach it when it is back.")
-            lead_kept = keep_lead(destination, bot, by=by) if running and not restart else None
+
+            def lead_kept():  # once the bot runs: a start that fails leaves the lead's stop alone
+                return None if restart else keep_lead(destination, bot, by=by, asked_ns=asked_ns)
             binding = _current_bot_binding(root, release, destination, bot, adapter)
             adapter, manager = binding.adapter, binding.manager
             declaration, entry, declarations, spec = (binding.declaration, binding.entry,
@@ -1797,7 +1819,7 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                                   entry["target"], "running", False,
                                                   "current_session_ready",
                                                   recording=recording, stop_record_kept=kept,
-                                                  stop_withdrawn=kept_running or None, lead_kept=lead_kept)
+                                                  stop_withdrawn=kept_running or None, lead_kept=lead_kept())
                     if fresh:
                         # #2713: loaded with no ready session, as a start the service
                         # manager keeps relaunching leaves it: stopped first, below.
@@ -1926,4 +1948,4 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                       entry["target"], "running", True,
                                       readiness.replace("-", "_"), handoff,
                                       recording=recording, stop_record_kept=kept,
-                                      stop_withdrawn=kept_running or None, lead_kept=lead_kept)
+                                      stop_withdrawn=kept_running or None, lead_kept=lead_kept())

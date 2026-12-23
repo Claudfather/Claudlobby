@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
+import time
 from uuid import uuid4
 
 from . import bot_operations, planned_restart, stop_request
@@ -152,10 +153,10 @@ def carry_out(*, root: Path, fleet: str | None, bot: str) -> BotLifecycleResult 
         if request.by.startswith("bot:") and request.by != f"bot:{scope.fleet}/{scope.manager}":
             stop_request.withdraw(scope.root, scope.label, asked=request)
             return StopCancelResult(scope.fleet, bot, "cancelled")
-        if request.team and not request.begun:
+        if request.team and not request.begun and bot == scope.manager:
             goes = team_goes(scope.destination)
             if goes is None:
-                kept = bot_operations.keep_lead(scope.destination, None, by=scope.by)
+                kept = bot_operations.keep_lead(scope.destination, None, by=scope.by, asked_ns=request.asked_ns)
                 return StopCancelResult(scope.fleet, bot, "cancelled" if kept else "none_pending")
             # Noted before the look: from here on messages are turned away, so none slips in behind it.
             request = stop_request.looked(scope.root, scope.label, request_id=request.request_id,
@@ -185,12 +186,13 @@ def team_goes(destination) -> bool | None:
 
 
 def cancel_stop(*, root: Path, fleet: str | None, bot: str) -> StopCancelResult:
-    scope = _scope(root, fleet, bot)
+    scope, asked_ns = _scope(root, fleet, bot), time.time_ns()
     try:
         outcome, _ = stop_request.cancel(scope.root, scope.label, by=scope.by)
     except StopRequestError as exc:
         raise _refused(exc) from exc
-    kept = bot_operations.keep_lead(scope.destination, bot, by=scope.by) if outcome == "cancelled" else None
+    kept = (bot_operations.keep_lead(scope.destination, bot, by=scope.by, asked_ns=asked_ns)
+            if outcome == "cancelled" else None)
     return StopCancelResult(scope.fleet, bot, outcome, kept)
 
 

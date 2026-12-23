@@ -25,6 +25,8 @@ class FleetStopCancelResult:
     #: per bot: kept, begun (being stopped now), stopped (it was down already), running (it had
     #: no stop), or refused (a person's stop, and a bot asks)
     bots: tuple[tuple[str, str], ...]
+    #: the lead that keeps running too, when only its workers' stops were taken back
+    lead_kept: str | None = None
 
 
 def stop_fleet(*, root: Path, fleet: str | None, workers_only: bool = False,
@@ -47,7 +49,7 @@ def stop_fleet(*, root: Path, fleet: str | None, workers_only: bool = False,
             row = BotLifecycleResult(fleet, bot, None, getattr(exc, "target", None) or "", "unverified", False,
                                      "not_checked")
             failed.append((bot, exc))
-        if isinstance(row, bot_stop.StopCancelResult):
+        if isinstance(row, bot_stop.StopCancelResult) or row.state == "running":
             # The every-minute job was faster, or somebody took it back meanwhile.
             row = BotLifecycleResult(fleet, bot, None, "", _state(destination, bot), False, "not_checked")
         rows.append(row)
@@ -75,9 +77,9 @@ def _record(root: Path, fleet: str, destination, targets, by: str) -> None:
     comes last, so no look finds it with a bot of its team that has no stop yet."""
     mine, written = str(uuid4()), []
     lead = destination.fleet.manager
+    labels = {bot: stop_label(destination, bot) for bot in targets}
     try:
-        for bot in targets:
-            label = stop_label(destination, bot)
+        for bot, label in labels.items():
             written.append(label)
             stop_request.ask(root, label, request_id=mine, fleet=fleet, bot=bot, mode=stop_request.AFTER_STEP,
                              by=by, team=bot == lead)
@@ -89,17 +91,18 @@ def _record(root: Path, fleet: str, destination, targets, by: str) -> None:
                     stop_request.withdraw(root, label, asked=standing)
             except (OSError, stop_request.StopRequestError):
                 pass
-        raise FleetLifecycleError(f"the team's stop could not be recorded, so nothing was stopped: {exc}",
+        raise FleetLifecycleError(f"the team's stop could not be recorded, so nothing was stopped",
                                   bot=bot, unavailable=True) from exc
 
 
 def cancel_fleet_stop(*, root: Path, fleet: str | None, workers_only: bool = False) -> FleetStopCancelResult:
     """Take back every stop that still waits, whoever pressed it and for whichever bot. Starts none."""
     destination, _, _, targets = scope_for_sweep(root, fleet, workers_only=workers_only)
-    outcomes = {}
+    outcomes, kept = {}, None
     for bot in reversed(targets):  # the lead first: its team's bots would take its stop back themselves
         try:
-            outcome = bot_stop.cancel_stop(root=destination.paths.root, fleet=destination.fleet.name, bot=bot).outcome
+            result = bot_stop.cancel_stop(root=destination.paths.root, fleet=destination.fleet.name, bot=bot)
+            outcome, kept = result.outcome, kept or result.lead_kept
         except BotLifecycleError as exc:
             if not isinstance(exc.__cause__, stop_request.StopRequestDenied):
                 raise
@@ -107,4 +110,5 @@ def cancel_fleet_stop(*, root: Path, fleet: str | None, workers_only: bool = Fal
         if outcome == "none_pending":
             outcome = _state(destination, bot)
         outcomes[bot] = "kept" if outcome == "cancelled" else outcome
-    return FleetStopCancelResult(destination.fleet.name, workers_only, tuple((bot, outcomes[bot]) for bot in targets))
+    return FleetStopCancelResult(destination.fleet.name, workers_only, tuple((bot, outcomes[bot]) for bot in targets),
+                                 kept)

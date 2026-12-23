@@ -132,7 +132,8 @@ def test_now_stops_everyone_at_once_also_over_a_stop_that_waits(team):
     assert team.stopped == []
     assert _states(team.call("fleet", "stop", "--now")) == dict.fromkeys(BOTS, ("stopped", None))
     assert team.stopped == list(BOTS) and team.waits() == {}
-    assert team.call("fleet", "stop", "--now", "--cancel", expected=2)["ok"] is False
+    with pytest.raises(SystemExit, match="2"):
+        team.call("fleet", "stop", "--now", "--cancel")
 
 
 def test_cancel_takes_back_every_stop_that_waits_and_names_each_bot(team):
@@ -169,6 +170,41 @@ def test_a_worker_that_runs_on_keeps_the_lead_and_the_answer_says_so(team, capsy
     assert team.stopped == ["worker-b"]
 
 
+def test_a_start_that_fails_leaves_the_leads_stop_alone(team, monkeypatch):
+    team.looks = {"worker": "step", "worker-b": "step"}
+    team.call("fleet", "stop")
+
+    def broken(*_args, **_kwargs):
+        raise BotLifecycleError("this bot cannot start")
+    monkeypatch.setattr(bot_operations, "_current_bot_binding", broken)
+    team.call("bot", "start", "worker", expected=4)
+    assert team.request("manager").team
+
+
+def test_a_team_stop_pressed_again_beats_what_was_older(team):
+    """A start, a cancel or a look that began before it takes the lead's newer stop from nobody."""
+    team.looks = dict.fromkeys(BOTS, "step")
+    team.call("fleet", "stop")
+    before = team.request("manager").asked_ns
+    team.call("fleet", "stop")
+    destination, _ = bot_operations.resolve_operation_scope(root=team.root, fleet="example")
+    assert bot_operations.keep_lead(destination, "worker", by="operator", asked_ns=before) is None
+    assert team.request("manager").team
+    assert bot_operations.keep_lead(destination, "worker", by="operator", asked_ns=time.time_ns()) == "manager"
+
+
+def test_keeping_only_the_workers_says_that_the_lead_stays_too(team, capsys):
+    from claudlobby.__main__ import main
+    team.looks = {"worker": "step"}
+    team.call("fleet", "stop")
+    kept = team.call("fleet", "stop", "--workers", "--cancel")
+    assert _outcomes(kept) == {"worker": "kept", "worker-b": "stopped"} and kept["data"]["lead_kept"] == "manager"
+    team.call("fleet", "stop")
+    assert main(["--root", str(team.root), "fleet", "stop", "--workers", "--cancel"]) == 0
+    assert "manager was to stop after its team; it keeps running too." in capsys.readouterr().out
+    assert team.waits() == {}
+
+
 def test_a_stop_pressed_for_the_lead_itself_is_not_taken_back_with_the_teams(team):
     team.looks = dict.fromkeys(BOTS, "step")
     team.call("fleet", "stop")
@@ -193,12 +229,12 @@ def test_a_bot_that_cannot_stop_holds_up_no_other_and_the_answer_names_it(team):
     assert "a stop did not work for worker" in refused["error"]["message"]
     assert "private detail" not in json.dumps(refused)
     assert team.stopped == ["worker-b"] and refused["data"]["failed_bot"] == "worker"
-    lead = _states(refused)["manager"][0]
-    assert (lead == "running") == ("manager keeps running" in refused["error"]["message"])
+    assert _states(refused)["manager"] == ("stopping", "team")
+    assert "every minute" in refused["error"]["message"]
     team.fails = {}
     team.minute()
     team.minute()
-    assert ("worker" in team.stopped) == ("manager" in team.stopped)
+    assert team.stopped == ["worker-b", "worker", "manager"]
 
 
 @pytest.mark.parametrize("breaks_at", ["worker-b", "manager"])
@@ -213,7 +249,7 @@ def test_a_stop_that_cannot_be_recorded_for_all_is_recorded_for_none(team, monke
         return ask(root, label, **how)
     monkeypatch.setattr(stop_request, "ask", full)
     refused = team.call("fleet", "stop", expected=6)
-    assert "nothing was stopped" in refused["error"]["message"]
+    assert refused["error"]["message"].count("nothing was stopped") == 1
     assert team.waits() == {"worker": "step"} and team.stopped == [], "the stop pressed earlier stays"
 
 
@@ -246,10 +282,15 @@ def test_the_shell_reads_the_same_waiting_lead(team):
     team.call("fleet", "stop")
     library = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts/lib-common.sh"
 
-    def stopping(bot):
-        return subprocess.run(["/bin/bash", "-c", f'. "{library}"; stop_is_waiting com.example.{bot}'], timeout=30,
+    def shell(command):
+        return subprocess.run(["/bin/bash", "-c", f'. "{library}"; {command}'], timeout=30,
                               env=constructed_env(CLAUDLOBBY_ROOT=team.root, HOME=team.root)).returncode == 0
+
+    def stopping(bot):
+        return shell(f"stop_is_waiting com.example.{bot}")
     assert stopping("worker") and not stopping("manager") and not stopping("worker-b")
+    # What would restart a bot leaves the waiting lead alone too.
+    assert [shell(f'bot_is_stopping "{team.dir(bot)}"') for bot in BOTS] == [True, False, True]
     team.looks = {"manager": "step"}
     team.minute()
     team.minute()
@@ -302,6 +343,38 @@ def test_an_update_never_brings_back_a_team_that_was_asked_to_stop(team, monkeyp
     (team.root / "state/update.json").write_text(json.dumps(record))
     team.minute()
     assert sorted(team.down()) == sorted(BOTS) and team.waits() == {}
+
+
+def test_a_lead_whose_team_cannot_be_read_stays_down_and_the_update_goes_on(team, monkeypatch):
+    team.looks = dict.fromkeys(BOTS, "step")
+    team.call("fleet", "stop")
+    store, record = _update(team)
+    monkeypatch.setattr(update_operation, "_fleets", lambda *_: {})
+    update_operation._asked_to_stop(store, "com.example.manager", None)
+    assert record["consumers"]["com.example.manager"]["stop_asked"] and team.request("manager").begun
+
+    def broken(*_):
+        raise RuntimeError("private")
+    monkeypatch.setattr(stop_request, "read_request", broken)
+    update_operation._asked_to_stop(store, "com.example.worker", None)
+    assert "stop_asked" not in record["consumers"]["com.example.worker"]
+
+
+def test_a_start_of_a_bot_the_update_leaves_down_says_when_to_start_it(team, monkeypatch):
+    team.looks = dict.fromkeys(BOTS, "step")
+    team.call("fleet", "stop")
+    store, _ = _update(team)
+    _restore(team, monkeypatch, store)
+    refused = team.call("bot", "start", "worker", expected=4)
+    assert "start it when the update is done" in refused["error"]["message"]
+    assert team.request("worker").begun and team.request("manager").begun
+
+
+def test_a_stop_pressed_after_a_restore_was_cut_off_still_leaves_the_bot_down(team, monkeypatch):
+    team.looks = dict.fromkeys(BOTS, "step")
+    store, _ = _update(team, restore="files")
+    team.call("fleet", "stop")
+    assert _restore(team, monkeypatch, store) == list(BOTS)
 
 
 def test_an_update_brings_the_lead_back_when_one_of_its_bots_runs_on(team, monkeypatch):
