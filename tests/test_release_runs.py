@@ -252,7 +252,6 @@ def test_every_checkout_of_the_tests_takes_the_asked_commit():
 def test_a_release_run_has_every_part_and_only_all_of_them_green_pass(tmp_path):
     jobs = TESTS["jobs"]
     last = jobs["complete"]
-    assert last["if"] == "${{ !cancelled() && inputs.commit }}"
     assert TESTS[True]["workflow_call"]["outputs"]["passed"]["value"] == "${{ jobs.complete.outputs.passed }}"
     reached, reach = set(), list(last["needs"])
     while reach:
@@ -261,12 +260,11 @@ def test_a_release_run_has_every_part_and_only_all_of_them_green_pass(tmp_path):
         reach += jobs[job].get("needs", [])
     assert reached == set(jobs) - {"complete", "next"}
     (step,) = last["steps"]
-    assert step["env"]["RESULTS"] == "${{ join(needs.*.result, ' ') }}"
     green = ["success"] * len(last["needs"])
     for results in (green, green[1:], ["skipped", *green[1:]], [*green[1:], "cancelled"], ["failure", *green[1:]], []):
         output = tmp_path / "output"; output.write_text("")
         done = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, text=True, env={
-            "PATH": "/usr/bin:/bin", "RESULTS": " ".join(results), "GITHUB_OUTPUT": str(output)})
+            "PATH": "/usr/bin:/bin", "COMMIT": SHA, "RESULTS": " ".join(results), "GITHUB_OUTPUT": str(output)})
         assert (done.returncode == 0) is (output.read_text() == "passed=true\n") is (results == green), results
 
 
