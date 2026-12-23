@@ -22,6 +22,7 @@ from claudlobby.paths import Paths
 from claudlobby.plane import emit_api
 from claudlobby.plane.db import connect_ro, db_file
 from claudlobby.plane.registry_read import entity_history
+from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import _Killed, _after, _in_use, _second
 from tests.test_update_addition import _start
 from tests.test_update_operation import Store, ended, record  # noqa: F401 (ended is a fixture)
