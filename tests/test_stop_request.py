@@ -223,8 +223,19 @@ def test_a_label_that_is_not_one_service_name_is_refused(root, label):
         stop_request.request_path(root, label)
 
 
-def test_a_folder_others_can_enter_is_refused(root):
+def test_a_folder_with_a_restored_mode_is_put_right_and_the_stop_goes_on(root):
     ask(root)
-    stop_request.request_path(root, LABEL).parent.chmod(0o755)
-    with pytest.raises(StopRequestError):
+    folder = stop_request.request_path(root, LABEL).parent
+    folder.chmod(0o755)
+    assert ask(root, "two", mode=NOW).mode == NOW
+    assert folder.stat().st_mode & 0o777 == 0o700
+
+
+@pytest.mark.parametrize("mode", [0o770, 0o777, 0o702])
+def test_a_folder_others_can_change_is_refused_and_left_alone(root, mode):
+    ask(root)
+    folder = stop_request.request_path(root, LABEL).parent
+    folder.chmod(mode)
+    with pytest.raises(StopRequestError, match="state/stop-requests"):
         ask(root, "two")
+    assert folder.stat().st_mode & 0o777 == mode
