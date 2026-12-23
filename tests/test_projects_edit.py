@@ -608,6 +608,33 @@ def test_a_stage_time_conflict_retires_the_render_and_is_refused(tmp_path, monke
     assert host.dispatches == dispatches
 
 
+def test_a_switch_changed_after_the_approval_never_refuses_the_edit(tmp_path, monkeypatch, scratch_plane_env):
+    """Its check renders again from the `.env` levels as they are, so a run cut short of its job is not asked twice."""
+    from claudlobby.git_update import UpdateStore, apply_or_continue, read_update
+
+    host, paths, package = _host(tmp_path, monkeypatch, scratch_plane_env)
+    preview = edit.preview_projects(package, "sample", "remove", "first-project", authority=LABEL)
+    finalize = UpdateStore.finalize_prepare
+
+    def cut(*args, **kwargs):
+        finalize(*args, **kwargs)
+        raise InterruptedError("cut")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(UpdateStore, "finalize_prepare", cut)
+        with pytest.raises(InterruptedError, match="cut"):
+            edit.apply_projects(package, "sample", preview["change"], preview["request_id"], preview["review"],
+                                authorize=lambda: LABEL)
+    record = read_update(host.installation)
+    assert (record["phase"], record["finalized"]) == ("prepare", True)
+    with (host.root / ".env").open("a") as level:
+        level.write("export SESSION_EXPORT_ENABLED=0\n")
+    assert apply_or_continue(host.installation)["job"] == {"dispatch": "started"}
+    assert host.run_job()["config_fingerprint"] == record["config_fingerprint"]
+    assert edit.projects_status(package, "sample", preview["request_id"])["phase"] == "done"
+    assert "first-project" not in _projects_line(paths, "sample-manager")
+
+
 def test_an_approval_label_meets_the_operator_gate_never_the_owner_process(tmp_path, monkeypatch, scratch_plane_env):
     from claudlobby import git_update as updater
     from claudlobby.git_update import UpdateError, read_update

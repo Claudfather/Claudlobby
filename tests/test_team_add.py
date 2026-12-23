@@ -15,6 +15,7 @@ from claudlobby.command_result import CommandFailure
 from claudlobby.commands import operator_context
 from claudlobby.commands.fleet_add import fleet_add
 from claudlobby.team_add import TeamAddRefused, plan_team, start_team
+from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import _bots, _config, _in_use, _second, _state
 
 FIRST = ["web-app/engineer", "web-app/lead", "web-app/reviewer"]
@@ -233,7 +234,7 @@ def test_an_edit_during_a_connector_download_never_rides_along(tmp_path, monkeyp
 
     def downloading(*_args, **_kwargs):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("EXAMPLE_NOTE=1\n")
+        path.write_text("PLANE_PRUNE_ENABLED=1\n")
         return True
     monkeypatch.setattr(updater, "_install_connectors", downloading)
     with pytest.raises(ChangesNotLive, match=said) as caught:
@@ -241,6 +242,50 @@ def test_an_edit_during_a_connector_download_never_rides_along(tmp_path, monkeyp
     assert any(path.is_relative_to(target) for target in caught.value.targets)
     assert path.exists() and not (case.root / "local/docs-site").exists()
     assert _config(case) == before[0] and case.native.states == before[3]
+
+
+def test_a_key_saved_while_a_team_starts_is_no_edit(tmp_path, monkeypatch):
+    """It starts. tests/test_update_addition.py has a `.env` file changed under a team's whole update."""
+    from tests.test_update_addition import _start
+    case = _in_use(tmp_path, monkeypatch)
+    monkeypatch.setattr(updater, "_install_connectors",
+                        lambda *_args, **_kwargs: bool((case.root / ".env").write_text("EXAMPLE_API_KEY=made-up\n")))
+    _start(case, _second(case))
+    started = updater.read_update(case.installation)
+    assert started["phase"] == "quiesce" and case.dispatches[-1] == started["request_id"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens any file")
+def test_an_env_file_that_cannot_be_opened_is_named_and_is_no_change(tmp_path, monkeypatch):
+    """Of a bot already here, which the start would stop and could not start again."""
+    case = _in_use(tmp_path, monkeypatch)
+    path = case.root / "local/web-app/runtime/bots/engineer/.env"
+    path.write_text("EXAMPLE_API_KEY=made-up\n")
+    review, before = plan_team(_package(case), _file(case))["review"], _state(case)
+    path.chmod(0)
+    for start in (None, review):
+        with pytest.raises(CommandFailure, match=r"engineer/\.env cannot be opened \(Permission denied\).*"
+                                                 "make it readable again$"):
+            _command(case, tmp_path, monkeypatch, start=start)
+    path.chmod(0o600)
+    assert _state(case) == before
+
+
+def test_a_team_that_could_not_be_recorded_is_refused_and_names_the_file(tmp_path, monkeypatch):
+    """At the plan and at the start, with the way on that is true there. The review still holds afterwards."""
+    case = _in_use(tmp_path, monkeypatch)
+    content, path = _file(case), case.root / ".env"
+    review, before = plan_team(_package(case), content)["review"], _state(case)
+    path.write_text("export PLANE_EMIT_ENABLED=0\n")
+    for call in ((plan_team, _package(case), content), (start_team, _package(case), content, review)):
+        said = str(_refused("recording_off", *call))
+        assert said.startswith(f"PLANE_EMIT_ENABLED=0 in {path} opts fleet docs-site out of the registry scan")
+        assert said.endswith("; remove that line, then add the team again.")
+    path.unlink()
+    assert _state(case) == before
+    start_team(_package(case), content, review)
+    started = updater.read_update(case.installation)
+    assert started["phase"] == "quiesce" and case.dispatches[-1] == started["request_id"]
 
 
 def test_only_what_waits_counts_as_not_live(tmp_path, monkeypatch):

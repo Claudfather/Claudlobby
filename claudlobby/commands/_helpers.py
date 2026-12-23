@@ -26,8 +26,14 @@ def _resolve_paths(args) -> Paths:
 def _load_env(paths: Paths) -> None:
     """Load .env file into os.environ (without overriding existing vars).
     Handles both `VAR=value` and `export VAR=value` formats — the latter is
-    what hand-edited .env files commonly use."""
-    for k, v in dotenv.read(paths.env_file).items():
+    what hand-edited .env files commonly use. One that is not text loads nothing
+    and stops nothing: a shell reads it, so a bot can start with it."""
+    try:
+        settings = dotenv.read(paths.env_file)
+    except UnicodeDecodeError as exc:  # it names the file and the line
+        log.warning("%s: its settings are not loaded", exc)
+        return
+    for k, v in settings.items():
         if k not in os.environ:
             os.environ[k] = v
 
