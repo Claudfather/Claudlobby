@@ -86,7 +86,7 @@ scoped to one.
   communication sent by the fleet or to it.
   `_`-prefixed scope sentinels (the `_host` fleet the host probe emits under) are
   never fleets or participants.
-- **One axis, every route.** `/api/tasks`, `/api/identities`, `/api/channel`,
+- **One axis, every route.** `/api/tasks`, `/api/waiting`, `/api/identities`, `/api/channel`,
   `/api/search`, `/api/grid`, `/api/presence`, `/api/inventory`, `/api/org` and
   `/api/utilization` take `?fleet=<name>`. A fleet's bots are the aliases in
   `bot:<fleet>/…` — one case-sensitive rule on every arm (`queries.fleet_alias_range`
@@ -164,6 +164,10 @@ need attention. `issue_count` and the labeled `issues` disclose unresolved
 Task history; at most the first 50 issues are answered, and `issue_scope` says
 whether they cover the answered Tasks or the selected fleet. A zero card count
 does not establish that older work or unresolved history is clear.
+
+`/api/waiting` is the list of what a person has to answer: every waiting request and
+raised question, however old its Task is. It names in `unread` each team that could not
+be read in full.
 
 ## The grid answers raw terminals — operators only
 

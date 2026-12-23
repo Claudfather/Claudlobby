@@ -553,6 +553,7 @@ def test_a_list_walks_the_records_the_same_few_times_however_many_requests_there
                    for plan in plans)
     waiting = lambda: permissions.list_waiting_permissions(Spy(), limit=20, **options)  # noqa: E731
     of_task = lambda: permissions.list_task_permissions(Spy(), task.task_id, **options)  # noqa: E731
+    assert (walks(waiting), walks(of_task)) == (0, 0), "a team that never asked costs no walk"
     _request(worker, task)
     one = walks(waiting), walks(of_task)
     for _ in range(4):

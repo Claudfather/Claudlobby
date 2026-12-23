@@ -49,6 +49,7 @@ from pathlib import Path
 
 from ..claude_signin import signed_out
 from ..context import resolve_paths
+from ..git_projects import merge_scope, parse_merge_target
 from ..planned_restart import held_message_ids
 from .health import staged_summary
 from ..paths import Paths, load_lib_module, tmux_socket_for_bot
@@ -57,7 +58,8 @@ from ..task_state import TASK_EMITTER, TaskStateError, read_tasks
 from ..report_payload import decode_report_body
 from ..message_payload import MESSAGE_EMITTER
 from ..task_queries import TaskQueryError, task_board_candidates, task_board_candidate_pages, task_escalations_from_snapshot
-from ..task_permissions import EMITTER as PERMISSION_EMITTER, list_task_permissions
+from ..task_permissions import (
+    EMITTER as PERMISSION_EMITTER, asks_for_open_work, list_task_permissions, list_waiting_permissions)
 from ..task_recheck import digest_message_id
 
 try:  # §14: the optional local reads degrade without disabling the core ledger
@@ -85,6 +87,7 @@ from .emit_api import CaptureConfigError, capture_mode, load_capture_config
 from .identity import provisional_actors
 from .ingest import CONSTRUCT_TABLES
 from .owner_access import AccessUnavailable
+from .owner_source import SourceUnavailable, source_host_uid
 from .spool import oldest_spooled_at, scan_spool
 from .ingest import now_iso as _now_iso
 from .inventory import fleet_of, qualified, qualified_labels
@@ -1316,6 +1319,89 @@ def _fetch_task_summary(conn: sqlite3.Connection, fleet: str | None = None, *, r
                         _candidate_page=_candidate_page)
 
 
+#: Rows ``/api/waiting`` answers; ``more`` says there are others.
+_WAITING_LIMIT = 100
+#: Every task a bot ever raised to a person, with its team: candidates only, the reducer says which still wait.
+_RAISED_TASKS_SQL = (
+    "SELECT DISTINCT w.fleet_uid, w.work_item_id FROM events e"
+    " LEFT JOIN assignments a ON e.work_item_id IS NULL AND a.assignment_id = e.assignment_id"
+    " JOIN work_items w ON w.work_item_id = COALESCE(e.work_item_id, a.work_item_id)"
+    " WHERE e.kind = 'task' AND e.event = 'escalated'")
+
+
+def _team_waiting(conn: sqlite3.Connection, uid: str, alias: str, raised: set, *, root: Path,
+                  host_uid: str | None) -> tuple[list[dict], bool, bool]:
+    """One team's part of ``_fetch_waiting``: its rows, whether it has others, and whether some that wait may
+    be missing because they could not be read."""
+    if host_uid is None:
+        requests, more, missed = (), False, True
+    else:
+        requests, more, missed = list_waiting_permissions(
+            conn, root=root, host_uid=host_uid, fleet_uid=uid, limit=_WAITING_LIMIT)
+    wanted = raised | {permission.task_id for permission, _ in requests}
+    if not wanted:
+        return [], more, missed
+    snapshot = read_tasks(conn, fleet_uid=uid, task_ids=wanted)
+
+    def row(kind, task, asked_at, asked_by_uid, **extra):
+        return {"kind": kind, "fleet": alias, "fleet_uid": uid, "task_id": task.task_id,
+                "task_title": body_words(task.title), "asked_at": asked_at, "asked_by_uid": asked_by_uid, **extra}
+
+    rows = []
+    for permission, asked_at in requests:
+        task, scope = snapshot.get(permission.task_id), permission.scope
+        if task is None or task.blockers:
+            missed = True
+        elif asks_for_open_work(task, permission):
+            merge = parse_merge_target(scope.target)
+            project, branch, _ = merge if merge and scope == merge_scope(*merge) else (None, None, None)
+            rows.append(row(scope.action, task, asked_at, permission.requester.uid,
+                            permission_id=permission.permission_id, target=scope.target, project=project, branch=branch))
+    for item in task_escalations_from_snapshot(snapshot).items:
+        rows.append(row("question", snapshot.get(item.task_id), item.occurred_at, item.actor_uid,
+                        event_id=item.event_id, question=item.question))
+    # A raise on an open task whose history does not add up may still wait, and nobody can tell.
+    missed = missed or any(task.open and task.blockers for task in snapshot.tasks if task.task_id in raised)
+    return rows, more, missed
+
+
+def _fetch_waiting(conn: sqlite3.Connection, fleet: str | None = None, *, root: Path) -> dict:
+    """What waits for a person's answer in one team or in all of them, oldest first: the requests of
+    ``task permission list`` and the raised questions of ``inbox``.
+
+    The board shows the newest 200 tasks and says only that something waits; this goes by the requests and
+    the raises themselves, so an old one stays on the list. A request whose task has ended, or has gone to
+    somebody else since, is left out: it can no longer be approved. A team that could not be read in full is
+    named in ``unread``: an empty list means "nothing waits" only when ``unread`` is empty and ``more`` false.
+    """
+    fleet = _fleet_scope(conn, fleet)
+    try:
+        host_uid = source_host_uid(root)
+    except SourceUnavailable:  # without this computer's own id no request can be proven
+        host_uid = None
+    raised: dict[str, set] = {}
+    for uid, task_id in conn.execute(_RAISED_TASKS_SQL):
+        raised.setdefault(uid, set()).add(task_id)
+    rows, more, unread = [], False, []
+    for uid, alias, *_ in conn.execute(_FLEET_ROWS_SQL).fetchall():
+        if fleet is not None and alias != fleet:
+            continue
+        found, cut, missed = _team_waiting(conn, uid, alias, raised.get(uid, set()), root=root, host_uid=host_uid)
+        rows += found
+        more = more or cut
+        if missed:
+            unread.append(alias)
+    rows.sort(key=lambda item: (item["asked_at"], item["task_id"]))
+    more = more or len(rows) > _WAITING_LIMIT
+    rows = rows[:_WAITING_LIMIT]
+    names = dict(conn.execute(
+        "SELECT uid, alias FROM identity_registry WHERE uid IN (SELECT value FROM json_each(?))",
+        (json.dumps([item["asked_by_uid"] for item in rows]),)).fetchall())
+    for item in rows:
+        item["asked_by_alias"] = names.get(item["asked_by_uid"])
+    return {"waiting": rows, "more": more, "unread": unread, "limit": _WAITING_LIMIT}
+
+
 # The rail renders PARTICIPANTS. The 2b registry scan mints an identity
 # for every entity it keyframes — 200+ library items, projects, the host,
 # the vault, and a bot_instance twin per actor — and an unfiltered read
@@ -2246,6 +2332,11 @@ def create_app(
         names = _channel_names(root)
         return JSONResponse(envelope(lambda c: _fetch_task_detail(c, task_id, fleet, names, root=root),
                                      snapshot=True))
+
+    @app.get("/api/waiting")
+    def waiting(fleet: str | None = None):
+        """Every request and question that waits for a person, all teams or one."""
+        return JSONResponse(envelope(lambda c: _fetch_waiting(c, fleet, root=root), snapshot=True))
 
     @app.get("/api/identities")
     def identities(fleet: str | None = None):
