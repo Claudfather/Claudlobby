@@ -4,6 +4,7 @@
     python3 bin/test-local.py [PYTEST ARGS...]
     python3 bin/test-local.py --push [--base BRANCH] [--body FILE]
     python3 bin/test-local.py --pins
+    python3 bin/test-local.py --on REF TESTS...
 
 When ARGS name a test path or node id, runs `pytest ARGS`. Otherwise (no ARGS, or
 flags only, such as -q or -x) it adds the test files (tests/**/test_*.py) changed
@@ -19,11 +20,14 @@ the shared temp root, bounded by tests/conftest.py (#3102). CI runs the full sui
 --push is the check to run before every push. It finds in under two minutes most of what
 GitHub would refuse: a missing or misnamed changelog note, an address or key in the added
 lines, a list or count to refresh (every `pin` test) and a broken quick test of a changed
-file. When a test fails, it runs that test on the base branch too, and says if it fails there.
+file. Changed test files that are new or slow run for as long as its time allows. When a test
+fails, it runs that test on the base branch too, and says if it fails there.
 Commit first: the first two read the last commit. For a branch that sits on another
 unmerged branch, name that one with --base, and open the pull request with the same base.
 --body FILE also checks a pull request's description. Tests it leaves out are named or
 counted, never passed over in silence.
+
+--on REF runs the named tests on that commit instead of on this working tree.
 
 --pins runs only the tests marked `pin`: exact lists and counts that ordinary changes
 have to refresh. It never refreshes one, and finding none is a failure. The files of
@@ -41,6 +45,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -108,6 +113,8 @@ def pinned_test_files():
 # --push: how many seconds of tests, by the times in .test_durations, it adds to the pinned
 # ones. Two at a time, so they take about half of that.
 PUSH_SECONDS = 80
+# --push starts nothing it can leave out once this many seconds have passed, and stops it then.
+PUSH_LIMIT = 105
 SKIP = re.compile(r"^\+.*\b(?:mark\.skip(?:if)?|pytest\.skip|importorskip)\(")
 
 
@@ -226,34 +233,43 @@ def failed_tests(export):
         return []
 
 
-def say_what_the_base_fails(base, failed, uv, run, env, execute, build_env):
-    """Run the failed tests on origin/BASE and say which fail there too: those are not this branch's doing."""
+def _export_commit(ref, dest):
+    """Write the files of a commit of this repository to a new directory."""
+    dest.mkdir(parents=True)
+    subprocess.run(["bash", "-c", 'set -o pipefail; git -C "$1" archive "$2" | tar -x -C "$3"', "_", str(REPO), ref, str(dest)],
+                   check=True)
+
+
+def say_what_the_base_fails(ref, failed, seconds, uv, run, env, execute, build_env):
+    """Run the failed tests on the base branch and say which fail there too: those are not this
+    branch's doing. With too little time left, say how to ask instead."""
     there = [node for node in failed if subprocess.run(
-        ["git", "-C", str(REPO), "cat-file", "-e", f"origin/{base}:{node.split('::')[0]}"], stderr=subprocess.DEVNULL
+        ["git", "-C", str(REPO), "cat-file", "-e", f"{ref}:{node.split('::')[0]}"], stderr=subprocess.DEVNULL
     ).returncode == 0]
-    if not there or len(there) > 20:
+    if not there:
         return
-    print(f"test-local: running {len(there)} failed test(s) on origin/{base} too", flush=True)
-    export = run / "base"
-    export.mkdir()
+    ask = f"To see if {ref} fails them too: python3 bin/test-local.py --on {ref} {shlex.join(there[:20])}"
+    if seconds < 20 or len(there) > 20:
+        print(f"test-local: {ask}")
+        return
+    print(f"test-local: running {len(there)} failed test(s) on {ref} too", flush=True)
+    export, ends = run / "base", time.monotonic() + seconds
     try:
-        execute(["bash", "-c", 'set -o pipefail; git -C "$1" archive "$2" | tar -x', "_", str(REPO), f"origin/{base}"],
-                cwd=export, check=True, env=build_env)
+        _export_commit(ref, export)
         _prepare(uv, export, execute, build_env)
-    except subprocess.CalledProcessError:
-        print(f"  origin/{base} could not be prepared, so nothing is known about it.")
-        return
-    env = dict(env, PATH=env["PATH"].replace(str(run / "export"), str(export)))
-    rc = execute([".venv/bin/python", "-m", "pytest", "-q", "--tb=no", "--no-header", "-r", "N", *there],
-                 cwd=export, env=env).returncode
-    if rc not in (0, 1):  # 4: a test that origin/BASE does not have stops them all
-        print(f"  they did not finish there (exit {rc}), so nothing is known about origin/{base}.")
+        rc = execute([".venv/bin/python", "-m", "pytest", "-q", "--tb=no", "--no-header", "-r", "N", *there], cwd=export,
+                     env=dict(env, PATH=env["PATH"].replace(str(run / "export"), str(export))),
+                     limit=max(1, ends - time.monotonic())).returncode
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        rc = None
+    if rc not in (0, 1):  # 4: one that the base does not have stops them all
+        print(f"  that did not finish, so nothing is known about {ref}. {ask}")
         return
     both = failed_tests(export)
     for node in both:
-        print(f"  fails on origin/{base} too: {node}")
+        print(f"  fails on {ref} too: {node}")
     if len(both) < len(there):
-        print(f"  the other {len(there) - len(both)} pass(es) there: this branch breaks them.")
+        print(f"  {len(there) - len(both)} of them passed there: look at this branch first.")
 
 
 def push_text(base, body):
@@ -291,12 +307,13 @@ def _end_group(group, limit=5):
             time.sleep(0.01)
 
 
-def _run_whole_group(cmd, check=False, **options):
+def _run_whole_group(cmd, check=False, limit=None, **options):
     """subprocess.run for --pins. Stopped, it also stops what the command started, which
-    would otherwise go on writing into the directory being removed."""
+    would otherwise go on writing into the directory being removed. After `limit` seconds it
+    does the same and raises TimeoutExpired."""
     with subprocess.Popen(cmd, start_new_session=True, **options) as child:
         try:
-            code = child.wait()
+            code = child.wait(limit)
         except BaseException:
             with contextlib.suppress(ProcessLookupError, PermissionError):  # already gone
                 os.killpg(child.pid, signal.SIGKILL)
@@ -314,6 +331,13 @@ def _names_tests(arg):
 
 
 def main(argv):
+    ref = None
+    if argv[:1] == ["--on"]:
+        if len(argv) < 3:
+            print("test-local: --on needs a commit and the tests to run", file=sys.stderr)
+            return 4
+        ref, argv = argv[1], argv[2:]
+    started = time.monotonic()
     push = "--push" in argv
     pins = push or "--pins" in argv
     text_holds, quick, slow, more = True, [], [], 0
@@ -332,7 +356,7 @@ def main(argv):
     elif pins and argv != ["--pins"]:
         print("test-local: --pins takes no other argument", file=sys.stderr)
         return 4  # pytest's usage error
-    named = any(_names_tests(a) for a in argv) and not push
+    named = ref is not None or any(_names_tests(a) for a in argv) and not push
     changed = [] if named or pins else changed_test_files()
     if pins:
         argv = ["-q", "-m", "pin", *pinned_test_files()]
@@ -358,7 +382,11 @@ def main(argv):
         execute, step_env = subprocess.run, None
         if pins:  # the build writes to TMPDIR too, and a stopped build leaves its files
             execute, step_env = _run_whole_group, dict(os.environ, TMPDIR=str(run / "scratch" / "tmp"))
-        export = export_working_tree(REPO, run / "export")
+        export = run / "export"
+        if ref:
+            _export_commit(ref, export)
+        else:
+            export = export_working_tree(REPO, export)
 
         _prepare(uv, export, execute, step_env)
         env = dict(
@@ -367,10 +395,12 @@ def main(argv):
             CLAUDLOBBY_TEST_TMPDIR=str(run) if pins else shared,
             PATH=f"{export / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}",
         )
+        # A passed test's files go at once, which keeps the disk it needs small.
+        keep_less = ["-o", "tmp_path_retention_policy=failed"] if push else []
         for key, name in _SCRATCH:
             env[key] = str(run / "scratch" / name)
         rc = execute(
-            [".venv/bin/python", "-m", "pytest", *args], cwd=export, env=env
+            [".venv/bin/python", "-m", "pytest", *args, *keep_less], cwd=export, env=env
         ).returncode
         if pins:
             result = {
@@ -383,21 +413,28 @@ def main(argv):
             )
             if not push:
                 return rc
+            pytest = [".venv/bin/python", "-m", "pytest", "-q", "-n", "2", "--no-header", "-rfE",
+                      "-m", "not pin and not quarantine and not harness", *keep_less]
             if quick:
-                quick_rc = execute(
-                    [".venv/bin/python", "-m", "pytest", "-q", "-n", "2", "--no-header", "-rfE",
-                     "-m", "not pin and not quarantine and not harness", *quick], cwd=export, env=env,
-                ).returncode
+                quick_rc = execute([*pytest, *quick], cwd=export, env=env).returncode
                 rc = max(rc, 0 if quick_rc == 5 else quick_rc)  # 5: every test there is a pin
-            print(f"test-local: ran the pinned lists and {len(quick)} quick test file(s) of what changed.")
+            print(f"test-local: ran the pinned lists and {len(quick)} quick test file(s) of what changed.", flush=True)
             if slow:
-                print("  Changed and not run, because they are slow or their time is not known: "
-                      f"python3 bin/test-local.py {' '.join(slow)}")
+                left, slow_rc = PUSH_LIMIT - (time.monotonic() - started), None
+                if rc == 0 and left >= 5:
+                    print(f"test-local: running {len(slow)} changed test file(s) that are new or slow, for up to {left:.0f} s, "
+                          "to the first failure", flush=True)
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        slow_rc = execute([*pytest, "-x", *slow], cwd=export, env=env, limit=left).returncode
+                        rc = 0 if slow_rc == 5 else slow_rc
+                if slow_rc is None:
+                    print(f"  Changed and NOT finished. Run them: python3 bin/test-local.py {' '.join(slow)}")
             if more:
                 print(f"  {more} slower test file(s) that name a changed file were not run.")
             failed = failed_tests(export)
             if rc == 1 and failed:
-                say_what_the_base_fails(asked.base, failed, uv, run, env, execute, step_env)
+                say_what_the_base_fails(f"origin/{asked.base}", failed, PUSH_LIMIT - (time.monotonic() - started),
+                                        uv, run, env, execute, step_env)
             if rc == 0 and not text_holds:
                 rc = 1
             print("test-local: " + ("nothing found. Push it." if rc == 0 else "not ready to push: see above."))

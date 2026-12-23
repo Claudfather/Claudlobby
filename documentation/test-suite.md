@@ -26,7 +26,8 @@ what four of GitHub's checks would find, in under two minutes:
 - *tests*: every pinned list (below), then the test files you changed and those that name a changed file,
   cheapest first, for up to 80 seconds of test time shared by two workers.
 
-It names the changed test files it leaves out, because they are slow or new, with the command that runs them, and it
+Changed test files that are new or slow run last, for the time that is left and to the first failure. It names those
+it could not finish, with the command that runs them, and it
 says when a test file gains a skip, which GitHub counts. When a test fails, it runs that test on the base branch too
 and says if it fails there, so you know a fault that is not yours. It is no full run, and it can't show what only Linux or only
 a Mac does.

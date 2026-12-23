@@ -258,17 +258,21 @@ def test_push_picks_changed_tests_then_related_ones_and_counts_the_rest(tl, bran
         ["tests/test_new.py"], 1)
 
 
-@pytest.mark.parametrize("text, pin_rc, quick_rc, result", [
-    (True, 0, 0, 0), (False, 0, 0, 1), (True, 1, 0, 1), (True, 0, 1, 1), (True, 0, 5, 0), (True, 0, 2, 2), (True, 2, 0, 2),
-])
-def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys, text, pin_rc, quick_rc, result):
+@pytest.mark.parametrize("text, codes, result", [
+    (True, [0, 0, 0], 0), (False, [0, 0, 0], 1), (True, [1, 0], 1), (True, [0, 1], 1), (True, [0, 5, 5], 0),
+    (True, [0, 2], 2), (True, [2, 0], 2), (True, [0, 0, 1], 1), (True, [0, 0, None], 0),
+], ids=["all-hold", "text", "pins", "quick", "nothing-selected", "quick-broken", "pins-broken", "slow", "slow-unfinished"])
+def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys, text, codes, result):
+    """One code per pytest run: the pins, the quick files, then the new or slow ones only while nothing has failed."""
     ran = []
 
-    def run(cmd, cwd, env=None, check=False):
+    def run(cmd, cwd, env=None, check=False, limit=None):
         if "pytest" not in cmd:
             return subprocess.CompletedProcess(cmd, 0)
         ran.append(cmd)
-        return subprocess.CompletedProcess(cmd, pin_rc if len(ran) == 1 else quick_rc)
+        if codes[len(ran) - 1] is None:
+            raise subprocess.TimeoutExpired(cmd, limit)
+        return subprocess.CompletedProcess(cmd, codes[len(ran) - 1])
 
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
     monkeypatch.setattr(tl, "push_text", lambda _base, _body: text)
@@ -278,17 +282,20 @@ def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys
     monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
     monkeypatch.setattr(tl.signal, "signal", lambda *_args: None)
     assert tl.main(["--push"]) == result
-    assert "pin" in ran[0] and ran[1][-1] == "tests/test_quick.py"
+    assert len(ran) == len(codes)
+    assert "pin" in ran[0] and "tests/test_quick.py" in ran[1] and all("tests/test_slow.py" in cmd for cmd in ran[2:])
     out = capsys.readouterr().out
-    assert "python3 bin/test-local.py tests/test_slow.py" in out and "3 slower test file(s)" in out
+    finished = len(codes) == 3 and codes[2] is not None
+    assert ("NOT finished. Run them: python3 bin/test-local.py tests/test_slow.py" in out) is not finished
+    assert "3 slower test file(s)" in out
     assert ("Push it." in out) is (result == 0)
     assert list(tmp_path.glob("tl-*")) == []
 
 
 @pytest.mark.parametrize("rc, kept, says", [
-    (1, ["tests/test_old.py::test_a"], ["fails on origin/main too: tests/test_old.py::test_a", "the other 1 pass(es) there"]),
-    (0, [], ["the other 2 pass(es) there"]),
-    (4, [], ["did not finish there (exit 4)"]),
+    (1, ["tests/test_old.py::test_a"], ["fails on origin/main too: tests/test_old.py::test_a", "1 of them passed there"]),
+    (0, [], ["2 of them passed there"]),
+    (4, [], ["nothing is known about origin/main"]),
 ])
 def test_push_says_which_failures_the_base_has_too(tl, branch, tmp_path, capsys, rc, kept, says):
     branch({"tests/test_old.py": "def test_a(): ...\n"})
@@ -296,20 +303,46 @@ def test_push_says_which_failures_the_base_has_too(tl, branch, tmp_path, capsys,
     run, ran = tmp_path / "run", []
     run.mkdir()
 
-    def execute(cmd, cwd, check=False, env=None):
+    def execute(cmd, cwd, check=False, env=None, limit=None):
         if "pytest" in cmd:
             assert (cwd / "tests/test_old.py").is_file()  # the base's own files are there
             assert env["PATH"].startswith(str(run / "base/.venv/bin"))
             ran.append(cmd)
             _write(cwd, {".pytest_cache/v/cache/lastfailed": json.dumps(dict.fromkeys(kept, True))})
             return subprocess.CompletedProcess(cmd, rc)
-        return subprocess.run(cmd, cwd=cwd, check=check) if cmd[0] == "bash" else subprocess.CompletedProcess(cmd, 0)
+        return subprocess.CompletedProcess(cmd, 0)
 
     failed = ["tests/test_new.py::test_b", "tests/test_old.py::test_a", "tests/test_old.py::test_c"]
-    tl.say_what_the_base_fails("main", failed, "uv", run, {"PATH": f"{run / 'export'}/.venv/bin:/bin"}, execute, None)
+    tl.say_what_the_base_fails("origin/main", failed, 60, "uv", run, {"PATH": f"{run / 'export'}/.venv/bin:/bin"}, execute, None)
     assert ran[0][-2:] == failed[1:]  # a file the base lacks is not asked for
     out = capsys.readouterr().out
     assert all(line in out for line in says), out
+    tl.say_what_the_base_fails("origin/main", failed, 5, "uv", run, {}, None, None)  # no time left: starts nothing
+    assert "--on origin/main tests/test_old.py::test_a tests/test_old.py::test_c" in capsys.readouterr().out
+
+
+def test_on_runs_the_named_tests_on_that_commit(tl, branch, tmp_path, monkeypatch):
+    branch({"claudlobby/thing.py": "a = 2\n"})
+    ran = []
+
+    def run(cmd, cwd, check=False, env=None):
+        ran.append((cmd, (cwd / "claudlobby/thing.py").read_text(encoding="utf-8")))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
+    monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
+    monkeypatch.setattr(tl.signal, "signal", lambda *_args: None)
+    monkeypatch.setattr(tl, "_prepare", lambda *_args: None)
+    monkeypatch.setattr(tl, "_export_commit", lambda ref, dest, real=tl._export_commit: (real(ref, dest), setattr(tl.subprocess, "run", run)))
+    monkeypatch.setattr(tl.subprocess, "run", subprocess.run)
+    assert tl.main(["--on", "origin/main", "tests/test_gone.py::test_a"]) == 0
+    assert ran[-1][0][-1] == "tests/test_gone.py::test_a" and ran[-1][1] == "a = 1\n"
+    assert tl.main(["--on", "origin/main"]) == 4
+
+
+def test_a_step_with_a_limit_is_stopped_at_it(tl):
+    with pytest.raises(subprocess.TimeoutExpired):
+        tl._run_whole_group(["sleep", "60"], limit=0.2)
 
 
 @pytest.mark.parametrize("stop", ["INT", "TERM"])
