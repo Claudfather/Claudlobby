@@ -276,7 +276,7 @@ def test_a_row_whose_worker_respawned_never_pages(fleet, scratch_plane_env):
     assert pages(log) == [] and len(pages(log, "w2")) == 1, log.read_text()
 
 
-@pytest.mark.parametrize("case", ["amended", "reassigned", "default", "manager", "expired"])
+@pytest.mark.parametrize("case", ["amended", "reassigned", "default", "off", "manager", "expired"])
 def test_worker_unassigned_after_a_terminal_report(fleet, scratch_plane_env, case):
     """#1024. w1 always needs work. Only the amended case should also page for w2."""
     log = fleet.start_manager()
@@ -285,7 +285,9 @@ def test_worker_unassigned_after_a_terminal_report(fleet, scratch_plane_env, cas
         settings = conf.read_text()
         if bot == "w2" and case == "manager":
             settings = settings.replace("MANAGER_TMUX=mgr", "export MANAGER_TMUX=w2  # manager")
-        if bot == "w1" or case != "default":
+        if bot == "w2" and case == "off":
+            settings += "export OBSERVABILITY_UNASSIGNED_CHECK=0\n"
+        elif bot == "w1" or case != "default":
             settings += "OBSERVABILITY_UNASSIGNED_CHECK=1\n"
         conf.write_text(settings)
 
