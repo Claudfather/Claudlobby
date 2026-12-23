@@ -5,33 +5,43 @@ exactly the plan its ``review`` came from. The team's file keeps its bytes until
 with the bot, so a refused start leaves nothing behind. The lead gains the bot in the lists it already keeps.
 
 Refusals are ``team_add.TeamAddRefused``. Besides that module's codes: ``no_team``, ``bot_file``,
-``bot_taken``, ``other_lead``, ``team_file_edited`` (written in a way this can't add to) and ``permissions``
-(the finished bot would skip the permission check, or what it may do can't be told).
+``bot_taken``, ``name_used`` (an earlier bot had it), ``other_lead``, ``telegram`` (the bot would start with it),
+``team_file_edited`` (written in a way this can't add to) and ``permissions`` (the finished bot would skip the
+permission check, or what it may do can't be told).
 """
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import shlex
+import sqlite3
 
 import yaml
 
 from .active_config import context_from_plan
-from .config import load_fleet_snapshot
+from .config import load_fleet_snapshot, telegram_handle
 from .config_plan import read_rendered
 from .git_update import AdditionLapsed, UpdateError, _digest, _redacted, read_update, start_addition
 from .mission_edit import MissionError, _key
 from .paths import Paths
+from .plane.db import connect_ro, db_file
+from .plane.identity import lookup
 from .projects_edit import _line_after, _render
 from .published_state import ChangesNotLive
 from .team_add import TeamAddRefused, _at_rest, _bot_units, _not_live, _plan_changed, _ready, _saved, _stopping
 
 NAME = re.compile(r"[a-z][a-z0-9_-]*")
-#: An allow rule for every command, and the starts that skip the permission check or can hide that they do.
+#: An allow rule for every command.
 _ANY_COMMAND = re.compile(r"\*|Bash(\([\s:*]*\))?")
-_UNCHECKED = re.compile(r"--(allow-)?dangerously-|--(permission-prompt|allowed-?[tT]ools|settings?\b|setting-sources)")
+_SKIPS = "it would start without the permission check, by its own settings or the team's defaults."
 _CHECKED_MODES = frozenset({"default", "acceptEdits", "plan", "auto", "dontAsk"})
+#: The start options known to leave the permission check alone: the ones the composer writes, and a few more.
+_ALONE = frozenset({"--remote-control", "--verbose", "--no-chrome", "--disable-slash-commands", "--strict-mcp-config"})
+_WITH_VALUE = frozenset({"--permission-mode", "--model", "--effort", "--fallback-model"})
+#: start-bot.sh puts the options in a shell line as they are, so a value holds no character the shell acts on.
+_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@,+\[\]-]*")
 
 
 def _entry(content):
@@ -49,9 +59,9 @@ def _entry(content):
                              "and starts with a letter.")
     if "manages" in entry:
         raise TeamAddRefused("bot_file", "A new bot can't manage others. Remove manages.")
-    if isinstance(entry.get("hooks"), dict) and {"PreToolUse", "PermissionRequest"} & entry["hooks"].keys():
-        raise TeamAddRefused("permissions", f"{name} can't be added: its own hooks would decide what it may do.",
-                             [name])
+    if entry.get("hooks"):
+        raise TeamAddRefused("permissions", f"{name} can't be added with its own hooks: they run without asking. "
+                             "Remove hooks.", [name])
     return name, entry
 
 
@@ -125,10 +135,30 @@ def approved_declaration(record):
     return path, content, updated
 
 
+def _permission_modes(flags):
+    """Every permission mode the start options name. ValueError for an option or value that isn't known."""
+    modes, words = [], iter(flags)
+    for word in words:
+        option, given, value = word.partition("=")
+        if option in _ALONE and not given:
+            continue
+        value = value if given else next(words, "")
+        if option not in _WITH_VALUE or not _VALUE.fullmatch(value):
+            raise ValueError("unknown start option")
+        if option == "--permission-mode":
+            modes.append(value)
+    return modes
+
+
 def _permissions(folder, read, bot, paths):
     """What the finished bot may do without asking, from its two rendered files. Refuses one that skips the
     permission check, may run any command although its job doesn't say so, or can't be told."""
     from .composer import _resolve_expertise_permissions
+
+    if bot.channels or telegram_handle(bot):
+        raise TeamAddRefused("telegram", f"{bot.bot_id} would start with Telegram, which a new bot isn't signed in to, "
+                             "so its start would fail. Write channels: [] in its file and leave telegram out. "
+                             "Turn Telegram on in the team's file once the bot runs.", [bot.bot_id])
 
     def refuse(why):
         raise TeamAddRefused("permissions", f"{bot.bot_id} can't be added: {why}", [bot.bot_id])
@@ -137,18 +167,42 @@ def _permissions(folder, read, bot, paths):
         started = next(line for line in lines if line.startswith("CLAUDE_FLAGS="))
         flags = " ".join(shlex.split(started)).removeprefix("CLAUDE_FLAGS=").split()
         allow = json.loads(read(folder / ".claude/settings.local.json")).get("permissions", {}).get("allow", [])
-        modes = [flag.partition("=")[2] or following for flag, following in zip(flags, [*flags[1:], ""])
-                 if flag.partition("=")[0] == "--permission-mode"]
     except (KeyError, StopIteration, ValueError, AttributeError, TypeError):
         refuse("what it may do can't be told.")
+    if "--dangerously-skip-permissions" in flags:
+        refuse(_SKIPS)
+    try:
+        modes = _permission_modes(flags)
+    except ValueError:
+        refuse("what it may do can't be told: it, or its team's defaults, has a start option or value "
+               "this command doesn't know.")
     if bot.agent_cli != "claude":
         refuse("what it may do can't be told from its settings.")
-    if not modes or set(modes) - _CHECKED_MODES or any(map(_UNCHECKED.match, flags)):
-        refuse("it would start without the permission check, by its own settings or the team's defaults.")
+    if not modes or set(modes) - _CHECKED_MODES:
+        refuse(_SKIPS)
     every = any(map(_ANY_COMMAND.fullmatch, allow))
     if every and not any(map(_ANY_COMMAND.fullmatch, _resolve_expertise_permissions(bot, paths)[0])):
         refuse("its settings let it run any command, which its job doesn't.")
     return {"mode": modes[-1], "every_command": every, "allow": allow, "flags": flags}
+
+
+def _unused(package, team, name, folder):
+    """No earlier bot had the name: its folder would hand over its keys, its handoff and its stop, and its
+    identity its tasks and messages."""
+    if os.path.lexists(folder):
+        raise TeamAddRefused("folder_taken", f"{folder} already exists, from an earlier bot named {name}. "
+                             "Move it away, or choose another name.", [name])
+    try:
+        connection = connect_ro(db_file(package.installation.data_root))
+        try:
+            known = lookup(connection, "bot_instance", f"bot:{team}/{name}")
+        finally:
+            connection.close()
+    except (OSError, sqlite3.Error) as exc:
+        raise TeamAddRefused("busy", "This computer's records can't be read.") from exc
+    if known:
+        raise TeamAddRefused("name_used", f"{team} had a bot named {name} before, and its tasks and messages are "
+                             "still kept under that name. Choose another name.", [name])
 
 
 def _planned_permissions(package, current, path, source, updated, team, name, *, live):
@@ -162,8 +216,9 @@ def _planned_permissions(package, current, path, source, updated, team, name, *,
         raise TeamAddRefused("bot_file", f"The bot's settings are not valid: {_redacted(str(exc))[:500]}") from exc
     root = package.installation.data_root
     paths = Paths(root, package=package, fleet_dir=None if path.parent == root else path.parent)
-    return _permissions(Path(builder.effects["bot_paths"][f"{team}/{name}"][0]),
-                        lambda file: builder.contents[builder.changes[str(file)].after["sha256"]],
+    folder = Path(builder.effects["bot_paths"][f"{team}/{name}"][0])
+    _unused(package, team, name, folder)
+    return _permissions(folder, lambda file: builder.contents[builder.changes[str(file)].after["sha256"]],
                         fleet.bots[name], paths)
 
 

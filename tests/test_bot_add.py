@@ -5,6 +5,7 @@ tests/test_add_team_or_bot.py has the job itself: it finishes, is killed, or is 
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -15,7 +16,7 @@ from claudlobby.command_result import CommandFailure
 from claudlobby.commands.bot_add import bot_add as command
 from claudlobby.git_update import read_update
 from claudlobby.team_add import TeamAddRefused
-from tests.test_add_team_or_bot import DESIGNER, _bots, _in_use, _state
+from tests.test_add_team_or_bot import DESIGNER, _bots, _config, _in_use, _state
 
 FIRST = ["web-app/engineer", "web-app/lead", "web-app/reviewer"]
 
@@ -85,7 +86,12 @@ def test_the_command_needs_the_team(tmp_path, monkeypatch):
     ("permissions", {"extra_flags": ["--dangerously-skip-permissions"]}),
     ("permissions", {"extra_flags": ["--permission-mode=bypassPermissions"]}),
     ("permissions", {"extra_flags": ["--settings other.json"]}),
-    ("permissions", {"hooks": {"PreToolUse": [{"command": "true"}]}}),
+    ("permissions", {"extra_flags": ["--plugin-dir /somewhere"]}),
+    ("permissions", {"extra_flags": ["a first message"]}),
+    ("permissions", {"model": "opus;touch"}), ("permissions", {"model": "$(touch)"}),
+    ("permissions", {"hooks": {"SessionStart": [{"command": "true"}]}}),
+    ("telegram", {"channels": ["plugin:telegram@claude-plugins-official"]}),
+    ("telegram", {"telegram": {"handle": "designer"}}),
     ("permissions", {"tool_permissions": {"allow": ["Bash(*)"]}}),
     ("permissions", {"tool_permissions": {"allow": ["Bash"]}}),
 ])
@@ -96,16 +102,45 @@ def test_a_refused_bot_changes_nothing(tmp_path, monkeypatch, code, changes):
     assert _state(case) == before
 
 
-def test_the_teams_own_defaults_count_for_the_new_bot(tmp_path, monkeypatch):
-    """The entry says nothing; the finished bot would still start without the permission check."""
+@pytest.mark.parametrize("defaults,said", [
+    ({"permission_mode": None, "dangerously_skip_permissions": True}, "without the permission check"),
+    ({"extra_flags": ["--agents other.json"]}, "a start option or value this command doesn't know"),
+], ids=["no check", "unknown option"])
+def test_the_teams_own_defaults_count_for_the_new_bot(tmp_path, monkeypatch, defaults, said):
+    """The bot's file says nothing of them."""
     case = _in_use(tmp_path, monkeypatch)
+    _team_edit(case, lambda team: team["defaults"].update(defaults))
+    assert said in _refused("permissions", bot_add.plan_bot, case.package(case.target), "web-app", _file())
 
-    def skip(team):
-        del team["defaults"]["permission_mode"]
-        team["defaults"]["dangerously_skip_permissions"] = True
-    _team_edit(case, skip)
-    said = _refused("permissions", bot_add.plan_bot, case.package(case.target), "web-app", _file())
-    assert "without the permission check" in said
+
+def test_known_options_and_plain_values_pass():
+    assert bot_add._permission_modes("--remote-control --permission-mode auto --model opus[1m] --effort high "
+                                     "--verbose --fallback-model=claude-sonnet-5-5".split()) == ["auto"]
+    for unknown in ("--model", "--model --verbose", "--verbose=x", "--model=", "--mcp-config x", "words"):
+        with pytest.raises(ValueError):
+            bot_add._permission_modes(unknown.split())
+
+
+def test_nothing_of_an_earlier_bot_of_that_name_is_taken_over(tmp_path, monkeypatch):
+    import sqlite3
+    from claudlobby.plane.db import db_file
+    case = _in_use(tmp_path, monkeypatch)
+    package = case.package(case.target)
+    folder = next(Path(unit["working_directory"]) for unit in _config(case)["units"]
+                  if unit["scope"] == "bot").with_name("designer")
+    folder.mkdir()
+    assert str(folder) in _refused("folder_taken", bot_add.plan_bot, package, "web-app", _file())
+    folder.rmdir()
+    review = bot_add.plan_bot(package, "web-app", _file())["review"]
+    connection = sqlite3.connect(db_file(case.root))
+    with connection:
+        connection.execute("INSERT INTO identity_registry (uid, kind, alias, provisional, first_seen, last_seen)"
+                           " VALUES ('earlier', 'bot_instance', 'bot:web-app/designer', 0, '2026', '2026')")
+    connection.close()
+    before = _state(case)
+    _refused("name_used", bot_add.plan_bot, package, "web-app", _file())
+    _refused("name_used", bot_add.start_bot, package, "web-app", _file(), review)
+    assert _state(case) == before
 
 
 def test_a_job_that_allows_every_command_is_said(tmp_path, monkeypatch):
