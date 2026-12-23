@@ -29,7 +29,7 @@ REQUEST = "0b6c1d52-3f0e-4c51-9d7e-2f8f4f1f7a10"
 #: The run at work, and the mark of an earlier one.
 RUN, BEFORE = [REQUEST, 2, 2], [REQUEST, 1, 1]
 AT_WORK = dict(zip(("request_id", "attempt", "entry_seq"), RUN))
-SECRET = "/home/someone/.env says TOKEN=8888888:AAAAAAAAAAAAAAAAAAAA"
+SECRET = "/home/user/.env says TOKEN=8888888:AAAAAAAAAAAAAAAAAAAA"
 READY = {"restore": "pending", "service_back": True}
 RETRY = "Put that right, then run: claudlobby host update continue"
 ALL_BACK = "Everything else is back, with its checks and alerts."
