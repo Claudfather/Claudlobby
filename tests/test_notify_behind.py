@@ -874,10 +874,10 @@ class TestCountsToTheNewestTestedVersion:
         assert "NOTHING NEWER HAS PASSED EVERY TEST — 3 commit(s) on origin/main have not" in h.log(), h.log()
         # And no script error: the daily job would log one each day. Asked of the lookup alone, under the trap that
         # the script sets, because another helper's own error is in the full run's events.
-        done = subprocess.run(["bash", "-c", "set -Eeuo pipefail\ntrap 'echo ERROR' ERR\n" + self._lookup() +
+        done = subprocess.run(["bash", "-c", "set -Eeuo pipefail\ntrap 'echo ERROR >&2' ERR\n" + self._lookup() +
                                '\nown_source "$1"\nfound=$(newest_tested "$1" "$2" main)\necho "[$found]"',
                                "-", h.root, h.head()], capture_output=True, text=True)
-        assert (done.returncode, done.stdout) == (0, "[]\n"), done.stdout + done.stderr
+        assert (done.returncode, done.stdout, done.stderr) == (0, "[]\n", "")
 
     @staticmethod
     def _lookup():
