@@ -350,26 +350,33 @@ def test_a_bot_at_its_limit_is_named_before_anything_stops(tmp_path, monkeypatch
     assert plan_team(_package(case), _file(case))["restart"] == FIRST
 
 
-def test_a_bot_that_is_stopping_is_named_and_stays_stopping(tmp_path, monkeypatch):
+@pytest.mark.parametrize("asked", [["engineer"], ["engineer", "reviewer", "lead"]], ids=["one bot", "the whole team"])
+def test_a_bot_that_is_stopping_is_named_and_stays_down(tmp_path, monkeypatch, asked):
     from claudlobby import stop_request
     from claudlobby.paths import tmux_socket_for_bot
     case = _in_use(tmp_path, monkeypatch)
-    folder = next(Path(unit["working_directory"]) for unit in _config(case)["units"]
-                  if unit["scope"] == "bot" and unit["bot"] == "engineer")
-    label = tmux_socket_for_bot(folder)
+    labels = {unit["bot"]: tmux_socket_for_bot(Path(unit["working_directory"])) for unit in _config(case)["units"]
+              if unit["scope"] == "bot" and unit["platform"] == "Linux"}
     review = _command(case, tmp_path, monkeypatch).data["review"]
-    asked = stop_request.ask(case.root, label, request_id="one", fleet="web-app", bot="engineer",
-                             mode=stop_request.AFTER_STEP, by="operator")
+    for bot in asked:  # as `bot stop` and `fleet stop` do: the lead waits for its team
+        stop_request.ask(case.root, labels[bot], request_id="one", fleet="web-app", bot=bot,
+                         mode=stop_request.AFTER_STEP, by="operator", team=bot == "lead")
     plan = _command(case, tmp_path, monkeypatch)
-    assert plan.data["stopping"] == ["web-app/engineer"] and plan.data["restart"] == FIRST
-    assert "  web-app/engineer (asked to stop: it stops again once it is back)" in plan.lines
-    assert "  web-app/lead" in plan.lines
+    named = sorted(f"web-app/{bot}" for bot in asked)
+    assert plan.data["stopping"] == named and plan.data["restart"] == FIRST
+    for name in FIRST:
+        assert f"  {name}" + (" (asked to stop: it stays down)" if name in named else "") in plan.lines
     # Asked after the plan was read, it does not undo the plan.
     assert plan.data["review"] == review
     _command(case, tmp_path, monkeypatch, start=review)
     assert case.run_job()["phase"] == "done" and len(_bots(case)) == 6
-    # Still there for the every-minute job to carry out.
-    assert stop_request.read_request(case.root, label) == asked
+    down = {name for name in FIRST + ["docs-site/engineer", "docs-site/lead", "docs-site/reviewer"]
+            if not case.native.states[f"com.claudlobby.{name.replace('/', '.')}.service"].endswith(" active")}
+    assert down == set(named)
+    # Each stop has begun, so nothing takes it back and the every-minute job finishes it.
+    for bot, label in labels.items():
+        standing = stop_request.read_request(case.root, label)
+        assert (standing is not None and standing.begun) if bot in asked else standing is None
 
 
 def test_a_team_added_at_the_terminal_leaves_setup_as_it_was(tmp_path, monkeypatch):
