@@ -620,10 +620,12 @@ def _initialize_database(store):
 
 
 def _initialize_identities(store, rendered):
-    """A pending scan is re-observed, never blindly sent again after interruption."""
+    """Register the new teams' names; after an interruption, register them again.
+
+    The only writer was this step, under the update lock with every recorder stopped, and it has
+    ended. The names alone don't prove that its scan finished (the rest of the team's entries come
+    after them), so it is sent whole again: the registry writes no second row for an unchanged entry."""
     from .resources import get_resources
-    from .operation_context import OperationContextError
-    from .activation_state import ActivationError
     from .plane.registry_emit import RegistryScanError
     from .plane.ids import ensure_host_uid
     record = store.load()
@@ -631,26 +633,20 @@ def _initialize_identities(store, rendered):
     if progress is not None and progress.get("state") == "complete":
         return
     package = get_resources(installation=store.installation, limit=None)
-    if progress is None:
-        # Existing owner preparation may already own the host UID. The canonical
-        # minter validates/preserves it; this coordinator never creates IDs itself.
-        ensure_host_uid(store.root / "state")
-        record["initialization"]["registry"] = {"state": "pending"}
-        try:
-            with undivided():
-                store.save(record)
-                rows = scan_registry(rendered, package=package)
-        except RegistryScanError as exc:
-            record = store.load()
-            record["initialization"]["registry"]["summary"] = exc.summary
+    # Existing owner preparation may already own the host UID. The canonical
+    # minter validates/preserves it; this coordinator never creates IDs itself.
+    ensure_host_uid(store.root / "state")
+    record["initialization"]["registry"] = {"state": "pending"}
+    try:
+        with undivided():
             store.save(record)
-            raise
-        identities = identity_bindings_from_registry(rendered, rows, package=package)
-    else:
-        try:
-            identities = read_registry_identity_bindings(rendered, package=package)
-        except (ActivationError, OperationContextError) as exc:
-            raise UpdateError("initial registry scan remains unverified; original unknown scan is not resent") from exc
+            rows = scan_registry(rendered, package=package)
+    except RegistryScanError as exc:
+        record = store.load()
+        record["initialization"]["registry"]["summary"] = exc.summary
+        store.save(record)
+        raise
+    identities = identity_bindings_from_registry(rendered, rows, package=package)
     candidate = snapshot_from_plan(rendered, store.installation, record["target"], identities=identities,
                                    supervision=record["candidate_config"]["supervision"])
     # Identity capture alone may refine the prepared snapshot after schema creation.
