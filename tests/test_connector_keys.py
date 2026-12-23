@@ -149,8 +149,9 @@ def test_a_value_with_a_space_at_an_end_is_asked_for_again_and_not_changed(crew,
 
 
 def test_the_value_already_saved_is_not_a_change(crew, set_key):
-    status, out, _shown = set_key(OLD_KEY)
+    status, out, shown = set_key(OLD_KEY)
     assert status == 0 and "already saved" in out
+    assert "works" in shown and "estart" not in shown and "in place of" not in shown  # it offers none of that
     assert crew.level.read_text() == BEFORE and not _events(crew, "key_changed") and crew.restarts == []
 
 
@@ -170,6 +171,9 @@ def test_a_refused_key_can_be_saved_and_the_old_one_is_still_wanted(crew, set_ke
     assert "the provider refuses it" in shown and "HTTP 401" in shown
     assert [data["key"] for _event, data in _events(crew, "key_problem_opened")] == [KEY]
     assert "Keep the old key valid" in out and "delete" not in out
+    # The bots are told to pause, and not that a restart would give them something better.
+    assert {name for name, _ in crew.told} == {"key_problem_opened", "writer", "tester"}
+    assert not any("next starts" in text for _name, text in crew.told)
 
 
 def test_no_answer_is_not_told_as_a_refusal(crew, set_key, fake):  # noqa: F811
@@ -262,7 +266,7 @@ def test_a_linked_file_is_refused_before_a_value_is_asked_for(crew, set_key, tmp
     crew.level.rename(real)
     crew.level.symlink_to(real)
     status, out, shown = set_key()
-    assert status == 4 and "symlink" in out and shown == "" and real.read_text() == BEFORE
+    assert status == 4 and "symlink" in out and "New value" not in shown and real.read_text() == BEFORE
 
 
 # --- after the save ----------------------------------------------------------
@@ -275,6 +279,27 @@ def test_a_plane_that_is_down_does_not_stop_or_hide_the_save(tmp_path, fake, cre
     assert status == 0 and read(crew.level)[KEY] == NEW_KEY and crew.restarts == ["writer"]
     assert out.startswith(f"{KEY} is saved") and out.count("was not recorded") == 2
     assert "host credentials check" in out  # what to do about it
+
+
+@pytest.mark.parametrize("telegram, told", [("unconfigured", False), ("carrier_accepted", False), ("failed", True)])
+def test_the_notifiers_own_lines_stay_off_the_screen(crew, set_key, monkeypatch, telegram, told):
+    def notify(_context, _check, event, _text):
+        print(f"fleet-notify: root=/somewhere status={telegram}", file=sys.stderr)
+        return f"{event}: manager submitted, telegram {telegram}"
+
+    _problem(crew)
+    monkeypatch.setattr(key_problems, "_notify", notify)
+    _status, out, shown = set_key(NEW_KEY, "yes", "")
+    assert "fleet-notify" not in out + shown
+    assert ("did not reach the Telegram chat" in out) == told
+
+
+def test_a_bot_the_message_did_not_reach_is_named(crew, set_key, monkeypatch):
+    _problem(crew)
+    monkeypatch.setattr(key_problems, "_deliver", lambda _c, name, _text: f"{name}: " + (
+        "failed" if name == "tester" else "submitted"))
+    out = set_key(NEW_KEY, "yes", "")[1]
+    assert "did not reach tester." in out
 
 
 def test_a_change_the_plane_takes_later_is_said_to_wait(crew, set_key, monkeypatch):
@@ -500,13 +525,13 @@ def test_a_value_on_the_command_line_is_refused_and_not_repeated(crew, set_key, 
     except SystemExit as usage:  # argparse's own refusal of an option
         captured = capsys.readouterr()
         status, out, shown = usage.code, captured.out + captured.err, ""
-    assert status in (2, 3) and shown == "" and crew.level.read_text() == BEFORE
-    assert not any(word.removeprefix(KEY).strip("=-") in out for word in words if word != KEY)
+    assert status in (2, 3) and "New value" not in shown and crew.level.read_text() == BEFORE
+    assert not any(word.removeprefix(KEY).strip("=-") in out + shown for word in words if word != KEY)
 
 
 def test_a_name_no_bot_reads_is_refused_with_the_names_they_do(crew, set_key):
     status, out, shown = set_key(words=("LINEAR_API_KEYS_",))
-    assert status == 3 and "LINEAR_API_KEYS_" not in out and KEY in out and shown == ""
+    assert status == 3 and "LINEAR_API_KEYS_" not in out and KEY in out and "New value" not in shown
 
 
 def test_a_value_no_line_can_hold_is_refused_without_it(crew, set_key):
@@ -515,10 +540,21 @@ def test_a_value_no_line_can_hold_is_refused_without_it(crew, set_key):
 
 
 def test_a_bot_is_refused_before_anything_is_read(crew, set_key, monkeypatch):
+    """By then a person has been told what takes time: the check reads every service of the computer."""
     monkeypatch.setattr("claudlobby.commands.operator_context.require_operator_context", require_operator_context)
     monkeypatch.setenv("BOT_ID", "writer")
-    status, _out, shown = set_key()
-    assert status == 4 and shown == ""
+    status, out, shown = set_key()
+    assert status == 4 and "generated bot context" in out
+    assert len(shown.splitlines()) == 1 and "services" in shown and KEY not in shown
+
+
+def test_a_bot_without_a_terminal_is_refused_as_a_bot(crew, monkeypatch, capsys):
+    from claudlobby.__main__ import main
+
+    monkeypatch.setattr("claudlobby.commands.operator_context.require_operator_context", require_operator_context)
+    monkeypatch.setenv("BOT_ID", "writer")
+    assert main(["--root", str(crew.root), "--fleet", FLEET, "connector", "keys", "set", KEY]) == 4
+    assert "generated bot context" in capsys.readouterr().err
 
 
 def test_without_a_terminal_it_says_so_and_changes_nothing(crew, capsys):

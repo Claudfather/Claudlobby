@@ -21,9 +21,11 @@ carries any part of it, its length or its hash.
 
 from __future__ import annotations
 
+from contextlib import redirect_stderr
 import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import io
 import os
 from pathlib import Path
 import re
@@ -206,18 +208,35 @@ class KeyChange:
 
     def _report(self) -> None:
         """Record the test's answer. That ends the key's open problem and tells its bots."""
+        missed = []
+
         def deliver(context, bot: str, text: str) -> str:
-            return key_problems._deliver(context, bot, f"{text} If your session began before the key was saved, "
-                                                       "it gets the new one when it next starts.")
+            if self.works:
+                text += " If your session began before the key was saved, it gets the new one when it next starts."
+            said = key_problems._deliver(context, bot, text)
+            if said.startswith((f"{bot}: failed", f"{bot}: not sent")):
+                missed.append(bot)
+            return said
+
+        def notify(context, check, event: str, text: str) -> str:
+            with redirect_stderr(io.StringIO()):  # its lines are for a job's log, and this is a person's screen
+                said = key_problems._notify(context, check, event, text)
+            if "manager failed" in said or "not sent" in said:
+                missed.append(context.fleet.manager)
+            if "telegram failed" in said:  # and not "unconfigured": then there is no chat to reach
+                missed.append("the Telegram chat")
+            return said
 
         again = f"Once the Plane is back, `claudlobby --fleet {self.fleet} host credentials check` records it."
         try:
-            report = key_problems.report(self.context, self.check, deliver=deliver)
+            report = key_problems.report(self.context, self.check, notify=notify, deliver=deliver)
         except Exception as exc:  # noqa: BLE001 - as above
             self.gaps.append(f"The test's answer was not recorded ({type(exc).__name__}). {again}")
             return
         if why := report.record_unusable or report.unrecorded:
             self.gaps.append(f"The test's answer was not recorded: {why}. {again}")
+        if missed:
+            self.gaps.append(f"The message about this key did not reach {', '.join(missed)}.")
 
     def runs_with(self, bot: str) -> str:
         """What ``bot`` runs with since the save: ``CURRENT``, ``OLD``, ``UNSURE`` or ``STOPPED``."""

@@ -79,10 +79,14 @@ class Terminal:
             return ""
 
 
+class NoTerminal(CommandFailure):
+    """Nobody can be asked here."""
+
+
 @contextmanager
 def open_terminal():
-    refusal = CommandFailure("invalid_argument", "this command asks for the key at a terminal, and there is none here",
-                             hint="run it in a terminal of your own")
+    refusal = NoTerminal("invalid_argument", "this command asks for the key at a terminal, and there is none here",
+                         hint="run it in a terminal of your own")
     if not sys.stdin.isatty():
         raise refusal
     try:
@@ -138,12 +142,13 @@ def _before(change) -> list[str]:
     return lines
 
 
-def _summary(change, value: str, groups) -> list[str]:
+def _summary(change, value: str, groups, *, saves: bool) -> list[str]:
+    """What there is to say yes to, or, with nothing to save, what the test said."""
     from ..connector_changes import STOPPED
     from ..credentials import shown_ending
 
     lines = ["", f"  Key        {change.name}, {shown_ending(value)}",
-             f"  Saved in   {change.path}" + (", in place of the value there" if change.replaces else "")]
+             f"  Saved in   {change.path}" + (", in place of the value there" if change.replaces and saves else "")]
     if change.untested:
         lines.append(f"  Test       not known: {change.untested}")
     elif not groups:
@@ -153,9 +158,10 @@ def _summary(change, value: str, groups) -> list[str]:
         lines.append(f"  Test       {about}{_tested(group)}")
     if change.hides:
         lines.append(f"  Hides      the value at the {' and '.join(change.hides)} level, for this fleet alone")
-    stopped = [bot for bot in change.bots if change.runs_with(bot) == STOPPED]
-    stopping = [bot for bot in change.bots if bot in change.stopping and bot not in stopped]
-    running = [bot for bot in change.bots if bot not in (*stopped, *stopping)]
+    bots = change.bots if saves else ()
+    stopped = [bot for bot in bots if change.runs_with(bot) == STOPPED]
+    stopping = [bot for bot in bots if bot in change.stopping and bot not in stopped]
+    running = [bot for bot in bots if bot not in (*stopped, *stopping)]
     if running:
         lines.append(f"  Restart    {_names(running)} {_s(running, 'reads', 'read')} it only at a restart, offered after the save")
     if stopping:
@@ -259,16 +265,21 @@ def _set(args) -> CommandOutput:
         raise CommandFailure("invalid_argument", "the seed fleet keeps no keys")
     from .operator_context import require_operator_context
 
-    require_operator_context(args.root)
-    with open_terminal() as terminal:
-        change = None
-        try:
-            change = _begin(args)
-            return _ask_and_save(terminal, change)
-        except KeyboardInterrupt:
-            raise CommandFailure("conflict", "interrupted; " + (
-                f"{change.name} is saved, and nothing after that was finished" if change and change.saved_at else
-                "nothing was changed")) from None
+    try:
+        with open_terminal() as terminal:
+            change = None
+            try:
+                terminal.say("Checking this computer's services first. This can take some seconds.")
+                require_operator_context(args.root)
+                change = _begin(args)
+                return _ask_and_save(terminal, change)
+            except KeyboardInterrupt:
+                raise CommandFailure("conflict", "interrupted; " + (
+                    f"{change.name} is saved, and nothing after that was finished" if change and change.saved_at else
+                    "nothing was changed")) from None
+    except NoTerminal:
+        require_operator_context(args.root)  # a bot is refused for what it is, with or without a terminal
+        raise
 
 
 def _ask_and_save(terminal, change) -> CommandOutput:
@@ -288,8 +299,9 @@ def _ask_and_save(terminal, change) -> CommandOutput:
     data["test"] = [{key: asdict(group)[key] for key in ("key", "level", "state", "result", "detail", "at_fault", "bots")}
                     for group in groups]
     data["untested"] = change.untested
-    terminal.say(*_summary(change, value, groups))
-    if change.saved_already(value):
+    same = change.saved_already(value)
+    terminal.say(*_summary(change, value, groups, saves=not same))
+    if same:
         return CommandOutput(data, lines=("That is the value already saved there, so nothing was changed.",))
     if terminal.ask("Save it? Type yes, or press Enter to change nothing: ").lower() not in ("yes", "y"):
         return CommandOutput(data, lines=("Nothing was changed.",))
@@ -304,7 +316,7 @@ def _ask_and_save(terminal, change) -> CommandOutput:
         restarted = _restart(terminal, change)
         change.look()
         lines, data["bots"] = _after(change, restarted)
-    data["not_recorded"] = change.gaps
+    data["gaps"] = change.gaps
     return CommandOutput(data, lines=tuple(lines))
 
 
