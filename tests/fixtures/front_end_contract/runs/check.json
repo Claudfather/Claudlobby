@@ -2,7 +2,10 @@
   "door": "The website's `check` run: the installer script's `update-status`",
   "about": "Is there an update, and how is it going? Reads only. The installer's records here are staged by the test. `exit` is the command's exit code. The page itself runs it; a view cannot ask for it. The website always sends `compare_revision`, its own version; without it there is no `relation`.",
   "command_line": "claudlobby host update status",
-  "guesses": {},
+  "guesses": {
+    "answer.browser_status.progress.worker": "A check of the worker at `observed_at`. The test stages this observation.",
+    "answer.browser_status.progress.automatic": "Whether the updater expects to continue on its own, based on that check and the time spent waiting."
+  },
   "cases": {
     "nothing-installed": {
       "about": "No Claudlobby on this computer: everything about it is null.",
@@ -302,6 +305,110 @@
         "older": "The computer's version is older than the page needs: update first. An update or a check never ends so; a check shows `behind` instead.",
         "unapproved": "Tailscale asked for an approval of its own, and it was not given.",
         "failed": "Everything else: a computer that isn't Linux, an answer the page can't use, a step that ran out of time, and THE COMPUTER DOES NOT ANSWER: no connection within 60 seconds though Tailscale says it is online."
+      }
+    },
+    "waiting-for-a-busy-bot": {
+      "about": "The installer's optional read-only v2 check. The worker is running and has waited 30 seconds for a bot to finish its turn. `prior_error` belongs to an earlier try. Show the wait and keep checking. Keep `binding` private. This example uses the updater test's clock.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000004",
+          "browser_status_version": 2,
+          "expected_update": {
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "target": "0000000000000000000000000000000000000004",
+            "attempt": 2,
+            "entry_seq": 1
+          }
+        }
+      },
+      "exit": 0,
+      "answer": {
+        "binding_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "browser_status": {
+          "binding": {
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "target": "0000000000000000000000000000000000000004"
+          },
+          "browser_status_version": 2,
+          "progress": {
+            "attempt": 2,
+            "automatic": true,
+            "entry_elapsed_s": 45,
+            "entry_seq": 1,
+            "kind": "update",
+            "last_progress_at": null,
+            "maintenance": false,
+            "next": "wait",
+            "observed_at": "1970-01-01T00:02:25Z",
+            "phase": "quiesce",
+            "prior_error": true,
+            "record_written_at": null,
+            "schedules": {
+              "held": 1,
+              "restored": 0,
+              "success_after_restore": null
+            },
+            "since_unit_s": null,
+            "stage_inactive_s": 45,
+            "state": "waiting",
+            "sustained": false,
+            "unhealthy_units": null,
+            "units": {
+              "bots_done": 0,
+              "bots_total": 1,
+              "done": 2,
+              "other_done": 2,
+              "other_total": 2,
+              "total": 3
+            },
+            "wait": {
+              "limit_s": 900,
+              "reason": "native_idle",
+              "seconds": 30
+            },
+            "worker": "running"
+          },
+          "read_only": true
+        },
+        "installed_revision": "0000000000000000000000000000000000000003",
+        "interpreter": "same",
+        "operation": "host-update-status-v1",
+        "receipt_is_ancestor": true,
+        "recorded_revision": "0000000000000000000000000000000000000003",
+        "relation": "other",
+        "schema_version": 1,
+        "setup": "started",
+        "state": "recorded"
+      }
+    },
+    "the-runner-entry-changed": {
+      "about": "The same check expects entry 0, but the worker has entered and reports 1. The installer answers `unavailable` (exit 6). Check again before offering any action. Never use an earlier answer to restart the update.",
+      "world": "updates",
+      "request": {
+        "action": "update-status",
+        "input": {
+          "schema_version": 1,
+          "expected_uid": 1000,
+          "compare_revision": "0000000000000000000000000000000000000004",
+          "browser_status_version": 2,
+          "expected_update": {
+            "request_id": "00000000-0000-4000-8000-000000000001",
+            "target": "0000000000000000000000000000000000000004",
+            "attempt": 2,
+            "entry_seq": 0
+          }
+        }
+      },
+      "exit": 6,
+      "answer": {
+        "code": "unavailable",
+        "operation": "host-update-status-v1",
+        "schema_version": 1,
+        "state": "unavailable"
       }
     }
   }

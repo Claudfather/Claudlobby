@@ -995,6 +995,10 @@ def answers(moment, setup_authority, profile, estate, tmp_path, monkeypatch):  #
 
 @pytest.fixture
 def updates(local_install_source, tmp_path):  # noqa: F811
+    from claudlobby import git_update
+    from tests.test_git_update import _frame, _progress_record
+    from tests.test_host_install_progress import OPT_IN, PIN
+
     samples = Samples()
     _, _, revision = local_install_source
 
@@ -1026,6 +1030,16 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     host._record(home, later, phase="environment", job_dispatch={"state": "entered", "attempt": 1})
     run("check", "an-update-is-running", tmp_path, home, "update-status", compare_revision=later)
     run("check", "an-update-to-another-version-is-running", tmp_path, home, "update-status", compare_revision=revision)
+    # Give the installer the same busy updater verdict twice. Only the expected entry changes.
+    busy = _progress_record()
+    busy["target"] = later
+    pin = {**PIN, "target": later}
+    verdict = git_update._browser_status_v2(busy, _frame(busy))
+    command = f"status --browser-status-v2 --expected-request {pin['request_id']} --json"
+    reply = {command: [0, git_update._browser_line(verdict) + "\n"]}
+    for case, expected in (("waiting-for-a-busy-bot", pin), ("the-runner-entry-changed", {**pin, "entry_seq": 0})):
+        run("check", case, tmp_path, home, "update-status", reply, compare_revision=later,
+            **OPT_IN, expected_update=expected)
     run("update", "one-is-running", tmp_path, home, "update", **{**pair, "target_revision": "e" * 40})
     (host._installation(home).data_root / "state/update.json").unlink()
     stopped = host._record(home, revision, phase="done", job_dispatch={"state": "finished", "attempt": 1},
