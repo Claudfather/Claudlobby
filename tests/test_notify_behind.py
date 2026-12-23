@@ -868,10 +868,22 @@ class TestCountsToTheNewestTestedVersion:
         ids=["no-branch", "empty", "the-running-one", "short", "unknown", "two", "two-line-ends", "long"])
     def test_it_is_quiet_when_nothing_newer_has_passed(self, tested, tmp_path, *, scratch_plane_env):
         h = self._host(tmp_path, scratch_plane_env, tested=tested)
-        r = h.run(serve=True)
+        r = h.run()
         assert r.returncode == 0, r.stderr
-        assert h.captured() == [] and "script_error" not in h.events()
+        assert h.captured() == []
         assert "NOTHING NEWER HAS PASSED EVERY TEST — 3 commit(s) on origin/main have not" in h.log(), h.log()
+        # And no script error: the daily job would log one each day. Asked of the lookup alone, under the trap that
+        # the script sets, because another helper's own error is in the full run's events.
+        done = subprocess.run(["bash", "-c", "set -Eeuo pipefail\ntrap 'echo ERROR' ERR\n" + self._lookup() +
+                               '\nown_source "$1"\nfound=$(newest_tested "$1" "$2" main)\necho "[$found]"',
+                               "-", h.root, h.head()], capture_output=True, text=True)
+        assert (done.returncode, done.stdout) == (0, "[]\n"), done.stdout + done.stderr
+
+    @staticmethod
+    def _lookup():
+        with open(SCRIPT) as f:
+            source = f.read()
+        return source[source.index("own_source() {"):source.index("# update_hint <repo> <ref>")]
 
     def test_the_update_clears_the_notice(self, tmp_path, *, scratch_plane_env):
         h = self._host(tmp_path, scratch_plane_env, tested=lambda h: h.origin_rev("main~1") + "\n")
@@ -884,9 +896,7 @@ class TestCountsToTheNewestTestedVersion:
 
     def test_the_script_knows_the_same_sources_as_the_updater(self, tmp_path):
         """One rule in two languages: `_OWN_SOURCE` in git_update.py and `own_source` here."""
-        with open(SCRIPT) as f:
-            source = f.read()
-        body = source[source.index("own_source() {"):source.index("# newest_tested <repo>")]
+        body = self._lookup()
         _git(tmp_path, "init", "--quiet")
         known = []
         for url in (*OWN_SOURCES, *OTHER_SOURCES):
