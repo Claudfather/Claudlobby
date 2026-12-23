@@ -160,17 +160,17 @@ def test_a_whole_run_that_began_before_a_key_was_tested_alone_takes_the_newer_an
     def longer(*rows):
         return FleetCheck(tuple(rows), None, len(rows), 600)
 
+    other = row(bot="tester", key="RAILWAY_TOKEN", service="railway", result="rejected")
     run(check(row(result="rejected"), row(bot="writer", result="rejected")), at())
     run(check(row(), row(bot="writer"), whole=False), at(hours=1))
-    run(longer(row(result="rejected"), row(bot="writer", result="rejected"),
-               row(bot="tester", key="RAILWAY_TOKEN", service="railway", result="rejected")), at(hours=1.1))
+    run(longer(row(result="rejected"), row(bot="writer", result="rejected"), other), at(hours=1.1))
     assert run.events() == ["key_problem_opened", "key_problem_recovered", "key_problem_opened"]
     assert "RAILWAY_TOKEN" in run.sent[-1][1]  # the rest of that run counts as before
     found = {(r.bot, r.key): r.result for r in kp.last_run(run.root, FLEET).results}
     assert found["worker", "LINEAR_API_KEY"] == found["writer", "LINEAR_API_KEY"] == "works"
     # One that began after it is the newer one.
-    run(longer(row(result="rejected"), row(bot="writer")), at(hours=2))
-    assert run.events()[-1] == "key_problem_opened" and "LINEAR_API_KEY" in run.sent[-1][1]
+    run(longer(row(result="rejected"), row(bot="writer"), other), at(hours=2))
+    assert run.events()[3:] == ["key_problem_opened"] and "LINEAR_API_KEY" in run.sent[-1][1]
 
 
 def test_a_key_saved_where_none_was_ends_the_problem_that_it_was_missing(run):
