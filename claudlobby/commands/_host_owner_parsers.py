@@ -27,7 +27,7 @@ def register_host_owner(hosts):
         ("workspace-status", "Inspect retained local workspace binding metadata"),
         ("initialize-workspace", "Prepare optional workspace authority (interactive)"),
         ("initialize-connected", "Prepare optional connected read-session storage (interactive)"),
-        ("confirm-workspace", "Bind a verified workspace proposal at this terminal (interactive)"),
+        ("confirm-workspace", "Approve the website link whose eight-digit code you type here (interactive)"),
         ("revoke-workspace", "Revoke this host's workspace binding only (interactive)"),
         ("revoke-workspace-connector", "Remove a workspace connector approval stored by an earlier version (interactive)"),
         ("initialize", "Prepare owner authority on an existing installation (interactive)"),
