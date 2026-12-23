@@ -42,7 +42,7 @@ env:
   # and a release run holds three, the two shards and harness-macos.
   TEST_SPLITS: "6"
   MACOS_TEST_SPLITS: "2"
-  # Linux 3.11, on main only.
+  # Linux 3.11, in release runs only.
   PYTEST_SPLITS: "6"
   # The Linux harness, one test at a time in each of its shards.
   HARNESS_SPLITS: "3"
@@ -60,7 +60,7 @@ env:
 # Each platform's gate verifies its shards ran the collected suite exactly
 # once (tests/ci_shards.py). The harness runs apart from them: on Linux in
 # shards behind a gate of its own, on macOS in one job. The full Linux 3.11
-# suite runs on main only. Every lane excludes quarantine.
+# suite runs in release runs only, so main has it every night and not after each merge. Every lane excludes quarantine.
 jobs:
   # Skipped on main and in a release run, which have no choice to make. Nothing is left out
   # unless this job says so: when it fails, everything runs.
@@ -86,15 +86,14 @@ jobs:
         shell: bash # With pipefail, so that tee does not hide a failure.
         run: python3 tests/linux_choice.py choose | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # The Linux 3.11 suite, on main only: a pull request runs the Linux suite on
-  # 3.10 and runs 3.11 on macOS (#1945). Main's next run waits for this one, so
-  # it runs the suite in shards, like Linux 3.10's below. one-process.yml runs it in
-  # one process at night.
+  # The Linux 3.11 suite, in release runs only, of which the nightly is one: a pull request
+  # and main's runs after merges have the Linux suite on 3.10. It runs in shards, like Linux
+  # 3.10's below. one-process.yml runs it in one process at night.
   pytest-shard:
     name: pytest shard ${{ matrix.group }}
-    if: github.event_name != 'pull_request'
+    if: inputs.commit
     runs-on: ubuntu-latest
-    # A hung run would hold up main's next one for GitHub's six hours. The Linux
+    # A hung run would hold up the result for GitHub's six hours. The Linux
     # 3.10 suite took 27 to 30 minutes in four shards on 2026-12-23. The rest is for
     # a slow runner.
     timeout-minutes: 60
@@ -212,7 +211,7 @@ jobs:
   pytest:
     name: pytest
     needs: [pytest-shard]
-    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    if: ${{ !cancelled() && inputs.commit }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -282,7 +281,7 @@ jobs:
           node --version
           /bin/bash --version
       - name: Rehearse managed Git installation
-        # One shard covers pull requests; the Python 3.11 lane also runs on main.
+        # One shard covers pull requests; the Python 3.11 lane also runs in release runs.
         if: matrix.group == 1
         run: |
           .venv/bin/python tests/git_installation_smoke.py \
@@ -816,12 +815,14 @@ jobs:
             pytest-results.xml
           if-no-files-found: error
 
-  # The one answer of a release run. A skipped job does not fail a workflow, so the parts are
-  # counted here: the caller reads this job's output and not the workflow's result.
+  # Whether the run had every part it should have. A skipped job does not fail a workflow, so
+  # the parts are counted here. A release run needs all five, and its caller reads this job's
+  # output, not the workflow's result. A run of main after a merge leaves out Linux 3.11 and
+  # macOS on purpose. If it lost another part, this job turns it red.
   complete:
-    name: Release run's result # skipped elsewhere, so the name must not say that something passed
+    name: Every part's result # skipped on a pull request, so the name must not say that something passed
     needs: [pytest, supported-ubuntu, supported-macos, harness, harness-macos]
-    if: ${{ !cancelled() && inputs.commit }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -829,9 +830,15 @@ jobs:
     steps:
       - id: parts
         env:
+          COMMIT: ${{ inputs.commit }}
           RESULTS: ${{ join(needs.*.result, ' ') }}
         run: |
           echo "pytest, supported-ubuntu, supported-macos, harness, harness-macos: $RESULTS"
+          if [ -z "$COMMIT" ]; then
+            echo "Linux 3.11 (pytest) and macOS run at night and before a release, not here."
+            [ "$RESULTS" = "skipped success skipped success skipped" ]
+            exit
+          fi
           [ "$RESULTS" = "success success success success success" ]
           echo "passed=true" >> "$GITHUB_OUTPUT"
 
@@ -840,7 +847,7 @@ jobs:
   # after a failure and after a time limit too, and never decides the run's result.
   next:
     name: Look for main's next run
-    needs: [pytest, supported-ubuntu, supported-macos, harness, harness-macos]
+    needs: [pytest, supported-ubuntu, supported-macos, harness, harness-macos, complete]
     if: always() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.commit
     continue-on-error: true
     runs-on: ubuntu-latest
