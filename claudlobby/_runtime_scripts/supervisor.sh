@@ -1557,7 +1557,7 @@ svc_activation_bot_fence() (
 svc_activation_bot_ready() (
     export CLAUDLOBBY_ROOT="$1"
     local bot_dir="$2" ceiling="$3" token="$4" tmpdir="${5:-}" declared_tmpdir socket session outcome=channel handle
-    local started="$SECONDS" confirmation cli
+    local started="$SECONDS" confirmation cli status
     case "$bot_dir:$tmpdir" in /*:/*) ;; *) return 3 ;; esac
     case "$ceiling" in ''|*[!0-9]*) return 3 ;; esac
     [ -n "$token" ] || return 3
@@ -1571,7 +1571,12 @@ svc_activation_bot_ready() (
     elif bot_expects_no_token "$bot_dir"; then
         outcome=expected_no_token
     fi
-    wait_bridge_ready "$bot_dir" "$ceiling" "$token" "$outcome" || return $?
+    wait_bridge_ready "$bot_dir" "$ceiling" "$token" "$outcome" || {
+        status=$?
+        # Answered, and not ready: the caller names the missing token to the person.
+        [ "$WAIT_BRIDGE_READY_OUTCOME" != no_token ] || { printf 'no-token\n'; return 0; }
+        return "$status"
+    }
     socket=$(tmux_socket_for_bot "$bot_dir") || return 3
     [ -n "$socket" ] || return 3
     session=$(tmux_session_name "$bot_dir") || return 3

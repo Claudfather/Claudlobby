@@ -1809,7 +1809,8 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
     * `orphaned` — the watchdog's split (#835): an id'd overdue dispatch
       older than the bot's `.spawn` was lost to a restart. It needs the
       bot's DIRECTORY, so a fleet with none under the view's root reports
-      None + a reason (UNKNOWN is not zero — #1014's rule).
+      None + a reason (UNKNOWN is not zero — #1014's rule). So does one
+      whose overdue dispatch went to a bot whose folder nobody can open.
     * `newest_report_at` / `reports_24h` — `report`-class communications
       on the room axis (sent by the fleet OR to it).
     * `unacked` — the same axis past the fleet's newest ack (chunk K:
@@ -1838,8 +1839,9 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
         capture, capture_state = {}, "malformed"
     recorded = phase("heartbeat", lambda: _heartbeat_rows(conn))
     stale_after = _stale_after_s()
+    shut: set = set()
     bot_dirs = phase("bot_directories", lambda: {
-        (fl, b): d for fl, b, d in discover_bot_dirs(root)})
+        (fl, b): d for fl, b, d in discover_bot_dirs(root, shut=shut)})
     records = phase("bot_directories", lambda: _bot_records(root, live, bot_dirs))
     actors = phase("fleet_actors", lambda: _fleet_actors(conn))
     pr = phase("reader_module", lambda: _plane_readers(paths))
@@ -1871,8 +1873,10 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
         orphaned: int | None = 0
         orphaned_reason = None
         fleet_dirs = {b: d for (fl_, b), d in bot_dirs.items() if fl_ == alias}
+        fleet_shut = {b for fl_, b in shut if fl_ == alias}
         if not fleet_dirs:
             orphaned, orphaned_reason = None, (
+                "none of this fleet's bot folders can be opened" if fleet_shut else
                 "no bot directories for this fleet under the view's root —"
                 " orphan-ness compares a dispatch against the bot's .spawn")
         else:
@@ -1883,7 +1887,12 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
                 # id-less one closes on ANY later terminal report)
                 idd = bool(ref) and ref.startswith("dispatch-log:") \
                     and not ref.startswith("dispatch-log:sha:")
-                bot_dir = fleet_dirs.get(_short(alias_of.get(uid)) or "")
+                bot = _short(alias_of.get(uid)) or ""
+                if idd and bot in fleet_shut and bot not in fleet_dirs:
+                    orphaned, orphaned_reason = None, (
+                        f"{bot}'s folder can't be opened, so nobody can tell whether a restart lost its dispatches")
+                    break
+                bot_dir = fleet_dirs.get(bot)
                 spawn = _spawn_epoch(bot_dir) if bot_dir else None
                 da = _epoch(occurred)
                 # whole seconds on both sides, the matcher's comparison: a
