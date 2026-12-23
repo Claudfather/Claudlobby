@@ -53,7 +53,13 @@ def read(path: Path) -> dict[str, str]:
     ``'it'"'"'s'``). Returns {} if the file doesn't exist. Lines that
     start with `#` or have no `=` are skipped silently.
     """
-    return parse(path.read_text()) if path.is_file() else {}
+    if not path.is_file():
+        return {}
+    try:
+        return parse(path.read_text())
+    except UnicodeDecodeError as exc:  # the same error, with the file and the line in it
+        row = exc.object.count(b"\n", 0, exc.start) + 1
+        raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end, f"{exc.reason}, in line {row} of {path}") from None
 
 
 def parse(text: str) -> dict[str, str]:
@@ -199,6 +205,8 @@ _RESERVED = frozenset("""
     ARGC CDPATH DYLD_INSERT_LIBRARIES DYLD_LIBRARY_PATH EGID ENV EUID FUNCNAME GID GROUPS HISTCMD HOME IFS
     LD_LIBRARY_PATH LD_PRELOAD LINENO NODE_OPTIONS OPTIND PATH PPID PYTHONHOME PYTHONPATH SECONDS SHELL
     SHELLOPTS TMPDIR TMUX TTYIDLE UID
+    COLUMNS DIRSTACK ERRNO FUNCNEST HISTCHARS HISTSIZE KEYBOARD_HACK KEYTIMEOUT LINES LISTMAX MAILCHECK
+    RANDOM SAVEHIST SHLVL TRY_BLOCK_ERROR TRY_BLOCK_INTERRUPT USERNAME WATCH ZSH_EVAL_CONTEXT ZSH_SUBSHELL
 
     BOOT_LOCK_DIR BOTS_DIR BOT_ENV_FILE BROWSER CLAUDECODE CLAUDE_BIN CLAUDE_CODE_CHILD_SESSION
     CLAUDE_CODE_SESSION_ID DISPLAY FLEET_PULSE_ESCALATION_STATE_DIR LIB_DIR PANE_SEND_LOCK_DIR STATE_DIR
@@ -409,7 +417,7 @@ def _statements(text: str) -> Iterator[tuple[int, str, list[str], str]]:
         pair = "" if source.startswith("<<<", at) or source[at - 1:at] == "<" else source[at:at + 2]
         if piece == "\\" and closer != "'":
             piece = source[at:at + 2]
-        elif closer and piece == ("'" if closer == "$" else closer):
+        elif closer and closer != "<" and piece == ("'" if closer == "$" else closer):
             closers = closers[:-1]
         elif closer in ("'", "$"):
             pass
@@ -436,8 +444,10 @@ def _statements(text: str) -> Iterator[tuple[int, str, list[str], str]]:
 
 
 #: After ``NAME=``: one value without a bare space, ``;``, ``|``, backtick or ``$(``, then perhaps ``;`` and a comment.
-#: In ``NAME= OTHER=x`` the space ends an empty value.
-_ONE_VALUE = r"""(?!\s+\w+\+?=)\s*(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?!\$\()[^\s;|`'"\\])*\s*;?\s*(?:#.*)?\n?"""
+#: In ``NAME= OTHER=x`` the space ends an empty value, and ``NAME=(`` begins a list of them.
+_ONE_VALUE = r"""(?!\s*\(|\s+\w+\+?=)\s*(?:'[^']*'|"(?:\\.|[^"\\])*"|\\.|(?!\$\()[^\s;|`'"\\])*\s*;?\s*(?:#.*)?\n?"""
+#: A word that sets a name.
+_SETS = re.compile(r"([A-Za-z_]\w*)(?:\[[^]]*\])?\+?=")
 #: The words that open and close a block, wherever they stand.
 _OPENS = re.compile(r"case|for|if|select|until|while|(?:\S*\(\))?\{")
 _CLOSES = frozenset({"done", "esac", "fi", "}"})
@@ -458,23 +468,34 @@ def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
     """
     def refusal(row: int, what: str, hint: str) -> CommandFailure:
         return CommandFailure("conflict", f"conflict: line {row} of {path} {what}; nothing was changed",
-                              hint=f"{hint}, or delete the line, then run the command again")
+                              hint=f"{hint}, then run the command again")
 
-    def tangled(row: int, start: int) -> CommandFailure:
+    def tangled(row: int, start: int, others: list[re.Match[str]]) -> CommandFailure:
+        what = f"has {name} in it, but is not a plain {name}=VALUE line of its own"
+        if others:  # a name with nothing after its = may be the end of a value, so it is not repeated
+            names = [found[1] for found in others if _NAME.fullmatch(found[1]) and found.string[found.end():].strip("=")]
+            return refusal(row, f"{what}: it sets {' and '.join(names) or 'another name'} too",
+                           "give each name a line of its own, or put quotes around the value if it is all one")
         above = f" (line {start} above it does not end before it)" if start < row else ""
-        return refusal(row, f"has {name} in it, but is not a plain {name}=VALUE line of its own{above}",
-                       f"make it one, with quotes around a value that has spaces, or take {name} out of it")
+        return refusal(row, what + above, f"make it one, with quotes around a value that has spaces, or take {name} out "
+                                          "of it, or delete the line")
 
     begins = re.compile(rf"\s*(?:export\s+)?{name}\s*=")
     whole = re.compile(begins.pattern + _ONE_VALUE)
+    address = re.compile(begins.pattern + r"[^\s&'\"]*\?(?!\S*&&)[^&]*&")
     sets = re.compile(rf"(?:^|\$\{{){name}(?:\[[^]]*\])?[:+]?=")
+    after_list = re.compile(rf"\){name}(?:\[[^]]*\])?\+?=")  # zsh reads two names in `OTHER=(a)KEY=b`
     holds = re.compile(rf"(?<!\w){name}(?!\w)")
     after: list[str] = []
     placed, blocks, within, left = not line, 0, 0, ""
     for row, text, words, left in _statements(before.decode("utf-8", "surrogateescape")):
         blocks = max(0, blocks + sum(1 if _OPENS.fullmatch(word) else -(word in _CLOSES) for word in words))
         several = left or "\n" in text[:-1]
-        if whole.fullmatch(text) and not several:
+        plain = [re.sub(r"\$?[\"']|\\", "", word) for word in words]
+        others = [] if several else [found for found in map(_SETS.match, words) if found and found[1] != name]
+        if address.match(text):  # there `&b=2` is one more part of the value
+            others = [found for found in others if _NAME.fullmatch(found[1])]
+        if whole.fullmatch(text) and not several and not others:
             within = within or (row if blocks else 0)
             if not placed:
                 after.append(line)
@@ -482,17 +503,18 @@ def _with_line(before: bytes, name: str, line: str, path: Path) -> bytes:
             continue
         for number, one in enumerate(text.split("\n"), row):
             if several and holds.search(one) or any(map(begins.match, one.splitlines())):
-                raise tangled(number, row)
-        plain = {re.sub(r"\$?[\"']|\\", "", word) for word in words}
-        if any(map(sets.search, plain)) or name in plain and plain & {"for", "printf", "read", "unset"}:
-            raise tangled(row, row)
+                raise tangled(number, row, others)
+        unquoted = [re.sub(r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"", "", word) for word in words]
+        if (any(map(sets.search, plain)) or any(map(after_list.search, unquoted))
+                or name in plain and {"for", "printf", "read", "unset"} & set(plain)):
+            raise tangled(row, row, others)
         if within and not blocks:  # the block around that line is whole: an `if`, a function
-            raise tangled(within, within)
+            raise tangled(within, within, [])
         after.append(text)
     if not placed:
         if left:
             raise refusal(row, f"is not finished: it has {left}, so a line added after it would become part of it",
-                          "finish that line")
+                          "finish that line, or delete the line")
         if after and not after[-1].endswith("\n"):
             after.append("\n")
         after.append(line)

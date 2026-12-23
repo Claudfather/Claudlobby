@@ -93,7 +93,7 @@ def test_fleet_restart_skips_deliberately_stopped_bot_and_continues(tmp_path, mo
             raise BotLifecycleError("use bot start", skip_reason=skip_reason,
                                     release_id="selected-release", target="worker-a-unit")
         if kwargs["bot"] == "manager":
-            raise BotLifecycleError("bot native state is failed; use bot stop, then bot start")
+            raise BotLifecycleError("bot native state is failed; use bot stop manager --now, then bot start manager")
         return BotLifecycleResult("example", kwargs["bot"], "selected-release",
                                   kwargs["bot"] + "-unit", "running", True, "bridge_ready", "attempted")
     monkeypatch.setattr(fleet, "set_bot_running", restart)
