@@ -2539,7 +2539,7 @@ def test_a_refused_git_command_keeps_what_git_wrote(update):
 def _hold_git(installation, directory):
     """A clean filter that holds each Git command that reads one file of the checkout, until `release` exists."""
     release, hold = directory / "release", directory / "hold.sh"
-    hold.write_text(f'#!/bin/sh\nwhile [ ! -e "{release}" ]; do sleep 0.05; done\ncat\n')
+    hold.write_text(f'#!/bin/sh\nwhile [ -d "{directory}" ] && [ ! -e "{release}" ]; do sleep 0.05; done\ncat\n')
     hold.chmod(0o755)
     _run(["git", "-C", installation.source, "config", "filter.hold.clean", str(hold)], directory)
     (installation.source / ".git/info").mkdir(exist_ok=True)
@@ -2556,7 +2556,7 @@ def _hold_native_read(installation, directory):
         record = store.load()
         support = store.work / f"quiet-{record['request_id']}" / "supervisor.sh"
         support.write_text(support.read_text() + "svc_activation_quiet() {\n"
-                           f"    /bin/sh -c 'while [ ! -e \"{release}\" ]; do sleep 0.05; done'\n"
+                           f"    /bin/sh -c 'while [ -d \"{directory}\" ] && [ ! -e \"{release}\" ]; do sleep 0.05; done'\n"
                            "    printf 'inactive\\tno-cgroup-witness\\n'\n}\n")
         record["quiet_support"]["supervisor.sh"] = hashlib.sha256(support.read_bytes()).hexdigest()
         record.update(phase="publish", maintenance=True)
@@ -2645,7 +2645,7 @@ def _held_update(update, monkeypatch, tmp_path, at):
     (installation.source / "claudlobby/_runtime_scripts").mkdir(parents=True, exist_ok=True)
     _, target = _runner_source(installation, commit, entry=_HELD_ENTRY.replace("@HOLD@", str(hold)), quiet_read=(
         f'if [ "$(cat "{hold}/at")" = svc_activation_quiet ]; then\n    : > "{hold}/held"\n'
-        f'    while [ ! -e "{hold}/release" ]; do sleep 0.05; done\nfi\n'))
+        f'    while [ -d "{hold}" ] && [ ! -e "{hold}/release" ]; do sleep 0.05; done\nfi\n'))
     with UpdateStore(installation) as store:
         record = prepare(store, target, consumers={"bot.service": {"intent": {
             "installed": [{"path": str(installation.data_root / "bot.service")}], "disposition": "running",
@@ -2659,7 +2659,8 @@ def _held_update(update, monkeypatch, tmp_path, at):
     monkeypatch.setattr(updater, "_send_notice", lambda *_args: ("carrier_accepted", "1"))
     if at.startswith("git "):
         script = hold / "hold.sh"
-        script.write_text(f'#!/bin/sh\n: > "{hold}/held"\nwhile [ ! -e "{hold}/release" ]; do sleep 0.05; done\ncat\n')
+        script.write_text(f'#!/bin/sh\n: > "{hold}/held"\n'
+                          f'while [ -d "{hold}" ] && [ ! -e "{hold}/release" ]; do sleep 0.05; done\ncat\n')
         script.chmod(0o755)
         # The merge writes the stage entry; the refresh reads a file that changed since the index was written.
         side, path = ("smudge", "update_entry.py") if at == "git merge" else ("clean", "__init__.py")

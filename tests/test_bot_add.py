@@ -221,19 +221,21 @@ def test_an_env_file_that_cannot_be_opened_is_named_and_is_no_change(tmp_path, m
 def test_a_bot_that_could_not_be_recorded_is_refused_and_names_the_file(tmp_path, monkeypatch):
     """At the plan, at the start and, for a line written after that look, by the update itself: each with
     the way on that is true for a bot, whose refused start leaves nothing to continue."""
+    from tests.test_update_operation import _reads_the_levels
     case = _in_use(tmp_path, monkeypatch)
+    _reads_the_levels(monkeypatch)
     package, content, path = case.package(case.target), _file(), case.root / "local/web-app/.env"
     review = bot_add.plan_bot(package, "web-app", content)["review"]
     before, record = _state(case), read_update(case.installation)
     path.write_text("export PLANE_EMIT_ENABLED=0\n")
-    way_on = "; remove that line, then add the bot again"
-    for call in ((bot_add.plan_bot, package, "web-app", content), (bot_add.start_bot, package, "web-app", content, review)):
+    for call in ((bot_add.plan_bot, package, "web-app", content),
+                 (bot_add.start_bot, package, "web-app", content, review)):
         said = _refused("recording_off", *call)
         assert said.startswith(f"PLANE_EMIT_ENABLED=0 in {path} opts fleet web-app out of the registry scan")
-        assert said.endswith(way_on + ".")
+        assert said.endswith("; remove that line, then add the bot again.")
     with monkeypatch.context() as patch:
         patch.setattr(bot_add, "_recording_on", lambda *_args: None)
-        with pytest.raises(ActivationRefusal, match=f"{way_on}$"):
+        with pytest.raises(ActivationRefusal, match="; remove that line, then add the bot again$"):
             bot_add.start_bot(package, "web-app", content, review)
     path.unlink()
     assert _state(case) == before and read_update(case.installation)["request_id"] == record["request_id"]
