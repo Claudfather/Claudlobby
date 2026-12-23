@@ -55,6 +55,8 @@ SKIP_CEILINGS = {
     # from #2977: the zsh case in tests/test_telegram_token_env_name.py needs zsh,
     # which the Ubuntu runner image does not install; the macOS lane runs it.
     "supported (ubuntu-latest, py3.10)": 34,
+    # The Linux 3.11 suite on main skips the same 34.
+    "pytest": 34,
     # 145 from #2930: three tests in tests/test_stand_in_fixtures.py read a
     # running stand-in's Linux /proc name, and macOS keeps copies. 146 from
     # #3112: its test of a list read that runs out of memory needs an
