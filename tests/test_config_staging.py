@@ -376,14 +376,23 @@ def test_staged_fleet_job_declared_dormant_is_not_enrollment_authority(staging_c
         assert jobs and all(item["enroll"] is False for item in jobs)
 
 
-@pytest.mark.parametrize("edit,instructions,settings", [
-    ("none", "same", "same"),
-    ("body", "changed", "same"),
-    ("permissions", "same", "changed"),
-    ("default", "same", "changed"),
-    ("owner", "unknown", "unknown"),
+_SAME_POLICY = dict.fromkeys(("instructions", "settings", "tools", "skills"), "same")
+_UNKNOWN_POLICY = dict.fromkeys(_SAME_POLICY, "unknown")
+
+
+@pytest.mark.parametrize("edit,expected", [
+    ("none", _SAME_POLICY),
+    ("body", dict(_SAME_POLICY, instructions="changed")),
+    ("permissions", dict(_SAME_POLICY, settings="changed")),
+    ("default", dict(_SAME_POLICY, settings="changed")),
+    ("owner", _UNKNOWN_POLICY),
+    ("tool", dict(_SAME_POLICY, tools="changed")),
+    ("script", dict(_SAME_POLICY, skills="changed")),
+    ("mode", dict(_SAME_POLICY, skills="changed")),
+    ("removed", dict(_SAME_POLICY, skills="changed")),
+    ("added", dict(_SAME_POLICY, skills="changed")),
 ])
-def test_staged_policy_compares_actual_rendered_files(staging_case, monkeypatch, edit, instructions, settings):
+def test_staged_policy_compares_actual_rendered_files(staging_case, monkeypatch, edit, expected):
     case = staging_case
     manifest = case.paths.fleet_yaml
     manifest.write_text(manifest.read_text()
@@ -397,6 +406,8 @@ def test_staged_policy_compares_actual_rendered_files(staging_case, monkeypatch,
     current = snapshot_from_plan(first, installation, first.revision)
     shutil.rmtree(first.directory)
 
+    script = case.root / "library/skills/stage-skill/scripts/run.sh"
+    template = case.root / "library/tools/stage-tool/stage-tool.sh.j2"
     if edit == "body":
         rule.write_text(rule.read_text().replace("Review changes.", "Review every change."))
     elif edit == "permissions":
@@ -405,6 +416,16 @@ def test_staged_policy_compares_actual_rendered_files(staging_case, monkeypatch,
         monkeypatch.setattr(config, "DEFAULT_AUTO_COMPACT_WINDOW", 600000)
     elif edit == "owner":
         manifest.write_text(manifest.read_text().replace("name: primary", "name: secondary"))
+    elif edit == "tool":
+        template.write_text("#!/bin/sh\necho changed\n")
+    elif edit == "script":
+        script.write_text("#!/bin/sh\necho changed\n")
+    elif edit == "mode":
+        script.chmod(0o644)
+    elif edit == "removed":
+        script.unlink()
+    elif edit == "added":
+        script.with_name("copy.sh").write_bytes(script.read_bytes())
     paths = replace(case.paths, package=replace(case.package, source_revision="b" * 40))
     plan = config_staging.render_git_configuration([paths], revision=paths.package.source_revision)
     worker = paths.bot_runtime("primary-worker") / ".claude/settings.local.json"
@@ -418,9 +439,11 @@ def test_staged_policy_compares_actual_rendered_files(staging_case, monkeypatch,
 
     # The frozen generations remain comparable after the authoring overlay disappears.
     rule.unlink()
+    script.unlink(missing_ok=True)
+    template.unlink()
     result = _compare_staged_policy(current, plan, installation=installation,
                                     current_fingerprint=current["fingerprint"], render_fingerprint=plan.fingerprint)
-    assert result == {"instructions": instructions, "settings": settings}
+    assert result == expected
 
 
 def test_staged_policy_requires_complete_pinned_files(staging_case):
@@ -428,7 +451,7 @@ def test_staged_policy_requires_complete_pinned_files(staging_case):
     installation = case.package.installation
     plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
     current = snapshot_from_plan(plan, installation, plan.revision)
-    unknown = {"instructions": "unknown", "settings": "unknown"}
+    unknown = _UNKNOWN_POLICY
 
     def compare(snapshot, current_pin=current["fingerprint"], render_pin=plan.fingerprint):
         return _compare_staged_policy(snapshot, plan, installation=installation,
@@ -447,12 +470,51 @@ def test_staged_policy_requires_complete_pinned_files(staging_case):
     row["state"]["mode"] ^= 0o100
     assert compare(current) == unknown
     current["fingerprint"] = _fingerprint(current)
-    assert compare(current, current["fingerprint"]) == {"instructions": "changed", "settings": "same"}
+    assert compare(current, current["fingerprint"]) == dict(_SAME_POLICY, instructions="changed")
     blob = plan.directory / "files" / row["state"]["sha256"]
     blob.write_bytes(b"private-sentinel")
     assert compare(current, current["fingerprint"]) == unknown
     blob.unlink()
     assert compare(current, current["fingerprint"]) == unknown
+
+
+def test_staged_policy_requires_unambiguous_verified_trees(staging_case):
+    case = staging_case
+    installation = case.package.installation
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    current = snapshot_from_plan(plan, installation, plan.revision)
+    target = _skills_copy(case, plan).target
+    rest = [row for row in current["owned_outputs"] if row["target"] != target]
+    tree = _skills_copy(case, plan).after
+    entry = tree["files"]["stage-skill/scripts/run.sh"]
+
+    def compare(*rows):
+        snapshot = dict(current, owned_outputs=rest + list(rows))
+        snapshot["fingerprint"] = _fingerprint(snapshot)
+        return _compare_staged_policy(snapshot, plan, installation=installation,
+                                      current_fingerprint=snapshot["fingerprint"], render_fingerprint=plan.fingerprint)
+
+    row = {"target": target, "state": tree}
+    assert compare() == _UNKNOWN_POLICY
+    assert compare(dict(row, state={"kind": "absent"})) == _UNKNOWN_POLICY
+    assert compare(row, {"target": target + "/extra", "state": {"kind": "file", **entry}}) == _UNKNOWN_POLICY
+    for invalid in ("stage-skill", "invalid\0name"):
+        conflict = dict(tree, files={**tree["files"], invalid: entry})
+        assert compare(dict(row, state=conflict)) == _UNKNOWN_POLICY
+    assert compare(dict(row, state=dict(tree, files={}))) == dict(_SAME_POLICY, skills="changed")
+
+    # Even with a known mode difference, missing or corrupt candidate bytes take precedence.
+    changed = dict(row, state=dict(tree, mode=0o700))
+    assert compare(changed) == dict(_SAME_POLICY, skills="changed")
+    blob = plan.directory / "files" / entry["sha256"]
+    saved = blob.rename(blob.with_suffix(".copy"))
+    blob.symlink_to(saved)
+    assert compare(changed) == _UNKNOWN_POLICY
+    blob.unlink()
+    blob.write_bytes(b"corrupt")
+    assert compare(changed) == _UNKNOWN_POLICY
+    blob.unlink()
+    assert compare(changed) == _UNKNOWN_POLICY
 
 
 @pytest.fixture
@@ -1380,7 +1442,7 @@ def test_an_empty_plan_renders_the_computers_host_resources_only(staging_case):
     assert current["fleets"] == {}
     result = _compare_staged_policy(current, plan, installation=case.package.installation,
                                     current_fingerprint=current["fingerprint"], render_fingerprint=plan.fingerprint)
-    assert result == {"instructions": "unknown", "settings": "unknown"}
+    assert result == _UNKNOWN_POLICY
 
 
 @pytest.mark.parametrize("where", ["root", "local"])
