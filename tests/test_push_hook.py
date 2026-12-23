@@ -1,6 +1,7 @@
 """bin/push-hook.py, with real git: throwaway repositories, and a stand-in for the check itself."""
 
 import importlib.util
+import io
 import os
 import shutil
 import subprocess
@@ -70,7 +71,7 @@ def clone(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("does, goes, says", [
-    (0, True, "checking this commit"), (10, False, "git push --no-verify"), (3, True, "could not do its work (exit 3), so the push goes unchecked"),
+    (0, True, "checking this commit"), (11, True, "checking this commit"), (10, False, "git push --no-verify"), (3, True, "could not do its work (exit 3), so the push goes unchecked"),
     ("crash", True, "could not do its work (exit 1), so the push goes unchecked"),
 ])
 def test_only_a_finding_refuses_a_push(clone, does, goes, says):
@@ -88,18 +89,45 @@ def test_only_a_finding_refuses_a_push(clone, does, goes, says):
 def test_a_commit_that_passed_is_not_checked_again(clone):
     clone.hook("install")
     clone.git("push", "origin", "ours")
-    assert "already passed" in clone.git("push", "origin", "ours:again").stderr
-    assert len(clone.asked()) == 1 and clone.pushed("again")
-    clone.git("commit", "--allow-empty", "-m", "third")
-    clone.does(3)  # not a pass, so it is asked again
-    clone.git("push", "origin", "ours")
-    clone.git("push", "origin", "ours:more")
+    clone.git("push", "origin", "--delete", "ours")
+    assert "already passed" in clone.git("push", "origin", "ours").stderr
+    assert len(clone.asked()) == 1 and clone.pushed()
+    clone.git("push", "origin", "ours:again")  # its changelog note would need another name
+    (clone.path / "body.md").write_text("one\n")
+    clone.git("config", "branch.again.pushBody", "body.md")
+    for _ in "ab":  # another description, then the same one
+        clone.git("push", "origin", "--delete", "again")
+        clone.git("push", "origin", "ours:again")
     assert len(clone.asked()) == 3
 
 
+@pytest.mark.parametrize("does", [3, 11])
+def test_a_check_that_did_not_finish_is_no_pass(clone, does):
+    clone.hook("install")
+    clone.does(does)
+    for _ in "ab":
+        assert clone.git("push", "origin", "ours").returncode == 0
+        clone.git("push", "origin", "--delete", "ours")
+    assert len(clone.asked()) == 2
+
+
+def test_a_closed_pipe_does_not_refuse_a_push(clone):
+    clone.hook("install")
+    clone.does("crash")
+    _run("sh", "-c", "git push origin ours 2>&1 | head -1", cwd=clone.path)
+    assert clone.asked() and clone.pushed()
+
+
+def test_of_two_names_for_one_commit_it_says_which_is_checked(clone):
+    clone.hook("install")
+    push = clone.git("push", "origin", "ours:one", "ours:two")
+    assert "two is a second name for the commit checked as one, so the push goes unchecked" in push.stderr
+    assert len(clone.asked()) == 1
+
+
 @pytest.mark.parametrize("args", [
-    ["ours:measure/one"], ["ours:tmp/one"], ["v1"], ["--delete", "old"], ["main:other"], ["elsewhere", "ours"],
-], ids=["measuring", "throwaway", "tag", "deletion", "not-checked-out", "another-repository"])
+    ["ours:measure/one"], ["ours:tmp/one"], ["v1"], ["--delete", "old"], ["main:other"], ["elsewhere", "ours"], ["ours:main"],
+], ids=["measuring", "throwaway", "tag", "deletion", "not-checked-out", "another-repository", "main"])
 def test_what_is_not_checked_goes_through(clone, tmp_path, args):
     clone.git("tag", "v1")
     clone.git("push", "origin", "main:old")
@@ -116,7 +144,7 @@ def test_what_is_not_checked_goes_through(clone, tmp_path, args):
 def test_a_branch_keeps_its_base_and_description(clone):
     clone.git("push", "origin", "main:lower")
     clone.hook("install")
-    clone.git("config", "branch.ours.pushBase", "lower")
+    clone.git("config", "branch.ours.pushBase", "origin/lower")
     clone.git("config", "branch.ours.pushBody", "body.md")
     (clone.path / "body.md").write_text("Changelog: none, a test\n")
     clone.git("fetch", "origin")
@@ -124,7 +152,8 @@ def test_a_branch_keeps_its_base_and_description(clone):
     clone.git("commit", "--allow-empty", "-m", "third")
     clone.git("update-ref", "-d", "refs/remotes/origin/lower")  # merged and gone
     (clone.path / "body.md").unlink()
-    clone.git("push", "origin", "HEAD:refs/heads/ours")
+    push = clone.git("push", "origin", "HEAD:refs/heads/ours")
+    assert "no origin/lower here" in push.stderr and "can't read body.md" in push.stderr
     assert [line.split(" GIT_DIR")[0] for line in clone.asked()] == [
         "--push --hook --base lower --branch ours --body body.md", "--push --hook --base main --branch ours"]
 
@@ -162,6 +191,32 @@ def test_it_leaves_another_hook_alone(clone):
     assert hook.read_text() == "#!/bin/sh\nexit 0\n"
 
 
+def test_it_installs_only_in_a_git_checkout_and_over_no_link(clone, tmp_path):
+    hook = clone.path / ".git/hooks/pre-push"
+    hook.parent.mkdir(exist_ok=True)
+    hook.symlink_to(tmp_path / "nowhere")
+    assert "another hook. It is left alone" in clone.hook("install").stdout and hook.is_symlink()
+    (tmp_path / "plain/bin").mkdir(parents=True)
+    shutil.copy(REPO / "bin/push-hook.py", tmp_path / "plain/bin")
+    done = _run(sys.executable, "bin/push-hook.py", "install", cwd=tmp_path / "plain", GIT_CEILING_DIRECTORIES=str(tmp_path))
+    assert done.returncode == 1 and "no git checkout" in done.stdout
+
+
+def test_a_branch_with_nothing_of_its_own_is_not_checked(clone):
+    clone.hook("install")
+    clone.does(10)
+    clone.git("switch", "-c", "fresh", "main")
+    assert clone.git("push", "origin", "fresh").returncode == 0 and clone.asked() == []
+
+
+def test_a_fault_of_the_hook_itself_lets_the_push_through(clone, ph, monkeypatch, capsys):
+    monkeypatch.setattr(ph, "run", lambda *_args: {}["x"])
+    monkeypatch.setattr(ph.signal, "signal", lambda *_args: None)
+    monkeypatch.setattr(ph.sys, "stdin", io.StringIO(""))
+    assert ph.main(["run", "origin", "url"]) == 0
+    assert "the hook itself failed (KeyError: 'x'), so the push goes unchecked" in capsys.readouterr().err
+
+
 def test_install_twice_and_remove(clone):
     hook = clone.path / ".git/hooks/pre-push"
     assert clone.hook("install").returncode == clone.hook("install").returncode == 0
@@ -195,16 +250,17 @@ def test_little_disk_lets_the_push_through(clone, ph, monkeypatch, capsys):
     assert "only 1999 MB of disk is free, so the push goes unchecked" in capsys.readouterr().err and clone.asked() == []
 
 
-def test_a_check_that_takes_too_long_is_stopped_and_lets_the_push_through(clone, ph, monkeypatch, capsys, tmp_path):
+@pytest.mark.parametrize("answer, result", [(143, 0), (10, 10)], ids=["still-testing", "had-its-answer"])
+def test_a_check_that_takes_too_long_is_stopped(clone, ph, monkeypatch, capsys, tmp_path, answer, result):
     monkeypatch.setattr(ph, "LIMIT", 2)
     (clone.path / "bin/test-local.py").write_text(
         "import pathlib, signal, sys, time\n"
-        f"signal.signal(signal.SIGTERM, lambda *_: (pathlib.Path({str(tmp_path / 'cleaned')!r}).touch(), sys.exit(10)))\n"
+        f"signal.signal(signal.SIGTERM, lambda *_: (pathlib.Path({str(tmp_path / 'cleaned')!r}).touch(), sys.exit({answer})))\n"
         "time.sleep(60)\n")
     began = time.monotonic()
-    assert ph.run(str(clone.there), _lines(clone)) == 0
+    assert ph.run(str(clone.there), _lines(clone)) == result
     assert time.monotonic() - began < 30 and (tmp_path / "cleaned").exists()  # it had time to remove its files
-    assert "the check took more than" in capsys.readouterr().err
+    assert ("the check was not done after 2 seconds, so the push goes unchecked" if result == 0 else "NOT pushed") in capsys.readouterr().err
     assert not ph.passed_dir().exists()
 
 
@@ -225,5 +281,5 @@ def test_it_knows_its_repository(ph, url, ours):
 
 
 def test_both_files_mean_the_same_by_refused(ph):
-    assert f"\nREFUSED = {ph.REFUSED} " in (REPO / "bin/push-hook.py").read_text()
-    assert f"\nREFUSED = {ph.REFUSED}\n" in (REPO / "bin/test-local.py").read_text()
+    both = f"\nREFUSED, UNFINISHED = {ph.REFUSED}, {ph.UNFINISHED}"
+    assert both in (REPO / "bin/push-hook.py").read_text() and both in (REPO / "bin/test-local.py").read_text()

@@ -30,10 +30,11 @@ unmerged branch, name that one with --base, and open the pull request with the s
 --body FILE also checks a pull request's description. Tests it leaves out are named or
 counted, never passed over in silence. With little free disk it runs only the pinned ones.
 
---push --hook is what bin/push-hook.py runs by itself before a push. It checks the last commit
-alone, gives the base branch more time to be compared, and exits with 10 only for something
-this branch does wrong: 0 when it found nothing (it names what it had no time for, and what the
-base branch fails too), any other number when it could not do its work.
+--push --hook is what bin/push-hook.py runs by itself before a push. It tests the last commit
+alone, stops when the text checks find something, and gives the base branch more time to be
+compared. It exits with 10 only for something this branch does wrong; with 0 when it found
+nothing, or only what the base branch fails too; with 11 when it found nothing certain and not
+everything ran or could be compared; with any other number when it could not do its work.
 
 --on REF runs the named tests on that commit instead of on this working tree. It needs a test path.
 
@@ -132,10 +133,11 @@ PUSH_SECONDS = 80
 NEW_SHARE = 2 / 3
 # --push stops its tests when this many seconds have passed.
 PUSH_LIMIT = 105
-# --hook: until when the base branch may be compared. bin/push-hook.py stops it all at 180.
-HOOK_LIMIT = 165
-# --hook: the exit code that refuses a push. A crash of Python is a 1, so it can't be mistaken for it.
-REFUSED = 10
+# --hook: until when the base branch may be compared. bin/push-hook.py stops it all at 165.
+HOOK_LIMIT = 145
+# --hook: the exit code that refuses a push, and the one for a check that did not get through
+# everything. A crash of Python is a 1, so it can't be mistaken for either.
+REFUSED, UNFINISHED = 10, 11
 # --push runs only the pinned tests with less free disk than this (MB): what a run took at its
 # peak when measured, 637, and 1000 to spare.
 PUSH_DISK = 1700
@@ -183,6 +185,8 @@ def changelog_problems(base, body, branch=None):
     try:
         problems, _passed = changelog.check(REPO, event, body or "")
     except changelog.Refusal as refusal:
+        if COMMITTED_ONLY:  # git failed it: no fault of the commit
+            raise OSError(f"the changelog check could not do its work: {refusal}") from refusal
         return [str(refusal)]
     if any("is not this PR's fragment" in problem for problem in problems):
         problems.append("If that note belongs to an unmerged branch below this one, keep its name. Run this with "
@@ -198,6 +202,8 @@ def content_problems(base):
     done = subprocess.run(
         [sys.executable, str(script), "--git", f"origin/{base}", "HEAD", "--terms-optional", "--private-layer", "off"],
         cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if COMMITTED_ONLY and (done.returncode not in (0, 1) or "Traceback (most recent call last)" in done.stdout):
+        raise OSError(f"content-check could not do its work: {done.stdout.strip()[-300:]}")
     return [done.stdout.strip()] if done.returncode else []
 
 
@@ -348,6 +354,7 @@ class Base:
     def __init__(self, ref, uv, run, env, execute, build_env):
         self.ref, self.uv, self.run, self.execute, self.build_env = ref, uv, run, execute, build_env
         self.export, self.made = run / "base", None
+        self.unknown = []  # what was asked of it and not answered
         self.env = dict(env, PATH=env["PATH"].replace(str(run / "export"), str(self.export)))
 
     def pytest(self, args, seconds, **options):
@@ -381,10 +388,12 @@ def not_loading_there_either(base, broken, seconds):
         return []
     if seconds < 20:
         print(f"test-local: {base.ask(there)}")
+        base.unknown += there
         return []
     # Its output would repeat errors already shown.
     if base.pytest(["--collect-only", *there], seconds, stdout=subprocess.DEVNULL) not in (0, 1, 2):
         print(f"  Nothing is known about {base.ref}. {base.ask(there)}")
+        base.unknown += there
         return []
     theirs = unloaded(base.export)
     same = [name for name in there if theirs.get(name) == broken[name]]
@@ -402,8 +411,9 @@ def say_what_the_base_fails(base, failed, seconds):
     there = [node for node in failed if _on_the_base(base.ref, node)]
     if not there:
         return []
-    if seconds < 20 or len(there) > 20:
+    if seconds < 20 or len(there) > 20 and not COMMITTED_ONLY:
         print(f"test-local: {base.ask(there)}")
+        base.unknown += there
         return []
     print(f"test-local: running {len(there)} failed test(s) on {base.ref} too", flush=True)
     rc = base.pytest(["--tb=no", *there], seconds)
@@ -415,6 +425,7 @@ def say_what_the_base_fails(base, failed, seconds):
     if rest and rc in (0, 1):  # it ran them all
         print(f"  {len(rest)} of them passed there: look at this branch first.")
     elif rest:
+        base.unknown += rest
         print(f"  Nothing is known about {base.ref} for the other {len(rest)}: they did not all run there. {base.ask(rest)}")
     return both
 
@@ -518,6 +529,9 @@ def main(argv):
         except (OSError, subprocess.CalledProcessError) as error:
             print(f"test-local: {error}", file=sys.stderr)
             return 3
+        if asked.hook and not text_holds:  # it is refused anyway: say so at once
+            print("test-local: not ready to push: see above.")
+            return REFUSED
     elif pins and argv != ["--pins"]:
         print("test-local: --pins takes no other argument", file=sys.stderr)
         return 4  # pytest's usage error
@@ -685,13 +699,20 @@ def main(argv):
             if rc and failed:
                 theirs = theirs + say_what_the_base_fails(base, failed, left_to_compare())
             if asked.hook:
-                if not text_holds or {*failed, *broken} - set(theirs):
+                if {*failed, *broken} - {*theirs, *base.unknown}:
                     print("test-local: not ready to push: see above.")
                     return REFUSED
-                if crashed := [code for code in codes if code not in (0, 1, 5)]:
-                    print(f"test-local: a part of the check broke off (exit {crashed[0]}), and what ran found nothing.")
+                crashed = [code for code in codes if code not in (0, 1, 5)]
+                if crashed or 1 in codes and not (failed or broken or unfinished):
+                    print(f"test-local: a part of the check broke off (exit {(crashed or [1])[0]}), and what ran found nothing.")
                     return 3
-                rc = 0  # cut off, or failing on the base branch too: named above
+                if base.unknown:
+                    print(f"test-local: some tests failed, and it is not known whether {base.ref} fails them too. They are named above.")
+                    return UNFINISHED
+                if unfinished:
+                    print("test-local: nothing found in what ran. The tests named above did not all run.")
+                    return UNFINISHED
+                rc = 0  # what fails does on the base branch too: named above
             if rc == 0 and not text_holds:
                 rc = 1
             print("test-local: " + ("not ready to push: see above." if rc else

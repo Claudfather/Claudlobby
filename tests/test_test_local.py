@@ -360,6 +360,7 @@ def test_push_says_which_failures_the_base_has_too(tl, branch, tmp_path, capsys,
     assert tl.KEEP_LESS[-1] in ran[0] and ran[0][-3:] == ["--tb=no", *failed[1:3]]  # a test the base lacks is not asked for
     out = capsys.readouterr().out
     assert all(line in out for line in says), out
+    assert len(base.unknown) == sum(int(line.split()[-1]) for line in says if "for the other" in line)
     tl.say_what_the_base_fails(tl.Base("origin/main", "uv", run, {"PATH": ""}, None, None), failed, 5)  # no time left: starts nothing
     assert "--on origin/main tests/test_old.py::test_a tests/test_old.py::test_c" in capsys.readouterr().out
 
@@ -402,6 +403,7 @@ def test_push_says_which_files_do_not_load_and_if_the_base_has_that_too(tl, bran
     base = tl.Base("origin/main", "uv", tmp_path, {"PATH": ""}, None, None)
     broken = {"tests/test_new.py": "NameError: x", "tests/test_old.py": "ImportError: cannot import name 'gone'"}
     assert tl.not_loading_there_either(base, broken, seconds) == (["tests/test_old.py"] if same else [])
+    assert set(base.unknown) <= set(broken)
     assert asked == ([["--collect-only", "tests/test_old.py"]] if seconds > 20 else [])
     assert says in capsys.readouterr().out
 
@@ -535,25 +537,29 @@ A, B, NEW = "tests/test_a.py::test_a", "tests/test_b.py::test_b", "tests/test_ne
 
 @pytest.mark.parametrize("text, pins, quick, unloaded, theirs, result, last", [
     (True, 0, 0, [], [], 0, "nothing found. Push it."),
-    (False, 0, 0, [], [], 10, "not ready to push"),
     (True, [A], 0, [], [], 10, "not ready to push"),
     (True, [A], 0, [], [A], 0, "fails the tests named above too"),
     (True, [A], [B], [], [A], 10, "not ready to push"),
-    (False, [A], 0, [], [A], 10, "not ready to push"),
-    (True, None, None, [], [], 0, "nothing found in what ran"),
-    (True, 0, None, [], [], 0, "nothing found in what ran"),
+    (True, None, None, [], [], 11, "nothing found in what ran"),
+    (True, 0, None, [], [], 11, "nothing found in what ran"),
+    (True, 0, 1, [], [], 3, "broke off (exit 1)"),
+    (True, [A], 0, [], [f"? {A}"], 11, "not known whether origin/main fails them too"),
+    (True, [A], [B], [], [f"? {A}"], 10, "not ready to push"),
+    (True, [NEW], 0, [NEW], [f"? {NEW}"], 11, "not known whether origin/main fails them too"),
     (True, 137, 0, [], [], 3, "broke off (exit 137)"),
     (True, 0, 4, [], [], 3, "broke off (exit 4)"),
     (True, 3, [B], [], [], 10, "not ready to push"),
     (True, [NEW], 0, [NEW], [], 10, "not ready to push"),
-    (True, [NEW], 0, [NEW], [NEW], 0, "nothing found in what ran"),
+    (True, [NEW], 0, [NEW], [NEW], 11, "nothing found in what ran"),
     (True, [A, NEW], 0, [NEW], [NEW], 10, "not ready to push"),
-    (True, [A, NEW], 0, [NEW], [A, NEW], 0, "nothing found in what ran"),
-], ids=["all-hold", "text", "ours", "the-bases", "one-of-each", "text-and-the-bases", "no-time", "quick-cut-off", "killed", "broken",
+    (True, [A, NEW], 0, [NEW], [A, NEW], 11, "nothing found in what ran"),
+], ids=["all-hold", "ours", "the-bases", "one-of-each", "no-time", "quick-cut-off", "failed-namelessly", "unknown",
+        "unknown-and-ours", "unknown-does-not-load", "killed", "broken",
         "broken-and-ours", "ours-does-not-load", "the-bases-does-not-load", "ours-beside-that", "all-the-bases"])
 def test_the_hook_refuses_only_what_this_branch_does_wrong(tl, tmp_path, monkeypatch, capsys,
                                                            text, pins, quick, unloaded, theirs, result, last):
-    """PINS and QUICK: the tests that fail there, or how that run of pytest ended."""
+    """PINS and QUICK: the tests that fail there, or how that run of pytest ended. THEIRS: what the
+    base branch fails too, with a `?` where it could not be asked."""
     ran, seconds, exported = [], [], []
 
     def run(cmd, cwd, env=None, check=False, limit=None):
@@ -573,8 +579,9 @@ def test_the_hook_refuses_only_what_this_branch_does_wrong(tl, tmp_path, monkeyp
             raise subprocess.TimeoutExpired(cmd, limit)
         return subprocess.CompletedProcess(cmd, ends)
 
-    def compare(_base, nodes, left):
+    def compare(base, nodes, left):
         seconds.append(left)
+        base.unknown += [node for node in nodes if f"? {node}" in theirs]
         return [node for node in nodes if node in theirs]
 
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
@@ -591,6 +598,26 @@ def test_the_hook_refuses_only_what_this_branch_does_wrong(tl, tmp_path, monkeyp
     assert last in capsys.readouterr().out.splitlines()[-1]
     assert exported == ["HEAD"]  # the commit, not this checkout
     assert all(tl.PUSH_LIMIT < left <= tl.HOOK_LIMIT for left in seconds)
+
+
+def test_the_hook_refuses_at_once_for_a_text_check(tl, monkeypatch, capsys):
+    monkeypatch.setattr(tl, "push_text", lambda *_args: False)
+    monkeypatch.setattr(tl, "quick_test_files", lambda _base: ([], [], [], {}, 0))
+    monkeypatch.setattr(tl.shutil, "which", lambda _name: None)  # a later step that breaks doesn't lose it
+    assert tl.main(["--push", "--hook"]) == tl.REFUSED
+    assert "not ready to push" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("script, breaks", [
+    ("raise RuntimeError('its own fault')", True), ("import sys; print('CANNOT CHECK'); sys.exit(2)", True),
+    ("import sys; print('content-check: 1 hit(s)'); sys.exit(1)", False),
+])
+def test_for_the_hook_a_text_check_that_breaks_is_no_finding(tl, branch, script, breaks):
+    branch({".github/actions/content-check/content_check.py": script})
+    assert tl.content_problems("main")  # by hand, it is shown as a problem
+    tl.COMMITTED_ONLY = True
+    with pytest.raises(OSError, match="could not do its work") if breaks else contextlib.nullcontext():
+        assert tl.content_problems("main") == ["content-check: 1 hit(s)"]
 
 
 def test_the_hook_looks_at_the_commit_alone(tl, branch):
