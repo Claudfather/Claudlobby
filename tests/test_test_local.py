@@ -260,8 +260,8 @@ def test_push_picks_changed_tests_then_related_ones_and_counts_the_rest(tl, bran
 
 @pytest.mark.parametrize("text, codes, result", [
     (True, [0, 0, 0], 0), (False, [0, 0, 0], 1), (True, [1, 0], 1), (True, [0, 1], 1), (True, [0, 5, 5], 0),
-    (True, [0, 2], 2), (True, [2, 0], 2), (True, [0, 0, 1], 1), (True, [0, 0, None], 0),
-], ids=["all-hold", "text", "pins", "quick", "nothing-selected", "quick-broken", "pins-broken", "slow", "slow-unfinished"])
+    (True, [0, 2], 2), (True, [2, 0], 2), (True, [0, 0, 1], 1), (True, [0, 0, None], 0), (True, [0, 0, 2], 2),
+], ids=["all-hold", "text", "pins", "quick", "nothing-selected", "quick-broken", "pins-broken", "slow", "slow-unfinished", "slow-broken"])
 def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys, text, codes, result):
     """One code per pytest run: the pins, the quick files, then the new or slow ones only while nothing has failed."""
     ran = []
@@ -323,9 +323,11 @@ def test_push_says_which_failures_the_base_has_too(tl, branch, tmp_path, capsys,
 
 def test_on_runs_the_named_tests_on_that_commit(tl, branch, tmp_path, monkeypatch):
     branch({"claudlobby/thing.py": "a = 2\n"})
-    ran = []
+    ran, real = [], subprocess.run
 
-    def run(cmd, cwd, check=False, env=None):
+    def run(cmd, cwd=None, **options):
+        if cmd[0] != ".venv/bin/python":
+            return real(cmd, cwd=cwd, **options)
         ran.append((cmd, (cwd / "claudlobby/thing.py").read_text(encoding="utf-8")))
         return subprocess.CompletedProcess(cmd, 0)
 
@@ -333,8 +335,7 @@ def test_on_runs_the_named_tests_on_that_commit(tl, branch, tmp_path, monkeypatc
     monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
     monkeypatch.setattr(tl.signal, "signal", lambda *_args: None)
     monkeypatch.setattr(tl, "_prepare", lambda *_args: None)
-    monkeypatch.setattr(tl, "_export_commit", lambda ref, dest, real=tl._export_commit: (real(ref, dest), setattr(tl.subprocess, "run", run)))
-    monkeypatch.setattr(tl.subprocess, "run", subprocess.run)
+    monkeypatch.setattr(tl.subprocess, "run", run)
     assert tl.main(["--on", "origin/main", "tests/test_gone.py::test_a"]) == 0
     assert ran[-1][0][-1] == "tests/test_gone.py::test_a" and ran[-1][1] == "a = 1\n"
     assert tl.main(["--on", "origin/main"]) == 4

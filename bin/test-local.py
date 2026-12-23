@@ -426,7 +426,8 @@ def main(argv):
                           "to the first failure", flush=True)
                     with contextlib.suppress(subprocess.TimeoutExpired):
                         slow_rc = execute([*pytest, "-x", *slow], cwd=export, env=env, limit=left).returncode
-                        rc = 0 if slow_rc == 5 else slow_rc
+                        # Stopped at its first failure, pytest says 2 when it runs several at a time.
+                        rc = {5: 0, 2: 1 if failed_tests(export) else 2}.get(slow_rc, slow_rc)
                 if slow_rc is None:
                     print(f"  Changed and NOT finished. Run them: python3 bin/test-local.py {' '.join(slow)}")
             if more:
