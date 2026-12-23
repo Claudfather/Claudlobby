@@ -1,6 +1,6 @@
 ---
-title: Stacked PR Squash Causes Duplication
-description: Squash-merging a stacked PR (where child's base = parent's feature branch) produces commit duplication on rebase.
+title: Squash-merging a stacked PR's parent leaves its commits on the child
+description: Squash-merging the parent of a stacked PR leaves its commits on the child. Update the child by merging main, not by rebasing.
 ---
 
 Stacked PRs — where PR-B is opened against PR-A's branch (not main) — work well for incremental review, but interact badly with squash-merge.
@@ -11,20 +11,19 @@ Stacked PRs — where PR-B is opened against PR-A's branch (not main) — work w
 2. PR-B is opened on top: `feature/B` ← `feature/A`. Has 2 commits.
 3. PR-A is squash-merged. Main now has 1 squashed commit `[A]`. The 3 original commits are *not* in main's history.
 4. PR-B is rebased onto main to update.
-5. The rebase replays PR-B's 2 commits *plus* the 3 original PR-A commits (which now look "missing" from main relative to `feature/B`).
-6. Main ends up with `[A]` (the squash) **and** the 3 original commits (replayed from `feature/B`'s rebase). The history has the same code twice.
+5. The rebase meets the 3 original PR-A commits again, as they are not in main's history. Where they build on one another, git stops with a conflict at the first; where each changes its own place, git drops them as already applied.
+6. Finished either way, the branch is rewritten: pushing it takes a forced push, and the commit a review named is no longer on it.
 
 **Recovery:**
 
-- Hard reset `feature/B` to main, cherry-pick PR-B's 2 commits, force-push.
+- Merge the newest main into `feature/B` and push normally: its diff then shows only PR-B's change. Where both changed the same lines there is a conflict, and PR-B's side is right unless main has changed them since. The commit list still names PR-A's 3 commits; squash-merging PR-B puts one commit on main.
 - Or close PR-B, open a new PR with just the 2 commits against main.
 
 **Prevention:**
 
-- For stacked PRs, prefer **rebase-merge** for the parent (preserves the 3 original commits in main's history; the rebase of PR-B is a no-op for those commits).
-- Or merge-commit the parent (preserves linearity around the parent merge).
-- Or coordinate: merge PR-A first, rebase PR-B, then merge PR-B. Don't merge in the wrong order.
+- For stacked PRs, prefer a **merge commit** for the parent (keeps the 3 original commits in main's history; a rebase-merge adds them under new ids).
+- Or coordinate: merge PR-A first, merge main into `feature/B`, then merge PR-B. Don't merge in the wrong order.
 
 **What to flag in review:**
 
-- A PR opened against a feature branch (not main) → confirm the merge plan with the author. If the parent will squash-merge, surface the duplication risk.
+- A PR opened against a feature branch (not main) → confirm the merge plan with the author. If the parent will squash-merge, say that the child merges main in afterwards.
