@@ -10,7 +10,8 @@ answers in the Plane and turns them into problems:
   definite answer opens or ends one (#2424): a refusal or an absence opens
   it, ``works`` ends it, and ``no_answer`` or ``unknown`` do neither. One
   that no bot uses any more, at that level, is closed with a message saying
-  so, so it never reads as open for good. Its
+  so, so it never reads as open for good. It stays open while a tool of a
+  bot it names cannot be read, since that tool may use the key. Its
   events, ``key_problem_opened``, ``key_problem_reminded`` and
   ``key_problem_recovered``, are kept for good, and the newest says whether it
   is open, since when, and how many reminders went out.
@@ -26,18 +27,26 @@ answers in the Plane and turns them into problems:
   the run sends one message naming the keys that fail and saying the record
   could not be used, and no problem message, since without the record each
   run would send it again.
+- **A run cut to one key** (``FleetCheck.whole`` is False, as when one is
+  saved) opens and ends problems only for the bots and keys it has answers
+  for. Every other problem stays as it is, for the next whole run. A whole run
+  that began before it read that key as it was then, so it takes the newer
+  answer.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from contextlib import suppress
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
 from typing import Callable
 from uuid import uuid4
 
-from .key_checks import ALERT_CHAT, DEFINITE, SIGN_IN, FleetCheck, KeyResult
+from .config import TELEGRAM_PLUGIN_TOKEN_VAR
+from .env_tiers import IN_FLEET_YAML, YAML_FILE
+from .key_checks import ALERT_CHAT, DEFINITE, SIGN_IN, TOOL_FILE, FleetCheck, KeyResult
 from .plane.ids import derive_uid
 
 OPENED = "key_problem_opened"
@@ -137,7 +146,8 @@ class Report:
 
 def group_results(results: tuple[KeyResult, ...] | list[KeyResult]) -> list[Group]:
     """Fold per-bot answers into one per problem identity. A key another
-    key's check tests (``part_of``) is that key's, and opens nothing."""
+    key's check tests (``part_of``) is that key's, and opens nothing. A key
+    that works for one bot works, though a second bot's use of it has no check."""
     by_problem: dict[str, list[KeyResult]] = {}
     for row in results:
         if row.part_of is None:
@@ -150,14 +160,13 @@ def group_results(results: tuple[KeyResult, ...] | list[KeyResult]) -> list[Grou
             state = "failing"
         elif unverified := [r for r in rows if r.result not in DEFINITE and r.checked]:
             worst, state = unverified[0], "unverified"
-        elif all(r.result == "works" for r in rows):
-            worst, state = rows[0], "works"
+        elif works := [r for r in rows if r.result == "works"]:
+            worst, state = works[0], "works"
         else:
-            worst = next(r for r in rows if not r.checked)
-            state = "unchecked"
+            worst, state = rows[0], "unchecked"
         first = rows[0]
         groups.append(Group(problem, first.key, first.label, first.where, first.level,
-                            first.service, state, worst.result, worst.detail, worst.at_fault,
+                            worst.service, state, worst.result, worst.detail, worst.at_fault,
                             tuple(sorted({r.bot for r in rows})),
                             tuple(sorted({r.bot for r in failing}))))
     return groups
@@ -170,13 +179,20 @@ def _fix(group: Group, fleet: str) -> str:
         return "run `gh auth login` on this computer"
     if group.key == ALERT_CHAT:
         return "add the sending bot to the alert chat, or correct the chat in fleet.yaml"
-    if group.at_fault:
-        what = f"correct {group.at_fault}"
-    else:
-        what = f"set {group.key}"
-    level = group.where if group.level else "fleet"
-    return (f"{what} in the {level} .env, then run "
-            f"`claudlobby --fleet {fleet} host credentials check`")
+    key = group.at_fault or group.key
+    # The command saves for one fleet: a refused key at a wider level would stay there, for every other fleet.
+    # A Telegram token with a name of its own is read before the channel folder's, so the command fixes that one.
+    again = f"run `claudlobby --fleet {fleet} host credentials check`"
+    if group.level in IN_FLEET_YAML:
+        file = f"replace the file that {group.where} names for {key}, or " if group.level == YAML_FILE else ""
+        return (f"{file}{'correct' if group.at_fault or file else 'set'} {key} under {group.where} and apply that with "
+                f"`claudlobby host update apply`, then {again}")
+    if group.level in ("host", "root", "bot") or key == TELEGRAM_PLUGIN_TOKEN_VAR:
+        what = f"correct {key}" if group.at_fault else f"set {key}"
+        return f"{what} in the {group.where if group.level else 'channel'} .env, then {again}"
+    # The bots read this too, and the command refuses them.
+    return (f"a person runs `claudlobby --fleet {fleet} connector keys set {key}` in a terminal on this computer; "
+            "it asks for the value, tests it and saves it")
 
 
 def _names(bots: tuple[str, ...]) -> str:
@@ -187,8 +203,22 @@ def _when(at: datetime) -> str:
     return at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
-def decide(groups: list[Group], record: Record, now: datetime, fleet: str) -> list[Notice]:
-    """What to record and say this run. Pure: the record in, the notices out."""
+def decide(groups: list[Group], record: Record, now: datetime, fleet: str, *,
+           whole: bool = True) -> list[Notice]:
+    """What to record and say this run. Pure: the record in, the notices out.
+    A run that is not ``whole`` ends a problem only when it has an answer about
+    that key for every bot the problem names."""
+    answered = {(bot, g.key) for g in groups for bot in g.bots}
+    unread = {bot for g in groups if g.level == TOOL_FILE for bot in g.bots}
+
+    def may_end(data: dict) -> bool:
+        bots = data.get("bots") or ()
+        return whole or bool(bots) and all((bot, data.get("key")) in answered for bot in bots)
+
+    def may_be_used(data: dict) -> bool:
+        """A tool that cannot be read may use the key, and no other row says where its bot gets that."""
+        return any(bot in (data.get("bots") or ()) and (bot, data.get("key")) not in answered for bot in unread)
+
     notices = []
     for g in groups:
         problem = record.problems.get(g.problem)
@@ -203,7 +233,7 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str) -> li
                 if days >= reminder_due(problem.reminders):
                     notices.append(Notice(REMINDED, g, problem.since, problem.reminders + 1,
                                           f"Key problem, still open after {_days(days)}: {body}"))
-        elif g.state == "works" and open_:
+        elif g.state == "works" and open_ and may_end(problem.data):
             notices.append(Notice(RECOVERED, g, problem.since, problem.reminders,
                                   f"Key problem ended: {g.named} works again. "
                                   f"It was open since {_when(problem.since)}.", g.bots))
@@ -221,7 +251,7 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str) -> li
                                       f"{g.detail}. No answer is no evidence the key is dead."))
     checked = {g.problem for g in groups}
     for identity, problem in sorted(record.problems.items()):
-        if problem.open and identity not in checked:
+        if problem.open and identity not in checked and may_end(problem.data) and not may_be_used(problem.data):
             # No bot uses the key at this level any more: it was removed, or
             # moved to another level, which is a problem identity of its own.
             # Its problem ends here, or it would read as open for good.
@@ -353,11 +383,12 @@ def open_problems(conn, fleet: str) -> list[dict]:
     return sorted((e.data for e in problems.values() if e.open), key=lambda data: data["since"])
 
 
-def samples(fleet: str, results, now: datetime) -> list[dict]:
+def samples(fleet: str, results, now: datetime, *, whole: bool = True) -> list[dict]:
     """One ``env.key_state`` sample per bot and key: names, never values. The
     detail is the one the problem messages carry, every key the run held
     already replaced; ``checked`` and ``part_of`` let ``last_run`` group the
-    answers as the run did."""
+    answers as the run did, and ``partial`` marks those of a run that was not
+    ``whole``."""
     at = now.astimezone(timezone.utc).isoformat()
     return [{"event_type": "metric_sample", "emitter": SOURCE, "fleet": fleet,
              "occurred_at": at,
@@ -366,7 +397,8 @@ def samples(fleet: str, results, now: datetime) -> list[dict]:
                          "value": {"key": row.key, "level": row.level, "result": row.result,
                                    "at_fault": row.at_fault, "problem": row.problem,
                                    "service": row.service, "detail": row.detail,
-                                   "checked": row.checked, "part_of": row.part_of},
+                                   "checked": row.checked, "part_of": row.part_of,
+                                   **({} if whole else {"partial": True})},
                          "status": "alert" if row.failing else "ok" if row.result == "works" else "warn"}}
             for row in results]
 
@@ -379,29 +411,27 @@ class LastRun:
     results: tuple[KeyResult, ...]
 
 
-#: The newest run's samples for the fleet's bots, through the samples' subject
-#: index: every sample of one run carries the run's time.
-_LAST_RUN_SQL = (
-    "WITH s AS (SELECT m.ingest_seq, m.occurred_at, m.value, i.alias FROM identity_registry i"
+#: The samples of a fleet's bots, through the samples' subject index. A value
+#: that is no JSON is left to ``_answers``, which skips it.
+_SAMPLES_OF = (
+    "WITH s AS (SELECT m.ingest_seq, m.occurred_at, m.value, i.alias,"
+    " CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.partial') END AS partial FROM identity_registry i"
     " JOIN metric_samples m ON m.subject_uid = i.uid AND m.metric = 'env.key_state'"
-    " WHERE i.kind = 'bot_instance' AND i.parent_uid = ? AND m.fleet_uid = ?)"
-    " SELECT alias, occurred_at, value FROM s"
-    " WHERE occurred_at = (SELECT occurred_at FROM s ORDER BY ingest_seq DESC LIMIT 1)"
-    " ORDER BY ingest_seq")
+    " WHERE i.kind = 'bot_instance' AND i.parent_uid = ? AND m.fleet_uid = ?)")
+#: The newest whole run's (every sample of one run carries the run's time),
+#: then those of the runs cut to one key since, which take the place of its
+#: answers.
+_LAST_RUN_SQL = _SAMPLES_OF + (
+    ", run AS (SELECT ingest_seq, occurred_at FROM s"
+    " WHERE partial IS NULL ORDER BY ingest_seq DESC LIMIT 1)"
+    " SELECT s.alias, s.occurred_at, s.value FROM s, run WHERE s.occurred_at = run.occurred_at"
+    " OR (s.ingest_seq > run.ingest_seq AND s.partial IS NOT NULL)"
+    " ORDER BY s.ingest_seq")
 
 
-def last_run(root, fleet: str) -> LastRun | None:
-    """What the newest key check recorded for ``fleet``, by hand or hourly: one
-    ``KeyResult`` per sample, or None when no check has recorded one. Raises
-    ``RecordUnusable`` when the Plane cannot answer, or none of the newest
-    run's samples can be read, never reading either as no run or an empty one.
-    ``host doctor`` reads it, so it shows the job's own answers."""
-    def read(conn):
-        uid = _fleet_uid(conn, fleet)
-        return conn.execute(_LAST_RUN_SQL, (uid, uid)).fetchall() if uid else []
-
-    rows = _read_plane(root, read)
-    results = []
+def _answers(fleet: str, rows) -> dict[tuple[str, str], KeyResult]:
+    """The newest answer per bot and key in ``rows`` of (alias, time, value)."""
+    results: dict[tuple[str, str], KeyResult] = {}
     prefix = f"bot:{fleet}/"
     for alias, _at, value in rows:
         try:
@@ -413,16 +443,44 @@ def last_run(root, fleet: str) -> LastRun | None:
         # A sample written before `checked` was recorded: its "Not checked"
         # rows are the ones that read `unknown`.
         checked = data["checked"] is not False if "checked" in data else result != "unknown"
-        results.append(KeyResult(
-            str(alias).removeprefix(prefix), key, str(data.get("service") or ""), level, result,
+        bot = str(alias).removeprefix(prefix)
+        results[bot, key] = KeyResult(
+            bot, key, str(data.get("service") or ""), level, result,
             str(data.get("detail") or ""), at_fault if isinstance(at_fault, str) else None,
-            checked, part_of if isinstance(part_of, str) else None))
+            checked, part_of if isinstance(part_of, str) else None)
+    return results
+
+
+def _with_newer(root, fleet: str, check: FleetCheck, now: datetime) -> FleetCheck:
+    """``check`` with the answer of any key tested alone since it began, as when one is saved meanwhile."""
+    def read(conn):
+        uid, began = _fleet_uid(conn, fleet), (now - timedelta(seconds=check.seconds)).isoformat()
+        return conn.execute(_SAMPLES_OF + " SELECT alias, occurred_at, value FROM s WHERE partial IS NOT NULL"
+                            " AND julianday(occurred_at) > julianday(?) ORDER BY ingest_seq", (uid, uid, began)).fetchall()
+
+    newer = _answers(fleet, _read_plane(root, read))
+    return replace(check, results=tuple(newer.get((row.bot, row.key), row) for row in check.results))
+
+
+def last_run(root, fleet: str) -> LastRun | None:
+    """What the newest key check recorded for ``fleet``, by hand or hourly: one
+    ``KeyResult`` per bot and key, or None when no check has recorded one. A key
+    tested alone since, as when it is saved, has that newer answer. Raises
+    ``RecordUnusable`` when the Plane cannot answer, or none of the newest
+    run's samples can be read, never reading either as no run or an empty one.
+    ``host doctor`` reads it, so it shows the job's own answers."""
+    def read(conn):
+        uid = _fleet_uid(conn, fleet)
+        return conn.execute(_LAST_RUN_SQL, (uid, uid)).fetchall() if uid else []
+
+    rows = _read_plane(root, read)
+    results = _answers(fleet, rows)
     if not rows:
         return None
     if not results:
         # Read as a run with no answers, the record would pass as "0 work".
         raise RecordUnusable(f"none of the newest key check's {len(rows)} sample(s) can be read")
-    return LastRun(_parse(rows[0][1]), tuple(results))
+    return LastRun(_parse(rows[0][1]), tuple(results.values()))
 
 
 def _event_data(notice: Notice, fleet: str) -> dict:
@@ -482,10 +540,13 @@ def report(context, check: FleetCheck, *, now: datetime | None = None,
         from .plane.emit_api import emit_batch as emit
     notify = notify or _notify
     deliver = deliver or _deliver
+    if check.whole:
+        with suppress(RecordUnusable):  # told below
+            check = _with_newer(root, fleet, check, now)
     groups = group_results(check.results)
     unrecorded = None
     try:
-        emit(root, samples(fleet, check.results, now))
+        emit(root, samples(fleet, check.results, now, whole=check.whole))
     except Exception as exc:  # noqa: BLE001 - samples are history; the problems below still run
         unrecorded = f"this run's answers were not recorded ({type(exc).__name__})"
     unusable = None
@@ -495,7 +556,7 @@ def report(context, check: FleetCheck, *, now: datetime | None = None,
     except RecordUnusable as exc:
         unusable = str(exc)
     else:
-        notices = decide(groups, record, now, fleet)
+        notices = decide(groups, record, now, fleet, whole=check.whole)
         if notices:
             refused = bool(check.route and check.route.refused)
             try:
@@ -504,7 +565,7 @@ def report(context, check: FleetCheck, *, now: datetime | None = None,
                 unusable = f"the Plane could not record this run ({type(exc).__name__})"
                 notices = []
     sent = []
-    if unusable is not None:
+    if unusable is not None and check.whole:
         failing = [g for g in groups if g.state == "failing"]
         listed = "; ".join(f"{g.named}: {g.detail}" for g in failing) or "no key fails"
         text = (f"Key check: the record of key problems could not be used ({unusable}), so no "

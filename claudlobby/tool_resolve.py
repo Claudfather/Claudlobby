@@ -98,7 +98,13 @@ def load_tool_manifest(tool_dir: Path) -> dict[str, Any]:
     manifest_path = tool_dir / "tool.yaml"
     if not manifest_path.is_file():
         raise ValueError(f"tool '{tool_dir.name}': missing tool.yaml manifest")
-    data = yaml.safe_load(manifest_path.read_text()) or {}
+    try:
+        data = yaml.safe_load(manifest_path.read_text()) or {}
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        # Without the error's own text: YAML's shows lines of the file.
+        mark = getattr(exc, "problem_mark", None)
+        raise ValueError(f"tool '{tool_dir.name}': {manifest_path}{f', line {mark.line + 1},' if mark else ''} "
+                         f"cannot be read ({type(exc).__name__})") from None
     if not isinstance(data, dict):
         raise ValueError(f"tool '{tool_dir.name}': tool.yaml must be a mapping")
     ttype = data.get("type")

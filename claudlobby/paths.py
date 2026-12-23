@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from dataclasses import dataclass, field
@@ -62,6 +63,14 @@ try:
     _HAS_CLAUDRON = True
 except ImportError:
     _HAS_CLAUDRON = False
+
+
+def managed_settings_path() -> Path | None:
+    """The Claude settings an administrator sets for this whole computer, which win over every other settings
+    file, or None on a system where their place is not known here."""
+    if sys.platform == "darwin":
+        return Path("/Library/Application Support/ClaudeCode/managed-settings.json")
+    return Path("/etc/claude-code/managed-settings.json") if sys.platform.startswith("linux") else None
 
 
 def _read_claudron_config(path: Path) -> dict[str, str]:
