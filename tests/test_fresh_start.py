@@ -206,10 +206,10 @@ def test_a_fresh_start_whose_stop_leaves_processes_names_them(cold, monkeypatch,
     body = worker.call("bot", "start", "worker", "--fresh", expected=6)
     assert body["error"]["message"] == ("bot start --fresh could not first stop the job that has no "
                                         f"ready session: {LEFT_BEHIND}")
-    assert body["error"]["hint"] == ("inspect what is left, then run bot stop worker again, "
-                                     "then bot start worker --fresh")
+    assert body["error"]["hint"] == ("run bot stop worker --now again, then bot start worker --fresh; "
+                                     "if the stop refuses again, inspect what is left")
     assert native.actions == []
-    worker.call("bot", "stop", "worker")
+    worker.call("bot", "stop", "worker", "--now")
     worker.call("bot", "start", "worker", "--fresh")
     assert native.actions == ["stop", "start"]
 

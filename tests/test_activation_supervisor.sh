@@ -256,6 +256,10 @@ expect 0 svc_bot_enroll_exact "$loop_source" "$loop_installed" "$target"
     file="$loop_installed"; target=worker.service; CALLER_RC=0
     STOP_TRACE=$(printf 'disable --now worker.service\ndaemon-reload')
     RESET_TRACE=$(printf 'disable --now worker.service\nreset-failed worker.service\ndaemon-reload')
+    ENDED_TRACE=$(printf 'disable --now worker.service\nprivate-server retired')
+    # tmux leaves its socket file behind, so the stop's last step asks once more.
+    LIVE_TRACE=$(printf 'disable --now worker.service\nprivate-server retired\nreset-failed worker.service\ndaemon-reload\nprivate-server retired')
+    server="$T/tmux-$(id -u)/worker"; mkdir -p "${server%/*}"
     _svc_cgroup_members() {
         [ -z "$LEFT_UNKNOWN" ] || return 3
         case "$1" in
@@ -270,15 +274,43 @@ expect 0 svc_bot_enroll_exact "$loop_source" "$loop_installed" "$target"
     }
     nothing_left() {  # the next stop leaves no process, and its state can be read
         STOP_GROUP=""; STOP_MAIN_PID=""; STOP_CONTROL_PID=""; LEFT=""; LEFT_UNKNOWN=""; STOP_QUERY_FAIL=""; QUERY_FAIL=0
+        SERVER_ENDED=""; SERVER_REFUSES=0; EXITS_IN=""; STARTED_AGAIN=""; rm -f "$server"
+    }
+    # The bot's tmux server refuses SERVER_REFUSES times, as one that is exiting
+    # does, and its session's processes go EXITS_IN seconds after it has ended.
+    # Only the wait's own pauses move the clock, one second each.
+    svc_activation_stop_private_server() {
+        [ "$*" = "$T/loop-bot worker $T retired" ] || return 3
+        [ "$SERVER_REFUSES" = 0 ] || { SERVER_REFUSES=$((SERVER_REFUSES - 1)); return 3; }
+        printf 'private-server retired\n' >> "$TRACE"; SERVER_ENDED=1
+        [ "$EXITS_IN" != 0 ] || LEFT=""
+    }
+    sleep() {
+        SECONDS=$((SECONDS + 1))
+        [ -z "$SERVER_ENDED" ] || EXITS_IN=$((EXITS_IN - 1))
+        [ "$EXITS_IN" != 0 ] || LEFT=""
+        [ -z "$STARTED_AGAIN" ] || active=activating
     }
     begin() {  # ACTIVE SUB MAIN_PID CONTROL_PID: the unit as the stop finds it
         cp "$loop_source" "$loop_installed"; load=loaded; enabled=enabled; STOP_RESULT=failed; nothing_left
         active="$1"; sub="$2"; main_pid="$3"; control_pid="$4"; group=/user.slice/worker.service
         [ "$1" != failed ] || group=""
     }
+    live_session() {  # EXITS_IN: a unit that failed after its session was up
+        begin failed failed 0 0; group=/user.slice/worker.service; STOP_GROUP="$group"; LEFT=$'42\n43'; EXITS_IN="$1"
+        (cd "${server%/*}" && command python3 -c 'import socket; socket.socket(socket.AF_UNIX).bind("worker")')
+        [ -S "$server" ] || { echo 'FAIL: the test made no socket'; exit 1; }
+    }
     finished() {  # TRACE: the stop made exactly these calls, and the unit file is gone
         [ "$(cat "$TRACE")" = "$1" ] || { echo "FAIL: the stop made these calls: $(tr '\n' ',' < "$TRACE")"; exit 1; }
         [ ! -e "$loop_installed" ] || { echo 'FAIL: the stop left the unit file'; exit 1; }
+    }
+    refused() {  # CASE TRACE WHY: the stop made exactly these calls, said why, and the unit file stays
+        [ "$(cat "$TRACE")" = "$2" ] || { echo "FAIL: $1: $(cat "$TRACE")"; exit 1; }
+        cmp "$loop_source" "$loop_installed"
+        [ "$(cat "$T/stop.out")" = "effect-attempted
+refused: worker.service was stopped, but 10 s later $3. Its unit file is kept: run bot stop --now again, or keepalive starts the bot again." ] \
+            || { echo "FAIL: $1: $(cat "$T/stop.out")"; exit 1; }
     }
     begin activating start-pre 0 42; expect 0 disenroll
     finished "$RESET_TRACE"
@@ -290,6 +322,14 @@ expect 0 svc_bot_enroll_exact "$loop_source" "$loop_installed" "$target"
     begin active running 42 0; STOP_RESULT=inactive; LEFT=$'42\n43'; STOP_GROUP=/user.slice/worker.service
     expect 0 disenroll
     finished "$STOP_TRACE"
+    # No ExecStop runs for a unit that failed after its session was up. The stop
+    # ends that session's tmux server itself, and waits for its processes to go.
+    for exits_in in 0 1 6; do
+        live_session "$exits_in"; expect 0 disenroll "a failed unit whose session still runs, gone $exits_in s after its server"
+        finished "$LIVE_TRACE"
+    done
+    live_session 1; SERVER_REFUSES=2; expect 0 disenroll 'a server that was already exiting'
+    finished "$LIVE_TRACE"
     # With a process left, or a state that cannot be read, nothing is reset and
     # the file stays. The step says why, and the next stop finishes.
     for left in cgroup main control unread-cgroup other-cgroup unread-state; do
@@ -303,18 +343,22 @@ expect 0 svc_bot_enroll_exact "$loop_source" "$loop_installed" "$target"
             unread-state) STOP_QUERY_FAIL=1; why='its state cannot be read' ;;
         esac
         expect 3 disenroll "$left" 2>/dev/null
-        [ "$(cat "$TRACE")" = 'disable --now worker.service' ] || { echo "FAIL: $left: $(cat "$TRACE")"; exit 1; }
-        cmp "$loop_source" "$loop_installed"
-        [ "$(cat "$T/stop.out")" = "effect-attempted
-refused: worker.service was stopped, but $why. Its unit file is kept, so bot stop can be run again." ] \
-            || { echo "FAIL: $left: $(cat "$T/stop.out")"; exit 1; }
+        refused "$left" 'disable --now worker.service' "$why"
         case "$left" in
-            other-cgroup|unread-state) ;;
-            *) expect 3 disenroll "$left, still there" 2>/dev/null; cmp "$loop_source" "$loop_installed" ;;
+            cgroup) expect 3 disenroll "$left, still there" 2>/dev/null; cmp "$loop_source" "$loop_installed" ;;
         esac
         nothing_left; expect 0 disenroll "$left, then gone"
         finished "$RESET_TRACE"
     done
+    # The same for a session that outlasts the wait, a tmux server that cannot
+    # be ended, and a unit that something started again during the wait.
+    live_session 99; expect 3 disenroll 'a session that stays' 2>/dev/null
+    refused 'a session that stays' "$ENDED_TRACE" 'it still has processes: 42 43'
+    live_session 0; SERVER_REFUSES=99; expect 3 disenroll 'a server that stays' 2>/dev/null
+    refused 'a server that stays' 'disable --now worker.service' 'its tmux server cannot be ended'
+    live_session 99; STARTED_AGAIN=1; expect 3 disenroll 'started again' 2>/dev/null
+    refused 'started again' "$ENDED_TRACE" 'it reads activating'
+    rm -f "$server"  # the macOS cases below use the same socket path
 )
 
 # systemd reports a runtime mask by its own link. Only this user's exact

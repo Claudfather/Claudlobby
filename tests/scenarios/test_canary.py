@@ -1368,7 +1368,7 @@ def held_in_start_delay(fleet):
 def test_stop_and_fresh_start_in_the_start_delay_leave_no_failed_unit(fleet):
     with time_limit(240):
         with held_in_start_delay(fleet):
-            assert fleet("bot", "stop", "worker")["state"] == "stopped"
+            assert fleet("bot", "stop", "worker", "--now")["state"] == "stopped"
             assert worker_unit_state(fleet, "LoadState", "ActiveState") == {
                 "LoadState": "not-found", "ActiveState": "inactive"}
             assert fleet("bot", "start", "worker")["state"] == "running"

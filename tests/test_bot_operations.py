@@ -156,8 +156,8 @@ def test_disenroll_native_phase_is_reported_honestly(stdout, attempted, tmp_path
         assert "before a native effect" in public.value.error.message
 
 
-LEFT_BEHIND = ("com.example.worker.service was stopped, but it still has processes: 42 43. "
-               "Its unit file is kept, so bot stop can be run again.")
+LEFT_BEHIND = ("com.example.worker.service was stopped, but 10 s later it still has processes: 42 43. "
+               "Its unit file is kept: run bot stop --now again, or keepalive starts the bot again.")
 
 
 def stop_leaves_processes(worker, monkeypatch):
@@ -177,12 +177,13 @@ def test_a_stop_that_leaves_processes_names_them_and_can_run_again(cold, monkeyp
     worker = _worker_cli(cold, monkeypatch, capsys)
     _plane_rows(monkeypatch)
     stop_leaves_processes(worker, monkeypatch)
-    refused = worker.call("bot", "stop", "worker", expected=6)
+    refused = worker.call("bot", "stop", "worker", "--now", expected=6)
     assert refused["error"]["message"] == f"bot stop refused or proof is incomplete: {LEFT_BEHIND}"
-    assert refused["error"]["hint"] == "inspect what is left, then run bot stop worker again"
+    assert refused["error"]["hint"] == ("run bot stop worker --now again; "
+                                        "if the stop refuses again, inspect what is left")
     assert refused["data"]["native_outcome"] == "unknown"
     assert worker.native.actions == []
-    stopped = worker.call("bot", "stop", "worker")["data"]
+    stopped = worker.call("bot", "stop", "worker", "--now")["data"]
     assert (stopped["state"], stopped["changed"]) == ("stopped", True)
     assert worker.native.actions == ["stop"]
 
