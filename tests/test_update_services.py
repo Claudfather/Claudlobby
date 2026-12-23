@@ -678,13 +678,14 @@ def test_new_darwin_schedule_loads_without_kickstart(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("manager, state", [("Linux", "not-found not-found inactive"),
                                             ("Darwin", "unchanged unloaded inactive")])
+@pytest.mark.parametrize("disposition", ["running", "stopped"])
 @pytest.mark.parametrize("recorded", [True, False])
 def test_the_stop_accepts_a_bot_only_when_a_recorded_stop_took_its_unit_away(tmp_path, monkeypatch, manager, state,
-                                                                             recorded):
-    """It ran when the update noted it, and `bot stop` came before the update got to it."""
+                                                                             recorded, disposition):
+    """`bot stop` came after the update noted the bot, running or with only its session down, and before its turn."""
     from claudlobby.stop_record import write_stop
     row = intent(tmp_path)
-    row.update(manager=manager, bot_binding=[str(tmp_path), "example", str(tmp_path / "tmux")], disposition="running",
+    row.update(manager=manager, bot_binding=[str(tmp_path), "example", str(tmp_path / "tmux")], disposition=disposition,
                saved_native="enabled loaded active", restore_native="enabled loaded active")
     key, store, native = row["target"], Store(tmp_path, row), Native()
     monkeypatch.setattr(services, "_darwin", lambda *_: None)

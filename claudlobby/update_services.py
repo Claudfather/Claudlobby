@@ -656,10 +656,10 @@ def quiesce_consumer(store, key, adapter):
         progress["stop"] = "done"
         store.save(record)
         return progress
-    if (row["bot_binding"] and row["disposition"] == "running" and progress.get("stop") is None
-            and not row.get("legacy_parked") and not os.path.lexists(_park_path(store, row))
+    if (row["bot_binding"] and progress.get("stop") is None and not row.get("legacy_parked")
+            and not os.path.lexists(_park_path(store, row))
             and _stop_carried_out(adapter, row, key)):
-        # Stopped after this update noted that it ran: it is quiet, and the restore leaves it down.
+        # Stopped after this update noted its unit: it is quiet, and the restore leaves it down.
         observe_quiet(store, key, adapter)
         record, progress, row = _row(store, key)
         progress.update(stop="done", stop_asked=True, session_gone=True)
