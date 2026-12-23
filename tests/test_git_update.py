@@ -6170,6 +6170,10 @@ def test_refused_mission_preserves_its_receipt_and_releases_the_update_lane(upda
         assert refused["finalized"] is False and refused["maintenance"] is False
         assert "job_dispatch" not in refused and "consumers" not in refused
         assert refused["health_errors"] == {} and not updater.healthy_done(refused)
+        # Through the real stage handling: its reason stays, and nothing settled was there before it.
+        assert refused["stage_error"]["stage"] == "prepare" and refused["settled_before"] is False
+        assert not updater.settled_update(refused)
+        assert updater.settled_update({**refused, "settled_before": True})
         visible = json.loads(updater.browser_status(refused))["update"]
         assert visible["stage_error"] == {"stage": "prepare"} and visible["health_errors"] == {}
         assert not (store.work / "render").exists()
