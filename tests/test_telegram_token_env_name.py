@@ -20,6 +20,7 @@ space, a leading digit, and the fake token itself.
 from __future__ import annotations
 
 import fnmatch
+import re
 import shutil
 import string
 import subprocess
@@ -258,8 +259,93 @@ def test_the_resolver_takes_the_first_token_the_plugin_would_get(tmp_path, name)
     assert resolved(f"{GOOD_NAME}=named\nTELEGRAM_BOT_TOKEN=own\n") == ("named" if name == GOOD_NAME else "own")
     assert resolved(f"{GOOD_NAME}=\nTELEGRAM_BOT_TOKEN=own\n") == "own"
     assert resolved(f"{GOOD_NAME}=\nTELEGRAM_BOT_TOKEN=\n") == "channel"
+    # Alerts may be sent from another folder. bot.conf still names this bot's own.
+    (tmp_path / "alerts").mkdir()
+    (tmp_path / "alerts" / ".env").write_text("TELEGRAM_BOT_TOKEN=alerts\n")
+    assert resolved(f"TELEGRAM_STATE_DIR={tmp_path}/alerts\n") == "channel"
     (tmp_path / "channel" / ".env").unlink()
-    assert resolved("") == ""
+    assert resolved(f"TELEGRAM_STATE_DIR={tmp_path}/alerts\n") == ""
+    with (bot / "bot.conf").open("a") as conf:
+        conf.write("export TELEGRAM_BOT_TOKEN=conf\n")
+    assert resolved("TELEGRAM_BOT_TOKEN=own\n") == "conf"
+
+
+#: What start-bot.sh writes into the env file its session sources, all of it.
+SESSION_ENV = ('BOT_ENV_FILE="$BOT_DIR/.tmux-env"', "TGTOKEOF")
+FOLDER = "TELEGRAM_STATE_DIR={}/{}\n"
+
+#: (bot.conf's lines, the bot's .env, the folders that hold a token). "own" is the
+#: bot's channel folder, "alerts" another one: a manager's .env may name it for alerts.
+PLACES = {
+    "nowhere": (FOLDER, "", []),
+    "own-folder": (FOLDER, "", ["own"]),
+    "own-folder-beside-empty-lines": (FOLDER, f"export {GOOD_NAME}=''\nexport TELEGRAM_BOT_TOKEN=''\n", ["own"]),
+    "own-folder-while-env-names-alerts": (FOLDER, FOLDER.replace("{}/{}", "{}/alerts"), ["own"]),
+    "alerts-folder-only": (FOLDER, FOLDER.replace("{}/{}", "{}/alerts"), ["alerts"]),
+    "folder-named-in-env-only": ("", FOLDER.replace("{}/{}", "{}/alerts"), ["alerts"]),
+    "named": (FOLDER, f"{GOOD_NAME}=named\n", ["own"]),
+    "plugins-own-name": (FOLDER, "TELEGRAM_BOT_TOKEN=env\n", ["own"]),
+    "both-names": (FOLDER, f"{GOOD_NAME}=named\nTELEGRAM_BOT_TOKEN=env\n", ["own"]),
+    "named-in-bot-conf": (FOLDER + f"export {GOOD_NAME}=conf\n", f"export {GOOD_NAME}=''\n", []),
+    "plugins-own-name-in-bot-conf": (FOLDER + "export TELEGRAM_BOT_TOKEN=conf\n", "TELEGRAM_BOT_TOKEN=env\n", []),
+}
+
+
+#: Lines a shell and parse_env_file read differently, and a channel file the plugin does.
+UNSURE = {
+    "two-commands": (FOLDER, f"export {GOOD_NAME}=named; export OTHER_KEY=x\n", []),
+    "two-assignments": (FOLDER, f"export OTHER_KEY=x {GOOD_NAME}=named TELEGRAM_BOT_TOKEN=env\n", []),
+    "command": (FOLDER, f"{GOOD_NAME}=$(echo named)\nexport TELEGRAM_BOT_TOKEN=`echo env`\n", []),
+    "comment-for-a-value": (FOLDER, f"{GOOD_NAME}= # here\nTELEGRAM_BOT_TOKEN= # here\n", []),
+    "another-variable": (FOLDER, f'{GOOD_NAME}="$NOT_SET"\nTELEGRAM_BOT_TOKEN=$NOT_SET\n', []),
+    "removed-again": (FOLDER, f"{GOOD_NAME}=named\nTELEGRAM_BOT_TOKEN=env\nunset {GOOD_NAME} TELEGRAM_BOT_TOKEN\n", []),
+    "set-inside-a-value": (FOLDER, f'OTHER_KEY="${{{{{GOOD_NAME}:=named}}}}${{{{TELEGRAM_BOT_TOKEN:=env}}}}"\n', []),
+    "over-two-lines": (FOLDER, f'OTHER_KEY="\n{GOOD_NAME}=named\nTELEGRAM_BOT_TOKEN=env\n"\n', []),
+    "channel-export": (FOLDER, "", ["own:export TELEGRAM_BOT_TOKEN=own"]),
+    "channel-quotes": (FOLDER, "", ['own:TELEGRAM_BOT_TOKEN=""']),
+    "channel-emptied-later": (FOLDER, "", ["own:TELEGRAM_BOT_TOKEN=own\nTELEGRAM_BOT_TOKEN="]),
+    "channel-other-line-ends": (FOLDER, "", ["own:TELEGRAM_BOT_TOKEN=own\r"]),
+}
+
+
+@pytest.mark.parametrize("name", [GOOD_NAME, "TELEGRAM_BOT_TOKEN", None])
+@pytest.mark.parametrize("place", [*PLACES, *UNSURE])
+def test_the_resolver_finds_the_token_the_session_start_bot_writes_would_give_the_plugin(tmp_path, name, place):
+    """Asked of start-bot.sh itself: its own lines write the env file, a shell
+    sources it, and the plugin takes TELEGRAM_BOT_TOKEN from there, else the first
+    one in the .env of the channel folder named there."""
+    conf, env, folders = {**PLACES, **UNSURE}[place]
+    bot = _channel_bot(tmp_path, name)
+    with (bot / "bot.conf").open("a") as f:
+        f.write(conf.format(tmp_path, "own"))
+    (bot / ".env").write_text(env.format(tmp_path))
+    for held in folders:
+        folder, _, text = held.partition(":")
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / ".env").write_bytes((text or f"TELEGRAM_BOT_TOKEN={folder}").encode() + b"\n")
+
+    (tmp_path / "home").mkdir()
+    r = subprocess.run(
+        ["bash", "-c", '. "$1"; load_bot_conf "$2"; BOT_DIR="$2"\n' + _block(*SESSION_ENV)
+         + 'exec env -i PATH="$PATH" HOME="$HOME" bash -c \'. "$1"; printf "token=%s\\nfolder=%s\\n" '
+         '"${TELEGRAM_BOT_TOKEN-}" "${TELEGRAM_STATE_DIR-}"\' _ "$BOT_ENV_FILE"', "_", str(LIB_COMMON), str(bot)],
+        env=constructed_env(HOME=tmp_path / "home"), capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    session = dict(line.split("=", 1) for line in r.stdout.splitlines())
+    held = Path(session["folder"] or tmp_path / "none") / ".env"
+    # The plugin's own rule, line by line: the first one that matches.
+    lines = held.read_bytes().decode().split("\n") if held.exists() else []
+    own = next((m[1] for line in lines if (m := re.fullmatch(r"TELEGRAM_BOT_TOKEN=([^\r\n]*)", line))), "")
+    plugin = session["token"] or own
+
+    state = _lib_call(tmp_path, "bot_token_state", bot).stdout
+    if place in UNSURE:
+        assert state == "unknown"
+        return
+    assert state == ("token" if plugin else "none")
+    assert _lib_call(tmp_path, "resolve_bot_telegram_token", bot).stdout == plugin
+    assert bool(plugin) is (place not in ("nowhere", "alerts-folder-only")
+                            and (name == GOOD_NAME or place != "named-in-bot-conf"))
 
 
 @BAD

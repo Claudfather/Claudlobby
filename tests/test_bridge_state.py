@@ -208,8 +208,9 @@ def test_a_token_of_the_caller_is_not_the_bots(tmp_path, monkeypatch):
     monkeypatch.setenv("TELEGRAM_STATE_DIR", str(tmp_path / "other"))
     bot = tmp_path / "bots" / "b1"
     for state_dir in (sd, None):
-        _write_bot_conf(bot, handle="b1", state_dir=state_dir, token_env="B1_TG_TOKEN")
-        assert _bridge_state(bot, tmp_path) == ("no_token", 1)
+        for token_env in ("B1_TG_TOKEN", "TELEGRAM_BOT_TOKEN", None):
+            _write_bot_conf(bot, handle="b1", state_dir=state_dir, token_env=token_env)
+            assert _bridge_state(bot, tmp_path) == ("no_token", 1)
 
 
 def test_c1_token_in_env_not_bot_conf_reads_no_bridge(tmp_path):

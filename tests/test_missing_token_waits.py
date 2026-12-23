@@ -109,6 +109,10 @@ def dangling_link(tmp_path, bot):
     (bot / ".env").symlink_to(tmp_path / "not-mounted" / ".env")
 
 
+def line_only_a_shell_reads(tmp_path, bot):
+    (bot / ".env").write_text(f"export {GOOD_NAME}=x; export OTHER_KEY=x\n")
+
+
 def not_a_file(tmp_path, bot):
     (bot / ".env").mkdir()
 
@@ -118,29 +122,9 @@ def channel_folder_token(tmp_path, bot):
     (tmp_path / "channel" / ".env").write_text("TELEGRAM_BOT_TOKEN=x\n")
 
 
-def alerts_have_another_folder(tmp_path, bot):
-    channel_folder_token(tmp_path, bot)
-    (bot / ".env").write_text(f"TELEGRAM_STATE_DIR={tmp_path}/alerts\n")
-
-
-def only_the_alerts_folder_has_a_token(tmp_path, bot):
-    alerts_have_another_folder(tmp_path, bot)
-    (tmp_path / "channel").rename(tmp_path / "alerts")
-
-
-def token_in_bot_conf(tmp_path, bot):
-    (bot / ".env").write_text("TELEGRAM_BOT_TOKEN=\n")
-    with (bot / "bot.conf").open("a") as conf:
-        conf.write("export TELEGRAM_BOT_TOKEN=x\n")
-
-
 def unreadable_channel_file(tmp_path, bot):
     channel_folder_token(tmp_path, bot)
     (tmp_path / "channel" / ".env").chmod(0)
-
-
-def plugins_own_name(tmp_path, bot):
-    (bot / ".env").write_text("TELEGRAM_BOT_TOKEN=x\n")
 
 
 def no_channel_folder_named(tmp_path, bot):
@@ -152,47 +136,64 @@ def unreadable_conf(tmp_path, bot):
     (bot / "bot.conf").chmod(0)
 
 
-MISSING = [no_tier, other_keys, empty_value, no_name, only_the_alerts_folder_has_a_token]
+MISSING = [no_tier, other_keys, empty_value, no_name]
 UNKNOWN = [pytest.param(unreadable_file, marks=as_user), pytest.param(unreadable_empty_file, marks=as_user),
-           pytest.param(unsearchable_folder, marks=as_user), dangling_link, not_a_file,
+           pytest.param(unsearchable_folder, marks=as_user), dangling_link, not_a_file, line_only_a_shell_reads,
            pytest.param(unreadable_channel_file, marks=as_user), no_channel_folder_named,
            pytest.param(unreadable_conf, marks=as_user)]
 
 
-def missing(tmp_path, bot):
-    return lib(tmp_path, bot, 'if bot_token_missing "$2"; then echo yes; else echo no; fi').stdout.strip()
+def state(tmp_path, bot):
+    return lib(tmp_path, bot, 'bot_token_state "$2"').stdout
 
 
 @pytest.mark.parametrize("case", MISSING)
-def test_a_token_no_readable_tier_gives_is_missing(tmp_path, bot, case):
+def test_a_token_no_place_holds_is_missing(tmp_path, bot, case):
     case(tmp_path, bot)
-    assert missing(tmp_path, bot) == "yes"
+    assert state(tmp_path, bot) == "none"
 
 
 @pytest.mark.parametrize("case", UNKNOWN)
 def test_a_token_that_cannot_be_read_is_not_known_to_be_missing(tmp_path, bot, case):
     case(tmp_path, bot)
-    assert missing(tmp_path, bot) == "no"
+    assert state(tmp_path, bot) == "unknown"
 
 
 def named_token(tmp_path, bot):
     (bot / ".env").write_text(f"{GOOD_NAME}=x\n")
 
 
-@pytest.mark.parametrize("case", [named_token, channel_folder_token, plugins_own_name,
-                                  alerts_have_another_folder, token_in_bot_conf])
+@pytest.mark.parametrize("case", [named_token, channel_folder_token])
 def test_a_token_that_is_there_is_not_missing(tmp_path, bot, case):
     case(tmp_path, bot)
-    assert missing(tmp_path, bot) == "no"
+    assert state(tmp_path, bot) == "token"
+
+
+@pytest.mark.parametrize("name", [GOOD_NAME, "TELEGRAM_BOT_TOKEN"])
+def test_a_token_of_the_caller_is_not_the_bots(tmp_path, bot, name):
+    _channel_bot(tmp_path, name)
+    (bot / ".env").unlink()
+    r = lib(tmp_path, bot, 'export TELEGRAM_BOT_TOKEN=x TELEGRAM_STATE_DIR=/x; bot_token_state "$2"')
+    assert r.stdout == "none"
 
 
 def test_the_bots_own_env_is_where_a_missing_token_belongs(tmp_path, bot):
     """The composer leaves an empty line there, read last: it hides a token set for the whole host."""
     (tmp_path / "home" / ".env").write_text(f"{GOOD_NAME}=x\n")
     (bot / ".env").write_text(f"export {GOOD_NAME}=''\n")
-    assert missing(tmp_path, bot) == "yes"
+    assert state(tmp_path, bot) == "none"
     (bot / ".env").write_text(f"export {GOOD_NAME}='x'\n")
-    assert missing(tmp_path, bot) == "no"
+    assert state(tmp_path, bot) == "token"
+
+
+def test_a_bot_meant_to_have_no_token_is_ready_without_one(tmp_path, bot):
+    """Another bot's token, in another bot's folder, changes nothing."""
+    channel_folder_token(tmp_path, bot)
+    (tmp_path / "channel").rename(tmp_path / "another-bots-channel")
+    assert state(tmp_path, bot) == "none"
+    with (bot / "bot.conf").open("a") as conf:
+        conf.write("EXPECT_NO_TOKEN=1\n")
+    assert wait(tmp_path, bot, STATE_WAIT) == (0, "no_token", "none", 0)
 
 
 def test_start_up_does_not_wait_for_a_missing_token(tmp_path, bot):
