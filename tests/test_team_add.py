@@ -52,6 +52,7 @@ def test_the_command_says_that_every_running_bot_restarts_then_starts_that_plan(
     plan = _command(case, tmp_path, monkeypatch)
     at = plan.lines.index("Every running bot on this computer finishes its step, stops and starts again:")
     assert plan.lines[at + 1:at + 4] == tuple(f"  {name}" for name in FIRST)
+    assert plan.lines[0] == "Team docs-site, led by lead." and plan.lines[1] == f"Mission: {' '.join(plan.data['mission'].split())}"
     assert plan.lines[-1] == f"Nothing has started. To start it, add: --start {plan.data['review']}"
     assert _state(case) == before
     started = _command(case, tmp_path, monkeypatch, start=plan.data["review"])
@@ -281,6 +282,33 @@ def test_a_refusal_keeps_its_reason(tmp_path, monkeypatch):
     with pytest.raises(updater.UpdateError, match="could not be prepared: the registry no longer matches team web-app"):
         start_team(_package(case), content, review)
     assert _state(case) == before
+
+
+def test_status_shows_the_last_update_again_after_a_refused_start(tmp_path, monkeypatch):
+    from claudlobby.git_update import read_update, status_view
+    case = _in_use(tmp_path, monkeypatch)
+    finished, path = read_update(case.installation), case.root / "state/update.json"
+    os.utime(path, (1_700_000_000, 1_700_000_000))
+    # A copy that another start left behind is never the one put back.
+    (path.parent / "update-before-another.json").write_text("{}")
+    content = _file(case)
+    review = plan_team(_package(case), content)["review"]
+
+    def refused(*_args, **_kwargs):
+        raise updater.UpdateError("no room")
+    with monkeypatch.context() as patch:
+        patch.setattr(updater, "prepare_application_operation", refused)
+        with pytest.raises(updater.UpdateError, match="no room"):
+            start_team(_package(case), content, review)
+    status = status_view(read_update(case.installation))["update"]
+    assert (status["request_id"], status["phase"]) == (finished["request_id"], "done")
+    assert path.stat().st_mtime == 1_700_000_000 and not list(path.parent.glob("update-before-*"))
+    # An ordinary update goes on from it, and so does the same team.
+    assert case.update(case.add_target())["phase"] == "done"
+    package = case.package(updater._head(case.installation))
+    start_team(package, content, plan_team(package, content)["review"])
+    assert not list((case.root / "state").glob("update-before-*"))
+    assert case.run_job()["phase"] == "done" and len(_bots(case)) == 6
 
 
 def test_a_start_that_may_have_begun_never_reads_as_not_started(tmp_path, monkeypatch):
