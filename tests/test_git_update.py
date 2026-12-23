@@ -4409,7 +4409,8 @@ OTHER_SOURCES = [
     "https://github.com@elsewhere.example/Claudfather/Claudlobby", "https://github.com.example/Claudfather/Claudlobby",
     "https://notgithub.com/Claudfather/Claudlobby", "https://github.com/someone/Claudlobby.git",
     "https://github.com/Claudfather/Claudlobby-fork", "https://github.com/x/Claudfather/Claudlobby",
-    "git@elsewhere.example:Claudfather/Claudlobby.git", "git@github.com:someone/Claudlobby"]
+    "git@elsewhere.example:Claudfather/Claudlobby.git", "git@github.com:someone/Claudlobby",
+    "https://g\u0131thub.com/Claudfather/Claudlobby"]
 
 
 def test_only_claudlobbys_own_repository_is_asked_for_a_tested_version():
@@ -4480,6 +4481,10 @@ def test_an_update_without_a_commit_takes_the_newest_version_that_passed(
                      rf"{re.escape(waiting)}$", said, re.M), said
 
 
+NO_BRANCH = "Which version passed every test could not be read from the source."
+NONE_NAMED = "No newer version is known to have passed every test."
+
+
 @pytest.mark.parametrize("named", [
     None, "", "\n", "{inner}\n", "{last} \n", "{last}\n\n", " {last}", "{last}\n{first}\n", "{short}\n", "refs/heads/updates",
     "{upper}\n", "f" * 40, "x" * 5000, "other-file"],
@@ -4494,7 +4499,9 @@ def test_a_version_not_known_to_have_passed_is_never_taken_and_settings_still_ar
         name(named.format(**commits, short=commits["last"][:12], upper=commits["last"].upper()))
     assert _apply_without_a_commit(installation) == commits["before"]  # the same version: its settings are rendered
     said = capsys.readouterr().err
-    assert "No newer version is known to have passed every test. This update keeps your version" in said, said
+    why = {None: NO_BRANCH, "{inner}\n": f"The version named as tested, {commits['inner']}, is not on the main line of",
+           "f" * 40: "is not on the main line of refs/heads/updates, which this installation was prepared with."}
+    assert why.get(named, NONE_NAMED) in said and "This update keeps your version" in said, said
 
 
 @pytest.mark.parametrize("installed,passed,why", [
@@ -4518,7 +4525,8 @@ def test_a_version_the_prepared_ref_does_not_have_is_not_taken(update, tmp_path,
     (installation.directory / "preparation.json").write_text(json.dumps(receipt))
     name(commits["last"] + "\n")
     assert _apply_without_a_commit(installation) == commits["before"]
-    assert "No newer version is known" in capsys.readouterr().err
+    assert (f"The version named as tested, {commits['last']}, is not on the main line of {commits['first']}, which this "
+            "installation was prepared with.") in capsys.readouterr().err
 
 
 def test_a_source_that_cannot_be_reached_changes_nothing(update, tmp_path, monkeypatch):

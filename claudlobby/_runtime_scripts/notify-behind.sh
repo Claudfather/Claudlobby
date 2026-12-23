@@ -195,17 +195,20 @@ PY
 # the newest version that passed every test. git_update.py has the same rule.
 own_source() {
     local url
-    url=$(git -C "$1" config --get remote.origin.url 2>/dev/null | tr '[:upper:]' '[:lower:]') || return 1
+    url=$(git -C "$1" config --get remote.origin.url 2>/dev/null || exit $?) || return 1
+    url=$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]')
     [[ "$url" =~ ^(https?://([^/@[:space:]]*@)?(www\.)?github\.com(:(80|443))?/|ssh://([^/@[:space:]]*@)?(github\.com(:22)?|ssh\.github\.com:443)/|([^/@:[:space:]]+@)?github\.com:/?)claudfather/claudlobby(\.git)?/?$ ]]
 }
 
 # newest_tested <repo> <running> <branch>
 # The version the release runs name (file `version`, branch `tested`), when it
 # is one of the branch's own commits and newer than the running one. Prints
-# nothing otherwise: `host update apply` would not take it either.
+# nothing otherwise. `|| exit $?`: a file that is not there is no script error.
 newest_tested() {
-    local named
-    named=$(git -C "$1" cat-file blob refs/remotes/origin/tested:version 2>/dev/null | head -c 64) || return 0
+    local file=refs/remotes/origin/tested:version size named
+    size=$(git -C "$1" cat-file -s "$file" 2>/dev/null || exit $?) || return 0
+    case "$size" in 40|41) ;; *) return 0 ;; esac
+    named=$(git -C "$1" cat-file blob "$file" 2>/dev/null || exit $?) || return 0
     [[ "$named" =~ ^[0-9a-f]{40}$ ]] || return 0
     git -C "$1" merge-base --is-ancestor "$2" "$named" 2>/dev/null || return 0
     git -C "$1" rev-list --first-parent "$2..origin/$3" 2>/dev/null | grep -x -- "$named" || true
@@ -280,7 +283,7 @@ for repo in "${WATCHED[@]}"; do
         fi
         count=$(git -C "$repo" rev-list --count "$anchor..$tested")
         notify_currency "$name" "source_behind" "$count" \
-            "$subject is $count commit(s) behind ${tested:0:8}, the newest version that passed every test — apply with: as the operator, claudlobby --root $CLAUDLOBBY_ROOT host update apply, then host update status (a pull of this checkout does not update what runs)"
+            "$subject is $count commit(s) behind ${tested:0:8}, the newest version that passed every test — apply with: $(update_hint "$repo" "$tested")"
         log "[$name] BEHIND THE NEWEST TESTED VERSION $tested by $count — $(currency_outcome_phrase)"
         continue
     fi

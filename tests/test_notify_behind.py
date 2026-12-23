@@ -828,8 +828,8 @@ class TestCountsFromTheRunningRevision:
 
 
 class TestCountsToTheNewestTestedVersion:
-    """A root whose origin is Claudlobby's own repository is behind the newest version that passed every test, the
-    one `host update apply` takes, and not behind main, which that command would not take."""
+    """A root whose origin is Claudlobby's own repository is behind the newest version that passed every test, not
+    behind main. The notice names that version in full: it can be taken whatever ref the installation is from."""
 
     def _host(self, tmp_path, scratch_plane_env, *, tested, behind=3, address=OWN_SOURCES[0]):
         h = Harness(tmp_path, behind=behind, scratch_plane_env=scratch_plane_env)
@@ -852,25 +852,25 @@ class TestCountsToTheNewestTestedVersion:
         _git(h.origin, "checkout", "--quiet", "main")
         _git(h.origin, "branch", "-D", "naming")
 
-    def test_it_counts_to_that_version_and_names_the_command_without_a_commit(self, tmp_path, *, scratch_plane_env):
+    def test_it_counts_to_that_version_and_names_it_in_full(self, tmp_path, *, scratch_plane_env):
         h = self._host(tmp_path, scratch_plane_env, tested=lambda h: h.origin_rev("main~1") + "\n")
         r = h.run()
         assert r.returncode == 0, r.stderr
         (msg,) = h.messages()
         passed = h.origin_rev("main~1")
         assert f"is 2 commit(s) behind {passed[:8]}, the newest version that passed every test" in msg, msg
-        assert f"claudlobby --root {os.path.realpath(h.root)} host update apply, then host update status" in msg, msg
-        assert passed not in msg and h.origin_rev("main") not in msg
+        assert f"claudlobby --root {os.path.realpath(h.root)} host update apply {passed}, then host update status" in msg, msg
+        assert h.origin_rev("main") not in msg
 
     @pytest.mark.parametrize("tested", [
         None, "", lambda h: h.head(), lambda h: h.origin_rev("main")[:12], lambda h: "f" * 40,
-        lambda h: f"{h.origin_rev('main')}\n{h.head()}\n", "x" * 500_000],
-        ids=["no-branch", "empty", "the-running-one", "short", "unknown", "two", "long"])
+        lambda h: f"{h.origin_rev('main')}\n{h.head()}\n", lambda h: h.origin_rev("main") + "\n\n", "x" * 500_000],
+        ids=["no-branch", "empty", "the-running-one", "short", "unknown", "two", "two-line-ends", "long"])
     def test_it_is_quiet_when_nothing_newer_has_passed(self, tested, tmp_path, *, scratch_plane_env):
         h = self._host(tmp_path, scratch_plane_env, tested=tested)
-        r = h.run()
+        r = h.run(serve=True)
         assert r.returncode == 0, r.stderr
-        assert h.captured() == []
+        assert h.captured() == [] and "script_error" not in h.events()
         assert "NOTHING NEWER HAS PASSED EVERY TEST — 3 commit(s) on origin/main have not" in h.log(), h.log()
 
     def test_the_update_clears_the_notice(self, tmp_path, *, scratch_plane_env):

@@ -137,19 +137,22 @@ def test_continue_refuses_an_ordinary_update_before_it_dispatches(tmp_path, monk
     assert read_update(case.installation)["request_id"] == stood and len(case.dispatches) == runs
 
 
-@pytest.mark.parametrize("version", ["same", "newer", "none"])
-def test_apply_closes_the_stopped_update_and_starts_again_from_the_changed_file(tmp_path, monkeypatch, version):
+@pytest.mark.parametrize("version", ["same", "newer", "none", "installed"])
+def test_apply_closes_the_stopped_update_and_starts_again_from_the_changed_file(tmp_path, monkeypatch, capsys, version):
+    """`installed`: without a commit, and nothing newer has passed every test. The version stays, the change goes in."""
     case, _, _ = _stopped(tmp_path, monkeypatch, "update")
     stood = read_update(case.installation)["request_id"]
-    target = {"same": case.later, "newer": None, "none": None}[version]
+    target = {"same": case.later}.get(version)
     if version == "newer":
         target = case.add_target("Later still")
-    monkeypatch.setattr(updater, "_fetch_prepared_target", lambda installation, asked: asked or case.later)
+    found = updater._head(case.installation) if version == "installed" else case.later
+    monkeypatch.setattr(updater, "_fetch_prepared_target", lambda installation, asked: asked or found)
     assert updater.apply_or_continue(case.installation, target=target,
                                      from_prepared_remote=True)["job"] == {"dispatch": "started"}
     done = case.run_job()
     assert done["phase"] == "done" and done["health_errors"] == {} and done["request_id"] != stood
-    assert done["target"] == (target or case.later) and _running(case)
+    assert done["target"] == (target or found) and _running(case)
+    assert (f"The stopped update to {case.later} is closed." in capsys.readouterr().err) is (done["target"] != case.later)
     assert _config(case)["fleets"]["web-app"]["fleet"].endswith("# a note\n")
     # The closed one still answers for itself.
     with pytest.raises(updater.UpdateError, match=f"^Update {stood} was closed at .*: {CHANGED}this update started. "
