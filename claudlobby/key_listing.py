@@ -77,7 +77,7 @@ class LastTest:
     at: datetime | None = None
     #: The key whose test uses this value, when it has none of its own.
     tested_with: str | None = None
-    #: The bots that this is the answer for, when it is not the one for each that uses the value.
+    #: The bots that this is the answer for, when it is not the one for each that the value is tested for.
     bots: tuple[str, ...] = ()
 
 
@@ -287,7 +287,8 @@ def _runs_with(had: dict[str, str], row: Row | SignIn, before) -> str:
 def _last_test(name: str, users, level: str, declared, plan, last, unrecorded) -> LastTest:
     """What the last test of this value answered. Only an answer recorded for the place that the value is in now
     counts; when it was changed there since, by hand, only the time of the test can tell. An answer that a value was
-    not there says nothing of one that is there now."""
+    not there says nothing of one that is there now. ``declared`` is None for this computer's sign-in: no level gives
+    it, so whatever words its answer has, none of them is about a value that a level lacked."""
     if level == SETTINGS:
         return LastTest("not_checked", detail="the key check does not read a Claude settings file")
     bots = {user.bot for user in users}
@@ -300,7 +301,8 @@ def _last_test(name: str, users, level: str, declared, plan, last, unrecorded) -
         return LastTest("not_known")
 
     def filled_in(row) -> bool:
-        return any(one == name or not unset(declared[row.bot][1].get(one)) for one in without_value(row.detail))
+        return declared is not None and any(
+            one == name or not unset(declared[row.bot][1].get(one)) for one in without_value(row.detail))
 
     recorded = {(row.bot, row.key): row for row in last.results if row.bot in bots and row.checked
                 and not filled_in(row)} if last is not None else {}
@@ -314,10 +316,10 @@ def _last_test(name: str, users, level: str, declared, plan, last, unrecorded) -
     same = [who for who, row in rows.items() if (row.key, row.result) == (group.key, group.result) and (
         row.detail == group.detail or group.state == "works")]
     main = next((rows[who].part_of for who in same if rows[who].part_of), group.key)
-    theirs = {bot for bot, _key in same}
+    theirs, asked = {bot for bot, _key in same}, {one.bot for one in tests if one.checked}
     return LastTest(group.state, group.result, group.detail, max(last.times[who] for who in same),
                     None if main == name else main,
-                    () if group.state == "works" or theirs == {bot for bot, _key in rows} else tuple(sorted(theirs)))
+                    () if theirs == asked else tuple(sorted(theirs)))
 
 
 def _github(plan, bots, stopping, last, unrecorded) -> list[SignIn]:
@@ -325,7 +327,7 @@ def _github(plan, bots, stopping, last, unrecorded) -> list[SignIn]:
     users = [User(target.bot, target.bot in stopping) for target in plan.targets
              if target.key == SIGN_IN and target.bot in bots]
     return [SignIn("github", Source("computer"), "", "gh auth login", users=users,
-                   test=_last_test(SIGN_IN, users, "computer", {}, plan, last, unrecorded))] if users else []
+                   test=_last_test(SIGN_IN, users, "computer", None, plan, last, unrecorded))] if users else []
 
 
 def _refusal(user: User, since: str | None, newest: bool, saved) -> Refusal:

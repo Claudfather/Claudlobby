@@ -65,9 +65,11 @@ def _key_lines(result) -> list[str]:
     return lines
 
 
-def run_check(args, *, tick: bool = False, name: str | None = None, say=_key_lines, record=None) -> CommandOutput:
+def run_check(args, *, tick: bool = False, name: str | None = None, say=_key_lines, missing=None,
+              record=None) -> CommandOutput:
     """The key check now, of every key or of what tests ``name``. ``say`` gives its lines, and ``record`` is what
-    records the answers in place of ``key_problems.report``."""
+    records the answers in place of ``key_problems.report``. ``missing`` gives a sentence for each key that is missing
+    and that no answer tells of, which fails the command as a key that fails does."""
     from ..activation_state import ActivationError
     from ..config_plan import PlanError
     from ..context import resolve_paths
@@ -112,12 +114,14 @@ def run_check(args, *, tick: bool = False, name: str | None = None, say=_key_lin
             "notices": [{"event": n.event, "problem": n.group.problem} for n in result.report.notices],
             "sent": list(result.report.sent),
             "fleet_source_changed": result.fleet_source_changed, **runtime_provenance(result)}
-    if failing and not tick:
+    wrong = [f"{len(failing)} key problem(s) in {result.fleet}"] if failing else []
+    wrong += missing(result) if missing else []
+    if wrong and not tick:
         # By hand, a key that fails is the answer: the command says so in its
         # exit code. The hourly job's messages are its alert, so the job itself
         # fails only when the check could not run.
-        raise CommandFailure("conflict", f"{len(failing)} key problem(s) in {result.fleet}",
-                             data=data, release_id=result.release_id, partial_lines=tuple(lines))
+        raise CommandFailure("conflict", "; ".join(wrong), data=data,
+                             release_id=result.release_id, partial_lines=tuple(lines))
     return CommandOutput(data, result.release_id, tuple(lines))
 
 

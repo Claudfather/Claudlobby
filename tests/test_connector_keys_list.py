@@ -100,11 +100,12 @@ def test_the_names_in_json_are_these(crew, listed):  # noqa: F811
     found = listed()
     assert found["keys"] == [{
         "key": KEY, "used_for": ["linear"], "level": "fleet", "file": str(crew.level), "set": True,
-        "test": {"state": "works", "result": "works", "detail": "HTTP 200", "at": AT.isoformat(), "tested_with": None},
+        "problem": None, "test": {"state": "works", "result": "works", "detail": "HTTP 200", "at": AT.isoformat(),
+                                  "tested_with": None, "bots": None},
         "bots": [{"bot": "tester", "runs_with": "another", "stopping": False, "restart": _restart("tester"), "instead": None},
                  {"bot": "writer", "runs_with": "current", "stopping": False, "restart": None, "instead": None}]}]
     assert found["sign_ins"] == [{
-        "service": "claude", "level": "account", "file": str(crew.home / ".claude"), "key": None, "test": None,
+        "service": "claude", "level": "account", "file": str(crew.home / ".claude"), "key": None, "problem": None, "test": None,
         "bots": [{"bot": name, "runs_with": None, "stopping": False, "restart": None} for name in ("lead", "tester", "writer")],
         "to_sign_in": "claude auth login", "refused": []}]
     assert set(found) == {"fleet", "keys", "sign_ins", "unread", "record_unusable"}
@@ -293,7 +294,9 @@ def test_a_line_that_a_bots_shell_does_not_reach_offers_no_restart(crew, listed,
     assert problem.endswith(f", so when they next start, tester and writer get the {KEY} of this installation, not this one")
     assert str(crew.level) in what and what in set_key()[1] and "your-token" not in block
     assert "  To fix     " in block and "bot restart" not in block
-    assert [(bot["runs_with"], bot["restart"]) for bot in listed()["keys"][0]["bots"]] == [("current", None), ("another", None)]
+    row = listed()["keys"][0]
+    assert [(bot["runs_with"], bot["restart"]) for bot in row["bots"]] == [("current", None), ("another", None)]
+    assert problem == f"  Problem    {row['problem']}"  # so --json says why there is no restart
     crew.down("writer")
     assert listed(as_json=False)[KEY].splitlines()[-1] == "  Stopped    writer is not running"
     # With no other line for the name the bots get this one, and with an empty one they get none.
@@ -351,9 +354,11 @@ def test_a_value_that_a_shell_may_read_otherwise_is_not_said_to_be_the_running_o
     block = listed(as_json=False)[KEY]
     assert "  Value      set\n" in block and "bot restart" not in block
     assert f"  Not known  whether tester and writer run with it: {KEY} names another value or a shell expansion" in block
+    assert listed()["keys"][0]["problem"] == f"{KEY} names another value or a shell expansion"
     # Nor is a key missing when a line may set it that is not read here.
     crew.level.write_text(f"true; {KEY}={NEW_KEY}\n")
-    assert listed()["keys"][0]["set"] is None
+    row = listed()["keys"][0]
+    assert row["set"] is None and row["problem"].startswith(f"a line in {crew.level} may set {KEY}")
     assert "  Value      not known: a line in" in listed(as_json=False)[KEY]
 
 
@@ -550,6 +555,17 @@ def test_an_answer_for_some_of_the_bots_names_them(crew, listed):  # noqa: F811
     assert "  Last test  for writer: the provider refuses it: HTTP 401 (" in listed(as_json=False)[KEY]
     _answer(crew, *((bot, KEY, "fleet", "rejected", f"HTTP 40{at}") for at, bot in enumerate(("tester", "writer"), 1)))
     assert "  Last test  for tester: the provider refuses it: HTTP 401 (" in listed(as_json=False)[KEY]
+    assert listed()["keys"][0]["test"]["bots"] == ["tester"]
+    _answer(crew, *((bot, KEY, "fleet", "rejected", "HTTP 401") for bot in ("tester", "writer")), at=AT + timedelta(hours=1))
+    assert listed()["keys"][0]["test"]["bots"] is None
+
+
+def test_an_answer_says_nothing_of_a_bot_that_has_none(crew, listed):  # noqa: F811
+    """As of one that began to use the key since. Its test can be another one, with other values."""
+    _answer(crew, ("tester", KEY, "fleet", "works", "HTTP 200"))
+    assert "  Last test  for tester: works (" in listed(as_json=False)[KEY]
+    assert listed()["keys"][0]["test"]["bots"] == ["tester"]
+    assert "  Last test  works (" in listed("--bot", "tester", as_json=False)[KEY]
 
 
 def test_a_bot_that_runs_without_a_token_by_design_misses_none(crew, listed):  # noqa: F811
@@ -740,7 +756,8 @@ def test_claude_that_refuses_a_bot_is_said_with_since_when(crew, listed):  # noq
     since = int(datetime(2026, 12, 22, 8, 5, tzinfo=timezone.utc).timestamp())
     (crew.paths.bot_runtime("writer") / "data/.signed-out").write_text(f"{since}\n{since - 60}\n")
     assert "  State      Claude refuses it for writer, since 2026-12-22 08:05 UTC" in _claude(listed)
-    assert listed()["sign_ins"][0]["refused"] == [{"bot": "writer", "since": "2026-12-22T08:05:00Z", "sign_in": "current"}]
+    assert listed()["sign_ins"][0]["refused"] == [{"bot": "writer", "since": "2026-12-22T08:05:00Z", "sign_in": "current",
+                                                     "saved": None}]
 
 
 TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
@@ -780,6 +797,10 @@ def _writer(listed) -> tuple[list[str], str]:
     return lines[1:-1], listed("--bot", "writer")["sign_ins"][0]["refused"][0]["sign_in"]
 
 
+def _saved(listed) -> str | None:
+    return listed("--bot", "writer")["sign_ins"][0]["refused"][0]["saved"]
+
+
 SINCE = "since 2026-12-23 09:22 UTC"
 REFUSES = [f"  State      Claude refuses it for writer, {SINCE}", "  Used by    writer"]
 
@@ -814,9 +835,10 @@ STOPPED = "  Stopped    writer is not running, and gets it when started"
 
 def test_a_bot_that_is_not_running_was_refused_the_sign_in_of_the_files_when_none_was_saved_since(signs_in, listed):
     signs_in.down("writer")
-    assert _writer(listed) == ([*REFUSES, STOPPED], "current")
+    assert _writer(listed) == ([*REFUSES, STOPPED], "current") and _saved(listed) is None
     _at(signs_in.level, 30)
     assert _writer(listed) == ([_not_about_this(signs_in.level), "  Used by    writer", STOPPED], "not_known")
+    assert _saved(listed) == str(signs_in.level)
     signs_in.started("writer")  # a session that cannot be looked at is no better known
     signs_in.unseen("writer")
     assert _writer(listed) == ([_not_about_this(signs_in.level), "  Used by    writer",
@@ -881,6 +903,19 @@ def test_a_sign_in_of_a_claude_settings_file_goes_by_the_time_of_that_file(signs
     assert lines[-1].startswith("  Not known  whether writer runs with it: Claude reads that file itself")
 
 
+def test_two_bots_that_claude_refused_at_one_time_share_a_line(signs_in, listed):
+    signs_in.started("tester")
+    _refuses(signs_in, "tester")
+    signs_in.level.write_text(f"{TOKEN}={NEW_SIGN_IN}\n")
+    _at(signs_in.level, 30)
+    assert _claude(listed)[1] == (f"  State      Claude refused tester and writer, {SINCE}, with the sign-in that each "
+                                  "started with, which is another one")
+    for name in ("tester", "writer"):
+        signs_in.down(name)
+    assert _claude(listed)[1] == (f"  State      Claude refused tester and writer, {SINCE}, in sessions that started before "
+                                  f"{signs_in.level} was last saved, so that may not be about this sign-in")
+
+
 def test_each_bot_that_claude_refused_has_its_own_time(signs_in, listed):
     signs_in.started("tester")
     _refuses(signs_in, "tester", since=7)
@@ -912,7 +947,19 @@ def test_a_sign_in_that_a_line_may_set_unseen_is_not_known(crew, listed):  # noq
     crew.level.write_text(f"{BEFORE}. ./more.env\n")
     lines = _claude(listed)
     assert lines[0].startswith(f"  From       not known: a line in {crew.level} may set ANTHROPIC_AUTH_TOKEN")
-    assert not any("Sign in" in line for line in lines) and listed()["sign_ins"][0]["to_sign_in"] is None
+    found = listed()["sign_ins"][0]
+    assert not any("Sign in" in line for line in lines) and found["to_sign_in"] is None
+    assert lines[0] == f"  From       not known: {found['problem']}"
+
+
+def test_a_sign_in_that_a_bots_shell_does_not_reach_is_told_as_a_key_is(signs_in, listed):
+    (signs_in.root / ".env").write_text(f"{TOKEN}={OLD_SIGN_IN}\n")
+    signs_in.level.write_text(f"OTHER=<your-token>\n{TOKEN}={NEW_SIGN_IN}\n")
+    lines, found = _claude(listed, "--bot", "writer"), listed("--bot", "writer")["sign_ins"][0]
+    assert found["problem"].startswith(f"line 1 of {signs_in.level} ") and found["problem"].endswith(
+        f", so when it next starts, writer gets the {TOKEN} of this installation, not this one")
+    assert f"  Problem    {found['problem']}" in lines and "bot restart" not in "".join(lines)
+    assert found["bots"][0]["restart"] is None
 
 
 def test_a_sign_in_in_fleet_yaml_has_to_be_applied(crew, listed):  # noqa: F811
@@ -940,6 +987,11 @@ def test_githubs_sign_in_comes_before_claudes(crew, listed):  # noqa: F811
     found = listed()["sign_ins"]
     assert [one["service"] for one in found] == ["github", "claude"]
     assert (found[0]["test"]["state"], found[0]["to_sign_in"]) == ("failing", "gh auth login")
+    # No level gives it, so no words of an answer make it one about a value that a level lacked.
+    refused = "HTTP 401: no level sets GH_TOKEN"
+    _answer(crew, ("writer", SIGN_IN, "computer", "rejected", refused), at=AT + timedelta(hours=1))
+    test = listed()["sign_ins"][0]["test"]
+    assert (test["state"], test["detail"]) == ("failing", refused)
 
 
 # --- connector keys test -----------------------------------------------------
@@ -1047,15 +1099,22 @@ def test_a_key_that_another_one_stands_in_for_is_not_tested_and_that_is_said(cre
     crew.needs = {"lead": [], "tester": [], "writer": [
         decl(name, "mcp/snowflake") for name in ("SNOWFLAKE_PRIVATE_KEY", path, "SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER")]}
     crew.level.write_text("SNOWFLAKE_PRIVATE_KEY=made-up-private-key\n" if has else "")
-    assert keys("test", path) == (0, f"{path}: not tested for writer, because {why}.\n")
-    if not has:  # the other one of the pair says itself that it is missing
-        status, out = keys("test", "SNOWFLAKE_PRIVATE_KEY")
-        assert status == 4 and "not tested for" not in out
-    # A bot that has the path itself is tested with it, and the other one is still told.
+    lacks = "" if has else f"{path} is missing: writer has neither it nor SNOWFLAKE_PRIVATE_KEY\n"
+    assert keys("test", path) == (4 if lacks else 0, f"{path}: not tested for writer, because {why}.\n{lacks}")
+    if not has:  # the other one of the pair says itself that it is missing, and a check of every key says it once
+        for words in (("SNOWFLAKE_PRIVATE_KEY",), ()):
+            status, out = keys("test", *words)
+            assert status == 4 and out.endswith("\n1 key problem(s) in crew\n") and "not tested for" not in out
+    # A bot that has the path itself comes first, and the other one is still told.
     crew.needs["tester"] = [decl(path, "tool/report")]
     (crew.paths.bot_runtime("tester") / ".env").write_text(f"{path}=/home/example/none.pem\n")
     out = keys("test", path)[1]
-    assert out.startswith(f"{path}\n  From       tester itself\n") and out.endswith(f"\n\n{path}: not tested for writer, because {why}.\n")
+    assert out.startswith(f"{path}\n  From       tester itself\n")
+    assert out.endswith(f"\n\n{path}: not tested for writer, because {why}.\n{lacks}")
+    # With a key that fails besides, the last line has both. No level sets the account, so nobody is asked.
+    crew.needs["tester"] = [decl(path, "mcp/snowflake"), decl("SNOWFLAKE_ACCOUNT", "mcp/snowflake")]
+    status, out = keys("test", path)
+    assert status == 4 and out.splitlines()[-1] == "1 key problem(s) in crew" + (f"; {lacks.strip()}" if lacks else "")
     assert fake.seen == []
 
 

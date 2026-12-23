@@ -124,17 +124,25 @@ def _of(line) -> str:
     return _place(line.level, line.owner, line.file)
 
 
-def _stopped(row) -> list[str]:
-    """What keeps a bot's shell from this line, which `connector keys set` refuses too, and what the bots get so."""
+def _stopped(row) -> tuple[str, str] | None:
+    """What keeps a bot's shell from this line, which `connector keys set` refuses too, with what the bots get so. And
+    what repairs it."""
     from ..connector_changes import stopped_shell
 
     if row.source.stops is None:
-        return []
+        return None
     (at, line), bots = row.source.stops, [user.bot for user in row.users]
     what, repair = stopped_shell(row.source.file, row.key, at)
     gets = f"no {row.key}" if line.empty else f"the {row.key} of {_of(line)}, not this one"
-    return [_line("Problem", f"{what}, so when {_s(bots, 'it next starts', 'they next start')}, {_names(bots)} "
-                             f"{_s(bots, 'gets', 'get')} {gets}"), _line("To fix", repair)]
+    return (f"{what}, so when {_s(bots, 'it next starts', 'they next start')}, {_names(bots)} "
+            f"{_s(bots, 'gets', 'get')} {gets}"), repair
+
+
+def _problem(row) -> str | None:
+    """What is wrong with the value of a key or a sign-in, or why it is not known. For ``--json``, where no other field
+    says why there is no restart for a bot."""
+    stopped = _stopped(row)
+    return "; ".join(filter(None, (stopped and stopped[0], row.source.unclear))) or None
 
 
 def _running(listing, row, by_bot: bool) -> list[str]:
@@ -142,7 +150,9 @@ def _running(listing, row, by_bot: bool) -> list[str]:
     And those that are being stopped."""
     from ..connector_changes import ANOTHER, NONE, STOPPED, UNSEEN
 
-    lines, stopping, source = _stopped(row), [], row.source
+    stopped = _stopped(row)
+    lines = [_line("Problem", stopped[0]), _line("To fix", stopped[1])] if stopped else []
+    stopping, source = [], row.source
     for user in row.users:
         what = {ANOTHER: "runs with another value", NONE: "runs without it"}.get(user.runs_with)
         if what and source.sure and user.stopping:
@@ -158,9 +168,9 @@ def _running(listing, row, by_bot: bool) -> list[str]:
             lines.append(_line("Still has", f"{user.bot} runs with a value that nothing gives it any more"))
     if stopping:
         lines.append(_line("Stopping", f"{_names(stopping)} {_s(stopping, 'is', 'are')} stopping"))
-    if stopped := [user.bot for user in row.users if user.runs_with == STOPPED]:
-        lines.append(_line("Stopped", f"{_names(stopped)} {_s(stopped, 'is', 'are')} not running" + (
-            f", and {_s(stopped, 'gets', 'get')} it when started" if source.sure else "")))
+    if down := [user.bot for user in row.users if user.runs_with == STOPPED]:
+        lines.append(_line("Stopped", f"{_names(down)} {_s(down, 'is', 'are')} not running" + (
+            f", and {_s(down, 'gets', 'get')} it when started" if source.sure else "")))
     if hidden := [user.bot for user in row.users if user.runs_with == UNSEEN and not user.seen]:
         lines.append(_line("Not known", f"what {_names(hidden)} {_s(hidden, 'runs', 'run')} with could not be seen"))
     if source.set is not False and (unclear := [user.bot for user in row.users if user.runs_with == UNSEEN and user.seen]):
@@ -208,15 +218,17 @@ def _refused(refused: dict) -> list[str]:
     """One line for all the bots that Claude refused at the same time and with the same sign-in."""
     lines = []
     for one in dict.fromkeys(refused.values()):
-        bots = _names([bot for bot, theirs in refused.items() if theirs == one])
+        who = [bot for bot, theirs in refused.items() if theirs == one]
+        bots = _names(who)
         since = f", since {one.since[:16].replace('T', ' ')} UTC" if one.since else ""
         if one.sign_in == "current":
             lines.append(f"Claude refuses it for {bots}{since}")
         elif one.sign_in == "another":
-            lines.append(f"Claude refused {bots}{since}, with the sign-in that it started with, which is another one")
+            lines.append(f"Claude refused {bots}{since}, with the sign-in that {_s(who, 'it', 'each')} started with, "
+                         "which is another one")
         elif one.saved:
-            lines.append(f"Claude refused {bots}{since}, in a session that started before {one.saved} was last saved, "
-                         "so that may not be about this sign-in")
+            lines.append(f"Claude refused {bots}{since}, in {_s(who, 'a session', 'sessions')} that started before "
+                         f"{one.saved} was last saved, so that may not be about this sign-in")
         else:
             lines.append(f"Claude refused {bots}{since}, and which sign-in that was is not known")
     return lines or ["no refusal by Claude is on record"]
@@ -225,7 +237,8 @@ def _refused(refused: dict) -> list[str]:
 def _json(listing) -> dict:
     def answer(test) -> dict | None:
         return test and {"state": test.state, "result": test.result or None, "detail": test.detail or None,
-                         "at": test.at.isoformat() if test.at else None, "tested_with": test.tested_with}
+                         "at": test.at.isoformat() if test.at else None, "tested_with": test.tested_with,
+                         "bots": list(test.bots) or None}
 
     def bots(row) -> list[dict]:
         return [{"bot": user.bot, "runs_with": user.runs_with, "stopping": user.stopping,
@@ -237,11 +250,12 @@ def _json(listing) -> dict:
     return {
         "fleet": listing.fleet,
         "keys": [{"key": row.key, "used_for": sorted(row.used_for), "level": row.source.level, "file": file(row.source),
-                  "set": row.source.set, "test": answer(row.test),
+                  "set": row.source.set, "problem": _problem(row), "test": answer(row.test),
                   "bots": [{**one, "instead": user.instead} for one, user in zip(bots(row), row.users)]} for row in listing.rows],
         "sign_ins": [{"service": one.service, "level": one.source.level, "file": file(one.source), "key": one.key or None,
-                      "test": answer(one.test), "bots": bots(one), "to_sign_in": one.how or None,
-                      "refused": [{"bot": bot, "since": refusal.since, "sign_in": refusal.sign_in}
+                      "problem": _problem(one), "test": answer(one.test), "bots": bots(one), "to_sign_in": one.how or None,
+                      "refused": [{"bot": bot, "since": refusal.since, "sign_in": refusal.sign_in,
+                                   "saved": str(refusal.saved) if refusal.saved else None}
                                   for bot, refusal in one.refused.items()]} for one in listing.sign_ins],
         "unread": [{"bot": bot, "tool": tool, "problem": why} for (bot, tool), why in listing.unread.items()],
         "record_unusable": listing.unrecorded,
@@ -288,15 +302,28 @@ def check_keys(args) -> CommandOutput:
                     f"{row.bot} has no {row.key}: the line for it in {given[0]} is empty")
         return report(context, check, notify=quiet_notify)
 
-    return run_check(args, name=args.name, say=lambda result: _tested_now(result, args.name, elsewhere), record=record)
+    return run_check(args, name=args.name, say=lambda result: _tested_now(result, args.name, elsewhere),
+                     missing=lambda result: _neither(result.found, args.name), record=record)
+
+
+def _neither(found, name: str | None) -> list[str]:
+    """A bot with neither key of a pair is told of it once, by the other key's own answer. A test of ``name`` alone has
+    none, and the key is missing all the same."""
+    return [f"{name} is missing: {_names(bots)} {_s(bots, 'has', 'have')} neither it nor {other}"
+            for other, bots in _by_other(found.neither)] if name else []
+
+
+def _by_other(others) -> list[tuple[str, list[str]]]:
+    """Each other key of a pair, with its bots."""
+    return [(other, [bot for (bot, _key), theirs in others.items() if theirs == other])
+            for other in sorted(set(others.values()))]
 
 
 def _not_asked(found, name: str) -> list[str]:
     """The bots that ``name`` was not tested for because of the other key of a pair, of which one is enough."""
-    return [f"{name}: not tested for {_names([bot for (bot, _key), theirs in others.items() if theirs == other])}, "
-            f"because {why.format(other)}."
+    return [f"{name}: not tested for {_names(bots)}, because {why.format(other)}."
             for others, why in ((found.instead, "{} is used in its place"), (found.neither, "neither it nor {} is set"))
-            for other in sorted(set(others.values()))]
+            for other, bots in _by_other(others)]
 
 
 def _tested_now(result, name: str | None, elsewhere) -> list[str]:

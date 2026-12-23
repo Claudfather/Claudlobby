@@ -121,7 +121,7 @@ Two bots for which it differs have a block each. It says:
   bot's own `.env`, `env:` or `secret_files:` in fleet.yaml, the folder of the bot's Telegram channel, or a Claude
   settings file. For a key that nothing sets, it gives the command that sets it. For an empty line that a bot has for
   itself, it says what the bot gets once that line is gone. A line above the key that keeps a bot's shell from reading it
-  is named, with what repairs it.
+  is named, with what repairs it, but for the value behind such an empty line only once the empty one is gone.
 - **The value.** Its last four characters, only in a person's own terminal and only for a value of 12 characters or
   more. A pipe, `--json` and a bot get "set".
 - **The last test.** What the last recorded test answered, and when. "Never tested" and "nothing tests this value" are two
@@ -134,13 +134,14 @@ Two bots for which it differs have a block each. It says:
 
 The sign-ins of GitHub and Claude come last, with the command or the step that signs in again. When Claude refused a bot,
 the block says whether it was this sign-in, the one that the bot started with, or not known: then it names the file that
-was saved since.
+was saved since. When the refused session was not seen, a `.env` that was deleted since it started goes unnoticed.
 
 A bot that asks sees no part of a value, and for what only a person may do it reads that a person does it.
 
 `connector keys test` is the same check as `host credentials check`, with the same record and messages. With a name it
-tests that key, and each key whose test uses that value. It exits with 4 when a key fails. It does not read Claude settings
-files, so a bot that has the key from one is named as not tested.
+tests that key, and each key whose test uses that value. It exits with 4 when a key fails, and when a bot has neither
+the key nor the one that can take its place. It does not read Claude settings files, so a bot that has the key from one is
+named as not tested.
 
 With `--json`, `connector keys list` puts these in `data`. No field has a value, a part of one or its length.
 
@@ -150,10 +151,11 @@ With `--json`, `connector keys list` puts these in `data`. No field has a value,
 | `keys[].level` | `host`, `root`, `fleet`, `bot`, `env`, `secret_files`, `channel` or `settings`; empty when nothing sets it |
 | `keys[].file` | The file with the value or with the empty line, or null |
 | `keys[].set` | Whether there is a value; null when that cannot be told |
-| `keys[].test` | Null without a value. `state` is `works`, `failing`, `unverified`, `never_tested`, `not_checked` or `not_known`; beside it are `result`, `detail`, `at` and `tested_with`, the key whose test uses this value |
-| `keys[].bots[]` | `bot`; `runs_with`: `current`, `another`, `none`, `not_running` or `not_known`; `stopping`; `restart`, the command that gives it the value, or null; `instead`, the key that it has in the place of this one, or null |
-| `sign_ins[]` | `service` (`github` or `claude`), `level` (`computer` or `account`, or the place of the variable in `key`), `file`, `test`, `to_sign_in`, and `bots` as for a key but for `instead`, where `runs_with` is null for a sign-in that is no variable |
-| `sign_ins[].refused[]` | Each `bot` that Claude refused, `since` when, or null, and which `sign_in` that was: the `current` one, `another` or `not_known` |
+| `keys[].problem` | Why the bots do not get this value when they start, or why it is not known, which also leaves `restart` null. Null when neither is so |
+| `keys[].test` | Null without a value. `state` is `works`, `failing`, `unverified`, `never_tested`, `not_checked` or `not_known`; beside it are `result`, `detail`, `at`, `tested_with`, the key whose test uses this value, and `bots`, the ones that this is the answer for, or null when it is the answer for each |
+| `keys[].bots[]` | `bot`; `runs_with`: `current`, `another`, `none`, `not_running` or `not_known`, as always for `channel` and `settings`; `stopping`; `restart`, the command that gives it the value, or null; `instead`, the key that it has in the place of this one, or null |
+| `sign_ins[]` | `service` (`github` or `claude`), `level` (`computer` or `account`, or the place of the variable in `key`), `file`, `problem` and `test` as for a key, `to_sign_in`, and `bots` as for a key but for `instead`, where `runs_with` is null for a sign-in that is no variable |
+| `sign_ins[].refused[]` | Each `bot` that Claude refused, `since` when, or null, and which `sign_in` that was: the `current` one, `another` or `not_known`. For `not_known`, `saved` is the newest file saved since that session started, or null when its start is not known |
 | `unread[]` | Each `bot` and `tool` whose keys are not listed, because the tool cannot be read, and the `problem` |
 | `record_unusable` | Why the last tests cannot be read, or null |
 
