@@ -14,7 +14,7 @@ from claudlobby import directory_observations as directory, stop_record
 from claudlobby.active_config import load_active_context
 from claudlobby.paths import Paths
 from claudlobby.plane.db import db_file
-from claudlobby.supervision_inventory import Adapter
+from claudlobby.supervision_inventory import Adapter, InventoryError
 from tests.fixtures.current_runtime import current_runtime, tmp_path  # noqa: F401
 from tests.test_status import _land_heartbeats
 
@@ -106,6 +106,34 @@ def test_direct_session_observations_survive_missing_plane_and_keep_orphans(publ
     assert [sorted(a) for f, a in native.calls if f == "svc_inventory_properties"] == [names]
     assert not any(f == "svc_bot_unit_owned_by" for f, _ in native.calls)
     selected.check.assert_called_once_with()
+
+
+def test_a_key_change_gets_every_teams_sessions_and_asks_for_their_processes_each_time(published, monkeypatch):
+    from claudlobby import connector_changes
+
+    root, selected, _ = published
+    asked = []
+    monkeypatch.setattr("claudlobby.directory.published_directory", lambda *_a: selected)
+    monkeypatch.setattr(connector_changes, "_LOOK_S", directory.LOCAL_SECONDS)
+    monkeypatch.setattr(Adapter, "session_process", lambda _self, *of: asked.append(of) or 100 + len(asked))
+    contexts, sessions = connector_changes._sessions(root)
+    assert contexts == selected.contexts
+    assert {who: session for who, (session, _) in sessions.items()} == {
+        ("example", "manager"): "ready", ("example", "worker"): "absent"}
+    process = sessions["example", "manager"][1]
+    assert process() + 1 == process()
+    assert asked[-1][:2] == (selected.contexts[0].paths.bot_runtime("manager"), "com.example.manager")
+    # Each of these questions has time of its own, however long the look before it took.
+    with monkeypatch.context() as later:
+        later.setattr(directory, "monotonic", lambda: monotonic() + 1000)
+        later.setattr(Adapter, "_run", staticmethod(lambda _command, *, timeout, **_: asked.append(timeout) or 7))
+        later.setattr(Adapter, "session_process", lambda self, *_of: self.runner(["tmux"], timeout=30))
+        assert process() == 7 and 0 < asked[-1] <= directory._PROCESS_S
+    # One that cannot be asked is not known, and what cannot be read at all has seen nothing.
+    monkeypatch.setattr(Adapter, "session_process", Mock(side_effect=InventoryError("made up")))
+    assert process() == 0
+    selected.check.side_effect = ValueError("generation changed")
+    assert connector_changes._sessions(root) == ((), {})
 
 
 def test_stopped_socket_needs_quiet_proof_and_changed_generation_refuses(published):
