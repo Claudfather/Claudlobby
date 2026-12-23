@@ -2683,6 +2683,34 @@ def test_a_switch_changed_while_the_team_is_stopped_is_left_to_the_next_update(t
     assert "SESSION_EXPORT_ENABLED=0" in unit.read_text() and _said(case) is None
 
 
+@pytest.mark.parametrize("change", ["a key saved", "a key removed", "a new file", "a switch",
+                                    pytest.param("a file that cannot be opened", marks=pytest.mark.skipif(
+                                        os.geteuid() == 0, reason="root opens any file"))])
+def test_an_env_file_that_changes_between_the_start_and_the_first_stop_is_no_changed_file(tmp_path, monkeypatch, change):
+    """Any other file the update was prepared from is named there, and `apply` closes the update for it
+    (tests/test_update_changed_file.py). `test_an_approved_update_of_the_older_version...` has an older render."""
+    from claudlobby import git_update as updater
+    case, level = _switched_team(tmp_path, monkeypatch, "SESSION_EXPORT_ENABLED=1")
+    started = updater.apply_or_continue(case.installation, target=case.add_target())["update"]
+    {"a key saved": lambda: level.write_text(level.read_text() + "ANOTHER_KEY=made-up\n"),
+     "a key removed": lambda: level.write_text("export SESSION_EXPORT_ENABLED=1\n"),
+     "a new file": lambda: _env(case.root / "local/web-app/runtime/bots/engineer/.env"),
+     "a switch": lambda: _env(level, "SESSION_EXPORT_ENABLED=0"),
+     "a file that cannot be opened": lambda: level.chmod(0)}[change]()
+    noted = []
+    _after(case, monkeypatch, check_inputs=lambda: noted.append(updater.read_update(case.installation).get("changed_input")))
+    with updater.UpdateStore(case.installation) as store:  # as `continue` looks, and then the job itself
+        updater._application_stage(store, "check-inputs")
+    done = case.run_job()
+    assert noted == [None] and done.get("changed_input") is None
+    assert (done["request_id"], done["phase"], done["health_errors"]) == (started["request_id"], "done", {})
+    assert not (case.root / "state/closed-updates").exists()
+    assert _said(case) == {
+        "a switch": f"SESSION_EXPORT_ENABLED for team web-app was 1 and is now 0 in {level}. This configuration keeps "
+                    "what it was approved with. The next update uses the change.",
+        "a file that cannot be opened": f"{_unopened(level)}."}.get(change)
+
+
 def test_status_names_a_changed_switch_and_its_file_and_nothing_else_of_that_file(tmp_path, monkeypatch):
     case, level = _switched_team(tmp_path, monkeypatch, "TASK_RECHECK_ENABLED=1")
     from claudlobby import git_update as updater

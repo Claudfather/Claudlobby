@@ -16,7 +16,7 @@ import time
 
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
                          _initialization_scope, _check_initialization_intent, _pending, _plain,
-                         added_bot, unconsented_candidate, unfinalized_addition)
+                         added_bot, closing_update, unconsented_candidate, unfinalized_addition)
 from .installation import read_installation
 
 
@@ -62,6 +62,17 @@ def _retire_unconsented_render(store):
     record.pop("candidate_render", None)
     record.pop("render_retirement", None)
     store.save(record)
+
+
+def _retire_closed_update(store):
+    """An update that was closed before it touched anything: its marks on the bots, then its render."""
+    from .update_operation import clear_restarting_marks
+    store._assert_locked()
+    if closing_update(store, store.load()) is None:
+        raise UpdateError("update was not closed; retained")
+    clear_restarting_marks(store)
+    record = store.load()
+    _retire_render(store, record, record["config_fingerprint"], "closed")
 
 
 def _retire_render(store, record, fingerprint, kind):
@@ -349,7 +360,7 @@ def main(argv=None):
         return _switches(argv)
     parser = argparse.ArgumentParser(description="Private updater application stage")
     parser.add_argument("installation")
-    parser.add_argument("stage", choices=["authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "quiesce", "quiet", "publish", "restore"])
+    parser.add_argument("stage", choices=["authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "check-inputs", "quiesce", "quiet", "publish", "restore"])
     parser.add_argument("lock_fd", type=int)
     parser.add_argument("parent_pid", type=int)
     parser.add_argument("request_id")
@@ -387,8 +398,8 @@ def main(argv=None):
             expected_python = Path(record["candidate_python"])
         else:
             # A candidate's retirement runs before its cutover, at `before`.
-            before = (args.stage in {"prepare", "conversion-check", "quiesce", "quiet"}
-                      or args.stage == "retire-render" and record["phase"] == "prepare")
+            before = (args.stage in {"prepare", "conversion-check", "check-inputs", "quiesce", "quiet"}
+                      or args.stage == "retire-render" and record["phase"] in {"prepare", "quiesce"})
             expected = (_head(installation) if args.stage == "authorize" else
                         record["before"] if before else record["target"])
             if source != installation.source or _head(installation) != expected:
@@ -418,6 +429,9 @@ def main(argv=None):
         if args.stage == "retire-render" and record["phase"] == "prepare":
             _retire_unconsented_render(store)
             return 0
+        if args.stage == "retire-render" and record["phase"] == "quiesce":
+            _retire_closed_update(store)
+            return 0
         if args.stage == "retire-render":
             from .update_services import retire_native_parking
             _retire_completed_render(store)
@@ -439,6 +453,8 @@ def main(argv=None):
                 initialize=record.get("initialization_scope") is not None)
         elif args.stage == "conversion-check":
             update_operation.check_conversion_before_retirement(store, Adapter(get_resources(limit=None, installation=installation)))
+        elif args.stage == "check-inputs":
+            update_operation.note_changed_input(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "quiesce":
             update_operation.quiesce_operation(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "quiet":

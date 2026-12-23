@@ -1,6 +1,6 @@
 ### Changed — a key can be saved or removed while an update runs (#3401)
 
-An update no longer lists the `.env` files among what it depends on. A key saved, changed or removed at any moment never makes an update refuse, wait or start over, and neither does a new `.env` file in a folder that is already there. A bot that the update starts reads the newest key.
+An update no longer lists the `.env` files among what it depends on. A key saved, changed or removed at any moment never makes an update refuse, wait or start over, and neither does a new `.env` file in a folder that is already there. So `host update apply` closes an update and starts a new one only when another file changed, such as a team's, and never for a saved key. A bot that the update starts reads the newest key.
 
 Before the approval, an update stops while every bot runs when a `.env` file can't be opened, because no bot could start with it. It names the file, and `claudlobby host update continue` goes on once the file is readable again. After the approval it goes on, and a bot can't start while its file can't be opened: `claudlobby host update status` names the file and the command that brings the bot back.
 

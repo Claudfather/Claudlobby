@@ -332,8 +332,8 @@ def test_status_shows_the_last_update_again_after_a_refused_start(tmp_path, monk
     assert case.update(case.add_target())["phase"] == "done"
     package = case.package(updater._head(case.installation))
     start_team(package, content, plan_team(package, content)["review"])
-    assert not list((case.root / "state").glob("update-before-*"))
     assert case.run_job()["phase"] == "done" and len(_bots(case)) == 6
+    assert not list((case.root / "state").glob("update-before-*"))
 
 
 def test_a_start_that_may_have_begun_never_reads_as_not_started(tmp_path, monkeypatch):
