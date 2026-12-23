@@ -788,6 +788,16 @@ _keepalive_silent_count() {  # <watched: 0|1>
     fi
 }
 
+# _held_by_update <bot>: the last update could not put this bot's service back (#2737).
+# Its service is missing, masked or not loaded until "host update continue" puts it back,
+# so nothing here could help it: the update's own alert and its daily reminder tell a
+# person. The names come from claudlobby/fleet_pulse.py, which reads the update record.
+# With none, or when the record cannot be read, every bot is judged.
+_held_by_update() {
+    case " ${CLAUDLOBBY_UPDATE_HELD_BOTS:-} " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
 # --- Iterate all bots ---
 for bot_dir in "$BOTS_DIR"/*/; do
     [ -d "$bot_dir" ] || continue
@@ -796,6 +806,10 @@ for bot_dir in "$BOTS_DIR"/*/; do
     # An update stopping this bot to bring it back is not an outage: nothing to judge or push.
     if bot_planned_restart "$bot_dir"; then
         echo "fleet-pulse: $bot_id: restarting for an update; back on its own" >&2
+        continue
+    fi
+    if _held_by_update "$bot_id"; then
+        echo "fleet-pulse: $bot_id: the update could not put its service back; see claudlobby host update status" >&2
         continue
     fi
     _current_bot_dir="$bot_dir"
@@ -1759,6 +1773,7 @@ if [ -n "$_ESCALATION_CHAT_ID" ]; then
                 while read -r _bid _btype _latest_ts; do
                     [ "$_btype" = "$_crit_type" ] || continue
                     bot_in_fleet "$_bid" "$declared_bots" || continue
+                    ! _held_by_update "$_bid" || continue
                     _affected_bots="$_affected_bots $_bid"
                     _affected_count=$((_affected_count + 1))
                 done < "$_esc_cache"
@@ -1945,6 +1960,11 @@ _summary_tmp=$(safe_mktemp)
         bot_in_fleet "$_s_bid" "$declared_bots" || continue
         if bot_planned_restart "$_s_bot_dir"; then
             printf "%-12s %-8s %-18s %s\n" "$_s_bid" "restart" "restarting" "restarting for an update; back on its own"
+            continue
+        fi
+        if _held_by_update "$_s_bid"; then
+            printf "%-12s %-8s %-18s %s\n" "$_s_bid" "held" "not back" \
+                "the update could not put its service back; see claudlobby host update status"
             continue
         fi
 
