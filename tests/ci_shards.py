@@ -34,7 +34,9 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+import functools
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -294,16 +296,31 @@ def check(root: Path, lane: str, splits: int, require_passed: list[str]) -> list
     return lines
 
 
+@functools.cache
+def _content_check():
+    path = Path(__file__).resolve().parent.parent / ".github/actions/content-check/content_check.py"
+    spec = importlib.util.spec_from_file_location("content_check", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _publishable(nodeid: str) -> bool:
+    """Whether .test_durations may name this test. The content check, which a pull
+    request must pass, reads a made-up address or token in a test's name as a real
+    one, so its own patterns decide. An @ alone is left out too: the check may read
+    the user@host of a test's URL as an address."""
+    return "@" not in nodeid and not _content_check().layer1(nodeid)
+
+
 def merge_durations(root: Path) -> dict[str, float]:
     """The time of every test the shards ran, from their JUnit reports: its
     setup, call and teardown, as pytest-split counts them. Each shard ran its
     tests in parallel, which pytest-split cannot store times under, and a test
     beside others takes longer than alone, but only the proportions matter.
 
-    A node id holding an @ is left out: the content check, which a pull
-    request must pass, reads a user@host in an added line as an address (a
-    test's URL with user:password@ is one). A test left out still runs, at the
-    average time."""
+    A name the content check would refuse is left out (_publishable). Its test
+    still runs, at the average time."""
     merged, untimed = {}, set()
     for path in sorted(p for p in root.iterdir() if p.is_dir()):
         nodeids = {junit_key(nodeid): nodeid for nodeid in _read(path / "collected.txt").splitlines()}
@@ -320,7 +337,7 @@ def merge_durations(root: Path) -> dict[str, float]:
     return {
         nodeid: max(secs, 0.0001)
         for nodeid, secs in sorted(merged.items())
-        if "@" not in nodeid
+        if _publishable(nodeid)
     }
 
 
