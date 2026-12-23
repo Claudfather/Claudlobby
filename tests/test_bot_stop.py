@@ -13,6 +13,7 @@ import time
 import pytest
 
 from claudlobby import bot_operations, bot_stop, planned_restart, stop_request
+from claudlobby.activation_state import ActivationError
 from tests.conftest import constructed_env
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_bot_operations import _plane_rows, _worker_cli
@@ -137,6 +138,37 @@ def test_a_start_pressed_during_the_look_beats_the_older_stop(worker):
     assert worker.native.actions == [] and worker.request() is None
 
 
+def test_a_start_refused_for_another_reason_still_says_that_the_stop_is_gone(worker, monkeypatch):
+    worker.ask()
+
+    def refused(*_args, **_kwargs):
+        raise ActivationError("mutation requires a managed Git installation")
+    monkeypatch.setattr(bot_operations, "mutation_admission", refused)
+    answer = worker.call("bot", "start", "worker", expected=4)
+    assert answer["data"]["stop_withdrawn"] is True and "is taken back" in answer["error"]["message"]
+    assert worker.request() is None and worker.native.actions == []
+
+
+@pytest.mark.parametrize("alive", [True, False])
+def test_a_start_refused_by_a_newer_stop_does_not_say_that_the_stop_is_gone(worker, monkeypatch, alive):
+    """The older stop is taken back, a newer one lands before the start has the bot."""
+    worker.ask()
+    admit, give_way = bot_operations.mutation_admission, bot_operations._give_way
+
+    def pressed(*args, **kwargs):
+        worker.ask(request_id="newer")
+        return (admit if alive else give_way)(*args, **kwargs)
+    if alive:
+        monkeypatch.setattr(bot_operations, "mutation_admission", pressed)
+    else:
+        worker.call("bot", "stop", "worker", "--now")
+        worker.ask()
+        monkeypatch.setattr(bot_operations, "_give_way", pressed)
+    refused = worker.call("bot", "start", "worker", expected=4)
+    assert "stop_withdrawn" not in refused["data"] and "taken back" not in refused["error"]["message"]
+    assert worker.request().request_id == "newer"
+
+
 def test_a_bot_cannot_hurry_a_stop_that_a_person_asked_for_and_is_told_so(worker, monkeypatch):
     lead = bot_stop._scope(worker.root, "example", "worker").manager
     worker.ask()
@@ -147,12 +179,20 @@ def test_a_bot_cannot_hurry_a_stop_that_a_person_asked_for_and_is_told_so(worker
         monkeypatch.setenv(name, str(value))
     refused = worker.call("bot", "stop", "worker", "--now", expected=4, use_root=False)
     assert "a bot cannot change that; it is not down yet" in refused["error"]["message"]
-    assert refused["data"]["state"] == "stopping" and worker.native.actions == []
+    assert (refused["data"]["state"], refused["data"]["waits_for"]) == ("stopping", "step") and worker.native.actions == []
+    assert refused["error"]["retryable"] is False and "--cancel" not in refused["error"]["hint"]
+    old = time.time() - 700
+    os.utime(worker.dir / "data/.observed", (old, old))
     with bot_operations._operation_lock(worker.root):
         refused = worker.call("bot", "stop", "worker", "--now", expected=4, use_root=False)
-    assert "a bot cannot change that" in refused["error"]["message"]
+    assert "a bot cannot change that" in refused["error"]["message"] and refused["data"]["nobody_looks"] is True
+    assert "Tell a person" in refused["error"]["hint"]
     assert worker.call("bot", "stop", "worker", use_root=False)["data"]["stopping_fixed"] is True
     assert (worker.request().mode, worker.request().by) == ("after_step", "operator")
+    worker.ask(mode="now")  # now the person wants it at once: the bot is told the same, and cannot take it back
+    with bot_operations._operation_lock(worker.root):
+        hint = worker.call("bot", "stop", "worker", "--now", expected=4, use_root=False)["error"]["hint"]
+    assert "a bot cannot take it back" in hint and "--cancel" not in hint
 
 
 def test_a_begun_stop_is_never_offered_a_cancel(worker):
@@ -370,7 +410,7 @@ def test_status_shows_a_waiting_stop_in_the_same_words(worker, capsys):
     assert "stopping as soon as it can" in now and "--now" not in now
     stop_request.begin(worker.root, LABEL, request_id=worker.request().request_id, mode="now")
     cut = format_bot_detail(BotStatus(name="worker", stopping=worker.request()))
-    assert "the last try was cut short" in cut and "bot start worker" in cut and "--cancel" not in cut
+    assert "being stopped now" in cut and "bot start worker" in cut and "--cancel" not in cut
 
 
 @pytest.mark.parametrize("flag, left", [("--cancel", []), ("--now", ["stop"])])

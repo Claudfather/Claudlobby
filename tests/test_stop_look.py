@@ -122,7 +122,7 @@ def test_a_turn_that_only_just_ended_is_given_its_moment(look):
 def test_a_background_command_is_named_by_its_program_and_never_by_its_arguments(look):
     (look.dir / "args").write_text(
         "  100     1 bash start-bot.sh\n  101   100 claude --resume x\n"
-        "  102   101 /bin/zsh -c source /home/a/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'npm run dev'\n"
+        "  102   101 /bin/zsh -c source /home/x/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'npm run dev'\n"
         "  103   102 npm run dev --token hunter2\n  104   103 node server.js\n  105   101 node mcp.js\n")
     comm = "  100 bash\n  101 claude\n  102 /bin/zsh\n  103 npm run dev --token hunter2\n  104 node\n  105 node\n"
     (look.dir / "comm").write_text(comm)

@@ -33,9 +33,18 @@ from .stop_request import AFTER_STEP, NOW, StopRequest, StopRequestDenied, StopR
 
 
 class StopPending(BotLifecycleError):
-    """`--now` could not be carried out this moment; it is on record and comes next."""
+    """`--now` did not stop the bot this moment; a stop is on record and comes next."""
     nobody_looks = False
     begun = False
+    #: a person asked for it and a bot reads this: the bot can neither take it back ...
+    fixed = False
+    #: ... nor hurry one that lets the step end
+    held = False
+    waits_on: str | None = None
+
+    @property
+    def waits_for(self):
+        return self.skip_reason
 
 
 @dataclass(frozen=True)
@@ -85,23 +94,33 @@ def stop_bot(*, root: Path, fleet: str | None, bot: str, now: bool = False,
                                    mode=NOW if now else AFTER_STEP, by=scope.by, reason=reason)
     except StopRequestError as exc:
         raise _refused(exc) from exc
-    # A person's stop that waits for the step stays that, whatever a bot asks.
-    held = BotLifecycleError(f"a person asked for {bot} to finish its step first, and a bot cannot change "
-                             "that; it is not down yet", skip_reason="stopping") if now and request.mode != NOW else None
     try:
         result = _try(scope, request)
-        if held is not None and result.state == "stopping":
-            raise held
+        if now and result.state == "stopping":
+            raise _held(scope, request, result.waits_for, result.waits_on)
         return result
     except StopPending as exc:
         _put_off(scope, request, exc)
         if now:
-            raise held or exc
-        return _stopping(scope, request, waits_for=exc.skip_reason)
+            raise exc if exc.held or request.mode == NOW or request.begun else _held(scope, request, exc.waits_for)
+        return _stopping(scope, request, waits_for=exc.waits_for)
     except BaseException:
         if request.request_id == mine:  # nothing stopped: see _try, which keeps one that began
             stop_request.withdraw(scope.root, scope.label, asked=request)
         raise
+
+
+def _held(scope: _Scope, request: StopRequest, waits_for: str | None, waits_on: str | None = None) -> StopPending:
+    """A person's stop that waits for the step stays that, whatever a bot asks."""
+    held = StopPending(f"a person asked for {scope.bot} to finish its step first, and a bot cannot change that; "
+                       "it is not down yet", skip_reason=waits_for)
+    held.held = held.fixed = True
+    held.waits_on, held.nobody_looks = waits_on, stop_request.nobody_looks(scope.bot_dir)
+    return held
+
+
+def _fixed(scope: _Scope, request: StopRequest) -> bool:
+    return scope.by != "operator" and request.by == "operator"
 
 
 def carry_out(*, root: Path, fleet: str | None, bot: str) -> BotLifecycleResult | StopCancelResult:
@@ -117,7 +136,7 @@ def carry_out(*, root: Path, fleet: str | None, bot: str) -> BotLifecycleResult 
         return _try(scope, request)
     except StopPending as exc:
         _put_off(scope, request, exc)
-        return _stopping(scope, request, waits_for=exc.skip_reason)
+        return _stopping(scope, request, waits_for=exc.waits_for)
     except StopRequestError as exc:
         raise _refused(exc) from exc
 
@@ -163,9 +182,12 @@ def _try(scope: _Scope, request: StopRequest) -> BotLifecycleResult:
 
 def _put_off(scope: _Scope, request: StopRequest, exc: StopPending) -> None:
     """Note what the stop waits for, so a page can tell a long wait from a forgotten stop."""
+    if exc.held:
+        return  # its own look has noted it
     exc.nobody_looks, exc.begun = stop_request.nobody_looks(scope.bot_dir), request.begun
+    exc.fixed = _fixed(scope, request)
     try:
-        stop_request.looked(scope.root, scope.label, request_id=request.request_id, waits_for=exc.skip_reason)
+        stop_request.looked(scope.root, scope.label, request_id=request.request_id, waits_for=exc.waits_for)
     except (OSError, StopRequestError):
         pass  # the stop itself is on record
 
@@ -176,5 +198,5 @@ def _stopping(scope, request, *, waits_for=None, result=None) -> BotLifecycleRes
                                     "not_checked", waits_for=waits_for)
     return replace(result, stopping_since=stop_request.iso(request.requested_ns), stopping_by=request.by,
                    stopping_now=request.mode == NOW or None, stopping_begun=request.begun or None,
-                   stopping_fixed=(scope.by != "operator" and request.by == "operator") or None,
+                   stopping_fixed=_fixed(scope, request) or None,
                    nobody_looks=stop_request.nobody_looks(scope.bot_dir) or None)

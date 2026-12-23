@@ -6,7 +6,7 @@ runtime, proves native effects, and preserves stopped or disabled intent.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 import time
 
@@ -27,8 +27,10 @@ class FleetLifecycleError(RuntimeError):
     def __init__(self, reason: str, *, completed=(), bot: str | None = None,
                  effect_attempted: bool = False, unavailable: bool = False,
                  release_id: str | None = None, source_revision: str | None = None,
-                 config_fingerprint: str | None = None):
+                 config_fingerprint: str | None = None, stops_withdrawn=()):
         self.completed = tuple(completed)
+        #: bots this start took a waiting stop back from, and then never got to
+        self.stops_withdrawn = tuple(stops_withdrawn)
         self.bot = bot
         self.effect_attempted = effect_attempted
         self.unavailable = unavailable
@@ -106,12 +108,13 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
         raise FleetLifecycleError("manager-origin fleet lifecycle requires --workers; "
                                   "run the full sweep from an operator process",
                                   release_id=_release_id(selected), **runtime_provenance(selected))
-    completed = []
+    completed, taken = [], set()
     if action == "start":
         # All of them first: a busy lock can end the sweep at one bot, while the every-minute
         # job is about to carry out another's older stop.
         for bot in _targets(destination, workers_only=workers_only):
-            _start_ahead_of_stop(destination.paths.root, destination.fleet.name, bot, asked_ns)
+            if _start_ahead_of_stop(destination.paths.root, destination.fleet.name, bot, asked_ns):
+                taken.add(bot)
     for bot in _targets(destination, workers_only=workers_only):
         try:
             result = set_bot_running(root=destination.paths.root, fleet=destination.fleet.name,
@@ -124,21 +127,25 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
                 # Like the native rolling/weekly restart doors, a deliberately
                 # stopped or disabled bot stays untouched; continue past it. So does one
                 # that is stopping, for a start too: its stop came later, or is a person's.
+                taken.discard(bot)
                 completed.append(BotLifecycleResult(
                     destination.fleet.name, bot, exc.release_id or _release_id(selected),
                     exc.target or "", "skipped", False, "not_checked", reason=exc.skip_reason,
                     **runtime_provenance(selected)))
                 continue
+            if exc.stop_withdrawn:
+                taken.add(bot)
             raise FleetLifecycleError("fleet lifecycle stopped at an unverified bot",
-                                      completed=completed, bot=bot,
+                                      completed=completed, bot=bot, stops_withdrawn=sorted(taken),
                                       effect_attempted=exc.effect_attempted,
                                       unavailable=exc.unavailable,
                                       release_id=exc.release_id or _release_id(selected), **runtime_provenance(selected)) from exc
         except Exception as exc:
             raise FleetLifecycleError("fleet lifecycle stopped at unavailable bot evidence",
-                                      completed=completed, bot=bot, unavailable=True,
+                                      completed=completed, bot=bot, unavailable=True, stops_withdrawn=sorted(taken),
                                       release_id=_release_id(selected), **runtime_provenance(selected)) from exc
-        completed.append(result)
+        completed.append(replace(result, stop_withdrawn=True) if bot in taken else result)
+        taken.discard(bot)
     return FleetLifecycleResult(destination.fleet.name, _release_id(selected), action,
                                 workers_only, tuple(completed), **runtime_provenance(selected))
 

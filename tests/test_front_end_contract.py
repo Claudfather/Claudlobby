@@ -393,6 +393,12 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         ask(read, "a-team-in-the-middle-of-a-step", "presence" + here)
         label, asked = "com.example.sample.engineer", (NOW - 240) * 10**9
         (busy / "state").mkdir(exist_ok=True)
+        # Its turn is over and a command it started runs on: a turn still open would come first.
+        (marks / "engineer/data/.turn-open").unlink()
+        over = marks / "engineer/data/.turn-ended"
+        over.touch()
+        os.utime(over, (NOW - 60, NOW - 60))
+        panes[:] = [{**pane, "lines": "> ", "no_turn": True} if pane["bot"] == "engineer" else pane for pane in PANES]
         stop_request.ask(busy, label, request_id="1", fleet=FLEET, bot="engineer", mode="after_step",
                          by="operator", now_ns=asked)
         stop_request.looked(busy, label, request_id="1", waits_for="background_command", waits_on="npm",
@@ -401,7 +407,8 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
         stop_request.request_path(busy, label).write_text("{")
         ask(read, "a-bot-whose-stop-cannot-be-read", "presence" + here)
         stop_request.cancel(busy, label, by="operator")
-        (marks / "engineer/data/.turn-open").unlink()
+        over.unlink()
+        panes[:] = PANES
         refused = marks / "engineer/data/.signed-out"
         refused.write_text(f"{NOW - 1200}\n")
         ask(read, "a-bot-signed-out-of-claude", "presence" + here)

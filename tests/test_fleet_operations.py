@@ -133,13 +133,32 @@ def test_a_fleet_start_gives_way_to_a_stop_pressed_while_it_runs(tmp_path, monke
         return BotLifecycleResult("example", kwargs["bot"], None, "unit", "running", True, "bridge_ready")
     monkeypatch.setattr(fleet, "set_bot_running", start)
     first = []
-    monkeypatch.setattr(fleet, "_start_ahead_of_stop", lambda _root, _fleet, bot, at: first.append((bot, at, len(asked))))
+
+    def ahead(_root, _fleet, bot, at):
+        first.append((bot, at, len(asked)))
+        return bot != "manager"  # both workers were stopping
+    monkeypatch.setattr(fleet, "_start_ahead_of_stop", ahead)
     done = fleet.set_fleet_running(root=tmp_path, fleet="example", action="start")
     # Every older stop is taken back before the first bot is started.
     assert first == [(bot, asked[0], 0) for bot in ("worker-a", "worker-b", "manager")]
     assert [(row.bot, row.state) for row in done.completed] == [
         ("worker-a", "running"), ("worker-b", "skipped"), ("manager", "running")]
     assert len(set(asked)) == 1  # one press, one time, whichever bot it has got to
+    # A newer stop stands for worker-b; only worker-a keeps running because of this start.
+    assert [row.stop_withdrawn for row in done.completed] == [True, None, None]
+
+
+def test_a_fleet_start_that_ends_early_names_the_bots_it_took_a_stop_back_from(tmp_path, monkeypatch):
+    destination, origin, selected = _scope(tmp_path)
+    monkeypatch.setattr(fleet, "_scope", lambda *_a, **_k: (destination, origin, selected))
+    monkeypatch.setattr(fleet, "_start_ahead_of_stop", lambda _root, _fleet, bot, _at: bot != "manager")
+
+    def busy(**_kwargs):
+        raise BotLifecycleError("another command runs", busy=True)
+    monkeypatch.setattr(fleet, "set_bot_running", busy)
+    with pytest.raises(fleet.FleetLifecycleError) as failed:
+        fleet.set_fleet_running(root=tmp_path, fleet="example", action="start")
+    assert failed.value.bot == "worker-a" and failed.value.stops_withdrawn == ("worker-a", "worker-b")
 
 
 def test_generated_worker_cannot_mutate_selected_fleet(tmp_path, monkeypatch):

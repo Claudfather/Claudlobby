@@ -227,7 +227,7 @@ class BotLifecycleResult:
     stopping_since: str | None = None
     stopping_by: str | None = None
     stopping_now: bool | None = None  # asked for with --now
-    stopping_begun: bool | None = None  # past taking back: an earlier try was cut short
+    stopping_begun: bool | None = None  # past taking back: under way, or cut short
     stopping_fixed: bool | None = None  # a person's, and a bot asks: it cannot change it
     nobody_looks: bool | None = None
     # A start that took back a stop still waiting: the bot keeps running.
@@ -1462,11 +1462,11 @@ def _start_ahead_of_stop(root: Path, fleet: str | None, bot: str, asked_ns: int)
 
 @contextmanager
 def _saying_the_stop_is_gone(gone):
-    """A start refused after it took a stop back has to say so: nothing stops the bot now."""
+    """A start refused after it took a stop back has to say so, unless a newer stop is why."""
     try:
         yield
-    except BotLifecycleError as exc:
-        exc.stop_withdrawn = gone()
+    except Exception as exc:
+        exc.stop_withdrawn = gone() and getattr(exc, "skip_reason", None) != "stopping"
         raise
 
 

@@ -92,8 +92,9 @@ stop is waiting. Use it when the bot must be down before your next command, and
 go on only when `data.state` is `stopped`: while another command or an update
 runs it is refused as a `conflict`, and the stop comes right after that.
 `--cancel` takes back a stop that is still waiting, and so does `start`. A stop
-that a person asked for is theirs: none of the three changes it. Type both flags after the bot's name, as
-above: the manager's permissions do not cover them in front of the name.
+that a person asked for is theirs: none of the three changes it, and `--now` is
+then refused as a `conflict` that says so. Type both flags after the bot's name,
+as above: the manager's permissions do not cover them in front of the name.
 
 `stop` also records the stop, with an optional `--reason`, so fleet-pulse raises
 no alert for the bot and shows it as stopped; `start` removes that record.

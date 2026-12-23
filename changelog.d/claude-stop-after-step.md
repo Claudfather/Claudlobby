@@ -16,7 +16,8 @@ conversation is being compacted, or its screen can't be read. There is no time l
   every-minute job has stopped looking at the bot. They say so too when that stop can't be read.
 - `presence` carries `stopping` (`waiting` or `unreadable`), `stopping_since`, `stopping_by`, `stopping_waits_for`,
   `stopping_waits_on` and `stopping_looked_at`.
-- A lead may take back a stop that a bot asked for, and never one that a person asked for.
+- A lead may take back a stop that a bot asked for, and never one that a person asked for. Its `--now` doesn't hurry a
+  person's plain stop either: that is refused, and says why.
 
 While an update replaces Claudlobby itself every command is refused, as before; a stop pressed then is not recorded.
 A step cancelled by hand in the bot's own window still counts as running, so stop that bot with `--now`.

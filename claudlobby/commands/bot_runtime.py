@@ -1,6 +1,6 @@
 """Public selected-release bot start, persistent stop and intentional restart."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 from ..command_result import CommandFailure, CommandOutput
@@ -8,6 +8,9 @@ from ..command_result import CommandFailure, CommandOutput
 
 def lifecycle_notes(result) -> tuple[str, ...]:
     """What a stop or a start owes its caller when its record did not land (#2243)."""
+    if result.stop_withdrawn:
+        return (f"The stop that was waiting is taken back; {result.bot} keeps running.",
+                *lifecycle_notes(replace(result, stop_withdrawn=None)))
     if result.stop_record_kept:
         return ("The start could not remove this bot's stop record (data/.stopped in its "
                 "directory); until it is removed, a loss of the bot's unit reads as a "
@@ -151,12 +154,24 @@ def own_compaction_lines(result) -> tuple[str, ...]:
 
 
 def dispatch(args) -> CommandOutput:
+    try:
+        return _dispatch(args)
+    except CommandFailure as failure:
+        # Whichever refusal it is: the start had already taken a waiting stop back.
+        if getattr(failure.__cause__, "stop_withdrawn", False):
+            failure.data["stop_withdrawn"] = True
+            failure.error = replace(failure.error, message=f"{failure.error.message}; the stop that was "
+                                    "waiting is taken back")
+        raise
+
+
+def _dispatch(args) -> CommandOutput:
     from ..activation_state import ActivationError
     from ..bot_operations import (BotLifecycleError, HandoffDirectoryRefused, HandoffRequestRefused,
                                   SessionStillExiting, check_handoff, control_bot, handoff_bot,
                                   set_bot_running)
     from ..bot_stop import StopCancelResult, StopPending, cancel_stop, carry_out, stop_bot
-    from ..stop_request import NOBODY_LOOKS
+    from ..stop_request import NOBODY_LOOKS, keep_hint
     from ..compact_request import CompactRequestResult
     from ..config_plan import PlanError
     from ..context import resolve_paths
@@ -209,23 +224,23 @@ def dispatch(args) -> CommandOutput:
     except BotLifecycleError as exc:
         if exc.source_revision is not None:
             data.update(source_revision=exc.source_revision, config_fingerprint=exc.config_fingerprint)
-        taken = ""
-        if exc.stop_withdrawn:
-            data["stop_withdrawn"] = True
-            taken = f"; the stop that was waiting is taken back, so {args.bot_id} is no longer stopping"
         if action == "stop" and exc.skip_reason == "stopping":
             data["state"] = "stopping"
         if isinstance(exc, StopPending):
-            data.update(state="stopping", waits_for=exc.skip_reason)
-            todo = "nothing more is needed"
+            data.update(state="stopping", waits_for=exc.waits_for)
+            if exc.waits_on:
+                data["waits_on"] = exc.waits_on
+            todo = "wait for it, or ask a person" if exc.held else "nothing more is needed"
             if exc.nobody_looks:
                 data["nobody_looks"] = True
-                todo = f"{NOBODY_LOOKS} Run bot stop {args.bot_id} --now again when that is over"
-            raise CommandFailure("conflict", str(exc), data=data, retryable=True,
-                                 hint=f"{todo}; to keep it running, run bot " + (
-                                     f"start {args.bot_id}" if exc.begun else f"stop {args.bot_id} --cancel")) from exc
+                todo = f"{NOBODY_LOOKS} " + ("Tell a person" if exc.held else
+                                             f"Run bot stop {args.bot_id} --now again when that is over")
+            keep = ("a person asked for this stop, so a bot cannot take it back" if exc.fixed
+                    else keep_hint(args.bot_id, begun=exc.begun))
+            raise CommandFailure("conflict", str(exc), data=data, retryable=not exc.held,
+                                 hint=f"{todo}; {keep}") from exc
         if exc.busy:
-            raise CommandFailure("conflict", str(exc) + taken, data=data, retryable=True,
+            raise CommandFailure("conflict", str(exc), data=data, retryable=True,
                                  hint="retry after the running bot lifecycle operation finishes") from exc
         if isinstance(exc, SessionStillExiting):
             flags = ((f"--ceiling {ceiling}",) if ceiling is not None else ()) + (
@@ -264,7 +279,7 @@ def dispatch(args) -> CommandOutput:
                     hint = (f"the handoff can still land: read claudlobby --json bot handoff {args.bot_id} "
                             "--check until it reads saved; do not automatically resend the handoff")
             else:
-                message = "bot lifecycle effect is unverified; inspect native state" + taken
+                message = "bot lifecycle effect is unverified; inspect native state"
                 hint = "inspect the exact bot's native unit and private session before retrying"
             raise CommandFailure("unavailable", message, data=data, release_id=exc.release_id,
                                  hint=hint) from exc
@@ -287,8 +302,8 @@ def dispatch(args) -> CommandOutput:
             hint = (f"inspect the exact bot's native unit and private session; the way out is "
                     f"bot stop {args.bot_id} --now, then bot start {args.bot_id} --fresh" if fresh
                     else "inspect the exact private session; use bot restart for an intentional bounce")
-            raise CommandFailure("unavailable", message + taken, data=data, hint=hint) from exc
-        raise CommandFailure("conflict", str(exc) + taken, data=data) from exc
+            raise CommandFailure("unavailable", message, data=data, hint=hint) from exc
+        raise CommandFailure("conflict", str(exc), data=data) from exc
     except InvalidPathSelector as exc:
         raise CommandFailure("invalid_argument", "invalid bot root or fleet selector", data=data) from exc
     except ReleaseError as exc:
@@ -355,6 +370,4 @@ def dispatch(args) -> CommandOutput:
     else:
         lines = (f"{result.fleet}/{result.bot}: supervised running; "
                  f"readiness={result.readiness}.",)
-    if result.stop_withdrawn:
-        lines += (f"The stop that was waiting is taken back; {result.bot} keeps running.",)
     return CommandOutput(data, release_id=result.release_id, lines=lines + lifecycle_notes(result))
