@@ -30,7 +30,9 @@ challenge, never from an unverified token. After pure assertion verification,
 `stage(attestation, principal)` freezes the exact metadata, including assertion
 identity and expiry. A dataclass constructor is not authentication: this internal
 door must receive verified evidence, not browser-supplied JSON. No JWT is stored;
-the nonce is stored only as a digest. At most 32 pending challenges are retained.
+the nonce is stored only as a digest. At most 32 pending challenges are retained:
+when all are taken, a new one replaces the oldest, and one waiting for the local
+confirmation goes last.
 
 Confirmation accepts the code with hidden terminal input, displays the exact
 host, native principal, owner revision, issuer, stable application user UUID,

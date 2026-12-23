@@ -179,7 +179,8 @@ class OwnerStdio:
     def start(self, *, computer=False):
         """``computer``: the computer run's start, which also carries ``update_record``:
         null, or the request id and target of the update record the client read; and at
-        most one intent: the link intent, ``link_claude``, which is only ever ``true``, or
+        most one intent: the link intent, ``link_claude``, which is ``true``, or ``"replace"``
+        when the person asked for a new sign-in in place of the saved one, or
         the answer intent, ``answer``: ``{"permission_id", "decision"}``, one request's answer;
         or the team intent, ``start_team``: ``{"goal": ...}`` (1 to 2000 code points, well
         formed, no NUL) to start a team, or ``{}``, which starts a team with no goal or
@@ -210,7 +211,7 @@ class OwnerStdio:
         if computer:
             known = value["update_record"]
             intents = {"link_claude", "start_team", "answer", "project"} & value.keys()
-            if (value["finish_setup"] is not None or value.get("link_claude", True) is not True
+            if (value["finish_setup"] is not None or not (value.get("link_claude", True) is True or value["link_claude"] == "replace")
                     or len(intents) > 1
                     or "start_team" in value and not _team_intent(value["start_team"])
                     or "answer" in value and not _answer_intent(value["answer"])
@@ -470,7 +471,8 @@ def dispatch(args):
             if computer:
                 configured.update_record = request["update_record"]
                 configured.intent_first = request["binding_sha256"] is None
-                configured.link_claude = request.get("link_claude") is True
+                configured.link_claude = "link_claude" in request
+                configured.replace_claude = request.get("link_claude") == "replace"
                 configured.start_team = request.get("start_team")
                 configured.answer = request.get("answer")
                 configured.project = request.get("project")

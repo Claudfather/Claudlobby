@@ -208,7 +208,7 @@ four belong to the older guided setup, and new screens start a team with a team 
 
 **Signing in:** make an `attempt_id` for each try. `signin-begin` with the same one only looks at that try. While
 `retryable` is true, a new one starts another. When `state` is `waiting`, `url` is the page to open and
-`expires_at` is the last moment a code is taken; the 20 seconds the computer needs are already off it. The code is
+`expires_at` is the last moment a code is taken; the time the computer needs is already off it (20 seconds, and 60 more when a new sign-in replaces a saved one, to try it first). The code is
 everything Claude shows: a part, `#`, and then the `state` that is in `url`.
 
 **How they say no:** 403 `denied` for everything from a missing session to a misspelled field, 404 for an
@@ -336,7 +336,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `provider.state`, `provider.link` | `linked`, `not_linked`; `available`, `not_here` |
 | `provider.signin.phase` | `approved` (no try yet, and `state` is null), `waiting`, `ended`; there is no `signin` without a link approval |
 | a sign-in's `state` | `starting`, `waiting`, `connected`, `cancelled`, *`needs_attention`*, *`unknown`* |
-| a sign-in's `reason` | null, `effect_uncertain`, *`timeout`*, *`interrupted`*, *`service_stopped`*, *`provider_failed`*, *`child_quiet_unproven`*, *`credential_already_present`*, *`storage_uncertain`*, and more for a computer that isn't as it should be: word those by `state` |
+| a sign-in's `reason` | null, `effect_uncertain`, *`timeout`*, *`interrupted`*, *`service_stopped`*, *`provider_failed`*, *`child_quiet_unproven`*, *`credential_already_present`*, *`environment_link`* (`.env` is a link, or one file under two names: make it a file of its own), *`environment_changed`* (it changed while the sign-in was being saved, and nothing was saved), *`environment_busy`* (another program on the computer held it until the sign-in's time was up, and nothing was saved), *`environment_format`* (it holds a line that can't be read), and more for a computer that isn't as it should be: word those by `state` |
 | `team.state` in `setup/state` | `none`, `launch_unfinished` (a team is being set up, or that stopped before its end or can't be read), *`approved`* (the older guided setup only). A project change doesn't alter it. |
 | `team.state` in `setup/team` | `not_started`; `team` is null once a team is being started, or an older guided setup has a plan |
 | `team.start.state` | `none`, `planning`, `planned`, `launching`, `goal_unsent`, `unfinished`, `running`, `failed`, `unknown` (it can't be read) |

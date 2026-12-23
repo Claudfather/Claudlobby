@@ -1309,9 +1309,12 @@ def _read(fd: int) -> dict:
 
 
 def _write(fd: int, rec: dict, sync: bool = True) -> None:
+    """Write over the old record, with spaces over what is longer of it, then cut
+    those. The file is never empty in between: the keeper of a runner killed there
+    still finds the record it must close (#2845)."""
     data = (json.dumps(rec, sort_keys=True) + "\n").encode()
-    os.ftruncate(fd, 0)
-    os.pwrite(fd, data, 0)
+    os.pwrite(fd, data.ljust(os.fstat(fd).st_size), 0)
+    os.ftruncate(fd, len(data))
     if sync:
         os.fsync(fd)
 

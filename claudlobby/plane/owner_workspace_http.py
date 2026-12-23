@@ -223,11 +223,7 @@ class WorkspaceBootstrapHTTP:
             self._cancel_operation(operation)
             await asyncio.gather(operation, return_exceptions=True)
             return {"state": "unavailable"}, 503
-        except AccessDenied as exc:
-            if exc.code == "too_many_workspace_requests":
-                return {"state": "unavailable"}, 503
-            return {"state": "denied"}, 403
-        except AssertionRefused:
+        except (AccessDenied, AssertionRefused):
             return {"state": "denied"}, 403
         except InvalidRequest:
             return {"state": "invalid_request"}, 400

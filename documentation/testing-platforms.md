@@ -57,7 +57,7 @@ review and no status checks; enforcement of these three names is pending
 operator approval. On a pull request `pytest` is skipped (it runs on
 main), and each `supported` name is a gate job over its platform's shards: a
 rule that requires a check names the gate, never a shard. When the macOS
-lane skips, its gate appears under `matrix.macos-ci-not-selected`. A required check
+lane skips, or its run is cancelled before the shards finish, its gate appears under `matrix.macos-ci-not-selected`. A required check
 reads a skipped job as met, and a run creates its gate job only once its
 shards have finished: a skipped result under the gate's own name would stand
 on the commit for the whole macOS run after a draft is marked ready. Under

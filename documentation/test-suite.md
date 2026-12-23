@@ -128,8 +128,8 @@ run of the whole suite in one process, so a test that fails only after another o
 
 Open a PR as a draft while you iterate and mark it ready when its Linux lanes are green. Marking
 it ready starts a fresh run that checks whether macOS is needed. An unlabeled draft skips its
-macOS shards and harness. Whenever the macOS lane skips, its gate is shown as
-`matrix.macos-ci-not-selected`. The check name `supported (macos-latest, py3.11)` is reserved
+macOS shards and harness. Whenever the macOS lane skips, or its run is cancelled before
+the shards finish, its gate is shown as `matrix.macos-ci-not-selected`. The check name `supported (macos-latest, py3.11)` is reserved
 for the gate that evaluates the shards. See [supported-platform testing](testing-platforms.md)
 for how the check name interacts with branch rules.
 
@@ -138,7 +138,8 @@ docs-only PR or on a long-lived draft that other PRs merge into. A fresh workflo
 a push, picks up label changes. Re-running an older run uses its original draft flag and labels
 and can cancel a newer run in the same concurrency group. Merging or closing a PR cancels
 what is left of its run (`stop-tests-on-close.yml`), which frees its macOS slots. GitHub starts no such
-workflow for a PR with a merge conflict, so cancel that run by hand when you close one. A full run needs three of the account's
+workflow for a PR with a merge conflict, so cancel that run by hand when you close one. When a run is
+cancelled, summary checks that had not finished read `cancelled`, not passed or failed. A full run needs three of the account's
 five slots (two shards and `harness-macos`). When macOS ran on every PR push, the median runner wait was 19 minutes across 14 runs
 (2026-11-21).
 

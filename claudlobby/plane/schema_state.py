@@ -1,7 +1,7 @@
 """Read-only schema admission for ordinary plane readers and writers.
 
-Only explicit migration apply may run the migration runner, including initial
-database creation. Admission checks the SQL version; release/pending-format
+Ordinary doors never run the migration runner; the first managed set-up runs it
+to create a database. Admission checks the SQL version; release/pending-format
 compatibility and writer quiescence belong to the activation manifest owner.
 """
 
@@ -15,7 +15,7 @@ from .migrations import DowngradeError, SCHEMA_USER_VERSION
 
 
 class PendingMigrationError(RuntimeError):
-    """The database is absent or older than this release; apply is required."""
+    """The database is absent or older than this release."""
 
 
 def require_current_schema(conn: sqlite3.Connection) -> int:
