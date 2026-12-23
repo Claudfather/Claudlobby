@@ -1,6 +1,6 @@
-### Fixed
+### Fixed — two tests no longer leave a process running for ever
 
-- A test of a bot start's lock no longer leaves a Python process running for ever. It
-  released its child and ended without waiting, so its folder could be gone before the
-  child looked for the release. The child now also ends when its folder is gone, or after
-  two minutes.
+One tests the lock a bot's start holds, the other a killed holder of the heavy slot.
+Each released a process it had started and ended without waiting for it. When the test's
+folder was deleted before that process looked again, it waited for ever. Both now also
+end when their folder is gone, and at the latest two minutes after they started.

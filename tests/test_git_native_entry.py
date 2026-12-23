@@ -456,7 +456,7 @@ native_admission start-bot
 "$_NATIVE_ADMISSION_PYTHON" -I -B -c 'import os,pathlib,sys,time
 os.fstat(9)
 root=pathlib.Path(sys.argv[1]); part=root/"child.part"; part.write_text(str(os.getpid())); part.rename(root/"child")
-# Nobody waits for this child: it also ends when its folder is gone, or two minutes after a run that was killed.
+# Nobody waits for this child: it also ends without its folder, or after two minutes.
 until=time.monotonic()+120
 while root.exists() and not (root/"finish-child").exists() and time.monotonic()<until: time.sleep(.01)
 ' "$CLAUDLOBBY_ROOT" >/dev/null 2>&1 &
