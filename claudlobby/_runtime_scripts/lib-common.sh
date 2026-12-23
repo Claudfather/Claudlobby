@@ -1430,7 +1430,8 @@ bot_token_state() {
 # _lines <text> <regex>: how many lines match. -1 when that could not be asked.
 _lines() {
     local count
-    count="$(printf '%s\n' "$1" | LC_ALL=C grep -cE "$2")" || true
+    # Inside, as install_error_trap says: a count of 0 is no error.
+    count="$(printf '%s\n' "$1" | LC_ALL=C grep -cE "$2" || true)"
     printf '%s' "${count:--1}"
 }
 
@@ -1443,17 +1444,25 @@ _bot_token_places_read() (
     [ -r "$1/bot.conf" ] || exit 1
     _bot_session_env "$1" || exit 1
     channel="$TELEGRAM_STATE_DIR"
-    [ -n "$channel" ] || exit 1 # the plugin then reads a folder of its own choice
-    names=TELEGRAM_BOT_TOKEN\|TELEGRAM_STATE_DIR\|TELEGRAM_TOKEN_ENV_NAME
-    named="" assigned=1
+    conf="$(cat "$1/bot.conf")"
+    begin="(^|[^A-Za-z0-9_])"
+    # Unless bot.conf names the folder, the plugin may read one of its own choice.
+    [ -n "$channel" ] && [ "$(_lines "$conf" "${begin}TELEGRAM_STATE_DIR=")" -gt 0 ] || exit 1
+    names="(TELEGRAM_(BOT_TOKEN|STATE_DIR|TOKEN_ENV_NAME))"
+    named="" assigned=1 given=""
     if _bot_named_token && [ -n "$TELEGRAM_TOKEN_ENV_NAME" ]; then
         named="$TELEGRAM_TOKEN_ENV_NAME"
         names="$names|$named"
+        given="^[[:space:]]*(export[[:space:]]+)?$named="
     fi
     if [ -n "$_token" ]; then
-        assigned="$(_lines "$(cat "$1/bot.conf")" "(^|[^A-Za-z0-9_])$named=")"
-    elif [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$_token_handed_down" ]; then
-        exit 1 # whether the session has it hangs on who started tmux
+        assigned="$(_lines "$conf" "$begin$named=")"
+    elif [ -n "$TELEGRAM_BOT_TOKEN" ]; then
+        # Whether the session has it hangs on who started tmux.
+        [ -z "$_token_handed_down" ] || exit 1
+        # So it does for one that no file exports; bot.conf exports all it sets.
+        assigned="$(_lines "$conf" "${begin}TELEGRAM_BOT_TOKEN=")"
+        given="^[[:space:]]*export[[:space:]]+TELEGRAM_BOT_TOKEN="
     fi
     set="^[[:space:]]*(export[[:space:]]+)?"
     word="('[^']*'|\"[^\"\`\\]*\"|[^][:space:]'\"\`;|&<>()\\])*"
@@ -1461,7 +1470,7 @@ _bot_token_places_read() (
     runs='\$[([]|\$\{[A-Za-z0-9_]*[^A-Za-z0-9_}]' # also ${A:=b} and ${A:?b}
     where="$set(HOME|BOT_DIR|FLEET_NAME|FLEET_ROOT|CLAUDLOBBY_ROOT)=" # moves a tier
     mention="^[[:space:]]*(($names)|[^#[:space:]](.*[^A-Za-z0-9_])?($names))([^A-Za-z0-9_]|\$)"
-    plain="$set($names)=('[^']*'|\"[^\"\`\$\\]*\"|[A-Za-z0-9_:/.,@%+=-]*)\$"
+    plain="$set($names)=('[^';|]*'|\"[^\"\`\$\\;|]*\"|[A-Za-z0-9_:/.,@%+=-]*)\$"
     while IFS= read -r row; do
         [ "${row##*$'\t'}" != unresolved ] || continue # this tier does not apply
         path="${row#*$'\t'}"
@@ -1472,7 +1481,7 @@ _bot_token_places_read() (
             case "$held" in *$'\r'*) exit 1 ;; esac
             if [ "${row%%$'\t'*}" = channel ]; then
                 # The plugin takes the first line that begins with the name, as it is.
-                first="$(grep -m1 '^TELEGRAM_BOT_TOKEN=' "$path" 2>/dev/null)" || true
+                first="$(grep -m1 '^TELEGRAM_BOT_TOKEN=' "$path" 2>/dev/null || true)"
                 first="${first#*=}"
                 case "$first" in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_:.-]*) exit 1 ;; esac
                 [ "$first" = "$(channel_state_token "$channel")" ] || exit 1
@@ -1482,7 +1491,7 @@ _bot_token_places_read() (
                 [ "$all" -ge 0 ] && [ "$(_lines "$held" "$one")" = "$all" ] || exit 1
                 [ "$(_lines "$held" "$runs")" = 0 ] && [ "$(_lines "$held" "$where")" = 0 ] || exit 1
                 [ "$mentions" -ge 0 ] && [ "$(_lines "$held" "$plain")" = "$mentions" ] || exit 1
-                [ -z "$named" ] || [ "$(_lines "$held" "$set$named=")" = 0 ] || assigned=1
+                [ -z "$given" ] || [ "$(_lines "$held" "$given")" = 0 ] || assigned=1
             fi
             continue
         fi
