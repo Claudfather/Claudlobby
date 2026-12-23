@@ -5310,6 +5310,7 @@ def test_progress_coverage_follows_one_entry_without_claiming_work(monkeypatch):
     assert frame["coverage"]["schedules"] == {
         "quieted": 1, "restored": 1, "uncertain": 0, "longest_quiet_s": 19, "release_unconfirmed": 0}
     assert frame["schedules"]["success_after_restore"] is None
+    assert "Pause history incomplete" not in updater._progress_text(frame)
 
     premature = deepcopy(record)
     premature["coverage"]["committing"].update(at=102, monotonic=12)
@@ -5337,7 +5338,11 @@ def test_progress_coverage_follows_one_entry_without_claiming_work(monkeypatch):
     record["runner_progress"]["entry_seq"] += 1
     record["job_clock"]["entered_at"] = 135
     record["runner_progress"]["entered"] = record["runner_progress"]["stage_started"] = {"at": 135, "monotonic": 45}
-    partial = _frame(record)["coverage"]
+    resumed = _frame(record)
+    summary = updater._progress_text(resumed)
+    assert "1 restored" in summary and "Pause history incomplete for 1 schedule." in summary
+    assert key not in summary and "unconfirmed" not in summary
+    partial = resumed["coverage"]
     assert partial["committed_at"] is None and partial["schedules"]["longest_quiet_s"] is None
     assert partial["schedules"]["uncertain"] == 1 and partial["schedules"]["restored"] == 0
     assert partial["schedules"]["release_unconfirmed"] == 0
@@ -5523,8 +5528,13 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
         for edge in ("pausing", "quiet"):
             events[edge].update(attempt=1, entry_seq=2)
     assert updater.closed_update_pauses(record, now) == {}
-    assert _frame(record, "inactive")["state"] == "healthy"
-    assert all(item["verified"] == 1 for item in counts().values())
+    resumed = _frame(record, "inactive")
+    resumed["schedules"]["jobs"] = counts()
+    assert resumed["state"] == "healthy"
+    assert all(item["verified"] == 1 for item in resumed["schedules"]["jobs"].values())
+    summary = updater._progress_text(resumed)
+    assert f"Pause history incomplete for {2 if added else 3} schedules." in summary
+    assert "keepalive 1/1" in summary
     with monkeypatch.context() as m:
         schedule = "keepalive.timer" if manager == "Linux" else "gui/123/keepalive"
         if added:
