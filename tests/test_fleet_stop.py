@@ -57,7 +57,7 @@ class Team:
             return BotLifecycleResult("example", bot, None, label, "stopping", False, "not_checked", waits_for=look)
         begun = stop_request.begin(self.root, label, request_id=_request_id, mode=standing.mode)
         write_stop(self.dir(bot), by=begun.by, reason=None, request_id=begun.request_id)
-        stop_request.done(self.root, label, request_id=begun.request_id)
+        stop_request.withdraw(self.root, label)
         self.stopped.append(bot)
         return BotLifecycleResult("example", bot, None, label, "stopped", True, "not_running")
 
@@ -114,7 +114,7 @@ def test_a_busy_bot_holds_up_only_the_lead_which_still_takes_messages(team):
 
 
 def test_what_a_person_reads(team, capsys):
-    from claudlobby.cli import main
+    from claudlobby.__main__ import main
     team.looks["worker"] = "step"
     assert main(["--root", str(team.root), "fleet", "stop"]) == 0
     said = capsys.readouterr().out
@@ -155,7 +155,7 @@ def test_cancel_takes_back_every_stop_that_waits_and_names_each_bot(team):
 @pytest.mark.parametrize("how, answer", [(("bot", "start", "worker"), "stop_withdrawn"),
                                          (("bot", "stop", "worker", "--cancel"), "outcome")])
 def test_a_worker_that_runs_on_keeps_the_lead_and_the_answer_says_so(team, capsys, how, answer):
-    from claudlobby.cli import main
+    from claudlobby.__main__ import main
     team.looks = {"worker": "step", "worker-b": "step"}
     team.call("fleet", "stop")
     data = team.call(*how)["data"]
@@ -311,6 +311,19 @@ def test_an_update_brings_the_lead_back_when_one_of_its_bots_runs_on(team, monke
     store, _ = _update(team)
     assert _restore(team, monkeypatch, store) == ["worker"]
     assert set(team.waits()) == {"worker"}
+
+
+def test_a_new_team_beside_a_stopping_one_starts_and_the_other_stays_down(team, monkeypatch):
+    """`fleet add` runs as an update: every bot already here goes down for it, the new team's come up."""
+    team.looks = dict.fromkeys(BOTS, "step")
+    team.call("fleet", "stop")
+    store, record = _update(team)
+    record["consumers"]["com.second.lead"] = {"intent": {
+        "bot_binding": [str(team.root / "second/lead"), "com.second.lead", "/private"], "disposition": "running",
+        "kind": "added", "declaration": {"scope": "bot", "fleet": "second", "bot": "lead"}}}
+    update_operation._asked_to_stop(store, "com.second.lead", None)
+    assert "stop_asked" not in record["consumers"]["com.second.lead"]
+    assert _restore(team, monkeypatch, store) == list(BOTS)
 
 
 def test_an_update_starts_a_bot_without_a_stop_and_one_already_brought_back(team, monkeypatch):

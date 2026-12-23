@@ -214,7 +214,7 @@ def test_a_stop_sweep_names_a_session_that_outlasted_its_wait(cold, monkeypatch,
     assert (rc, error["code"], error["retryable"]) == (6, "unavailable", True)
     cause = "the stopped session is still exiting: 3 processes left in its unit's cgroup"
     assert (data["cause"], data["failed_bot"]) == (cause, "worker")
-    assert error["message"] == f"not every bot is down: worker. The others are not held up: {cause}"
+    assert error["message"] == f"not every bot is down: worker: {cause}"
     assert error["hint"].startswith(f"a stopped bot's session is still exiting: wait {SETTLE} s, "
                                     "then run the sweep again")
     assert worker.native.actions == ["stop"]
@@ -239,6 +239,8 @@ def _refusal(command):
         return "bot native state cannot be established"
     if command == "fleet reconcile":
         return "fleet native state cannot be established"
+    if command == "fleet stop":
+        return "not every bot is down: worker"
     return "fleet lifecycle stopped at unavailable bot evidence"
 
 

@@ -57,7 +57,7 @@ def stop_fleet(*, root: Path, fleet: str | None, workers_only: bool = False,
         kept = [row.bot for row in rows if row.state == "running"]
         first = failed[0][1]
         raise FleetLifecycleError(
-            f"not every bot is down: {names}. The others are not held up" if now else
+            f"not every bot is down: {names}" if now else
             f"a stop did not work for {names}. The others go on, and what is still on record is tried again "
             "every minute" + "".join(f"; {bot} keeps running" for bot in kept), completed=rows, bot=failed[0][0],
             effect_attempted=any(getattr(exc, "effect_attempted", False) for _, exc in failed),
