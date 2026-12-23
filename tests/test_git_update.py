@@ -5684,14 +5684,14 @@ def test_progress_keeps_active_timer_held_when_service_restore_blocks_it(monkeyp
     from tests.test_update_operation import Store
 
     record = _progress_record()
-    record.update(phase="restore", git_complete=True, config_committed=True, candidate_config={})
+    record.update(phase="restore", git_complete=True, config_committed=True, candidate_config={"fleets": {}})
     record["runner_progress"].update(phase="restore")
     record["runner_progress"].pop("wait")
     rows = record["consumers"]
     rows.pop("lead.service")
     rows["sample.service"]["intent"]["phase"] = "producers"
     record["scope"] = update_services.consumer_scope([item["intent"] for item in rows.values()])
-    monkeypatch.setattr(update_operation, "read_current_config", lambda *_a, **_kw: {})
+    monkeypatch.setattr(update_operation, "read_current_config", lambda *_a, **_kw: {"fleets": {}})
     # A missing service declaration blocks the timer before any native resume.
     monkeypatch.setattr(update_services, "current_git_declarations", lambda *_: [])
     result = update_operation.restore_operation(Store(record), None)

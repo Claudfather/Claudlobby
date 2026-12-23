@@ -218,7 +218,7 @@ def _carrier_lines(sw: Switch) -> tuple[str, str]:
             return (f"unset {var} — recording by default",
                     f"{var}=1 in {where} — the ruled harness exemption;"
                     " silences EVERY door at once")
-        disarm = (f"none — first-fleet initialization refuses {var}=0 in {where}; ordinary updates reuse existing registry identities"
+        disarm = (f"none — first-fleet initialization refuses {var}=0 in {where}; an ordinary update with it leaves the recorded rows as they are"
                   if sw.off_refused else f"{var}=0 in {where}")
         return f"unset {var} — on by default", disarm
     if sw.carrier == COMPOSE_BOT:

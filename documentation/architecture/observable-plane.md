@@ -69,8 +69,8 @@ Names are aliases; uids are truth. `bot:<fleet>/<name>` resolves to an actor
 uid (and to a `bot_instance` uid per spawn); `fleet:<name>`, `host:<name>` and
 `session` uids likewise. Resolution mints lazily at ingest, so the first
 message from a bot the registry has not seen creates a PROVISIONAL actor that
-a registry keyframe confirms (the scan runs at first-team set-up; an ordinary
-update records none, see the doors table below); `plane doctor`
+a registry keyframe confirms (a scan runs for each new team or bot, and at the
+end of an update for what it changed, see the doors table below); `plane doctor`
 counts the provisional ones. Session uids are transcript-stable
 (`sess_` + sha256 of the platform session id — the bash copy retired with the SessionStart hook (#2145 P3); another agent CLI derives in Python only, through `ids.session_alias(id, agent_cli)` (#2145 F2)).
 
@@ -686,7 +686,7 @@ program keeps refusing.
 | `claudlobby/_runtime_scripts/tg-post.sh` | a `notice` communication + its transmission for every fleet post to Telegram (carrier `telegram-tgpost`, intent before the send, the outcome after) | `PLANE_EMIT_DISABLED=1` only — always on since F18 R1 |
 | `claudlobby/_runtime_scripts/plane-host-probe.sh` (host timer) | `host.*` metric samples (load, RAM, disk, Pi thermals) | `PLANE_EMIT_DISABLED=1` only — always on since F18 R1 |
 | `claudlobby _session-export-tick` (fleet timer) | one `session_summary` per sealed clauDNA segment on the bot actor: identity, segment volume, journey and block tally when summaries are on; `skipped_reason` otherwise; `data.session_uid` is the F2 uid | `SESSION_EXPORT_ENABLED=0` in fleet-tier `.env`; `PLANE_EMIT_DISABLED=1` |
-| `scan_registry` (`activation_identity.py`), when the host's first team is set up: at first set-up, or when it is added to a computer started with no team; an ordinary update and later teams record none | registry keyframes for every composed entity; the `scan_completed` declaration that validates its tombstones | nothing: that set-up needs the scan before it starts a bot, so `PLANE_EMIT_ENABLED=0` in a fleet's `.env` tiers (the tier cascade, not `fleet.yaml env:`), or `PLANE_EMIT_DISABLED=1` in its own environment, makes it refuse before the scan records anything |
+| `scan_registry` (`activation_identity.py`): at a first set-up for each team; for an added team, and for the team of an added bot; and at the end of any update for each team whose own rows no longer match what was published. A team that did not change gets none. When only rows that all teams share are behind (the shared library, the computer), one scan in all records them | registry keyframes for every composed entity; the `scan_completed` declaration that validates its tombstones | for a new team or bot, nothing: it needs its scan before it starts, so `PLANE_EMIT_ENABLED=0` in a fleet's `.env` tiers (the tier cascade, not `fleet.yaml env:`), or `PLANE_EMIT_DISABLED=1` in its own environment, makes it refuse before the scan records anything. At the end of an update either one leaves the team's rows as they are; a scan that fails there stops nothing, and `host update status` says why |
 | `claudlobby workstream` mutations | workstream construct and verb events | committed recording required; inspect an uncertain request before retrying |
 | `claudlobby/_runtime_scripts/briefing-trigger.sh` | briefing communications | `PLANE_EMIT_DISABLED=1` |
 | `claudlobby plane expire` (host timer) | a terminal `expired` on assignments overdue past the horizon — a Lane-B fact through normal ingest | `PLANE_EXPIRE_ENABLED` |
@@ -870,7 +870,7 @@ family-scoped metric-sample retention.
 | `plane-prune` | **on** | host job | host/root .env | PLANE_PRUNE_ENABLED=0 in the host or root .env |
 | `plane-recording` | **on** | door | fleet .env | PLANE_EMIT_DISABLED=1 in the fleet-tier .env — the ruled harness exemption; silences EVERY door at once |
 | `plane-view` | **on** | host service | system.yaml enroll | host.jobs.plane-view.enroll: false in this host's override, ~/.config/claudlobby/system.yaml; removing an existing native consumer is currently refused by Git update |
-| `registry-scan` | **on** | composition | fleet .env | none — first-fleet initialization refuses PLANE_EMIT_ENABLED=0 in the fleet-tier .env; ordinary updates reuse existing registry identities |
+| `registry-scan` | **on** | composition | fleet .env | none — first-fleet initialization refuses PLANE_EMIT_ENABLED=0 in the fleet-tier .env; an ordinary update with it leaves the recorded rows as they are |
 | `session-export` | **on** | fleet job | fleet .env | SESSION_EXPORT_ENABLED=0 in the fleet-tier .env |
 | `task-recheck` | **on** | fleet job | fleet .env | TASK_RECHECK_ENABLED=0 in the fleet-tier .env |
 

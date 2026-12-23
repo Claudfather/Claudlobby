@@ -139,8 +139,8 @@ def scan_registry(plan: RenderedConfiguration, *, package: PackageResources,
     A partial or unknown scan keeps its original exception and receipt evidence;
     this owner never retries it or publishes a current configuration.
 
-    ``fleets`` names the only teams to scan: the ones an addition brings. The others keep the
-    entries they have, and the caller binds the whole roster from the registry.
+    ``fleets`` names the only teams to scan: the ones an addition brings or an update changed. The
+    others keep the entries they have, and an addition binds the whole roster from the registry.
     """
     # An empty roster is a scan with nothing to scan (a computer with no team).
     if len(set(plan.fleets)) != len(plan.fleets):
@@ -159,15 +159,38 @@ def scan_registry(plan: RenderedConfiguration, *, package: PackageResources,
         result = _registry_scan(context)
         if (not isinstance(result, dict) or result.get("complete") is not True
                 or result.get("recording") != "committed"):
-            raise ActivationError("candidate registry scan is disabled, incomplete or uncommitted; no bots started")
+            raise ActivationError("candidate registry scan is disabled, incomplete or uncommitted")
         try:
             bindings = _registry_bindings(context)
         except OperationContextError as exc:
-            raise ActivationError("candidate registry identity binding failed; no bots started") from exc
+            raise ActivationError("candidate registry identity binding failed") from exc
         rows.append({"fleet": context.fleet.name, "scan": result, "bindings": bindings})
     if fleets is None:
         identity_bindings_from_registry(plan, rows, package=package)
     return rows
+
+
+def registry_rows_behind(plan: RenderedConfiguration, fleet: str, *, package: PackageResources) -> set[str] | None:
+    """Which rows a scan of this team would bring up to date with the published plan. Reads only.
+
+    "own": the rows of the team, its bots, its projects and its library overlay. "shared": the ones every
+    team's scan records too, for this computer, the vault and the shared library. Empty: the registry agrees,
+    as `plane registry --verify` compares it. None: the team's recording is switched off.
+    """
+    from contextlib import closing
+    import os
+    from .plane.db import connect_ro, db_file
+    from .plane.ids import read_host_uid
+    from .plane.registry_emit import _generate_scan_on, assemble_entities
+    from .plane.registry_read import verify_current
+    context = context_from_plan(plan, fleet, package=package)
+    if os.environ.get("PLANE_EMIT_ENABLED") == "0" or not _generate_scan_on(context.paths, context.fleet):
+        return None
+    entities, _ = assemble_entities(context.paths, context.fleet, None)  # the vault's revision isn't compared
+    with closing(connect_ro(db_file(plan.data_root))) as conn:
+        report = verify_current(conn, entities, fleet=fleet, host_uid=read_host_uid(plan.data_root / "state"))
+    return {"shared" if kind in ("host", "vault") or alias.startswith("shared/") else "own"
+            for kind, alias in (*report.drifted, *report.missing_from_db, *report.missing_from_estate)}
 
 
 def read_registry_identity_bindings(plan: RenderedConfiguration, *, package: PackageResources) -> dict | None:

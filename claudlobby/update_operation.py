@@ -14,16 +14,17 @@ import stat
 import sys
 import tempfile
 import platform
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from .active_config import context_from_plan, read_current_config, snapshot_from_plan, publish_current_config
 from .activation_identity import (read_registry_identity_bindings, identity_bindings_from_registry,
-                                  preflight_registry_scan, require_registered, scan_registry)
+                                  preflight_registry_scan, registry_rows_behind, require_registered, scan_registry)
+from .activation_state import ActivationRefusal
 from .config_install import prepare_publication, apply_publication, verify_authored_publication
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
-from .git_update import (MissionConflict, UpdateError, _git, _head, _sync, added_bot, changed_words, record_progress_wait,
+from .git_update import (MissionConflict, UpdateError, _git, _head, _reason, _sync, added_bot, changed_words, record_progress_wait,
                          assert_conversion_retired, record_coverage, replaced_record, unconsented_candidate, undivided)
 from .installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
@@ -903,6 +904,48 @@ def _restore_one(store, key, adapter, current, progress):
         store.save(latest)
 
 
+def _record_changed_teams(store, record, current):
+    """The update's last step: one registry scan for each team whose own rows it left behind. When only rows
+    that every team shares are behind, one scan in all brings them in.
+
+    The registry itself says what is behind, so nothing is remembered between two runs: an update that was cut
+    off and goes on finds a team it recorded up to date, and any other still behind. Nobody needs these rows to
+    work. So the bots are back before this step, and a scan that fails doesn't fail the update: `registry_scans`
+    on the record says why. (A new bot does need its row: `_initialize_identities` records it before it starts.)
+    """
+    from .resources import get_resources
+
+    def note(fleet, said):
+        record.setdefault("registry_scans", {})[fleet] = said
+        store.save(record)
+
+    @contextmanager
+    def kept(fleet):
+        try:
+            yield
+        except ActivationRefusal:  # worded for a first set-up; with the recording on, nothing else can refuse
+            note(fleet, "its .env files could not be read")
+        except Exception as exc:
+            note(fleet, _reason(record, exc))
+
+    rendered = package = None
+    behind = {}
+    for fleet in sorted(current["fleets"]):
+        with kept(fleet):
+            rendered = rendered or read_rendered(store.root, record["config_fingerprint"])
+            package = package or get_resources(installation=store.installation, limit=None)
+            rows = registry_rows_behind(rendered, fleet, package=package)
+            if rows:
+                behind[fleet] = rows
+            elif rows is None:
+                note(fleet, "switched off")
+    # Every scan covers the shared rows too. So when only they are behind, the first team's brings them in for all.
+    for fleet in [fleet for fleet, rows in behind.items() if "own" in rows] or list(behind)[:1]:
+        with kept(fleet), undivided():  # cut in two, a scan can leave a removal that nothing confirms later
+            scan_registry(rendered, package=package, fleets=[fleet])
+            note(fleet, "recorded")
+
+
 def restore_operation(store, adapter):
     """Record per-consumer health without revoking the committed cutover."""
     record = _operation(store, "restore", "done")
@@ -929,6 +972,8 @@ def restore_operation(store, adapter):
         # Once per update, before "done", so a crash here repeats only this step.
         _resume_restarted(store, record, getattr(adapter, "package", None))
         record["restarted_notified"] = True
+        store.save(record)  # the step below can be cut off as well, and they are told once
+    _record_changed_teams(store, record, current)
     record["phase"] = "done"
     store.save(record)
     return record
