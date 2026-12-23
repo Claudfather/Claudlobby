@@ -24,14 +24,14 @@ concurrency:
 env:
   # How many shards run each supported platform's suite. Each shard job's matrix
   # lists 1..its count, and each shard refuses to run if the two disagree.
-  # Linux has four, each running four tests at a time (pytest-xdist), and macOS
+  # Linux has six, each running four tests at a time (pytest-xdist), and macOS
   # two, each running three, one per core of its runner. macOS has only two: the
   # account runs at most five macOS jobs at once (GitHub's limit on its plan),
   # and a full run holds three, the two shards and harness-macos.
-  TEST_SPLITS: "4"
+  TEST_SPLITS: "6"
   MACOS_TEST_SPLITS: "2"
   # The Linux harness, one test at a time in each of its shards.
-  HARNESS_SPLITS: "2"
+  HARNESS_SPLITS: "3"
   # GitHub discards each runner, so a passed session leaves its temporary files
   # for that instead of deleting them one by one (tests/conftest.py). The pytest
   # job still deletes them.
@@ -106,25 +106,36 @@ jobs:
               print("macOS CI stays enabled.")
           PY
 
-  pytest:
-    # Main only: a pull request runs the Linux suite on 3.10 and runs 3.11 on
-    # macOS (#1945).
+  # The Linux 3.11 suite, on main only: a pull request runs the Linux suite on
+  # 3.10 and runs 3.11 on macOS (#1945). The next push waits for this one, so a
+  # push runs the suite in shards, like Linux 3.10's below. The nightly runs it as
+  # one shard in one process (-n 0), the only run that does: it finds a test that
+  # fails only after another one.
+  pytest-shard:
+    name: pytest shard ${{ matrix.group }}
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    # A hung push would hold up main's next run for GitHub's six hours. A push
-    # took 50 to 62 minutes on 2026-12-22 and 76 a day later, on a quick runner.
-    # The nightly's one process has taken 88 to 110.
-    timeout-minutes: ${{ github.event_name == 'push' && 120 || 180 }}
+    # A hung push would hold up main's next run for GitHub's six hours. The Linux
+    # 3.10 suite took 27 to 30 minutes in four shards on 2026-12-23. The rest is for
+    # a slow runner. The nightly's one process has taken 88 to 110.
+    timeout-minutes: ${{ github.event_name == 'push' && 60 || 180 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(github.event_name == 'push' && '[1, 2, 3, 4, 5, 6]' || '[1]') }}
     env:
+      PYTEST_SPLITS: &pytest-splits ${{ github.event_name == 'push' && '6' || '1' }}
+      TEST_GROUP: ${{ matrix.group }}
+      TEST_WORKERS: ${{ github.event_name == 'push' && '4' || '0' }}
+      # A push's shards need one collection order. The nightly's changes every time.
+      PYTHONHASHSEED: ${{ github.event_name == 'push' && '0' || 'random' }}
       # Deleting the files fails the run when a test left some that cannot be
       # deleted; the `rm` in Run tests does the same for pytest's own directories.
       # No other job in this workflow checks that.
       CLAUDLOBBY_TEST_DISPOSABLE_HOST: "0"
-      # A push runs four tests at a time, because the next push waits for it. The
-      # nightly runs the whole suite in one process (-n 0), the only run that
-      # does: it finds a test that fails only after another one.
-      TEST_WORKERS: ${{ github.event_name == 'push' && '4' || '0' }}
     steps:
+      - name: Check the matrix covers PYTEST_SPLITS
+        run: test "${{ strategy.job-total }}" = "$PYTEST_SPLITS"
       - uses: actions/checkout@v4
         with:
           # Full history: tests/test_env_cascade.py reads an older start-bot.sh
@@ -143,6 +154,7 @@ jobs:
           .venv/bin/python -m pip install -e '.[dev]'
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - name: Rehearse managed Git installation
+        if: matrix.group == 1
         run: |
           .venv/bin/python tests/git_installation_smoke.py \
             --disposable-root "$RUNNER_TEMP/claudlobby-git-installation"
@@ -159,15 +171,31 @@ jobs:
           test_scratch="$(mktemp -d)"
           mkdir -p "$test_scratch"/{home,tmp,config,cache,state,data}
           base="$(mktemp -d /tmp/pt.XXXX)"
-          set +e
-          env HOME="$test_scratch/home" TMPDIR="$test_scratch/tmp" \
+          # Exported once, so that the listing and the run see one environment.
+          export HOME="$test_scratch/home" TMPDIR="$test_scratch/tmp" \
             XDG_CONFIG_HOME="$test_scratch/config" XDG_CACHE_HOME="$test_scratch/cache" \
             XDG_STATE_HOME="$test_scratch/state" XDG_DATA_HOME="$test_scratch/data" \
-            PLANE_EMIT_DISABLED=1 \
-            .venv/bin/python -m pytest -v -n "$TEST_WORKERS" --basetemp "$base" \
-            --maxfail=20 --junitxml=pytest-results.xml \
-            -m "not quarantine and not harness" 2>&1 | tee pytest.log
-          result=${PIPESTATUS[0]}
+            PLANE_EMIT_DISABLED=1
+          set +e
+          .venv/bin/python -m pytest --collect-only --verbosity=-1 \
+            -m "not quarantine and not harness" > collection.txt 2> collection-stderr.txt
+          result=$?
+          if [ "$result" -eq 0 ]; then
+            .venv/bin/python tests/ci_shards.py ids collection.txt collected.txt
+            result=$?
+          else
+            cat collection.txt collection-stderr.txt
+          fi
+          if [ "$result" -eq 0 ]; then
+            # Tests are handed out one at a time: in larger blocks, one worker
+            # ends with a block of slow tests while the others have none left.
+            .venv/bin/python -m pytest -v -n "$TEST_WORKERS" --maxschedchunk=1 --basetemp "$base" \
+              --maxfail=20 --junitxml=pytest-results.xml \
+              -m "not quarantine and not harness" \
+              --splits "$PYTEST_SPLITS" --group "$TEST_GROUP" --splitting-algorithm least_duration \
+              --durations-path .test_durations 2>&1 | tee pytest.log
+            result=${PIPESTATUS[0]}
+          fi
           # pytest never deletes a --basetemp it was given.
           if [ "$result" -eq 0 ] && ! rm -rf "$base"; then
             echo "A test left files in its tmp_path that cannot be deleted." | tee -a pytest.log
@@ -179,15 +207,55 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: pytest-ubuntu-latest-py3.11
+          name: pytest-ubuntu-latest-py3.11-shard-${{ matrix.group }}
           path: |
             pytest.log
             pytest.rc
             pytest.status
             pytest-results.xml
+            collection.txt
+            collection-stderr.txt
+            collected.txt
+          if-no-files-found: error
+          overwrite: true
+      # Apart from the shard's files, as on Linux 3.10 below.
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.group == 1
+        with:
+          name: git-installation-ubuntu-latest-py3.11
+          path: |
             ${{ runner.temp }}/claudlobby-git-installation/result.json
             ${{ runner.temp }}/claudlobby-git-installation/*.log
           if-no-files-found: error
+          overwrite: true
+
+  # The Linux 3.11 gate: it passes only when every shard passed and they ran the
+  # suite they collected, each test once.
+  pytest:
+    name: pytest
+    needs: [pytest-shard]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTEST_SPLITS: *pytest-splits
+    steps:
+      - name: Require every shard to have passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "pytest-shard: $RESULTS"
+          [ -n "$RESULTS" ] || exit 1
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pytest-ubuntu-latest-py3.11-shard-*
+          path: shards
+      - name: Require the shards to have run the collected suite, each test once
+        run: |
+          python3 tests/ci_shards.py check --lane pytest \
+            --splits "$PYTEST_SPLITS" shards
 
   # One share of the Linux 3.10 suite per shard. pytest-split hands out the
   # shares by the times in .test_durations, and they add up to the suite only
@@ -197,14 +265,13 @@ jobs:
   supported-ubuntu-shard:
     name: supported (ubuntu-latest, py3.10) shard ${{ matrix.group }}
     runs-on: ubuntu-latest
-    # A shard runs about a quarter of the suite, four tests at a time: 9 to 16
-    # minutes when that was first measured (2026-12-22), by the runner's speed. A
-    # hung one still fails here, long before GitHub's six-hour default.
+    # A shard runs a sixth of the suite, four tests at a time. A hung one still
+    # fails here, long before GitHub's six-hour default.
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4]
+        group: [1, 2, 3, 4, 5, 6]
     env:
       # One collection order in every shard (a set's order follows the hash seed).
       PYTHONHASHSEED: "0"
@@ -512,16 +579,16 @@ jobs:
   harness-shard:
     name: harness shard ${{ matrix.group }}
     runs-on: ubuntu-latest
-    # A shard runs about half the harness, which took a median of 47 minutes and
-    # up to 53 in one job. It stays serial: the canaries share the runner's one
-    # systemd user manager, and a forecast read while another canary's units
-    # start or stop answers observation_changed, as it should (seen at -n 2 on
-    # 2026-12-22). A runner of its own is what keeps one shard out of the other.
+    # A shard runs about a third of the harness, which held 41 minutes of tests on
+    # 2026-12-23. It stays serial: the canaries share the runner's one systemd user
+    # manager, and a forecast read while another canary's units start or stop
+    # answers observation_changed, as it should (seen at -n 2 on 2026-12-22). A
+    # runner of its own is what keeps one shard out of the other.
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2]
+        group: [1, 2, 3]
     env:
       PYTHONHASHSEED: "0"
       TEST_GROUP: ${{ matrix.group }}
