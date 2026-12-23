@@ -5,7 +5,7 @@
   "guesses": {
     "answer.data.tasks[].attention": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval).",
     "answer.data.tasks[].attention_reason": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval). `escalated` is a question to you, `permission_pending` an approval; the rest are not waiting on you.",
-    "answer.data.tasks[].attention_since": "Null when only an approval waits; the time is in setup/requests.",
+    "answer.data.tasks[].attention_since": "Null when only an approval waits; the time is in `waiting`.",
     "answer.data.tasks[].stale_tier": "Thresholds: `amber` after 6 hours with no word, `red` after 3 days.",
     "answer.data.attention_count": "Worked out by rules from the task's records when asked (overdue, blocked, stale, a question, an approval)."
   },
