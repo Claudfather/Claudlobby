@@ -303,6 +303,7 @@ def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys
     saw_a_failure = any(isinstance(code, str) for code in codes)
     assert ("Quick tests NOT finished. Run them: python3 bin/test-local.py tests/test_quick.py" in out) is (codes[1] is None)
     assert asked == ([("origin/main", ["tests/test_slow.py::test_a"])] if saw_a_failure else [])
+    assert ("  failed: tests/test_slow.py::test_a" in out) is (saw_a_failure and codes[-1] in (None, "failed, then stopped"))
     assert ("NOT finished. Run them: python3 bin/test-local.py tests/test_slow.py" in out) is not finished
     assert "3 slower or never timed test file(s)" in out
     assert ("Push it." in out) is (result == 0 and finished)
@@ -367,25 +368,34 @@ def test_on_runs_the_named_tests_on_that_commit(tl, branch, tmp_path, monkeypatc
         assert tl.main(["--on", "origin/main", *wrong]) == 4
 
 
-def test_push_with_little_disk_runs_the_pins_and_says_what_it_left_out(tl, tmp_path, monkeypatch, capsys):
-    ran = []
+@pytest.mark.parametrize("rc, quick", [(0, ["tests/test_quick.py"]), (0, []), (1, ["tests/test_quick.py"])])
+def test_push_with_little_disk_runs_the_pins_and_says_what_it_left_out(tl, tmp_path, monkeypatch, capsys, rc, quick):
+    ran, seconds = [], []
 
     def run(cmd, cwd, env=None, check=False, limit=None):
-        ran.extend([cmd] if "pytest" in cmd else [])
-        return subprocess.CompletedProcess(cmd, 0)
+        if "pytest" not in cmd:
+            return subprocess.CompletedProcess(cmd, 0)
+        ran.append(cmd)
+        if rc:
+            tl._noter(cwd).with_suffix(".failed").write_text("tests/test_pin.py::test_a\n")
+        return subprocess.CompletedProcess(cmd, rc)
+
+    monkeypatch.setattr(tl, "say_what_the_base_fails", lambda _ref, _failed, left, *_rest: seconds.append(left))
 
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
     monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6 - 10**6))
     monkeypatch.setattr(tl, "push_text", lambda _base, _body: True)
-    monkeypatch.setattr(tl, "quick_test_files", lambda _base: (["tests/test_quick.py"], ["tests/test_slow.py"], 0))
+    monkeypatch.setattr(tl, "quick_test_files", lambda _base: (quick, ["tests/test_slow.py"], 0))
     monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
     monkeypatch.setattr(tl, "_run_whole_group", run)
     monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
     monkeypatch.setattr(tl.signal, "signal", lambda *_args: None)
-    assert tl.main(["--push"]) == 0
+    assert tl.main(["--push"]) == rc
     out = capsys.readouterr().out
     assert len(ran) == 1 and "pin" in ran[0]
-    assert "Quick tests NOT run. Run them: python3 bin/test-local.py tests/test_quick.py" in out
+    assert seconds == [0] * rc  # no time: a second tree would take disk too
+    assert "MB of disk is free" in out
+    assert ("Quick tests NOT run. Run them: python3 bin/test-local.py tests/test_quick.py" in out) is bool(quick)
     assert "NOT finished. Run them: python3 bin/test-local.py tests/test_slow.py" in out and "Push it." not in out
 
 

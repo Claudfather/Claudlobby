@@ -459,7 +459,11 @@ def main(argv):
 
         def part_of_push(*tests):
             code = run_tests(export, [*tests, *keep_less], PUSH_LIMIT - (time.monotonic() - started), execute, env)
-            return 1 if code not in (0, 5) and failed_tests(export) else code, code is None
+            failed = failed_tests(export)
+            if code is None:  # pytest had no time to name them
+                for node in failed:
+                    print(f"  failed: {node}")
+            return 1 if code not in (0, 5) and failed else code, code is None
 
         cut = False  # stopped at the time limit
         if push:
@@ -482,9 +486,10 @@ def main(argv):
             options = ["-q", "-n", "2", "--no-header", "-rfE", "-m", "not pin and not quarantine and not harness"]
             free = shutil.disk_usage(shared).free // 10**6
             unfinished = bool(quick) and free < PUSH_DISK
+            if free < PUSH_DISK:
+                print(f"test-local: only {free} MB of disk is free, less than {PUSH_DISK}, so only the pinned lists ran.")
             if unfinished:
-                print(f"test-local: only {free} MB of disk is free, less than {PUSH_DISK}, so only the pinned lists ran.\n"
-                      f"  Quick tests NOT run. Run them: python3 bin/test-local.py {shlex.join(quick)}")
+                print(f"  Quick tests NOT run. Run them: python3 bin/test-local.py {shlex.join(quick)}")
             elif quick:
                 code, cut = part_of_push(*options, *quick)
                 if cut:  # they had about twice the time they need, so this is no pass
@@ -506,7 +511,8 @@ def main(argv):
                 print(f"  {more} slower or never timed test file(s) that name a changed file were not run.")
             failed = failed_tests(export)
             if rc == 1 and failed:
-                say_what_the_base_fails(f"origin/{asked.base}", failed, PUSH_LIMIT - (time.monotonic() - started),
+                left = PUSH_LIMIT - (time.monotonic() - started) if free >= PUSH_DISK else 0
+                say_what_the_base_fails(f"origin/{asked.base}", failed, left,
                                         uv, run, env, execute, step_env)
             if rc == 0 and not text_holds:
                 rc = 1
