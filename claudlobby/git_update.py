@@ -1741,10 +1741,7 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
             _keep_stage_error(store, record, stage, result.stderr[-2000:])
             if result.returncode == _MISSION_CONFLICT_EXIT and record.get("mission_edit") and stage in {"render", "prepare"}:
                 raise MissionConflict("The host configuration changed. Review the local edits before previewing again.")
-            refused = "; continue the retained operation"
-            if result.returncode == _LEVEL_UNOPENED_EXIT:
-                refused = ": " + _then_continue(record, _last_line(result.stderr))
-            raise UpdateError(f"application stage {stage} refused{refused}") from (
+            raise UpdateError(f"application stage {stage} refused; continue the retained operation") from (
                 subprocess.CalledProcessError(result.returncode, [str(python)], stderr=result.stderr[-2000:]))
         lines = result.stderr.strip().splitlines()
         detail = " ".join(lines[-1].split()) if lines else "no application error detail"
@@ -1842,22 +1839,13 @@ def _unread(exc):
     """Why the switches could not be compared, in one line: a level's file, never what is in it."""
     if isinstance(exc, subprocess.TimeoutExpired):
         return f"no answer within {exc.timeout:g} s"
-    said = exc.stderr if isinstance(exc, subprocess.CalledProcessError) else str(exc)
-    return _last_line(said) or type(exc).__name__
-
-
-def _last_line(said):
-    return _redacted((said or "").strip().rpartition("\n")[2])[:_ERROR_LIMIT]
+    said = (exc.stderr if isinstance(exc, subprocess.CalledProcessError) else str(exc)) or ""
+    return _redacted(said.strip().rpartition("\n")[2])[:_ERROR_LIMIT] or type(exc).__name__
 
 
 def _unopened(exc):
     """Whether the comparison found a `.env` file that cannot be opened, so that no bot could start with it."""
     return isinstance(exc, subprocess.CalledProcessError) and exc.returncode == _LEVEL_UNOPENED_EXIT
-
-
-def _then_continue(record, why):
-    """`why`, which ends with what to mend, and the command that goes on after it, where `status` has one too."""
-    return why + (", then: claudlobby host update continue" if _pending(record) and _continues(record) else ".")
 
 
 def _switch_moved(store, *, source, python):
@@ -1867,7 +1855,7 @@ def _switch_moved(store, *, source, python):
         moved = _changed_switches(store.installation, store.load()["candidate_render"], source=source, python=python)
     except _READ_ERRORS as exc:
         if _unopened(exc):
-            _say(f"update: {_unread(exc)}. Rendering again")
+            _say("update: a .env file cannot be opened: rendering again")  # which one, if that render refuses
             return True
         _say(f"update: the switches in the .env files could not be compared with this render, so the update goes on "
              f"with it as it is: {_unread(exc)}")
@@ -4761,8 +4749,10 @@ def _switches_now(installation, record, view):
     try:
         moved = _changed_switches(installation, record["config_fingerprint"], source=source, python=python, timeout=30)
     except _READ_ERRORS as exc:
-        said = (_then_continue(record, _unread(exc)) if _unopened(exc) else
-                f"The switches in the .env files could not be compared with this configuration: {_unread(exc)}")
+        why = _unread(exc)
+        said = f"The switches in the .env files could not be compared with this configuration: {why}"
+        if _unopened(exc):  # it ends with what to mend
+            said = why + (", then: claudlobby host update continue" if _pending(record) and _continues(record) else ".")
     else:
         said = "; ".join(moved) + (". This configuration keeps what it was approved with. The next update uses the "
                                    "change.") if moved else None

@@ -2796,16 +2796,14 @@ def test_a_level_that_cannot_be_opened_stops_an_update_while_every_bot_runs(tmp_
         case.trace.clear()
         code, told = _command(case, monkeypatch, capsys, *command)
         assert (code, case.trace.count("render")) == (6, renders)
-        assert told.endswith(f"claudlobby update: application stage render refused: {_unopened(level)}, then: "
-                             "claudlobby host update continue\n")
-        assert told.count(f"update: {_unopened(level)}. Rendering again\n") == renders - 1
+        said = f"The update stopped during render: {_unopened(level)}".replace(str(case.root), "<data root>")
+        assert told == ("update: a .env file cannot be opened: rendering again\n" * (renders - 1)
+                        + f"claudlobby update: {said}. Once that is put right, run host update continue.\n")
         record = updater.read_update(case.installation)
         assert (record["phase"], record["finalized"], record.get("job_dispatch")) == ("prepare", False, None)
         assert "quiesce" not in case.trace and case.native.states == before
         view = updater._status(case.installation, "status")
-        assert view["stopped"] == {
-            "message": f"The update stopped during render: {_unopened(level)}".replace(str(case.root), "<data root>"),
-            "next": "claudlobby host update continue"}
+        assert view["stopped"] == {"message": said, "next": "claudlobby host update continue"}
     level.chmod(0o600)
     assert _command(case, monkeypatch, capsys, "continue") == (0, "")
     done = case.run_job()
@@ -2819,7 +2817,8 @@ def test_a_level_that_opens_again_before_the_second_render_lets_the_update_go_on
     _after(case, monkeypatch, connectors=lambda: level.chmod(0), retire_render=lambda: level.chmod(0o600))
     later, _ = _recorded_source(case, tmp_path)
     code, told = _command(case, monkeypatch, capsys, "apply", later)
-    assert (code, case.trace.count("render"), told) == (0, 2, f"update: {_unopened(level)}. Rendering again\n")
+    assert (code, case.trace.count("render"), told) == (
+        0, 2, "update: a .env file cannot be opened: rendering again\n")
     done = case.run_job()
     assert (done["phase"], done["health_errors"]) == ("done", {}) and _said(case) is None
 
@@ -2844,7 +2843,7 @@ def _starts_as_a_computer_does(case, monkeypatch, level):
                 if case.native.states[unit].startswith("masked"):
                     case.native.states[unit] = "enabled loaded inactive"
                 return SimpleNamespace(returncode=1, stdout="", stderr="start-bot.sh exited 1")
-        elif unit in asked:
+        elif unit in asked and not case.native.states[unit].startswith("not-found"):  # a stop took that one away
             case.native.states[unit] = "enabled loaded active"
         return call(function, *args, **options)
     monkeypatch.setattr(case.native, "call", answers)
@@ -2895,6 +2894,47 @@ def test_a_bot_that_an_unopened_level_keeps_down_starts_with_the_command_status_
     # A finished update has nothing to continue: the file alone is what is left to mend.
     level.chmod(0)
     assert _said(case) == f"{_unopened(level)}."
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens any file")
+@pytest.mark.parametrize("stopped", ["while the update prepared", "after it did not come back"])
+def test_a_stopped_bot_is_no_failure_of_an_unopened_level_and_stays_down(tmp_path, monkeypatch, capsys, stopped):
+    """`status` names the file and what brings the others back, never a start of the one that somebody stopped."""
+    from claudlobby import git_update as updater
+    from claudlobby.stop_record import read_stop, write_stop
+    case, level = _switched_team(tmp_path, monkeypatch)
+    bots = _starts_as_a_computer_does(case, monkeypatch, level)
+    gone, *others = bots
+    folder = next((case.root / "local/web-app/runtime/bots").glob(f"*/{gone}")).parent
+
+    def stop():  # what `bot stop` leaves
+        (case.directory / gone).unlink()
+        case.native.states[gone] = "not-found not-found inactive"
+        write_stop(folder, by="operator", reason=None, request_id="one")
+
+    def stage(store, name, **options):
+        result = case.stage(store, name, **options)
+        if name == "prepare" and stopped == "while the update prepared":
+            stop()
+        if name == "publish":
+            level.chmod(0)
+        return result
+    monkeypatch.setattr(updater, "_application_stage", stage)
+
+    def failed(record):
+        return sorted(set(bots) & set(record["health_errors"]))
+    done = case.update(case.add_target())
+    assert done["phase"] == "done" and failed(done) == (others if read_stop(folder) else bots)
+    if read_stop(folder) is None:
+        stop()
+    assert _said(case) == f"{_unopened(level)}, then: claudlobby host update continue"
+    assert _command(case, monkeypatch, capsys, "continue")[0] == 0 and failed(case.run_job()) == others
+    level.chmod(0o600)
+    assert _command(case, monkeypatch, capsys, "continue")[0] == 0
+    done = case.run_job()
+    assert (done["phase"], done["health_errors"], _said(case)) == ("done", {}, None)
+    assert [unit for unit in bots if case.native.states[unit].endswith(" active")] == others
+    assert read_stop(folder) is not None and not (case.directory / gone).exists()
 
 
 def test_status_asks_the_candidate_s_checkout_only_until_the_update_moves_the_installed_one(tmp_path, monkeypatch):

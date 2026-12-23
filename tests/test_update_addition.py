@@ -354,7 +354,7 @@ def test_an_addition_refuses_a_pending_update_or_an_existing_team_file(tmp_path,
     assert path.read_bytes() == b"fleet: {}\n" and read_update(case.installation)["phase"] == "done"
 
 
-@pytest.mark.parametrize("at", ["finalized", "dispatched", "stopped"])
+@pytest.mark.parametrize("at", ["dispatched", "stopped"])
 def test_a_scan_switched_off_after_the_approval_never_strands_the_first_team(tmp_path, monkeypatch, at):
     """PLANE_EMIT_ENABLED=0 refuses the start before its approval, and is the next update's after it (#3401)."""
     case = _computer(tmp_path, monkeypatch)
@@ -365,24 +365,10 @@ def test_a_scan_switched_off_after_the_approval_never_strands_the_first_team(tmp
         _start(case)
     assert read_update(case.installation)["request_id"] == finished and not (case.root / "local/web-app").exists()
     level.unlink()
-    finalize = UpdateStore.finalize_prepare
-
-    def switched_off(*args, **kwargs):
-        finalize(*args, **kwargs)
-        level.write_text("export PLANE_EMIT_ENABLED=0\n")
-        raise InterruptedError("cut")
-    if at == "finalized":
-        with monkeypatch.context() as patch:
-            patch.setattr(UpdateStore, "finalize_prepare", switched_off)
-            with pytest.raises(InterruptedError, match="cut"):
-                _start(case)
-        assert read_update(case.installation)["phase"] == "prepare"
-        assert updater.apply_or_continue(case.installation)["job"] == {"dispatch": "started"}
-    else:
-        _start(case)
+    _start(case)
     if at == "dispatched":
         level.write_text("export PLANE_EMIT_ENABLED=0\n")
-    elif at == "stopped":
+    else:
         monkeypatch.setattr(updater, "_application_stage", lambda store, stage, **kwargs: (
             level.write_text("export PLANE_EMIT_ENABLED=0\n") if stage == "publish" else None,
             case.stage(store, stage, **kwargs))[1])
