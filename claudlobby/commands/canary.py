@@ -28,7 +28,7 @@ def dispatch(args):
             state = "running" if "worker" in data["start_seconds"] else "manager running, worker deferred"
             return CommandOutput(data, lines=(f"Canary {data['id']} {state} at {data['root']}",
                                               f"Private CLI {data['cli']}",
-                                              f"Remove with claudlobby canary down {data['id']}"))
+                                              f"Remove with: {data['remove']}"))
         if args.canary_action == "servers":
             data = canary.exercise(args.id, "servers")
             lines = tuple(f"{name}  socket={row['socket']}  pane={row['pane']}" if row else f"{name}  closed"
