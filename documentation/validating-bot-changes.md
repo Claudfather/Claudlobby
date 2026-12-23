@@ -407,7 +407,8 @@ Always remove the canary, including after a failed test, with the command that
 `canary up` prints after "Remove with" (`remove` in its JSON). It names the CLI
 that started the canary. The canary's own CLI refuses `canary down` before it
 stops anything, and prints that same command.
-`claudlobby canary list` recovers IDs after an interruption.
+If `canary up` was cut off before it printed that, `claudlobby canary list`
+gives the ID: run `canary down ID` with the CLI you ran `up` with.
 If that CLI is gone, prepare a fresh export of the same revision and
 repeat `down` there with the same ID. The fixture retains its core Python
 dependencies and still requires the host Python installation.
