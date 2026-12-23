@@ -162,7 +162,9 @@ selected fleet room (or across fleets in the host-wide read), so the count and c
 describe that window. `truncated` warns that older work may still
 need attention. `issue_count` and the labeled `issues` disclose unresolved
 Task history; at most the first 50 issues are answered, and `issue_scope` says
-whether they cover the answered Tasks or the selected fleet. A zero card count
+whether they cover the answered Tasks or the selected fleet. In the host-wide read a
+fleet whose Task records cannot be read is an `unreadable_team` issue, with its Tasks as
+unresolved cards beside the other fleets' own; asked for by itself it refuses. A zero card count
 does not establish that older work or unresolved history is clear.
 
 `/api/waiting` is the list of what a person has to answer: every waiting request and
