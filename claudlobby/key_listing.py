@@ -32,6 +32,8 @@ from .operation_context import resolve_operation_scope
 
 #: The ``.env`` in the folder of a bot's Telegram channel, as `key_checks.KeyResult.level` has it.
 CHANNEL = "channel"
+#: What Claude signs in with when no variable gives it anything.
+ACCOUNT = "account"
 #: The levels in the order they are listed in. "" is a value that nothing gives.
 LEVELS = ("host", "root", "fleet", "bot", *IN_FLEET_YAML, CHANNEL, SETTINGS, "")
 CURRENT = "current"
@@ -64,8 +66,13 @@ class Source:
 
     @property
     def sure(self) -> bool:
-        """Whether a bot that starts now is known to get this value."""
-        return bool(self.value) and not self.unclear and self.stops is None
+        """Whether a bot that starts now is known to get this value, or this account."""
+        return (bool(self.value) or self.level == ACCOUNT) and not self.unclear and self.stops is None
+
+    @property
+    def skipped(self) -> bool:
+        """An empty line that a bot's shell does not reach, so the bot has the value of the next one."""
+        return self.set is False and self.stops is not None and not self.stops[1].empty
 
 
 @dataclass(frozen=True)
@@ -87,7 +94,8 @@ class User:
 
     bot: str
     stopping: bool
-    #: current, another, none, not_running or not_known. None for a sign-in that is no variable.
+    #: current, another, none, not_running or not_known. None for a sign-in that is no variable, but for a bot whose
+    #: session was seen to have one of ``before``: that is another.
     runs_with: str | None = None
     seen: bool = False
     #: The key that the bot has in the place of this one.
@@ -200,16 +208,18 @@ def read_listing(*, root: Path, fleet: str | None, bot: str | None = None) -> Li
             row.used_for |= _used_for(name, needs, targets.values())
             row.users.append(User(one, one in stopping, instead=plan.instead.get((one, name)),
                                   enough=_other_of(plan.neither, one, name)))
-    signed = _claude(context, plan, declared, bots, stopping, stops_at)
+    signed = _claude(context, plan, declared, bots, stopping, stops_at, origin is not None)
     # Before the sessions are asked again: a refusal is of one of them.
     refused = {user.bot: (found["since"], *refused_session(bot_dir, [one.source.file] if one.source.file else ()))
                for one in signed for user in one.users
                if (found := signed_out(bot_dir := paths.bot_runtime(user.bot))) is not None}
     missed = look.missed()
-    for row in (*rows.values(), *(one for one in signed if one.key)):
+    for row in (*rows.values(), *signed):
         for user in row.users:
             why = missed.get((config.name, user.bot), UNSEEN)
-            user.seen, user.runs_with = not why, why or _runs_with(look.had[config.name, user.bot], row, user.before)
+            user.seen = not why
+            user.runs_with = _runs_with(look.had[config.name, user.bot], row, user.before) if user.seen else (
+                why if row.key else None)  # an account is in no session, so none of it was missed
     for one in signed:
         one.refused = {user.bot: _refusal(user, *refused[user.bot]) for user in one.users if user.bot in refused}
     for row in rows.values():
@@ -275,13 +285,17 @@ def _label(origin: str) -> str:
             "git_credentials": f"git pushes to {what}"}.get(kind, what)
 
 
-def _runs_with(had: dict[str, str], row: Row | SignIn, before) -> str:
+def _runs_with(had: dict[str, str], row: Row | SignIn, before) -> str | None:
     """What a session with ``had`` has of the value that ``row`` gives its bot now. With one of ``before`` it does not
     use that value, whether it has it or not."""
     if row.source.level in (SETTINGS, CHANNEL):
         return UNSEEN  # each is read by Claude or the channel itself, so the session does not show it
-    has = ANOTHER if any(map(had.get, before)) else what_it_has(had, row.key, row.source.value, (), False).has
-    return CURRENT if has == NEW else UNSEEN if row.source.unclear else has
+    if any(map(had.get, before)):
+        return ANOTHER
+    if not row.key:
+        return None  # an account, which no session shows
+    has = what_it_has(had, row.key, row.source.value, (), False).has
+    return CURRENT if has == NEW else UNSEEN if row.source.unclear or row.source.skipped else has
 
 
 def _last_test(name: str, users, level: str, declared, plan, last, unrecorded) -> LastTest:
@@ -334,13 +348,13 @@ def _refusal(user: User, since: str | None, newest: bool, saved) -> Refusal:
     """Which sign-in Claude refused ``user``, of whose last refused session `refused_session` has ``newest`` and
     ``saved``. What that session was seen to have decides, and the times of the files only when it was not seen."""
     if user.runs_with is None:
-        return Refusal(since, CURRENT)  # an account, which those files say nothing of
+        return Refusal(since, CURRENT)  # an account: those files say nothing of it, nor did a look
     if newest and user.runs_with in (CURRENT, ANOTHER, NONE):
         return Refusal(since, CURRENT if user.runs_with == CURRENT else ANOTHER)
     return Refusal(since, CURRENT) if saved == [] else Refusal(since, UNSEEN, saved[0] if saved else None)
 
 
-def _claude(context, plan, declared, bots, stopping, stops_at) -> list[SignIn]:
+def _claude(context, plan, declared, bots, stopping, stops_at, by_bot) -> list[SignIn]:
     """What Claude signs these bots in with, one entry per place that has it."""
     from .composer import account_settings_path
 
@@ -350,10 +364,11 @@ def _claude(context, plan, declared, bots, stopping, stops_at) -> list[SignIn]:
         folder = account_settings_path(settings, context.fleet, context.paths).parent
         # start-bot.sh gives Claude no folder for the usual one of the default account, which is not the same to Claude.
         given = None if settings.account == "default" and folder == Path.home() / ".claude" else folder
-        source, (how, note) = Source("account", folder), _account_command(given)
+        source, (how, note) = Source(ACCOUNT, folder), _account_command(given, by_bot)
         for one in _CLAUDES:
-            if (at := _source(context, plan, bot, one, declared[bot][1], stops_at)).set is not False:
-                key, source, how, note = one, at, _new_line(context, one, at) if at.file else "", ""
+            at = _source(context, plan, bot, one, declared[bot][1], stops_at)
+            if at.set is not False or at.skipped:
+                key, source, how, note = one, at, _new_line(context, one, at) if at.file and not at.skipped else "", ""
                 break
             if at.level != SETTINGS:  # an empty one there takes away what the session has
                 before.append(one)
@@ -362,13 +377,14 @@ def _claude(context, plan, declared, bots, stopping, stops_at) -> list[SignIn]:
     return list(found.values())
 
 
-def _account_command(given: Path | None) -> tuple[str, str]:
+def _account_command(given: Path | None, by_bot: bool) -> tuple[str, str]:
     """The command that signs in the account whose folder a bot is ``given``, or the usual one for None, and a note
-    when the person's own Claude uses another: a plain `claude auth login` would then sign in that one."""
+    when the person's own Claude uses another: a plain `claude auth login` would then sign in that one. A bot does not
+    know the terminal it will be run in, so it gets the command that is right in any."""
     usual, own = Path.home() / ".claude", os.environ.get("CLAUDE_CONFIG_DIR")
-    before = f"CLAUDE_CONFIG_DIR={shlex.quote(str(given))} " if given else "env -u CLAUDE_CONFIG_DIR " if own else ""
+    before = f"CLAUDE_CONFIG_DIR={shlex.quote(str(given))} " if given else "env -u CLAUDE_CONFIG_DIR " if own or by_bot else ""
     theirs, mine = given or usual, Path(own or usual).expanduser()
-    return f"{before}claude auth login", "" if mine == theirs else (
+    return f"{before}claude auth login", "" if by_bot or mine == theirs else (
         f"that is not the account claude uses in this terminal, which is in {mine}")
 
 

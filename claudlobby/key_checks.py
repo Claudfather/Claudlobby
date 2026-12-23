@@ -1401,15 +1401,17 @@ class FleetPlan:
 
     def only(self, name: str, bots) -> FleetPlan:
         """This plan cut to what the value ``name`` can change for ``bots``: its
-        own test, and that of each key whose check reads it. The alert chat is
-        not asked; the run's messages go where every fleet notification goes."""
-        main = {(t.bot, t.part_of or t.key) for t in self.targets
-                if t.bot in bots and name in (t.key, *t.reads)}
-
+        own test, and that of each key whose check reads it. For a bot with
+        neither key of a pair, the other one's row is the answer for both. The
+        alert chat is not asked; the run's messages go where every fleet
+        notification goes."""
         def of_it(others: dict) -> dict:
             return {who: other for who, other in others.items() if who[0] in bots and who[1] == name}
 
-        return replace(self, whole=False, instead=of_it(self.instead), neither=of_it(self.neither), targets=[
+        neither = of_it(self.neither)
+        main = {(t.bot, t.part_of or t.key) for t in self.targets
+                if t.bot in bots and (name in (t.key, *t.reads) or t.key == neither.get((t.bot, name)))}
+        return replace(self, whole=False, instead=of_it(self.instead), neither=neither, targets=[
             t for t in self.targets if (t.bot, t.part_of or t.key) in main])
 
     @property

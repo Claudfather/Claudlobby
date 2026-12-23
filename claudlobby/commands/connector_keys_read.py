@@ -104,7 +104,7 @@ def _to_set(listing, row, bots: list[str], by_bot: bool) -> str:
     if not source.level:
         return f"to set it: {command}"
     if source.stops:
-        return f"an empty line in {source.file}, which a bot's shell does not reach"
+        return _stopped(row)[0]
     own = list(takewhile(lambda line: line.empty and line.level in OF_A_BOT, source.lines))
     if not own:
         return f"an empty line in {source.file} gives it no value. To set it: {command}"
@@ -124,18 +124,21 @@ def _of(line) -> str:
     return _place(line.level, line.owner, line.file)
 
 
-def _stopped(row) -> tuple[str, str] | None:
+def _stopped(row) -> tuple[str, str | None] | None:
     """What keeps a bot's shell from this line, which `connector keys set` refuses too, with what the bots get so. And
-    what repairs it."""
+    what repairs it. An empty line there takes nothing away until then, so it goes first."""
     from ..connector_changes import stopped_shell
 
     if row.source.stops is None:
         return None
     (at, line), bots = row.source.stops, [user.bot for user in row.users]
+    get = f"{_names(bots)} {_s(bots, 'gets', 'get')} " + (f"no {row.key}" if line.empty else f"the {row.key} of {_of(line)}")
+    if row.source.set is False:
+        return (f"an empty line in {row.source.file}, which a bot's shell does not reach, so {get}. Delete that line before "
+                "you repair anything above it" + ("" if line.empty else f", or {_s(bots, 'it gets', 'they get')} none")), None
     what, repair = stopped_shell(row.source.file, row.key, at)
-    gets = f"no {row.key}" if line.empty else f"the {row.key} of {_of(line)}, not this one"
-    return (f"{what}, so when {_s(bots, 'it next starts', 'they next start')}, {_names(bots)} "
-            f"{_s(bots, 'gets', 'get')} {gets}"), repair
+    return (f"{what}, so when {_s(bots, 'it next starts', 'they next start')}, {get}{'' if line.empty else ', not this one'}",
+            repair)
 
 
 def _problem(row) -> str | None:
@@ -150,10 +153,15 @@ def _running(listing, row, by_bot: bool) -> list[str]:
     And those that are being stopped."""
     from ..connector_changes import ANOTHER, NONE, STOPPED, UNSEEN
 
-    stopped = _stopped(row)
-    lines = [_line("Problem", stopped[0]), _line("To fix", stopped[1])] if stopped else []
-    stopping, source = [], row.source
-    for user in row.users:
+    stopped, stopping, source = _stopped(row), [], row.source
+    lines = []
+    if stopped and stopped[1]:
+        # An empty line of another key there takes that away once the shell reaches it.
+        first = list(dict.fromkeys(one.key for one in (*listing.rows, *listing.sign_ins)
+                                   if one.source.skipped and one.source.file == source.file))
+        before = f"delete the empty {_s(first, 'line', 'lines')} for {_names(first)} in it, and then " if first else ""
+        lines = [_line("Problem", stopped[0]), _line("To fix", before + stopped[1])]
+    for user in (one for one in row.users if one.runs_with):  # an account shows none, but for one with another sign-in
         what = {ANOTHER: "runs with another value", NONE: "runs without it"}.get(user.runs_with)
         if what and source.sure and user.stopping:
             lines.append(_line("Stopping", f"{user.bot} {what} and is stopping: it gets this value when it next starts"))
@@ -164,7 +172,7 @@ def _running(listing, row, by_bot: bool) -> list[str]:
             if by_bot and listing.asked_by not in (user.bot, listing.manager):
                 restart = f"a person or {listing.manager} runs `{restart}`"
             lines.append(_line("Restart", f"{user.bot} {what}: {restart}"))
-        elif source.set is False and source.stops is None and user.runs_with == ANOTHER:
+        elif source.set is False and user.runs_with == ANOTHER:
             lines.append(_line("Still has", f"{user.bot} runs with a value that nothing gives it any more"))
     if stopping:
         lines.append(_line("Stopping", f"{_names(stopping)} {_s(stopping, 'is', 'are')} stopping"))
@@ -178,6 +186,8 @@ def _running(listing, row, by_bot: bool) -> list[str]:
                "channel": "its Telegram channel read that file when it started, which a look at the bot does not show"}.get(
                    source.level, source.unclear)
         lines.append(_line("Not known", f"whether {_names(unclear)} {_s(unclear, 'runs', 'run')} with it: {why}"))
+    elif source.set and source.unclear:
+        lines.append(_line("Not known", f"whether a bot gets this value: {source.unclear}"))
     return lines
 
 
@@ -201,10 +211,11 @@ def _sign_in(listing, signed, by_bot: bool) -> list[str]:
         lines = ["", "This computer's GitHub sign-in", _line("Last test", _answered(signed.test))]
     else:
         where = f"the account in {signed.source.file}" if not signed.key else (
-            f"{signed.key}, from {_from(signed.source)}" if signed.source.file else f"not known: {signed.source.unclear}")
+            f"{signed.key}, from {_from(signed.source)}" if signed.source.set else
+            f"{signed.key}: {_stopped(signed)[0]}" if signed.source.skipped else f"not known: {signed.source.unclear}")
         lines = ["", "Claude's sign-in", _line("From", where), *_several("State", _refused(signed.refused))]
     lines.append(_line("Used by", _names([user.bot for user in signed.users])))
-    if signed.key and signed.source.file:
+    if signed.source.file:
         lines += _running(listing, signed, by_bot)
     if signed.how:
         how = f"a person does this: {signed.how}" if by_bot and signed.key else _to_run(signed.how, by_bot)
@@ -296,34 +307,23 @@ def check_keys(args) -> CommandOutput:
 
     def record(context, check):
         for row in check.results:
-            if row.bot in context.fleet.bots and (given := in_settings(context, row.bot, row.key)) is not None:
-                elsewhere.setdefault((row.bot, row.part_of or row.key), []).append(
-                    f"{row.bot} has {row.key} from {given[0]}, which was not tested" if given[1] else
-                    f"{row.bot} has no {row.key}: the line for it in {given[0]} is empty")
+            # An answer for neither key of a pair is about the other one too.
+            for key in (row.key, *(one for (bot, one), its in check.neither.items() if (bot, its) == (row.bot, row.key))):
+                if row.bot in context.fleet.bots and (given := in_settings(context, row.bot, key)) is not None:
+                    elsewhere.setdefault((row.bot, row.part_of or row.key), []).append(
+                        f"{row.bot} has {key} from {given[0]}, which was not tested" if given[1] else
+                        f"{row.bot} has no {key}: the line for it in {given[0]} is empty")
         return report(context, check, notify=quiet_notify)
 
-    return run_check(args, name=args.name, say=lambda result: _tested_now(result, args.name, elsewhere),
-                     missing=lambda result: _neither(result.found, args.name), record=record)
+    return run_check(args, name=args.name, say=lambda result: _tested_now(result, args.name, elsewhere), record=record)
 
 
-def _neither(found, name: str | None) -> list[str]:
-    """A bot with neither key of a pair is told of it once, by the other key's own answer. A test of ``name`` alone has
-    none, and the key is missing all the same."""
-    return [f"{name} is missing: {_names(bots)} {_s(bots, 'has', 'have')} neither it nor {other}"
-            for other, bots in _by_other(found.neither)] if name else []
-
-
-def _by_other(others) -> list[tuple[str, list[str]]]:
-    """Each other key of a pair, with its bots."""
-    return [(other, [bot for (bot, _key), theirs in others.items() if theirs == other])
+def _in_its_place(found, name: str) -> list[str]:
+    """The bots that the other key of a pair answers for, of which one is enough: they have that one, or neither."""
+    return [f"{name}: {why.format(_names(bot for (bot, _key), its in others.items() if its == other), other)}."
+            for others, why in ((found.instead, "not tested for {}, because {} is used in its place"),
+                                (found.neither, "for {}, the answer of {} is that of both, because one of the two is enough"))
             for other in sorted(set(others.values()))]
-
-
-def _not_asked(found, name: str) -> list[str]:
-    """The bots that ``name`` was not tested for because of the other key of a pair, of which one is enough."""
-    return [f"{name}: not tested for {_names(bots)}, because {why.format(other)}."
-            for others, why in ((found.instead, "{} is used in its place"), (found.neither, "neither it nor {} is set"))
-            for other, bots in _by_other(others)]
 
 
 def _tested_now(result, name: str | None, elsewhere) -> list[str]:
@@ -333,8 +333,8 @@ def _tested_now(result, name: str | None, elsewhere) -> list[str]:
 
     done, fleet = result.report, result.fleet
     lines = [f"The keys of {fleet}, tested now"] if name is None else []
-    not_asked = _not_asked(result.found, name) if name else []
-    if not done.groups and not not_asked:
+    in_its_place = _in_its_place(result.found, name) if name else []
+    if not done.groups and not in_its_place:
         lines = [f"{name}: not checked, because nothing tests this value." if name else
                  f"No bot of {fleet} uses a key that can be tested."]
     for group in done.groups:
@@ -350,7 +350,7 @@ def _tested_now(result, name: str | None, elsewhere) -> list[str]:
         tested = [bot for bot in group.bots if (bot, group.key) not in elsewhere]
         lines += _several("Used by", [_names(tested) if tested else "no bot", *(
             why for bot in group.bots for why in elsewhere.get((bot, group.key), ()))])
-    lines += ["", *not_asked] if lines and not_asked else not_asked
+    lines += ["", *in_its_place] if lines and in_its_place else in_its_place
     after = []
     for notice in done.notices:
         after.append({

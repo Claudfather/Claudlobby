@@ -11,8 +11,8 @@ In your own terminal you see the last four characters of a key, and "set" for a 
 never get any part of it. The command asks no provider and changes nothing.
 
 `claudlobby --fleet FLEET connector keys test` tests the saved keys now, as `host credentials check` does. With a key's
-name it tests that one, and each key whose test uses its value. It records the answers, so a problem that is over ends,
-and it exits with 4 when a key fails or is missing.
+name it tests that one, and each key whose test uses its value. It records the answers, so a problem that is over ends.
+It exits with 4 when a key fails or is missing, and with 0 for a value that nothing tests.
 
 ### Changed — a key problem says which steps a person takes (#3401)
 
