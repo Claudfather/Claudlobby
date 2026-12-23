@@ -746,7 +746,11 @@ def test_each_shard_lists_its_suite_with_the_selection_it_runs(lane):
     assert run[run.index("--splitting-algorithm") + 1] == "least_duration", run
     assert "--junitxml=pytest-results.xml" in run, run
     assert "tests/ci_shards.py ids collection.txt collected.txt" in step["run"]
-    assert _on("push", _job(lane)["env"]["PYTHONHASHSEED"]) == "0"  # one collection order in every shard
+    seed = _job(lane)["env"]["PYTHONHASHSEED"]
+    if lane == PYTEST:  # the nightly is one shard, and its order changes every time
+        assert _on("schedule", seed) == "random"
+        seed = _on("push", seed)
+    assert seed == "0"  # one collection order in every shard
     _expression(lane)  # the listing and the run select the same tests
 
 
