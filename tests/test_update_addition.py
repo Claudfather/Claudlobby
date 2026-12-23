@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from claudlobby import git_update as updater
+from claudlobby.activation_identity import ActivationRefusal
 from claudlobby.active_config import read_current_config
 from claudlobby.git_update import AdditionLapsed, NotContinuable, UpdateError, UpdateStore, read_update
 from tests.no_team_start import Case, nobody_reads
@@ -339,3 +340,54 @@ def test_an_addition_refuses_a_pending_update_or_an_existing_team_file(tmp_path,
     with pytest.raises(UpdateError, match="already exists"):
         _start(case)
     assert path.read_bytes() == b"fleet: {}\n" and read_update(case.installation)["phase"] == "done"
+
+
+@pytest.mark.parametrize("at", ["finalized", "dispatched", "stopped"])
+def test_a_scan_switched_off_after_the_approval_never_strands_the_first_team(tmp_path, monkeypatch, at):
+    """PLANE_EMIT_ENABLED=0 refuses the start before its approval, and is the next update's after it (#3401)."""
+    case = _computer(tmp_path, monkeypatch)
+    level = case.root / ".env"
+    level.write_text("export PLANE_EMIT_ENABLED=0\n")
+    with pytest.raises(ActivationRefusal, match="remove that line, then run host update continue"):
+        _start(case)
+    assert read_update(case.installation) is None and not (case.root / "local/web-app").exists()
+    level.unlink()
+    finalize = UpdateStore.finalize_prepare
+
+    def switched_off(*args, **kwargs):
+        finalize(*args, **kwargs)
+        level.write_text("export PLANE_EMIT_ENABLED=0\n")
+        raise InterruptedError("cut")
+    if at == "finalized":
+        with monkeypatch.context() as patch:
+            patch.setattr(UpdateStore, "finalize_prepare", switched_off)
+            with pytest.raises(InterruptedError, match="cut"):
+                _start(case)
+        assert read_update(case.installation)["phase"] == "prepare"
+        assert updater.apply_or_continue(case.installation)["job"] == {"dispatch": "started"}
+    else:
+        _start(case)
+    if at == "dispatched":
+        level.write_text("export PLANE_EMIT_ENABLED=0\n")
+    elif at == "stopped":
+        monkeypatch.setattr(updater, "_application_stage", lambda store, stage, **kwargs: (
+            level.write_text("export PLANE_EMIT_ENABLED=0\n") if stage == "publish" else None,
+            case.stage(store, stage, **kwargs))[1])
+    done = case.run_job()
+    assert (done["phase"], done["health_errors"]) == ("done", {}) and level.exists()
+    assert read_current_config(case.root, installation=case.installation)["identities"]["fleets"]["web-app"]
+
+
+def test_an_addition_of_the_older_version_that_stopped_is_cleared_whatever_its_env_file_says(tmp_path, monkeypatch):
+    """Its render lists the `.env` files; clearing it asks nothing of them, and the next start goes through."""
+    from tests.test_update_operation import _as_the_older_version
+    case = _computer(tmp_path, monkeypatch)
+    level = case.root / ".env"
+    level.write_text("export PLANE_PRUNE_ENABLED=1\n")
+    with monkeypatch.context() as patch:
+        _as_the_older_version(patch, level)
+        record = _stopped(case, monkeypatch, "prepare_candidate_render")
+    assert updater.unfinalized_addition(record) and record["candidate_render"]
+    level.write_text("export PLANE_PRUNE_ENABLED=0\n")
+    _updates_again(case)
+    _boots_again(case)

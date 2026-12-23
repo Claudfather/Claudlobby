@@ -16,8 +16,8 @@ import shutil
 
 import pytest
 
-from claudlobby import composer, config, config_staging, context, env_tiers, releases
-from claudlobby.config_plan import ConfigInputChanged, ConfigPlanBuilder, PlanError, read_rendered
+from claudlobby import composer, config, config_staging, context, env_tiers, releases, switches
+from claudlobby.config_plan import ConfigInputChanged, ConfigPlanBuilder, PlanError, path_state, read_rendered
 from claudlobby.active_config import _fingerprint, snapshot_from_plan
 from claudlobby.config_evidence import _compare_staged_policy
 from claudlobby.installation import Installation
@@ -1706,3 +1706,214 @@ def test_mission_render_releases_only_confirmed_declaration_drift(staging_case, 
     if drift == "unreadable":
         assert isinstance(error.value.__cause__, PermissionError)
     assert not (case.root / "state/update-work/render").exists()
+
+
+#: A made-up key beside the switches: it may appear in no file, record, line or error of an update.
+FAKE_KEY = "made-up-key-5e1f0c"
+
+
+def _env(path, *switches):
+    """One `.env` level: the switches given, each "NAME=VALUE", beside the made-up key."""
+    return _write(path, "".join(f"export {line}\n" for line in (*switches, f"EXAMPLE_API_KEY={FAKE_KEY}")))
+
+
+def _render(case, *teams, again=False):
+    if again:
+        shutil.rmtree(case.root / "state/update-work/render")
+    return config_staging.render_git_configuration([case.paths, *teams], revision=case.package.source_revision)
+
+
+def _carried(plan, trees, confs=()):
+    """The shipped switches that these units and bot.conf files hand a process, whatever names them."""
+    changes = _changes(plan)
+    texts = [text.decode() for tree in trees for text in _files(plan, changes[tree]).values()]
+    texts += [plan.content(changes[conf]).decode() for conf in confs]
+    found = {}
+    for name in switches.env_names():
+        for text in texts:
+            for value in re.findall(rf"\b{name}(?:=[\"']?|</key>\s*<string>)([^\s\"'<]*)", text):
+                assert found.setdefault(name, value) == value
+    return found
+
+
+def test_a_plan_lists_no_env_file_and_nothing_of_one_but_its_switches(staging_case):
+    """Every level holds a key; none of the files, names, values or digests is in anything the render keeps."""
+    case = staging_case
+    team = _fleet(case.root, case.root / "local/secondary", "secondary", case.package)
+    levels = [_env(Path.home() / ".env", "PLANE_EMIT_DISABLED=0"),
+              _env(case.root / ".env", "PLANE_PRUNE_ENABLED=1", "PLANE_EXPIRE_ENABLED=off", "TASK_RECHECK_ENABLED="),
+              _env(team.fleet_dir / ".env", "SESSION_EXPORT_ENABLED=0"),
+              _env(team.bot_runtime("secondary-worker") / ".env", "PLANE_EMIT_DISABLED=1")]
+    plan = _render(case, team)
+    assert plan.effects["switches"] == {
+        "host": {"PLANE_PRUNE_ENABLED": "1"},
+        "fleets": {"primary": {"PLANE_EMIT_DISABLED": "0"},
+                   "secondary": {"PLANE_EMIT_DISABLED": "0", "SESSION_EXPORT_ENABLED": "0"}}}
+    assert not [path for path in plan.inputs if Path(path).name == ".env"]
+    kept = b"".join(path.read_bytes() for path in sorted(plan.directory.rglob("*")) if path.is_file())
+    for level in levels:
+        assert hashlib.sha256(level.read_bytes()).hexdigest().encode() not in kept
+    assert FAKE_KEY.encode() not in kept and b"EXAMPLE_API_KEY" not in kept
+    assert b"TASK_RECHECK_ENABLED" not in (plan.directory / "render.json").read_bytes()
+
+
+@pytest.mark.parametrize("value", ["0", "1"])
+def test_the_recorded_switches_are_the_ones_the_units_and_bot_files_carry(staging_case, value):
+    """Every switch the registry knows is set at every level. What the output carries is what is recorded."""
+    case = staging_case
+    other = {"0": "1", "1": "0"}[value]
+    team = _fleet(case.root, case.root / "local/secondary", "secondary", case.package)
+    _env(case.root / ".env", *(f"{name}={value}" for name in switches.env_names()))
+    _env(team.fleet_dir / ".env", *(f"{name}={other}" for name in switches.env_names()))
+    plan = _render(case, team)
+    recorded = plan.effects["switches"]
+    assert recorded["host"] == dict.fromkeys(composer.ENV_SWITCHES["host"], value)
+    assert recorded["fleets"] == {"primary": dict.fromkeys(composer.ENV_SWITCHES["fleet"], value),
+                                  "secondary": dict.fromkeys(composer.ENV_SWITCHES["fleet"], other)}
+    assert _carried(plan, [case.root / "runtime/_host/timers"]) == recorded["host"]
+    for name, paths in (("primary", case.paths), ("secondary", team)):
+        expected = dict(recorded["fleets"][name])
+        if expected["PLANE_EMIT_ENABLED"] == "0":
+            del expected["PLANE_EMIT_ENABLED"]  # read by the first team's registry scan; no unit is told a 0
+        assert _carried(plan, [paths.runtime_fleet / "timers"],
+                        [paths.bot_runtime(f"{name}-{bot}") / "bot.conf" for bot in ("manager", "worker")]) == expected
+
+
+def test_each_scope_is_resolved_once_for_all_that_renders_from_it(staging_case, monkeypatch):
+    case = staging_case
+    team = _fleet(case.root, case.root / "local/secondary", "secondary", case.package)
+    asked, real = [], env_tiers.cascade
+    monkeypatch.setattr(env_tiers, "cascade", lambda tiers: asked.append(1) or real(tiers))
+    monkeypatch.setattr(config_staging, "validate", lambda *_args, **_kwargs: SimpleNamespace(
+        has_errors=False, categorized=lambda: ()))  # it reads the levels for its own warnings
+    _render(case, team)
+    assert len(asked) == 3  # the computer and two teams
+
+
+def test_a_key_or_a_level_file_that_changes_after_the_render_is_no_input(staging_case):
+    """Nor to the check of an updater from before the switches were recorded, which compares every input."""
+    case = staging_case
+    level = _env(case.root / ".env", "PLANE_EMIT_DISABLED=1")
+    bot = case.paths.bot_runtime("primary-worker")
+    bot.mkdir(parents=True)
+    plan = _render(case)
+
+    def check():
+        plan.check_fresh()
+        for path, recorded in plan.inputs.items():  # the older check_inputs, as it was
+            assert path_state(Path(path), source=recorded["follow_links"]) == recorded["state"], path
+
+    _write(level, "export PLANE_EMIT_DISABLED=1\nexport EXAMPLE_API_KEY=another-made-up-key\n")
+    check()
+    for path in (Path.home() / ".env", bot / ".env"):  # levels that were not there
+        _env(path)
+        check()
+    level.chmod(0)
+    check()
+    level.unlink()
+    check()
+    _write(case.root / "library/expertise/stage-role.md", "# Stage role\nChanged.\n")
+    with pytest.raises(ConfigInputChanged, match="stage-role|library"):
+        plan.check_fresh()
+
+
+def test_a_plan_from_before_the_switches_were_recorded_passes_over_its_env_files_alone(staging_case):
+    case = staging_case
+    level = _env(case.root / ".env", "PLANE_EMIT_DISABLED=1")
+    plan = _render(case)
+    effects = {key: value for key, value in plan.effects.items() if key != "switches"}
+    older = replace(plan, effects=effects,
+                    inputs={**plan.inputs, str(level): {"follow_links": True, "state": path_state(level, source=True)}})
+    level.unlink()
+    older.check_fresh()
+    assert config_staging.changed_switches(older, case.package) == []
+    with pytest.raises(ConfigInputChanged, match="input changed"):
+        replace(older, effects=plan.effects).check_fresh()  # a plan that records its switches lists no such file
+    _write(case.root / "library/expertise/stage-role.md", "# Stage role\nChanged.\n")
+    with pytest.raises(ConfigInputChanged, match="input changed"):
+        older.check_fresh()
+
+
+def test_a_changed_switch_is_named_with_its_scope_and_file_and_nothing_else_of_it(staging_case):
+    case = staging_case
+    team = _fleet(case.root, case.root / "local/secondary", "secondary", case.package)
+    root, own = case.root / ".env", team.fleet_dir / ".env"
+    _env(root, "PLANE_PRUNE_ENABLED=1")
+    _env(own, "SESSION_EXPORT_ENABLED=1", "TASK_RECHECK_ENABLED=0")
+    plan = _render(case, team)
+
+    def changed():
+        rows = config_staging.changed_switches(plan, case.package)
+        assert FAKE_KEY not in json.dumps(rows) and "EXAMPLE_API_KEY" not in json.dumps(rows)
+        return [(row["team"], row["switch"], row["was"], row["now"], row["file"]) for row in rows]
+
+    assert changed() == []
+    _env(root, "PLANE_PRUNE_ENABLED=1", "UNRELATED_ENABLED=1")
+    assert changed() == []
+    _env(root, "PLANE_EXPIRE_ENABLED=0")
+    _env(own, "SESSION_EXPORT_ENABLED=0", "TASK_RECHECK_ENABLED=later")
+    assert changed() == [(None, "PLANE_EXPIRE_ENABLED", None, "0", str(root)),
+                         (None, "PLANE_PRUNE_ENABLED", "1", None, None),
+                         ("secondary", "SESSION_EXPORT_ENABLED", "1", "0", str(own)),
+                         ("secondary", "TASK_RECHECK_ENABLED", "0", None, str(own))]
+
+
+def test_the_computers_switches_are_compared_through_the_team_they_were_rendered_through(staging_case):
+    """Its units read the first team's levels, by the path of its file; a second team's never reach them."""
+    case = staging_case
+    # Before the team at the root by its name and in the list, after it by its file.
+    other = _fleet(case.root, case.root / "local/alpha", "alpha", case.package)
+    _env(case.root / ".env", "PLANE_EXPIRE_ENABLED=1")
+    _env(other.fleet_dir / ".env", "PLANE_EXPIRE_ENABLED=0")
+    plan = config_staging.render_git_configuration([other, case.paths], revision=case.package.source_revision)
+    assert plan.effects["switches"]["host"] == {"PLANE_EXPIRE_ENABLED": "1"}
+    assert config_staging.changed_switches(plan, case.package) == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens any file")
+@pytest.mark.parametrize("level", ["host", "root", "fleet", "bot"])
+def test_a_level_that_cannot_be_opened_stops_the_render_and_names_the_file(staging_case, level):
+    """And only the render: the comparison says it could not read, which its callers go on from."""
+    case = staging_case
+    team = _fleet(case.root, case.root / "local/secondary", "secondary", case.package)
+    path = {"host": Path.home() / ".env", "root": case.root / ".env", "fleet": team.fleet_dir / ".env",
+            "bot": team.bot_runtime("secondary-worker") / ".env"}[level]
+    _env(path)
+    plan = _render(case, team)
+    path.chmod(0)
+    with pytest.raises((OSError, PlanError), match=re.escape(str(path))) as refused:
+        _render(case, team, again=True)
+    assert FAKE_KEY not in str(refused.value)
+    if level == "bot":
+        assert config_staging.changed_switches(plan, case.package) == []  # no switch is read from it
+    else:
+        with pytest.raises(OSError, match=re.escape(str(path))):
+            config_staging.changed_switches(plan, case.package)
+
+
+def test_a_level_that_is_not_text_is_never_compared_as_one_that_sets_nothing(staging_case):
+    case = staging_case
+    level = _env(case.root / ".env", "PLANE_PRUNE_ENABLED=1")
+    plan = _render(case)
+    level.write_bytes(level.read_bytes() + b"\xff\n")
+    with pytest.raises(UnicodeDecodeError, match="in line 3 of"):
+        config_staging.changed_switches(plan, case.package)
+
+
+def test_levels_that_cannot_be_looked_up_render_the_shipped_defaults_and_are_never_compared(staging_case, monkeypatch,
+                                                                                           caplog):
+    """The render goes on, as at every compose. Once they can be looked up, what they say reads as a change."""
+    case = staging_case
+    _env(case.root / ".env", "PLANE_PRUNE_ENABLED=1")
+
+    def unavailable(*_args, **_kwargs):
+        raise env_tiers.ResolverUnavailable("no resolver")
+    with monkeypatch.context() as patch:
+        patch.setattr(env_tiers, "read_tiers", unavailable)
+        plan = _render(case)
+        with pytest.raises(env_tiers.ResolverUnavailable):
+            config_staging.changed_switches(plan, case.package)
+    assert plan.effects["switches"] == {"host": {}, "fleets": {"primary": {}}}
+    assert "the .env levels could not be looked up (no resolver)" in caplog.text
+    assert [(row["switch"], row["was"], row["now"]) for row in config_staging.changed_switches(plan, case.package)] == [
+        ("PLANE_PRUNE_ENABLED", None, "1")]

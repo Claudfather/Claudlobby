@@ -608,6 +608,26 @@ class RegistryScanError(RuntimeError):
         super().__init__(reason)
 
 
+_SCAN_NEEDED = "the registry scan that first-fleet setup needs before it starts any bot"
+_RESUME = "run host update continue"
+
+
+def process_scan_refusal() -> str | None:
+    """The half of `activation_scan_refusal` that reads only this process's environment, or None.
+
+    The scan itself asks this half alone: the update is approved by then, so
+    its own switches decide, and a .env line changed since is the next
+    update's (#3401).
+    """
+    if os.environ.get("PLANE_EMIT_DISABLED") == "1":
+        return (f"PLANE_EMIT_DISABLED=1 in this command's environment silences {_SCAN_NEEDED};"
+                f" unset it, then {_RESUME}")
+    if os.environ.get("PLANE_EMIT_ENABLED") == "0":
+        return (f"PLANE_EMIT_ENABLED=0 in this command's environment opts out of {_SCAN_NEEDED};"
+                f" unset it, then {_RESUME}")
+    return None
+
+
 def activation_scan_refusal(paths, fleet) -> str | None:
     """Why first-fleet setup's scan of *fleet* would refuse before its first emission, or None.
 
@@ -615,23 +635,16 @@ def activation_scan_refusal(paths, fleet) -> str | None:
     there a silenced or opted-out scan is a refusal, never a skip. Each check
     reads only this process's environment or the fleet's .env tier cascade, so
     the update's prepare stage asks before it stops or starts anything, with
-    the update record already written, and
-    run_generate_scan(require_commit=True) asks again at the scan. The text is
-    written for the operator and says only what clears the refusal. Unsetting
-    an exported value does, and host update continue then resumes the retained
-    update. Nothing does for a tier value: the update froze its .env tiers as
-    inputs, so an edit stops at the changed-input check, and nothing discards
-    the update. The operator starts over with a new installation and data root.
+    the update record already written. The text is written for the operator and
+    says what clears the refusal: unsetting an exported value, or removing the
+    line from the named .env file. host update continue then renders the
+    retained update again and goes on.
     """
     from .. import env_tiers as _env_tiers
-    needs = "the registry scan that first-fleet setup needs before it starts any bot"
-    resume = "run host update continue"
-    if os.environ.get("PLANE_EMIT_DISABLED") == "1":
-        return (f"PLANE_EMIT_DISABLED=1 in this command's environment silences {needs};"
-                f" unset it, then {resume}")
-    if os.environ.get("PLANE_EMIT_ENABLED") == "0":
-        return (f"PLANE_EMIT_ENABLED=0 in this command's environment opts out of {needs};"
-                f" unset it, then {resume}")
+    needs, resume = _SCAN_NEEDED, _RESUME
+    refusal = process_scan_refusal()
+    if refusal is not None:
+        return refusal
     try:
         cascade = _env_tiers.resolve(paths, fleet_name=fleet.name)
     except _env_tiers.ResolverUnavailable:
@@ -639,9 +652,7 @@ def activation_scan_refusal(paths, fleet) -> str | None:
                 f" PLANE_EMIT_ENABLED; {resume} once they resolve")
     if _env_tiers.resolves_to(cascade, "PLANE_EMIT_ENABLED", "0"):
         return (f"PLANE_EMIT_ENABLED=0 in {cascade['PLANE_EMIT_ENABLED'].path} opts fleet"
-                f" {fleet.name} out of {needs}; this update froze that file, so no step clears"
-                " the refusal, neither an edit nor host update continue; remove that line,"
-                " then start over with a new installation and data root")
+                f" {fleet.name} out of {needs}; remove that line, then {resume}")
     return None
 
 
@@ -704,8 +715,9 @@ def run_generate_scan(paths, fleet, *, require_commit: bool = False) -> dict | N
 
     First-fleet setup passes require_commit=True after exact ingest/config
     readiness, before starting any bot or producer. That mode refuses
-    disabled/unavailable recording (activation_scan_refusal, which the setup
-    also asks before it stops or starts anything) and incomplete enumeration before the first
+    recording this process's environment turns off (process_scan_refusal; the
+    setup asks that and the .env tiers before it stops or starts anything) and
+    incomplete enumeration before the first
     emission; success is complete=True, recording='committed', with every
     <=50-event chunk confirmed.
     RegistryScanError.summary discloses acknowledged partial chunks; an exception
@@ -720,7 +732,7 @@ def run_generate_scan(paths, fleet, *, require_commit: bool = False) -> dict | N
     def refuse(reason, recording="not_attempted"):
         raise RegistryScanError(reason, {**summary, "recording": recording})
     if require_commit:
-        reason = activation_scan_refusal(paths, fleet)
+        reason = process_scan_refusal()
         if reason is not None:
             refuse(reason)
     elif not _generate_scan_on(paths, fleet):

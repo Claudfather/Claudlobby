@@ -110,9 +110,18 @@ def registry_scan_refusal(contexts) -> str | None:
     return "; ".join(dict.fromkeys(reason for reason in reasons if reason)) or None
 
 
-def preflight_registry_scan(contexts) -> None:
-    """Refuse a required registry scan before its first effect."""
-    reason = registry_scan_refusal(contexts)
+def preflight_registry_scan(contexts, *, approved=False) -> None:
+    """Refuse a required registry scan before its first effect.
+
+    Once the update is ``approved``, only this process's environment still can: its switches are
+    the approved ones, whatever the .env levels say by now.
+    """
+    from .plane.registry_emit import process_scan_refusal
+    contexts = tuple(contexts)
+    if not approved:
+        reason = registry_scan_refusal(contexts)
+    else:
+        reason = process_scan_refusal() if contexts else None  # no team, no scan to refuse
     if reason:
         raise ActivationRefusal(reason)
 
@@ -146,7 +155,7 @@ def scan_registry(plan: RenderedConfiguration, *, package: PackageResources,
     frozen = tuple(context_from_plan(plan, name, package=package) for name in sorted(plan.fleets))
     if contexts is not None and tuple(contexts) != frozen:
         raise ActivationError("candidate registry contexts differ from the frozen fleets")
-    preflight_registry_scan(frozen)
+    preflight_registry_scan(frozen, approved=True)
     rows = []
     for context in frozen:
         result = _registry_scan(context)

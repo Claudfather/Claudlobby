@@ -270,10 +270,6 @@ def test_git_registry_scan_commits_frozen_roster_then_binds_existing_ids(
     original = git_registry[0]["bindings"]
     observed = []
 
-    def preflight(paths, fleet):
-        observed.append(("preflight", fleet.name))
-        assert paths.package == package
-
     def scan(paths, fleet, *, require_commit):
         observed.append(("scan", fleet.name))
         assert paths.root == render.data_root and require_commit is True
@@ -287,13 +283,13 @@ def test_git_registry_scan_commits_frozen_roster_then_binds_existing_ids(
                                caller=SimpleNamespace(uid=original["manager_uid"]),
                                bots={name: SimpleNamespace(uid=uid) for name, uid in original["bots"].items()})
 
-    monkeypatch.setattr(registry_emit, "activation_scan_refusal", preflight)
+    monkeypatch.setattr(registry_emit, "process_scan_refusal", lambda: observed.append("preflight"))
     monkeypatch.setattr(registry_emit, "run_generate_scan", scan)
     monkeypatch.setattr(operation_context, "bind_task_context", bind)
     (render.data_root / "fleet.yaml").unlink()
     contexts = [active_config.context_from_plan(render, "example", package=package)]
     rows = activation_identity.scan_registry(render, package=package, contexts=contexts)
-    assert observed == [("preflight", "example"), ("scan", "example"), ("bind", "example")]
+    assert observed == ["preflight", ("scan", "example"), ("bind", "example")]
     assert rows == [{**git_registry[0], "scan": {
         "complete": True, "recording": "committed", "scan_id": "existing-scan"}}]
     identities = activation_identity.identity_bindings_from_registry(render, rows, package=package)
@@ -318,11 +314,11 @@ def test_registry_scan_preflights_all_fleets_before_first_emission(monkeypatch):
     assert observed == list(reasons)
 
 
-@pytest.mark.parametrize("refusal", ["opted out", "tier resolution unavailable"])
-def test_git_registry_scan_refusal_has_no_scan_or_binding_effect(registry_render, monkeypatch, refusal):
+def test_git_registry_scan_refusal_has_no_scan_or_binding_effect(registry_render, monkeypatch):
     from claudlobby.plane import registry_emit
     render, package = registry_render
-    monkeypatch.setattr(registry_emit, "activation_scan_refusal", lambda *_: refusal)
+    refusal = "opted out"
+    monkeypatch.setattr(registry_emit, "process_scan_refusal", lambda: refusal)
     monkeypatch.setattr(registry_emit, "run_generate_scan", lambda *_args, **_kwargs: pytest.fail("scan"))
     monkeypatch.setattr(operation_context, "bind_task_context", lambda *_args, **_kwargs: pytest.fail("bind"))
     with pytest.raises(activation_state.ActivationRefusal, match=refusal):
@@ -335,7 +331,7 @@ def test_git_registry_scan_requires_complete_committed_result_before_binding(
         registry_render, monkeypatch, result):
     from claudlobby.plane import registry_emit
     render, package = registry_render
-    monkeypatch.setattr(registry_emit, "activation_scan_refusal", lambda *_: None)
+    monkeypatch.setattr(registry_emit, "process_scan_refusal", lambda: None)
     monkeypatch.setattr(registry_emit, "run_generate_scan", lambda *_args, **_kwargs: result)
     monkeypatch.setattr(operation_context, "bind_task_context", lambda *_args, **_kwargs: pytest.fail("bind"))
     with pytest.raises(activation_state.ActivationError, match="disabled, incomplete or uncommitted"):
@@ -352,7 +348,7 @@ def test_git_registry_scan_preserves_original_unknown_scan_exception(registry_re
         calls.append("scan")
         raise failure
 
-    monkeypatch.setattr(registry_emit, "activation_scan_refusal", lambda *_: None)
+    monkeypatch.setattr(registry_emit, "process_scan_refusal", lambda: None)
     monkeypatch.setattr(registry_emit, "run_generate_scan", scan)
     monkeypatch.setattr(operation_context, "bind_task_context", lambda *_args, **_kwargs: pytest.fail("bind"))
     with pytest.raises(registry_emit.RegistryScanError) as raised:
@@ -365,7 +361,7 @@ def test_git_registry_scan_rejects_foreign_frozen_context_before_preflight(regis
     from claudlobby.plane import registry_emit
     render, package = registry_render
     context = active_config.context_from_plan(render, "example", package=package)
-    monkeypatch.setattr(registry_emit, "activation_scan_refusal", lambda *_: pytest.fail("preflight"))
+    monkeypatch.setattr(registry_emit, "process_scan_refusal", lambda: pytest.fail("preflight"))
     with pytest.raises(activation_state.ActivationError, match="contexts differ"):
         activation_identity.scan_registry(render, package=package, contexts=[replace(context, bot_id="worker")])
 
@@ -382,7 +378,7 @@ def test_git_registry_scan_refuses_unavailable_binding_after_committed_scan(regi
     def bind(*_args, **_kwargs):
         raise operation_context.OperationContextUnavailableError("existing registry unavailable")
 
-    monkeypatch.setattr(registry_emit, "activation_scan_refusal", lambda *_: None)
+    monkeypatch.setattr(registry_emit, "process_scan_refusal", lambda: None)
     monkeypatch.setattr(registry_emit, "run_generate_scan", scan)
     monkeypatch.setattr(operation_context, "bind_task_context", bind)
     with pytest.raises(activation_state.ActivationError, match="registry identity binding failed") as raised:

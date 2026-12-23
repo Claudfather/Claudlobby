@@ -1747,13 +1747,52 @@ def prepare_candidate_render(store, *, interpreter):
     record["candidate_python"] = str(python)
     store.save(record)
     record = _application_stage(store, "render", source=source, python=python)
-    # A reviewed edit changes no server, and a person is waiting for it.
-    if record.get("mission_edit") is None and _install_connectors(store, source=source, python=python):
-        # A download can outlast an input of the render, such as a bot's access.json, which the
-        # prepare stage would then refuse as changed: it gets a render made after the downloads.
+    if record.get("mission_edit") is not None:
+        return record  # It changes no server and no switch, and a person is waiting for it.
+    # A download can outlast an input of the render, such as a bot's access.json, which the
+    # prepare stage would then refuse as changed: it gets a render made after the downloads.
+    again = _install_connectors(store, source=source, python=python)
+    # So does a switch changed since the render: nobody has approved what it was.
+    while again or _switch_moved(store, source=source, python=python):
         _retire_candidate_render(store, store.load())
         record = _application_stage(store, "render", source=source, python=python)
+        again = False
     return record
+
+
+def _changed_switches(installation, fingerprint, *, source, python, timeout=None):
+    """Each `.env` switch that says something else now than the render `fingerprint` was made with, in
+    words. The checkout that rendered it answers from its own table, and writes nothing."""
+    answer = subprocess.run(
+        [str(python), "-I", "-B", "-c", _STAGE_IMPORT, str(source), str(installation.directory), "switches", fingerprint],
+        cwd=installation.data_root, env=_application_environment(installation, python), check=True,
+        capture_output=True, text=True, timeout=timeout)
+    said = {"0": "is now 0 in {}", "1": "is now 1 in {}"}
+    return [f"{row['switch']} for {'this computer' if row['team'] is None else 'team ' + row['team']} was "
+            f"{row['was'] or 'not set'} and "
+            + (said.get(row["now"], "is no longer 0 or 1 in {}").format(row["file"]) if row["file"]
+               else "no .env file sets it now") for row in json.loads(answer.stdout)]
+
+
+def _unread(exc):
+    """Why the switches could not be compared, in one line: a level's file, never what is in it."""
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return f"no answer within {exc.timeout:g} s"
+    said = exc.stderr if isinstance(exc, subprocess.CalledProcessError) else str(exc)
+    return _redacted((said or "").strip().rpartition("\n")[2])[:300] or type(exc).__name__
+
+
+def _switch_moved(store, *, source, python):
+    """Whether a switch changed since the candidate was rendered. One that cannot be compared stops nothing."""
+    try:
+        moved = _changed_switches(store.installation, store.load()["candidate_render"], source=source, python=python)
+    except _READ_ERRORS as exc:
+        _say(f"update: the switches in the .env files could not be compared with this render, so the update goes on "
+             f"with it as it is: {_unread(exc)}")
+        return False
+    for line in moved:
+        _say(f"update: {line}: rendering again")
+    return bool(moved)
 
 
 def _install_connectors(store, *, source, python):
@@ -4485,7 +4524,33 @@ def _status(installation, action):
     written_at = None
     if record is not None and before is not None and update_record_stamp(installation) == before:
         written_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(before[2] // 1_000_000_000))
-    return {**status_view(record, action=action, written_at=written_at), **_status_now(installation, record)}
+    view = {**status_view(record, action=action, written_at=written_at), **_status_now(installation, record)}
+    return {**view, **_switches_now(installation, record, view)}
+
+
+def _switches_now(installation, record, view):
+    """{"switches": ...} for an approved configuration whose switches the `.env` levels have changed since: which,
+    and that the next update uses them. {} when none did, before the approval, and while a run is at work or
+    about to be, whose end is the time to ask: each team's levels cost a shell.
+
+    Only the plain status asks. `--full` answers programs, in a loop, with an exact set of fields, and
+    `--progress` and `--watch` follow the run.
+    """
+    if (record is None or not record.get("finalized", True) or not record.get("config_fingerprint")
+            or not os.path.lexists(installation.data_root / "state/update-work/render") or "running" in view
+            or record["phase"] != "done" and record.get("job_dispatch") and "stopped" not in view):
+        return {}
+    source, python = installation.source, installation.environment / "bin/python"
+    if (candidate := Path(record.get("candidate_source") or source)).is_dir():
+        source, python = candidate, Path(record.get("candidate_python") or python)
+    try:
+        moved = _changed_switches(installation, record["config_fingerprint"], source=source, python=python, timeout=30)
+    except _READ_ERRORS as exc:
+        said = f"The switches in the .env files could not be compared with this configuration: {_unread(exc)}"
+    else:
+        said = "; ".join(moved) + (". This configuration keeps what it was approved with. The next update uses the "
+                                   "change.") if moved else None
+    return {"switches": {"message": said}} if said else {}
 
 
 def _mission_status_cli(installation, argv):
