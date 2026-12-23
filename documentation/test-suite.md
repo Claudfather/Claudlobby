@@ -26,14 +26,16 @@ what four of GitHub's checks would find, in under two minutes:
 - *tests*: every test file is loaded, so one that imports a name you renamed shows, and the pinned lists (below) run.
   Then, with two workers: the test files you changed that are known to be quick, the ones never timed before (for two
   thirds of the time left, to the first failure), and the quick ones that name a changed file, cheapest first.
+  The quick ones are those whose known times add up to 80 seconds or less.
 
-Changed test files known to be slow run last, for the time that is left and to the first failure. It names those of
-each group it could not finish, with the command that runs them. It says when an added line skips a test, which GitHub counts,
-though it misses a skip marker that is only reused. When tests fail and time is left, it runs them on the base branch
-too and says which fail there, so you know a fault that is not yours. Otherwise it prints the `--on` command that does.
-A test file that doesn't load there either, with the same error, is named and doesn't refuse the push.
-With less than 1.7 GB of free disk it runs only the pinned lists, and says so.
-It is no full run: it leaves out `harness` and `quarantine` tests, and it can't show what only Linux or only a Mac does.
+Changed test files known to be slow run last, for the time that is left and to the first failure. It names those of each
+group it could not finish, with the command that runs them, and counts the slower ones that only name a changed file.
+Quick changed files that don't finish refuse the push; the other groups don't. It says when an added line skips a test,
+which GitHub counts, though it misses a skip marker that is only reused. When tests fail and time is left, it runs them
+on the base branch too and says which fail there, so you know a fault that is not yours. Otherwise it prints the `--on`
+command that does. A test file that doesn't load there either, with the same error, is named and doesn't refuse the
+push. With less than 1.7 GB of free disk it runs only the pinned lists, and says so. It is no full run: it leaves out
+`harness` and `quarantine` tests, and it can't show what only Linux or only a Mac does.
 
 A branch that sits on another unmerged branch adds `--base <that branch>`, and its pull request opens with the same
 base. Opened against `main`, it also shows the lower branch's changelog note, and *Changelog fragment* fails. Its base
