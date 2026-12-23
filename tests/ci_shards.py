@@ -1,7 +1,8 @@
 """Check that a lane's shards ran its collected suite, each test once.
 
-CI runs each supported platform's suite, and the Linux harness, in shards
-(.github/workflows/test.yml: TEST_SPLITS, MACOS_TEST_SPLITS, HARNESS_SPLITS).
+CI runs each supported platform's suite, the Linux harness, and main's Linux
+3.11 suite in shards (.github/workflows/test.yml: TEST_SPLITS, MACOS_TEST_SPLITS,
+HARNESS_SPLITS, PYTEST_SPLITS; the nightly's 3.11 suite is one shard).
 pytest-split hands each shard a share of the collected suite by the times in
 .test_durations, or by count where it holds none, and the shares add up to the
 suite only while every shard collects the same tests in the same order. So each
@@ -50,11 +51,16 @@ import xml.etree.ElementTree as ET
 # a margin above it. A change that adds a skip raises the ceiling here and says
 # why in its pull request; when a change removes skips, the check prints a
 # notice until the ceiling comes down to the count.
+#
+# Linux skips the same tests on 3.10 and 3.11, and a pull request runs only 3.10:
+# one number, so that raising it there cannot leave main's 3.11 behind.
+_LINUX_SKIPS = 34
 SKIP_CEILINGS = {
     # 34: 17, +16 Darwin-only BSD-stat/Bash-3.2 cases (8 + 3 + 4 + 1), and +1
     # from #2977: the zsh case in tests/test_telegram_token_env_name.py needs zsh,
     # which the Ubuntu runner image does not install; the macOS lane runs it.
-    "supported (ubuntu-latest, py3.10)": 34,
+    "supported (ubuntu-latest, py3.10)": _LINUX_SKIPS,
+    "pytest": _LINUX_SKIPS,  # Linux 3.11, on main only
     # 145 from #2930: three tests in tests/test_stand_in_fixtures.py read a
     # running stand-in's Linux /proc name, and macOS keeps copies. 146 from
     # #3112: its test of a list read that runs out of memory needs an
