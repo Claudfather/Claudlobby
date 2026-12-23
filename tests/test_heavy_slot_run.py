@@ -40,7 +40,8 @@ touch "$STUB_DIR/ran.$$"
 if [ -n "${STUB_LOG:-}" ]; then echo "${STUB_WHO:-?} start" >> "$STUB_LOG"; fi
 if [ -n "${STUB_SLEEP:-}" ]; then sleep "$STUB_SLEEP"; fi
 if [ -n "${STUB_WAIT:-}" ]; then
-  while [ ! -e "$STUB_WAIT" ]; do sleep 0.05; done
+  # Nobody waits for a job whose wrapper was killed: it also ends without its folder, or after two minutes.
+  while [ ! -e "$STUB_WAIT" ] && [ -d "$STUB_DIR" ] && [ "$SECONDS" -lt 120 ]; do sleep 0.05; done
 fi
 exit "${STUB_RC:-0}"
 """
