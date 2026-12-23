@@ -4397,7 +4397,7 @@ OWN_SOURCES = [
     OWN_SOURCE, "https://github.com/claudfather/claudlobby", "https://GitHub.com/Claudfather/Claudlobby/",
     "https://someone@github.com:443/Claudfather/Claudlobby.git", "git@github.com:Claudfather/Claudlobby.git",
     "github.com:Claudfather/Claudlobby", "ssh://git@github.com/Claudfather/Claudlobby.git",
-    "ssh://git@ssh.github.com:443/Claudfather/Claudlobby.git"]
+    "ssh://ssh.github.com:443/Claudfather/Claudlobby.git"]
 OTHER_SOURCES = [
     "/some/folder/Claudfather/Claudlobby", "file:///some/folder/github.com/Claudfather/Claudlobby",
     "https://elsewhere.example/Claudfather/Claudlobby", "https://elsewhere.example/github.com/Claudfather/Claudlobby",
