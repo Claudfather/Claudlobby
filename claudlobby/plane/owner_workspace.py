@@ -7,18 +7,21 @@ No method here issues a browser credential or a fleet action grant.
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+import hashlib
 import json
 import math
+import re
 import secrets
 
 from .owner_access import (AccessDenied, AccessUnavailable, MAX_PENDING,
                            OwnerAccess, OwnerGrant, PrincipalRef, _digest)
-from .workspace_assertion import (ExpectedWorkspaceAssertion, WorkspaceAttestation,
+from .workspace_assertion import (LEEWAY_SECONDS, ExpectedWorkspaceAssertion, WorkspaceAttestation,
                                   _canonical_uuid, _origin)
 
 _NATIVE = "tailscale:controlplane.tailscale.com"
 _CHALLENGE_SECONDS = 300
 _ASSERTION_SECONDS = 120
+_LINK_CODE = re.compile(r"[0-9]{8}")
 _SCHEMA = (
     "CREATE TABLE workspace_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1), version INTEGER NOT NULL)",
     "INSERT INTO workspace_metadata VALUES(1,1)",
@@ -32,6 +35,14 @@ _SCHEMA = (
 )
 
 
+def link_code(digest: str) -> str:
+    """The eight digits that name one waiting request to a person: the website shows them, this computer's terminal
+    asks for them. Both work them out from the request's SHA-256 digest, the only part of it stored here. They choose
+    a request; they approve nothing, and the website's copy of this function must give the same digits."""
+    named = hashlib.sha256(("claudlobby workspace link code v1\n" + digest).encode("ascii")).digest()
+    return f"{int.from_bytes(named[:8], 'big') % 10**8:08d}"
+
+
 @dataclass(frozen=True)
 class WorkspaceChallenge:
     nonce: str = field(repr=False)
@@ -43,7 +54,9 @@ class WorkspaceChallenge:
 
 @dataclass(frozen=True)
 class WorkspaceProposal:
-    nonce: str = field(repr=False)
+    """``nonce``, here and in ``attestation``, is None for a request found by its code: only its digest is stored."""
+    nonce: str | None = field(repr=False)
+    digest: str = field(repr=False)
     owner: OwnerGrant
     attestation: WorkspaceAttestation = field(repr=False)
     expires_at: float
@@ -175,9 +188,9 @@ class OwnerWorkspace:
                           now, now + _CHALLENGE_SECONDS, issuer, operational_origin, binding.revision if binding else 0))
             return WorkspaceChallenge(nonce, owner, issuer, operational_origin, now + _CHALLENGE_SECONDS)
 
-    def _challenge(self, conn, nonce, principal=None):
+    def _challenge(self, conn, digest, principal=None):
         self._schema(conn)
-        row = conn.execute("SELECT * FROM workspace_challenges WHERE digest=?", (_digest(nonce),)).fetchone()
+        row = conn.execute("SELECT * FROM workspace_challenges WHERE digest=?", (digest,)).fetchone()
         now = self.access._now()
         if row is not None and (not all(isinstance(row[name], (int, float)) and math.isfinite(row[name])
                 for name in ("created_at", "expires_at"))
@@ -201,7 +214,7 @@ class OwnerWorkspace:
     def expected(self, nonce, principal):
         """Trusted verifier inputs read from an actual outstanding local challenge."""
         with self.access._connection() as conn:
-            row, owner = self._challenge(conn, nonce, principal)
+            row, owner = self._challenge(conn, _digest(nonce), principal)
             return ExpectedWorkspaceAssertion(row["issuer"], owner.host_uid, nonce, row["operational_origin"])
 
     @staticmethod
@@ -216,22 +229,31 @@ class OwnerWorkspace:
         del metadata["nonce"]  # retain only its digest in the challenge key
         return json.dumps(metadata, sort_keys=True, separators=(",", ":"))
 
+    @staticmethod
+    def _signed_for(row, value, now):
+        """Whether the note's times fit its request. The nonce ties the two together; the website's clock and this
+        one may be a little apart, as for the signature. The website signs in whole seconds. The note's end is
+        never stretched."""
+        return (int(row["created_at"]) - LEEWAY_SECONDS <= value.issued_at <= now + LEEWAY_SECONDS
+                and now < value.expires_at)
+
     def stage(self, attestation: WorkspaceAttestation, principal: PrincipalRef):
         """Internal verified-evidence door, not a public token/JSON authenticator."""
         proposal = self._attestation(attestation)
         with self.access._connection(write=True) as conn:
-            row, owner = self._challenge(conn, attestation.nonce, principal)
+            digest = _digest(attestation.nonce)
+            row, owner = self._challenge(conn, digest, principal)
             now = self.access._now()
             if (attestation.host_uid != owner.host_uid or attestation.issuer != row["issuer"]
                     or attestation.operational_origin != row["operational_origin"]
-                    or not int(row["created_at"]) <= attestation.issued_at <= now < attestation.expires_at):
+                    or not self._signed_for(row, attestation, now)):
                 raise AccessDenied("workspace_attestation_mismatch")
             if row["proposal"] is not None and row["proposal"] != proposal:
                 raise AccessDenied("workspace_proposal_changed")
             conn.execute("UPDATE workspace_challenges SET proposal=?,expires_at=? WHERE digest=?",
-                         (proposal, min(row["expires_at"], attestation.expires_at), _digest(attestation.nonce)))
+                         (proposal, min(row["expires_at"], attestation.expires_at), digest))
             binding = self._binding(conn)
-            return WorkspaceProposal(attestation.nonce, owner, attestation,
+            return WorkspaceProposal(attestation.nonce, digest, owner, attestation,
                                      min(row["expires_at"], attestation.expires_at),
                                      row["created_at"], self._state(binding, owner), binding)
 
@@ -240,7 +262,7 @@ class OwnerWorkspace:
         if not isinstance(expected_challenge, WorkspaceChallenge):
             raise AccessDenied("workspace_request_changed")
         with self.access._connection() as conn:
-            row, owner = self._challenge(conn, expected_challenge.nonce, principal)
+            row, owner = self._challenge(conn, _digest(expected_challenge.nonce), principal)
             current = WorkspaceChallenge(expected_challenge.nonce, owner, row["issuer"],
                                          row["operational_origin"], row["expires_at"])
             if current != expected_challenge or row["proposal"] is not None:
@@ -251,11 +273,13 @@ class OwnerWorkspace:
         if not isinstance(expected_proposal, WorkspaceProposal):
             raise AccessDenied("workspace_proposal_changed")
         with self.access._connection() as conn:
-            if self._proposal(conn, expected_proposal.nonce, principal) != expected_proposal:
+            if self._proposal(conn, expected_proposal.digest, principal, nonce=expected_proposal.nonce) != expected_proposal:
                 raise AccessDenied("workspace_proposal_changed")
 
-    def _proposal(self, conn, nonce, principal=None):
-        row, owner = self._challenge(conn, nonce, principal)
+    def _proposal(self, conn, digest, principal=None, *, nonce=None):
+        if nonce is not None and _digest(nonce) != digest:
+            raise AccessDenied("workspace_proposal_changed")
+        row, owner = self._challenge(conn, digest, principal)
         if row["proposal"] is None:
             raise AccessDenied("workspace_proposal_missing")
         try:
@@ -265,23 +289,48 @@ class OwnerWorkspace:
             raise AccessUnavailable() from None
         if (encoded != row["proposal"] or value.host_uid != owner.host_uid
                 or value.issuer != row["issuer"] or value.operational_origin != row["operational_origin"]
-                or not int(row["created_at"]) <= value.issued_at <= self.access._now() < value.expires_at
+                or not self._signed_for(row, value, self.access._now())
                 or row["expires_at"] > value.expires_at):
             raise AccessUnavailable()
         binding = self._binding(conn)
-        return WorkspaceProposal(nonce, owner, value, row["expires_at"], row["created_at"],
+        return WorkspaceProposal(nonce, digest, owner, value, row["expires_at"], row["created_at"],
                                  self._state(binding, owner), binding)
 
     def inspect(self, nonce):
         with self.access._connection() as conn:
-            return self._proposal(conn, nonce)
+            return self._proposal(conn, _digest(nonce), nonce=nonce)
+
+    def inspect_code(self, code):
+        """The one waiting request with these eight digits. Two with the same digits are both refused."""
+        if not isinstance(code, str) or not _LINK_CODE.fullmatch(code):
+            raise AccessDenied("invalid_credential")
+        with self.access._connection() as conn:
+            self._schema(conn)
+            named = [row["digest"] for row in conn.execute("SELECT digest FROM workspace_challenges")
+                     if link_code(row["digest"]) == code]
+            if len(named) != 1:
+                raise AccessDenied("workspace_code_shared" if named else "workspace_request_expired")
+            return self._proposal(conn, named[0])
+
+    def link_state(self, principal: PrincipalRef, *, issuer, operational_origin, subject, workspace_id):
+        """Whether the current owner's link is for exactly this website, page, account and workspace: `linked`; or for
+        another, which a new one can't join: `other_link`; or none: `not_linked`. Reads only, and names no other."""
+        with self.access._connection() as conn:
+            self._schema(conn)
+            owner = self._owner(conn, principal)
+            binding = self._binding(conn)
+            if binding is None or not binding.active:
+                return "not_linked", owner.host_uid
+            same = (binding.issuer, binding.operational_origin, binding.subject, binding.workspace_id) == (
+                issuer, operational_origin, subject, workspace_id)
+            return ("linked" if same and self._state(binding, owner) == "active" else "other_link"), owner.host_uid
 
     def confirm(self, *, expected_proposal: WorkspaceProposal):
         from uuid import uuid4
         if not isinstance(expected_proposal, WorkspaceProposal):
             raise AccessDenied("workspace_proposal_changed")
         with self.access._connection(write=True) as conn:
-            proposal = self._proposal(conn, expected_proposal.nonce)
+            proposal = self._proposal(conn, expected_proposal.digest, nonce=expected_proposal.nonce)
             if proposal != expected_proposal:
                 raise AccessDenied("workspace_proposal_changed")
             previous = proposal.previous_binding
@@ -289,7 +338,7 @@ class OwnerWorkspace:
             revision = previous.revision + 1 if previous else 1
             generation = str(uuid4())
             now = self.access._now()
-            if not max(proposal.created_at, a.issued_at) <= now < proposal.expires_at:
+            if not max(proposal.created_at, a.issued_at - LEEWAY_SECONDS) <= now < proposal.expires_at:
                 raise AccessDenied("workspace_request_expired")
             conn.execute("INSERT INTO workspace_bindings VALUES(?,?,?,?,?,?,?,1,?)",
                          (revision, proposal.owner.revision, generation, a.issuer, a.subject,
