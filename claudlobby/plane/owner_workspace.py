@@ -15,7 +15,7 @@ import secrets
 
 from .owner_access import (AccessDenied, AccessUnavailable, MAX_PENDING,
                            OwnerAccess, OwnerGrant, PrincipalRef, _digest)
-from .workspace_assertion import (ExpectedWorkspaceAssertion, WorkspaceAttestation,
+from .workspace_assertion import (LEEWAY_SECONDS, ExpectedWorkspaceAssertion, WorkspaceAttestation,
                                   _canonical_uuid, _origin)
 
 _NATIVE = "tailscale:controlplane.tailscale.com"
@@ -229,6 +229,13 @@ class OwnerWorkspace:
         del metadata["nonce"]  # retain only its digest in the challenge key
         return json.dumps(metadata, sort_keys=True, separators=(",", ":"))
 
+    @staticmethod
+    def _signed_for(row, value, now):
+        """Whether the note's times fit its request. The nonce ties the two together; the website's clock and this
+        one may be a little apart, as for the signature. The note's end is never stretched."""
+        return (row["created_at"] - LEEWAY_SECONDS <= value.issued_at <= now + LEEWAY_SECONDS
+                and now < value.expires_at)
+
     def stage(self, attestation: WorkspaceAttestation, principal: PrincipalRef):
         """Internal verified-evidence door, not a public token/JSON authenticator."""
         proposal = self._attestation(attestation)
@@ -238,7 +245,7 @@ class OwnerWorkspace:
             now = self.access._now()
             if (attestation.host_uid != owner.host_uid or attestation.issuer != row["issuer"]
                     or attestation.operational_origin != row["operational_origin"]
-                    or not int(row["created_at"]) <= attestation.issued_at <= now < attestation.expires_at):
+                    or not self._signed_for(row, attestation, now)):
                 raise AccessDenied("workspace_attestation_mismatch")
             if row["proposal"] is not None and row["proposal"] != proposal:
                 raise AccessDenied("workspace_proposal_changed")
@@ -281,7 +288,7 @@ class OwnerWorkspace:
             raise AccessUnavailable() from None
         if (encoded != row["proposal"] or value.host_uid != owner.host_uid
                 or value.issuer != row["issuer"] or value.operational_origin != row["operational_origin"]
-                or not int(row["created_at"]) <= value.issued_at <= self.access._now() < value.expires_at
+                or not self._signed_for(row, value, self.access._now())
                 or row["expires_at"] > value.expires_at):
             raise AccessUnavailable()
         binding = self._binding(conn)
@@ -330,7 +337,7 @@ class OwnerWorkspace:
             revision = previous.revision + 1 if previous else 1
             generation = str(uuid4())
             now = self.access._now()
-            if not max(proposal.created_at, a.issued_at) <= now < proposal.expires_at:
+            if not max(proposal.created_at, a.issued_at - LEEWAY_SECONDS) <= now < proposal.expires_at:
                 raise AccessDenied("workspace_request_expired")
             conn.execute("INSERT INTO workspace_bindings VALUES(?,?,?,?,?,?,?,1,?)",
                          (revision, proposal.owner.revision, generation, a.issuer, a.subject,

@@ -378,7 +378,7 @@ def test_final_write_time_cannot_precede_delayed_assertion_issue(local, monkeypa
     access, workspace, owner, clock = local
     created = clock[0]
     challenge = workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
-    clock[0] += 5
+    clock[0] += 20
     attestation = WorkspaceAttestation(ISSUER, USER, WORKSPACE, owner.host_uid,
         challenge.nonce, ORIGIN, int(clock[0]), int(clock[0]) + 120, JTI)
     p = workspace.stage(attestation, OWNER)
@@ -391,6 +391,26 @@ def test_final_write_time_cannot_precede_delayed_assertion_issue(local, monkeypa
     monkeypatch.setattr(access, "_now", lambda: clock[0])
     assert workspace.status() == ("absent", None)
     assert workspace.inspect(p.nonce) == p
+
+
+@pytest.mark.parametrize("ahead, works", [(-6, False), (-5, True), (-2, True), (0, True), (2, True), (5, True), (6, False)])
+def test_a_website_clock_a_little_off_still_links(local, ahead, works):
+    _, workspace, owner, clock = local
+    challenge = workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
+    signed = int(clock[0]) + ahead
+    note = WorkspaceAttestation(ISSUER, USER, WORKSPACE, owner.host_uid, challenge.nonce, ORIGIN, signed, signed + 120, JTI)
+    if not works:
+        with pytest.raises(AccessDenied, match="workspace_attestation_mismatch"):
+            workspace.stage(note, OWNER)
+        return
+    staged = workspace.stage(note, OWNER)
+    assert staged.expires_at == signed + 120, "the note's end is not stretched"
+    found = workspace.inspect_code(link_code(staged.digest))
+    clock[0] = staged.expires_at
+    with pytest.raises(AccessDenied, match="workspace_request_expired"):
+        workspace.confirm(expected_proposal=found)
+    clock[0] -= 1
+    assert workspace.confirm(expected_proposal=found).active
 
 
 @pytest.mark.parametrize("rejection", ["expired", "unknown", "malformed", "unstaged", "expires-at-bind"])

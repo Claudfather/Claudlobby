@@ -55,8 +55,8 @@ generation. Then it requires BIND-WORKSPACE. Every such word counts only when ty
 after its question: what was typed or pasted ahead is dropped.
 It compares the complete immutable preview, including the previous binding
 snapshot, again under the existing authority write transaction. It checks the
-final write timestamp against the challenge/proposal validity interval without
-verifier leeway, then atomically consumes
+final write timestamp against the challenge/proposal validity interval, whose end
+has no leeway, then atomically consumes
 all outstanding workspace nonces and creates a fresh binding generation/revision.
 A competing confirmation, changed owner/binding, clock rollback, expiry, altered
 proposal or storage failure cannot partially approve or silently retarget it.
@@ -118,8 +118,8 @@ including expiry/owner/binding/installation; it never confirms or renews.
 
 A page that shows a code asks at `/link` whether it was approved. It sends exactly
 its own `{subject,workspace_id}`, both canonical UUIDs, and gets
-`{version,state,host_uid}`: `linked` for exactly that account and workspace, this
-issuer and this page, under the current pairing; `other_link` when another link, or
+`{version,state,issuer,host_uid}`: `linked` for exactly that account and workspace, the
+issuer it names and this page, under the current pairing; `other_link` when another link, or
 one from an earlier pairing, is in the way, without saying whose; or `not_linked`.
 It is a read. It opens no session and works before any link exists, which the
 connected routes do not. Workspace storage must be prepared, as for the other two:

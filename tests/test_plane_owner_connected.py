@@ -131,6 +131,20 @@ def test_competing_issue_consumes_once(connected):
     admit(store, next(r.token for r in results if r), binding)
 
 
+@pytest.mark.parametrize("ahead, works", [(-3, True), (0, True), (2, True), (5, True), (6, False)])
+def test_a_website_clock_a_little_off_still_opens_a_session(connected, ahead, works):
+    store, _, _, binding, clock = connected
+    note = evidence(store, clock)
+    note = replace(note, issued_at=note.issued_at + ahead, expires_at=note.expires_at + ahead)
+    if works:
+        session = store.issue(note, OWNER)
+        assert session.admission.created_at == clock[0]
+        admit(store, session.token, binding)
+    else:
+        with pytest.raises(AccessDenied):
+            store.issue(note, OWNER)
+
+
 @pytest.mark.parametrize("change", ["principal", "origin", "host"])
 def test_bound_reader_refusals(connected, change):
     store, _, _, binding, clock = connected

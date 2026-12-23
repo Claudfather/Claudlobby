@@ -130,16 +130,16 @@ def test_a_page_asks_only_whether_its_own_account_and_workspace_are_linked(http)
         assert client.options("/api/owner/workspace/link", headers={"Origin": PLANE, "Access-Control-Request-Method": "POST",
             "Access-Control-Request-Headers": "x-claudlobby-owner,content-type"}).status_code == 204
         store_before = store.path.read_bytes()
-        assert asked() == (200, {"version": 1, "state": "not_linked", "host_uid": host_uid})
+        assert asked() == (200, {"version": 1, "state": "not_linked", "issuer": ISSUER, "host_uid": host_uid})
         assert store.path.read_bytes() == store_before, "asking changes nothing"
         c = post(client, "challenge").json()
         post(client, "stage", {"nonce": c["nonce"], "assertion": token(http, c)})
         assert asked()[1]["state"] == "not_linked"
         store.workspace().confirm(expected_proposal=store.workspace().inspect(c["nonce"]))
-        assert asked() == (200, {"version": 1, "state": "linked", "host_uid": host_uid})
+        assert asked() == (200, {"version": 1, "state": "linked", "issuer": ISSUER, "host_uid": host_uid})
         # Another account or workspace learns that a link is in the way, and nothing about it.
         for other in ({**mine, "subject": workspace_id}, {**mine, "workspace_id": subject}):
-            assert asked(other) == (200, {"version": 1, "state": "other_link", "host_uid": host_uid})
+            assert asked(other) == (200, {"version": 1, "state": "other_link", "issuer": ISSUER, "host_uid": host_uid})
         assert post(client, "challenge").status_code == 403
         for body in ({}, {"subject": subject}, {**mine, "issuer": ISSUER}, {**mine, "subject": subject.upper() + "x"},
                      {**mine, "workspace_id": None}):

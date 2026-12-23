@@ -16,3 +16,10 @@ questions.
 whether exactly this account and workspace is linked, whether another link is in the way, or
 neither. It works before any link exists, once workspace storage is prepared, and opens no
 session.
+
+### Fixed — a clock a few seconds off no longer refuses the website's signed notes
+
+Linking a workspace and opening a connected session compared the time a note was signed
+with this computer's clock to the second, so a clock two seconds off refused every link, and
+one a second behind refused sessions. Both now allow the five seconds the signature check
+already allowed.

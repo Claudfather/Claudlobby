@@ -194,7 +194,7 @@ class WorkspaceBootstrapHTTP:
             await self._blocking(self._setup_source)
             state, host_uid = await self._blocking(self.workspace.link_state, principal, issuer=self.config.issuer,
                                                    operational_origin=self.config.operational_origin, **payload)
-            return {"version": 1, "state": state, "host_uid": host_uid}, 200
+            return {"version": 1, "state": state, "issuer": self.config.issuer, "host_uid": host_uid}, 200
         if is_stage:
             expected = await self._blocking(self.workspace.expected, payload["nonce"], principal)
             if (expected.issuer != self.config.issuer
