@@ -88,6 +88,14 @@ class TestLoadEnv:
         paths = SimpleNamespace(env_file=tmp_path / "nope.env")
         _load_env(paths)  # should not raise
 
+    def test_a_file_that_is_not_text_loads_nothing_and_is_named(self, tmp_path, monkeypatch, caplog):
+        env_file = tmp_path / ".env"
+        env_file.write_bytes(b"MY_TEST_VAR=hello\nOTHER=\xff\n")
+        monkeypatch.delenv("MY_TEST_VAR", raising=False)
+        _load_env(SimpleNamespace(env_file=env_file))
+        assert "MY_TEST_VAR" not in os.environ
+        assert caplog.messages == [f"{env_file} is not text (line 2): its settings are not loaded"]
+
 
 # ── _load_fleet_or_exit ──────────────────────────────────────────────
 

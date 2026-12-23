@@ -121,6 +121,8 @@ def register_subparsers(sub, argv=()) -> None:
     register_orientation_subparsers(sub)
     from ._library_parsers import register_library_subparsers
     register_library_subparsers(sub)
+    from ._connector_parsers import register_connector_subparsers
+    register_connector_subparsers(sub)
 
     pb = sub.add_parser(
         "brief",
