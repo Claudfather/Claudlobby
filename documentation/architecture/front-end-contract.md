@@ -213,7 +213,7 @@ everything Claude shows: a part, `#`, and then the `state` that is in `url`.
 
 **Signing in again:** offer it only while `state` has `provider.can_replace: true`; it is left out while a
 replacement would be refused for what is saved, for a sign-in under way or for an update, and on a computer too old to know it. The computer's guide takes `link_claude: "replace"` for a new sign-in in place of the saved one;
-`true` is refused as `already_linked` then. The card says `replaces: true` only when something is replaced. The saved one
+`true` is refused then: `already_linked`, or `credential_present` when the saved line is empty. The card says `replaces: true` only when something is replaced. The saved one
 stays until Claude has answered once with the new one, so after every other ending it is still there, except perhaps after `interrupted`: read `state`. Once the approval's
 code was sent, another try needs another yes. In a second tab `signin-begin` is a 403 while the first tab's try goes on:
 read `state`, and follow the try it names. `setup/replacement` has all of it. A bot keeps the sign-in it started with; the
@@ -273,7 +273,7 @@ or are one look at something that moves. Every example file lists its own under 
 | --- | --- |
 | `presence`, and the counts made from it | The last heartbeat, a look at the terminal, what Claude answered the bot last and, for a bot that isn't running, the computer's record of a stop. |
 | `team.start.live` | A look at the terminals: `up` when one of the team's is. `team.start.state: running` only means the start finished. |
-| `provider.state` | `linked`: a sign-in line is saved, and the computer knows of no bot that started with it and was refused. Claude may still turn it down at the next message, and a team folder nobody can open hides every refusal here. `signed_out`: a bot that started with it was refused, and Claude has answered no bot on it since; a stopped bot counts too. `signed_out_since` says when. It reads `linked` again once a new one is saved, or Claude has answered another bot on this one. Here `signed_out_since` is left out in every other state; in `presence` it is null. |
+| `provider.state` | `linked`: a sign-in line is saved, and the computer knows of no bot that started with it and was refused. Claude may still turn it down at the next message, and a team folder nobody can open hides every refusal here. `signed_out`: a bot that started with it was refused, and no other bot's running session has used a tool on it since; a stopped bot counts too. `signed_out_since` says when. It reads `linked` again once a new one is saved, or while another bot's running session has used a tool on this one since; it can read `signed_out` again after that bot restarts, until its next tool call. Here `signed_out_since` is left out in every other state; in `presence` it is null. |
 | `attention`, `attention_reason`, `stale_tier`, `overdue` | Rules over times. Only `escalated` and `permission_pending` wait for the person. |
 | `default` team | The one with the newest message, or the first by name. Nobody chose it. |
 | `delivery` | Sent and received words compared. `unconfirmed` is missing proof. |

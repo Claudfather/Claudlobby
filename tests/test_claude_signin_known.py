@@ -118,6 +118,19 @@ def test_a_refusal_gives_way_to_a_later_answer_on_the_same_sign_in(tmp_path, mon
     assert (computer_signed_out(tmp_path, [other, bot]) is not None) is answer
 
 
+@pytest.mark.parametrize("changed, answer", [(100, False), (500, True)])
+def test_a_session_older_than_its_settings_proves_nothing(tmp_path, monkeypatch, changed, answer):
+    """Its own key was taken out of the file at 500, and it still runs on that key."""
+    bot = _refused_bot(tmp_path, monkeypatch, started=200)
+    other = tmp_path / "local/g/runtime/bots/other"
+    (other / "data").mkdir(parents=True)
+    (other / ".env").write_text("A=1\n")
+    for path, at in ((other / ".env", changed), (other / "data/.spawn", 200), (other / "data/.last-tool-call", 900)):
+        path.touch()
+        os.utime(path, (at, at))
+    assert (computer_signed_out(tmp_path, [other, bot]) is not None) is answer
+
+
 def test_one_folder_nobody_can_open_hides_no_other_bot(tmp_path, monkeypatch):
     bot = _refused_bot(tmp_path, monkeypatch, started=200)
     (bot / "bot.conf").touch()
