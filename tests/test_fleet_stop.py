@@ -304,7 +304,7 @@ def _update(team, phase="restore", **progress):
     rows = {f"com.example.{bot}": {"stop": "done", **progress, "intent": {
         "bot_binding": [str(team.dir(bot)), f"com.example.{bot}", "/private"], "disposition": "running",
         "declaration": {"scope": "bot", "fleet": "example", "bot": bot}}} for bot in BOTS}
-    record = {"phase": phase, "request_id": "update", "consumers": rows}
+    record = {"schema": 1, "phase": phase, "maintenance": False, "request_id": "update", "consumers": rows}
     (team.root / "state/update.json").write_text(json.dumps(record))
     saved = []
     return SimpleNamespace(root=team.root, load=lambda: record, save=saved.append), record
