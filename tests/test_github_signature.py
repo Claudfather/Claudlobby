@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -171,7 +172,9 @@ def plane(stopped_plane):
     busy runner can outlast, and these tests are about what is recorded. A test about a
     slow or absent Plane starts from ``stopped_plane``, which keeps the bot's limit."""
     stopped_plane.start()
-    stopped_plane.env |= {f"PLANE_SOCKET_DEADLINE_{who}_S": str(PATIENCE_S) for who in ("HOOK", "BACKGROUND")}
+    stopped_plane.env |= dict.fromkeys((
+        "PLANE_SOCKET_DEADLINE_HOOK_S", "PLANE_SOCKET_DEADLINE_BACKGROUND_S",
+        "FLEET_EVENT_EMIT_TIMEOUT_S"), str(PATIENCE_S))  # the last is for what gh-post.sh reports
     return stopped_plane
 
 
@@ -431,16 +434,23 @@ def test_with_the_plane_stopped_the_post_goes_out_signed_and_its_record_waits(tm
 
 
 def test_a_plane_slower_than_a_bot_waits_gets_the_record_later(tmp_path, stopped_plane):
-    bot, answers = Bot(tmp_path, stopped_plane.env), threading.Event()
+    bot, held, answers = Bot(tmp_path, stopped_plane.env), threading.Event(), threading.Event()
     stopped_plane.start()
-    stopped_plane.before_each_answer(lambda: answers.wait(PATIENCE_S))
-    p = bot.gh("issue", "create", "-t", "T", "-b", "x")
-    held = bot.rows("github_post")
-    answers.set()
-    assert p.returncode == 0 and ENDS.search(bot.posts()[0]["body"]) and held == []
+    stopped_plane.before_each_answer(lambda: held.set() or answers.wait())
+    try:
+        # It answers one request at a time, so one that never ends holds the bot's too,
+        # and it cannot pick up the waiting record meanwhile.
+        with socket.socket(socket.AF_UNIX) as first:
+            first.connect(str(stopped_plane.socket))
+            assert held.wait(PATIENCE_S)
+        p = bot.gh("issue", "create", "-t", "T", "-b", "x")
+        assert bot.rows("github_post") == []
+    finally:
+        answers.set()
+    assert p.returncode == 0 and ENDS.search(bot.posts()[0]["body"])
     assert p.stderr == "gh: this post's record is not on the Plane: it waits on this computer until the Plane is back\n"
-    assert bot.wait_for("github_post")[0]["id"] == MARK.findall(bot.posts()[0]["body"])[0]
-    bot.wait_for("github_post_sent")
+    bot.wait_for("github_post_sent")  # kept after the post's own record, so that one was read again by now
+    assert [row["id"] for row in bot.rows("github_post")] == MARK.findall(bot.posts()[0]["body"])
 
 
 def test_the_other_tests_wait_for_a_plane_that_slow(bot, plane):
