@@ -267,9 +267,10 @@ class TestProbeDirObservesFirstReadErrors:
             def __next__(self):
                 raise OSError(errno.EIO, "I/O error on first readdir")
 
-        monkeypatch.setattr(source_state.os, "scandir",
-                            lambda p: _OpensThenDies())
-        probe = source_state.probe_dir(tmp_path)
+        with monkeypatch.context() as patch:  # pytest needs the real one to remove tmp_path
+            patch.setattr(source_state.os, "scandir",
+                          lambda p: _OpensThenDies())
+            probe = source_state.probe_dir(tmp_path)
         assert probe.state == source_state.SOURCE_UNREADABLE
 
 

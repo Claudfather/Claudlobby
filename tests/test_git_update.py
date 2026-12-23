@@ -2687,7 +2687,7 @@ def _index_files(installation):
 #: The stages before any bot is stopped: those of the command that starts an update, and a sealed host's
 #: conversion-check. The job runs every other, a new one too. Ending `connectors`, which can run long, is in
 #: tests/test_update_connectors.py.
-_BEFORE_THE_JOB = {"authorize", "retire-render", "render", "connectors", "prepare", "conversion-check"}
+_BEFORE_THE_JOB = {"authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "check-inputs"}
 
 
 @pytest.mark.parametrize("at", ["git update-index", "svc_activation_quiet", "git merge",
@@ -3690,7 +3690,9 @@ def test_failure_before_retirement_never_records_a_successor(update, rollover, m
 
     with monkeypatch.context() as patch:
         patch.setattr(updater, "_run_stage", interrupt)
-        with pytest.raises(UpdateError, match=f"stage {stage} interrupted"):
+        said = ("stage authorize interrupted before an update operation was recorded" if stage == "authorize"
+                else f"^The update stopped during {stage}: interrupted: .* Run host update continue to go on.$")
+        with pytest.raises(UpdateError, match=said):
             updater.apply_or_continue(installation, target=target)
     retained = read_update(installation)
     if stage == "authorize":
