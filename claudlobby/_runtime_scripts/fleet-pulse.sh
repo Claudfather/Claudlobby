@@ -1846,7 +1846,7 @@ _failed_units() {
         [ "$_scope" = fleet ] && [ -n "$_ESCALATION_CHAT_ID" ] || continue
         grep -qxF "$_unit" "$_units_paged" 2>/dev/null && continue
         _msg="FLEET ALERT (${fleet}): ${_unit} failed (${_surface} ${_detail})"
-        [ "$_tmpl" = - ] || _msg="${_msg}, so the failure alert it sends did not go out"
+        [ "$_tmpl" = - ] || _msg="${_msg}. Alert delivery is unconfirmed. Check the log before retrying"
         if [ "$_surface" = systemd ]; then
             _msg="${_msg}. Its log: journalctl --user -u ${_unit}"
         else

@@ -212,7 +212,7 @@ def test_a_failure_template_instance_and_a_launchd_job_say_what_failed(host):
     host.sweep("F")
     assert host.pages() == [
         "FLEET ALERT (F): com.t.job-failed@com.t.sweep.service.service failed (systemd " + SYSTEMD
-        + "), so the failure alert it sends did not go out. "
+        + "). Alert delivery is unconfirmed. Check the log before retrying. "
         "Its log: journalctl --user -u com.t.job-failed@com.t.sweep.service.service",
         "FLEET ALERT (F): com.t.notify failed (launchd last exit status 1)."]
     assert [data["template"] for _, data in host.recorded()] == ["com.t.job-failed@.service", None]
