@@ -227,7 +227,7 @@ def test_the_change_state_comes_from_the_update_record(computer, home, extra, st
     shown = computer.read()["teams"][0]["change"]
     assert (shown["state"], shown["request_id"]) == (state, request) and (shown["line"] is not None) == line
     if line:
-        assert "did not finish" in shown["line"]
+        assert ("did not finish" if "stage_error" in extra else "could not start") in shown["line"]
     assert projects_read.change_record(computer.package.installation, computer.root)[1:3] == (state, request)
 
 
