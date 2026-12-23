@@ -588,8 +588,10 @@ def test_a_start_with_no_goal_is_finished_after_a_later_update_and_sends_nothing
     assert computer.team() == {"state": "running", "request_id": request_id, "goal": {"state": "none"}}
 
 
-def test_a_goal_sent_by_a_finish_that_then_stopped_is_not_sent_again_after_an_update(started, monkeypatch):
-    """The send happened and its record did not: the next finish finds the receipt, under any update."""
+@pytest.mark.parametrize("another_lead", [False, True])
+def test_a_goal_sent_by_a_finish_that_then_stopped_is_not_sent_again_after_an_update(started, monkeypatch, another_lead):
+    """The send happened and its record did not: the next finish finds the receipt, under any update, also
+    when that update gave the team another lead: the goal went to the one recorded."""
     computer = started
     request_id = _goal_unsent(computer)
     keep = guide._keep
@@ -605,9 +607,13 @@ def test_a_goal_sent_by_a_finish_that_then_stopped_is_not_sent_again_after_an_up
     _sent_once(computer)
     assert computer.team() == {"state": "goal_unsent", "request_id": request_id}
     _replace_record(computer)
+    lead = _payload(computer)["messages"]["lead_uid"]
+    if another_lead:
+        register = computer.card.register
+        monkeypatch.setattr(computer.card, "register", lambda *args: {**register(*args), "lead_uid": "actor_" + "9" * 32})
     assert _run(computer, {}) == {"state": "team_running", "request_id": request_id}
     _sent_once(computer)
-    assert computer.team()["goal"] == {"state": "sent"}
+    assert computer.team()["goal"] == {"state": "sent"} and _payload(computer)["messages"]["lead_uid"] == lead
 
 
 def test_a_goal_whose_outcome_is_unknown_is_never_sent_again(started, monkeypatch):
