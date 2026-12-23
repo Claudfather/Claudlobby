@@ -182,7 +182,8 @@ def body_problems(base, body):
     exec(compile(code.replace("sys.exit(main())", ""), "verify-rollout.yml", "exec"), rules)
     caller = _git("show", f"origin/main:{rules['CALLER']}")
     rules["gh"] = lambda *_args: caller
-    return rules["judge_harness"](body) + rules["judge"](body, changed_files(base, deleted=True))
+    committed = _git("diff", "--name-only", "--no-renames", f"origin/{base}...HEAD").splitlines()
+    return rules["judge_harness"](body) + rules["judge"](body, committed)
 
 
 def new_skips(base):
@@ -325,7 +326,7 @@ def push_text(base, body):
         raise FileNotFoundError(f"there is no origin/{base} here. Fetch it: git fetch origin {base}:refs/remotes/origin/{base}")
     print(f"test-local: comparing the last commit with origin/{base}, as of your last fetch", flush=True)
     if _git("status", "--porcelain"):
-        print("  note: there are uncommitted changes. The tests below include them; the changelog and content checks don't.")
+        print("  note: there are uncommitted changes. The tests below include them; the changelog, content and description checks don't.")
     if subprocess.run(["git", "-C", str(REPO), "merge-base", "--is-ancestor", f"origin/{base}", "HEAD"]).returncode:
         print(f"  note: origin/{base} has commits this branch lacks. GitHub tests the two together, so merge it in first.")
     found = {"Changelog fragment": changelog_problems(base, body), "content-check": content_problems(base)}
@@ -452,6 +453,8 @@ def main(argv):
             CLAUDLOBBY_TEST_TMPDIR=str(run) if pins else shared,
             PATH=f"{export / '.venv' / 'bin'}{os.pathsep}{os.environ['PATH']}",
         )
+        # Agents' shells often set this and GitHub doesn't: a test can depend on the files it keeps away.
+        env.pop("PYTHONDONTWRITEBYTECODE", None)
         # A passed test's files go at once, which keeps the disk it needs small.
         keep_less = ["-o", "tmp_path_retention_policy=failed"] if push else []
         for key, name in _SCRATCH:

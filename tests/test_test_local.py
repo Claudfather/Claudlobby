@@ -142,12 +142,14 @@ def test_pins_says_what_it_leaves_out_and_keeps_every_file_in_its_own_directory(
         return subprocess.CompletedProcess(cmd, rc if "pytest" in cmd else 0)
 
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
     monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
     monkeypatch.setattr(tl, "_run_whole_group", run)
     monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
     monkeypatch.setattr(tl.signal, "signal", lambda *_args: None)
     assert tl.main(["--pins"]) == rc
     argv, env = ran[-1]
+    assert "PYTHONDONTWRITEBYTECODE" not in env  # the tests run as on GitHub
     assert argv[1:6] == ["-m", "pytest", "-q", "-m", "pin"] and argv[6:] == tl.pinned_test_files()
     own = Path(env["CLAUDLOBBY_TEST_TMPDIR"])
     assert own.parent == tmp_path  # its own tl-* directory, not the shared root
@@ -217,6 +219,19 @@ def test_push_says_what_githubs_checks_would_say_of_the_last_commit(tl, branch, 
     out = capsys.readouterr().out
     assert says is None or says in out, out
     assert ("would fail" in out) is (says is not None)
+
+
+def test_push_judges_a_description_by_the_commit_and_not_by_loose_files(tl, branch, capsys):
+    """GitHub sees neither, so a docs-only description holds beside them."""
+    branch({"changelog.d/fix-a.md": GOOD_NOTE, "documentation/a.md": "x\n"})
+    _write(tl.REPO, {"bin/loose.txt": "never added\n", "claudlobby/thing.py": "a = 'not committed'\n"})
+    assert tl.push_text("main", "## Harness\nN/A: docs\n## Rollout check\nN/A: docs-only\n") is True
+    out = capsys.readouterr().out
+    assert "Rollout check: would pass" in out and "the changelog, content and description checks don't" in out
+    _git(tl.REPO, "rm", "-q", "-f", "claudlobby/thing.py")
+    _git(tl.REPO, "commit", "-q", "-m", "a deleted file counts")
+    assert tl.push_text("main", "## Harness\nN/A: docs\n## Rollout check\nN/A: docs-only\n") is False
+    assert "claudlobby/thing.py" in capsys.readouterr().out
 
 
 def test_push_judges_a_stacked_branch_against_the_branch_below_it(tl, branch, capsys):
