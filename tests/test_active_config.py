@@ -612,7 +612,8 @@ def test_trial_requires_independent_generation_after_strip_and_rehash(trial):
     before = _read_trial(legacy, package, old)
     after = _read_trial(extended, package, expected)
     assert evidence._compare_evidence(before, after) == {
-        "schedules": "unknown", "policy": "unknown", "models": "unknown", "effort": "unknown"}
+        "schedules": "unknown", "policy": "unknown", "models": "unknown",
+        "effort": "unknown", "permission_mode": "unknown"}
     with pytest.raises(PlanError):
         active_config._validate_snapshot(extended, package.installation)
     with pytest.raises(PlanError):
@@ -633,7 +634,7 @@ def test_trial_requires_independent_generation_after_strip_and_rehash(trial):
     {"schema": "schedule-trial/1"}, {"schema": "schedule-trial/3"},
     {"revision": "b" * 40}, {"render_fingerprint": "d" * 64},
     {"schedules_sha256": None}, {"policy_sha256": "invalid"}, {"models_sha256": "c" * 64},
-    {"effort_sha256": "c" * 64}, {"other": "private-sentinel"},
+    {"effort_sha256": "c" * 64}, {"permission_mode_sha256": "c" * 64}, {"other": "private-sentinel"},
     {"schema": True}, {"schedules_sha256": 1}, {"policy_sha256": False},
 ])
 def test_trial_refuses_invalid_evidence_even_when_rehashed(trial, patch):
@@ -706,7 +707,8 @@ def test_trial_compares_renderer_schedules_from_identical_frozen_bytes(
     before = _read_trial(extended, package, expected)
     after = _project_plan(plan, package, before.policy_sha256)
     assert evidence._compare_evidence(before, after) == {
-        "schedules": schedules, "policy": "same", "models": "unknown", "effort": "unknown"}
+        "schedules": schedules, "policy": "same", "models": "unknown",
+        "effort": "unknown", "permission_mode": "unknown"}
     assert (root / "fleet.yaml").read_text() == legacy["fleets"]["example"]["fleet"]
     assert active_config.read_current_config(root, installation=package.installation) == legacy
 
@@ -718,14 +720,16 @@ def test_trial_distinguishes_missing_and_changed_policy(trial):
     for digest, result in ((None, "unknown"), ("d" * 64, "changed"), ("c" * 64, "same")):
         after = _project_plan(plan, package, digest)
         assert evidence._compare_evidence(before, after) == {
-            "schedules": "same", "policy": result, "models": "unknown", "effort": "unknown"}
+            "schedules": "same", "policy": result, "models": "unknown",
+            "effort": "unknown", "permission_mode": "unknown"}
 
 
 def test_trial_never_equates_invalid_digest_types():
-    before = evidence._Projection(True, 0, 1, False)
-    after = evidence._Projection(1, False, True, 0)
+    before = evidence._Projection(True, 0, 1, False, True)
+    after = evidence._Projection(1, False, True, 0, 1)
     assert evidence._compare_evidence(before, after) == {
-        "schedules": "unknown", "policy": "unknown", "models": "unknown", "effort": "unknown"}
+        "schedules": "unknown", "policy": "unknown", "models": "unknown",
+        "effort": "unknown", "permission_mode": "unknown"}
 
 
 def test_trial_requires_every_fleet_even_when_no_contexts_are_returned(trial):
@@ -793,7 +797,8 @@ def test_trial_detects_changes_outside_the_merged_job_table(trial, change, resul
         {"example": context}, fleets=("example",), source_revision=expected.revision,
         policy_sha256=before.policy_sha256)
     assert evidence._compare_evidence(before, after) == {
-        "schedules": result, "policy": "same", "models": "unknown", "effort": "unknown"}
+        "schedules": result, "policy": "same", "models": "unknown",
+        "effort": "unknown", "permission_mode": "unknown"}
 
 
 @pytest.mark.parametrize("override", [
@@ -845,6 +850,62 @@ def test_trial_compares_effort_independently_of_model(trial, override, model, ef
     assert (result["models"], result["effort"]) == (model, effort)
 
 
+def test_trial_compares_emitted_permission_mode(trial):
+    package, legacy, _, expected = trial
+    item = legacy["fleets"]["example"]
+
+    def project(defaults, **worker):
+        doc = json.loads(item["fleet"])
+        fleet = doc["fleet"]
+        fleet["defaults"] = defaults
+        fleet["bots"]["manager"]["permission_mode"] = "acceptEdits"
+        fleet["bots"]["worker"].update(worker)
+        context = active_config.snapshot_context(
+            package.installation.data_root, "example", dict(item, fleet=json.dumps(doc)), bot=None, package=package)
+        return evidence._settings_projection(
+            {"example": context}, fleets=("example",), source_revision=expected.revision, policy_sha256=None)
+
+    def compare(before, after):
+        return evidence._compare_evidence(before, after)["permission_mode"]
+
+    fallback = project({})
+    mode = {"permission_mode": "plan"}
+    skip = {"dangerously_skip_permissions": True}
+    assert compare(fallback, project(mode)) == "changed"
+    assert compare(fallback, project(mode, permission_mode="acceptEdits")) == "same"
+    assert compare(project(mode), project(mode, **skip)) == "same"
+    assert compare(fallback, project(skip, dangerously_skip_permissions=False)) == "same"
+    assert compare(fallback, project(skip)) == "changed"
+    assert compare(project(skip), project({}, **skip)) == "same"
+    assert compare(project(skip), project(skip, permission_mode="bypassPermissions")) == "changed"
+    assert compare(fallback, project({}, extra_flags=["--permission-mode=plan"])) == "unknown"
+    assert compare(fallback, project({}, env={"CLAUDE_FLAGS": "private-sentinel"})) == "unknown"
+
+
+@pytest.mark.parametrize("flags,verdict", [
+    (["--permission-mode plan"], "changed"),
+    (["--permission-mode default"], "changed"),
+    ([], "unknown"),
+    (["--permission-mode unsupported"], "unknown"),
+    (["--permission-mode=plan"], "unknown"),
+    (["--permission-mode plan", "--permission-mode plan"], "unknown"),
+    (["--dangerously-skip-permissions=true"], "unknown"),
+    (["--permission-mode plan", "--dangerously-skip-permissions"], "unknown"),
+    (["--dangerously-skip-permissions", "--dangerously-skip-permissions"], "unknown"),
+    (["--dangerously-skip-permissions false"], "unknown"),
+    (["--remote-control --permission-mode plan"], "unknown"),
+])
+def test_trial_requires_one_literal_permission_selector(trial, monkeypatch, flags, verdict):
+    package, _, _, expected = trial
+    plan = read_rendered(package.installation.data_root, expected.render_fingerprint)
+    before = _project_plan(plan, package, None)
+    emit = evidence._claude_flags
+    monkeypatch.setattr(evidence, "_claude_flags", lambda bot: flags if bot.bot_id == "worker" else emit(bot))
+    result = evidence._compare_evidence(before, _project_plan(plan, package, None))
+    assert result["permission_mode"] == verdict
+    assert result["policy"] == "unknown"
+
+
 def test_trial_compares_overridden_and_inherited_defaults_across_installed_revisions(frozen):
     """Each revision uses its own uncached package parser. Models inherit from fleet defaults."""
     import yaml
@@ -893,9 +954,11 @@ print(json.dumps(asdict(_settings_projection(
     current = commit_source(installation, "The inherited interval changed")
     inherited = project(current)
     assert evidence._compare_evidence(first, overridden) == {
-        "schedules": "same", "policy": "unknown", "models": "same", "effort": "unknown"}
+        "schedules": "same", "policy": "unknown", "models": "same",
+        "effort": "unknown", "permission_mode": "same"}
     assert evidence._compare_evidence(first, inherited) == {
-        "schedules": "changed", "policy": "unknown", "models": "same", "effort": "unknown"}
+        "schedules": "changed", "policy": "unknown", "models": "same",
+        "effort": "unknown", "permission_mode": "same"}
 
     # Only the worker inherits the model. Pinning its old selector preserves the original choices.
     doc["fleet"]["defaults"]["model"] = "haiku"
@@ -910,12 +973,15 @@ print(json.dumps(asdict(_settings_projection(
     assert evidence._compare_evidence(first, project(current))["models"] == "changed"
 
     # Keep the original selector and add a competing one or unsupported shell syntax.
-    for extra in ("--model=haiku", "--model haiku", "'--model' haiku", "--effort\tmax",
-                  "--remote-control --model=haiku", "--remote-control --model haiku"):
+    for extra, permission in (
+            ("--model=haiku", "same"), ("--model haiku", "same"),
+            ("'--model' haiku", "unknown"), ("--effort\tmax", "unknown"),
+            ("--remote-control --model=haiku", "same"), ("--remote-control --model haiku", "same")):
         renderer.write_text(source.replace("flags.extend(bot.extra_flags)", f"flags.append({extra!r})"))
         current = commit_source(installation, "Renderer emits ambiguous flags")
         assert evidence._compare_evidence(inherited, project(current)) == {
-            "schedules": "same", "policy": "unknown", "models": "unknown", "effort": "unknown"}
+            "schedules": "same", "policy": "unknown", "models": "unknown",
+            "effort": "unknown", "permission_mode": permission}
 
     # Only the worker inherits effort. Its emitted selector can also change with identical declarations.
     doc["fleet"]["defaults"]["effort"] = "high"
