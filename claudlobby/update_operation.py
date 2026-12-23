@@ -935,7 +935,7 @@ def _record_changed_teams(store, record, current):
 
     The registry itself says what is behind, so nothing is remembered between two runs: an update that was cut
     off and goes on finds a team it recorded up to date, and any other still behind. Nobody needs these rows to
-    work. So the bots are back before this step, and a scan that fails doesn't fail the update: `registry_scans`
+    work. So every service was tried before this step, and a scan that fails doesn't fail the update: `registry_scans`
     on the record says why. (A new bot does need its row: `_initialize_identities` records it before it starts.)
     """
     from .resources import get_resources
