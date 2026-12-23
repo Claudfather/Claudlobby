@@ -1957,6 +1957,26 @@ def test_a_level_that_cannot_be_opened_is_named_by_the_render_and_the_comparison
         config_staging.changed_switches(plan, case.package)
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root enters any folder")
+@pytest.mark.parametrize("whose", ["team", "bot"])
+def test_a_folder_that_cannot_be_entered_stops_an_update_before_its_approval(staging_case, whose):
+    """A `.env` in it looks like one that is not there, to the runtime's own listing too. But such a folder holds more
+    that a render reads: the render refuses, and so does the check of its inputs, if the folder was shut after it."""
+    case = staging_case
+    team = _fleet(case.root, case.root / "local/secondary", "secondary", case.package)
+    folder = {"team": team.fleet_dir, "bot": team.bot_runtime("secondary-worker")}[whose]
+    level = _env(folder / ".env", "SESSION_EXPORT_ENABLED=1")
+    plan = _render(case, team)
+    folder.chmod(0)
+    try:
+        assert not os.path.isfile(level)
+        for looks in (plan.check_inputs, lambda: _render(case, team, again=True)):
+            with pytest.raises((PlanError, PermissionError), match=re.escape(f"Permission denied: '{folder}")):
+                looks()
+    finally:
+        folder.chmod(0o755)
+
+
 def test_a_level_that_is_not_text_is_never_compared_as_one_that_sets_nothing(staging_case):
     case = staging_case
     level = _env(case.root / ".env", "PLANE_PRUNE_ENABLED=1")
