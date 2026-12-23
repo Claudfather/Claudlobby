@@ -211,6 +211,11 @@ _keepalive_before_restart() {
 
 restart_bot_service() {
     local _keepalive_restart_reason="$1" rc=0 output_rc=0
+    # A stop is on its way (claudlobby/bot_stop.py): keepalive-all.sh carries it out.
+    if stop_is_waiting "$TMUX_SOCKET"; then
+        echo "$(ts_iso) SKIP — bot is stopping, not restarting ($1)" >> "$LOG"
+        return 0
+    fi
     # A concurrent explicit bot stop removes supervision. Even if this tick
     # began while its unit still existed, it may never convert that absence
     # into a direct session start on a supervised host.
@@ -253,6 +258,7 @@ restart_bot_service() {
 # bounced for an inbound-only outage it may not need this minute.
 _bridge_heal() {
     [ "${OBSERVABILITY_BRIDGE_HEAL:-0}" = "1" ] || return 0
+    ! stop_is_waiting "$TMUX_SOCKET" || return 0
 
     local grace down
     grace="${OBSERVABILITY_BRIDGE_DOWN_GRACE:-300}"
@@ -565,6 +571,7 @@ compact_tick() {
         return 0
     fi
     [ -f "$BOT_DIR/data/.compact-request" ] || return 0
+    ! stop_is_waiting "$TMUX_SOCKET" || return 0
     out=$(_compact_guard check --bot-dir "$BOT_DIR" --root "${CLAUDLOBBY_ROOT:-}" \
         --fleet "${FLEET_NAME:-}" --bot "$BOT_NAME" --transcripts "$transcripts" \
         --loop "$(bot_conf_get "$BOT_DIR" CLAUDRON_SESSION_LOOP "")" \
@@ -886,6 +893,7 @@ _signin_restart_locked() {
     [ "$frame" = "$1" ] || return 5
     svc_refused_box_empty "$BOT_DIR" "$frame" || return 5
     [ ! -e "$BOT_DIR/data/.stopped" ] || return 5  # `bot stop` writes this before the service goes
+    ! stop_is_waiting "$TMUX_SOCKET" || return 5
     if compaction_lease_left "${FLEET_NAME:-}" "$BOT_NAME" >/dev/null 2>&1; then return 5; fi
     { printf '%s\n' "$saved" >"$BOT_DIR/data/.signin-restart"; } 2>/dev/null || return 5
     # 9 is the send lock's: nothing the restart starts may keep it.
@@ -1154,6 +1162,8 @@ usage_limit_tick() {
             [ "${KEEPALIVE_LIMIT_RESUME_ENABLED:-0}" = 1 ] || plan="no resume here (KEEPALIVE_LIMIT_RESUME_ENABLED=1 in its fleet.yaml env arms it)"
         elif [ "${KEEPALIVE_LIMIT_RESUME_ENABLED:-0}" != 1 ]; then
             plan="reset passed; resume OFF here (KEEPALIVE_LIMIT_RESUME_ENABLED=1 in its fleet.yaml env arms it), so an operator sends a prompt"
+        elif stop_is_waiting "$TMUX_SOCKET"; then
+            plan="reset passed; no resume, because the bot is stopping"
         elif _limit_resumed_for "$reset"; then
             plan="reset passed; already resumed once for this reset, so no more keys: an operator looks"
         else

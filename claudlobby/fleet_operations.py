@@ -6,13 +6,14 @@ runtime, proves native effects, and preserves stopped or disabled intent.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+import time
 
 from .supervision_runtime import assert_private_endpoint_quiet, assert_quiescent
 from .activation_state import ActivationError
 from .bot_operations import (BotLifecycleError, BotLifecycleResult,
-                             _current_bot_binding, _stop_recorded, set_bot_running)
+                             _current_bot_binding, _is_stopping, _start_ahead_of_stop, _stop_recorded, set_bot_running)
 from .operation_context import resolve_operation_scope
 from .runtime_admission import GitCurrentRuntime, runtime_provenance
 from . import planned_restart
@@ -26,8 +27,10 @@ class FleetLifecycleError(RuntimeError):
     def __init__(self, reason: str, *, completed=(), bot: str | None = None,
                  effect_attempted: bool = False, unavailable: bool = False,
                  release_id: str | None = None, source_revision: str | None = None,
-                 config_fingerprint: str | None = None):
+                 config_fingerprint: str | None = None, stops_withdrawn=()):
         self.completed = tuple(completed)
+        #: bots this start took a waiting stop back from, and then never got to
+        self.stops_withdrawn = tuple(stops_withdrawn)
         self.bot = bot
         self.effect_attempted = effect_attempted
         self.unavailable = unavailable
@@ -97,6 +100,7 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
     """Run one bot at a time; a later refusal cannot erase earlier outcomes."""
     if action not in {"start", "stop", "restart"} or type(workers_only) is not bool:
         raise FleetLifecycleError("select start, stop or restart and a boolean worker scope")
+    asked_ns = time.time_ns()
     destination, origin, selected = _scope(root, fleet, mutating=True)
     if origin is not None and not workers_only:
         # A manager's own stop cuts off this process; its detached self-restart
@@ -104,33 +108,48 @@ def set_fleet_running(*, root: Path, fleet: str | None, action: str,
         raise FleetLifecycleError("manager-origin fleet lifecycle requires --workers; "
                                   "run the full sweep from an operator process",
                                   release_id=_release_id(selected), **runtime_provenance(selected))
-    completed = []
+    completed, taken = [], set()
+
+    def gone(exc):
+        if getattr(exc, "stop_withdrawn", False):
+            taken.add(bot)
+        return [name for name in sorted(taken)
+                if not _is_stopping(destination.paths.root, destination.fleet.name, name)]
+    if action == "start":
+        # All of them first: a busy lock can end the sweep at one bot, while the every-minute
+        # job is about to carry out another's older stop.
+        for bot in _targets(destination, workers_only=workers_only):
+            if _start_ahead_of_stop(destination.paths.root, destination.fleet.name, bot, asked_ns):
+                taken.add(bot)
     for bot in _targets(destination, workers_only=workers_only):
         try:
             result = set_bot_running(root=destination.paths.root, fleet=destination.fleet.name,
                                      bot=bot, running=action != "stop",
-                                     restart=action == "restart",
+                                     restart=action == "restart", _asked_ns=asked_ns,
                                      _expected_provenance=(None, runtime_provenance(selected)))
         except BotLifecycleError as exc:
-            if (action == "restart" and exc.skip_reason in {"de_enrolled", "disabled"}
-                    and not exc.effect_attempted):
+            if ((action == "restart" and exc.skip_reason in {"de_enrolled", "disabled"}
+                 or exc.skip_reason == "stopping") and not exc.effect_attempted):
                 # Like the native rolling/weekly restart doors, a deliberately
-                # stopped or disabled bot stays untouched; continue past it.
+                # stopped or disabled bot stays untouched; continue past it. So does one
+                # that is stopping, for a start too: its stop came later, or is a person's.
+                taken.discard(bot)
                 completed.append(BotLifecycleResult(
                     destination.fleet.name, bot, exc.release_id or _release_id(selected),
                     exc.target or "", "skipped", False, "not_checked", reason=exc.skip_reason,
                     **runtime_provenance(selected)))
                 continue
             raise FleetLifecycleError("fleet lifecycle stopped at an unverified bot",
-                                      completed=completed, bot=bot,
+                                      completed=completed, bot=bot, stops_withdrawn=gone(exc),
                                       effect_attempted=exc.effect_attempted,
                                       unavailable=exc.unavailable,
                                       release_id=exc.release_id or _release_id(selected), **runtime_provenance(selected)) from exc
         except Exception as exc:
             raise FleetLifecycleError("fleet lifecycle stopped at unavailable bot evidence",
-                                      completed=completed, bot=bot, unavailable=True,
+                                      completed=completed, bot=bot, unavailable=True, stops_withdrawn=gone(exc),
                                       release_id=_release_id(selected), **runtime_provenance(selected)) from exc
-        completed.append(result)
+        completed.append(replace(result, stop_withdrawn=True) if bot in taken else result)
+        taken.discard(bot)
     return FleetLifecycleResult(destination.fleet.name, _release_id(selected), action,
                                 workers_only, tuple(completed), **runtime_provenance(selected))
 

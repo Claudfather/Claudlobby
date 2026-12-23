@@ -25,7 +25,7 @@ from .message_payload import (MESSAGE_EMITTER, PERMISSION_NOTICE_EMITTER, Messag
 from .message_queries import pending_transmission_proof
 from . import message_transport as _native_transport
 from .message_transport import SESSION_ABSENT, TransportOutcome, send as native_send
-from . import planned_restart
+from . import planned_restart, stop_request
 from .planned_restart import HELD_CODE
 from .plane.capture_policy import capture_mode
 from .plane.db import connect_ro, db_file
@@ -426,7 +426,8 @@ def _held_for_restart(route: MessageRoute, result: NativeAttemptResult, *, reque
     root = route.selected.paths.root
     bot_dir = route.peer_context.paths.bot_runtime(planned_restart.bot_of(route.peer.alias))
     marker = planned_restart.active(bot_dir, root)
-    if marker is None:
+    # A bot that is to stop takes nothing new, also not for after the update.
+    if marker is None or stop_request.on_record(root, bot_dir) is not None:
         return False
     record = planned_restart.held_record(route, request_id=request_id, message_id=message_id, kind=kind,
                                          parent_message_id=parent_message_id, body=body.text, marker=marker)

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import shutil
+import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,13 +43,13 @@ REDISCOVER_MIN = 2.0      # a team's liveness asked for before its bots were fou
 THUMB_CONCURRENCY = 4     # Pi-right: bound the fork burst per sweep
 
 
-def discover_bot_dirs(root: Path) -> list[tuple[str, str, Path]]:
+def discover_bot_dirs(root: Path, *, shut: set | None = None) -> list[tuple[str, str, Path]]:
     """Every bot directory on the host as (fleet, bot, dir). Layout
     enumeration is paths._iter_fleet_dirs (the ONE nested-aware fleet walk)
     plus root/CLI mode (the fleet label is root.name); a bot dir is one that
     carries a bot.conf. The grid's pane discovery and the overview's orphan
     split both walk THROUGH here — two copies of the layout rule drift on
-    the next layout change."""
+    the next layout change. ``shut`` collects (fleet, name) of each folder nobody can open."""
     root = Path(root)
     out: list[tuple[str, str, Path]] = []
     fleet_dirs = list(_iter_fleet_dirs(root / "local"))
@@ -61,9 +62,13 @@ def discover_bot_dirs(root: Path) -> list[tuple[str, str, Path]]:
         except OSError:
             continue
         for bot_dir in entries:
-            try:
-                found = (bot_dir / "bot.conf").is_file()
+            try:  # stat, not is_file: from Python 3.13 that says "no file" for a folder nobody can open
+                found = stat.S_ISREG((bot_dir / "bot.conf").stat().st_mode)
+            except (FileNotFoundError, NotADirectoryError):
+                continue
             except OSError:  # one folder nobody can open hides no other bot
+                if shut is not None:
+                    shut.add((fleet_dir.name, bot_dir.name))
                 continue
             if found:
                 out.append((fleet_dir.name, bot_dir.name, bot_dir))
