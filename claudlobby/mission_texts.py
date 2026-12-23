@@ -32,7 +32,8 @@ def _read(path):
     if (type(change) is not dict or type(change.get("number")) is not int
             or not all(isinstance(change.get(key), str) for key in ("fleet", "target", "before", "after", "by", "at"))
             or change.get("request_id") != path.stem):
-        raise DamagedText(f"A kept mission cannot be read: {path}.")
+        raise DamagedText(f"A kept mission cannot be read: {path}. Move that file somewhere else and try again. "
+                          "The earlier mission in it won't be listed.")
     return change
 
 
