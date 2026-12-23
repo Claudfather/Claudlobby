@@ -117,16 +117,19 @@ def test_the_escalation_and_the_summary_read_the_plane_with_no_flag(tmp_path, *,
 def test_startup_timeouts_page_only_as_a_burst(tmp_path, scratch_plane_env, timed_out):
     """#533: both bots have missing sessions. Only a burst adds startup timeouts to the page."""
     root, paths = _two_dead_bots(tmp_path)
-    for bot in timed_out:
-        args = shlex.join(["rc_timeout", "startup", "{}", str(paths.runtime_bots / bot), bot])
-        seed = _door(root, args, scratch_plane_env=scratch_plane_env)
-        assert seed.returncode == 0, seed.stderr
-    count = len(timed_out)
-    assert _await(root, "SELECT COUNT(*) FROM events WHERE event = 'rc_timeout'", count) == count
-
     capture = tmp_path / "tg.log"
-    result = _pulse(root, _pulse_lib(tmp_path, capture), scratch_plane_env=scratch_plane_env,
-                    FLEET_PULSE_ESCALATION_THRESHOLD="")  # use the runtime default
+    with _serving(root, scratch_plane_env) as sock:
+        for bot in timed_out:
+            args = shlex.join(["rc_timeout", "startup", "{}", str(paths.runtime_bots / bot), bot])
+            seed = _door(root, args, scratch_plane_env=scratch_plane_env, serve=False,
+                         PLANE_SOCKET=str(sock))
+            assert seed.returncode == 0, seed.stderr
+        count = len(timed_out)
+        assert _await(root, "SELECT COUNT(*) FROM events WHERE event = 'rc_timeout'", count) == count
+
+        result = _pulse(root, _pulse_lib(tmp_path, capture), scratch_plane_env=scratch_plane_env,
+                        serve=False, socket=sock,
+                        FLEET_PULSE_ESCALATION_THRESHOLD="")  # use the runtime default
     assert result.returncode == 0, result.stderr
     # The native unit reader can send an unrelated diagnostic on this scratch fleet.
     page, = (line for line in capture.read_text().splitlines()

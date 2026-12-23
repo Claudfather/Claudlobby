@@ -1412,12 +1412,12 @@ tmux kill-session -t "$RB_SESSION" 2>/dev/null || true
 # -> ready, no poller to await): READY logged, NO rc_timeout. Then the negative
 # path: a CHANNEL bot whose poller never wrote a live bot.pid -> bridge_state
 # no_bridge -> the probe must TIMEOUT and emit the (now true-positive) rc_timeout
-# event fleet-pulse escalates. Empirical proof of #533 items 3-4 + the #751 fix
-# (unit tests prove composition; only running start-bot proves the event fires —
-# and, for #751, that a ready bot no longer FALSELY fires). RC_READY_TIMEOUT_S=1
+# event fleet-pulse escalates. This checks emission (#533) and excludes false
+# alarms for ready bots (#751). The burst page is checked separately in
+# tests/test_fleet_pulse_events_plane.py. RC_READY_TIMEOUT_S=1
 # keeps the negative run fast — the 90s default is untestable in a harness (poll 2
 # is a single check now, so there is no second timeout to shorten).
-val_scenario "validate-bot-change: readiness alerting (#533 items 3-4, #751)"
+val_scenario "validate-bot-change: readiness alerting (#533, #751)"
 _rc_fail_before=$fail
 grep -q 'READY —' "$RB_DIR/logs/startup.log" 2>/dev/null && r=yes || r=no
 harness_check "bridge_state ready (no_handle bot) -> READY recorded in startup.log" "$r"
