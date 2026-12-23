@@ -66,8 +66,8 @@ A120second host challenge retains nonce digest and complete immutable owner/
 binding snapshot. Atomic issue consumes it once and stores a900second session's
 SHA256 digest plus that snapshot. Token is32 random bytes/canonical43char
 base64url, returned only on successful issue/renew, never persisted cleartext.
-Both pending challenges and sessions cap32; stale/expired connected rows can
-be cleaned at issuance. A connected read
+At most 32 challenges wait; when all are taken, a new one replaces the oldest.
+Sessions cap at 32. Stale and expired connected rows can be cleaned at issuance. A connected read
 session grants no fleet action by itself; separate action doors require the
 existing explicit local grants.
 
@@ -108,8 +108,9 @@ denied started stream ends, while other partial responses remain incomplete.
 Renewal is host-local under a valid session, current native owner and current
 binding, for 30 days from the sign-in. After that the host refuses it, and the
 session runs to its own end; a fresh sign-in starts another 30 days. A refused
-renewal therefore says nothing about the person: only a refused challenge or issue
-does. Renewal is not a recurring website lease. Fresh issuance always needs fresh
+renewal therefore says nothing about the person. A refused challenge does. A refused
+issue can also mean that its challenge is no longer held, which a fresh sign-in
+settles. Renewal is not a recurring website lease. Fresh issuance always needs fresh
 account evidence; a retained enrollment JWT or claimed identity cannot recover
 an expired session. Source preflight refusal retains the old renewal token;
 loss after rotation is unknown. Lost issue/renew/logout replies are not no-effect
