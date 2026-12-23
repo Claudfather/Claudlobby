@@ -23,7 +23,8 @@ class Hub:
     LAG = 2  # calls until GitHub lists a new run, or shows that one has ended
 
     def __init__(self, merges=(), results=()):
-        self.main, self.listed, self.painted = ["c0"], [], {}
+        self.main, self.listed = ["c0"], []
+        self.painted = {"c0": ("pending", "", "")}  # not the first commit ever looked at
         self.merges, self.results = sorted(merges), list(results)
         self.looks, self.calls, self.later = [None], 0, []
 
