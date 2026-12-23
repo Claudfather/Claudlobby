@@ -7,11 +7,12 @@ never an argument: a shell keeps those in its history, and the computer shows th
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict
 import getpass
 import io
 import sys
+import termios
 import warnings
 
 from ..command_result import CommandFailure, CommandOutput
@@ -22,31 +23,55 @@ class Terminal:
 
     def __init__(self, stream):
         self._stream = stream
+        self._showing = None  # the terminal's settings, while what is typed is not shown
 
     def say(self, *lines: str) -> None:
         self._stream.write("".join(f"{line}\n" for line in lines))
         self._stream.flush()
 
     def hidden(self, prompt: str) -> str:
-        """What is typed, without showing it; "" for Enter alone or Ctrl-C."""
+        """What is typed, without showing it; "" for Enter alone or Ctrl-C.
+
+        Nothing typed after it shows either, until `show`. A pasted key can be more than one line, and
+        getpass alone would show the lines that arrive once it has the first.
+        """
         with warnings.catch_warnings():
             warnings.simplefilter("error", getpass.GetPassWarning)  # it would show what is typed
             try:
+                if self._showing is None:
+                    self._showing = termios.tcgetattr(self._stream)
+                    hiding = list(self._showing)
+                    hiding[3] &= ~termios.ECHO
+                    termios.tcsetattr(self._stream, termios.TCSAFLUSH, hiding)
                 return getpass.getpass(prompt, stream=self._stream)
-            except getpass.GetPassWarning as exc:
+            except (getpass.GetPassWarning, termios.error) as exc:
                 raise CommandFailure("conflict", "this terminal cannot hide what is typed; nothing was changed") from exc
             except (EOFError, KeyboardInterrupt):
                 self.say()
                 return ""
 
+    def show(self) -> None:
+        """Show what is typed again, and drop what was typed while it was not shown."""
+        if self._showing is not None:
+            with suppress(termios.error):  # a terminal that is gone shows nothing
+                termios.tcsetattr(self._stream, termios.TCSAFLUSH, self._showing)
+            self._showing = None
+
     def ask(self, prompt: str) -> str:
-        """One answer; "" for Enter alone or Ctrl-C."""
-        self._stream.write(prompt)
-        self._stream.flush()
+        """One answer; "" for Enter alone, Ctrl-C or a terminal that is gone. What was typed or pasted
+        before the question was on screen answers nothing."""
+        from .owner_terminal_consent import drop_typed_ahead
+
         try:
+            self.show()
+            drop_typed_ahead(self._stream)
+            self._stream.write(prompt)
+            self._stream.flush()
             return self._stream.readline().strip()
         except KeyboardInterrupt:
             self.say()
+            return ""
+        except OSError:
             return ""
 
 
@@ -61,7 +86,12 @@ def open_terminal():
     except OSError as exc:
         raise refusal from exc
     with stream:
-        yield Terminal(stream)
+        terminal = Terminal(stream)
+        try:
+            yield terminal
+        finally:
+            # With no question since the key, the rest of a pasted one would go to the person's shell.
+            terminal.show()
 
 
 def _names(bots) -> str:

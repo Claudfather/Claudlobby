@@ -519,14 +519,58 @@ def test_the_key_is_nowhere_but_in_its_file(tmp_path, crew, fake):  # noqa: F811
     assert holds == [crew.level]
 
 
-def _in_a_terminal(folder: Path, base: str, name: str, script: list[tuple[str, str]]) -> tuple[int, str]:
-    """Run `connector keys set NAME` on a new terminal, typing each answer when its prompt ends."""
+def _typed_while_asked(fake, text: str) -> list[int]:  # noqa: F811
+    """The provider answers once ``text`` was typed on the terminal, which the list gives when it is open."""
+    terminal: list[int] = []
+
+    def viewer(_req):
+        os.write(terminal[0], text.encode())
+        time.sleep(0.3)  # it has reached the terminal by now, and would show
+        return 200, {}, {"ok": True}
+
+    fake.on("GET", "/linear/viewer", fn=viewer)
+    return terminal
+
+
+@pytest.mark.parametrize("answers, saved", [([""], False), (["yes\nyes", ""], True)])
+def test_what_was_typed_before_a_question_answers_nothing_and_is_not_shown(
+        tmp_path, crew, fake, answers, saved):  # noqa: F811
+    """The rest of a pasted key, and a yes typed while the provider was asked, or while the key was saved."""
+    rest = f"made-up-second-line-{uuid4().hex}"
+    terminal = _typed_while_asked(fake, f"yes\n{rest}\nyes\n")
+    status, shown = _in_a_terminal(tmp_path, fake.base, KEY, [
+        ("not shown as you type: ", f"{NEW_KEY}\n{rest}"),
+        *zip(("to change nothing: ", "leave them running: "), answers)], terminal)
+    assert status == 0, shown
+    assert crew.level.read_text() == (BEFORE.replace(OLD_KEY, NEW_KEY) if saved else BEFORE)
+    assert json.loads((tmp_path / "crew.json").read_text())["restarts"] == []
+    assert rest not in shown and NEW_KEY not in shown
+    assert [path for path in tmp_path.rglob("*") if path.is_file() and rest.encode() in path.read_bytes()] == []
+
+
+def test_the_rest_of_a_pasted_key_does_not_reach_the_shell(tmp_path, crew, fake):  # noqa: F811
+    """A shell would show it, run it and keep it in its history. Here no question came to drop it."""
+    terminal = _typed_while_asked(fake, "made-up-second-line\n")
+    status, shown = _in_a_terminal(tmp_path, fake.base, KEY, [("not shown as you type: ", OLD_KEY)], terminal, shell=True)
+    assert status == 0 and "already saved" in shown
+    assert "the shell got 0 characters" in shown and "made-up-second-line" not in shown
+
+
+def _in_a_terminal(folder: Path, base: str, name: str, script: list[tuple[str, str]], opened: list[int] | None = None,
+                   shell: bool = False) -> tuple[int, str]:
+    """Run `connector keys set NAME` on a new terminal, typing each answer when its prompt ends. ``opened`` is given
+    that terminal, to type on at any time. With ``shell``, a shell runs it and then says how much it finds typed."""
     import fcntl
 
     mine, its = os.openpty()
+    if opened is not None:
+        opened.append(mine)
+    command = [sys.executable, "-m", "tests.fixtures.key_crew", str(folder), base, "connector", "keys", "set", name]
+    if shell:
+        then = '"$@"; code=$?; IFS= read -r -t 1 typed; echo "the shell got ${#typed} characters"; exit $code'
+        command = ["bash", "-c", then, "_", *command]
     child = subprocess.Popen(
-        [sys.executable, "-m", "tests.fixtures.key_crew", str(folder), base, "connector", "keys", "set", name],
-        stdin=its, stdout=its, stderr=its, cwd=REPO, start_new_session=True,
+        command, stdin=its, stdout=its, stderr=its, cwd=REPO, start_new_session=True,
         preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0), env=constructed_env())
     os.close(its)
     shown = b""
