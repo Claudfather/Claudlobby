@@ -561,7 +561,7 @@ def main(argv):
             broken = unloaded(export)
             if broken:
                 same = not_loading_there_either(base, broken, left() if free >= PUSH_DISK else 0)
-                if not cut and same == failed_tests(export):
+                if rc == 1 and not cut and same == failed_tests(export):  # it ran them all
                     rc = 0
                 # What does not load would only fail again below.
                 quick, slow = ([name for name in names if name not in broken] for names in (quick, slow))
