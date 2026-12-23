@@ -100,14 +100,18 @@ Reference that the `fleet-observability` protocol points to, not a step of the p
 ### Event Schema
 
 ```json
-{"ts": "...", "bot": "...", "type": "...", "source": "vitals|pulse|audit", "data": {...}}
+{"event_id": "...", "fleet": "...", "occurred_at": "...", "bot": "...", "type": "...", "source": "...", "severity": "...", "data": {...}, "detail_truncated": false}
 ```
 
-- **ts** — ISO 8601 timestamp
-- **bot** — bot identifier
+- **event_id** — the row's id, for `event show`
+- **fleet** — the fleet the row was read for
+- **occurred_at** — ISO 8601 timestamp, UTC
+- **bot** — bot identifier, or `fleet` for a fleet-level event
 - **type** — event classification (open-ended, match on what you care about)
-- **source** — `vitals` (bot-emitted), `pulse` (external check), or `audit` (rolling code-audit sweep)
+- **source** — what recorded it (open-ended), such as `vitals` (bot-emitted), `pulse` (external check), `keepalive`, `alert`, `compactions` or `audit` (rolling code-audit sweep)
+- **severity** — `critical` or `notice`, from the event registry; null for a type it does not list
 - **data** — type-specific payload (open object)
+- **detail_truncated** — true when the detail was cut; `data` is then empty
 
 ### Reading Events
 
@@ -125,7 +129,7 @@ Scope to one bot — e.g. before dispatch, or cross-referencing a linked report:
 claudlobby --json event list --bot "$BOT_NAME" --limit 20
 ```
 
-Filter for actionable events:
+Filter for critical events. Some actionable types are registered `notice` and are left out (`pane_stuck`, `wip_uncommitted`, `sweep_repo_unreachable`, `audit_failed`, `bot_subreaper_missing`, `browser_outside_render`): read those with `--type`.
 
 ```bash
 claudlobby --json event list --critical --limit 200
