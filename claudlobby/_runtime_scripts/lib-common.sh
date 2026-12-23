@@ -1332,16 +1332,39 @@ check_tmux_session() {
 # The token VALUE is not in bot.conf — only its var NAME (TELEGRAM_TOKEN_ENV_NAME)
 # is; the value lives in the .env chain, which keepalive/fleet-pulse never source,
 # or in the channel folder. Resolve it IN A SUBSHELL so the caller's env is untouched.
+# _bot_named_token
+# Set _token to the value of the variable TELEGRAM_TOKEN_ENV_NAME names, or to
+# nothing. rc 1 when that is not a variable name (start-bot.sh runs the same case).
+_bot_named_token() {
+    _token=""
+    [ -n "${TELEGRAM_TOKEN_ENV_NAME:-}" ] || return 0
+    case "$TELEGRAM_TOKEN_ENV_NAME" in
+        [0123456789]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*)
+            return 1
+            ;;
+    esac
+    _token="${!TELEGRAM_TOKEN_ENV_NAME:-}"
+}
+
 # _bot_session_env <bot_dir>
-# Set the variables the bot's session gets, in the order start-bot.sh's session
-# file reads them: every .env tier, then bot.conf again, so what bot.conf sets
-# stands. The Telegram names start empty: those of the caller are not this bot's.
-# Call it in a subshell. rc 1 when bot.conf cannot be loaded.
+# Set the variables the bot's session gets, as start-bot.sh makes them: it loads
+# bot.conf and every .env tier, exports the named token as TELEGRAM_BOT_TOKEN, and
+# starts a session that reads the tiers and then bot.conf again. What bot.conf sets
+# stands; the exported token stands where no tier and no bot.conf sets that name.
+# _token_handed_down is then 1: a session gets it only from a tmux server this
+# start created. The Telegram names start empty: those of the caller are not this
+# bot's. Call it in a subshell. rc 1 when bot.conf cannot be loaded.
 _bot_session_env() {
-    TELEGRAM_STATE_DIR="" TELEGRAM_BOT_TOKEN="" TELEGRAM_TOKEN_ENV_NAME=""
+    TELEGRAM_STATE_DIR="" TELEGRAM_BOT_TOKEN="" TELEGRAM_TOKEN_ENV_NAME="" _token_handed_down=""
     load_bot_conf "$1" >/dev/null 2>&1 || true
     BOT_DIR="$1"
+    unset TELEGRAM_BOT_TOKEN
     source_env_tiered 2>/dev/null || true
+    if [ -z "${TELEGRAM_BOT_TOKEN+set}" ]; then
+        _bot_named_token || true
+        TELEGRAM_BOT_TOKEN="$_token"
+        [ -z "$_token" ] || _token_handed_down=1
+    fi
     load_bot_conf "$1" >/dev/null 2>&1 || return 1
 }
 
@@ -1349,15 +1372,16 @@ _bot_session_env() {
 # Print the token the bot's Telegram plugin runs with, the first there is of:
 #   1. the var bot.conf names (TELEGRAM_TOKEN_ENV_NAME), which start-bot.sh
 #      exports as TELEGRAM_BOT_TOKEN;
-#   2. a TELEGRAM_BOT_TOKEN from bot.conf or a .env tier, which the session has
-#      already;
+#   2. the TELEGRAM_BOT_TOKEN its session has (see _bot_session_env);
 #   3. the one in the channel folder's .env, which the plugin reads when its
 #      session has none.
+# A bot meant to have no token (bot_expects_no_token) has only the first: one
+# that a shared .env holds for other bots does not make it a Telegram bot.
 # Runs in a subshell so the calling env is untouched.
 # Empty output = no token reaches this bot. The key check (key_checks.py) looks
 # in 1 and 3 through the same tiers (env_tiers.py). A TELEGRAM_TOKEN_ENV_NAME
 # that is not a variable name gives no token, as an unset one does, with one
-# line on stderr that does not repeat it (start-bot.sh runs the same case).
+# line on stderr that does not repeat it.
 # With --cause it prints, in place of the token, `not_a_name` for such a name
 # and nothing otherwise, never the token: the daily check names that cause in
 # its reason (#2975). It returns 0 either way, as a caller under an ERR trap
@@ -1368,24 +1392,19 @@ resolve_bot_telegram_token() {
         # NO apostrophes in comments inside subshells scanned by bash 3.2 —
         # see the warning at bridge_state; gate: tests/test_bash_parse.py
         _bot_session_env "$bot_dir" || true
-        _token=""
-        _te="${TELEGRAM_TOKEN_ENV_NAME:-}"
-        if [ -n "$_te" ]; then
-            case "$_te" in
-                [0123456789]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*)
-                    # The mode is read from the arguments, which a sourced .env never sets.
-                    if [ "${2:-}" = --cause ]; then
-                        printf 'not_a_name'
-                    else
-                        printf 'resolve_bot_telegram_token: TELEGRAM_TOKEN_ENV_NAME is not a variable name, so no token is read through it for %s\n' "$bot_dir" >&2
-                    fi
-                    ;;
-                *) _token="${!_te:-}" ;;
-            esac
+        # The mode is read from the arguments, which a sourced .env never sets.
+        if ! _bot_named_token; then
+            if [ "${2:-}" = --cause ]; then
+                printf 'not_a_name'
+            else
+                printf 'resolve_bot_telegram_token: TELEGRAM_TOKEN_ENV_NAME is not a variable name, so no token is read through it for %s\n' "$bot_dir" >&2
+            fi
         fi
         [ "${2:-}" != --cause ] || exit 0
-        [ -n "$_token" ] || _token="${TELEGRAM_BOT_TOKEN:-}"
-        [ -n "$_token" ] || _token="$(channel_state_token "${TELEGRAM_STATE_DIR:-}")"
+        if [ -z "$_token" ] && ! bot_expects_no_token "$bot_dir"; then
+            _token="${TELEGRAM_BOT_TOKEN:-}"
+            [ -n "$_token" ] || _token="$(channel_state_token "${TELEGRAM_STATE_DIR:-}")"
+        fi
         printf '%s' "$_token"
     ) || true
 }
@@ -1408,24 +1427,41 @@ bot_token_state() {
     fi
 }
 
+# _lines <text> <regex>: how many lines match. -1 when that could not be asked.
+_lines() {
+    local count
+    count="$(printf '%s\n' "$1" | LC_ALL=C grep -cE "$2")" || true
+    printf '%s' "${count:--1}"
+}
+
 # rc 0 when bot.conf, every .env tier and the channel folder's .env were each read,
 # or proved absent, and hold only what this library reads as their real reader does.
+# The session sources a .env as shell; parse_env_file takes it as text. So every
+# line must be a comment or ONE assignment that runs nothing and sets nothing else,
+# and a line that mentions a name the answer hangs on must give it a plain value.
 _bot_token_places_read() (
     [ -r "$1/bot.conf" ] || exit 1
     _bot_session_env "$1" || exit 1
     channel="$TELEGRAM_STATE_DIR"
     [ -n "$channel" ] || exit 1 # the plugin then reads a folder of its own choice
-    # The session sources a .env as shell. A line that is not one assignment may
-    # set anything, and parse_env_file takes the value of an assignment as text:
-    # one that matters here must mean the same to both.
-    names=TELEGRAM_BOT_TOKEN\|TELEGRAM_STATE_DIR
-    if [ -n "$TELEGRAM_TOKEN_ENV_NAME" ] && [ -z "$(resolve_bot_telegram_token "$1" --cause)" ]; then
-        names="$names|$TELEGRAM_TOKEN_ENV_NAME"
+    names=TELEGRAM_BOT_TOKEN\|TELEGRAM_STATE_DIR\|TELEGRAM_TOKEN_ENV_NAME
+    named="" assigned=1
+    if _bot_named_token && [ -n "$TELEGRAM_TOKEN_ENV_NAME" ]; then
+        named="$TELEGRAM_TOKEN_ENV_NAME"
+        names="$names|$named"
     fi
-    word="('[^']*'|\"[^\"\`]*\"|[^][:space:]'\"\`;|&<>()\\])*"
-    one="^[[:space:]]*((export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=$word[[:space:]]*)?(#.*)?\$"
-    named="^[[:space:]]*(export[[:space:]]+)?($names)="
-    text="$named('[^']*'|\"[^\"\`\$\\]*\"|[A-Za-z0-9_:/.,@%+=-]*)\$"
+    if [ -n "$_token" ]; then
+        assigned="$(_lines "$(cat "$1/bot.conf")" "(^|[^A-Za-z0-9_])$named=")"
+    elif [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$_token_handed_down" ]; then
+        exit 1 # whether the session has it hangs on who started tmux
+    fi
+    set="^[[:space:]]*(export[[:space:]]+)?"
+    word="('[^']*'|\"[^\"\`\\]*\"|[^][:space:]'\"\`;|&<>()\\])*"
+    one="^[[:space:]]*(#.*)?\$|${set}[A-Za-z_][A-Za-z0-9_]*=$word([[:space:]]+(#.*)?)?\$"
+    runs='\$[([]|\$\{[A-Za-z0-9_]*[^A-Za-z0-9_}]' # also ${A:=b} and ${A:?b}
+    where="$set(HOME|BOT_DIR|FLEET_NAME|FLEET_ROOT|CLAUDLOBBY_ROOT)=" # moves a tier
+    mention="^[[:space:]]*(($names)|[^#[:space:]](.*[^A-Za-z0-9_])?($names))([^A-Za-z0-9_]|\$)"
+    plain="$set($names)=('[^']*'|\"[^\"\`\$\\]*\"|[A-Za-z0-9_:/.,@%+=-]*)\$"
     while IFS= read -r row; do
         [ "${row##*$'\t'}" != unresolved ] || continue # this tier does not apply
         path="${row#*$'\t'}"
@@ -1436,13 +1472,17 @@ _bot_token_places_read() (
             case "$held" in *$'\r'*) exit 1 ;; esac
             if [ "${row%%$'\t'*}" = channel ]; then
                 # The plugin takes the first line that begins with the name, as it is.
-                first="$(grep -m1 '^TELEGRAM_BOT_TOKEN=' <<<"$held")" || true
-                [ "${first#*=}" = "$(channel_state_token "$channel")" ] || exit 1
+                first="$(grep -m1 '^TELEGRAM_BOT_TOKEN=' "$path" 2>/dev/null)" || true
+                first="${first#*=}"
+                case "$first" in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_:.-]*) exit 1 ;; esac
+                [ "$first" = "$(channel_state_token "$channel")" ] || exit 1
             else
-                ! LC_ALL=C grep -qvE "$one" <<<"$held" || exit 1
-                # A command, and an expansion that assigns, can set anything too.
-                ! LC_ALL=C grep -qE '\$\(|\$\{[^}]*=' <<<"$held" || exit 1
-                ! LC_ALL=C grep -E "$named" <<<"$held" | LC_ALL=C grep -qvE "$text" || exit 1
+                all="$(_lines "$held" "")"
+                mentions="$(_lines "$held" "$mention")"
+                [ "$all" -ge 0 ] && [ "$(_lines "$held" "$one")" = "$all" ] || exit 1
+                [ "$(_lines "$held" "$runs")" = 0 ] && [ "$(_lines "$held" "$where")" = 0 ] || exit 1
+                [ "$mentions" -ge 0 ] && [ "$(_lines "$held" "$plain")" = "$mentions" ] || exit 1
+                [ -z "$named" ] || [ "$(_lines "$held" "$set$named=")" = 0 ] || assigned=1
             fi
             continue
         fi
@@ -1455,6 +1495,8 @@ _bot_token_places_read() (
         done
         [ -d "${path:-/}" ] && [ -x "${path:-/}" ] || exit 1
     done < <(env_tier_rows; printf 'channel\t%s/.env\tabsent\n' "$channel")
+    # A named token that no file sets is one of the caller: the session may not have it.
+    [ "$assigned" -gt 0 ]
 )
 
 # channel_state_token <state_dir>

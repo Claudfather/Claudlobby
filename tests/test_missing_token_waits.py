@@ -187,12 +187,14 @@ def test_the_bots_own_env_is_where_a_missing_token_belongs(tmp_path, bot):
 
 
 def test_a_bot_meant_to_have_no_token_is_ready_without_one(tmp_path, bot):
-    """Another bot's token, in another bot's folder, changes nothing."""
+    """Another bot's token changes nothing."""
     channel_folder_token(tmp_path, bot)
     (tmp_path / "channel").rename(tmp_path / "another-bots-channel")
     assert state(tmp_path, bot) == "none"
     with (bot / "bot.conf").open("a") as conf:
         conf.write("EXPECT_NO_TOKEN=1\n")
+    # Nor does one that the host's .env holds for other bots.
+    (tmp_path / "home" / ".env").write_text("TELEGRAM_BOT_TOKEN=x\n")
     assert wait(tmp_path, bot, STATE_WAIT) == (0, "no_token", "none", 0)
 
 
