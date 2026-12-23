@@ -167,7 +167,8 @@ does not establish that older work or unresolved history is clear.
 
 `/api/waiting` is the list of what a person has to answer: every waiting request and
 raised question, however old its Task is. It names in `unread` each team that could not
-be read in full.
+be read in full. A request shows its target in the bot's own words whatever the team's
+capture policy, as the approval card does; its conditions and reason stay on the card.
 
 ## The grid answers raw terminals — operators only
 

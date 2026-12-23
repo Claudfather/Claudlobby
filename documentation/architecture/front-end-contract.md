@@ -111,9 +111,13 @@ Commands start with `claudlobby`. Most share the records and not the exact shape
 **`waiting` is the list for "what needs me".** `tasks` shows the newest 200 and says only that something waits, so an
 old request can be missing from it. A row's `kind` is `question`, or what is asked for: `merge`, `deploy`, `spend` or
 `delete`. `project` and `branch` are what the bot wrote; that the team has the project is checked when someone answers.
+`target` is what the bot asked for; its conditions and its reason are only on the card, so a row is never enough to
+approve by. A title longer than 300 characters and a question longer than 2,000 are cut and end in `…`. Who asked a
+request is proven; who raised a question is what the record says.
 A request leaves the list once it is answered, or once its task ends or goes to another bot, since nobody can
 approve it then. Say "nothing is waiting" only when `waiting` and `unread` are both empty and `more` is false: `unread`
-names the teams that could not be read in full. A team with more than 1,000 requests on record is in `unread` while one of
+names the teams that could not be read in full. When `more` is true, ask team by team with `fleet`: one team's long list
+can hide another's. A team with more than 1,000 requests on record is in `unread` while one of
 the older ones was never answered, even if its task has ended. A request from a bot that has left the team is still listed,
 though it can't be approved. Showing a request does not mean that this road can answer it.
 

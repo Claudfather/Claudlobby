@@ -1321,12 +1321,19 @@ def _fetch_task_summary(conn: sqlite3.Connection, fleet: str | None = None, *, r
 
 #: Rows ``/api/waiting`` answers; ``more`` says there are others.
 _WAITING_LIMIT = 100
+#: The longest title and question such a row shows, in characters. Nothing limits a title when it is written, and a
+#: row stays until somebody answers, so one long text must not keep the whole list from arriving.
+_WAITING_TITLE, _WAITING_QUESTION = 300, 2000
 #: Every task a bot ever raised to a person, with its team: candidates only, the reducer says which still wait.
 _RAISED_TASKS_SQL = (
     "SELECT DISTINCT w.fleet_uid, w.work_item_id FROM events e"
     " LEFT JOIN assignments a ON e.work_item_id IS NULL AND a.assignment_id = e.assignment_id"
     " JOIN work_items w ON w.work_item_id = COALESCE(e.work_item_id, a.work_item_id)"
     " WHERE e.kind = 'task' AND e.event = 'escalated'")
+
+
+def _shortened(text: str | None, limit: int) -> str | None:
+    return text if text is None or len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
 def _team_waiting(conn: sqlite3.Connection, uid: str, alias: str, raised: set, *, root: Path,
@@ -1341,11 +1348,15 @@ def _team_waiting(conn: sqlite3.Connection, uid: str, alias: str, raised: set, *
     wanted = raised | {permission.task_id for permission, _ in requests}
     if not wanted:
         return [], more, missed
-    snapshot = read_tasks(conn, fleet_uid=uid, task_ids=wanted)
+    try:
+        snapshot = read_tasks(conn, fleet_uid=uid, task_ids=wanted)
+    except (TaskStateError, TaskQueryError):  # a record of this team that nobody can read; the others still answer
+        return [], more, True
 
     def row(kind, task, asked_at, asked_by_uid, **extra):
         return {"kind": kind, "fleet": alias, "fleet_uid": uid, "task_id": task.task_id,
-                "task_title": body_words(task.title), "asked_at": asked_at, "asked_by_uid": asked_by_uid, **extra}
+                "task_title": _shortened(task.title, _WAITING_TITLE), "asked_at": asked_at,
+                "asked_by_uid": asked_by_uid, **extra}
 
     # A task has no state while it is unfinished and its history does not add up. What it asked may still wait.
     missed = missed or any(task.state is None for task in snapshot.tasks)
@@ -1361,7 +1372,7 @@ def _team_waiting(conn: sqlite3.Connection, uid: str, alias: str, raised: set, *
                             permission_id=permission.permission_id, target=scope.target, project=project, branch=branch))
     for item in task_escalations_from_snapshot(snapshot).items:
         rows.append(row("question", snapshot.get(item.task_id), item.occurred_at, item.actor_uid,
-                        event_id=item.event_id, question=item.question))
+                        event_id=item.event_id, question=_shortened(item.question, _WAITING_QUESTION)))
     return rows, more, missed
 
 
