@@ -241,6 +241,17 @@ def _path_is_left_as_found():
 
 
 @pytest.fixture(autouse=True)
+def _umask_is_put_back():
+    """The product's own jobs and installers set umask 077 for good, which is right for a process of
+    their own. A test that calls one in this process would leave it to every later test, whose files
+    then get other permissions."""
+    before = os.umask(0o077)  # it can only be read by setting it
+    os.umask(before)
+    yield
+    os.umask(before)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_claudlobby_root(_path_is_left_as_found, monkeypatch, _isolate_plane_session):
     """Reset the default for each test; explicit local overrides still win."""
     # The session owns cleanup after every test monkeypatch has been undone.

@@ -12,6 +12,7 @@ one included, gets it from the copy.
   copy itself is checked again at the end of the process (`saved_copies_unchanged`).
 - **Git.** A copied file has another inode, so Git's index would take each for changed and read it again. The
   index is refreshed, and keeps its own time, on which Git and the updater both rely.
+- **Permissions.** A state is always prepared and put back under umask 022, whatever this process has at that moment.
 - **Folder numbers.** A finished update's record keeps the inode of each folder it made, and a copy gets another,
   so `named_folders`, true when the copy is taken, are written into the record anew. The test below looks for any other number of this kind.
 - **Memory.** `Case.again` gives each test its own unit table and lists, and sets the stand-ins with that test's
@@ -260,6 +261,18 @@ def _keep(name, case):
     _Copies.kept[name] = case, listing
 
 
+@contextmanager
+def _usual_umask():
+    """A copy is kept for tests that run much later, so it must not depend on the umask of the test that made it.
+    Git writes a refreshed index anew, so putting one back must not depend on it either."""
+    before = os.umask(0o022)
+    try:
+        yield
+    finally:
+        os.umask(before)
+
+
+@_usual_umask()
 def put_back(name, build, monkeypatch):
     """The computer `name`, as `build(folder, monkeypatch)` prepared it. `build` returns its Case, and may itself
     start from another state put back in the same folder."""
