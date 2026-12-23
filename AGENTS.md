@@ -28,7 +28,7 @@ What claudlobby is beside clauDNA and Claudron, and what `library/skills/` and `
 
 The architecture diagram, how the compositor reads `fleet.yaml`, bot supervision and the canonical task, assignment, message and report commands are in [`documentation/architecture/overview.md`](documentation/architecture/overview.md).
 
-Claudlobby owns host authority, records and the operational Plane UI. The optional website owns accounts and navigation. [Website boundary](documentation/architecture/website-boundary.md)
+Claudlobby owns what happens: the bots, commands, records and rules, and one published list of what a screen can read and do ([front-end contract](documentation/architecture/front-end-contract.md)). The website owns every screen; never add one here. [Website boundary](documentation/architecture/website-boundary.md)
 
 The template `claude.md.j2` owns all top-level structure — library files supply slot content.
 
@@ -88,13 +88,14 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `dispatch-overdue.py` — the plane matcher behind fleet-pulse: overdue, orphaned, open, unassigned rows
 - `issue-intake.py` — lists the issues a skill may take (author, or whoever applied the trust label, can triage the repo); `quote` wraps issue text as data
 - `briefing-trigger.sh` — fire a bot's scheduled briefing as a slash command
+- `personal/finance-presync.sh` — host-specific helper: an example pre-briefing data fetch, to edit and schedule yourself (opt-in)
 - `manager-checkin.sh` — the check-in beat: prompts an idle manager to pick its next move (opt-in)
 
 **Observable plane (the fleet's record)**
 - `plane-emit.sh` — private recording adapter: sends to the plane daemon, else stages durably and reports uncommitted (never a cold CLI)
 - `plane-socket-client.py` — stdlib socket leg of `plane-emit.sh`
 - `plane-daemon.sh` — launcher for the ingest-only plane daemon
-- `plane-view.sh` — launcher for the read-only operator plane UI (localhost)
+- `plane-view.sh` — launcher for this computer's local reads (read-only JSON on localhost)
 - `plane-prune.sh` — timer: deletes metric samples past 30 days (opt-in: also an allowlist of system events), never the ledger
 - `plane-expire.sh` — timer: expires assignments 7+ days past deadline
 - `plane-host-probe.sh` — per-minute host samples: load, RAM, disk, swap, iowait, thermal
@@ -130,6 +131,7 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `update-siblings.sh` — weekly fast-forward of sibling checkouts to their newest release (opt-in)
 - `bot-sweep-cron.sh` — periodic bot sweep via cron
 - `code-audit-sweep.sh` — picks the stalest repo for a code audit, hands it to its owner (opt-in)
+- `personal/evening-audit.sh` — host-specific helper: from your own cron, prompts the manager session to run a code audit (opt-in)
 - `vault-sync.sh` — scheduled vault sync that reports what happened (opt-in)
 
 **GitHub identity and tool-call guards**
@@ -137,8 +139,8 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `mint-github-token.sh` — private helper printing a fresh App token for hot-path scripts; never export it at boot
 - `github-app-mcp-wrapper.py` — runs the GitHub MCP server with auto-refreshed App tokens
 - `setup-github-app.sh` — one-time App validation and config write
-- `gh-mention-guard.sh` — PreToolUse hook: rewrites `@<botname>` out of GitHub-bound text
-- `mention-rewrite.py` — the rewriter behind `gh-mention-guard.sh`
+- `gh-mention-guard.sh` — PreToolUse hook: rewrites `@handle` out of the GitHub server tools' text; `gh` gets the same rule in each bot's `tools/gh`
+- `mention-rewrite.py` — the mention rule, for `gh-mention-guard.sh` and the `gh` signer
 - `vault-git-guard.sh` — PreToolUse hook: stops bots rewriting git state inside the vault
 - `vault-git-decide.py` — the decision half of `vault-git-guard.sh`
 - `credential-echo-guard.sh` — PreToolUse hook: refuses a CLI form that prints an env-held credential unless the variable is removed in the same command (#2090)
@@ -148,19 +150,19 @@ One line per script, for routing; operators use the public CLI. **Before changin
 - `heavy-slot-guard.sh` — PreToolUse hook: queues heavy Bash commands (suites, installs, builds) on the host's heavy-job slot (opt-in)
 - `heavy-slot.py` — the heavy-job slot: `hook` finds heavy commands, `run` holds a slot or queues a ticket, `run --profile render` gates and watches a render, `status` names holders and the queue
 - `heavy-slot-managed.py` — private Chromium and script execution for a declared render page
+- `gh-post.sh` — runs a `gh` command that may send text through the signer (`claudlobby/github_signature.py`): mention rule, signature, record; if the signer fails, the command with what it read
+- `gh-command.py` — how a `gh` command names what it writes, read once for the signer and the public-write guard
 - `public-write-guard.sh` — PreToolUse hook: refuses a GitHub-bound write that would put a term from the host's list into a public repository (opt-in)
 - `public-write-guard.py` — the decision half of `public-write-guard.sh`
 
-## Person-facing views
+## What a person sees
 
-These rules apply to the connected workspace view, the local Plane and any flow a person drives from them:
-- Stay in the room. A routine action (answer, approve, send, start, change a project) happens where the person is: no reload, no separate screen, no "Opening…" step. A confirmation opens over the current view and closes back to it; work it needs runs behind that card.
-- Time budgets. A yes/no or a send feels done in about 5 s; past 10 s the view shows progress in place, in plain words; past 30 s is a defect.
-- No plumbing in the words. Routine actions never show connection or transport steps; those go in a details disclosure or nowhere.
-- Machine notices are never people. Decisions, rechecks, receipts and other system messages render as plain event lines or not at all, never as a message from a human sender or with raw ids.
-- A set-up computer opens straight to its workspace. Never repeat setup steps or approvals to get back.
-- One press, one outcome. An offered control works; a refusal says why and what to do next in the same place.
-- Safety stays, friction goes. Keep each security boundary (the connected view's own connection never approves anything); hide its cost instead of surfacing it as screens and waits.
+The website owns every screen and the rules for it. What Claudlobby answers must make those rules possible:
+- Fast. A yes/no or a send answers in about 5 s; longer work says where it stands; past 30 s is a defect.
+- One press, one outcome. A refusal says why and what to do next in plain words.
+- Machine notices are never people. A decision, recheck, receipt or other system message carries what tells it apart from a person's message.
+- A set-up computer stays set up. Never make a person repeat setup steps or approvals to get back.
+- Safety stays. Keep each security boundary: a connection never approves anything, only a person's own yes does.
 
 ## Preinstall boundary
 

@@ -93,7 +93,7 @@ def test_fleet_restart_skips_deliberately_stopped_bot_and_continues(tmp_path, mo
             raise BotLifecycleError("use bot start", skip_reason=skip_reason,
                                     release_id="selected-release", target="worker-a-unit")
         if kwargs["bot"] == "manager":
-            raise BotLifecycleError("bot native state is failed; use bot stop, then bot start")
+            raise BotLifecycleError("bot native state is failed; use bot stop manager --now, then bot start manager")
         return BotLifecycleResult("example", kwargs["bot"], "selected-release",
                                   kwargs["bot"] + "-unit", "running", True, "bridge_ready", "attempted")
     monkeypatch.setattr(fleet, "set_bot_running", restart)
@@ -119,6 +119,53 @@ def test_fleet_start_does_not_skip_de_enrolled_refusal(tmp_path, monkeypatch):
     with pytest.raises(fleet.FleetLifecycleError) as failed:
         fleet.set_fleet_running(root=tmp_path, fleet="example", action="start")
     assert failed.value.bot == "worker-a" and failed.value.completed == ()
+
+
+def test_a_fleet_start_gives_way_to_a_stop_pressed_while_it_runs(tmp_path, monkeypatch):
+    destination, origin, selected = _scope(tmp_path)
+    monkeypatch.setattr(fleet, "_scope", lambda *_a, **_k: (destination, origin, selected))
+    asked = []
+
+    def start(**kwargs):
+        asked.append(kwargs["_asked_ns"])
+        if kwargs["bot"] == "worker-b":
+            raise BotLifecycleError("was asked to stop after this start", skip_reason="stopping")
+        return BotLifecycleResult("example", kwargs["bot"], None, "unit", "running", True, "bridge_ready")
+    monkeypatch.setattr(fleet, "set_bot_running", start)
+    first = []
+
+    def ahead(_root, _fleet, bot, at):
+        first.append((bot, at, len(asked)))
+        return bot != "manager"  # both workers were stopping
+    monkeypatch.setattr(fleet, "_start_ahead_of_stop", ahead)
+    done = fleet.set_fleet_running(root=tmp_path, fleet="example", action="start")
+    # Every older stop is taken back before the first bot is started.
+    assert first == [(bot, asked[0], 0) for bot in ("worker-a", "worker-b", "manager")]
+    assert [(row.bot, row.state) for row in done.completed] == [
+        ("worker-a", "running"), ("worker-b", "skipped"), ("manager", "running")]
+    assert len(set(asked)) == 1  # one press, one time, whichever bot it has got to
+    # A newer stop stands for worker-b; only worker-a keeps running because of this start.
+    assert [row.stop_withdrawn for row in done.completed] == [True, None, None]
+
+
+def test_a_fleet_start_that_ends_early_names_the_bots_it_took_a_stop_back_from(tmp_path, monkeypatch):
+    destination, origin, selected = _scope(tmp_path)
+    monkeypatch.setattr(fleet, "_scope", lambda *_a, **_k: (destination, origin, selected))
+    monkeypatch.setattr(fleet, "_start_ahead_of_stop", lambda _root, _fleet, bot, _at: bot != "manager")
+
+    for refusal in (BotLifecycleError("another command runs", busy=True), ValueError("no evidence")):
+        def refuse(**_kwargs):
+            raise refusal
+        monkeypatch.setattr(fleet, "set_bot_running", refuse)
+        with pytest.raises(fleet.FleetLifecycleError) as failed:
+            fleet.set_fleet_running(root=tmp_path, fleet="example", action="start")
+        assert failed.value.bot == "worker-a" and failed.value.stops_withdrawn == ("worker-a", "worker-b")
+        # One that somebody stopped again meanwhile is not said to be kept.
+        with monkeypatch.context() as scoped:
+            scoped.setattr(fleet, "_is_stopping", lambda _root, _fleet, bot: bot == "worker-b")
+            with pytest.raises(fleet.FleetLifecycleError) as failed:
+                fleet.set_fleet_running(root=tmp_path, fleet="example", action="start")
+        assert failed.value.stops_withdrawn == ("worker-a",)
 
 
 def test_generated_worker_cannot_mutate_selected_fleet(tmp_path, monkeypatch):

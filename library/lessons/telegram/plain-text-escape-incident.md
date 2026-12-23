@@ -13,9 +13,9 @@ On 2026-04-18 the fleet hit "Markdown escape hell" trying to render technical id
 
 **The fix:**
 
-Send plain text. Do NOT pass `parseMode`. Do NOT wrap things in `**bold**`, `_italic_`, or `` `backticks` `` — they render as literal characters, which is fine and preferable to the underscore-escape failure mode.
+Send plain text. Do NOT pass `format`. Do NOT wrap things in `**bold**`, `_italic_`, or `` `backticks` `` — they render as literal characters, which is fine and preferable to the underscore-escape failure mode.
 
-The bash helper `tg-post.sh` sends plain text by default (no `parse_mode`). The MCP plugin tool `mcp__plugin_telegram_telegram__reply` — call it WITHOUT `parseMode`.
+The bash helper `tg-post.sh` sends plain text by default (no `parse_mode`). The MCP plugin tool `mcp__plugin_telegram_telegram__reply` — call it WITHOUT `format`.
 
 **Why not MarkdownV2?**
 

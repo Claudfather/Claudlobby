@@ -12,10 +12,9 @@ platform.
 A pull request runs the rest of the suite on Linux with Python 3.10, in shards
 that pytest-split divides it into. The macOS Python 3.11 lane runs on ready PRs
 with changes outside the docs-only paths, on PRs with the ``macos-on-draft``
-label, nightly on main, and on a push to main whose PR has no passing macOS
-gate on its head.
-``pytest``, Linux with Python 3.11, runs on push
-to main only (#1945). Each platform's gate job carries the platform's check
+label, and on main on every push and every night.
+``pytest``, Linux with Python 3.11, runs on main
+only (#1945). Each platform's gate job carries the platform's check
 name and passes only when its shards ran the suite they collected, each test
 once (tests/ci_shards.py, tests/test_ci_shards.py).
 
@@ -35,14 +34,14 @@ expression rather than by reading the expressions:
 - the macOS lane skips an unlabeled draft or a PR with a verified docs-only
   diff, marking a draft ready starts a run, and the gate a skipped lane
   leaves behind does not carry the gate's check name;
-- a push to main skips macOS only when its PR's head passed the macOS gate,
-  and only a failed nightly run files an issue.
+- main's pushes take turns, and only a failed nightly run files an issue.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -61,7 +60,7 @@ QUARANTINE_POLICY = REPO / "tests" / "quarantine_policy.py"
 
 # (workflow file, job id) for each lane.
 PYTEST = ("test.yml", "pytest")
-HARNESS = ("test.yml", "harness")
+HARNESS = ("test.yml", "harness-shard")
 HARNESS_MACOS = ("test.yml", "harness-macos")
 UBUNTU_SHARDS = ("test.yml", "supported-ubuntu-shard")
 MACOS_SHARDS = ("test.yml", "supported-macos-shard")
@@ -73,9 +72,10 @@ REQUIRED = (PYTEST, HARNESS, HARNESS_MACOS, UBUNTU_SHARDS, MACOS_SHARDS, VAULT)
 GATES = {
     UBUNTU_SHARDS: ("supported-ubuntu", "supported (ubuntu-latest, py3.10)"),
     MACOS_SHARDS: ("supported-macos", "supported (macos-latest, py3.11)"),
+    HARNESS: ("harness", "harness"),
 }
 # The env var holding each lane's shard count: macOS has fewer shards than Linux.
-SPLITS_ENV = {UBUNTU_SHARDS: "TEST_SPLITS", MACOS_SHARDS: "MACOS_TEST_SPLITS"}
+SPLITS_ENV = {UBUNTU_SHARDS: "TEST_SPLITS", MACOS_SHARDS: "MACOS_TEST_SPLITS", HARNESS: "HARNESS_SPLITS"}
 # The tests side of each run: the full-suite lane, the harness lane and the
 # quarantine lane that one event runs for one platform when the lane runs.
 SIDES = {
@@ -377,40 +377,88 @@ MACOS_SCOPE = "macos-scope"
 MACOS_LABEL = "contains(github.event.pull_request.labels.*.name, 'macos-on-draft')"
 MACOS_RUNS = (
     f"{MACOS_LABEL} || (github.event.pull_request.draft != true && "
-    f"needs.{MACOS_SCOPE}.outputs.docs-only != 'true' && "
-    f"needs.{MACOS_SCOPE}.outputs.merged-pr-macos-passed != 'true')"
+    f"needs.{MACOS_SCOPE}.outputs.docs-only != 'true')"
 )
 # The `if` of each job of the macOS lane: its shards, its harness and its gate.
 MACOS_LANE = {
     MACOS_SHARDS[1]: f"${{{{ !cancelled() && ({MACOS_RUNS}) }}}}",
     HARNESS_MACOS[1]: f"${{{{ !cancelled() && ({MACOS_RUNS}) }}}}",
-    GATES[MACOS_SHARDS][0]: f"${{{{ always() && ({MACOS_RUNS}) }}}}",
+    GATES[MACOS_SHARDS][0]: f"${{{{ !cancelled() && ({MACOS_RUNS}) }}}}",
 }
 # The matrix key that gives the macOS gate job its name. GitHub shows a job its
-# `if` skips under its unexpanded name, so this is what a skipped gate is called.
+# `if` skips under its unexpanded name, so this is what a skipped gate is called,
+# and one whose run is cancelled before its shards finish.
 MACOS_GATE_NAME_KEY = "macos-ci-not-selected"
 
 
-def test_the_linux_311_lane_runs_on_push_to_main_only():
+def test_the_linux_311_lane_runs_on_main_only():
     """A pull request runs the Linux suite once, on 3.10, the floor version;
-    3.11 runs on Linux in the push run after the merge. The other Linux test
+    3.11 runs on Linux on main, after the merge and every night. The other Linux test
     jobs run on every event; `report` files a failed nightly run's issue."""
     jobs = _workflow("test.yml")["jobs"]
-    assert jobs["pytest"]["if"] == "github.event_name == 'push'"
+    assert jobs["pytest"]["if"] == "github.event_name != 'pull_request'"
     others = {
         job: spec.get("if") for job, spec in jobs.items()
         if job not in {"pytest", "report", MACOS_SCOPE, *MACOS_LANE}
     }
-    assert set(others.values()) <= {None, "always()"}, others
+    assert set(others.values()) <= {None, "${{ !cancelled() }}"}, others
+
+
+def _remove_base(base):
+    """Remove a real step's --basetemp, and nothing that only might be one."""
+    if base.parent == Path("/tmp") and base.name.startswith("pt."):
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def _remove_scratch(scratch, tmp_path):
+    """Remove a real step's scratch tree, which macOS's mktemp makes outside tmp_path."""
+    made = ["cache", "config", "data", "home", "state", "tmp"]
+    if (scratch.is_dir() and not scratch.is_relative_to(tmp_path)
+            and scratch.name.startswith("tmp.")
+            and sorted(child.name for child in scratch.iterdir()) == made):
+        shutil.rmtree(scratch)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root deletes from a read-only directory")
+@pytest.mark.parametrize("fake_rc,locks,step_rc", [(0, False, 0), (0, True, 1), (3, True, 3)])
+def test_the_linux_311_lane_fails_on_files_it_cannot_delete(tmp_path, fake_rc, locks, step_rc):
+    """A test's own files are the conftest's to delete (test_conftest_kept_directory.py); its
+    tmp_path is in the --basetemp, which the step deletes. Runs the real step with a stand-in
+    Python that can leave a directory there nobody can delete."""
+    assert _job(PYTEST)["env"]["CLAUDLOBBY_TEST_DISPOSABLE_HOST"] == "0"
+    run, = [s["run"] for s in _steps(PYTEST) if "-m pytest" in s.get("run", "")]
+    fake = tmp_path / ".venv/bin/python"
+    fake.parent.mkdir(parents=True)
+    fake.write_text(
+        "#!/bin/bash\n"
+        'while [ "$1" != --basetemp ]; do [ $# -gt 0 ] || exit 9; shift; done\n'
+        f'printf "%s\\n" "$2" "$HOME" > "{tmp_path}/made"; mkdir -p "$2/popen-gw0/left"; touch "$2/popen-gw0/left/file"\n'
+        + ('chmod 500 "$2/popen-gw0/left"\n' if locks else "") + f"exit {fake_rc}\n")
+    fake.chmod(0o755)
+    try:
+        proc = subprocess.run(["bash", "-e", "-c", run], cwd=tmp_path, capture_output=True, text=True,
+                              env={"PATH": "/usr/bin:/bin", "TMPDIR": str(tmp_path), "TEST_WORKERS": "4"}, timeout=60)
+    finally:
+        left = False
+        if (tmp_path / "made").exists():  # the stand-in ran
+            base, home = map(Path, (tmp_path / "made").read_text().splitlines())
+            left = (base / "popen-gw0/left").is_dir()
+            if left:
+                (base / "popen-gw0/left").chmod(0o700)
+            _remove_base(base)
+            _remove_scratch(home.parent, tmp_path)
+    assert proc.returncode == step_rc, proc.stdout + proc.stderr
+    assert (tmp_path / "pytest.rc").read_text().strip() == str(step_rc)
+    assert left is (step_rc != 0)
 
 
 def test_only_the_macos_lane_depends_on_pr_scope():
     jobs = _workflow("test.yml")["jobs"]
     assert {job: jobs[job].get("if") for job in MACOS_LANE} == MACOS_LANE
     assert jobs[MACOS_SCOPE]["if"] == (
-        "github.event_name == 'push' || (github.event_name == 'pull_request' && "
-        f"github.event.pull_request.draft != true && !{MACOS_LABEL})"
-    )
+        "github.event_name == 'pull_request' && "
+        f"github.event.pull_request.draft != true && !{MACOS_LABEL}"
+    )  # skipped on main, where its unset output leaves macOS on: every push tests it
     on_macos = {
         job for job, spec in jobs.items()
         if str(spec.get("runs-on", "")).startswith("macos")
@@ -567,100 +615,13 @@ def test_a_failed_nightly_run_files_one_issue_and_nothing_else_does():
     # always(), not failure(): a job that hits its timeout ends cancelled.
     assert report["if"] == (
         "always() && github.event_name == 'schedule' && "
-        "(needs.supported-macos.result != 'success' || needs.harness-macos.result != 'success')"
+        "(needs.pytest.result != 'success' || needs.supported-macos.result != 'success' || "
+        "needs.harness-macos.result != 'success')"
     )
-    assert report["needs"] == [GATES[MACOS_SHARDS][0], HARNESS_MACOS[1]]
+    assert report["needs"] == [PYTEST[1], GATES[MACOS_SHARDS][0], HARNESS_MACOS[1]]
     assert report["permissions"] == {"issues": "write"}
     run = " ".join(step["run"] for step in report["steps"])
     assert "gh issue list --label nightly-macos --state open" in run
-
-
-# Stands in for gh in macos-scope's `merged` step: answers each `gh api` with
-# canned JSON put through the step's own --jq filter, and records its calls.
-GH_STAND_IN = '''#!{python}
-import json, os, subprocess, sys
-
-args = sys.argv[1:]
-with open(os.environ["STAND_IN_LOG"], "a") as log:
-    log.write(json.dumps(args) + "\\n")
-if os.environ["STAND_IN_FAILS"]:
-    print('{{"message": "Server Error", "status": "500"}}')  # gh prints the error body
-    sys.exit(1)
-endpoint = args[args.index("api") + 1:][0]
-if endpoint == "-X":
-    endpoint = args[args.index("GET") + 1]
-canned = json.loads(os.environ["STAND_IN_RESPONSES"])
-key = "pulls" if endpoint.endswith("/pulls") else "check-runs"
-response = json.dumps(canned[key])
-jq = args[args.index("--jq") + 1]
-sys.exit(subprocess.run(["jq", "-r", jq], input=response, text=True).returncode)
-'''
-MERGE_SHA = "a" * 40
-HEAD_SHA = "b" * 40
-
-
-def _merged_pr(merge_sha=MERGE_SHA):
-    return [{"merge_commit_sha": merge_sha, "head": {"sha": HEAD_SHA}}]
-
-
-def _check_runs(*conclusions):
-    return {"total_count": len(conclusions),
-            "check_runs": [{"conclusion": c} for c in conclusions]}
-
-
-@pytest.mark.parametrize(
-    "responses,fails,skips",
-    [
-        pytest.param({"pulls": _merged_pr(), "check-runs": _check_runs("success")},
-                     False, True, id="head-passed"),
-        pytest.param({"pulls": _merged_pr(), "check-runs": _check_runs("failure")},
-                     False, False, id="head-failed"),
-        pytest.param({"pulls": _merged_pr(), "check-runs": _check_runs()},
-                     False, False, id="head-not-judged"),
-        pytest.param({"pulls": _merged_pr(), "check-runs": _check_runs("success", "failure")},
-                     False, False, id="one-of-two-failed"),
-        pytest.param({"pulls": _merged_pr("c" * 40), "check-runs": _check_runs("success")},
-                     False, False, id="other-pr-merged"),
-        pytest.param({}, True, False, id="api-fails"),
-    ],
-)
-def test_a_push_skips_macos_only_when_its_prs_head_passed_it(tmp_path, responses, fails, skips):
-    """The step as Actions runs it (bash -e), with a stand-in gh: only a PR
-    merged as this commit whose head passed the macOS gate skips macOS, and
-    every unknown runs it without failing the step."""
-    step = next(
-        s for s in _workflow("test.yml")["jobs"][MACOS_SCOPE]["steps"] if s.get("id") == "merged"
-    )
-    assert step["if"] == "github.event_name == 'push'"
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    gh = bin_dir / "gh"
-    gh.write_text(GH_STAND_IN.format(python=sys.executable))
-    gh.chmod(0o755)
-    output = tmp_path / "output"
-    output.touch()
-    log = tmp_path / "gh.jsonl"
-    env = {
-        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-        "GITHUB_SHA": MERGE_SHA, "GITHUB_REPOSITORY": "owner/repo",
-        "GITHUB_OUTPUT": str(output), "CHECK_NAME": step["env"]["CHECK_NAME"],
-        "STAND_IN_LOG": str(log), "STAND_IN_FAILS": "1" if fails else "",
-        "STAND_IN_RESPONSES": json.dumps(responses),
-    }
-    proc = subprocess.run(
-        ["bash", "-e", "-c", step["run"]], env=env, capture_output=True, text=True,
-    )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert output.read_text() == ("merged-pr-macos-passed=true\n" if skips else "")
-    assert "::notice::" in proc.stdout and ("macOS skips" if skips else "macOS runs") in proc.stdout
-    if fails:  # an error body is not a PR head: nothing more is asked
-        assert "(not found)" in proc.stdout, proc.stdout
-        assert len(log.read_text().splitlines()) == 1
-    assert step["env"]["CHECK_NAME"] == GATES[MACOS_SHARDS][1]
-    if skips:
-        checks = json.loads(log.read_text().splitlines()[-1])
-        assert f"repos/owner/repo/commits/{HEAD_SHA}/check-runs" in checks
-        assert f"check_name={GATES[MACOS_SHARDS][1]}" in checks
 
 
 def test_the_git_installation_rehearsal_runs_on_every_pull_request():
@@ -682,6 +643,54 @@ def test_a_run_needs_no_more_macos_jobs_than_the_account_runs_at_once():
         if str(spec.get("runs-on", "")).startswith("macos")
     )
     assert macos <= 5, macos
+
+
+def _concurrency_group(name, event, number, run_id):
+    """The group GitHub gives a run of workflow ``name``: ``number`` is its pull
+    request's, or None for a push or a scheduled run."""
+    doc = _workflow(name)
+    context = {
+        "github.workflow": doc["name"],
+        "github.event.pull_request.number": number,
+        "(github.event_name == 'push' && 'main')": "main" if event == "push" else False,
+        "github.run_id": run_id,
+    }
+
+    def value(match):
+        # A key this does not know fails here, so a new expression is read, not guessed.
+        choices = [context[key.strip()] for key in match[1].split("||")]
+        return str(next((choice for choice in choices if choice), ""))
+
+    return re.sub(r"\$\{\{(.*?)\}\}", value, doc["concurrency"]["group"])
+
+
+def test_mains_pushes_wait_for_one_another_and_cancel_nothing_in_progress():
+    """One group for every push to main, and no cancelling, so the run going now
+    finishes and GitHub keeps only the newest push waiting. The nightly is no
+    push, so it neither waits for them nor takes a waiting push's place."""
+    assert _concurrency_group("test.yml", "push", None, 1) == _concurrency_group("test.yml", "push", None, 2)
+    others = [_concurrency_group("test.yml", *run) for run in (
+        ("push", None, 1), ("schedule", None, 2), ("schedule", None, 3), ("pull_request", 7, 4), ("pull_request", 8, 5))]
+    assert len(set(others)) == len(others), others
+    assert _workflow("test.yml")["concurrency"]["cancel-in-progress"] == "${{ github.event_name != 'push' }}"
+
+
+def test_closing_a_pull_request_stops_its_tests_run_and_no_other():
+    """The stop works only while both workflows name one group: were either
+    renamed alone, nothing would be cancelled and nothing would say so."""
+    stop = "stop-tests-on-close.yml"
+    for number in (7, 8):  # and no other run has a pull request's group (the test above)
+        assert (_concurrency_group(stop, "pull_request", number, 100)
+                == _concurrency_group("test.yml", "pull_request", number, 200))
+    doc = _workflow(stop)
+    assert doc["concurrency"]["cancel-in-progress"] is True
+    assert doc[True] == {"pull_request": {"types": ["closed"]}}  # YAML reads `on` as true
+    # It holds no permission and runs nothing from the pull request.
+    assert doc["permissions"] == {}
+    (job,) = doc["jobs"].values()
+    assert "permissions" not in job and "if" not in job
+    (step,) = job["steps"]
+    assert set(step) == {"run"} and step["run"].startswith("echo ") and "${{" not in step["run"]
 
 
 @pytest.mark.parametrize("lane", GATES, ids=lambda lane: lane[1])
@@ -761,7 +770,8 @@ def test_a_shard_step_lists_and_runs_its_suite_in_one_environment(
     (tmp_path / ".test_durations").write_text("{}\n")
     log = tmp_path / "invocations.jsonl"
     env = {
-        "PATH": os.environ["PATH"], "TMPDIR": str(tmp_path), "TEST_SPLITS": "4", "MACOS_TEST_SPLITS": "4", "TEST_GROUP": "2",
+        "PATH": os.environ["PATH"], "TMPDIR": str(tmp_path), "TEST_SPLITS": "4", "MACOS_TEST_SPLITS": "4",
+        "HARNESS_SPLITS": "4", "TEST_GROUP": "2",
         "STAND_IN_LOG": str(log), "STAND_IN_LISTING": listing,
         "STAND_IN_LISTING_RC": str(listing_rc), "STAND_IN_RC": str(run_rc or 0),
     }
@@ -793,31 +803,35 @@ def test_a_shard_step_lists_and_runs_its_suite_in_one_environment(
             assert listed["env"] == ran["env"]
             assert (tmp_path / "collected.txt").read_text() == listing.split("\n\n")[0] + "\n"
     finally:
-        if ran is not None and lane == MACOS_SHARDS:
-            base = Path(ran["argv"][ran["argv"].index("--basetemp") + 1])
-            if base.parent == Path("/tmp") and base.name.startswith("pt."):
-                shutil.rmtree(base, ignore_errors=True)
-        made = ["cache", "config", "data", "home", "state", "tmp"]
-        if (scratch.is_dir() and not scratch.is_relative_to(tmp_path)
-                and scratch.name.startswith("tmp.")
-                and sorted(child.name for child in scratch.iterdir()) == made):
-            shutil.rmtree(scratch)
+        if ran is not None and "--basetemp" in ran["argv"]:
+            _remove_base(Path(ran["argv"][ran["argv"].index("--basetemp") + 1]))
+        _remove_scratch(scratch, tmp_path)
 
 
-def test_only_the_macos_shards_run_tests_in_parallel_under_a_short_base():
-    """macOS shards run three tests at a time (pytest-xdist). Its worker temp
-    dirs nest one level deeper, past macOS's 104-byte Unix socket path limit
-    unless --basetemp is short. pytest-split cannot store durations then, so
-    the Linux shards, which stay serial, measure the times that refresh
-    .test_durations."""
-    macos = _run_argvs(_shard_step(MACOS_SHARDS)["run"])[1]
-    assert macos[macos.index("-n") + 1] == "3", macos
-    assert "/tmp/pt." in macos[macos.index("--basetemp") + 1], macos
-    assert "--store-durations" not in macos, macos
-    linux = _run_argvs(_shard_step(UBUNTU_SHARDS)["run"])[1]
-    assert "-n" not in linux and "--store-durations" in linux, linux
+def test_only_the_full_suite_lanes_run_tests_in_parallel_under_a_short_base():
+    """A shard runs one test per core of its runner (pytest-xdist): four on
+    Linux, three on macOS. Its worker temp dirs nest one level deeper, past the
+    Unix socket path limit (104 bytes on macOS, 108 on Linux) unless --basetemp
+    is short. pytest-split cannot store durations then, so the Linux gate reads
+    the times that refresh .test_durations from its shards' JUnit reports. `pytest`
+    runs four on a push and one process at night, the only run of the whole suite in
+    one process. Every other job is serial: the harness's canaries share one service
+    manager."""
+    for lane, workers in ((MACOS_SHARDS, "3"), (UBUNTU_SHARDS, "4")):
+        run = _run_argvs(_shard_step(lane)["run"])[1]
+        assert run[run.index("-n") + 1] == workers, run
+        assert "/tmp/pt." in run[run.index("--basetemp") + 1], run
+        assert "--store-durations" not in run, run
+    whole, = _pytest_argvs(PYTEST)
+    assert whole[whole.index("-n") + 1] == "$TEST_WORKERS", whole
+    assert whole[whole.index("--basetemp") + 1] == "$base", whole
+    assert any('base="$(mktemp -d /tmp/pt.XXXX)"\n' in s.get("run", "") for s in _steps(PYTEST))
+    assert _job(PYTEST)["env"]["TEST_WORKERS"] == "${{ github.event_name == 'push' && '4' || '0' }}"
     addopts = [line for line in CONFIG.read_text().splitlines() if line.startswith("addopts")]
     assert not any(" -n" in line for line in addopts), addopts  # local runs stay serial
+    for lane in set(_jobs_running_pytest()) - {MACOS_SHARDS, UBUNTU_SHARDS, PYTEST}:
+        for argv in _pytest_argvs(lane):
+            assert not any(arg.startswith(("-n", "--numprocesses")) for arg in argv), (lane, argv)
     for lane, gate in ((MACOS_SHARDS, "supported-macos"), (UBUNTU_SHARDS, "supported-ubuntu")):
         runs = " ".join(s.get("run", "") for s in _workflow("test.yml")["jobs"][gate]["steps"])
         assert ("ci_shards.py durations" in runs) is (lane == UBUNTU_SHARDS), gate
@@ -835,10 +849,11 @@ def test_each_gate_carries_its_check_name_and_waits_for_every_shard(lane):
     else:
         assert gate["name"] == check_name
         assert gate["needs"] == [lane[1]]
-    # always(), so a failed or cancelled shard never skips it: a skipped job
-    # reports success. The macOS gate skips with its shards where the lane does
-    # not run, and only then (MACOS_LANE), under another name.
-    assert gate["if"] == MACOS_LANE.get(gate_id, "always()")
+    # !cancelled(), so a failed or timed-out shard never skips it: a skipped job
+    # reports success. GitHub marks a cancelled run's gate cancelled; under
+    # always() it ran and read as a failure. The macOS gate skips with its shards
+    # where the lane does not run, and only then (MACOS_LANE), under another name.
+    assert gate["if"] == MACOS_LANE.get(gate_id, "${{ !cancelled() }}")
 
 
 @pytest.mark.parametrize("lane", GATES, ids=lambda lane: lane[1])
@@ -878,7 +893,7 @@ def test_each_gate_checks_its_own_shards_against_its_own_ceiling(lane):
     # is in the workspace: one in the runner's temp directory would root the
     # artifact at the two directories' common parent.
     paths = upload["with"]["path"].split()
-    assert {"collected.txt", "pytest-results.xml", "pytest.rc", "durations.json"} <= set(paths)
+    assert {"collected.txt", "pytest-results.xml", "pytest.rc"} <= set(paths)
     assert all("/" not in path and "$" not in path for path in paths), paths
     runs = " ".join(s.get("run", "") for s in jobs[gate_id]["steps"])
     check = shlex.split(runs.replace("\\\n", " "))

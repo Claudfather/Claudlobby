@@ -564,7 +564,8 @@ def test_the_resume_is_a_plane_event_and_the_tick_a_limit_sample(
     tmp_path, scratch_plane_env
 ):
     from tests.conftest import read_fleet_events
-    from tests.test_plane_keepalive_door import _replay_pending, _samples
+    from tests.conftest import replay_staged
+    from tests.test_plane_keepalive_door import _samples
 
     r = Rig(tmp_path, {}, armed=True)
     (tmp_path / "state" / "plane").mkdir(parents=True, exist_ok=True)
@@ -579,7 +580,7 @@ def test_the_resume_is_a_plane_event_and_the_tick_a_limit_sample(
     while time.monotonic() < deadline:
         # The heartbeat emit is backgrounded, so a batch can be staged after
         # the replay: replay and read again until a read sees no staged batch.
-        _replay_pending(tmp_path)
+        replay_staged(tmp_path)
         try:
             text = read_fleet_events(tmp_path, allow_absent=True)
         except AssertionError:

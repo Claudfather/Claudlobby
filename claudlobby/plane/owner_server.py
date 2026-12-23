@@ -17,6 +17,7 @@ import socket
 import stat
 import signal
 import select
+import sys
 import threading
 import time
 
@@ -69,6 +70,17 @@ def _private_directory(path: Path):
             or info.st_uid != os.geteuid()):
         raise OwnerServerConfigurationError("owner socket requires an existing owner-only directory")
     return info.st_dev, info.st_ino
+
+
+def _record_names(recorded, identity):
+    """Whether a lock record's ``[st_dev, st_ino]`` pair, written by an earlier run, still names ``identity``.
+
+    The record outlives the boot that wrote it. Inodes persist with the file; ``st_dev`` does not, because macOS
+    assigns a volume's device number when it mounts it, so after a reboot a recorded socket keeps its inodes but not
+    its device (#3488). Only the inode decides. The owner-only directory, the owner and mode checks, and the
+    refused-connection probe still keep a foreign or live socket out.
+    """
+    return identity is not None and recorded[1] == identity[1]
 
 
 _RECORD_BYTES = 512  # every private record beside the socket is at most this long
@@ -128,7 +140,8 @@ def _reclaim_listener(path: Path, previous, parent_identity, *, remove=True):
     identity = info.st_dev, info.st_ino
     if (not stat.S_ISSOCK(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
             or info.st_uid != os.geteuid() or previous is None
-            or previous["socket"] != list(identity) or previous["parent"] != list(parent_identity)):
+            or not _record_names(previous["socket"], identity)
+            or not _record_names(previous["parent"], parent_identity)):
         raise OwnerServerConfigurationError("owner socket path exists; inspect the previous server")
     # A legacy or noncooperating live server must also be preserved. Only a
     # definite refused connection permits reclaiming our recorded socket.
@@ -302,8 +315,51 @@ def private_listener(path: Path):
                 os.fsync(lease)
 
 
-def _serve_authority_app(app, authority: str):
-    """Restore Serve's external Host only for its exact private Unix proxy tuple."""
+def _wait_for_own_origin(verifier):
+    """This computer's own address on Tailscale, as its native client tells it.
+
+    Waits while there is none: after a boot Tailscale can still be starting, and one that is signed out stays so
+    until a person signs in. Ending instead would only have the service manager start this again every few seconds.
+    None when it is stopped meanwhile. SIGTERM ends it as Ctrl-C does, so a lookup under way is ended too.
+    """
+    import asyncio
+
+    from .owner_access import AccessDenied, AccessUnavailable
+    from .owner_ingress import own_origin
+
+    delay, said = 2, None
+    previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        while True:
+            try:
+                origin = own_origin(asyncio.run(verifier.server_status()))
+                reason = "Tailscale is signed out, offline or gives this computer no .ts.net name"
+            except AccessDenied:
+                origin, reason = None, "Tailscale uses another control server"
+            except AccessUnavailable:
+                origin, reason = None, "Tailscale does not answer"
+            if origin is not None:
+                return origin
+            if reason != said:
+                print(f"Waiting for this computer's name on Tailscale: {reason}.", file=sys.stderr, flush=True)
+                said = reason
+            time.sleep(delay)
+            delay = min(2 * delay, 30)
+    except KeyboardInterrupt:
+        return None
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+#: A request for another name asks Tailscale again at most this often, whoever sends it: the caller is not known yet.
+_NAME_LOOK_S = 10
+
+
+def _serve_authority_app(app, authority: str, other_name=None):
+    """Restore Serve's external Host only for its exact private Unix proxy tuple.
+
+    ``other_name`` is told when that tuple names another host. The request is refused all the same.
+    """
     from .owner_browser import _response
 
     authority = authority.encode("ascii")
@@ -319,9 +375,11 @@ def _serve_authority_app(app, authority: str):
         refused = (scope.get("client", object()) is not None
                    or any(key.lower() == b"tailscale-funnel-request" for key, _ in headers))
         if forwarded_host or forwarded_proto:
-            refused = refused or (host != [b"localhost"]
-                                  or forwarded_host != [authority]
-                                  or forwarded_proto != [b"https"])
+            refused = refused or host != [b"localhost"] or len(forwarded_host) != 1 or forwarded_proto != [b"https"]
+            if not refused and forwarded_host != [authority]:
+                refused = True
+                if other_name is not None:
+                    await other_name()
             if not refused:
                 scope = {**scope, "headers": [
                     (key, authority if key.lower() == b"host" else value)
@@ -334,21 +392,27 @@ def _serve_authority_app(app, authority: str):
     return admitted
 
 
-def serve(root: Path, *, origin: str, tailscale_binary: Path, socket_path: Path | None = None,
+def serve(root: Path, *, origin: str | None, tailscale_binary: Path, socket_path: Path | None = None,
           tailscale_socket: Path | None = None,
           package=None, workspace_issuer=None, workspace_origin=None, pairing_origin=None,
           parent_liveness_fd=None):
-    """Foreground server; caller explicitly selects root and local authority."""
+    """Foreground server; caller explicitly selects root and local authority.
+
+    Without ``origin`` it serves this computer's own name on Tailscale, and ends when that name changes.
+    """
     import uvicorn
 
-    from .owner_access import AccessUnavailable, OwnerAccess
+    from .owner_access import AccessDenied, AccessUnavailable, OwnerAccess
     from .owner_browser import _origin, create_owner_browser_app
-    from .owner_ingress import ServePrincipalVerifier
+    from .owner_ingress import ServePrincipalVerifier, own_origin
     from .owner_source import inspect_owner_setup, fresh_owner_setup
     from .view import begin_shutdown
 
     if pairing_origin is not None and (workspace_issuer is not None or workspace_origin is not None):
         raise OwnerServerConfigurationError("pairing mode cannot include workspace bootstrap")
+    named = origin is not None
+    if not named and (pairing_origin is not None or parent_liveness_fd is not None):
+        raise OwnerServerConfigurationError("a guided owner server requires its exact origin")
     OwnerAccess(root).current_grant()  # validate existing authority, no initialization
     inspect_owner_setup(root)  # Bound recorder, or strictly pre-activation owner-only state.
     try:
@@ -358,8 +422,13 @@ def serve(root: Path, *, origin: str, tailscale_binary: Path, socket_path: Path 
             workspace_bootstrap = WorkspaceBootstrapConfig(workspace_issuer, workspace_origin)
         verifier = ServePrincipalVerifier(tailscale_binary=Path(tailscale_binary),
                                           tailscale_socket=tailscale_socket)
+        if not named:
+            origin = _wait_for_own_origin(verifier)
+            if origin is None:
+                return
+            inspect_owner_setup(root)  # again: the wait can be long
         app = create_owner_browser_app(root, expected_origin=origin, verify_principal=verifier,
-            verify_connected_peer=verifier.connected_peer, package=package,
+            package=package,
             workspace_bootstrap=workspace_bootstrap, pairing_origin=pairing_origin)
     except AccessUnavailable:
         if workspace_bootstrap is not None:
@@ -404,15 +473,32 @@ def serve(root: Path, *, origin: str, tailscale_binary: Path, socket_path: Path 
         # proxy middleware must not turn an attacker-supplied forwarding header
         # into scope.client. The adapter restores only Host; verifier source and
         # identity headers remain unchanged.
-        config = uvicorn.Config(_serve_authority_app(app, _origin(origin)[1]),
+        looked, renamed = None, False
+
+        def stop():
+            begin_shutdown(app)
+            server.should_exit = True
+
+        async def other_name():
+            nonlocal looked, renamed
+            now = time.monotonic()
+            if looked is not None and now - looked < _NAME_LOOK_S:
+                return
+            looked = now
+            try:
+                current = own_origin(await verifier.server_status())
+            except (AccessDenied, AccessUnavailable):
+                return
+            if current not in (None, origin):
+                renamed = True
+                stop()
+
+        config = uvicorn.Config(_serve_authority_app(app, _origin(origin)[1], None if named else other_name),
                                 log_level="warning", access_log=False,
                                 proxy_headers=False, timeout_graceful_shutdown=5)
         server = OwnerServer(config)
-        def parent_gone():
-            begin_shutdown(app)
-            server.should_exit = True
         try:
-            with _parent_liveness(parent_liveness_fd, parent_gone):
+            with _parent_liveness(parent_liveness_fd, stop):
                 server.run(sockets=[listener])
         except SystemExit as exc:
             # Recent uvicorn exits during failed startup; older versions return.
@@ -422,3 +508,7 @@ def serve(root: Path, *, origin: str, tailscale_binary: Path, socket_path: Path 
             raise
         if not server.started:
             raise OwnerServerStartupError("owner server startup failed; inspect local server logs")
+        if renamed:
+            # Exit 6, as for any address that no longer fits. The service manager starts it again, under the new
+            # name; in the foreground a person does.
+            raise OwnerServerConfigurationError("this computer's name on Tailscale changed; start the owner server again")

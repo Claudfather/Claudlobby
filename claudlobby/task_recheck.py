@@ -21,8 +21,8 @@ from .task_state import Task, TaskIssue, read_tasks
 
 MAX_ROWS = 8
 REF_PREFIX = "task-recheck:"
-# The openings of a recheck's recorded bodies. The Plane reads them to show a recheck as an
-# event line, never as a message from a person (plane/ui/workspace-display.js recheckLine).
+# The openings of a recheck's recorded bodies. A screen knows a recheck by them and shows it as
+# an event line, never as a message from a person, so changing one means changing the website too.
 DIGEST_OPENING = "[Claudlobby task recheck] "
 BOOKKEEPING_OPENING = "Bookkeeping ask in digest "
 

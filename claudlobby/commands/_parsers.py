@@ -170,6 +170,10 @@ def register_subparsers(sub, argv=()) -> None:
     creds_tick.add_argument("tick_fleet", metavar="FLEET")
     creds_tick.set_defaults(func=_command("host_credentials", "tick"))
 
+    copies_tick = sub.add_parser("_connector-copies-tick")
+    copies_tick.add_argument("tick_fleet", metavar="FLEET")
+    copies_tick.set_defaults(func=_command("host_env_cache", "tick"))
+
     summary_tick = sub.add_parser("_session-export-tick")
     summary_tick.add_argument("tick_fleet", metavar="FLEET")
     summary_tick.add_argument("--dry-run", action="store_true")
@@ -224,15 +228,11 @@ def register_subparsers(sub, argv=()) -> None:
     pv.add_argument("--drain-interval", default="600",
                     help="Seconds between spool drains (default 600)")
     pv.set_defaults(func=_command("plane", "cmd_plane_serve"))
-    pvw = psub.add_parser("view", help="Run the operator-plane view daemon (read-only UI)")
+    pvw = psub.add_parser("view", help="Serve this computer's local reads (read-only JSON on localhost)")
     pvw.add_argument("--host", default="127.0.0.1",
-                     help="Bind address (default 127.0.0.1 — Tailscale Serve fronts it; a raw address is the dev fallback)")
+                     help="Bind address (default 127.0.0.1; any other address is for development)")
     pvw.add_argument("--port", type=int, default=8899, help="Bind port (default 8899)")
     pvw.set_defaults(func=_command("plane", "cmd_plane_view"))
-    po = psub.add_parser("open", help="Print/launch the operator plane URL")
-    po.add_argument("--port", type=int, default=8899, help="View daemon port (default 8899)")
-    po.add_argument("--no-browser", action="store_true", help="Print the URL only")
-    po.set_defaults(func=_command("plane", "cmd_plane_open"))
     psc = psub.add_parser("schema", help="Export JSON Schemas (envelope + families)")
     psc.set_defaults(func=_command("plane", "cmd_plane_schema"))
     ppr = psub.add_parser(

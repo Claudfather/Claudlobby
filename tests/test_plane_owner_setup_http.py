@@ -1,5 +1,6 @@
 """Real finite ASGI/crypto doors; synthetic identity/release and no native launch."""
 import json
+import os
 from types import SimpleNamespace
 from uuid import uuid4
 import pytest
@@ -183,7 +184,7 @@ def test_ready_never_labels_unadmitted_source_setup_only(setup_http,monkeypatch,
         calls=[]
         def setup_source():
             calls.append(True)
-            if len(calls)<=3:return app.access.current_grant().host_uid
+            if len(calls)<=2:return app.access.current_grant().host_uid
             raise exception
         monkeypatch.setattr(app.connected_reads,'_setup_source',setup_source)
         response=client.get('/api/owner/connected/status',headers=headers(s['token']))
@@ -336,7 +337,9 @@ def test_state_says_when_a_dispatched_launch_has_not_finished(setup_http,monkeyp
     with TestClient(app,base_url=HOST) as client:
         answer=post(client,'state',session(client,setup_http)['token'])
     assert answer.status_code==200,answer.text
-    assert answer.json()['team']=={"state":team,"start":{"state":"none"},"requests_waiting":0,"projects_change":None} and answer.json()['computer']=='started'
+    unread=record=='unreadable'  # said as such, never as "nothing started" and "no change"
+    assert answer.json()['team']=={"state":team,"start":{"state":"unknown" if unread else "none"},"requests_waiting":0,
+        "projects_change":{"state":"unknown","request_id":None} if unread else None} and answer.json()['computer']=='started'
     assert 'home' not in answer.text and 'shop' not in answer.text
 
 
@@ -364,7 +367,8 @@ def test_state_linked_only_for_a_saved_sign_in_line_with_a_value(setup_http,monk
     with TestClient(app,base_url=HOST) as client:
         answer=post(client,'state',session(client,setup_http)['token'])
     assert answer.status_code==200,(case,answer.text)
-    assert _today_provider(answer)=={"state":"linked" if linked else "not_linked"},case
+    cannot_tell=case in ('a malformed earlier line','a mode other than 0600','a file over 64 KiB')
+    assert _today_provider(answer)=={"state":"linked" if linked else "unknown" if cannot_tell else "not_linked"},case
     assert answer.json()['helper']=={"state":"later" if linked else "asleep"},case
     assert 'sk-ant' not in answer.text and (text is None or env.read_bytes()==before)
     # The sign-in check itself is unchanged: any saved line, even an empty one, still refuses a new attempt.
@@ -460,18 +464,19 @@ def _today(answer):
     link=body['provider']['link']
     assert link in ('available','not_here')
     assert isinstance(body['revision'],str) and body['team']['start']=={"state":"none"}
-    assert isinstance(body['team']['requests_waiting'],int)
+    # A stand-in configuration's team has no records here, so its requests cannot be read; no team is a true 0.
+    assert body['team']['requests_waiting']==(None if body['teams'] else 0)
     assert body['team']['projects_change'] is None
     content=answer.content
     for marker in (b',"link":'+_wire(link),b'"revision":'+_wire(body['revision'])+b',',b',"start":'+_wire(body['team']['start']),
                    b',"requests_waiting":'+_wire(body['team']['requests_waiting']),b',"projects_change":null'):
         assert content.count(marker)==1
         content=content.replace(marker,b'')
-    return content
+    return content.replace(b',"can_replace":true',b'')  # there only while a saved sign-in can be replaced
 
 
 def _today_provider(answer):
-    return {key:value for key,value in answer.json()['provider'].items() if key!='link'}
+    return {key:value for key,value in answer.json()['provider'].items() if key not in ('link','can_replace')}
 
 
 @pytest.mark.parametrize('computer,marker',[('fresh','not_here'),('starting','not_here'),('started','available'),
@@ -505,8 +510,8 @@ def test_link_marker_values(setup_http,monkeypatch,computer,marker):
     ('configuration unreadable','none'),('launch unfinished','launch_unfinished'),('team tables unreadable','none')])
 def test_team_state_approved_says_the_guide_holds_an_approval_nothing_runs_from(setup_http,monkeypatch,case,team):
     """60-08: an approved computer whose approval set nothing up reads ``team.state`` ``approved`` (its ``link`` is
-    ``not_here``), so a view goes on with the setup guide. A count of 0 alone never says so: an unreadable
-    configuration also reads 0 teams, and an approval that is not valid now never says so."""
+    ``not_here``), so a view goes on with the setup guide. A count of 0 alone never says so, and an approval
+    that is not valid now never says so."""
     from claudlobby import active_config, git_update
     from claudlobby.config_plan import PlanError
     from claudlobby.plane import owner_setup, owner_source
@@ -533,9 +538,11 @@ def test_team_state_approved_says_the_guide_holds_an_approval_nothing_runs_from(
     with TestClient(app,base_url=HOST) as client:
         answer=post(client,'state',session(client,setup_http)['token'])
     assert answer.status_code==200,answer.text
-    assert answer.json()['team']=={"state":team,"start":{"state":"none"},"requests_waiting":0,"projects_change":None}  # no team start here
+    listed=len(next((value for key,value in fleets.items() if key in case),{}))
+    assert answer.json()['team']=={"state":team,"start":{"state":"none"},  # no team start here
+        "requests_waiting":None if listed else 0,"projects_change":None}  # a listed team has no records here: not read
     assert answer.json()['provider']['link']==('available' if case=='no approval' else 'not_here')
-    assert answer.json()['teams']==len(next((value for key,value in fleets.items() if key in case),{}))
+    assert answer.json()['teams']==listed
 
 
 def test_link_marker_does_not_depend_on_an_approval(link_signin,profile,monkeypatch):
@@ -825,10 +832,35 @@ def test_state_counts_the_requests_waiting_up_to_99(setup_http,monkeypatch):
     app,*_=setup_http
     with TestClient(app,base_url=HOST) as client:
         token=session(client,setup_http)['token']
-        for rows,counted in (([],0),([("2026-12-12T00:00:00Z",{})]*3,3),([("2026-12-12T00:00:00Z",{})]*150,99)):
-            monkeypatch.setattr(team_answer,'_waiting_rows',lambda access,package,limit,rows=rows:(rows,False))
+        three=[("2026-12-12T00:00:00Z",{})]*3
+        for rows,unread,counted in (([],[],0),(three,[],3),(three*50,[],99),(three,["shop"],None),([],None,None)):
+            monkeypatch.setattr(team_answer,'_waiting_rows',lambda access,package,rows=rows,unread=unread:(rows,False,unread))
             answer=post(client,'state',token)
             assert answer.status_code==200 and answer.json()['team']['requests_waiting']==counted and answer.json()['version']==1
+
+
+@pytest.mark.parametrize('how',['damaged','a link to nowhere',
+    pytest.param('no permission',marks=pytest.mark.skipif(os.geteuid()==0,reason='root reads a mode-000 file'))])
+def test_a_configuration_that_cannot_be_read_is_never_a_computer_with_no_team(setup_http,how):
+    """With no configuration there is no team: 0. With one that cannot be read nobody can say: ``teams`` is null
+    beside ``not_started``, which a view reads as "can't tell" and never as "set this computer up"."""
+    app,access,*_=setup_http
+    config=access.root/'state/config.json'
+    with TestClient(app,base_url=HOST) as client:
+        token=session(client,setup_http)['token']
+        nothing=post(client,'state',token).json()
+        assert not config.exists() and (nothing['computer'],nothing['teams'],nothing['team']['requests_waiting'])==('not_started',0,0)
+        assert post(client,'requests',token).json()=={"version":1,"requests":[],"more":False,"unread":[]}
+        if how=='a link to nowhere': config.symlink_to(access.root/'state/gone.json')
+        else:
+            config.write_text('{'); config.chmod(0o600 if how=='damaged' else 0)
+        answer=post(client,'state',token)
+        assert answer.status_code==200,answer.text
+        said=answer.json()
+        assert (said['computer'],said['teams'],said['team']['requests_waiting'])==('not_started',None,None)
+        assert {**said,'teams':0,'team':{**said['team'],'requests_waiting':0}}==nothing, "and nothing else changes"
+        assert post(client,'requests',token).json()=={"version":1,"requests":[],"more":False,"unread":None}
+        assert 'state/' not in answer.text and str(access.root) not in answer.text
 
 
 def test_requests_read_is_a_session_only_read_with_exact_keys(setup_http,monkeypatch):
@@ -836,7 +868,7 @@ def test_requests_read_is_a_session_only_read_with_exact_keys(setup_http,monkeyp
     app,access,*_=setup_http
     row={"permission_id":"perm_"+"0"*32,"fleet":"shop","kind":"deploy","asked_by":"lead","task_title":"Ship it",
          "asked_at":"2026-12-12T00:00:00Z","answerable":True}
-    monkeypatch.setattr(team_answer,'_waiting_rows',lambda access,package,limit:([(row["asked_at"],row)],False))
+    monkeypatch.setattr(team_answer,'_waiting_rows',lambda access,package:([(row["asked_at"],row)],False,["other"]))
     with TestClient(app,base_url=HOST) as client:
         assert post(client,'requests',None).status_code==403 and post(client,'requests','A'*43).status_code==403
         s=session(client,setup_http)
@@ -845,7 +877,7 @@ def test_requests_read_is_a_session_only_read_with_exact_keys(setup_http,monkeyp
         # no setup approval is held here: the read needs the session alone, and writes nothing
         answer=post(client,'requests',token)
         assert answer.status_code==200,answer.text
-        assert answer.json()=={"version":1,"requests":[row],"more":False}
+        assert answer.json()=={"version":1,"requests":[row],"more":False,"unread":["other"]}
         assert 'set-cookie' not in answer.headers and access.path.read_bytes()==before
         for body in ({'generation':str(uuid4())},{'fleet':'shop'},{'permission_id':row['permission_id']}):
             assert post(client,'requests',token,body).status_code==403,body
@@ -856,15 +888,12 @@ def test_requests_read_is_a_session_only_read_with_exact_keys(setup_http,monkeyp
     assert app.connected_setup.response_seconds({"setup_operation":"requests"})==15
 
 
-def test_requests_travel_the_ssh_route_and_the_browser_transport():
-    from pathlib import Path
+def test_requests_travel_the_ssh_route():
     from claudlobby.commands.owner_api_stdio import operation_request
     assert operation_request("setup-requests", {}, "A" * 43, None)[:4] == ("POST", "/api/owner/connected/setup/requests", b"", b"{}")
     for value, token in [({"fleet": "shop"}, "A" * 43), ({"permission_id": "x"}, "A" * 43), ({}, None)]:
         with pytest.raises(ValueError):
             operation_request("setup-requests", value, token, None)
-    transport=(Path(__file__).resolve().parent.parent/"claudlobby/plane/ui/browser-owner-transport.js").read_text()
-    assert "'setup-requests':[]" in transport
 
 
 def test_team_reads_travel_the_ssh_route():
@@ -900,7 +929,8 @@ def test_projects_read_needs_the_session_alone_and_answers_exact_keys(setup_http
         answer=post(client,'projects',token)
         assert answer.status_code==200,answer.text
         body=answer.json()
-        assert set(body)=={'version','teams','local','more'} and body['version']==1 and body['more'] is False
+        assert set(body)=={'version','teams','local','more','unread'} and body['version']==1 and body['more'] is False
+        assert body['unread']==[]
         (team,)=body['teams']
         assert set(team)==TEAM_KEYS and all(set(project)==PROJECT_KEYS for project in team['projects'])
         assert [project['name'] for project in team['projects']]==['shop','site'] and body['local'][0]['teams']==['web-app']
@@ -927,6 +957,7 @@ def test_projects_read_caps_and_budget_reach_the_wire(setup_http,full_package,mo
         token=session(client,setup_http)['token']
         team=post(client,'projects',token).json()['teams'][0]
         assert len(team['projects'])==20 and team['projects'][-1]['name']=='p19' and team['projects'][0]['copies']['lead']=='missing'
+        assert team['more'] is True, "the 21st project is not listed, and the team says so"
         monkeypatch.setattr(projects_read,'BUDGET_SECONDS',0.0)
         late=post(client,'projects',token).json()
         assert late['more'] is True and late['local']==[] and late['teams'][0]['projects'][0]['copies']['lead']=='missing'
@@ -946,25 +977,19 @@ def test_state_carries_the_projects_change_beside_the_requests_waiting(setup_htt
             assert post(client,'state',token).json()['team']['projects_change']==expected
 
 
-def test_projects_travel_the_ssh_route_and_the_browser_transport():
-    from pathlib import Path
+def test_projects_travel_the_ssh_route():
     from claudlobby.commands.owner_api_stdio import operation_request
     assert operation_request("setup-projects", {}, "A" * 43, None)[:4] == ("POST", "/api/owner/connected/setup/projects", b"", b"{}")
     for value, token in [({"fleet": "shop"}, "A" * 43), ({"generation": "x"}, "A" * 43), ({}, None)]:
         with pytest.raises(ValueError):
             operation_request("setup-projects", value, token, None)
-    transport=(Path(__file__).resolve().parent.parent/"claudlobby/plane/ui/browser-owner-transport.js").read_text()
-    assert "'setup-projects':[]" in transport
 
 
 def test_the_setup_operation_lists_agree():
-    """Every operation the SSH route knows is one the HTTP door serves, and the browser transport lists the same inputs."""
-    import re
-    from pathlib import Path
+    """The SSH route knows every operation the HTTP door serves. The browser side lists the same operations and inputs."""
     from claudlobby.commands.owner_api_stdio import _FIELDS
     from claudlobby.plane import owner_setup_http
-    transport=(Path(__file__).resolve().parent.parent/"claudlobby/plane/ui/browser-owner-transport.js").read_text()
     for operation in owner_setup_http.OPERATIONS:
-        assert "setup-"+operation in _FIELDS and re.search(r"'setup-"+operation+r"':\[",transport),operation
+        assert "setup-"+operation in _FIELDS,operation
     assert owner_setup_http.SESSION_ONLY<=owner_setup_http.OPERATIONS and owner_setup_http.NO_GENERATION<=owner_setup_http.OPERATIONS
     assert "projects" in owner_setup_http.SESSION_ONLY and "projects" in owner_setup_http.NO_GENERATION

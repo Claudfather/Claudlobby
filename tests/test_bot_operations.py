@@ -129,6 +129,7 @@ bot_tmux() {
 
 @pytest.mark.parametrize("stdout, attempted", [("", False), ("effect-attempted\n", True)])
 def test_disenroll_native_phase_is_reported_honestly(stdout, attempted, tmp_path, monkeypatch):
+    from claudlobby import bot_stop
     from claudlobby.command_result import CommandFailure
     from claudlobby.commands import bot_runtime
 
@@ -144,10 +145,10 @@ def test_disenroll_native_phase_is_reported_honestly(stdout, attempted, tmp_path
     assert ("after beginning" if attempted else "before a native effect") in str(error.value)
 
     monkeypatch.setattr(context, "resolve_paths", lambda **kwargs: SimpleNamespace(root=tmp_path))
-    monkeypatch.setattr(bot_operations, "set_bot_running", lambda **kwargs: (_ for _ in ()).throw(
+    monkeypatch.setattr(bot_stop, "stop_bot", lambda **kwargs: (_ for _ in ()).throw(
         bot_operations.BotLifecycleError(str(error.value), effect_attempted=attempted,
                                          unavailable=True, release_id="selected", target="gui/501/worker")))
-    args = SimpleNamespace(seed=False, bot_id="worker", public_command="bot.stop",
+    args = SimpleNamespace(seed=False, bot_id="worker", public_command="bot.stop", now=True, carry_out=False,
                            ceiling=None, fleet="example", root=tmp_path)
     with pytest.raises(CommandFailure) as public:
         bot_runtime.dispatch(args)
@@ -605,6 +606,7 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
             self.enroll_needs_s = 0
             self.native_pid = 4242
             self.native_idle = True
+            self.look = "none"  # what a stop's look finds running (bot_stop.py)
             self.cgroup_members = 0  # processes left in the unit's cgroup after a stop (#2981)
 
         def call(self, function, *args, timeout=30):
@@ -644,6 +646,8 @@ def _worker_cli(cold, monkeypatch, capsys, *, exec_start_pre=None):
                     # timestamp. Explicit native capture witnessed this write.
                     now = datetime.now(timezone.utc) + timedelta(minutes=7)
                     handoff.write_text(f"---\nlast_updated: {now:%Y-%m-%dT%H:%M:%SZ}\n---\ncontext\n")
+            elif function == "svc_stop_look":
+                value = self.look() if callable(self.look) else self.look
             elif function == "svc_bot_control_exact":
                 assert args[:2] == (root / "runtime/bots/worker", "com.example.worker")
                 assert Path(args[2]).is_absolute()
@@ -847,7 +851,7 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
     assert recovered["changed"] is True and recovered["readiness"] == "bridge_ready"
     assert native.actions == ["start"]
 
-    stopped = call("bot", "stop", "worker")["data"]
+    stopped = call("bot", "stop", "worker", "--now")["data"]
     assert stopped["state"] == "stopped" and stopped["changed"] is True
     assert native.actions == ["start", "stop"]
     restarted = call("bot", "start", "worker")["data"]
@@ -871,7 +875,7 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
         monkeypatch.setenv("FLEET_ROOT", str(root))
         monkeypatch.setenv("BOT_DIR", str(root / "runtime/bots" / caller))
         monkeypatch.setenv("CLAUDLOBBY_INSTALLATION", str(installation.directory))
-        refused = call("bot", "stop", target, expected=4)
+        refused = call("bot", "stop", target, "--now", expected=4)
         assert refused["error"]["code"] == "conflict"
         assert native.actions == ["start", "stop", "start"]
 
@@ -909,7 +913,7 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
     assert native.actions == ["start", "stop", "start"]
 
     native.session = "ready"
-    assert call("bot", "stop", "worker")["data"]["state"] == "stopped"
+    assert call("bot", "stop", "worker", "--now")["data"]["state"] == "stopped"
     started = call("bot", "start", "worker")["data"]
     assert started["changed"] is True and started["readiness"] == "bridge_ready"
     # The call that starts the unit carries the bot and the start's cause; the
@@ -932,7 +936,7 @@ def test_public_bot_start_stop_decisions_use_selected_placement(cold, monkeypatc
     assert native.calls.index("svc_activation_bot_fence") < native.calls.index("svc_bot_enroll_exact")
     assert native.calls.index("svc_bot_enroll_exact") < native.calls.index("svc_activation_bot_ready")
     assert native.actions == ["start", "stop", "start", "stop", "start", "start"]
-    assert call("bot", "stop", "worker")["data"]["state"] == "stopped"
+    assert call("bot", "stop", "worker", "--now")["data"]["state"] == "stopped"
     refused = call("bot", "restart", "worker", expected=4)
     assert refused["error"]["code"] == "conflict"
     assert native.actions == ["start", "stop", "start", "stop", "start", "start", "stop"]
@@ -1695,18 +1699,19 @@ def test_a_changed_unit_is_refused_before_any_effect(cold, monkeypatch, capsys):
     assert "svc_bot_enroll_exact" not in worker.native.calls and worker.native.actions == []
 
 
-def test_a_stop_waits_for_the_session_it_stopped_to_exit(cold, monkeypatch, capsys):  # noqa: F811
+@pytest.mark.parametrize("flags", [(), ("--now",)], ids=["plain", "now"])
+def test_a_stop_waits_for_the_session_it_stopped_to_exit(flags, cold, monkeypatch, capsys):  # noqa: F811
     """#2227: KillMode=process marks a bot unit stopped while its session is still
     exiting, so the stop's quiet check gets a bounded wait instead of one read.
-    A repeated stop of the de-enrolled bot waits the same way."""
+    A repeated stop of the de-enrolled bot waits the same way, and so does ``--now``."""
     worker = _worker_cli(cold, monkeypatch, capsys)
     waits = []
     monkeypatch.setattr(bot_operations, "assert_quiescent",
                         lambda *args, **kwargs: waits.append(kwargs.get("settle_s", 0)))
-    stopped = worker.call("bot", "stop", "worker")["data"]
+    stopped = worker.call("bot", "stop", "worker", *flags)["data"]
     assert stopped["state"] == "stopped" and stopped["changed"] is True
     assert stopped["native_outcome"] == "observed"
-    again = worker.call("bot", "stop", "worker")["data"]
+    again = worker.call("bot", "stop", "worker", *flags)["data"]
     assert again["state"] == "stopped" and again["changed"] is False
     assert waits == [bot_operations._STOP_SETTLE_S] * 2 and 0 < waits[0] <= 60
 
@@ -1721,7 +1726,7 @@ def test_a_stop_whose_session_never_exits_still_reads_unverified(cold, monkeypat
     def still_exiting(*args, **kwargs):
         raise RuntimeEvidenceError("svc_activation_quiet", kwargs["target"], "native refusal (3)")
     monkeypatch.setattr(bot_operations, "assert_quiescent", still_exiting)
-    stuck = worker.call("bot", "stop", "worker", expected=6)
+    stuck = worker.call("bot", "stop", "worker", "--now", expected=6)
     assert stuck["error"]["message"] == "bot lifecycle effect is unverified; inspect native state"
     assert stuck["data"]["native_outcome"] == "unknown"
     assert worker.native.actions == ["stop"]
@@ -1743,7 +1748,7 @@ def test_a_stop_that_did_not_happen_reads_unverified_without_waiting(cold, monke
             return subprocess.CompletedProcess([function], 0, "effect-attempted\n", "")
         return real_call(function, *args, timeout=timeout)
     monkeypatch.setattr(worker.native, "call", nothing_stops)
-    failed = worker.call("bot", "stop", "worker", expected=6)
+    failed = worker.call("bot", "stop", "worker", "--now", expected=6)
     assert failed["error"]["message"] == "bot lifecycle effect is unverified; inspect native state"
     assert failed["data"]["native_outcome"] == "unknown"
     assert worker.native.actions == ["stop"] and waits == []
@@ -1780,7 +1785,7 @@ def test_bot_stop_records_the_stop_locally_and_on_the_plane_and_start_clears_it(
     rows = _plane_rows(monkeypatch)
     record = worker.root / "runtime/bots/worker/data/.stopped"
 
-    stopped = worker.call("bot", "stop", "worker", "--reason", "parked until the review lands")["data"]
+    stopped = worker.call("bot", "stop", "worker", "--now", "--reason", "parked until the review lands")["data"]
     assert stopped["state"] == "stopped" and stopped["changed"] is True
     assert stopped["recording"] == "committed" and worker.native.actions == ["stop"]
     saved = json.loads(record.read_text())
@@ -1794,7 +1799,7 @@ def test_bot_stop_records_the_stop_locally_and_on_the_plane_and_start_clears_it(
     assert data["request_id"] == saved["request_id"]
 
     rows.clear()
-    again = worker.call("bot", "stop", "worker")["data"]
+    again = worker.call("bot", "stop", "worker", "--now")["data"]
     assert again["state"] == "stopped" and again["changed"] is False
     assert json.loads(record.read_text())["reason"] is None
     (row,) = rows
@@ -1813,7 +1818,7 @@ def test_a_plane_that_refuses_the_row_neither_blocks_the_stop_nor_its_record(col
     written first; the refused row is reported as recording degraded."""
     worker = _worker_cli(cold, monkeypatch, capsys)
     _plane_rows(monkeypatch, refuse=True)
-    stopped = worker.call("bot", "stop", "worker")["data"]
+    stopped = worker.call("bot", "stop", "worker", "--now")["data"]
     assert stopped["state"] == "stopped" and stopped["recording"] == "degraded"
     assert worker.native.actions == ["stop"]
     saved = json.loads((worker.root / "runtime/bots/worker/data/.stopped").read_text())
@@ -1823,7 +1828,7 @@ def test_a_plane_that_refuses_the_row_neither_blocks_the_stop_nor_its_record(col
 def test_a_stop_reason_is_one_printable_line(cold, monkeypatch, capsys):  # noqa: F811
     worker = _worker_cli(cold, monkeypatch, capsys)
     _plane_rows(monkeypatch)
-    refused = worker.call("bot", "stop", "worker", "--reason", "two\nlines", expected=2)
+    refused = worker.call("bot", "stop", "worker", "--now", "--reason", "two\nlines", expected=2)
     assert refused["error"]["code"] == "invalid_argument"
     assert worker.native.actions == []
     assert not (worker.root / "runtime/bots/worker/data/.stopped").exists()
@@ -1844,7 +1849,7 @@ def test_a_stop_refused_before_any_effect_leaves_no_record(cold, monkeypatch, ca
             return subprocess.CompletedProcess([function], 3, "", "")
         return real_call(function, *args, timeout=timeout)
     monkeypatch.setattr(worker.native, "call", refuses)
-    refused = worker.call("bot", "stop", "worker", expected=6)
+    refused = worker.call("bot", "stop", "worker", "--now", expected=6)
     assert refused["error"]["code"] == "unavailable"
     assert refused["data"]["native_outcome"] == "unattempted"
     assert seen == [True]  # the record was written before the native call
@@ -1859,7 +1864,7 @@ def test_a_start_that_cannot_remove_the_stop_record_says_so(cold, monkeypatch, c
     worker = _worker_cli(cold, monkeypatch, capsys)
     rows = _plane_rows(monkeypatch)
     data = worker.root / "runtime/bots/worker/data"
-    worker.call("bot", "stop", "worker")
+    worker.call("bot", "stop", "worker", "--now")
     rows.clear()
     original_unlink = Path.unlink
     stop_record = data / ".stopped"
@@ -2153,7 +2158,7 @@ def test_a_fresh_restart_whose_unit_restart_failed_starts_fresh_after_stop_and_s
     assert renewed["pending"] is True and worker.native.actions == []
     # The retired session still runs, so a restart that would continue it refuses.
     worker.call("bot", "restart", "worker", expected=6)
-    worker.call("bot", "stop", "worker")
+    worker.call("bot", "stop", "worker", "--now")
     worker.call("bot", "start", "worker")
     started = native_session.read(bot_dir)
     assert started["session_id"] == renewed["session_id"] and started["pending"] is False

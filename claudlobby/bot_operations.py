@@ -28,7 +28,7 @@ import time
 from typing import NamedTuple
 from uuid import uuid4
 
-from . import handoff_file, planned_restart
+from . import handoff_file, planned_restart, stop_request
 from .supervision_inventory import _target
 from .supervision_runtime import RuntimeEvidenceError, assert_quiescent, unit_start_budget
 from .config_plan import path_state
@@ -41,7 +41,7 @@ from .compact_request import (CompactRequestError, CompactRequestResult,
 from .stop_record import StopRecordError, check_reason, clear_stop, read_stop, record_path, write_stop
 from .supervision import build_supervision_spec
 from .supervision_inventory import (Adapter, InventoryError, _catalog, collect_enrollment,
-                                    read_bounded_regular, remaining_processes)
+                                    read_bounded_regular, read_settled, remaining_processes)
 
 
 _SELF_RESPONSE_WAIT_S = 30
@@ -68,6 +68,8 @@ class BotLifecycleError(RuntimeError):
         self.busy = busy
         # A deliberate operator state (for example de-enrolled) refused this verb.
         self.skip_reason = skip_reason
+        # A start that was refused after it took back a stop that was waiting.
+        self.stop_withdrawn = False
         super().__init__(reason)
 
 
@@ -89,6 +91,16 @@ class SessionStillExiting(BotLifecycleError):
         super().__init__(f"the stopped session is still exiting: {processes} "
                          f"{'process' if processes == 1 else 'processes'} left in its unit's cgroup",
                          unavailable=True, **kwargs)
+
+
+class TelegramTokenMissing(BotLifecycleError):
+    """A bot was started, and is known to have no Telegram token: it cannot become ready.
+
+    ``env_file`` is the bot's own .env, where the token belongs."""
+
+    def __init__(self, bot: str, env_file: Path, **kwargs):
+        self.env_file = env_file
+        super().__init__(f"{bot} has no Telegram token", effect_attempted=True, unavailable=True, **kwargs)
 
 
 class StaleHandoffError(BotLifecycleError):
@@ -218,6 +230,18 @@ class BotLifecycleResult:
     stop_record_kept: bool | None = None
     source_revision: str | None = None
     config_fingerprint: str | None = None
+    # A stop that waits (state "stopping", bot_stop.py): what for, the program's name when
+    # it is a background command, since when, and True when nothing will look again.
+    waits_for: str | None = None
+    waits_on: str | None = None
+    stopping_since: str | None = None
+    stopping_by: str | None = None
+    stopping_now: bool | None = None  # asked for with --now
+    stopping_begun: bool | None = None  # past taking back: under way, or cut short
+    stopping_fixed: bool | None = None  # a person's, and a bot asks: it cannot change it
+    nobody_looks: bool | None = None
+    # A start that took back a stop still waiting: the bot keeps running.
+    stop_withdrawn: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -602,7 +626,7 @@ def _record_native_handoff(bot_dir: Path, record: dict, outcome) -> list[str]:
 
 
 def save_planned_checkpoint(bot_dir: Path, label: str, tmpdir: str, adapter: Adapter, *,
-                            operation_id: str, context=None, on_busy=None) -> dict:
+                            operation_id: str, context=None, on_busy=None, give_way=None) -> dict:
     """Observe exact durable native continuation; never ask the model to save.
 
     While the native session is busy it waits, and says so on stderr every 30 s.
@@ -610,6 +634,7 @@ def save_planned_checkpoint(bot_dir: Path, label: str, tmpdir: str, adapter: Ada
     nothing (#2935). bot restart's planned checkpoint and a host update's
     checkpoint both wait here. Only the first busy observation calls on_busy,
     with the clocks and limit of this wait, excluding account resolution.
+    ``give_way`` is asked at each look, and raises to end the wait.
     """
     from .native_session import checkpoint, checkpoint_account, NativeSessionBusy, NativeSessionError
     if not isinstance(operation_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}", operation_id):
@@ -625,6 +650,8 @@ def save_planned_checkpoint(bot_dir: Path, label: str, tmpdir: str, adapter: Ada
         try:
             return checkpoint(bot_dir, label, tmpdir, adapter, operation_id=operation_id, account=account)
         except NativeSessionBusy as exc:
+            if give_way is not None:
+                give_way()
             now = time.monotonic()
             if now >= deadline:
                 raise BotLifecycleError("still waiting for native idle; original update is retained and no model request was sent",
@@ -726,8 +753,9 @@ def retire_planned_checkpoint(bot_dir: Path, proof: dict) -> None:
 
 
 def _planned_restart_handoff(bot_dir: Path, label: str, tmpdir: str,
-                             adapter: Adapter) -> dict:
-    proof = save_planned_checkpoint(bot_dir, label, tmpdir, adapter, operation_id="restart:" + label)
+                             adapter: Adapter, give_way=None) -> dict:
+    proof = save_planned_checkpoint(bot_dir, label, tmpdir, adapter, operation_id="restart:" + label,
+                                    give_way=give_way)
     # The native-session owner retains the exact transcript prefix through
     # launch; a matching process-bound SessionStart completes continuation.
     return proof
@@ -1060,9 +1088,10 @@ def _stop_recorded(bot_dir):
 
 
 def _observed(root, declarations, adapter, target, installed):
-    inventory = collect_enrollment(root, declarations, adapter=adapter,
-                                   only_names=frozenset({installed.name}),
-                                   stop_recorded=_stop_recorded).require_complete()
+    # Only reads, so a service that changes state during one is read again (#3646).
+    inventory = read_settled(lambda: collect_enrollment(
+        root, declarations, adapter=adapter, only_names=frozenset({installed.name}),
+        stop_recorded=_stop_recorded).require_complete(), settle_s=_STOP_SETTLE_S)
     matches = [unit for unit in inventory.units if unit.target == target]
     if len(matches) != 1:
         raise BotLifecycleError("bot has no unique native inventory observation")
@@ -1121,6 +1150,7 @@ def handoff_bot(*, root: Path, fleet: str | None, bot: str,
                                         entry["target"], "skipped", "no_session")
             if session != "ready":
                 raise BotLifecycleError("private bot session is unverified", unavailable=True)
+            _refuse_while_stopping(root, spec.bot_dir, bot)
             try:
                 prior_request = _read_handoff_request(spec.bot_dir)
             except BotLifecycleError as exc:
@@ -1270,6 +1300,8 @@ def control_bot(*, root: Path, fleet: str | None, bot: str, control: str,
                               spec.environment["TMUX_TMPDIR"], entry["installed"], entry["target"])
             if session != "ready":
                 raise BotLifecycleError("private bot session is not ready", unavailable=True)
+            if control == "compact":  # an interrupt ends the step the stop waits for
+                _refuse_while_stopping(root, spec.bot_dir, bot)
             try:
                 outcome = adapter.call("svc_bot_control_exact", spec.bot_dir, spec.label,
                                        spec.environment["TMUX_TMPDIR"], control, timeout=45)
@@ -1376,19 +1408,141 @@ def _confirm_running(adapter, installed, target, manager, *, session_ready=False
                                 effect_attempted=effect_attempted)
 
 
+def check_operator(destination, origin, bot: str, *, self_child: bool = False) -> str:
+    """Who asks, as the records name them: the operator, or the lead of this bot's team.
+    Never a bot for itself, except the child of its own restart."""
+    if origin is not None and (origin.fleet.name != destination.fleet.name
+                               or (bot == origin.bot_id and not self_child)
+                               or (bot != origin.bot_id and origin.bot_id != destination.fleet.manager)):
+        raise BotLifecycleError("only the selected fleet manager may operate another bot")
+    if bot not in destination.fleet.bots:
+        raise BotLifecycleError("bot is not declared in the selected active fleet")
+    return f"bot:{origin.fleet.name}/{origin.bot_id}" if origin is not None else "operator"
+
+
+def stop_label(destination, bot: str) -> str:
+    """The service label that names a bot's stop request (stop_request.py)."""
+    return build_supervision_spec(destination.fleet.bots[bot], destination.fleet, destination.paths).label
+
+
+def _give_way(root: Path, label: str, bot: str, *, effect_attempted: bool = False) -> None:
+    """A start or restart never brings back a bot that is to stop."""
+    try:
+        waiting = stop_request.read_request(root, label) is not None
+    except stop_request.StopRequestError:
+        waiting = True
+    if waiting:
+        raise BotLifecycleError(f"{bot} is stopping, so nothing brings it back; use bot start {bot} to keep it",
+                                skip_reason="stopping", effect_attempted=effect_attempted)
+
+
+def _start_past_stop(root: Path, label: str, bot: str, *, by: str, asked_ns: int) -> bool:
+    """A start clears a stop asked for before it, and gives way to a later one. Says
+    whether there was one to clear."""
+    if not stop_request.request_path(root, label).exists():
+        return False
+    try:
+        if stop_request.clear_for_start(root, label, by=by, asked_ns=asked_ns) is None:
+            return True
+    except stop_request.StopRequestDenied as exc:
+        raise BotLifecycleError(f"{exc}", skip_reason="stopping") from exc
+    except stop_request.StopRequestError:
+        # One nobody can read: a person's start removes it, as a person's cancel does.
+        if by == "operator":
+            stop_request.withdraw(root, label)
+            return True
+        raise BotLifecycleError(f"{bot} may be stopping: its stop cannot be read", unavailable=True) from None
+    raise BotLifecycleError(f"{bot} was asked to stop after this start; it stops", skip_reason="stopping")
+
+
+def _start_ahead_of_stop(root: Path, fleet: str | None, bot: str, asked_ns: int) -> bool:
+    """Take back an older stop that has not begun; the look then finds it gone. Everything
+    else is for the check under the lock."""
+    if not stop_request.any_on_record(root):
+        return False
+    destination, origin = resolve_operation_scope(root=root, fleet=fleet)
+    by, label = check_operator(destination, origin, bot), stop_label(destination, bot)
+    if not stop_request.request_path(root, label).exists():
+        return False
+    try:
+        return stop_request.clear_for_start(root, label, by=by, asked_ns=asked_ns, locked=False) is None
+    except stop_request.StopRequestError:
+        return False
+
+
+def _is_stopping(root: Path, fleet: str | None, bot: str) -> bool:
+    """A stop pressed after the one a start took back: then nobody may read that it is gone.
+    Asked while an error is reported, so it never raises: not knowing counts as stopping."""
+    try:
+        if not stop_request.any_on_record(root):
+            return False
+        destination, _ = resolve_operation_scope(root=root, fleet=fleet)
+        return stop_request.request_path(root, stop_label(destination, bot)).exists()
+    except Exception:
+        return True
+
+
+@contextmanager
+def _saying_the_stop_is_gone(gone):
+    """A start refused after it took a stop back has to say so, unless a newer stop is why."""
+    try:
+        yield
+    except Exception as exc:
+        exc.stop_withdrawn = gone()
+        raise
+
+
+def _refuse_while_stopping(root: Path, bot_dir: Path, bot: str) -> None:
+    """Before anything is recorded or typed: the send itself would be refused."""
+    if stop_request.on_record(root, bot_dir) is not None:
+        raise BotLifecycleError(f"a stop is on record for {bot}, so nothing was sent; "
+                                f"bot status {bot} says what it waits for", skip_reason="stopping")
+
+
+def _begin_stop(root: Path, spec, adapter, request_id: str, *, look: bool):
+    """The stop on record, begun; or a pair of what it waits for, noted on it; or None when
+    it was taken back. Under the lifecycle lock, just before the first effect."""
+    while True:
+        standing = stop_request.read_request(root, spec.label)
+        if standing is None or standing.request_id != request_id:
+            return None
+        if look and standing.mode == stop_request.AFTER_STEP and not standing.begun:
+            found = _native(adapter, "svc_stop_look", spec.bot_dir, spec.label,
+                            spec.environment["TMUX_TMPDIR"], timeout=45).split("\t")
+            if found[0] != "none":
+                if found[0] not in stop_request.WAITS_FOR:
+                    raise BotLifecycleError("what the bot is doing cannot be told", unavailable=True)
+                on = found[1] if len(found) > 1 and found[1] else None
+                noted = stop_request.looked(root, spec.label, request_id=request_id, waits_for=found[0],
+                                            waits_on=on)
+                if noted is not None and noted.mode == stop_request.AFTER_STEP:
+                    return found[0], on
+                continue  # taken back, or changed to --now, during the look
+        begun = stop_request.begin(root, spec.label, request_id=request_id, mode=standing.mode)
+        if begun is not None:
+            return begun
+
+
 def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     restart: bool = False, ceiling: int | None = None,
                     identity: RuntimeIdentity | None = None,
                     adapter: Adapter | None = None, _self_child: bool = False,
-                    _on_lock=None, reason: str | None = None,
-                    _expected_provenance=None, fresh: bool = False) -> BotLifecycleResult:
+                    _on_lock=None, reason: str | None = None, _request_id: str | None = None,
+                    _expected_provenance=None, fresh: bool = False,
+                    _asked_ns: int | None = None) -> BotLifecycleResult:
     """Start, stop or restart one exact selected bot; prove native effects.
 
     A start or restart continues the exact native session unless ``fresh`` asks
     for a new one, which resumes from the bot's saved handoff (#2696). A start
     takes it as a restart does: the way out for a bot whose start refuses to
     continue its session (#2713).
+
+    A stop here is at once. ``_request_id`` names the stop on record it carries out
+    (bot_stop.py), which may let the bot's step finish first: then the state is
+    ``stopping`` and nothing was stopped. ``_asked_ns`` is when a start that takes several
+    bots was asked for: a stop pressed since then wins.
     """
+    asked_ns = time.time_ns() if _asked_ns is None else _asked_ns
     if restart and not running:
         raise BotLifecycleError("restart requires a running target")
     if fresh and not running:
@@ -1413,8 +1567,12 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                           bot=bot, ceiling=ceiling, fresh=fresh,
                                           bot_dir=destination.paths.bot_runtime(bot))
     identity = identity or RuntimeIdentity.current()
-    with mutation_admission(root, identity=identity,
-                            expected_release=os.environ.get("CLAUDLOBBY_RELEASE_ID")) as release:
+    # Before the lock, which the every-minute job holds while it looks at a stopping bot: a
+    # start pressed in that moment is told "busy", and must still beat the older stop.
+    kept_running = running and not restart and _start_ahead_of_stop(root, fleet, bot, asked_ns)
+    with _saying_the_stop_is_gone(lambda: kept_running and not _is_stopping(root, fleet, bot)), \
+            mutation_admission(root, identity=identity,
+                               expected_release=os.environ.get("CLAUDLOBBY_RELEASE_ID")) as release:
         with _operation_lock(root):
             if (_expected_provenance is not None
                     and (_release_id(release), _provenance(release)) != _expected_provenance):
@@ -1422,14 +1580,17 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
             if _on_lock is not None:
                 _on_lock()
             destination, origin = resolve_operation_scope(root=root, fleet=fleet)
-            if origin is not None and (origin.fleet.name != destination.fleet.name
-                                       or (bot == origin.bot_id and not (restart and _self_child))
-                                       or (bot != origin.bot_id and origin.bot_id != destination.fleet.manager)):
-                raise BotLifecycleError("only the selected fleet manager may operate another bot")
+            by = check_operator(destination, origin, bot, self_child=restart and _self_child)
             if _self_child and (not restart or origin is None or origin.bot_id != bot):
                 raise BotLifecycleError("self restart lost its exact generated origin")
-            if bot not in destination.fleet.bots:
-                raise BotLifecycleError("bot is not declared in the selected active fleet")
+            label = stop_label(destination, bot)
+            if restart:
+                _give_way(root, label, bot)
+            elif running:
+                kept_running |= _start_past_stop(root, label, bot, by=by, asked_ns=asked_ns)
+            elif (_request_id is not None
+                    and planned_restart.active(destination.paths.bot_runtime(bot), destination.paths.root)):
+                raise BotLifecycleError("an update is restarting this bot", busy=True)
             if running and planned_restart.active(destination.paths.bot_runtime(bot), destination.paths.root):
                 # The update holds this bot and starts it itself; a second start would race it.
                 raise BotLifecycleError(f"{planned_restart.describe(bot)}; there is nothing to start. "
@@ -1441,9 +1602,21 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
             installed = Path(entry["installed"])
             socket = Path(spec.environment["TMUX_TMPDIR"]) / f"tmux-{os.getuid()}" / spec.label
             unit = _observed(root, declarations, adapter, entry["target"], installed)
-            by = (f"bot:{origin.fleet.name}/{origin.bot_id}" if origin is not None
-                  else "operator")
             request_id = str(uuid4())
+            resumed = False
+            if not running and _request_id is not None:
+                standing = stop_request.read_request(root, label)
+                resumed = standing is not None and standing.begun
+                # With no unit nothing of ours runs the bot: this only records the stop,
+                # and never waits.
+                begun = _begin_stop(root, spec, adapter, _request_id, look=bool(unit.installed))
+                if not isinstance(begun, stop_request.StopRequest):
+                    waits_for, waits_on = begun or (None, None)
+                    return _bot_result(BotLifecycleResult, release, destination.fleet.name, bot,
+                                       _release_id(release), entry["target"],
+                                       "stopping" if begun else "running", False, "not_checked",
+                                       waits_for=waits_for, waits_on=waits_on)
+                by, reason, request_id = begun.by, begun.reason, begun.request_id
             if not running:
                 # #2243: the stop door always records that the stop was meant, and
                 # first, so no sweep sees the unit file gone without the record.
@@ -1477,7 +1650,9 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                             # refused before any effect: nothing was stopped
                             try:
                                 clear_stop(spec.bot_dir)
-                            except OSError:
+                                if _request_id is not None:
+                                    stop_request.give_back(root, label, request_id=_request_id)
+                            except (OSError, stop_request.StopRequestError):
                                 pass
                         stage = str(exc) if isinstance(exc, BotLifecycleError) else type(exc).__name__
                         raise BotLifecycleError(f"bot stop refused or proof is incomplete: {stage}",
@@ -1491,10 +1666,23 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                          settle_s=_STOP_SETTLE_S)
                     except SessionStillExiting as exc:
                         exiting = exc
+                    except BotLifecycleError:
+                        # Something still runs with no unit to stop it by. Refused before any
+                        # effect, so it has not begun, unless an earlier try took the unit away.
+                        if _request_id is not None and not resumed:
+                            try:
+                                stop_request.give_back(root, label, request_id=_request_id)
+                            except (OSError, stop_request.StopRequestError):
+                                pass
+                        raise
                 row = _record_lifecycle(root, destination.fleet.name, bot, "bot_stopped", by=by,
                                         reason=reason, request_id=request_id,
                                         changed=bool(unit.installed),
                                         remaining_processes=exiting.processes if exiting else None)
+                try:
+                    stop_request.withdraw(root, label)  # carried out, or overtaken by this stop
+                except (OSError, stop_request.StopRequestError):
+                    pass  # still there, so the every-minute job runs this same stop again
                 if exiting is not None:
                     # #2981: every native step ran and the unit is gone; only the session it
                     # stopped outlasted the wait. The stop is made, so its record stays and
@@ -1525,10 +1713,14 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                             target=entry["target"])
                 native_state = properties.get("ActiveState")
                 if native_state in {"failed", "activating"} and manager == "Linux":
-                    raise BotLifecycleError(f"bot native state is {native_state}; use bot stop, then bot start")
+                    raise BotLifecycleError(f"bot native state is {native_state}; "
+                                            f"use bot stop {bot} --now, then bot start {bot}")
                 if native_state not in {"active", "inactive"}:
                     raise BotLifecycleError(f"bot native state is {native_state or 'unknown'}; wait or inspect the exact unit",
                                             unavailable=True)
+
+            def give_way():
+                _give_way(root, label, bot)
             handoff = "fresh_session" if fresh else "not_applicable"
             restart_checkpoint = None
             if restart:
@@ -1542,15 +1734,17 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                         raise BotLifecycleError("self restart lost its private live session",
                                                 unavailable=True)
                     restart_checkpoint = _planned_restart_handoff(spec.bot_dir, spec.label,
-                                             spec.environment["TMUX_TMPDIR"], adapter)
+                                             spec.environment["TMUX_TMPDIR"], adapter, give_way)
                     handoff = "native_session"
                 elif session == "ready":
                     # A planned live bounce must retain context before the
                     # existing native restart can terminate its private pane.
                     try:
                         restart_checkpoint = _planned_restart_handoff(spec.bot_dir, spec.label,
-                                                 spec.environment["TMUX_TMPDIR"], adapter)
+                                                 spec.environment["TMUX_TMPDIR"], adapter, give_way)
                     except BotLifecycleError as exc:
+                        if exc.skip_reason is not None:
+                            raise
                         raise BotLifecycleError(str(exc), unavailable=True) from exc
                     handoff = "native_session"
                 # An absent/dead session cannot produce a fresh checkpoint.
@@ -1581,7 +1775,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                         return _bot_result(BotLifecycleResult, release, destination.fleet.name, bot, _release_id(release),
                                                   entry["target"], "running", False,
                                                   "current_session_ready",
-                                                  recording=recording, stop_record_kept=kept)
+                                                  recording=recording, stop_record_kept=kept,
+                                                  stop_withdrawn=kept_running or None)
                     if fresh:
                         # #2713: loaded with no ready session, as a start the service
                         # manager keeps relaunching leaves it: stopped first, below.
@@ -1600,7 +1795,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                                 unavailable=True) from exc
                 elif props.get("ActiveState") == "activating":
                     if not fresh:
-                        raise BotLifecycleError(f"bot native state is {props['ActiveState']}; use bot stop, then bot start")
+                        raise BotLifecycleError(f"bot native state is {props['ActiveState']}; "
+                                                f"use bot stop {bot} --now, then bot start {bot}")
                     stop_first = True  # a start its service manager keeps retrying (#2713)
                 else:
                     raise BotLifecycleError(f"bot native state is {props.get('ActiveState') or 'unknown'}; wait or inspect the exact unit",
@@ -1652,6 +1848,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                                                       and exc.effect_attempted),
                         unavailable=True, release_id=_release_id(release), **_provenance(release),
                         target=entry["target"]) from exc
+            # A stop asked for since this began wins: the last look before the effect.
+            _give_way(root, label, bot, effect_attempted=stop_first)
             if fresh:
                 # Last before the effect, so a refusal above keeps the retained
                 # session. The launch starts the new identity as a fresh session.
@@ -1672,6 +1870,10 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 _observed(root, declarations, adapter, entry["target"], installed)
                 readiness = _native(adapter, "svc_activation_bot_ready", root, spec.bot_dir,
                                     fence[0], fence[1], spec.environment["TMUX_TMPDIR"], timeout=int(fence[0]) + 30)
+                if readiness == "no-token":
+                    raise TelegramTokenMissing(bot, spec.bot_dir / ".env",
+                                               release_id=_release_id(release), **_provenance(release),
+                                               target=entry["target"])
                 if readiness not in {"bridge-ready", "session-ready"}:
                     raise BotLifecycleError("bot native readiness outcome is unknown",
                                             effect_attempted=True, unavailable=True)
@@ -1688,6 +1890,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     # Proved as a host update proves a continued session: the
                     # session SessionStart confirmed is the identity renewed above.
                     confirm(spec.bot_dir, expected=renewed)
+            except TelegramTokenMissing:
+                raise
             except (BotLifecycleError, RuntimeEvidenceError, InventoryError, OSError,
                     NativeSessionError) as exc:
                 raise BotLifecycleError("bot restart effect or readiness proof is incomplete" if restart
@@ -1700,4 +1904,5 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
             return _bot_result(BotLifecycleResult, release, destination.fleet.name, bot, _release_id(release),
                                       entry["target"], "running", True,
                                       readiness.replace("-", "_"), handoff,
-                                      recording=recording, stop_record_kept=kept)
+                                      recording=recording, stop_record_kept=kept,
+                                      stop_withdrawn=kept_running or None)

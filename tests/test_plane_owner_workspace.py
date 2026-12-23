@@ -11,8 +11,9 @@ import pytest
 from claudlobby.__main__ import main
 from claudlobby.commands import host_owner
 from claudlobby.plane.ids import ensure_host_uid
-from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess, PrincipalRef
+from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess, PrincipalRef, _digest
 from claudlobby.plane.workspace_assertion import WorkspaceAttestation
+from tests.connected_session import ISSUER, ORIGIN, OWNER
 from tests.test_host_owner import terminal
 
 # Synthetic owner databases have no native operator ancestry. Keep the real PTY,
@@ -25,10 +26,7 @@ from claudlobby.__main__ import main
 raise SystemExit(main(sys.argv[1:]))
 """
 
-OWNER = PrincipalRef("tailscale:controlplane.tailscale.com", "1001")
 OTHER = PrincipalRef("tailscale:controlplane.tailscale.com", "1002")
-ISSUER = "https://accounts.example.test"
-ORIGIN = "https://plane.example.test"
 USER = "00000000-0000-4000-8000-000000000001"
 WORKSPACE = "00000000-0000-4000-8000-000000000002"
 JTI = "00000000-0000-4000-8000-000000000003"
@@ -63,15 +61,14 @@ def call(access, action, *extra):
     return main(["--root", str(access.root), "host", "owner", action, *extra])
 
 
-def test_optional_schema_absent_is_unavailable_but_direct_session_works(tmp_path):
+def test_optional_schema_absent_is_unavailable_and_the_pairing_still_reads(tmp_path):
     ensure_host_uid(tmp_path / "state")
     access = OwnerAccess.initialize(tmp_path)
     pair = access.begin_pairing(OWNER)
     owner = access.confirm_pairing(pair.token, expected_principal=OWNER)
-    session = access.open_session(OWNER)
     with pytest.raises(AccessUnavailable):
         access.workspace().status()
-    assert access.authorize_read(session.token, OWNER, host_uid=owner.host_uid) == owner
+    assert access.current_grant() == owner
     assert "workspace_metadata" not in {r[0] for r in sqlite3.connect(access.path).execute("SELECT name FROM sqlite_master")}
 
 
@@ -92,7 +89,7 @@ def test_initialization_requires_current_native_pairing(local):
     with pytest.raises(AccessDenied, match="workspace_native_owner_required"):
         access.connected().initialize(expected_owner=new, prepare_workspace=True)
     assert access.path.read_bytes() == before
-    assert access.open_session(new.principal).grant == new  # legacy direct pairing unchanged
+    assert access.current_grant() == new
 
 
 def test_expected_uses_current_challenge_not_untrusted_token_values(local):
@@ -116,14 +113,13 @@ def test_staging_refuses_mismatch_without_consuming(local, field, value):
 
 
 def test_metadata_immutable_and_digest_only_no_sessions_or_grants(local):
-    access, workspace, owner, _ = local
-    session = access.open_session(OWNER)
+    access, workspace, _, _ = local
     p = proposed(local)
     assert workspace.stage(p.attestation, OWNER) == p
     with pytest.raises(AccessDenied, match="workspace_proposal_changed"):
         workspace.stage(replace(p.attestation, jti=USER), OWNER)
     with sqlite3.connect(access.path) as conn:
-        assert conn.execute("SELECT count(*) FROM sessions").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM sessions").fetchone()[0] == 0
         row = conn.execute("SELECT digest,proposal FROM workspace_challenges").fetchone()
         assert p.nonce not in ''.join(row)
         assert 'nonce' not in json.loads(row[1])
@@ -131,11 +127,10 @@ def test_metadata_immutable_and_digest_only_no_sessions_or_grants(local):
     UUID(binding.generation)
     assert binding.revision == 1 and binding.workspace_id == WORKSPACE
     assert workspace.status() == ("active", binding)
-    assert access.authorize_read(session.token, OWNER, host_uid=owner.host_uid) == owner
     status = access.local_action_status()
     assert status.message_grants == status.nudge_grants == status.feedback_grants == ()
     with sqlite3.connect(access.path) as conn:
-        assert conn.execute("SELECT count(*) FROM sessions").fetchone()[0] == 1
+        assert conn.execute("SELECT count(*) FROM sessions").fetchone()[0] == 0
         assert conn.execute("SELECT count(*) FROM workspace_challenges").fetchone()[0] == 0
 
 
@@ -180,9 +175,8 @@ def test_owner_revision_change_invalidates_staged_proposal_and_bound_workspace(l
     assert new.owner == new_owner and new.generation != binding.generation
 
 
-def test_revoke_reallow_generation_fences_old_preview_without_touching_session(local):
+def test_revoke_reallow_generation_fences_old_preview_without_touching_the_pairing(local):
     access, workspace, owner, _ = local
-    session = access.open_session(OWNER)
     first = workspace.confirm(expected_proposal=proposed(local))
     revoked = workspace.revoke(expected_binding=first, expected_owner=owner)
     assert not revoked.active and revoked.revision == 2
@@ -191,7 +185,7 @@ def test_revoke_reallow_generation_fences_old_preview_without_touching_session(l
     with pytest.raises(AccessDenied):
         workspace.revoke(expected_binding=first, expected_owner=owner)
     assert workspace.status() == ("active", current)
-    assert access.authorize_read(session.token, OWNER, host_uid=owner.host_uid) == owner
+    assert access.current_grant() == owner
 
 
 def test_staged_preview_race_and_transaction_failure_roll_back(local):
@@ -207,17 +201,24 @@ def test_staged_preview_race_and_transaction_failure_roll_back(local):
     assert workspace.inspect(p.nonce) == p
 
 
-def test_bounded_challenges_and_expiry_clean_up(local):
-    _, workspace, _, clock = local
-    for _ in range(32):
-        workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
-    with pytest.raises(AccessDenied, match="too_many_workspace_requests"):
-        workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
+def test_a_new_ask_replaces_the_oldest_one_and_expired_ones_go(local):
+    access, workspace, _, clock = local
+    awaiting_yes = proposed(local)
+    asks = []
+    for _ in range(33):
+        clock[0] += 1
+        asks.append(workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN).nonce)
+    def kept():
+        with sqlite3.connect(access.path) as conn:
+            return {row[0] for row in conn.execute("SELECT digest FROM workspace_challenges")}
+    assert kept() == {_digest(nonce) for nonce in (awaiting_yes.nonce, *asks[2:])}
+    assert workspace.inspect(awaiting_yes.nonce) == awaiting_yes
     clock[0] += 300
-    workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
+    last = workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
+    assert kept() == {_digest(last.nonce)}
 
 
-def test_partial_schema_never_repaired_and_direct_owner_unchanged(local):
+def test_partial_schema_never_repaired_and_the_pairing_unchanged(local):
     access, workspace, owner, _ = local
     with sqlite3.connect(access.path) as conn:
         conn.execute("DROP TABLE workspace_bindings")

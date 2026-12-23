@@ -44,5 +44,5 @@
       "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_PAT}"
     }
   },
-  "_global_binary": "mcp-server-github"
+  "_resolve_as_of": "2026-05-09"
 }

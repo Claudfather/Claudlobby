@@ -25,7 +25,7 @@ from .owner_connected import OwnerConnected
 from .owner_source import source_host_uid, fresh_owner_setup
 
 PLAN_SECONDS = 600
-#: The most a browser accepts as one setup answer (the pane's own bound, ui/browser-owner-transport.js).
+#: The most a browser accepts as one setup answer; the website's transport must hold the same bound.
 SETUP_ANSWER_BYTES=131072
 #: What a unit keeps in the plan a person is shown. A unit's environment and admission are the
 #: computer's own working data: most of a plan's bytes, and nothing a person reads. With them a real
@@ -53,11 +53,12 @@ def preparing_seconds():
 
     Only that case uses it: while the preview lease shows Preview alive the answer is "preparing"
     however long it takes, and once the lease shows it gone the answer is "failed" at once. Not a real
-    limit: three stage processes (authorize, render, prepare) each get git_update's stage timeout, plus
-    300 s for the Git and file steps between them, and a stage's deadline restarts whenever a unit
-    finishes. Past it, an unreadable lease reads as "failed"."""
+    limit: seven stage processes at most (authorize, retire-render, render, connectors, and after a
+    download retire-render and render again, then prepare) each get git_update's stage timeout, plus 300 s
+    for the Git and file steps between them, and a stage's deadline restarts whenever a unit or a connector
+    copy finishes. Past it, an unreadable lease reads as "failed"."""
     from ..git_update import _STAGE_TIMEOUT
-    return 3 * _STAGE_TIMEOUT + 300
+    return 7 * _STAGE_TIMEOUT + 300
 
 
 _SCHEMA = (
@@ -789,47 +790,57 @@ class SetupEngine:
 
         Admitted by a connected session alone (the HTTP door checks it before and after). ``computer`` is
         ``started`` for a computer started with no team (phase 1's ``start_state``) or one whose committed
-        configuration lists a team; ``teams`` counts the committed configuration's teams. ``provider`` is
-        ``linked`` exactly when a Claude sign-in line is saved on this computer, by the check every sign-in
+        configuration lists a team; ``teams`` counts the committed configuration's teams, 0 where there is
+        none yet and None where it cannot be read; ``not_started`` beside that None means "can't tell".
+        ``provider`` is ``linked`` exactly when a Claude sign-in line is saved on this computer, by the check every sign-in
         attempt already makes (the line's value is never read out); no approval and no attempt's record
-        decides it, and an empty value or an unreadable file is not linked (``environment_linked``). ``teams`` is a
+        decides it. It is ``unknown`` when the file is there and cannot be read (``saved_signin``),
+        and ``signed_out``, with ``signed_out_since``, when Claude refused a bot that uses it (``computer_signed_out``). ``teams`` is a
         count, not a running state: it is also true mid-Launch, after a failed Launch and after a stop.
         ``provider.link`` is ``available`` on a started Linux computer (phase 1's ``start_state``) with no team
         approval or Launch retained, where Claude is linked with a link approval; ``not_here`` on every other
         computer (a nine-card one, an unstarted one, a Mac). It is the same for a computer whatever its approvals.
-        ``provider.signin`` is present only while the computer holds a link approval that has not lapsed unused
-        and Claude is not linked (``_link_signin_part``); a computer with no link approval never has it.
+        ``provider.can_replace`` is true while a link run asked to replace the saved sign-in passes the quick checks
+        (``replacement_ready``), and left out otherwise. ``provider.signin`` is present only while the computer holds a link approval that has not lapsed unused
+        and Claude is not linked, or that approval replaces the saved sign-in (``_link_signin_part``); a
+        computer with no link approval never has it.
         ``team.state`` is ``launch_unfinished`` while a team preparation that a Launch dispatched has not
         finished cleanly (its update record is not ``done``, or is ``done`` with health errors), or when the
         update record cannot be read; ``approved`` when it is not that, the retained team approval is valid
         now (``allowed``: not withdrawn, expired, not yet valid or bound to a changed setup), and the committed
         configuration was read and does not list that approval's team (nothing it set up runs; a ``teams`` of
-        0 alone, which an unreadable or absent configuration also gives, never says so); otherwise ``none``.
+        0 alone, which an absent configuration also gives, never says so); otherwise ``none``.
         So a computer with no committed configuration yet reads ``none`` even with an approval. ``team.start``
-        is ``team_state``'s answer, with liveness from this process's live poll. Later
-        versions add keys and states inside a part; ``version`` stays 1 while nothing is removed.
+        is ``team_state``'s answer, with liveness from this process's live poll, or ``unknown`` when that
+        cannot be read. Later versions add keys and states inside a part; ``version`` stays 1 while nothing is removed.
         """
-        from ..active_config import read_current_config
+        from ..active_config import config_absent, read_current_config
         from ..config_plan import PlanError
         from .owner_source import STARTED, start_state
-        from .provider_signin import _TEAM_TABLES, SigninRefused, _names, environment_linked, team_retained
+        from .provider_signin import _TEAM_TABLES, _names, replacement_ready, saved_signin, team_retained
         from .team_start import team_state
+        from .sampler import discover_bot_dirs
+        from ..claude_signin import computer_signed_out
         self.store.session(reader)
         package=managed_setup(self.root)
         installation=package.installation
         try: fleets=read_current_config(self.root,installation=installation)["fleets"]; teams=len(fleets)
-        except (PlanError,OSError,ValueError,KeyError,TypeError): fleets,teams=None,0  # unread: says nothing of a team
+        except (PlanError,OSError,ValueError,KeyError,TypeError):  # says nothing of a team
+            fleets=None; teams=0 if config_absent(self.root) else None
         here=start_state(self.root,installation) in STARTED
-        started=here or teams>0
+        started=here or bool(teams)
         link="not_here"
         if here and _linux():
             try:
                 with self.store.access._connection() as conn:
                     if not team_retained(self.store.access,conn): link="available"
             except (AccessDenied,AccessUnavailable): pass  # a team setup that cannot be read is not this road
-        try: linked=environment_linked(self.root)
-        except (SigninRefused,OSError): linked=False  # no environment file, or one the sign-in check refuses
-        signin=None if linked else self._link_signin_part()  # linked wins
+        provider=saved_signin(self.root)
+        linked=provider=="linked"
+        signin=self._link_signin_part(replacing=linked)  # linked wins, except over an approval to replace it
+        try: refused=computer_signed_out(self.root,[path for _,_,path in discover_bot_dirs(self.root)]) if linked else None
+        except OSError: refused=None  # a bot's folder that cannot be listed says nothing of the sign-in
+        can_replace=link=="available" and replacement_ready(self.root,installation)
         unfinished=launch_unfinished(installation)  # an unreadable record counts: the guide's own view stays
         approved=False
         if not unfinished and fleets is not None:
@@ -842,23 +853,24 @@ class SetupEngine:
             except (AccessDenied,AccessUnavailable): pass  # a team setup that cannot be read says nothing
         team="launch_unfinished" if unfinished else "approved" if approved else "none"
         try: start=team_state(self.store.access,installation,live=self.live)
-        except (AccessDenied,AccessUnavailable,OSError,ValueError,KeyError,TypeError): start={"state":"none"}  # unread: nothing started here
+        except (AccessDenied,AccessUnavailable,OSError,ValueError,KeyError,TypeError): start={"state":"unknown"}
         return {"version":1,"revision":package.source_revision,"computer":"started" if started else "not_started",
-            "provider":{"state":"linked" if linked else "not_linked","link":link,**({"signin":signin} if signin is not None else {})},
+            "provider":{**({"state":provider} if refused is None else {"state":"signed_out","signed_out_since":refused["since"]}),"link":link,**({"can_replace":True} if can_replace else {}),**({"signin":signin} if signin is not None else {})},
             "team":{"state":team,"start":start,"requests_waiting":self._requests_waiting(package),
                     "projects_change":self._projects_change(package)},
-            "teams":teams if started else 0,"bots":[],"helper":{"state":"later" if linked else "asleep"}}
+            "teams":teams,"bots":[],"helper":{"state":"later" if linked else "asleep"}}
 
     def _projects_change(self,package):
         """``team.projects_change``: where the team projects edit in the update record stands, as
-        ``{"state","request_id"}`` (``changing``, ``done``, ``failed`` or ``refused``), or None when the
-        record is not one or cannot be read."""
-        from .projects_read import change_record
-        found=change_record(package.installation,self.root)
+        ``{"state","request_id"}`` (``changing``, ``done``, ``failed`` or ``refused``), None when there is no
+        such edit, or the state ``unknown`` with no request id when the record cannot be read."""
+        from .projects_read import RecordUnread, change_record
+        try: found=change_record(package.installation,self.root)
+        except RecordUnread: return {"state":"unknown","request_id":None}
         return None if found is None else {"state":found[1],"request_id":found[2]}
 
     def _requests_waiting(self,package):
-        """``team.requests_waiting``: the team requests waiting for an answer, up to 99 (0 when unreadable)."""
+        """``team.requests_waiting``: the team requests waiting for an answer, up to 99, or None (``waiting_count``)."""
         from .team_answer import waiting_count
         return waiting_count(self.store.access,package)
 
@@ -867,7 +879,8 @@ class SetupEngine:
 
         Admitted by a connected session alone, like ``state``. At most 20 rows, newest first, each with its
         permission id, team, kind, who asked, the task's title (the bot's own words), when, and whether this
-        computer can show it on a card. No scope, reason or review text: only a card carries those.
+        computer can show it on a card. No scope, reason or review text: only a card carries those. ``unread``
+        names the teams it could not read in full.
         """
         from .team_answer import waiting
         self.store.session(reader)
@@ -896,16 +909,13 @@ class SetupEngine:
         Anything it cannot read hides the team on purpose (fails closed): a starter team drawn over a Launch
         this cannot see would describe a team that may not be the one running.
         """
-        from ..active_config import _snapshot_path, read_current_config
+        from ..active_config import config_absent, read_current_config
         from ..config_plan import PlanError
         from .provider_signin import _TEAM_TABLES, _names
         try:
             if read_current_config(self.root,installation=installation)["fleets"]: return False
         except (PlanError,OSError,ValueError,KeyError,TypeError):
-            try:
-                snapshot=_snapshot_path(self.root)
-                if snapshot.exists() or snapshot.is_symlink(): return False
-            except (PlanError,OSError,ValueError): return False
+            if not config_absent(self.root): return False
         if launch_unfinished(installation): return False
         try:
             with self.store.access._connection() as conn:
@@ -947,12 +957,13 @@ class SetupEngine:
         try: return starter_instructions(self.root,package,bot,free_project_name())
         except StarterRefused as refused: raise AccessDenied(refused.code) from None
 
-    def _link_signin_part(self):
+    def _link_signin_part(self,*,replacing=False):
         """The parts read's ``provider.signin``: the link approval's sign-in, which a view resumes from alone.
 
         None with no link approval, one that lapsed unused (no attempt has its generation and its
         ``unused_until`` has passed), one whose whole allowance (``expires_at``) has passed with no attempt
-        running, or one that cannot be read: the view then offers Link Claude again. Otherwise ``generation`` and ``phase``:
+        running, or one that cannot be read: the view then offers Link Claude again. ``replacing`` leaves out every
+        approval but one that replaces the saved sign-in. Otherwise ``generation`` and ``phase``:
         ``approved`` before its first attempt, ``waiting`` while its current attempt runs (a starting or
         waiting row with the sign-in lease held), else ``ended``. Then that attempt's ``attempt_id``,
         ``state`` and ``reason`` (null before one; a starting or waiting row whose lease is free reads
@@ -964,7 +975,7 @@ class SetupEngine:
         try:
             with self.store.access._connection() as conn:
                 approval=LinkStore._read(conn)
-                if approval is None: return None
+                if approval is None or replacing and not approval.replaces: return None
                 rows=0
                 current=None
                 if "setup_provider" in _names(conn):

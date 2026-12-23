@@ -9,6 +9,7 @@ import re
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from ..stdio_json import unique_object
 from .ids import ID_PATTERNS
 
 PURPOSE = "claudfather-workspace-host-bootstrap-v1"
@@ -105,21 +106,12 @@ def _origin(value: object, allow_loopback_http: bool) -> bool:
         return False
 
 
-def _unique_object(pairs: list[tuple[str, object]]) -> dict:
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate member")
-        result[key] = value
-    return result
-
-
 def _public_keys(public_jwks: bytes, jwt) -> dict:
     """Bound/configure before maintained parsing; do not silently skip bad keys."""
     try:
         if not isinstance(public_jwks, bytes) or not 1 <= len(public_jwks) <= 65536:
             raise ValueError
-        obj = json.loads(public_jwks, object_pairs_hook=_unique_object)
+        obj = json.loads(public_jwks, object_pairs_hook=unique_object)
         if not isinstance(obj, dict) or set(obj) != {"keys"}:
             raise ValueError
         keys = obj["keys"]

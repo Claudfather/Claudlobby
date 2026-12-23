@@ -137,14 +137,13 @@ Every call is compiled by the same `operation_request` and sent through the same
 policy route as any other operation, so the principal, bearer token, workspace
 binding, grant, generation and expiry are checked again each time. The carrier
 keeps nothing from an earlier call as authority, and adds no session renewal.
-The canonical browser client therefore holds its own renewal while a conversation
+The browser side therefore holds its own renewal while a conversation
 is admitted or live (explicit, automatic and setup-only alike), renews once
 before begin unless at least 645 seconds remain, and does not begin if that
 renewal is not confirmed. That margin covers the 630-second conversation plus
 admission. Begin waits for any renewal already in
-flight (a redundant request never replaces it), and the guided panel keeps its
-approved context across that confirmed pre-begin renewal; real expiry, sign-out,
-reference change or disposal still clear it. It never extends a session locally;
+flight (a redundant request never replaces it), and the approval stands across that
+confirmed renewal; real expiry, sign-out or a changed reference still end it. It never extends a session locally;
 disconnect, expiry or disposal ends the hold, an unknown answer does not.
 The attempt's worker keeps the reader it was started with: a renewed, revoked or
 expired session stops the attempt, and its final state may then be unreadable.
@@ -182,7 +181,8 @@ the CLI, needs owner recovery.
 carrier. Status replies carry `"retryable": true` only when the attempt ended
 `needs_attention` with reason `timeout`, or `cancelled` with reason
 `effect_uncertain` (an explicit cancel, or the drain of a lost or idle
-conversation), its record says no code reached the CLI
+conversation) or `service_stopped` (the process running a link sign-in was told
+to stop, as when its tab closes), its record says no code reached the CLI
 (the host commits that before it types a code; a row from before that column
 existed never qualifies), fewer than ten attempts exist for the approval, and no
 worker of it is alive in the answering process. A worker writes its terminal row
@@ -217,42 +217,30 @@ process stopped: an expired bound starts the drain, and the drain still joins
 the worker without a timeout of its own. The process never exits, and so never
 releases its runtime reader, while that worker is alive.
 
-**Progress in the canonical UI.** While the original attempt is `starting` or
-`waiting`, the setup panel sends one status call about every two seconds (at most
-315 in 630 seconds), never overlapping a code, cancel or manual check. While the
-page is hidden (the Claude sign-in tab in front) it keeps the same read-only call
-every 25 seconds instead, inside the 45-second idle bound, so authorizing at the
-provider does not drain the conversation and cancel the attempt. Polling
-stops on a terminal state, an error, expiry, a context change or disposal, and
-never begins again, replays, mints a new attempt ID or clears the retained
-attempt. Only an explicit **Try again**, shown while the latest answer carries
-`retryable`, mints a new attempt ID and begins it. A `waiting` reply that carries
-the link also carries `expires_at`: in whole host-clock seconds, the last moment the
-host accepts a code, 20 seconds before the earlier of the attempt's timeout and the
-setup approval's expiry. A later code is refused (`signin_code_unavailable`), so a
-code is never cut off mid-exchange by the timeout. An attempt with no code taken by
-that moment ends there as `needs_attention`/`timeout`, so Try again is offered at
-once rather than after a link nobody can use. A begin is refused
-(`signin_approval_ending`) before anything is staged when the approval has less than
-50 seconds left (the 20-second margin plus a 30-second code window), and
-`retryable` is reported only under the same check, so the panel never offers a Try
-again that begin would refuse; it says instead that the approval expired or ends
-too soon. The panel shows `expires_at` in local time as **Paste the code by …**; it
-is text only and starts no timer. A Try again keeps the ID it replaces beside the
-new one in storage until a host answer names the new one; the record is written
-before anything changes in memory. A refused or never-sent Try again (also one this
-browser could not save) restores the ended attempt at once, in memory and in storage, even if the
-connection changed meanwhile. After a lost answer, a context that still names the
-replaced attempt shows only that the new ID is not admitted yet: its begin can
-still commit after the browser stopped waiting. The panel then follows the ended
-attempt and keeps the new ID beside it as its accepted alternate, and follows the
-new one once an answer names it (admitting it retires the ended one for good). Only
-an answer naming the new ID, or another Try again, drops the alternate; any third ID
-is refused. While a Try again is unsettled, a refused status check reads the
-context once instead of reporting the refusal. The link and code are cleared
-when it is lost. Preview and Launch stay
-unavailable in the panel while that sign-in is open; the canonical policy and the
-drain remain the authority.
+**Following an attempt.** While the attempt is `starting` or `waiting`, a client may
+send one status call about every two seconds (at most 315 in 630 seconds), never
+overlapping a code, cancel or another check. It keeps the same read-only call going,
+no more than 45 seconds apart, while the person is in the provider's own tab: an idle
+conversation drains and cancels the attempt. It stops at a terminal state, an error or
+an expiry, and never begins again by itself. Only the person's own try again, offered
+while the latest answer carries `retryable`, mints a new attempt ID.
+
+A `waiting` reply that carries the link also carries `expires_at`: in whole host-clock
+seconds, the last moment the host accepts a code, 20 seconds before the earlier of the
+attempt's timeout and the setup approval's expiry. A later code is refused
+(`signin_code_unavailable`), so a code is never cut off mid-exchange by the timeout. An
+attempt with no code taken by that moment ends there as `needs_attention`/`timeout`. A
+begin is refused (`signin_approval_ending`) before anything is staged when the approval
+has less than 50 seconds left (the 20-second margin plus a 30-second code window), and
+`retryable` is reported only under the same check, so an offered try again is never one
+that begin would refuse.
+
+A client saves the ID a try again replaces beside the new one before it sends the begin.
+After a lost answer, a context that still names the replaced attempt shows only that the
+new ID is not admitted yet: its begin can still commit. The client keeps both until an
+answer names the new one, and refuses a third. The link and code are cleared when the
+attempt is lost. Preview and Launch stay blocked while a sign-in is open; the canonical
+policy and the drain remain the authority.
 
 **Afterwards.** Once the process has exited, `setup-signin-status` on
 `owner-api-v1` with the original generation and attempt ID reads the retained
@@ -315,7 +303,8 @@ in this order and each only if an earlier run has not: `prepare_directories`,
 `initialize_owner`, `pair_owner`, `initialize_link_storage` (one card for both
 storages a workspace link needs) and `bind_workspace`. Then it drains its own
 listener and asks `start_workspace`, which dispatches the start with no team.
-It never asks a Claude card or a team card. Its state frames are the existing
+With no intent it never asks a Claude, team, answer or project card, and the
+link, team, answer and project intents are refused `not_here` over SSH. Its state frames are the existing
 `pairing_ready` and `workspace_ready`, then one `type: "result"` frame:
 
 | Result | Fields beyond the common four | Meaning |
@@ -356,10 +345,10 @@ today: the receipt's shape, the binding, the system Python and the installed
 source exactly at the requested revision. `setup`, `status` and `api` keep
 their request keys and their own admission; one more key refuses them.
 
-**Intent-first.** A team or answer run may be the first guide a page sends to
-a started computer, with no status read and no plain computer run before it.
+**Intent-first.** A team, answer or project run may be the first guide a page
+sends to a started computer, with no status read and no plain computer run before it.
 Its admission line and `start` frame carry `binding_sha256: null` and
-`update_record: null`, together with `start_team` or `answer`; a null binding
+`update_record: null`, together with `start_team`, `answer` or `project`; a null binding
 with the link intent, with no intent, with a named record or in any other mode
 is `invalid_request`. `expected_uid` and `source_revision` stay required: the
 page takes the account id from its read-only check and the revision from its
@@ -486,7 +475,7 @@ client reads: `request_id`, `kind` (`update`, `start`, `first_team` or
 
 | Field | Values | Read from the record |
 |---|---|---|
-| `stage` | an updater stage (`authorize`, `retire-render`, `render`, `prepare`, `conversion-check`, `quiesce`, `quiet`, `publish`, `restore`), `other`, or `null` | `stage_error.stage`; `null` when there is no stage error |
+| `stage` | an updater stage (`authorize`, `retire-render`, `render`, `connectors`, `prepare`, `conversion-check`, `quiesce`, `quiet`, `publish`, `restore`), `other`, or `null` | `stage_error.stage`; `null` when there is no stage error |
 | `units` | `{"done": n, "total": n}` or `null` | `consumers`: during `quiesce` the units whose `stop` is done, during `restore` those whose `restore` is done; a unit with a `restore_error` is not done. `null` in any other phase or with no units |
 | `runner` | `none`, `pending`, `entered` or `finished` | `job_dispatch.state` |
 | `pending_seconds`, `entered_seconds` | whole seconds, or `null` | the computer's clock less `job_clock.pending_at` / `job_clock.entered_at` |
@@ -515,6 +504,10 @@ included, `refused` when it was refused before entering). A process refused
 before it has shown it is the job, and a record with no dispatch, get no
 outcome; so `outcome` is `null` whenever there is no dispatch. The notice that
 the update did not finish is sent even when that save fails.
+The same write keeps why the run ended early, as `stage_error`, when no stage
+has: its `stage` is then the phase the job was in, so `git`, `environment`,
+`migrate` and `commit` read here as `other`. SIGTERM ends a run that way too,
+and only a hard stop leaves it with no outcome.
 
 The receipt is checked against its own
 revision, never against one a client sent; the installed revision is whatever
@@ -567,7 +560,7 @@ phase that writes additions must use that key, or an undispatched addition
 would read as an ordinary update and could be continued or applied. Its value
 is `{"manifests": {<absolute fleet.yaml path>: <sha256 of the approved bytes>}}`;
 the script reads only whether the key is present. An addition that stopped
-before it was finalized is never dispatched: until the next `update` (or team
+before its preparation finished is never dispatched: until the next `update` (or team
 start) clears it, `update-continue` refuses it like any undispatched team
 preparation.
 "Dispatched" means the record has `job_dispatch`.
@@ -609,10 +602,15 @@ source, `claudlobby/plane/native_versions.py`: the root card
 (`linux-system-v1.sh`, which seals the file as its own module), the ingress read
 above (`host-install-v1.sh`, which embeds the file byte for byte between fixed
 markers, written by `pack_linux_system.py` and held to the file by a test), and
-the installed workspace entry preflight. A release is admitted when the status
+the socket reader sealed beside it (`plane/workspace_entry_preflight.py`, which
+only the root script's retired publish phases and the canary below run). A release is admitted when the status
 `Version` is a well-formed official build stamp,
 `<major>.<minor>.<patch>-t<hash>-g<hash>` (lowercase hex, 9 to 40 digits each),
-at or above the minimum, `1.104.7`. Unstable-track builds (an odd minor) at or
+at or above the minimum, `1.104.7`. A stable build made from a release-branch
+commit that has no patch tag yet also carries one change count,
+`<major>.<minor>.<patch>-<count>-t<hash>-g<hash>`: 1 to 4 digits with no leading
+zero, never part of the release found or of the comparison with the minimum.
+Unstable-track builds (an odd minor) at or
 above the minimum are admitted on purpose, as official builds; the canary below
 qualifies stable releases only. The stamp is a compatibility gate, not proof
 of the daemon: the daemon's identity (a root peer, its `/proc` executable named
@@ -637,7 +635,7 @@ show is "update Tailscale" (`sudo tailscale update`), never a downgrade; for
 `unrecognized` it is "install Tailscale from tailscale.com's packages". A
 client must accept the two extra keys on this refusal only (the website's
 transport decoder needs that change in the same pin bump as this leaf). The ingress read answers
-`differs` and the preflight refuses `native_version_unqualified` (code only)
+`differs` and the sealed socket reader refuses `native_version_unqualified` (code only)
 for the same releases. After a Tailscale update to a release at or above the
 minimum, with `tailscaled` restarted from a new binary, the card's status still
 reports `context_continuity_observed` as true and the reconcile of an uncertain
@@ -649,8 +647,8 @@ digest still count.
 A weekly canary, `.github/workflows/tailscale-canary.yml`, installs the newest
 stable Tailscale with its own installer on a fresh Ubuntu 24.04 runner and runs
 `harness/tailscale-canary.py` against the real daemon, as root through the
-sealed card's own LocalAPI door and as an ordinary account through the installed
-preflight: the release is admitted, `status` keeps its `BackendState` and `TUN`,
+sealed card's own LocalAPI door and as an ordinary account through the sealed
+socket reader: the release is admitted, `status` keeps its `BackendState` and `TUN`,
 `profiles/current` is an object, and `serve-config` answers with an ETag and a
 config the reader's schema accepts. The runner is not signed in, so what needs a
 signed-in node (`Running`, `Self`, `CertDomains`, `CapMap`, a serve-config POST)
@@ -680,8 +678,7 @@ A saved reference may carry a `transport` field.
 | anything else | Refused |
 
 The `endpoint_origin` stays the logical authority key in both cases. For an SSH
-computer it is not a claim that HTTPS is reachable. The Plane UI carries an SSH
-reference only through the browser owner transport: without it the workspace
-document is refused, and no native fetch to the origin is ever made. A reference
+computer it is not a claim that HTTPS is reachable. A client reaches an SSH
+reference only through this carrier and never fetches its origin. A reference
 that gains or loses its transport is not the same reference. Passwords, handles
 and bearer tokens are never part of a saved reference.

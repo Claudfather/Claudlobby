@@ -50,7 +50,7 @@ def _key_lines(result) -> list[str]:
              f"request(s) in {found.seconds:.1f} s."]
     for group in result.report.groups:
         result_word = "not checked" if group.state == "unchecked" else group.result
-        lines.append(f"  {result_word:<16} {group.label} ({group.where}): {group.detail} "
+        lines.append(f"  {result_word:<16} {group.named}: {group.detail} "
                      f"[{', '.join(group.bots)}]")
     if result.report.unrecorded is not None:
         lines.append(f"{result.fleet}: {result.report.unrecorded}.")
@@ -61,7 +61,7 @@ def _key_lines(result) -> list[str]:
         lines.append(f"{result.fleet}: the record of key problems could not be used "
                      f"({result.report.record_unusable}); the message listing the failing keys: {delivery}.")
     for notice in result.report.notices:
-        lines.append(f"{result.fleet}: {notice.event}: {notice.group.label} ({notice.group.where})")
+        lines.append(f"{result.fleet}: {notice.event}: {notice.group.named}")
     return lines
 
 

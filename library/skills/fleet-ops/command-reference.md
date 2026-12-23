@@ -50,6 +50,9 @@ process by name. Use `claudlobby --json bot logs BOT` or the manager's
 `claudlobby --json fleet utilization` reports busy share and observed seconds from
 Plane heartbeat samples alongside canonical task assignments.
 
+`claudlobby --json fleet reconcile` reads declared, enrolled, and session state
+separately without repairing it.
+
 ## Usage reads
 
 When token counts are needed, run `claudlobby --json bot usage BOT --since 24h`,
@@ -67,18 +70,105 @@ claudlobby --json bot restart WORKER
 claudlobby --json bot restart WORKER --fresh
 claudlobby --json bot stop WORKER
 claudlobby --json bot stop WORKER --reason "parked until the review lands"
+claudlobby --json bot stop WORKER --now
+claudlobby --json bot stop WORKER --now --reason "parked until the review lands"
+claudlobby --json bot stop WORKER --cancel
 ```
 
 `start` is idempotent when the selected bot's session is already ready; use
 `restart` for an intentional bounce: it waits for an idle prompt, continues the
 same conversation and ends with a fresh bridge/session readiness check.
-`stop` de-enrolls supervision and stops the session, so keepalive cannot revive
-it; a later `start` is explicit re-enrollment.
+`stop` lets the bot finish its step, then de-enrolls supervision and stops the
+session, so keepalive cannot revive it; a later `start` is explicit
+re-enrollment. A bot with nothing running stops in the same call. Read
+`data.state`: `stopped` is down, and `stopping` is **not down yet**.
+`data.waits_for` says what it waits for, and it stops within about a minute of
+that ending. There is no time limit. Do not repeat the command: `bot status
+WORKER` shows the wait. Until it is down, new messages to it are refused and
+nothing restarts it.
+
+`--now` stops the bot at once, even in the middle of a step, also while a plain
+stop is waiting. Use it when the bot must be down before your next command, and
+go on only when `data.state` is `stopped`: while another command or an update
+runs it is refused as a `conflict`, and the stop comes right after that.
+`--cancel` takes back a stop that is still waiting, and so does `start`. A stop
+that a person asked for is theirs: none of the three changes it, and `--now` is
+then refused as a `conflict` that says so. Type both flags after the bot's name,
+as above: the manager's permissions do not cover them in front of the name.
+
+`stop` also records the stop, with an optional `--reason`, so fleet-pulse raises
+no alert for the bot and shows it as stopped; `start` removes that record.
+Read `data.recording`: `degraded` means the record or its plane row did not
+land, and running the same stop again records it. A start that returns
+`data.stop_record_kept: true` could not remove that record: until it is
+removed, a loss of the bot's unit reads as a deliberate stop.
 
 For a slow bridge, `bot restart WORKER --ceiling SECONDS` overrides the
 per-bot readiness budget with a positive number.
 
+Use `claudlobby bot start --help`, `claudlobby bot stop --help`, or
+`claudlobby bot restart --help` for the exact syntax. A manager can request a
+worker's handoff without stopping it with
+`claudlobby --json bot handoff WORKER`. Only `data.handoff=saved` confirms a
+fresh handoff file; `skipped` and an unavailable result do not. The request
+waits 30 s and a handoff often takes minutes: after `unknown` with reason
+`timeout`, `claudlobby --json bot handoff WORKER --check` sends nothing and
+reads the handoff file against the request, as `saved` (written since),
+`pending` (not yet) or `unknown`. Do not request another handoff while it reads
+`pending`. The request does not commit a Plane record.
+
+Use `claudlobby --json bot interrupt WORKER` to submit one Ctrl-C to a
+worker's selected private session, or `claudlobby --json bot compact WORKER`
+to submit `/compact`. A successful result means only that the control was
+submitted; inspect the session before claiming interruption or compaction.
+An unknown result may have reached the pane, so do not automatically retry.
+
+Permanent removal is not available: `bot remove` refuses, because the Git
+updater does not yet support roster changes. Keep the bot's declaration and
+state as they are. To take a bot out of service, use `bot stop` with a
+`--reason`: it keeps the bot declared and can be reversed with `bot start`.
+
+## Fleet sweeps and alerts
+
+The manager can operate its workers serially with one standalone call:
+`claudlobby --json fleet start --workers`,
+`claudlobby --json fleet stop --workers` (or
+`claudlobby --json fleet stop --workers --now`, with `--now` last; a plain
+fleet stop also stops every bot at once), or
+`claudlobby --json fleet restart --workers`. A generated manager must keep
+`--workers` so the sweep cannot stop its own caller midway; whole-fleet sweeps
+belong to an operator outside the fleet. A partial sweep reports completed bots
+and the failed bot; inspect those outcomes before retrying.
+
+The manager can run `claudlobby --json fleet reload` to refresh the selected
+plugins and mark running bots for reload when idle. Read `plugins_refreshed`
+and `bots_marked` in the result. This command does not compose configuration
+or change enrollment; authored configuration changes need the operator's
+`host update apply FULL_COMMIT`.
+
+The manager can run `claudlobby --json fleet pulse` for a fleet health sweep.
+`data.tick == "completed"` means the sweep finished; inspect its summary for bot health.
+Read recorded pulse events with
+`claudlobby --json event list --since 24h --source pulse`. Read
+`data.items`, `data.coverage`, and `data.next_cursor`; use `event show EVENT_ID`
+for one complete recorded event.
+
+The selected manager may send a fleet alert or notice with
+`claudlobby --json fleet notify --level alert --event EVENT --message TEXT`.
+The configured manager pane and Telegram alert channel are attempted
+independently. Inspect `recording`, `manager.status`, and `telegram.status`:
+submission or carrier acceptance does not prove a person read it. A recording
+outage returns `recording_degraded` after the bounded channel attempts; inspect
+the results and do not automatically resend. Ordinary messages use `message
+send` and never imply a fleet alert.
+
 ## Workstreams
+
+The current manager can use
+`workstream open/progress/renew/block/unblock/close/prune` with a retained
+`--request-id UUID` for each mutation. `renew` extends the lease without
+crediting progress. Inspect `workstream show ID` and the brief's blocked waits
+after an uncertain recording; replaying a UUID never sends a notification.
 
 Flags of the `workstream` verbs:
 `block ID --on
@@ -120,6 +210,21 @@ A workstream whose last open task moves out reads closed: `done` if a task it
 still holds completed, else `abandoned`. Nothing can join it after that, the
 moved task included, so moving the task back cannot undo a mistaken move.
 
+The manager can inspect `task withdraw --help` and `task reassign --help` for
+reasoned changes. When open work waits on something outside its worker, the
+manager moves its deadline on the same assignment, recording only:
+`claudlobby --json assignment reschedule ASSIGNMENT_ID --expected-by RFC3339|none --reason TEXT --request-id UUID`.
+
+The manager records a request for human guidance, including before assignment,
+with `task escalate TASK_ID --question "The decision needed" --request-id UUID`.
+Escalation leaves the task open; recording it does not prove a human was
+notified. The manager records a nudge on an open task, such as one an operator
+asks for, with
+`claudlobby --json task nudge TASK_ID --reason "Why this needs attention" --request-id UUID`;
+`--by ACTOR` records whose request it was. The task fact and manager request
+commit before notification. Inspect the notification outcome; replaying the same
+request does not resend an uncertain message.
+
 ```bash
 claudlobby --json task assign TASK_ID --bot WORKER --request-id ASSIGN_UUID
 claudlobby --json assignment show ASSIGNMENT_ID
@@ -134,6 +239,17 @@ claudlobby --json assignment progress ASSIGNMENT_ID --summary "Started the revie
 claudlobby --json assignment complete ASSIGNMENT_ID --summary "Reviewed the change" --request-id COMPLETE_UUID
 claudlobby --json assignment show ASSIGNMENT_ID
 ```
+
+For each handoff, the manager runs `task reassign TASK_ID --bot BOT --reason
+TEXT --request-id UUID` and retains the returned successor assignment ID. Send
+instructions for that exact assignment with `claudlobby --json assignment deliver
+ASSIGNMENT_ID --text 'Instructions for this assignment' --request-id UUID` before
+the worker accepts it. Reassignment preserves the task and workstream; it does
+not itself deliver instructions. The manager's own final assignment needs no
+delivery to another bot. If review requests changes, reassign the still-open
+task to the engineer instead of admitting a duplicate. A completed task cannot
+be reassigned; when all tasks in a workstream have ended, it refuses new tasks
+joining it.
 
 ## Deadline watch
 

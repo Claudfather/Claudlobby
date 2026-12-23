@@ -4,59 +4,35 @@ from collections import namedtuple
 from datetime import datetime, timezone
 import hashlib
 import json
-import time
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
 
 from claudlobby import message_operations
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane.emit_api import emit_batch
-from claudlobby.plane.owner_browser import create_owner_browser_app
 from claudlobby.plane.owner_task_action_protocol import runtime_fields
-from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
-from claudlobby.plane.workspace_assertion import WorkspaceAttestation
-from claudlobby.plane.session_assertion import SessionAttestation
 from tests.deadline_clock import bounded, move_clock, status
 from tests.test_plane_owner_feedback import gateway  # noqa: F401
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_task_read_cli import active  # noqa: F401
-from tests.test_plane_owner_workspace import OWNER, ISSUER, ORIGIN
-from tests.test_plane_two_fleets import _Sampler
-
-HOST="https://host.example.test"
-PREFIX="/api/owner/connected/actions/"
-
-
-@pytest.fixture
-def connected_actions(gateway):
-    adapter, _, ctx, options, _ = gateway
-    return connected_gateway(adapter, ctx, options)
+from tests.connected_session import ACTIONS as PREFIX, HOST, ORIGIN, OWNER, owner_service
 
 
 ConnectedGateway = namedtuple(
     "ConnectedGateway", "app client adapter ctx options access owner binding token principal")
 
 
-def connected_gateway(adapter, ctx, options=None):
-    access = adapter.access
-    old = access.current_grant()
-    if old:
-        access.revoke_owner(expected_revision=old.revision)
-    pair=access.begin_pairing(OWNER);owner=access.confirm_pairing(pair.token,expected_principal=OWNER)
-    ws=access.workspace();ws.initialize(expected_owner=owner)
-    c=ws.begin(OWNER,issuer=ISSUER,operational_origin=ORIGIN);now=int(time.time())
-    a=WorkspaceAttestation(ISSUER,str(uuid4()),str(uuid4()),owner.host_uid,c.nonce,ORIGIN,now,now+120,str(uuid4()))
-    binding=ws.confirm(expected_proposal=ws.stage(a,OWNER))
-    store=access.connected();store.initialize(expected_owner=owner);c=store.begin(OWNER)
-    token=store.issue(SessionAttestation(c.expected,now,now+120,str(uuid4())),OWNER).token
-    principal=[OWNER]
-    async def verify(scope):return principal[0]
-    app=create_owner_browser_app(adapter.root,verify_principal=verify,expected_origin=HOST,
-        sampler=_Sampler([]),package=adapter.package,workspace_bootstrap=WorkspaceBootstrapConfig(ISSUER,ORIGIN))
-    client=TestClient(app,base_url=HOST)
-    return ConnectedGateway(app,client,adapter,ctx,options,access,owner,binding,token,principal)
+@pytest.fixture
+def connected_actions(gateway):
+    adapter, reader, ctx, options, _ = gateway
+    access = adapter.access.access
+    _, binding = access.workspace().status()
+    # Nothing is granted to begin with: each test allows what it needs.
+    access.revoke_feedback(expected_owner=binding.owner, fleet_uid=ctx.fleet_uid)
+    app, client, principal = owner_service(adapter.root, adapter.package, reader)
+    client.headers.clear()  # `post` and each request name every header
+    return ConnectedGateway(app, client, adapter, ctx, options, access, binding.owner, binding, reader.token, principal)
 
 
 def post(fixture, operation, payload, **extra):
@@ -189,28 +165,6 @@ def test_website_roads_carry_no_permission_actions_even_with_a_grant(connected_a
     assert ssh(fixture, monkeypatch, "context", {"room": "example"}).status_code == 200
 
 
-def test_recompose_reports_approval_change_at_guarded_reservation(connected_actions, monkeypatch):
-    from claudlobby import mission_edit
-
-    _, _, adapter, _, _, access, *_ = connected_actions
-    authorities = iter(("old-approval", "new-approval"))
-    review = "a" * 64
-    preview = {"review": review, "changed": True}
-    intent = {"snapshot": "original", "source": mission_edit._digest(b"declaration")}
-    monkeypatch.setattr(mission_edit, "_review", lambda *args: (preview, intent))
-    monkeypatch.setattr(mission_edit, "_review_inputs",
-                        lambda *args: ({"fingerprint": "original"}, None, b"declaration"))
-
-    def prepare(store, *, target, reserve_mission, mission_owner):
-        with reserve_mission():
-            pytest.fail("a changed approval must not reserve an update")
-
-    monkeypatch.setattr(mission_edit, "_prepare_update_locked", prepare)
-    with pytest.raises(mission_edit.MissionError, match="approval changed"):
-        mission_edit.recompose_mission(adapter.package, "example", "Review samples", str(uuid4()), review,
-                                       authorize=lambda: next(authorities), guard=access.mission_reservation)
-
-
 def test_connected_message_context_marks_the_lead_its_task_contexts_name(connected_actions):
     f=connected_actions;allow(f,"message");allow(f,"nudge")
     message,nudge=context(f,"message"),context(f,"nudge")
@@ -284,7 +238,6 @@ def test_exact_preflight_methods_and_strict_json(connected_actions):
     response=f[1].options(PREFIX+"send",headers=headers);assert response.status_code==204
     assert response.headers["access-control-allow-origin"]==ORIGIN
     assert f[1].get(PREFIX+"send",headers={"Origin":ORIGIN}).status_code==405
-    assert post(f,"context",{"room":"example"},Authorization="Bearer "+f[5].open_session(OWNER).token).status_code==403
     for raw in ['{"room":"example","room":"example"}', '{"room":NaN}', '[]', '{'+ ' '*33000 +'}']:
         r=f[1].post(PREFIX+"context",content=raw,headers={"Origin":ORIGIN,"Authorization":"Bearer "+f[8],"Content-Type":"application/json","X-Claudlobby-Owner":"1"})
         assert r.status_code==403

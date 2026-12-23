@@ -8,10 +8,11 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from claudlobby.plane.owner_access import AccessDenied, OwnerAccess, PrincipalRef
+from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess, PrincipalRef
 from claudlobby.plane.owner_browser import create_owner_browser_app
 from claudlobby.plane.owner_source import bind_source
 from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
+from tests.connected_session import answered_unread
 from tests.deadline_clock import bounded, move_clock, status
 from tests.test_plane_two_fleets import _Sampler, _seed
 from tests.test_plane_workspace_assertion import profile
@@ -100,9 +101,24 @@ def test_preflight_native_owner_required_and_no_mutation(http):
         assert conn.execute("SELECT count(*) FROM workspace_challenges").fetchone()[0] == 0
 
 
-def test_direct_lifecycle_not_widened_and_methods_preserved(http):
+@pytest.mark.parametrize("path", ["challenge", "stage"])
+@pytest.mark.parametrize("why,status", [("stranger", 403), ("revoked owner", 403), ("source unavailable", 503)])
+def test_a_refusal_comes_before_the_body_is_read(http, monkeypatch, path, why, status):
+    app, store, identity, _, _ = http
+    if why == "stranger":
+        identity[0] = PrincipalRef(OWNER.namespace, "1002")
+    elif why == "revoked owner":
+        store.revoke_owner(expected_revision=store.current_grant().revision)
+    else:
+        def unavailable():
+            raise AccessUnavailable()
+        monkeypatch.setattr(app.workspace_bootstrap, "_setup_source", unavailable)
+    assert answered_unread(app, "/api/owner/workspace/" + path, [(b"host", b"host.example.test"),
+        (b"origin", PLANE.encode()), (b"content-type", b"application/json"), (b"x-claudlobby-owner", b"1")]) == status
+
+
+def test_methods_preserved(http):
     with TestClient(http[0], base_url=HOST) as client:
-        assert client.post("/api/owner/login", json={}, headers={"Origin": PLANE}).status_code == 403
         response = client.get("/api/owner/workspace/challenge", headers={"Origin": PLANE})
         assert response.status_code == 405 and response.headers["allow"] == "POST, OPTIONS"
 
@@ -221,13 +237,14 @@ def test_preflight_requires_active_current_owner(http, state):
         assert response.status_code == 403 and response.json() == {"state": "denied"}
 
 
-def test_challenge_capacity_is_unavailable_not_policy_denial(http):
+def test_a_challenge_is_answered_however_many_wait(http):
     from claudlobby.plane.owner_workspace import MAX_PENDING
     for _ in range(MAX_PENDING):
         http[1].workspace().begin(OWNER, issuer=ISSUER, operational_origin=PLANE)
     with TestClient(http[0], base_url=HOST) as client:
-        result = post(client, "challenge")
-        assert result.status_code == 503 and result.json() == {"state": "unavailable"}
+        c = post(client, "challenge")
+        assert c.status_code == 202
+        assert post(client, "stage", {"nonce": c.json()["nonce"], "assertion": token(http, c.json())}).status_code == 202
 
 
 async def _raw_challenge(consumer, responses):
@@ -472,8 +489,6 @@ def test_fresh_owner_workspace_pairing_uses_no_recorder_or_read_session(tmp_path
         assert response.status_code == 202
         proposal = store.workspace().inspect(challenge.json()["nonce"])
         store.workspace().confirm(expected_proposal=proposal)
-        assert client.post("/api/owner/login", json={}, headers={"Origin": HOST,
-            "X-Claudlobby-Owner": "1", "Sec-Fetch-Site": "same-origin"}).status_code == 503
         assert client.get("/api/overview").status_code == 403
         connected = client.post("/api/owner/connected/challenge", json={}, headers={
             "Origin": PLANE, "X-Claudlobby-Owner": "1", "Sec-Fetch-Site": "cross-site"})

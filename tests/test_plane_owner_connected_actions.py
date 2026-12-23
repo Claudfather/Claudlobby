@@ -1,11 +1,12 @@
 """Fixed carrier/grant conjunction over synthetic local workspace evidence."""
+from dataclasses import asdict
 import sqlite3
 
 import pytest
 
 from claudlobby.plane.owner_access import AccessDenied, VerifiedReader
-from claudlobby.plane.owner_action_authorization import ConnectedActionAuthorization, action_authorization, scope_binding, scope_inputs
-from tests.test_plane_owner_connected import connected, evidence  # noqa: F401
+from claudlobby.plane.owner_action_authorization import ConnectedActionAuthorization, action_authorization
+from tests.test_plane_owner_connected import admit, connected, evidence  # noqa: F401
 from tests.test_plane_owner_workspace import local, OWNER, ORIGIN, ISSUER  # noqa: F401
 
 FLEET = "fleet_" + "a" * 32
@@ -51,15 +52,14 @@ def test_carrier_purpose_and_full_binding_scope_are_pinned(connected):
     token=store.issue(evidence(store,clock),OWNER).token
     policy=ConnectedActionAuthorization(access,ISSUER,ORIGIN)
     reader=VerifiedReader(OWNER,token)
-    direct=access.open_session(OWNER)
-    with pytest.raises(AccessDenied):policy.authorize_read(direct.token,OWNER,host_uid=binding.owner.host_uid)
-    with pytest.raises(AccessDenied):access.authorize_read(token,OWNER,host_uid=binding.owner.host_uid)
-    first=scope_inputs(["example"],scope_binding(policy,reader,binding.owner.host_uid))
-    renewed=store.renew(token,OWNER,host_uid=binding.owner.host_uid,operational_origin=ORIGIN)
-    assert scope_inputs(["example"],scope_binding(policy,VerifiedReader(OWNER,renewed.token),binding.owner.host_uid))==first
-    assert scope_inputs(["example"],scope_binding(access,reader,binding.owner.host_uid))==["example"]
-    with pytest.raises(ValueError):action_authorization(access.root,lambda:True)
-    with pytest.raises(ValueError):action_authorization(access.root.parent,policy)
+    host=binding.owner.host_uid
+    first=policy.scope_binding(reader,host)
+    assert first=={"carrier":"connected","binding":asdict(binding)}
+    renewed=store.renew(token,OWNER,host_uid=host,operational_origin=ORIGIN)
+    assert policy.scope_binding(VerifiedReader(OWNER,renewed.token),host)==first
+    # Only this authority over this same root: never the owner store itself, or a stand-in.
+    for wrong_root,authority in ((access.root,None),(access.root,access),(access.root,lambda:True),(access.root.parent,policy)):
+        with pytest.raises(ValueError):action_authorization(wrong_root,authority)
     for wrong in [ConnectedActionAuthorization(access,"https://wrong.example.test",ORIGIN),ConnectedActionAuthorization(access,ISSUER,"https://wrong.example.test")]:
         with pytest.raises(AccessDenied):wrong.authorize_read(renewed.token,OWNER,host_uid=binding.owner.host_uid)
     workspace.revoke(expected_binding=binding,expected_owner=binding.owner)
@@ -69,14 +69,13 @@ def test_carrier_purpose_and_full_binding_scope_are_pinned(connected):
 def test_connected_permission_authority_is_explicit_and_generation_bound(connected):
     store, access, _, binding, clock = connected
     token = store.issue(evidence(store, clock), OWNER).token
-    policy = ConnectedActionAuthorization(access, ISSUER, ORIGIN)
-    target = dict(host_uid=binding.owner.host_uid, fleet_uid=FLEET)
+    target = dict(host_uid=binding.owner.host_uid, fleet_uid=FLEET, operational_origin=ORIGIN)
     with pytest.raises(AccessDenied, match='permissions_not_allowed'):
-        policy.authorize_permission(token, OWNER, **target)
+        store.authorize_action('permission', token, OWNER, **target)
     grant = access.allow_permissions(expected_owner=binding.owner, fleet_uid=FLEET,
         actor_uid=ACTOR, actor_alias='human:operator')
-    assert policy.authorize_permission(token, OWNER, **target) == grant
+    assert store.authorize_action('permission', token, OWNER, **target)[1] == grant
     access.revoke_permissions(expected_owner=binding.owner, fleet_uid=FLEET, expected_grant=grant)
     with pytest.raises(AccessDenied, match='permissions_not_allowed'):
-        policy.authorize_permission(token, OWNER, **target)
-    assert policy.authorize_read(token, OWNER, host_uid=binding.owner.host_uid) == binding.owner
+        store.authorize_action('permission', token, OWNER, **target)
+    assert admit(store, token, binding).owner == binding.owner

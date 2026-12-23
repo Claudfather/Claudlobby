@@ -1,0 +1,764 @@
+{
+  "door": "GET /api/owner/connected/read/channel?fleet=NAME&limit=1..500",
+  "about": "A team's conversation in threads, newest thread first; inside a thread the oldest message is first. 120 messages unless `limit` says otherwise; a number out of range becomes the nearest one allowed. `checkins` holds the last 10.",
+  "command_line": "`claudlobby message list --since TIME`, `claudlobby message show ID`, `claudlobby checkin list` for `checkins`.",
+  "guesses": {
+    "answer.data.threads[].messages[].delivery": "Compares what the bot's terminal received with what was sent. `unconfirmed` means no proof came back, not that it was lost.",
+    "answer.data.threads[].messages[].delivery_state": "`delivery` in words. Compares what the bot's terminal received with what was sent. `unconfirmed` means no proof came back, not that it was lost.",
+    "answer.data.threads[].messages[].body_words": "`body` with the wrapping the bots add taken off, or a report's own sentence. Show this one: a report's `body` is raw JSON.",
+    "answer.data.threads[].delivered": "Only that a send was recorded. It is true for messages that arrived cut short or changed; read each message's `delivery`.",
+    "answer.data.threads[].work_item_id": "A reply is put with its task by following what it replies to, up to 32 steps back and 1,000 messages in all."
+  },
+  "cases": {
+    "no-team-yet": {
+      "about": "A new computer: nothing has been set up or recorded yet. There is no `lineage` key when there are no messages.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/channel",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": null,
+          "last_ingest_at": null
+        },
+        "data": {
+          "threads": [],
+          "checkins": [],
+          "checkins_state": "ok",
+          "checkins_limit": 10,
+          "checkins_truncated": false
+        }
+      }
+    },
+    "a-team-with-no-work-yet": {
+      "about": "A team that is set up and has done nothing yet.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/channel?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 7,
+          "last_ingest_at": "2027-01-15T07:55:00.123456+00:00"
+        },
+        "data": {
+          "threads": [],
+          "checkins": [],
+          "checkins_state": "ok",
+          "checkins_limit": 10,
+          "checkins_truncated": false
+        }
+      }
+    },
+    "a-team-at-work": {
+      "about": "The web-app team on an ordinary morning. The same records are behind every read's case of this name. From the top: a message nothing has confirmed yet, one that arrived changed, one that arrived cut short, then the tasks' own threads (one ends in a failed task) and the person's first request with the lead's answer.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/channel?fleet=web-app",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "threads": [
+            {
+              "key": "chain:msg_00000000000000000000000000000010",
+              "work_item_id": null,
+              "messages": [
+                {
+                  "ingest_seq": 65,
+                  "msg_id": "msg_00000000000000000000000000000010",
+                  "occurred_at": "2027-01-15T07:58:00+00:00",
+                  "sender_alias": "human:sam",
+                  "recipient_alias": "bot:web-app/lead",
+                  "message_class": "chat",
+                  "command_type": null,
+                  "privacy": "full",
+                  "body": "How far along is the contact form?",
+                  "body_bytes": 34,
+                  "truncated": 0,
+                  "work_item_id": null,
+                  "assignment_id": null,
+                  "reply_to_msg_id": null,
+                  "emitter": "sample",
+                  "recipient_fleet": "web-app",
+                  "sender_fleet": null,
+                  "cross_fleet": false,
+                  "sender_short": "sam",
+                  "recipient_short": "lead",
+                  "body_words": "How far along is the contact form?",
+                  "tx": [
+                    {
+                      "msg_id": "msg_00000000000000000000000000000010",
+                      "event": "pane_submitted",
+                      "carrier": "tmux",
+                      "attempt_no": 1,
+                      "occurred_at": "2027-01-15T07:58:00+00:00",
+                      "ingest_seq": 66,
+                      "activated": true
+                    }
+                  ],
+                  "delivery": "unconfirmed",
+                  "delivery_state": "sent, not yet confirmed"
+                }
+              ],
+              "title": null,
+              "repo": null,
+              "task_link": null,
+              "task_events": [],
+              "terminal": null,
+              "delivered": true,
+              "cross_fleet": false,
+              "latest_seq": 65
+            },
+            {
+              "key": "chain:msg_00000000000000000000000000000011",
+              "work_item_id": null,
+              "messages": [
+                {
+                  "ingest_seq": 62,
+                  "msg_id": "msg_00000000000000000000000000000011",
+                  "occurred_at": "2027-01-15T07:52:00+00:00",
+                  "sender_alias": "human:sam",
+                  "recipient_alias": "bot:web-app/engineer",
+                  "message_class": "chat",
+                  "command_type": null,
+                  "privacy": "full",
+                  "body": "Call it Opening times.",
+                  "body_bytes": 22,
+                  "truncated": 0,
+                  "work_item_id": null,
+                  "assignment_id": null,
+                  "reply_to_msg_id": null,
+                  "emitter": "sample",
+                  "recipient_fleet": "web-app",
+                  "sender_fleet": null,
+                  "cross_fleet": false,
+                  "sender_short": "sam",
+                  "recipient_short": "engineer",
+                  "body_words": "Call it Opening times.",
+                  "tx": [
+                    {
+                      "msg_id": "msg_00000000000000000000000000000011",
+                      "event": "pane_submitted",
+                      "carrier": "tmux",
+                      "attempt_no": 1,
+                      "occurred_at": "2027-01-15T07:52:00+00:00",
+                      "ingest_seq": 63,
+                      "activated": true
+                    }
+                  ],
+                  "delivery": "altered",
+                  "delivery_state": "ARRIVED ALTERED"
+                }
+              ],
+              "title": null,
+              "repo": null,
+              "task_link": null,
+              "task_events": [],
+              "terminal": null,
+              "delivered": true,
+              "cross_fleet": false,
+              "latest_seq": 62
+            },
+            {
+              "key": "chain:msg_00000000000000000000000000000012",
+              "work_item_id": null,
+              "messages": [
+                {
+                  "ingest_seq": 59,
+                  "msg_id": "msg_00000000000000000000000000000012",
+                  "occurred_at": "2027-01-15T07:50:00+00:00",
+                  "sender_alias": "human:sam",
+                  "recipient_alias": "bot:web-app/engineer",
+                  "message_class": "chat",
+                  "command_type": null,
+                  "privacy": "full",
+                  "body": "Use the darker blue for the buttons, and keep the logo on the left side of the page.",
+                  "body_bytes": 84,
+                  "truncated": 0,
+                  "work_item_id": null,
+                  "assignment_id": null,
+                  "reply_to_msg_id": null,
+                  "emitter": "sample",
+                  "recipient_fleet": "web-app",
+                  "sender_fleet": null,
+                  "cross_fleet": false,
+                  "sender_short": "sam",
+                  "recipient_short": "engineer",
+                  "body_words": "Use the darker blue for the buttons, and keep the logo on the left side of the page.",
+                  "tx": [
+                    {
+                      "msg_id": "msg_00000000000000000000000000000012",
+                      "event": "pane_submitted",
+                      "carrier": "tmux",
+                      "attempt_no": 1,
+                      "occurred_at": "2027-01-15T07:50:00+00:00",
+                      "ingest_seq": 60,
+                      "activated": true
+                    }
+                  ],
+                  "delivery": "truncated",
+                  "delivery_state": "ARRIVED SHORT by 44 bytes"
+                }
+              ],
+              "title": null,
+              "repo": null,
+              "task_link": null,
+              "task_events": [],
+              "terminal": null,
+              "delivered": true,
+              "cross_fleet": false,
+              "latest_seq": 59
+            },
+            {
+              "key": "wi_00000000000000000000000000000013",
+              "work_item_id": "wi_00000000000000000000000000000013",
+              "messages": [
+                {
+                  "ingest_seq": 54,
+                  "msg_id": "msg_00000000000000000000000000000015",
+                  "occurred_at": "2027-01-15T07:00:00.123456+00:00",
+                  "sender_alias": "bot:web-app/engineer",
+                  "recipient_alias": "bot:web-app/lead",
+                  "message_class": "report",
+                  "command_type": null,
+                  "privacy": "full",
+                  "body": "{\"format\":\"claudlobby.report\",\"version\":1,\"status\":\"progress\",\"summary\":\"The form sends; checking the address is next.\",\"reason\":null,\"percent\":40,\"pr_url\":null,\"pr_role\":null,\"artifacts\":[],\"issues\":[],\"skill\":null}",
+                  "body_bytes": 216,
+                  "truncated": 0,
+                  "work_item_id": "wi_00000000000000000000000000000013",
+                  "assignment_id": "asg_00000000000000000000000000000014",
+                  "reply_to_msg_id": null,
+                  "emitter": "claudlobby.tasks.v1",
+                  "recipient_fleet": "web-app",
+                  "sender_fleet": "web-app",
+                  "cross_fleet": false,
+                  "sender_short": "engineer",
+                  "recipient_short": "lead",
+                  "body_words": "The form sends; checking the address is next.",
+                  "report": {
+                    "state": "captured",
+                    "status": "progress",
+                    "percent": 40,
+                    "pr_url": null,
+                    "pr_role": null,
+                    "artifacts": [],
+                    "issues": [],
+                    "skill": null
+                  },
+                  "tx": [],
+                  "delivery": null,
+                  "delivery_state": null
+                }
+              ],
+              "title": "Add the contact form",
+              "repo": null,
+              "task_link": {
+                "task_id": "wi_00000000000000000000000000000013",
+                "fleet": "web-app",
+                "fleet_uid": "fleet_00000000000000000000000000000006",
+                "host_uid": "host_00000000000000000000000000000016"
+              },
+              "task_events": [
+                {
+                  "work_item_id": "wi_00000000000000000000000000000013",
+                  "assignment_id": "asg_00000000000000000000000000000014",
+                  "event": "accepted",
+                  "occurred_at": "2027-01-15T03:01:00.123456+00:00",
+                  "ingest_seq": 45,
+                  "detail": "{\"workstream_id\": \"ws_00000000000000000000000000000013\"}"
+                },
+                {
+                  "work_item_id": "wi_00000000000000000000000000000013",
+                  "assignment_id": "asg_00000000000000000000000000000014",
+                  "event": "progress",
+                  "occurred_at": "2027-01-15T07:00:00.123456+00:00",
+                  "ingest_seq": 55,
+                  "detail": "{\"progress\": 40, \"summary\": \"The form sends; checking the address is next.\", \"link_source\": \"named\", \"workstream_id\": \"ws_00000000000000000000000000000013\"}"
+                }
+              ],
+              "terminal": null,
+              "delivered": false,
+              "cross_fleet": false,
+              "latest_seq": 55
+            },
+            {
+              "key": "wi_00000000000000000000000000000017",
+              "work_item_id": "wi_00000000000000000000000000000017",
+              "messages": [
+                {
+                  "ingest_seq": 39,
+                  "msg_id": "msg_00000000000000000000000000000019",
+                  "occurred_at": "2027-01-15T02:30:00.123456+00:00",
+                  "sender_alias": "bot:web-app/engineer",
+                  "recipient_alias": "bot:web-app/lead",
+                  "message_class": "report",
+                  "command_type": null,
+                  "privacy": "full",
+                  "body": "{\"format\":\"claudlobby.report\",\"version\":1,\"status\":\"blocked\",\"summary\":null,\"reason\":\"The card reader's test account is closed.\",\"percent\":null,\"pr_url\":null,\"pr_role\":null,\"artifacts\":[],\"issues\":[],\"skill\":null}",
+                  "body_bytes": 213,
+                  "truncated": 0,
+                  "work_item_id": "wi_00000000000000000000000000000017",
+                  "assignment_id": "asg_00000000000000000000000000000018",
+                  "reply_to_msg_id": null,
+                  "emitter": "claudlobby.tasks.v1",
+                  "recipient_fleet": "web-app",
+                  "sender_fleet": "web-app",
+                  "cross_fleet": false,
+                  "sender_short": "engineer",
+                  "recipient_short": "lead",
+                  "body_words": "The card reader's test account is closed.",
+                  "report": {
+                    "state": "captured",
+                    "status": "blocked",
+                    "percent": null,
+                    "pr_url": null,
+                    "pr_role": null,
+                    "artifacts": [],
+                    "issues": [],
+                    "skill": null
+                  },
+                  "tx": [],
+                  "delivery": null,
+                  "delivery_state": null
+                }
+              ],
+              "title": "Connect the card reader",
+              "repo": null,
+              "task_link": {
+                "task_id": "wi_00000000000000000000000000000017",
+                "fleet": "web-app",
+                "fleet_uid": "fleet_00000000000000000000000000000006",
+                "host_uid": "host_00000000000000000000000000000016"
+              },
+              "task_events": [
+                {
+                  "work_item_id": "wi_00000000000000000000000000000017",
+                  "assignment_id": "asg_00000000000000000000000000000018",
+                  "event": "accepted",
+                  "occurred_at": "2027-01-15T02:01:00.123456+00:00",
+                  "ingest_seq": 38,
+                  "detail": "{\"workstream_id\": \"ws_00000000000000000000000000000017\"}"
+                },
+                {
+                  "work_item_id": "wi_00000000000000000000000000000017",
+                  "assignment_id": "asg_00000000000000000000000000000018",
+                  "event": "blocked_waiting",
+                  "occurred_at": "2027-01-15T02:30:00.123456+00:00",
+                  "ingest_seq": 40,
+                  "detail": "{\"link_source\": \"named\", \"reason\": \"The card reader's test account is closed.\", \"workstream_id\": \"ws_00000000000000000000000000000017\"}"
+                }
+              ],
+              "terminal": null,
+              "delivered": false,
+              "cross_fleet": false,
+              "latest_seq": 40
+            },
+            {
+              "key": "wi_00000000000000000000000000000020",
+              "work_item_id": "wi_00000000000000000000000000000020",
+              "messages": [
+                {
+                  "ingest_seq": 30,
+                  "msg_id": "msg_00000000000000000000000000000022",
+                  "occurred_at": "2027-01-14T13:00:00.123456+00:00",
+                  "sender_alias": "bot:web-app/engineer",
+                  "recipient_alias": "bot:web-app/lead",
+                  "message_class": "report",
+                  "command_type": null,
+                  "privacy": "full",
+                  "body": "{\"format\":\"claudlobby.report\",\"version\":1,\"status\":\"failed\",\"summary\":null,\"reason\":\"The test address refused the upload: no permission.\",\"percent\":null,\"pr_url\":null,\"pr_role\":null,\"artifacts\":[],\"issues\":[],\"skill\":null}",
+                  "body_bytes": 222,
+                  "truncated": 0,
+                  "work_item_id": "wi_00000000000000000000000000000020",
+                  "assignment_id": "asg_00000000000000000000000000000021",
+                  "reply_to_msg_id": null,
+                  "emitter": "claudlobby.tasks.v1",
+                  "recipient_fleet": "web-app",
+                  "sender_fleet": "web-app",
+                  "cross_fleet": false,
+                  "sender_short": "engineer",
+                  "recipient_short": "lead",
+                  "body_words": "The test address refused the upload: no permission.",
+                  "report": {
+                    "state": "captured",
+                    "status": "failed",
+                    "percent": null,
+                    "pr_url": null,
+                    "pr_role": null,
+                    "artifacts": [],
+                    "issues": [],
+                    "skill": null
+                  },
+                  "tx": [],
+                  "delivery": null,
+                  "delivery_state": null
+                }
+              ],
+              "title": "Publish the site to the test address",
+              "repo": null,
+              "task_link": {
+                "task_id": "wi_00000000000000000000000000000020",
+                "fleet": "web-app",
+                "fleet_uid": "fleet_00000000000000000000000000000006",
+                "host_uid": "host_00000000000000000000000000000016"
+              },
+              "task_events": [
+                {
+                  "work_item_id": "wi_00000000000000000000000000000020",
+                  "assignment_id": "asg_00000000000000000000000000000021",
+                  "event": "failed",
+                  "occurred_at": "2027-01-14T13:00:00.123456+00:00",
+                  "ingest_seq": 31,
+                  "detail": "{\"link_source\": \"named\", \"reason\": \"The test address refused the upload: no permission.\", \"workstream_id\": \"ws_00000000000000000000000000000020\"}"
+                }
+              ],
+              "terminal": "failed",
+              "delivered": false,
+              "cross_fleet": false,
+              "latest_seq": 31
+            },
+            {
+              "key": "chain:msg_00000000000000000000000000000023",
+              "work_item_id": null,
+              "messages": [
+                {
+                  "ingest_seq": 10,
+                  "msg_id": "msg_00000000000000000000000000000023",
+                  "occurred_at": "2027-01-14T02:00:00+00:00",
+                  "sender_alias": "human:sam",
+                  "recipient_alias": "bot:web-app/lead",
+                  "message_class": "chat",
+                  "command_type": null,
+                  "privacy": "full",
+                  "body": "Build a small website for the shop.",
+                  "body_bytes": 35,
+                  "truncated": 0,
+                  "work_item_id": null,
+                  "assignment_id": null,
+                  "reply_to_msg_id": null,
+                  "emitter": "sample",
+                  "recipient_fleet": "web-app",
+                  "sender_fleet": null,
+                  "cross_fleet": false,
+                  "sender_short": "sam",
+                  "recipient_short": "lead",
+                  "body_words": "Build a small website for the shop.",
+                  "tx": [
+                    {
+                      "msg_id": "msg_00000000000000000000000000000023",
+                      "event": "pane_submitted",
+                      "carrier": "tmux",
+                      "attempt_no": 1,
+                      "occurred_at": "2027-01-14T02:00:00+00:00",
+                      "ingest_seq": 11,
+                      "activated": true
+                    }
+                  ],
+                  "delivery": "delivered",
+                  "delivery_state": "Delivered"
+                },
+                {
+                  "ingest_seq": 22,
+                  "msg_id": "msg_00000000000000000000000000000024",
+                  "occurred_at": "2027-01-14T05:00:00+00:00",
+                  "sender_alias": "bot:web-app/lead",
+                  "recipient_alias": "human:sam",
+                  "message_class": "chat",
+                  "command_type": null,
+                  "privacy": "full",
+                  "body": "The welcome page is ready.",
+                  "body_bytes": 26,
+                  "truncated": 0,
+                  "work_item_id": null,
+                  "assignment_id": null,
+                  "reply_to_msg_id": "msg_00000000000000000000000000000023",
+                  "emitter": "sample",
+                  "recipient_fleet": null,
+                  "sender_fleet": "web-app",
+                  "cross_fleet": false,
+                  "sender_short": "lead",
+                  "recipient_short": "sam",
+                  "body_words": "The welcome page is ready.",
+                  "tx": [],
+                  "delivery": null,
+                  "delivery_state": null
+                }
+              ],
+              "title": null,
+              "repo": null,
+              "task_link": null,
+              "task_events": [],
+              "terminal": null,
+              "delivered": true,
+              "cross_fleet": false,
+              "latest_seq": 22
+            },
+            {
+              "key": "wi_00000000000000000000000000000025",
+              "work_item_id": "wi_00000000000000000000000000000025",
+              "messages": [
+                {
+                  "ingest_seq": 16,
+                  "msg_id": "msg_00000000000000000000000000000026",
+                  "occurred_at": "2027-01-14T02:01:00+00:00",
+                  "sender_alias": "bot:web-app/lead",
+                  "recipient_alias": "bot:web-app/engineer",
+                  "message_class": "task_request",
+                  "command_type": null,
+                  "privacy": "full",
+                  "body": "Please write the welcome page.",
+                  "body_bytes": 30,
+                  "truncated": 0,
+                  "work_item_id": "wi_00000000000000000000000000000025",
+                  "assignment_id": null,
+                  "reply_to_msg_id": null,
+                  "emitter": "sample",
+                  "recipient_fleet": "web-app",
+                  "sender_fleet": "web-app",
+                  "cross_fleet": false,
+                  "sender_short": "lead",
+                  "recipient_short": "engineer",
+                  "body_words": "Please write the welcome page.",
+                  "tx": [
+                    {
+                      "msg_id": "msg_00000000000000000000000000000026",
+                      "event": "pane_submitted",
+                      "carrier": "tmux",
+                      "attempt_no": 1,
+                      "occurred_at": "2027-01-14T02:01:00+00:00",
+                      "ingest_seq": 17,
+                      "activated": true
+                    }
+                  ],
+                  "delivery": "delivered",
+                  "delivery_state": "Delivered"
+                },
+                {
+                  "ingest_seq": 20,
+                  "msg_id": "msg_00000000000000000000000000000028",
+                  "occurred_at": "2027-01-14T05:00:00.123456+00:00",
+                  "sender_alias": "bot:web-app/engineer",
+                  "recipient_alias": "bot:web-app/lead",
+                  "message_class": "report",
+                  "command_type": null,
+                  "privacy": "full",
+                  "body": "{\"format\":\"claudlobby.report\",\"version\":1,\"status\":\"completed\",\"summary\":\"The welcome page is written and its test passes.\",\"reason\":null,\"percent\":null,\"pr_url\":null,\"pr_role\":null,\"artifacts\":[],\"issues\":[],\"skill\":null}",
+                  "body_bytes": 222,
+                  "truncated": 0,
+                  "work_item_id": "wi_00000000000000000000000000000025",
+                  "assignment_id": "asg_00000000000000000000000000000027",
+                  "reply_to_msg_id": null,
+                  "emitter": "claudlobby.tasks.v1",
+                  "recipient_fleet": "web-app",
+                  "sender_fleet": "web-app",
+                  "cross_fleet": false,
+                  "sender_short": "engineer",
+                  "recipient_short": "lead",
+                  "body_words": "The welcome page is written and its test passes.",
+                  "report": {
+                    "state": "captured",
+                    "status": "completed",
+                    "percent": null,
+                    "pr_url": null,
+                    "pr_role": null,
+                    "artifacts": [],
+                    "issues": [],
+                    "skill": null
+                  },
+                  "tx": [],
+                  "delivery": null,
+                  "delivery_state": null
+                }
+              ],
+              "title": "Write the welcome page",
+              "repo": null,
+              "task_link": {
+                "task_id": "wi_00000000000000000000000000000025",
+                "fleet": "web-app",
+                "fleet_uid": "fleet_00000000000000000000000000000006",
+                "host_uid": "host_00000000000000000000000000000016"
+              },
+              "task_events": [
+                {
+                  "work_item_id": "wi_00000000000000000000000000000025",
+                  "assignment_id": "asg_00000000000000000000000000000027",
+                  "event": "accepted",
+                  "occurred_at": "2027-01-14T02:01:00.123456+00:00",
+                  "ingest_seq": 19,
+                  "detail": "{\"workstream_id\": \"ws_00000000000000000000000000000025\"}"
+                },
+                {
+                  "work_item_id": "wi_00000000000000000000000000000025",
+                  "assignment_id": "asg_00000000000000000000000000000027",
+                  "event": "completed",
+                  "occurred_at": "2027-01-14T05:00:00.123456+00:00",
+                  "ingest_seq": 21,
+                  "detail": "{\"summary\": \"The welcome page is written and its test passes.\", \"link_source\": \"named\", \"workstream_id\": \"ws_00000000000000000000000000000025\"}"
+                }
+              ],
+              "terminal": "completed",
+              "delivered": true,
+              "cross_fleet": false,
+              "latest_seq": 21
+            }
+          ],
+          "lineage": {
+            "max_hops": 32,
+            "max_ancestor_lookups": 1000,
+            "ancestor_lookups": 0,
+            "unresolved_threads": 0,
+            "reasons": {}
+          },
+          "checkins": [
+            {
+              "checkin_id": "ck_00000000000000000000000000000008",
+              "actor_uid": "actor_00000000000000000000000000000007",
+              "actor_alias": "bot:web-app/lead",
+              "actor_short": "lead",
+              "fleet": "web-app",
+              "occurred_at": "2027-01-15T07:30:00+00:00",
+              "ingest_seq": 56,
+              "action": "ask",
+              "reason": "Only you know the shop's hours.",
+              "rationale": "The opening hours page cannot be finished without an answer.",
+              "truncated": false
+            },
+            {
+              "checkin_id": "ck_00000000000000000000000000000009",
+              "actor_uid": "actor_00000000000000000000000000000007",
+              "actor_alias": "bot:web-app/lead",
+              "actor_short": "lead",
+              "fleet": "web-app",
+              "occurred_at": "2027-01-15T03:00:00+00:00",
+              "ingest_seq": 41,
+              "action": "nothing",
+              "reason": "Nothing needs you yet.",
+              "rationale": "Everything open has somebody on it.",
+              "truncated": false
+            }
+          ],
+          "checkins_state": "ok",
+          "checkins_limit": 10,
+          "checkins_truncated": false
+        }
+      }
+    },
+    "a-short-page": {
+      "about": "Asked for one message. There is no cursor: ask for a bigger `limit` to see further back.",
+      "world": "reads",
+      "request": "GET /api/owner/connected/read/channel?fleet=web-app&limit=1",
+      "status": 200,
+      "answer": {
+        "state": "ok",
+        "provenance": {
+          "db": "/home/claudlobby/.local/share/claudlobby-browser/data/state/plane/plane.db",
+          "checked_at": "2027-01-15T08:00:00.123456+00:00",
+          "last_ingest_seq": 123,
+          "last_ingest_at": "2027-01-15T07:59:00.123456+00:00"
+        },
+        "data": {
+          "threads": [
+            {
+              "key": "chain:msg_00000000000000000000000000000010",
+              "work_item_id": null,
+              "messages": [
+                {
+                  "ingest_seq": 65,
+                  "msg_id": "msg_00000000000000000000000000000010",
+                  "occurred_at": "2027-01-15T07:58:00+00:00",
+                  "sender_alias": "human:sam",
+                  "recipient_alias": "bot:web-app/lead",
+                  "message_class": "chat",
+                  "command_type": null,
+                  "privacy": "full",
+                  "body": "How far along is the contact form?",
+                  "body_bytes": 34,
+                  "truncated": 0,
+                  "work_item_id": null,
+                  "assignment_id": null,
+                  "reply_to_msg_id": null,
+                  "emitter": "sample",
+                  "recipient_fleet": "web-app",
+                  "sender_fleet": null,
+                  "cross_fleet": false,
+                  "sender_short": "sam",
+                  "recipient_short": "lead",
+                  "body_words": "How far along is the contact form?",
+                  "tx": [
+                    {
+                      "msg_id": "msg_00000000000000000000000000000010",
+                      "event": "pane_submitted",
+                      "carrier": "tmux",
+                      "attempt_no": 1,
+                      "occurred_at": "2027-01-15T07:58:00+00:00",
+                      "ingest_seq": 66,
+                      "activated": true
+                    }
+                  ],
+                  "delivery": "unconfirmed",
+                  "delivery_state": "sent, not yet confirmed"
+                }
+              ],
+              "title": null,
+              "repo": null,
+              "task_link": null,
+              "task_events": [],
+              "terminal": null,
+              "delivered": true,
+              "cross_fleet": false,
+              "latest_seq": 65
+            }
+          ],
+          "lineage": {
+            "max_hops": 32,
+            "max_ancestor_lookups": 1000,
+            "ancestor_lookups": 0,
+            "unresolved_threads": 0,
+            "reasons": {}
+          },
+          "checkins": [
+            {
+              "checkin_id": "ck_00000000000000000000000000000008",
+              "actor_uid": "actor_00000000000000000000000000000007",
+              "actor_alias": "bot:web-app/lead",
+              "actor_short": "lead",
+              "fleet": "web-app",
+              "occurred_at": "2027-01-15T07:30:00+00:00",
+              "ingest_seq": 56,
+              "action": "ask",
+              "reason": "Only you know the shop's hours.",
+              "rationale": "The opening hours page cannot be finished without an answer.",
+              "truncated": false
+            },
+            {
+              "checkin_id": "ck_00000000000000000000000000000009",
+              "actor_uid": "actor_00000000000000000000000000000007",
+              "actor_alias": "bot:web-app/lead",
+              "actor_short": "lead",
+              "fleet": "web-app",
+              "occurred_at": "2027-01-15T03:00:00+00:00",
+              "ingest_seq": 41,
+              "action": "nothing",
+              "reason": "Nothing needs you yet.",
+              "rationale": "Everything open has somebody on it.",
+              "truncated": false
+            }
+          ],
+          "checkins_state": "ok",
+          "checkins_limit": 10,
+          "checkins_truncated": false
+        }
+      }
+    }
+  }
+}

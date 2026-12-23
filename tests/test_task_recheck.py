@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import pytest
 
-from claudlobby import message_operations, operation_context, task_recheck
+from claudlobby import application_tasks, message_operations, operation_context, task_recheck
 from claudlobby.__main__ import main
 from claudlobby.message_transport import TransportOutcome
 from claudlobby.plane import PLANE_SCHEMA_VERSION
@@ -23,6 +23,12 @@ from tests.test_releases import installed  # noqa: F401 — dependency of cold
 from tests.test_task_write_cli import _call, active  # noqa: F401 — shared private activated fixture
 from tests.test_task_state import (_assignment, _deadline_fact, _read, _task,  # noqa: F401 — reducer rows
                                    conn)
+
+
+@pytest.fixture(autouse=True)
+def no_receipt_to_wait_for(monkeypatch):
+    """No bot runs here to confirm anything, so a send only looks once."""
+    monkeypatch.setattr(application_tasks, "_RECEIPT_WAIT_S", 0)
 
 
 def _admit(capsys, root, title):
@@ -349,13 +355,10 @@ def test_git_recheck_refuses_route_from_another_config_before_recording(active, 
     assert not calls and not list((root / 'state/requests').rglob(request_id + '.json'))
 
 
-def test_recheck_openings_are_the_ones_the_plane_reads():
-    """The Plane shows a recheck as an event line by these openings; both sides keep one spelling."""
-    from pathlib import Path
-
+def test_a_digest_starts_with_the_opening_a_screen_knows_it_by():
+    """The website shows a recheck as an event line by these openings, so their spelling is fixed here."""
+    assert task_recheck.DIGEST_OPENING == "[Claudlobby task recheck] "
+    assert task_recheck.BOOKKEEPING_OPENING == "Bookkeeping ask in digest "
     body = task_recheck.digest(task_recheck.RecheckSelection((), 0, 0, 0, 0, ()), fleet="f",
                                manager="lead", max_age_h=24, by="human:owner")
     assert body.startswith(task_recheck.DIGEST_OPENING)
-    ui = (Path(task_recheck.__file__).parent / "plane" / "ui" / "workspace-display.js").read_text()
-    for opening in (task_recheck.DIGEST_OPENING, task_recheck.BOOKKEEPING_OPENING):
-        assert opening.replace("[", "\\[").replace("]", "\\]") in ui

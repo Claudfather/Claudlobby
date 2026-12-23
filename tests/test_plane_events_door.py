@@ -25,6 +25,7 @@ from tests.plane_setup import initialize_plane
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -39,6 +40,7 @@ from claudlobby.brief import _alerts_section
 from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.daemon import PlaneDaemon
 from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
+from tests.conftest import replay_staged, socket_misses
 from tests.plane_fixtures import F, REPO, _cli, _env, _scene, _stdlib_readers, ro as _ro
 from tests.test_plane_lookup import _run as _lookup
 
@@ -80,6 +82,7 @@ def _door_env(root, *, scratch_plane_env, **extra):
 def _serving(root, scratch_plane_env):
     initialize_plane(root)
     sock = scratch_plane_env.socket_dir() / "s"
+    before = len(socket_misses(root))
     daemon = PlaneDaemon(root, socket_override=sock, drain_interval=0.2)
     thread = threading.Thread(target=lambda: daemon.serve(install_signals=False), daemon=True)
     thread.start()
@@ -92,6 +95,8 @@ def _serving(root, scratch_plane_env):
     finally:
         daemon.stop()
         thread.join(timeout=10)
+    assert not thread.is_alive()
+    replay_staged(root, served_after=before)
 
 
 def _door(root, args, *, scratch_plane_env, serve=True, **extra):
@@ -208,6 +213,48 @@ def test_a_timer_run_door_names_its_fleet_from_the_units_carrier(tmp_path, *, sc
     assert _await(root, "SELECT COUNT(*) FROM events WHERE event = 'pane_stuck'", 1) == 1
     with _ro(root) as conn:
         assert conn.execute("SELECT subject_alias FROM events WHERE event = 'pane_stuck'").fetchone()[0] == f"bot:{F}/w1"
+
+
+def test_events_staged_behind_a_slow_daemon_are_readable_once_it_stops(tmp_path, monkeypatch, *, scratch_plane_env):
+    """The daemon is busy until both doors have given up, as a slow runner's
+    commit can keep it: the first door misses its deadline and stages, the second
+    stages in the cooldown. The fixture's readers see each event once."""
+    root, paths, _, _ = _scene(tmp_path)
+    bot_dir = _bot_dir(paths, "w1")
+    busy, left = threading.Event(), threading.Event()
+    handle = PlaneDaemon._handle
+
+    def held(self, conn):
+        busy.set()
+        assert left.wait(60)
+        self.stop()  # No tick of its own replays them first.
+        return handle(self, conn)
+
+    monkeypatch.setattr(PlaneDaemon, "_handle", held)
+    with _serving(root, scratch_plane_env) as sock, socket.socket(socket.AF_UNIX) as caller:
+        try:
+            caller.connect(str(sock))
+            assert busy.wait(60)  # Past its first replay, so it takes neither batch.
+            for event in ("pane_stuck", "disk_high"):
+                _door(root, f"{event} pulse '{{}}' \"{bot_dir}\" w1", serve=False,
+                      scratch_plane_env=scratch_plane_env, PLANE_SOCKET=str(sock))
+            staged = list((root / "state/plane/staged").glob("*.batch"))
+            assert len(staged) == 2, staged
+            assert socket_misses(root) == ["timeout"]
+        finally:
+            left.set()
+    assert not list((root / "state/plane/staged").glob("*.batch"))
+    with _ro(root) as conn:
+        assert dict(conn.execute("SELECT event, COUNT(*) FROM events WHERE event IN ('pane_stuck', 'disk_high')"
+                                 " GROUP BY event").fetchall()) == {"pane_stuck": 1, "disk_high": 1}
+
+
+def test_the_fixture_refuses_a_door_that_never_reached_its_daemon(tmp_path, *, scratch_plane_env):
+    root, paths, _, _ = _scene(tmp_path)
+    with pytest.raises(AssertionError, match="unreachable"):
+        with _serving(root, scratch_plane_env) as sock:
+            _door(root, f"pane_stuck pulse '{{}}' \"{_bot_dir(paths, 'w1')}\" w1", serve=False,
+                  scratch_plane_env=scratch_plane_env, PLANE_SOCKET=f"{sock}-wrong")
 
 
 def test_a_nested_fleet_event_never_clobbers_the_callers_own_emission_verdict(tmp_path, *, scratch_plane_env):

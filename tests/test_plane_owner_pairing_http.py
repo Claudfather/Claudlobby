@@ -8,14 +8,17 @@ from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.plane.owner_access import AccessDenied, OwnerAccess, PrincipalRef
 from claudlobby.plane.owner_browser import create_owner_browser_app
 from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
+from tests.connected_session import answered_unread, raw_http
+from tests.deadline_clock import bounded, move_clock, status
 from tests.package_fixtures import source_package
-from tests.test_plane_owner_browser import _raw_http
 
 
 HOST = "https://host.example.test"
 ORIGIN = "https://plane.example.test"
 PATH = "/api/owner/bootstrap/pair"
 PRINCIPAL = PrincipalRef("tailscale:controlplane.tailscale.com", "1234")
+RAW = [(b"host", b"host.example.test"), (b"origin", ORIGIN.encode()),
+       (b"content-type", b"application/json"), (b"x-claudlobby-owner", b"1")]
 
 
 @pytest.fixture
@@ -96,17 +99,38 @@ def test_pairing_requires_one_bounded_empty_utf8_json_object(fresh, body):
     assert retained(access)["challenges"] == 0
 
 
+@pytest.mark.parametrize("sent,status", [("chunks", 400), ("nothing", 503)])
+def test_pairing_refuses_an_oversized_chunked_or_unfinished_body(fresh, monkeypatch, sent, status):
+    _, access, _, _ = fresh
+    app = app_for(fresh)
+    chunks = [{"type": "http.request", "body": b" " * size, "more_body": True} for size in (600, 425)]
+    if sent == "nothing":
+        chunks = []  # The body never comes, so the answer is the deadline's.
+        monkeypatch.setattr(app.pairing_bootstrap, "response_seconds", lambda scope: 0.05)
+    messages = asyncio.run(raw_http(app, PATH, headers=RAW, chunks=chunks))
+    assert next(x for x in messages if x["type"] == "http.response.start")["status"] == status
+    assert retained(access)["challenges"] == 0
+
+
+def test_pairing_takes_the_person_only_from_the_verifier(fresh):
+    _, access, selected, _ = fresh
+    claimed = {"Tailscale-User-Login": "someone@example.test", "X-Forwarded-User": PRINCIPAL.subject}
+    with TestClient(app_for(fresh), base_url=HOST) as client:
+        assert post(client, headers=claimed).json()["principal"]["subject"] == PRINCIPAL.subject
+        selected[0] = AccessDenied("synthetic_refusal")
+        assert post(client, headers=claimed).status_code == 403
+    assert retained(access)["challenges"] == 1
+
+
 @pytest.mark.parametrize("field", ["host", "origin", "content-type", "x-claudlobby-owner", "cookie", "authorization"])
 def test_pairing_rejects_missing_or_duplicated_security_headers(fresh, field):
     _, access, _, _ = fresh
-    headers = [(b"host", b"host.example.test"), (b"origin", ORIGIN.encode()),
-               (b"content-type", b"application/json"), (b"x-claudlobby-owner", b"1")]
     app = app_for(fresh)
-    variants = [headers + [(field.encode(), b"unexpected")]]
+    variants = [RAW + [(field.encode(), b"unexpected")]]
     if field not in {"cookie", "authorization"}:
-        variants.append([item for item in headers if item[0] != field.encode()])
+        variants.append([item for item in RAW if item[0] != field.encode()])
     for raw in variants:
-        messages = asyncio.run(_raw_http(app, PATH, raw_headers=raw))
+        messages = asyncio.run(raw_http(app, PATH, headers=raw))
         assert next(x for x in messages if x["type"] == "http.response.start")["status"] == 403
     assert retained(access)["challenges"] == 0
 
@@ -130,6 +154,14 @@ def test_pairing_requires_verified_native_human_principal(fresh, identity):
     selected[0] = identity
     with TestClient(app, base_url=HOST) as client:
         assert post(client).status_code == 403
+    assert retained(access)["challenges"] == 0
+
+
+def test_pairing_refuses_a_stranger_before_reading_what_they_send(fresh):
+    _, access, selected, _ = fresh
+    app = app_for(fresh)
+    selected[0] = AccessDenied("synthetic_refusal")
+    assert answered_unread(app, PATH, RAW) == 403
     assert retained(access)["challenges"] == 0
 
 
@@ -189,6 +221,7 @@ def test_pairing_rechecks_source_and_principal_before_disclosing_challenge(fresh
 
 def test_pairing_timeout_retains_and_drains_started_challenge_without_grant(fresh, monkeypatch):
     import threading
+    from claudlobby.plane import owner_pairing_http as module
     _, access, _, _ = fresh
     app = app_for(fresh)
     handler = app.pairing_bootstrap
@@ -198,26 +231,34 @@ def test_pairing_timeout_retains_and_drains_started_challenge_without_grant(fres
     def held(principal):
         challenge = original(principal)
         entered.set()
-        assert release.wait(5)
+        assert release.wait(30)
         return challenge
 
     monkeypatch.setattr(handler.access, "begin_pairing", held)
-    monkeypatch.setattr(handler, "response_seconds", lambda scope: 0.05)
 
     async def scenario():
-        request = asyncio.create_task(_raw_http(app, PATH, raw_headers=[
-            (b"host", b"host.example.test"), (b"origin", ORIGIN.encode()),
-            (b"content-type", b"application/json"), (b"x-claudlobby-owner", b"1")]))
+        advance, paused = move_clock(monkeypatch, module)
+        request = asyncio.create_task(raw_http(app, PATH, headers=RAW))
+
+        def state():
+            return (f"request={status(request)}, entered={entered.is_set()}, "
+                    f"workers={len(handler._workers)}, operations={len(handler._operations)}")
+
         try:
-            assert await asyncio.to_thread(entered.wait, 2)
-            messages = await asyncio.wait_for(request, 2)
+            assert await asyncio.to_thread(entered.wait, 10), "waited 10 s for the pairing to begin: " + state()
+            # The deadline starts before the caller is checked, so a 50 ms one could
+            # pass before the pairing began. It passes here, while the pairing is held.
+            advance(module.RESPONSE_SECONDS)
+            with paused():
+                messages = await bounded(request, "the response (loop clock held)", state)
             assert next(x for x in messages if x["type"] == "http.response.start")["status"] == 503
             stopping = asyncio.create_task(handler.shutdown())
             await asyncio.sleep(0.02)
-            assert not stopping.done()
+            assert not stopping.done(), state()
             release.set()
-            await asyncio.wait_for(stopping, 2)
-            assert not handler._workers
+            with paused():
+                await bounded(stopping, "shutdown (loop clock held)", state)
+            assert not handler._workers, state()
         finally:
             release.set()
             await asyncio.gather(request, return_exceptions=True)

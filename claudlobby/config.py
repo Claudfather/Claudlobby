@@ -560,6 +560,19 @@ def _qualified_repo(repo: str, org: str | None) -> str:
     return f"{org}/{repo}"
 
 
+def scope_repos(bot) -> set[str]:
+    """The repositories a bot's `scope` names, written the way a bot is joined
+    to a project: `org/repo` (`_qualified_repo`), lower-cased, since GitHub
+    names compare without case. `brief` and the credential walk join on it."""
+    scope = getattr(bot, "scope", None)
+    return {_qualified_repo(repo, scope.org).lower() for repo in scope.repos} if scope else set()
+
+
+def shares_repo(bot, project) -> bool:
+    """Whether a bot's `scope.repos` name one of a project's repositories."""
+    return bool(scope_repos(bot) & {repo.lower() for repo in project.repos})
+
+
 def _declared_git_projects(bots: dict[str, "BotConfig"]) -> dict[str, GitProject]:
     """The git projects the bots' fleet.yaml `projects` lists declare, by name."""
     git: dict[str, GitProject] = {}
@@ -858,7 +871,7 @@ class GithubAppConfig:
     ``github-app`` MCP fragment declares (fleet tier); this field only decides
     whether and how the composed per-bot gitconfig routes git auth through the
     App helper. ``slug`` + ``bot_user_id`` together arm the composed commit
-    identity (F-identity variant a: ``<slug>[bot]`` +
+    identity (F-identity variant a: the bot's name +
     ``<id>+<slug>[bot]@users.noreply.github.com``); omitting either keeps the
     operator identity flowing through the include (variant b) — one field
     pair, no code fork. ``orgs`` scopes the App helper (and the ssh→https
@@ -932,6 +945,7 @@ class BotConfig:
     bot_id: str  # dict key — immutable system slug
     name: str  # display name (defaults to bot_id)
     expertise: list[str]  # list of library/expertise/<name>.md
+    role: str | None = None  # signs its GitHub posts; its fleet sets "manager" or "worker" when unset
     voice: str | None = None
     mission: str | None = None  # one-paragraph charter
     reports_to: str | None = None  # bot_id this bot reports to
@@ -1215,6 +1229,8 @@ class FleetConfig:
         for bot in self.bots.values():
             if bot.remote_control is None:
                 bot.remote_control = bot.bot_id in managers
+            if bot.role is None:
+                bot.role = "manager" if bot.bot_id in managers else "worker"
 
     def sweep_enabled(self) -> bool:
         """True when the opt-in code-audit sweep is configured and enabled."""
@@ -2319,6 +2335,14 @@ def _check_claudna(cfg: ClaudnaConfig, where: str) -> ClaudnaConfig:
     return cfg
 
 
+def _bot_role(raw: Any, *, bot: str) -> str | None:
+    """A bot's own ``role`` line. It ends up in public text, on one line of it."""
+    role = _shaped(f"bot '{bot}': role", raw, str, "reviewer").strip()
+    if not role.isprintable():
+        raise ValueError(f"bot '{bot}': role must be one line of text (e.g. reviewer)")
+    return role or None
+
+
 def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> BotConfig:
     raw = raw or {}
     tg_defaults = defaults.get("telegram", {}) or {}
@@ -2372,6 +2396,7 @@ def _coerce_bot(name: str, raw: dict[str, Any], defaults: dict[str, Any]) -> Bot
         expertise=_merge_lists(
             _as_list(defaults.get("expertise")), _as_list(expertise_raw)
         ),
+        role=_bot_role(raw.get("role"), bot=name),
         voice=raw.get("voice"),
         mission=raw.get("mission") or defaults.get("mission"),
         reports_to=raw.get("reports_to"),
@@ -2889,7 +2914,7 @@ _EXPLAIN_BOT_INHERITED_SCALARS = frozenset({
     "prompt_suggestions", "disable_nonessential_traffic", "spinner_tips_enabled",
     "preferred_notif_channel", "prefers_reduced_motion", "auto_compact_window",
 })
-_EXPLAIN_BOT_LOCAL_SCALARS = frozenset({"name", "voice", "reports_to", "startup_prompt"})
+_EXPLAIN_BOT_LOCAL_SCALARS = frozenset({"name", "role", "voice", "reports_to", "startup_prompt"})
 # Inherited scalars whose built-in default follows the bot's role, which
 # `fleet.manager` decides (FleetConfig.__post_init__).
 _EXPLAIN_BOT_ROLE_DEFAULTS = frozenset({"remote_control"})
@@ -2920,7 +2945,9 @@ def scalar_config_origin(fleet_yaml: Path, merged_defaults: dict, field: str,
                        f"system.yaml.defaults.{field}" if source == "system_defaults" else None)
         return source, declaration
     if field in _EXPLAIN_BOT_LOCAL_SCALARS:
-        return ("bot", f"fleet.bots.{bot}.{field}") if field in raw_bot else ("built_in", None)
+        if field in raw_bot:
+            return "bot", f"fleet.bots.{bot}.{field}"
+        return ("role_default", "fleet.manager") if field == "role" else ("built_in", None)
     head, dot, sub = field.partition(".")
     if dot and sub in _STRICT_MAPPING_FIELDS.get(head, {}):
         for source, mapping, declaration in (

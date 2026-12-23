@@ -145,6 +145,8 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # through emit_failure_alert once for the start, after the bot is up. A
     # failed update in the daily reload is reload_failed.
     "plugin_update_failed": "critical",
+    # #3399: a daily connector download still at one package a day later.
+    "connector_copies_stuck": "critical",
     "restart_failed": "critical",
     "rc_timeout": "critical",
     # #2423: Claude Code skipped the bot's Telegram channel at connect (the
@@ -196,13 +198,16 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # (data.menu, data.outcome).
     "usage_limit_hit": "notice",
     "keepalive_limit_resume": "notice",
-    # A turn a restart cut off (start-bot.sh found data/.turn-open at a resumed
-    # start): keepalive's one recovery prompt once the bot is idle, submitted
+    # A turn a restart cut off, or one Claude refused for its sign-in (start-bot.sh
+    # found data/.turn-open or data/.signed-out at a resumed start): keepalive's one recovery prompt once the bot is idle, submitted
     # (work_resume_prompt, the record the fleet digest times the next report
     # from), or not sent (work_resume_failed, raised through emit_failure_alert,
     # anchored on the fleet like every FLEET ALERT, and never retried).
     "work_resume_prompt": "notice",
     "work_resume_failed": "critical",
+    # A new Claude sign-in is saved for a bot Claude refused, and keepalive's one
+    # restart for it failed (emit_failure_alert, anchored the same way, never retried).
+    "signin_restart_failed": "critical",
     # #2243: the stop door's audit rows, who stopped or started a bot and why
     # (data.by, data.reason). fleet-pulse reads the stop door's local record, never these.
     "bot_stopped": "notice",
@@ -251,6 +256,13 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # #1826: a slot that was missed, sent once as a FLEET NOTICE. notice -- the
     # notice path's own manager push and Telegram line are the page.
     "briefing_missed": "notice",
+    # #3405: a post a bot makes on GitHub with gh. github_post is recorded before
+    # it is sent (its hidden ID, kind, repository and the bot's open tasks, never
+    # its text), github_post_sent holds its link, and the reason when it went out
+    # unsigned. Neither is on retention's prune list: they say who wrote what for
+    # as long as the Plane lives.
+    "github_post": "notice",
+    "github_post_sent": "notice",
     # manager check-in (spec section 5): the beat fired, or it did not and why.
     # Ratelimit and unreachable are deliberately NOT rows -- the first is
     # derivable from checkin_triggered, the second cannot reach the plane.
@@ -358,10 +370,12 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # critical: the bot runs without that service until someone sets the key,
     # so it shows in `claudlobby event list --critical` and the bot's brief. It
     # does not page. A server started with an empty key it may not need, and
-    # one that fell back to npx, are the record.
+    # one that fell back to npx, are the record. 1e: so is a dated uvx server
+    # that started through uvx because its copy is missing or its Python gone.
     "connector_not_started": "critical",
     "connector_key_empty": "notice",
     "connector_npx_fallback": "notice",
+    "connector_uvx_fallback": "notice",
     # FLEET ALERTs (emit_failure_alert): each records its caller's own type and
     # pages the manager and Telegram. Where each row lands is in the
     # fleet-observability protocol's table. From the host jobs: disk-monitor,
@@ -437,6 +451,11 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # clone_failed, not_a_clone, origin_differs, not_a_shared_repository). The bot
     # starts without that copy; critical so its brief shows the missing copy.
     "project_clone_failed": "critical",
+    # A run of the managed updater's job ended unfinished or refused, left a unit
+    # unhealthy, or was killed (git_update: data.reason, request_id, phase,
+    # attempt). Once a run: by the run itself or, for a killed one, by the next
+    # `host update continue`. The updater posts its own Telegram alert.
+    "host_update_stopped": "critical",
     # The key check (key_problems, #3400): a key at one level that a provider
     # refused, or that no level supplies, opens a problem; reminders follow at
     # 1, 3 and 7 days and then weekly, and a works ends it. The newest of these

@@ -71,12 +71,12 @@ def test_a_stop_whose_session_outlasts_its_wait_says_so_and_writes_its_row(cold,
         _quiet_refuses(*args, **kwargs)
     monkeypatch.setattr(bot_operations, "assert_quiescent", quiet)
     worker.native.cgroup_members = count
-    body = worker.call("bot", "stop", "worker", *(("--reason", reason) if reason else ()), expected=6)
+    body = worker.call("bot", "stop", "worker", "--now", *(("--reason", reason) if reason else ()), expected=6)
     error, data = body["error"], body["data"]
     assert (error["code"], error["retryable"]) == ("unavailable", True)
     assert error["message"] == (f"bot stop de-enrolled worker, and its session was still exiting when the "
                                 f"stop's {SETTLE} s wait ended: {_processes(count)} left in its unit's cgroup")
-    assert f"wait {SETTLE} s and run bot stop worker again" in error["hint"]
+    assert f"wait {SETTLE} s and run bot stop worker --now again" in error["hint"]
     assert ("--reason" in error["hint"]) is (reason is not None)
     assert (data["session"], data["remaining_processes"]) == ("exiting", count)
     assert (data["native_outcome"], data["recording"]) == ("unknown", "committed")
@@ -97,7 +97,7 @@ def test_a_stop_whose_row_the_plane_refuses_says_its_recording_is_degraded(cold,
     _plane_rows(monkeypatch, refuse=True)
     monkeypatch.setattr(bot_operations, "assert_quiescent", _quiet_refuses)
     worker.native.cgroup_members = 2
-    body = worker.call("bot", "stop", "worker", expected=6)
+    body = worker.call("bot", "stop", "worker", "--now", expected=6)
     assert (body["data"]["session"], body["data"]["recording"]) == ("exiting", "degraded")
     assert (worker.root / "runtime/bots/worker/data/.stopped").exists()
 
@@ -113,7 +113,7 @@ def test_a_stop_whose_own_record_did_not_land_says_its_recording_is_degraded(col
     monkeypatch.setattr(bot_operations, "write_stop", refused)
     monkeypatch.setattr(bot_operations, "assert_quiescent", _quiet_refuses)
     worker.native.cgroup_members = 2
-    body = worker.call("bot", "stop", "worker", expected=6)
+    body = worker.call("bot", "stop", "worker", "--now", expected=6)
     assert (body["data"]["session"], body["data"]["recording"]) == ("exiting", "degraded")
     (row,) = rows  # the row is committed: only the local record is missing
     assert row["payload"]["data"]["data"]["remaining_processes"] == 2
@@ -138,7 +138,7 @@ def test_a_quiet_refusal_with_no_process_counted_keeps_the_unverified_answer(col
             return subprocess.CompletedProcess([function], *counted, "")
         return serve(function, *args, timeout=timeout)
     monkeypatch.setattr(worker.native, "call", call)
-    body = worker.call("bot", "stop", "worker", expected=6)
+    body = worker.call("bot", "stop", "worker", "--now", expected=6)
     assert body["error"]["message"] == "bot lifecycle effect is unverified; inspect native state"
     assert body["error"]["retryable"] is False and "session" not in body["data"]
     assert "svc_activation_cgroup_members" in worker.native.calls
@@ -162,7 +162,7 @@ def test_a_stop_counts_processes_only_for_a_unit_gone_and_inactive(cold, monkeyp
             worker.host.states[worker.native.target] = "unchanged unloaded inactive"
         return result
     monkeypatch.setattr(worker.native, "call", call)
-    body = worker.call("bot", "stop", "worker", expected=6)
+    body = worker.call("bot", "stop", "worker", "--now", expected=6)
     assert body["error"]["message"] == "bot lifecycle effect is unverified; inspect native state"
     assert body["error"]["retryable"] is False and "session" not in body["data"]
     assert "svc_inventory_state" in worker.native.calls
@@ -208,7 +208,7 @@ def test_a_stop_sweep_names_a_session_that_outlasted_its_wait(cold, monkeypatch,
     _plane_rows(monkeypatch)
     monkeypatch.setattr(bot_operations, "assert_quiescent", _quiet_refuses)
     worker.native.cgroup_members = 3
-    rc = main(["--root", str(worker.root), "--json", "fleet", "stop", "--workers"])
+    rc = main(["--root", str(worker.root), "--json", "fleet", "stop", "--workers", "--now"])
     body = json.loads(capsys.readouterr().out)
     error, data = body["error"], body["data"]
     assert (rc, error["code"], error["retryable"]) == (6, "unavailable", True)
@@ -224,10 +224,10 @@ def test_a_stop_sweep_names_a_session_that_outlasted_its_wait(cold, monkeypatch,
 
 COMMANDS = {
     "bot start": ["bot", "start", "worker"],
-    "bot stop": ["bot", "stop", "worker"],
+    "bot stop": ["bot", "stop", "worker", "--now"],
     "bot restart": ["bot", "restart", "worker"],
     "fleet start": ["fleet", "start", "--workers"],
-    "fleet stop": ["fleet", "stop", "--workers"],
+    "fleet stop": ["fleet", "stop", "--workers", "--now"],
     "fleet restart": ["fleet", "restart", "--workers"],
     "fleet reconcile": ["fleet", "reconcile"],
 }

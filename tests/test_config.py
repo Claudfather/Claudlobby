@@ -459,6 +459,24 @@ class TestCoerceBot:
         assert bot.bot_id == "worker-2"
         assert bot.name == "Worker-2"
 
+    def test_role(self):
+        bot = _coerce_bot("worker", {"expertise": ["eng"], "role": " reviewer "}, {"role": "lead"})
+        assert bot.role == "reviewer"
+        # A bot's own line only: a role in `defaults:` would name every bot alike.
+        assert _coerce_bot("worker", {"expertise": ["eng"]}, {"role": "lead"}).role is None
+        assert _coerce_bot("worker", {"expertise": ["eng"], "role": ""}, {}).role is None
+
+    def test_an_unset_role_follows_the_fleet_manager(self):
+        bots = {name: _coerce_bot(name, {"expertise": ["eng"], **extra}, {})
+                for name, extra in (("lead", {}), ("w", {}), ("r", {"role": "reviewer"}))}
+        FleetConfig(name="f", service_prefix="com.f", manager="lead", bots=bots)
+        assert {name: bot.role for name, bot in bots.items()} == {"lead": "manager", "w": "worker", "r": "reviewer"}
+
+    @pytest.mark.parametrize("role", [["reviewer"], 7, "reviewer\n<!-- x -->"])
+    def test_role_must_be_one_line_of_text(self, role):
+        with pytest.raises(ValueError, match="bot 'worker': role"):
+            _coerce_bot("worker", {"expertise": ["eng"], "role": role}, {})
+
     def test_reports_to(self):
         bot = _coerce_bot("worker", {"expertise": ["eng"], "reports_to": "lead"}, {})
         assert bot.reports_to == "lead"
@@ -963,7 +981,7 @@ class TestGitCredentialsParsing:
     tested here because each one exists to stop config that would otherwise
     compose successfully and then silently not work.
 
-    Spec: documentation/plans/2026-07-27-per-org-git-credential-routing.md
+    Spec: documentation/plans/archive/2026-07-27-per-org-git-credential-routing.md
     """
 
     def _load(self, root, body: str):

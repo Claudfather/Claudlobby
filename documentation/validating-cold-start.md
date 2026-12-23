@@ -69,7 +69,9 @@ harness/coldstart-harness.sh transcript    # harvest the session narrative
 
 **Export, do not clone.** A `git clone` carries `.git`, and your own commit messages describe the
 defects you are trying to rediscover. `prepare` uses `git archive` and refuses a tree that
-carries any of `.git local .venv .env fleet.yaml runtime state`.
+carries any of `.git local .venv .env fleet.yaml runtime state`. `--dir` is emptied before the
+export is written into it, so `prepare` takes only a new path, an empty directory or a tree it
+made earlier.
 
 **Scrub the environment before the run starts, not after.** "Export, do not clone" isolates the
 *tree*. Nothing isolates the *environment*, and a reader who follows every step above exactly
@@ -94,8 +96,8 @@ rest," which reads like a wildcard and isn't one. Verified against a live bot's 
 exact command, including `BOT_DIR` and `FLEET_STATE_PATH` — path variables of the same class as
 `CLAUDLOBBY_ROOT`, the one that caused the original contamination. Worse, the one Telegram name
 on the list, `TELEGRAM_BOT_TOKEN`, **is not a variable `bot.conf` sets at all** — it composes
-`TELEGRAM_BOT_HANDLE`, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_GROUP_CHAT_ID`, `TELEGRAM_REQUIRE_MENTION`,
-`TELEGRAM_STATE_DIR`, and `TELEGRAM_TOKEN_ENV_NAME` instead — six real names, none of them the one
+`TELEGRAM_BOT_HANDLE`, `TELEGRAM_GROUP_CHAT_ID`, `TELEGRAM_REQUIRE_MENTION`,
+`TELEGRAM_STATE_DIR`, and `TELEGRAM_TOKEN_ENV_NAME` instead — five real names, none of them the one
 guessed. A hand-written list also rots the same way the README's inventory counts did (a
 different fix, same doc set): silently, in the reassuring direction, the day a new composed
 variable is added and nobody updates this page.
@@ -105,20 +107,21 @@ generated, and every name it sets — `export`ed or not, both end up in a live b
 recoverable straight from its text:
 
 ```bash
-mapfile -t NAMES < <(grep -oE '^(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$BOT_DIR/bot.conf" \
-    | sed -E 's/^export[[:space:]]+//; s/=$//' | sort -u)
+NAMES=(); while IFS= read -r n; do NAMES+=("$n"); done < <(
+    grep -oE '^(export[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*=' "$BOT_DIR/bot.conf" \
+    | sed -E 's/^export[[:space:]]+//; s/=$//' | sort -u | grep -vx PATH)
 UNSET_ARGS=(); for n in "${NAMES[@]}"; do UNSET_ARGS+=(-u "$n"); done
+# the check: it prints nothing when every name is gone
+env "${UNSET_ARGS[@]}" bash -c 'for n; do [ -z "${!n+x}" ] || echo "survived: $n"; done' _ "${NAMES[@]}"
 env "${UNSET_ARGS[@]}" bash
 # run the entire exercise inside this shell, including `prepare` itself
 ```
 
-**Verified, not asserted** — 39 names derived from a real bot's `bot.conf`; a fresh shell launched
-through the command above and probed for every one of them:
+Run the check line from the shell that built the arrays, as above: they are not exported, so
+inside the new shell there is nothing left to check against.
 
-```
-$ env "${UNSET_ARGS[@]}" bash -c 'comm -12 <(printf "%s\n" "${NAMES[@]}" | sort) <(env | cut -d= -f1 | sort)'
-(empty — zero of the 39 survived)
-```
+The recipe leaves `PATH` set, so the new shell can still find its commands: `bot.conf` only
+prepends the bot's `tools/` directory to it. Take that entry out of `PATH` by hand.
 
 **This covers what `bot.conf` composes. It does not cover credential-tier variables** —
 `GITHUB_PAT`, the real `TELEGRAM_BOT_TOKEN`, and anything else your fleet's `.env` cascade
@@ -160,8 +163,11 @@ interactive session whose entire input is `/setup`.
 
 **Isolate and instrument the run.** Snapshot the test host and compare what the run creates.
 `reap` removes newly observed resources and restores captured host-unit files that changed or
-disappeared, which can overwrite later edits. Its dry run does not show those restorations;
-compare captured host units with their current contents before cleanup. This is not proof of
+disappeared, which can overwrite later edits. Newly observed means absent from the snapshot: a
+unit file or tmux server that anything else created since `prepare` is removed or stopped too,
+along with that unit. Any process whose command line names the exported tree is killed, however
+old. The dry run does not show the restorations; compare captured host units with their current
+contents before cleanup. This is not proof of
 safety on a host carrying a production fleet. Use an isolated test host or account with dedicated source,
 installation and data paths. Do not expose production fleet state. The launch line loads no
 user settings (`--setting-sources project,local --strict-mcp-config`) and puts a refusing `sudo`

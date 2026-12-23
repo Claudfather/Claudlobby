@@ -336,8 +336,8 @@ def _allow_actions(args, paths, store, terminal, *, consent=None):
                     "feedback": "task-linked comments to this fleet's configured lead"}
     for capability in args.capabilities:
         _say(terminal, f"- {capability}: {descriptions[capability]}\n")
-    _say(terminal, "These capabilities may be used through direct owner access or its explicitly bound connected workspace.\n"
-                   "Permission decisions require separate local approval through allow-permissions.\n"
+    _say(terminal, "These capabilities may be used only through this owner's explicitly bound connected workspace.\n"
+                   "Permission decisions are not among these capabilities.\n"
                    "The selected approvals are saved together; matching approvals and prepared requests stay valid.\n")
     if consent is not None and args.capabilities != ("messages",):
         raise CommandFailure("invalid_argument", "guided consent supports ordinary messages only")
@@ -359,8 +359,10 @@ def _allow_action(args, paths, store, terminal, action):
 
     preview = _prepare_action_approval(args, paths, store, terminal)
     _describe_action(terminal, preview)
-    terminal.write("This capability may be used through direct owner access or its explicitly bound connected workspace.\n"
-                   "Workspace approval alone grants no fleet action.\n")
+    terminal.write(("This capability may be used only through this owner's explicitly bound connected workspace.\n"
+                    if action in ("message", "nudge", "feedback") else
+                    "The owner service carries no request that uses this capability.\n")
+                   + "Workspace approval alone grants no fleet action.\n")
     if action == "message":
         terminal.write("Allow ordinary messages only as this actor in this fleet.\n"
                        "This grants no task mutations, replies or permission decisions.\n")
@@ -659,50 +661,21 @@ def _confirm_owner(paths, store, terminal, *, consent=None):
         expires_at=challenge.expires_at)
     grant = store.confirm_pairing(challenge.token, expected_principal=challenge.principal)
     return CommandOutput({"state": "paired", "revision": grant.revision},
-                         lines=("Owner paired. Return to your browser and sign in.",))
+                         lines=("Owner paired. Return to your browser to continue.",))
 
 
-def _workspace_connector(args, store, terminal):
-    from ..plane.owner_connector import ConnectorPeer
+def _revoke_workspace_connector(store, terminal):
+    from ..plane.retired_workspace_connector import RetiredWorkspaceConnector
 
-    connector = store.connected().connector
+    connector = RetiredWorkspaceConnector(store)
     previous = connector.status()
-    if previous is not None:
-        _say(terminal, f"Retained connector: {previous.peer.node_id} "
-             f"(workspace binding revision {previous.binding_revision}).\n")
-    if args.owner_action == "revoke-workspace-connector":
-        if previous is None:
-            raise CommandFailure("conflict", "no retained workspace connector grant")
-        _approve(terminal, "REVOKE-WORKSPACE-CONNECTOR")
-        connector.replace(previous)
-        return CommandOutput({"state": "revoked"}, lines=("Workspace connector access revoked.",))
-    member = args.peer_address is not None
-    if not member:
-        try:
-            peer = ConnectorPeer(args.node_id)
-        except ValueError as exc:
-            raise CommandFailure("invalid_argument", str(exc)) from exc
-        identity = {"node_id": peer.node_id}
-        label = "tagged Tailscale connector"
-    else:
-        from ..plane.owner_connector_observation import observe_workspace_member
-
-        peer = observe_workspace_member(args.peer_address)
-        identity = {"tailscale_user_id": peer.subject, "node_id": peer.stable_node_id}
-        label = "observed Tailscale member node"
-    binding = store.workspace().active_binding(_active_owner(store).principal)
-    _say(terminal, f"Approve this exact {label} for signed-in workspace reads.\n")
-    _say(terminal, json.dumps({**identity, "host_uid": binding.owner.host_uid,
-        "issuer": binding.issuer, "account": binding.subject, "workspace": binding.workspace_id,
-        "binding_revision": binding.revision, "binding_generation": binding.generation},
-        ensure_ascii=True) + "\n")
-    _approve(terminal, "ALLOW-WORKSPACE-CONNECTOR")
-    if member and observe_workspace_member(args.peer_address) != peer:
-        raise AccessDenied("connected_connector_denied")
-    changed = connector.replace(previous, peer=peer, expected_binding=binding)
-    line = ("Workspace connector approved for signed-in reads." if changed
-            else "Workspace connector already approved for signed-in reads.")
-    return CommandOutput({"state": "approved"}, lines=(line,))
+    if previous is None:
+        raise CommandFailure("conflict", "no retained workspace connector grant")
+    _say(terminal, f"Retained connector: {previous.node_id} "
+         f"(workspace binding revision {previous.binding_revision}).\n")
+    _approve(terminal, "REVOKE-WORKSPACE-CONNECTOR")
+    connector.revoke(previous)
+    return CommandOutput({"state": "revoked"}, lines=("Workspace connector access revoked.",))
 
 
 def dispatch(args):
@@ -775,17 +748,6 @@ def dispatch(args):
                 *(() if state.launch_id is None else (f"Original request: {state.launch_id}; configuration {state.launch_plan}.",)),
                 *(() if card is None else (card_line(card["messages"]),))))
         if args.owner_action == "workspace-status":
-            if getattr(args, "entry_preflight", False):
-                from ..plane.workspace_entry_preflight import PreflightRefused
-                from .host_owner_setup import check_workspace_read_ingress
-                try:
-                    check_workspace_read_ingress(paths.root)
-                except PreflightRefused as exc:
-                    code = str(exc)
-                    return CommandOutput({"state": "blocked", "code": code},
-                                         lines=(f"Workspace read entry preflight blocked ({code}).",))
-                return CommandOutput({"state": "ready"},
-                                     lines=("This computer’s network settings allow workspace reads.",))
             state, binding = store.workspace().status()
             return CommandOutput({"state": state, "effective_active": state == "active",
                                   "binding": asdict(binding) if binding else None},
@@ -814,8 +776,8 @@ def dispatch(args):
                                   "mission_grants": [asdict(g) for g in status.mission_grants]},
                                  lines=tuple(lines))
         with _terminal(paths.root) as terminal:
-            if args.owner_action in {"allow-workspace-connector", "revoke-workspace-connector"}:
-                return _workspace_connector(args, store, terminal)
+            if args.owner_action == "revoke-workspace-connector":
+                return _revoke_workspace_connector(store, terminal)
             if args.owner_action in {"allow-setup", "revoke-setup"}:
                 from ..plane.owner_setup import OwnerSetup
                 if args.owner_action == "revoke-setup":
@@ -860,11 +822,11 @@ def dispatch(args):
                 if binding is None or not binding.active:
                     raise CommandFailure("conflict", "no retained active workspace binding to revoke")
                 terminal.write(json.dumps(asdict(binding), ensure_ascii=True) + "\n")
-                terminal.write("Revoke only this workspace binding. Direct owner access and fleet grants remain.\n")
+                terminal.write("Revoke only this workspace binding. The pairing and fleet grants remain.\n")
                 _approve(terminal, "REVOKE-WORKSPACE")
                 revoked = workspace.revoke(expected_binding=binding, expected_owner=owner)
                 return CommandOutput({"state": "revoked", "binding": asdict(revoked)},
-                                     lines=("Local workspace binding revoked. Direct owner access remains.",))
+                                     lines=("Local workspace binding revoked. The pairing remains.",))
             if args.owner_action == "bind-source":
                 from ..plane.owner_source import bind_source
 
@@ -916,8 +878,8 @@ def dispatch(args):
         }[observation.reason]
         raise CommandFailure(code, message) from exc
     except AccessDenied as exc:
-        if args.owner_action.endswith("-workspace-connector"):
-            raise CommandFailure("conflict", "the current workspace binding or connector grant changed; inspect local authority") from exc
+        if args.owner_action == "revoke-workspace-connector":
+            raise CommandFailure("conflict", "the stored connector approval changed; run the command again to see it") from exc
         if args.owner_action == "initialize-connected":
             raise CommandFailure("conflict", "connected initialization requires the current native paired owner; inspect host owner status") from exc
         if "workspace" in args.owner_action:
@@ -925,8 +887,8 @@ def dispatch(args):
                                  "workspace-status and obtain a fresh verified proposal if needed") from exc
         raise CommandFailure("conflict", "owner request is no longer valid; inspect status and request pairing again") from exc
     except (AccessUnavailable, ValueError) as exc:
-        if args.owner_action.endswith("-workspace-connector"):
-            raise CommandFailure("unavailable", "connector authority unavailable; inspect local workspace and connected storage") from exc
+        if args.owner_action == "revoke-workspace-connector":
+            raise CommandFailure("unavailable", "the stored connector approval cannot be read; inspect the selected root's owner storage") from exc
         if args.owner_action == "initialize-connected":
             if args.prepare_workspace:
                 raise CommandFailure("unavailable", "connected storage or workspace authority is unavailable; inspect local schemas; "
