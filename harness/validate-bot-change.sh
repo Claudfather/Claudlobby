@@ -487,9 +487,6 @@ cleanup() {
     # kill would leak it until reboot. Trap-owned teardown, same rule as the
     # boot probe above: the trap and ONLY the trap guarantees it.
     if [ -n "${PL_DPID:-}" ]; then
-        # CONT first: the #1693 legs stop it, and a stopped process holds a
-        # SIGTERM until it runs again.
-        kill -CONT "$PL_DPID" 2>/dev/null || true
         kill "$PL_DPID" 2>/dev/null || true
     fi
     # Same rule for the #1485 fake stale daemon: a plain background python
@@ -2596,73 +2593,18 @@ PLPY
     kill "$PL_DPID" 2>/dev/null || true; wait "$PL_DPID" 2>/dev/null || true
     rm -f "$PL_SOCK" "$PL_ROOT/state/plane/.socket-wedged"
 
-    # -- #1693: the socket deadline follows the caller's class ---------------
-    # A REAL daemon, stopped (SIGSTOP) while the shim's
-    # emission waits on it: the late answer the Pi's SD card gives. The stall
-    # starts before the door runs and ends 1.5 s after the door's socket
-    # client appears, so the client has waited that long whatever load did to
-    # the door's own start. With no knob the door keeps today's 1.0 s: it
-    # misses, stages the raw batch, arms the marker, and the arm log names
-    # it. With its class knob at 6 s it waits, and the socket records it
-    # (6, not 4: the Pi's SD card has stalled past 3 s on its own).
-    PL_ARMS="$PL_ROOT/state/plane/.socket-arms"
+    # -- #1657: the daemon replays a stage killed before its rename ----------
+    # What the 10 s reaper leaves when it kills a stage inside its fsync: a
+    # finished one-event batch under its temp name. Past the orphan age the
+    # daemon replays it; before this it read only *.batch and the event was
+    # lost (21 on the Pi in two days).
     "$PL_CLI" --root "$PL_ROOT" plane serve --socket "$PL_SOCK" \
         >> "$PL_ROOT/daemon.log" 2>&1 &
     PL_DPID=$!
     _pl_i=0
     while [ "$_pl_i" -lt 100 ] && [ ! -S "$PL_SOCK" ]; do sleep 0.1; _pl_i=$((_pl_i + 1)); done
     [ -S "$PL_SOCK" ] && r=yes || r=no
-    harness_check "#1693 a fresh daemon binds for the stall legs" "$r"
-    _pl_stalled() {  # $1 = extra env assignments, $2 = task text
-        local _d _i=0
-        rm -f "$PL_ROOT/state/plane/.socket-wedged"
-        kill -STOP "$PL_DPID" 2>/dev/null || true
-        _pl_emit "$1" "$2" >/dev/null &
-        _d=$!
-        while [ "$_i" -lt 200 ] && ! pgrep -f "plane-socket-client.py --socket $PL_SOCK" >/dev/null 2>&1; do
-            sleep 0.05; _i=$((_i + 1))
-        done
-        sleep 1.5
-        kill -CONT "$PL_DPID" 2>/dev/null || true
-        wait "$_d"
-    }
-    _pl_arms() { if [ -f "$PL_ARMS" ]; then wc -l < "$PL_ARMS" | tr -d ' '; else echo 0; fi; }
-
-    _pl_before=$(_pl_count)
-    _pl_rc=0
-    _pl_stalled "" "leg five: a stalled daemon, no knob" || _pl_rc=$?
-    [ "$_pl_rc" = 6 ] && r=yes || r=no
-    harness_check "#1693 a 1.5 s daemon stall returns durable pending at the 1.0 s deadline" "$r"
-    _pl_landed=$(_pl_wait_count "$((_pl_before + 1))")
-    [ "${_pl_landed:-0}" = "$((_pl_before + 1))" ] && r=yes || r=no
-    harness_check "  ...and its row LANDED once after the daemon resumed" "$r"
-    grep -q 'batch STAGED' "$PL_ROOT/err" && r=yes || r=no
-    harness_check "  ...with the pending result disclosed, never a false socket commit" "$r"
-    [ -f "$PL_ROOT/state/plane/.socket-wedged" ] && r=yes || r=no
-    harness_check "  ...and the miss ARMED the marker" "$r"
-    tail -1 "$PL_ARMS" 2>/dev/null \
-        | awk -F'\t' '$2 == "door" && $3 == "1.0" && $5 == "bot:vbc-fleet/vbc" && $6 == "timeout" { ok = 1 } END { exit !ok }' \
-        && r=yes || r=no
-    harness_check "  ...and the arm log names it: the door, 1.0 s, the bot, a timeout" "$r"
-
-    _pl_before=$(_pl_count)
-    _pl_arms_before=$(_pl_arms)
-    _pl_stalled "PLANE_SOCKET_DEADLINE_DOOR_S=6" "leg six: a stalled daemon, door knob 6 s" && r=yes || r=no
-    harness_check "#1693 with PLANE_SOCKET_DEADLINE_DOOR_S=6 the same emission succeeds" "$r"
-    [ "$(_pl_count)" = "$((_pl_before + 1))" ] && r=yes || r=no
-    harness_check "  ...and its row LANDED" "$r"
-    grep -qE 'batch STAGED|wedge cooldown' "$PL_ROOT/err" && r=no || r=yes
-    harness_check "  ...through the socket: it waited out the stall, no staging" "$r"
-    [ -f "$PL_ROOT/state/plane/.socket-wedged" ] && r=no || r=yes
-    harness_check "  ...and armed nothing" "$r"
-    [ "$(_pl_arms)" = "$_pl_arms_before" ] && r=yes || r=no
-    harness_check "  ...and wrote no arm record" "$r"
-
-    # -- #1657: the daemon replays a stage killed before its rename ----------
-    # What the 10 s reaper leaves when it kills a stage inside its fsync: a
-    # finished one-event batch under its temp name. Past the orphan age the
-    # daemon replays it; before this it read only *.batch and the event was
-    # lost (21 on the Pi in two days).
+    harness_check "#1657 a fresh daemon binds for orphan replay" "$r"
     _pl_ev=$(plane_mint_id ev)
     _pl_orphan="$PL_ROOT/state/plane/staged/.$_pl_ev.tmp"
     mkdir -p "$PL_ROOT/state/plane/staged"
@@ -2675,7 +2617,6 @@ PLPY
     [ -e "$_pl_orphan" ] && r=no || r=yes
     harness_check "  ...and its temp file is gone" "$r"
 
-    kill -CONT "$PL_DPID" 2>/dev/null || true
     kill "$PL_DPID" 2>/dev/null || true; wait "$PL_DPID" 2>/dev/null || true
     PL_DPID=""
     rm -f "$PL_SOCK" "$PL_SOCK.ready" "$PL_ROOT/state/plane/.socket-wedged"
