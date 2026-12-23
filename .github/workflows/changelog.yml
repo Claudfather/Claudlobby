@@ -31,9 +31,11 @@ jobs:
     name: Changelog fragment
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # The check takes seconds, so a newer one waits for it. Cancelled ones left a red
+    # mark on the pull request: 28 in half a day (2026-12-23).
     concurrency:
       group: changelog-${{ github.event.pull_request.number }}
-      cancel-in-progress: true
+      queue: max
     steps:
       - uses: actions/checkout@v4
         with:

@@ -3108,14 +3108,14 @@ def test_status_names_what_a_run_waits_for_and_a_killed_run_goes_on_later(update
     release = _hold_git(installation, tmp_path)
     command = [str(installation.bin / "claudlobby-update"), "_run"]
     job = subprocess.Popen(command, env=constructed_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    held = r"The updater's job is running, in quiesce: git update-index, since \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\."
     try:
-        for _ in range(100):
+        for _ in range(100):  # a short Git command before the held one is named too, while it runs
             now = _update_status(installation).get("running", {}).get("message", "")
-            if "git " in now:
+            if re.fullmatch(held, now):
                 break
             time.sleep(0.1)
-        assert re.fullmatch(r"The updater's job is running, in quiesce: git update-index, since "
-                            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\.", now), now
+        assert re.fullmatch(held, now), now
         assert set(_update_status(installation, "--full")) == {"read_only", "update"}
         job.send_signal(getattr(signal, ending))
         # On SIGTERM the job stops its Git and says so. SIGKILL gives it no time to.
@@ -3580,10 +3580,18 @@ def _shared_write(top):
     return found
 
 
+def _written(path):
+    """The second a file carries. The clock can show another one, even right before or after the write."""
+    return int(path.stat().st_mtime)
+
+
+def _index(checkout):
+    return checkout / _run(["git", "-C", checkout, "rev-parse", "--git-path", "index"], checkout).strip()
+
+
 def _racy(checkout):
     """The files Git reads again on every look: its index holds them with the index's own second or a later one."""
-    index = checkout / _run(["git", "-C", checkout, "rev-parse", "--git-path", "index"], checkout).strip()
-    second = int(index.stat().st_mtime)
+    second = _written(_index(checkout))
     listed = _run(["git", "-C", checkout, "ls-files", "--debug"], checkout)
     return [name for name, seconds in re.findall(r"^(\S.*)\n(?:  .*\n)*?  mtime: (\d+):", listed, re.MULTILINE)
             if int(seconds) >= second]
@@ -3599,11 +3607,11 @@ def test_a_refreshed_index_leaves_git_no_file_to_read_again(update, tmp_path, wo
         _run(["git", "-C", installation.source, "worktree", "add", "--detach", checkout, target], tmp_path)
     for _ in range(10):
         time.sleep(1 - time.time() % 1)
-        started = int(time.time())
-        for path in sorted((checkout / "templates").iterdir()):
+        files = sorted((checkout / "templates").iterdir())
+        for path in files:
             path.write_bytes(path.read_bytes())
         _run(["git", "-C", checkout, "update-index", "-q", "--refresh", "--force-write-index"], tmp_path)
-        if int(time.time()) == started:
+        if _written(_index(checkout)) in map(_written, files):
             break
     else:
         pytest.skip("this computer cannot write and refresh a checkout within one second")
@@ -3619,11 +3627,11 @@ def test_a_refresh_never_hides_a_change_nor_another_gits_index(update, monkeypat
     path, index = installation.source / "templates/changed.txt", installation.source / ".git/index"
     for _ in range(10):
         time.sleep(1 - time.time() % 1)
-        started = int(time.time())
         path.write_text("one\n")
+        first = _written(path)
         _run(["git", "-C", installation.source, "add", path], tmp_path)
         path.write_text("two\n")
-        if int(time.time()) == started:
+        if first == _written(index) == _written(path):
             break
     else:
         pytest.skip("this computer cannot stage a file and change it within one second")
