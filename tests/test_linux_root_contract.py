@@ -956,6 +956,7 @@ def runtime_tools():
     return tools, unresolved, variables
 
 
+@pytest.mark.pin("the tools Claudlobby runs", steps="TOOLS in tests/test_linux_root_contract.py")
 def test_every_tool_core_runs_is_classified(runtime_tools):
     tools, _, _ = runtime_tools
     classes = {**TOOLS, **{tool: "card" for tool in pack.NEEDS["card"]},
