@@ -17,6 +17,7 @@ import pytest
 
 from claudlobby import key_problems as kp
 from claudlobby.key_checks import ALERT_CHAT, TOOL_FILE, Answer, AlertRoute, FleetCheck, KeyResult
+from tests.fixtures.key_crew import like
 from tests.plane_fixtures import plane_root, ro
 
 T0 = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
@@ -71,6 +72,23 @@ class Run:
 @pytest.fixture
 def run(tmp_path):
     return Run(plane_root(tmp_path, initialize=True))
+
+
+def test_a_message_goes_to_the_carrier_in_a_call_that_it_takes(run, monkeypatch):
+    """A call that it does not take would read as a message that did not arrive, and nothing more."""
+    carrier, sent = "claudlobby.recording_alerts.send_fleet_notification", []
+
+    def send(_context, _package, manager, *, message, event, trusted_tiers, **_rest):
+        sent.append((manager, event, message, trusted_tiers))
+        return SimpleNamespace(manager=SimpleNamespace(status="submitted"), telegram=SimpleNamespace(status="unconfigured"))
+
+    transport = "claudlobby.message_context._transport"
+    monkeypatch.setattr(transport, like(transport, lambda _context, bot: bot))
+    monkeypatch.setattr(carrier, like(carrier, send))
+    route = AlertRoute("-1001234567890", "manager", {"TELEGRAM_GROUP_CHAT_ID": "-1001234567890"})
+    said = kp._notify(run.context, check(route=route), "key_problem_opened", "a key fails")
+    assert said == "key_problem_opened: manager submitted, telegram unconfigured"
+    assert sent == [("manager", "key_problem_opened", "a key fails", route.tiers)]
 
 
 def test_the_reminder_ladder_is_1_3_7_days_then_weekly():
