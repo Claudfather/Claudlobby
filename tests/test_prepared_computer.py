@@ -161,8 +161,19 @@ def test_each_test_gets_a_computer_of_its_own(monkeypatch):
         (case.root / "state/update.json").unlink()
         (case.installation.source / "templates/candidate.txt").write_text("changed\n")
         (live() / "left behind").touch()
+        # A test that fails half way leaves what it had shut.
+        (case.root / "local/web-app/fleet.yaml").chmod(0)
+        (case.root / "local/web-app/runtime").chmod(0)
+        case.root.chmod(0)
     again = _in_use(None, monkeypatch)
     assert _computer(again) == first and read_update(again.installation)["request_id"] == request_id
+
+
+def test_a_file_written_in_place_leaves_the_copy_alone(monkeypatch):
+    _in_use(None, monkeypatch)
+    copy = prepared_computer._copy("in use")
+    numbers = {path.lstat().st_ino for path in copy.rglob("*") if path.is_file()}
+    assert numbers and not numbers & {path.lstat().st_ino for path in live().rglob("*") if path.is_file()}
 
 
 def test_git_reads_no_file_of_a_computer_put_back_again(monkeypatch):

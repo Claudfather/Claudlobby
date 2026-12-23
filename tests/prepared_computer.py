@@ -7,7 +7,8 @@ one included, gets it from the copy.
 - **One folder.** Records, units and the launcher hold absolute paths, so a state is prepared and put back at the
   same path, `live()`. Before it is emptied for the next test, nothing may still use it (`_in_the_way`; on a Mac
   that misses a process which knows the folder only from its environment). A failed test's computer is kept.
-- **Files.** Every put-back computer has the names, kinds, modes, times and bytes the copy was taken with; the
+- **Files.** The whole folder is removed and copied again, file by file and never by a hard link, since tests write
+  files in place. Every put-back computer has the names, kinds, modes, times and bytes the copy was taken with; the
   copy itself is checked again at the end of the process (`saved_copies_unchanged`).
 - **Git.** A copied file has another inode, so Git's index would take each for changed and read it again. The
   index is refreshed, and keeps its own time, on which Git and the updater both rely.
@@ -219,6 +220,16 @@ def _at_rest(folder):
         time.sleep(0.1)
 
 
+def _removed(folder):
+    """Remove a folder in which a test that failed half way may have left folders that nobody may open."""
+    folder.chmod(0o700)
+    for parent, folders, _ in os.walk(folder):
+        for name in folders:
+            if not (path := Path(parent, name)).is_symlink():
+                path.chmod(0o700)  # before the walk goes into it
+    shutil.rmtree(folder)
+
+
 def _emptied():
     """The live folder, gone, after proof that nothing of the test before can still write there."""
     folder = live()
@@ -229,7 +240,7 @@ def _emptied():
             os.rename(folder, kept)  # to be read; the paths inside still name `folder`
             (kept / "last put back for").write_text(f"{_Copies.user}\n")
         else:
-            shutil.rmtree(folder)
+            _removed(folder)
     _Copies.failed, _Copies.user = _Copies.session.testsfailed, os.environ.get("PYTEST_CURRENT_TEST")
     # What the renderer remembers by path belongs to the computer that was here.
     composer._host_boot_rung_bases.cache_clear()
