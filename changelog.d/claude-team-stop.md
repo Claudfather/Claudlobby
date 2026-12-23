@@ -15,3 +15,6 @@ stopping and what it waits for.
 - An update doesn't bring back a bot that was asked to stop before the update got to starting it again, however long the
   update takes.
 - `presence` has a new `stopping_waits_for`, `team`, for a lead that stops after its team.
+- When a bot did not come back after an update, `host update continue` now accepts that a person has stopped it since.
+  Before, the update kept reporting the bot, and no later update could start. The same holds for a bot that was asked to
+  stop during the update and that somebody has started since.

@@ -32,6 +32,7 @@ from .supervision_inventory import _catalog
 from .update_services import (
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, mark_session_gone, observe_quiet, restore_consumer, native_state_matches,
+    STARTED_SINCE,
 )
 
 
@@ -807,9 +808,13 @@ def _restore_one(store, key, adapter, current, progress):
         # again or its stop is recorded, so every pass reads it again (#2699).
         if progress.get("restore") != "done" or progress["intent"].get("preserved_mask"):
             restore_consumer(store, key, adapter, current)
-        if progress.get("checkpoint") is not None:
+        now, proof = store.load()["consumers"][key], progress.get("checkpoint")
+        # Of a bot left down this update resumed no session; one started since may have a new one.
+        resumed = not now.get("stop_asked") or (
+            proof is not None and proof.get("kind") != "native-session-v1" and now.get("outcome") != STARTED_SINCE)
+        if proof is not None and resumed:
             from .bot_operations import retire_planned_checkpoint
-            retire_planned_checkpoint(Path(progress["intent"]["bot_binding"][0]), progress["checkpoint"])
+            retire_planned_checkpoint(Path(progress["intent"]["bot_binding"][0]), proof)
     except (OSError, ValueError, RuntimeError) as exc:
         latest = store.load()
         latest["consumers"][key]["restore_error"] = str(exc)

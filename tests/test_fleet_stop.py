@@ -415,3 +415,34 @@ def test_a_bot_the_update_has_not_touched_yet_or_has_brought_back_is_not_held(te
         assert planned_restart.holding(team.dir("worker"), team.root) is held, progress
     _update(team, phase="done")
     assert not planned_restart.holding(team.dir("worker"), team.root)
+
+
+def test_a_stop_folder_others_can_change_says_what_to_run(team):
+    team.looks = dict.fromkeys(BOTS, "step")
+    team.call("fleet", "stop")
+    folder = stop_request.request_path(team.root, "com.example.worker").parent
+    folder.chmod(0o775)
+    for words in (("--cancel",), ()):
+        refused = team.call("fleet", "stop", *words, expected=6)["error"]
+        assert "run chmod 700 on it" in refused["message"]
+    folder.chmod(0o700)
+    assert set(team.waits()) == set(BOTS)
+
+
+@pytest.mark.parametrize("error", [stop_request.StopRequestError("the stop request cannot be read"),
+                                   PermissionError(13, "no")], ids=["unreadable", "refused by the system"])
+def test_one_stop_nobody_can_take_back_does_not_hold_up_the_others(team, monkeypatch, error):
+    team.looks = dict.fromkeys(BOTS, "step")
+    team.call("fleet", "stop")
+    real = stop_request.cancel
+
+    def cancel(root, label, **how):
+        if label == "com.example.worker":
+            raise error
+        return real(root, label, **how)
+    monkeypatch.setattr(stop_request, "cancel", cancel)
+    refused = team.call("fleet", "stop", "--workers", "--cancel", expected=6)
+    said = refused["error"]["message"]
+    assert "not taken back for worker: " in said and "taken back for worker-b; manager was to stop" in said
+    assert _outcomes(refused) == {"worker": "failed", "worker-b": "kept"} and refused["data"]["lead_kept"] == "manager"
+    assert set(team.waits()) == {"worker"}

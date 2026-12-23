@@ -11,6 +11,11 @@ from .bot_runtime import (drift_cause, exiting_hint, failure_cause, lead_line, l
                           stopping_lines)
 
 
+def _cancel_data(result) -> dict:
+    return {"bots": [{"bot": bot, "outcome": outcome} for bot, outcome in result.bots],
+            **({"lead_kept": result.lead_kept} if result.lead_kept else {})}
+
+
 def dispatch(args) -> CommandOutput:
     from ..activation_state import ActivationError
     from ..config_plan import PlanError
@@ -82,8 +87,7 @@ def dispatch(args) -> CommandOutput:
                     "refused": "a person asked for this stop, so a bot cannot take it back."}
             return CommandOutput(
                 {"fleet": result.fleet, "requested": action, "workers_only": result.workers_only,
-                 "bots": [{"bot": bot, "outcome": outcome} for bot, outcome in result.bots],
-                 **({"lead_kept": result.lead_kept} if result.lead_kept else {}), "native_outcome": "unattempted"},
+                 **_cancel_data(result), "native_outcome": "unattempted"},
                 lines=(*(f"{result.fleet}/{bot}: {said[outcome]}" for bot, outcome in result.bots),
                        *((lead_line(result),) if result.lead_kept else ())))
         else:
@@ -131,6 +135,11 @@ def dispatch(args) -> CommandOutput:
         if exc.stops_withdrawn:
             data["stops_withdrawn"] = list(exc.stops_withdrawn)
             message = f"{message}; the stop that was waiting is taken back for {', '.join(exc.stops_withdrawn)}"
+        cancelled = getattr(exc, "cancelled", None)
+        if cancelled is not None:
+            data.update(_cancel_data(cancelled))
+            if cancelled.lead_kept:
+                message = f"{message}; {lead_line(cancelled)}"
         hint = ("inspect the failed bot before resuming the remaining sweep" if action != "stop" else
                 f"bot status {exc.bot} says what it waits for") if exc.bot else None
         raise CommandFailure("unavailable" if exc.effect_attempted or exc.unavailable else "conflict",

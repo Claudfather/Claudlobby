@@ -15,7 +15,7 @@ from claudlobby.git_update import UpdateError
 
 class Store:
     def __init__(self, tmp_path, intent):
-        self.work = tmp_path / "update-work"
+        self.root, self.work = tmp_path, tmp_path / "update-work"
         self.record = {"consumers": {intent["target"]: {"intent": intent}},
                        "scope": services.consumer_scope([intent]), "quiet": {}}
         self.history = []
@@ -717,8 +717,100 @@ def test_a_retry_does_not_publish_a_bot_whose_stop_was_carried_out_since(tmp_pat
     Path(services._file(row)).unlink()
     (tmp_path / "data").mkdir()
     write_stop(tmp_path, by="operator", reason=None, request_id="one")
+    native.state = "not-found not-found inactive"
     assert services.restore_consumer(store, row["target"], native, {"data_root": str(tmp_path)})["restore"] == "done"
-    assert not Path(services._file(row)).exists() and native.calls == []
+    assert not Path(services._file(row)).exists()
+    assert [name for name, _ in native.calls] == ["svc_inventory_state"]
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_a_stop_record_alone_does_not_leave_a_bots_unit_parked(tmp_path, monkeypatch, retry):
+    """A stop writes its record first, so one that was cut off leaves it beside a unit still to be put back."""
+    from claudlobby.stop_record import write_stop
+    row = intent(tmp_path)
+    row.update(bot_binding=[str(tmp_path), "example", str(tmp_path / "tmux")], disposition="running")
+    store, native = Store(tmp_path, row), Native()
+    declarations(monkeypatch, row)
+    parked = services._park_path(store, row)
+    parked.parent.mkdir(parents=True, exist_ok=True)
+    Path(services._file(row)).rename(parked)
+    native.state = "masked-runtime masked inactive"
+    store.record["consumers"][row["target"]].update(stop_asked=True, **({"restore": "files"} if retry else {}))
+    (tmp_path / "data").mkdir(exist_ok=True)
+    write_stop(tmp_path, by="operator", reason=None, request_id="one")
+    assert services.restore_consumer(store, row["target"], native, {"data_root": str(tmp_path)})["restore"] == "done"
+    assert Path(services._file(row)).is_file() and native.state == "disabled loaded inactive"
+    assert "svc_activation_start" not in [name for name, _ in native.calls]
+
+
+@pytest.mark.parametrize("phase", ["files", "pending"])
+@pytest.mark.parametrize("manager", ["Linux", "Darwin"])
+def test_a_retry_accepts_a_bot_that_somebody_started_after_its_stop(tmp_path, monkeypatch, phase, manager):
+    """Else the update would report it for good, and refuse every later update."""
+    from claudlobby import update_operation
+    row = intent(tmp_path)
+    # launchd's job is over once the session runs.
+    up = {"Linux": "enabled loaded active", "Darwin": "unchanged loaded inactive"}[manager]
+    row.update(manager=manager, bot_binding=[str(tmp_path), "example", str(tmp_path / "tmux")], disposition="running",
+               saved_native=up, restore_native=up)
+    key, store, native = row["target"], Store(tmp_path, row), Native()
+    declarations(monkeypatch, row)
+    # The new session is not the one the update saved.
+    store.record["consumers"][key].update(stop_asked=True, restore=phase, restore_error="failed before", checkpoint={
+        "kind": "native-session-v1", "session": {"session_id": "old"}})
+
+    def retry():
+        update_operation._restore_one(store, key, native, {"data_root": str(tmp_path)}, store.load()["consumers"][key])
+        return store.record["consumers"][key]
+    native.state, native.session = up, "absent"
+    if phase == "pending" and manager == "Linux":
+        assert "restore_error" in retry()  # it is up, and its session is not ready yet
+    native.session = "ready"
+    now = retry()
+    assert now["restore"] == "done" and now["outcome"] == services.STARTED_SINCE and "restore_error" not in now
+    assert not {"svc_activation_resume", "svc_activation_start"} & {name for name, _ in native.calls}
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_a_retry_accepts_a_bot_that_somebody_stopped_after_it_did_not_come_back(tmp_path, monkeypatch, asked):
+    from claudlobby import update_operation
+    from claudlobby.stop_record import write_stop
+    row = intent(tmp_path)
+    row.update(bot_binding=[str(tmp_path), "example", str(tmp_path / "tmux")], disposition="running",
+               saved_native="enabled loaded active", restore_native="enabled loaded active")
+    key, store, native = row["target"], Store(tmp_path, row), Native()
+    declarations(monkeypatch, row)
+    store.record["consumers"][key].update(
+        restore="pending", publication_complete=True, restore_error="not ready",
+        checkpoint={"kind": "native-session-v1", "session": {"session_id": "old"}},
+        **({"stop_asked": True} if asked else {}))
+    (tmp_path / "data").mkdir()
+    write_stop(tmp_path, by="operator", reason=None, request_id="one")
+    Path(services._file(row)).unlink()
+    native.state = "not-found not-found inactive"
+    update_operation._restore_one(store, key, native, {"data_root": str(tmp_path)}, store.load()["consumers"][key])
+    now = store.record["consumers"][key]
+    assert now["restore"] == "done" and "restore_error" not in now and not Path(services._file(row)).exists()
+
+
+def test_an_old_stop_record_and_a_reboot_do_not_leave_a_bot_down(tmp_path, monkeypatch):
+    """Nobody asked for a stop: the unit is missing because the update parked it, and the reboot took its mask."""
+    from claudlobby.stop_record import write_stop
+    row = intent(tmp_path)
+    row.update(bot_binding=[str(tmp_path), "example", str(tmp_path / "tmux")], disposition="running")
+    store, native = Store(tmp_path, row), Native()
+    declarations(monkeypatch, row)
+    (tmp_path / "data").mkdir()
+    write_stop(tmp_path, by="operator", reason=None, request_id="one")
+    parked = services._park_path(store, row)
+    parked.parent.mkdir(parents=True)
+    Path(services._file(row)).rename(parked)
+    store.record["consumers"][row["target"]]["restore"] = "files"
+    native.state = "not-found not-found inactive"
+    monkeypatch.setattr(services, "_prepare_bot_readiness", lambda *_: None)
+    monkeypatch.setattr(services, "_wait_bot_readiness", lambda *_: True)
+    services.restore_consumer(store, row["target"], native, {"data_root": str(tmp_path)})
+    assert Path(services._file(row)).is_file() and "svc_activation_resume" in [name for name, _ in native.calls]
 
 
 class StartingBotNative(Native):

@@ -23,7 +23,7 @@ class FleetStopCancelResult:
     fleet: str
     workers_only: bool
     #: per bot: kept, begun (being stopped now), stopped (it was down already), running (it had
-    #: no stop), or refused (a person's stop, and a bot asks)
+    #: no stop), refused (a person's stop, and a bot asks), or failed (it could not be read or changed)
     bots: tuple[tuple[str, str], ...]
     #: the lead that keeps running too, when only its workers' stops were taken back
     lead_kept: str | None = None
@@ -91,24 +91,37 @@ def _record(root: Path, fleet: str, destination, targets, by: str) -> None:
                     stop_request.withdraw(root, label, asked=standing)
             except (OSError, stop_request.StopRequestError):
                 pass
-        raise FleetLifecycleError("the team's stop could not be recorded, so nothing was stopped",
+        why = f": {exc}" if isinstance(exc, stop_request.StopRequestError) else ""  # fixed words
+        raise FleetLifecycleError(f"the team's stop could not be recorded, so nothing was stopped{why}",
                                   bot=bot, unavailable=True) from exc
 
 
 def cancel_fleet_stop(*, root: Path, fleet: str | None, workers_only: bool = False) -> FleetStopCancelResult:
     """Take back every stop that still waits, whoever pressed it and for whichever bot. Starts none."""
     destination, _, _, targets = scope_for_sweep(root, fleet, workers_only=workers_only)
-    outcomes, kept = {}, None
+    outcomes, kept, failed = {}, None, {}
     for bot in reversed(targets):  # the lead first: its team's bots would take its stop back themselves
         try:
             result = bot_stop.cancel_stop(root=destination.paths.root, fleet=destination.fleet.name, bot=bot)
             outcome, kept = result.outcome, kept or result.lead_kept
         except BotLifecycleError as exc:
             if not isinstance(exc.__cause__, stop_request.StopRequestDenied):
-                raise
-            outcome = "refused"
+                failed[bot] = exc
+            outcome = "failed" if bot in failed else "refused"
+        except OSError as exc:
+            failed[bot], outcome = exc, "failed"
         if outcome == "none_pending":
             outcome = _state(destination, bot)
         outcomes[bot] = "kept" if outcome == "cancelled" else outcome
-    return FleetStopCancelResult(destination.fleet.name, workers_only, tuple((bot, outcomes[bot]) for bot in targets),
-                                 kept)
+    result = FleetStopCancelResult(destination.fleet.name, workers_only,
+                                   tuple((bot, outcomes[bot]) for bot in targets), kept)
+    if failed:
+        names = [bot for bot in targets if bot in failed]
+        first = failed[names[0]]
+        why = f": {first}" if isinstance(first, BotLifecycleError) else ""  # an OSError is named by the command
+        error = FleetLifecycleError(f"the stop was not taken back for {', '.join(names)}{why}", bot=names[0],
+                                    unavailable=getattr(first, "unavailable", True),
+                                    stops_withdrawn=[bot for bot in targets if outcomes[bot] == "kept"])
+        error.cancelled = result
+        raise error from first
+    return result
