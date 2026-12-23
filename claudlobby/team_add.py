@@ -93,17 +93,16 @@ def signed_out_bots(snapshot):
                   if signed_out(folder) is not None and read_stop(folder) is None)
 
 
-def _restarting(snapshot):
-    """The bots the plan names: every bot the updater restarts, so not one somebody stopped."""
-    return sorted(name for name, folder in _bot_units(snapshot).items() if read_stop(folder) is None)
-
-
-def _stopping(snapshot):
-    """The bots asked to stop after their step. The update brings each back running and leaves its
-    stop on record, so the every-minute job then stops it."""
-    root = Path(snapshot["data_root"])
-    return sorted(name for name, folder in _bot_units(snapshot).items()
-                  if isinstance(on_record(root, folder), StopRequest))
+def _restarts(snapshot):
+    """What the updater does to each bot here. ``restart``: every bot it stops and starts. ``stopping``: those
+    of them asked to stop after their step; their stop stays on record, so the every-minute job stops them
+    again once they are back. ``stopped``: the bots somebody stopped, which stay so."""
+    root, bots = Path(snapshot["data_root"]), sorted(_bot_units(snapshot).items())
+    stopped = [name for name, folder in bots if read_stop(folder) is not None]
+    restart = [name for name, _folder in bots if name not in stopped]
+    return {"restart": restart, "stopped": stopped,
+            "stopping": [name for name, folder in bots
+                         if name in restart and isinstance(on_record(root, folder), StopRequest)]}
 
 
 def _destination(root, name, committed):
@@ -190,7 +189,7 @@ def _review(package, content, *, live=True):
     plan = {"team": name, "lead": team.manager, "mission": team.mission, "path": str(path),
             "bots": [{"name": bot, "expertise": list(item.expertise), "voice": item.voice, "model": item.model}
                      for bot, item in sorted(team.bots.items())],
-            "restart": _restarting(current), "stopping": _stopping(current)}
+            **_restarts(current)}
     # Every bot is bound, not who is stopped or stopping: a stop after the plan changes nothing in it.
     bound = {"file": _digest(content), "path": str(path), "config": current["fingerprint"],
              "revision": package.source_revision, "settings": settings, "restart": sorted(_bot_units(current))}

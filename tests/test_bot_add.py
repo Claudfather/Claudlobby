@@ -89,6 +89,17 @@ def test_bot_create_sends_a_running_team_to_bot_add(tmp_path, monkeypatch):
     assert _state(case) == before
 
 
+def test_the_plan_names_a_stopped_bot_as_one_that_stays_so(tmp_path, monkeypatch):
+    from claudlobby import team_add
+    case = _in_use(tmp_path, monkeypatch)
+    monkeypatch.setattr(team_add, "read_stop",
+                        lambda bot_dir: {"by": "operator"} if Path(bot_dir).name == "engineer" else None)
+    plan = _command(case, tmp_path, monkeypatch)
+    assert (plan.data["restart"], plan.data["stopped"]) == (["web-app/lead", "web-app/reviewer"], ["web-app/engineer"])
+    assert "  web-app/engineer" not in plan.lines
+    assert "Stopped now, and stays stopped: web-app/engineer" in plan.lines
+
+
 def test_the_command_needs_the_team(tmp_path, monkeypatch):
     case = _in_use(tmp_path, monkeypatch)
     with pytest.raises(CommandFailure, match="--fleet TEAM"):
