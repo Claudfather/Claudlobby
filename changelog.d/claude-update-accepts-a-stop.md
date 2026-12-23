@@ -1,5 +1,6 @@
-### Fixed — a bot stopped while an update prepares no longer stops the update
+### Fixed — an update finishes when a bot was stopped while it prepared
 
-An update notes which bots run, prepares, and then stops them. A bot that `bot stop` or `fleet stop` took down in between
-made the update stop half-way, with the schedules already paused, and `host update continue` stopped at the same place.
-Now the update goes on and leaves that bot down. The same holds for a stop with `--now`.
+An update looks at the bots, prepares, and then stops them. When `bot stop` or `fleet stop` took a bot down in between,
+the update stopped half-way: the schedules stayed paused, bots it had already stopped stayed down, and
+`host update continue` did not help. Now the update finishes and leaves that bot down. The same holds for a stop with
+`--now`.
