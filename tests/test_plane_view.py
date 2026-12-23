@@ -1448,7 +1448,7 @@ def test_overview_is_one_row_per_fleet_plus_the_host(tmp_path, monkeypatch):
     real = Path.stat
 
     def answer(path, **options):  # as the system answers for a folder of mode 000, whoever runs the test
-        if path.name == "bot.conf" and str(path.parent.relative_to(tmp_path / "local")) in shut:
+        if path.name in ("bot.conf", ".spawn") and str(path.parent.relative_to(tmp_path / "local")) in shut:
             raise PermissionError(13, "Permission denied")
         return real(path, **options)
     monkeypatch.setattr(Path, "stat", answer)
@@ -1457,7 +1457,13 @@ def test_overview_is_one_row_per_fleet_plus_the_host(tmp_path, monkeypatch):
     assert rows["engineering"]["orphaned"] is None
     assert "one's folder can't be opened" in rows["engineering"]["orphaned_reason"]
     assert (rows["data"]["orphaned"], rows["data"]["orphaned_reason"]) == (0, None)
-    shut.add("engineering/runtime/bots/two")
+    # only its data folder is shut
+    shut = {"engineering/runtime/bots/one/data"}
+    rows = {r["alias"]: r
+            for r in client.get("/api/overview").json()["data"]["fleets"]}
+    assert rows["engineering"]["orphaned"] is None
+    assert "one's folder can't be opened" in rows["engineering"]["orphaned_reason"]
+    shut = {"engineering/runtime/bots/one", "engineering/runtime/bots/two"}
     rows = {r["alias"]: r
             for r in client.get("/api/overview").json()["data"]["fleets"]}
     assert rows["engineering"]["orphaned"] is None
