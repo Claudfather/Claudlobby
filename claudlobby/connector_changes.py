@@ -59,7 +59,7 @@ UNSEEN, STOPPED = "not_known", "not_running"
 #: Where a bot's own value comes from when it is neither its ``.env`` nor its part of fleet.yaml.
 SETTINGS = "settings"
 #: The files of Claude's own that can give a connector a value. A connector has it from its start on, as its bot does.
-_CLAUDES = ("settings.json", "settings.local.json", "managed-settings.json", ".claude.json")
+_CLAUDES = ("settings.json", "settings.local.json", "managed-settings.json", ".claude.json", ".config.json")
 #: A session that does not answer in this time was not seen. It is there for one that hangs.
 _LOOK_S = 60.0
 #: A key shorter than this, as in ``credentials.shown_ending``, can be in another text by chance.
@@ -206,13 +206,14 @@ def _settings_files(bot, fleet, paths) -> list[Path]:
             *([managed] if managed else [])]
 
 
-def _account_file(bot, fleet, paths) -> Path:
-    """The ``.claude.json`` of a bot's Claude account, which has connectors of its own. It is in the home folder
-    for the account every program starts with, and else in the account's folder."""
+def _account_files(bot, fleet, paths) -> tuple[Path, Path]:
+    """The two files a bot's Claude account can have connectors of its own in. ``.config.json``, the older one, is in
+    the account's folder, and so is ``.claude.json``, but for the account every program starts with, whose is in the
+    home folder."""
     from .composer import account_settings_path
 
     folder = account_settings_path(bot, fleet, paths).parent
-    return (Path.home() if folder == Path.home() / ".claude" else folder) / ".claude.json"
+    return folder / ".config.json", (Path.home() if folder == Path.home() / ".claude" else folder) / ".claude.json"
 
 
 def _settings_env(path: Path) -> dict:
@@ -235,7 +236,7 @@ def start_files(contexts) -> list[Path]:
         for name, bot in fleet.bots.items():
             folder = paths.bot_runtime(name)
             found |= dict.fromkeys((folder / ".env", folder / "bot.conf", folder / ".mcp.json",
-                                    *_settings_files(bot, fleet, paths), _account_file(bot, fleet, paths),
+                                    *_settings_files(bot, fleet, paths), *_account_files(bot, fleet, paths),
                                     *(paths.fleet_config_dir / one for one in bot.secret_files.values())))
             if telegram_handle(bot) is not None:
                 found[_channel_file(bot)] = None

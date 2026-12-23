@@ -269,8 +269,8 @@ def test_every_file_a_bot_starts_from_is_looked_in(tmp_path, monkeypatch):
                         accounts={"work": str(tmp_path / "work")})
     assert {str(path.relative_to(tmp_path)) for path in start_files([SimpleNamespace(paths=paths, fleet=fleet)])} == {
         "home/.env", "root/.env", "crew/.env", "ada/.env", "ada/bot.conf", "ada/.mcp.json", "ada/.claude/settings.json",
-        "ada/.claude/settings.local.json", "work/settings.json", "work/.claude.json", "computer/managed-settings.json",
-        "home/.claude/channels/telegram-ada_bot/.env", "crew/secrets/bank"}
+        "ada/.claude/settings.local.json", "work/settings.json", "work/.claude.json", "work/.config.json",
+        "computer/managed-settings.json", "home/.claude/channels/telegram-ada_bot/.env", "crew/secrets/bank"}
 
 
 @pytest.mark.parametrize("name, declared, is_key", [
@@ -355,7 +355,7 @@ AT_ADA = dict(bots=("ben",), own={"ada": str(ADAS_FILE)}, own_values={"ada": "ma
         f"{FLEET_FILE} has it, in line 1, so replace or delete it there first"]),
     *((dict(written=[(ADAS_FILE.with_name(name), 4)]), [
         f"{ADAS_FILE.with_name(name)} has it, in line 4, so replace or delete it there first, and restart that bot"])
-      for name in ("settings.json", "settings.local.json", "managed-settings.json", ".claude.json")),
+      for name in ("settings.json", "settings.local.json", "managed-settings.json", ".claude.json", ".config.json")),
     (dict(written=[(ADAS_FILE.with_name("bot.conf"), 7)]), [
         f"{ADAS_FILE.with_name('bot.conf')} has it, in line 7, so replace or delete it first in the fleet's own files, which "
         "that one is made from"]),
