@@ -305,7 +305,7 @@ def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys
     monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6))
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
     monkeypatch.setattr(tl, "say_what_the_base_fails", lambda base, failed, _left: asked.append((base.ref, failed)) or [])
-    monkeypatch.setattr(tl, "push_text", lambda _base, _body: text)
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body, _branch: text)
     monkeypatch.setattr(tl, "quick_test_files", lambda _base: (["tests/test_quick.py"], [], ["tests/test_slow.py"], {}, 3))
     monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
     monkeypatch.setattr(tl, "_run_whole_group", run)
@@ -434,7 +434,7 @@ def test_a_file_that_does_not_load_refuses_unless_the_base_has_that_too(tl, tmp_
     monkeypatch.setattr(tl, "not_loading_there_either", lambda _base, broken, _left: list(broken) if there_too else [])
     compared = []
     monkeypatch.setattr(tl, "say_what_the_base_fails", lambda _base, failed, _left: compared.extend(failed) or [])
-    monkeypatch.setattr(tl, "push_text", lambda _base, _body: True)
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body, _branch: True)
     monkeypatch.setattr(tl, "quick_test_files", lambda _base: (["tests/test_quick.py", "tests/test_b.py"], [], ["tests/test_slow.py"], {}, 0))
     monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
     monkeypatch.setattr(tl, "_run_whole_group", run)
@@ -476,7 +476,7 @@ def test_push_runs_a_branchs_own_tests_before_the_related_ones(tl, tmp_path, mon
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
     monkeypatch.setattr(tl, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep))
     monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6))
-    monkeypatch.setattr(tl, "push_text", lambda _base, _body: True)
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body, _branch: True)
     monkeypatch.setattr(tl, "quick_test_files", lambda _base: (
         ["tests/test_quick.py"], ["tests/test_new.py"], ["tests/test_slow.py"],
         {"tests/test_related.py": 5}, 2))
@@ -515,7 +515,7 @@ def test_push_never_passes_quick_tests_it_had_no_time_for(tl, tmp_path, monkeypa
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
     monkeypatch.setattr(tl, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep))
     monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6))
-    monkeypatch.setattr(tl, "push_text", lambda _base, _body: True)
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body, _branch: True)
     monkeypatch.setattr(tl, "quick_test_files", lambda _base: ([], new, [], related, 0))
     monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
     monkeypatch.setattr(tl, "_run_whole_group", run)
@@ -619,7 +619,7 @@ def test_push_with_little_disk_runs_the_pins_and_says_what_it_left_out(tl, tmp_p
 
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
     monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6 - 10**6))
-    monkeypatch.setattr(tl, "push_text", lambda _base, _body: True)
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body, _branch: True)
     monkeypatch.setattr(tl, "quick_test_files", lambda _base: (quick, ["tests/test_new.py"], ["tests/test_slow.py"], {"tests/test_related.py": 1}, 2))
     monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
     monkeypatch.setattr(tl, "_run_whole_group", run)
