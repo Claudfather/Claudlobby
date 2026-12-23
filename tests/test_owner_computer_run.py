@@ -766,9 +766,9 @@ class LinkComputer:
         monkeypatch.setattr(operator_context, "require_operator_context", lambda root=None: self.gates.append(root))
         write = provider_signin.LinkStore.write
 
-        def recorded(store, scope):
+        def recorded(store, scope, **kwargs):
             self.writes.append([event for event in computer.channel.events])
-            return write(store, scope)
+            return write(store, scope, **kwargs)
         monkeypatch.setattr(provider_signin.LinkStore, "write", recorded)
         profile = computer.profile
         if installed and started:

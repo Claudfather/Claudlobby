@@ -691,13 +691,14 @@ parse_env_file() {
         case "$line" in
             export[[:space:]]*) line="${line#export}"; line="${line#"${line%%[![:space:]]*}"}" ;;
         esac
+        # Both checks read bytes, whatever the locale.
         # Only accept KEY=VALUE where KEY is a valid shell identifier
-        if ! printf '%s' "$line" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*='; then
+        if ! printf '%s' "$line" | LC_ALL=C grep -qE '^[A-Za-z_][A-Za-z0-9_]*='; then
             printf 'parse_env_file: %s:%s: invalid assignment\n' "$1" "$2" >&2
             continue
         fi
         # Reject lines with command substitution, backticks, pipes, semicolons
-        if printf '%s' "$line" | grep -qE '(\$\(|`|\||\;)'; then
+        if printf '%s' "$line" | LC_ALL=C grep -qE '(\$\(|`|\||\;)'; then
             printf 'parse_env_file: %s:%s: disallowed shell syntax\n' "$1" "$2" >&2
             continue
         fi
@@ -1370,6 +1371,41 @@ resolve_bot_telegram_token() {
     ) || true
 }
 
+# bot_token_missing <bot_dir>
+# True only when this bot is KNOWN to have no Telegram token: bot.conf and every
+# .env tier was read, or is proved absent, and resolve_bot_telegram_token finds
+# none in them. Its empty answer alone does not say that, because it reads a file
+# it cannot open as one that is not there. False means a token exists or nobody
+# can tell, so a caller keeps waiting.
+bot_token_missing() {
+    local bot_dir="${1:?Usage: bot_token_missing /path/to/bot/dir}"
+    (
+        [ -r "$bot_dir/bot.conf" ] || exit 1
+        load_bot_conf "$bot_dir" >/dev/null 2>&1 || exit 1
+        # shellcheck disable=SC2030  # subshell-local by design: never touch the calling env
+        BOT_DIR="$bot_dir"
+        while IFS= read -r row; do
+            [ "${row##*$'\t'}" != unresolved ] || continue # this tier does not apply
+            path="${row#*$'\t'}"
+            path="${path%$'\t'*}"
+            case "$path" in /*) ;; *) exit 1 ;; esac
+            if [ -f "$path" ]; then
+                cat "$path" >/dev/null 2>&1 || exit 1
+                continue
+            fi
+            [ ! -e "$path" ] || exit 1 # there, and not a file: nobody can tell
+            # Not there, unless a folder on the way cannot be searched or a link
+            # leads nowhere: climb to the nearest thing that does exist.
+            while [ -n "$path" ] && [ ! -e "$path" ]; do
+                [ ! -L "$path" ] || exit 1
+                path="${path%/*}"
+            done
+            [ -d "${path:-/}" ] && [ -x "${path:-/}" ] || exit 1
+        done < <(env_tier_rows)
+        [ -z "$(resolve_bot_telegram_token "$bot_dir" 2>/dev/null)" ]
+    )
+}
+
 # channel_state_token <state_dir>
 # The Telegram token a channel state dir holds (its .env TELEGRAM_BOT_TOKEN), read
 # through the shared restricted parser, which strips one outer quote pair as
@@ -1920,6 +1956,11 @@ bridge_fence_write() {
 #                                                       read stays in here so
 #                                                       the caller keeps one
 #                                                       call)
+#   no_token, and bot_token_missing "$bot_dir"      -> no_token: return 1 at
+#                                                       once, as waiting cannot
+#                                                       bring one. A token that
+#                                                       could not be read keeps
+#                                                       the whole wait
 #   the tmux pair is given and the session is gone  -> "crashed": return 2,
 #                                                       at once, ahead of the
 #                                                       poll
@@ -1939,7 +1980,7 @@ wait_bridge_ready_state() {
     local timeout_s="${2:?wait_bridge_ready_state needs a timeout in seconds}"
     local session_pid="${3:-}" pretoken="${4:-}"
     local tmux_session="${5:-}" tmux_socket="${6:-}"
-    local state="" started last now delta
+    local state="" started last now delta token_checked=""
     # The clock-step fold threshold, decoupled from the ceiling (see header):
     # max(timeout_s, 60). Digits-only guard so a malformed ceiling falls back
     # to the floor rather than aborting the poll on an arithmetic error.
@@ -1967,6 +2008,14 @@ wait_bridge_ready_state() {
                     printf '%s' "$state"
                     return 0
                 fi
+                # Asked once: the token this loop polls with never changes.
+                if [ -z "$token_checked" ]; then
+                    token_checked=1
+                    if bot_token_missing "$bot_dir"; then
+                        printf '%s' "$state"
+                        return 1
+                    fi
+                fi
                 ;;
         esac
         now=$(date +%s)
@@ -1992,7 +2041,9 @@ wait_bridge_ready_state() {
 # A boot that logged its channel refused (BRIDGE_REFUSED) or its channel decision
 # unread (BRIDGE_UNVERIFIED) after the marker has answered (#2423): return 1 at
 # once, WAIT_BRIDGE_READY_OUTCOME refused or unknown, where a ceiling reached
-# returns 1 with the outcome empty.
+# returns 1 with the outcome empty. So has one that logged BRIDGE_MISSING
+# no_token, when the bot is known to have no token (bot_token_missing): outcome
+# no_token. A token that could not be read keeps the whole ceiling.
 #
 # Why a marker, not a byte offset (#696 review, finding 1): log-rotate.sh keeps
 # only a line-count tail, so a rotation mid-restart-window invalidates a byte
@@ -2038,6 +2089,8 @@ wait_bridge_ready() {
         case "$after" in
             *BRIDGE_REFUSED*) WAIT_BRIDGE_READY_OUTCOME=refused; return 1 ;;
             *BRIDGE_UNVERIFIED*) WAIT_BRIDGE_READY_OUTCOME=unknown; return 1 ;;
+            *'BRIDGE_MISSING no_token'*)
+                if bot_token_missing "$bot_dir"; then WAIT_BRIDGE_READY_OUTCOME=no_token; return 1; fi ;;
         esac
         [ "$waited" -ge "$ceiling" ] && return 1
         sleep "$step"
