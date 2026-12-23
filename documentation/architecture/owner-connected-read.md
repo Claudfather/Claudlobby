@@ -183,7 +183,7 @@ SSH route). It is admitted by the
 connected session alone, checked before and after, and it writes nothing. It
 answers
 
-`{"version":1,"revision":<installed source revision>,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked","link":"available"|"not_here"},"team":{"state":"none","start":{"state":"none"},"requests_waiting":<count>|null,"projects_change":null},"teams":<count>|null,"bots":[],"helper":{"state":"asleep"|"later"}}`
+`{"version":1,"revision":<installed source revision>,"computer":"started"|"not_started","provider":{"state":"not_linked"|"linked"|"signed_out"|"unknown","link":"available"|"not_here"},"team":{"state":"none","start":{"state":"none"},"requests_waiting":<count>|null,"projects_change":null},"teams":<count>|null,"bots":[],"helper":{"state":"asleep"|"later"}}`
 
 `revision` is the installed source revision, so a view can tell when the
 computer is behind the website. `computer` is `started` for a computer started with
@@ -193,13 +193,26 @@ counts those teams: 0 where no configuration was committed yet, and null where
 one is there and cannot be read, so `not_started` beside that null means "can't
 tell". It is a count, not a running state: it is also true mid-Launch, after a failed
 Launch and after a stop, so a screen never says "running" from it.
-`provider` is `linked` exactly when a Claude sign-in line with a value is saved
+`provider` is `linked`, or `signed_out` as below, exactly when a Claude sign-in line with a value is saved
 in this computer's `.env` (`environment_linked`), under the same file checks every
 sign-in attempt already makes (`environment_ready`, unchanged); the line's value
-is never read out, and no approval and no attempt's record decides it. These read
-as `not_linked`: no `.env`; a `.env` that is not a single-link regular file of
-this user with mode 0600 and at most 64 KiB, or that changes while read; a line
-before the sign-in line that the check cannot read; an empty value
+is never read out, and no approval and no attempt's record decides it. It is
+`unknown` when there is a `.env` and the check cannot read it: one that is not a
+single-link regular file of this user with mode 0600 and at most 64 KiB, that
+changes while read, or that has a line before the sign-in line the check cannot
+read. It is `signed_out`, with `signed_out_since` beside it (UTC, or null when the
+time can't be read), when a sign-in is saved and Claude refused a session that started after
+that `.env` was last saved, whatever restarted since, and no bot on it has made a tool call after that in the session it is running now. A stopped bot counts. The time is null too when that first refusal was of the sign-in
+saved before this one. A bot doesn't count when it signs in from elsewhere: any sign-in line in its own or its fleet's
+`.env`, an empty one too, an Anthropic API key in any file it starts from, or a file of its own that can't be read, a link included. A
+bot that was starting while the new one was saved may be counted wrongly, and a fleet folder that can't be opened hides
+every refusal; a bot's hides only its own. Otherwise `signed_out_since` is left out. It comes from the same record as
+`presence`'s `signed_out`. `can_replace: true` is there
+only while nothing on this list would refuse a link run asked to replace the saved sign-in: `link`
+is `available`, `.env` has a sign-in line and every line of it can be read, no sign-in is under way,
+and no update holds the computer. The run checks more before its card, such as Claude's own program. A screen offers a new sign-in in place of the saved one
+only then; the run checks everything again. For `unknown`, a screen says it can't tell, and never offers a first sign-in as if none were
+saved. These read as `not_linked`: no `.env`; an empty value
 (`CLAUDE_CODE_OAUTH_TOKEN=`, `''` or `""`); and an API key or Claude's own
 `claude login` files, which are not this line. `provider.link` says whether
 this computer takes a link approval (below): `available` on a Linux computer
@@ -210,7 +223,8 @@ on no approval and no attempt, so it reads the same for a computer read after
 read; a view that finds no `link` key is talking to an older core. Every other
 byte of the answer is as it was before the key existed. `provider.signin` is
 present only while the computer holds a link approval (below) that has not
-lapsed unused and Claude is not linked; once linked it is left out. It is
+lapsed unused and Claude is not linked; once linked it is left out, unless the
+approval replaces the saved sign-in (its record says `replaces`). It is
 `{"generation","phase":"approved"|"waiting"|"ended","attempt_id","state","reason","code_sent","retryable","unconfirmed"}`:
 `approved` before the approval's first attempt (the attempt fields `null`,
 the flags false), `waiting` while its current attempt is starting or waiting
