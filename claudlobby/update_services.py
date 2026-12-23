@@ -789,7 +789,8 @@ def restore_consumer(store, key, adapter, current_snapshot):
             or getattr(declaration, "bot", row["declaration"].get("bot")) != row["declaration"].get("bot")):
         raise UpdateError("restored consumer binding differs from committed configuration")
     source = Path(_file(row))
-    parked = _park_path(store, row)
+    # Parked under the frozen intent, which ``row`` may no longer equal (``stop_asked`` above).
+    parked = _park_path(store, progress["intent"])
     if progress.get("restore") is None:
         progress["restore"] = "files"
         store.save(record)
