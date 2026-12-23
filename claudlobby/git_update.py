@@ -363,8 +363,56 @@ def _require_fast_forward(installation, before, target):
         raise UpdateError("target is not a fast-forward of the managed checkout")
 
 
+# Claudlobby's own repository, and none that only ends like it. notify-behind.sh has the same rule.
+_OWN_SOURCE = re.compile(r"(?:https?://(?:[^/@\s]*@)?(?:www\.)?github\.com(?::(?:80|443))?/"
+                         r"|ssh://(?:[^/@\s]*@)?(?:github\.com(?::22)?|ssh\.github\.com:443)/"
+                         r"|(?:[^/@:\s]+@)?github\.com:/?)Claudfather/Claudlobby(?:\.git)?/?", re.IGNORECASE)
+_FETCH = ("-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60",
+          "fetch", "--no-tags", "--no-recurse-submodules", "--")
+
+
+def _named_tested(installation, remote):
+    """The version that Claudlobby's release runs last named as passed (the file `version` on its branch
+    `tested`), or None. What the file says is trusted no further than `_newest_tested` can check."""
+    if _git(installation, *_FETCH, remote, "refs/heads/tested", check=False).returncode:
+        return None
+    size = _git(installation, "cat-file", "-s", "FETCH_HEAD:version", check=False)
+    if size.returncode or size.stdout.strip() not in {b"40", b"41"}:
+        return None
+    named = _git(installation, "cat-file", "blob", "FETCH_HEAD:version", check=False)
+    text = named.stdout.decode("ascii", "replace").removesuffix("\n")
+    return text if not named.returncode and _COMMIT.fullmatch(text) else None
+
+
+def _newest_tested(installation, before, tip, named):
+    """The version an update without a commit takes, said on the terminal: the named one when it is newer than
+    ``before`` and one of the prepared ref's own commits (its first parents; a commit that a merge brought in was
+    never tested). Otherwise ``before``: the update then takes in the edited settings only."""
+    def contains(older, newer):
+        return not _git(installation, "merge-base", "--is-ancestor", older, newer, check=False).returncode
+
+    newer = _git(installation, "rev-list", "--first-parent", f"{before}..{tip}").stdout.decode().split()
+    if named in newer and contains(before, named):
+        date = _git(installation, "log", "-1", "--format=%cs", named).stdout.decode().strip()
+        waiting = newer.index(named)
+        _say(f"Taking {named} of {date}, the newest version that passed every test."
+             + (f" {waiting} newer {'one has' if waiting == 1 else 'ones have'} not passed yet." if waiting else ""))
+        return named
+    if named == before:
+        why = "You already have the newest version that passed every test."
+    elif named is not None and contains(named, before):
+        why = "Your version is newer than the last one that passed every test."
+    else:
+        why = "No newer version is known to have passed every test."
+    _say(f"{why} This update keeps your version, {before}, and takes in edited settings.")
+    return before
+
+
 def _fetch_prepared_target(installation, target):
-    """Resolve only the preparation's trusted source, before freezing a new update."""
+    """Resolve only the preparation's trusted source, before freezing a new update.
+
+    Without ``target``, Claudlobby's own repository gives the newest version that passed every test, never one that
+    did not. Another source has no such result, so its newest version is taken and the terminal says so."""
     before = _head(installation)
     receipt = prepared_source(installation)
     remote, ref = receipt["remote"], receipt["ref"]
@@ -373,13 +421,20 @@ def _fetch_prepared_target(installation, target):
             or _digest(_lock_bytes(installation, receipt["revision"], "requirements-runtime.lock")) != receipt["lock_sha256"]):
         raise UpdateError("prepared source history or original dependency lock differs")
     # No limit in all: Git itself ends an HTTP transfer in which nothing has moved for a minute.
-    _git(installation, "-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60",
-         "fetch", "--no-tags", "--no-recurse-submodules", "--", remote, target or ref)
+    # The named version first, so that the ref fetched after it has it.
+    own = target is None and _OWN_SOURCE.fullmatch(remote) is not None
+    named = _named_tested(installation, remote) if own else None
+    _git(installation, *_FETCH, remote, target or ref)
     resolved = _git(installation, "rev-parse", "--verify", "FETCH_HEAD^{commit}").stdout.decode().strip()
     if not _COMMIT.fullmatch(resolved) or (target is not None and resolved != target):
         raise UpdateError("trusted remote did not resolve the exact full update commit")
     if _head(installation) != before:
         raise UpdateError("managed checkout changed while fetching; no update was prepared")
+    if own:
+        return _newest_tested(installation, before, resolved, named)
+    if target is None:
+        _say(f"Taking {resolved}, the newest version of this source. The source has no test results, so this version "
+             "was not checked.")
     return resolved
 
 

@@ -17,6 +17,7 @@ import pytest
 
 from tests.conftest import TG_STUB, _scrubbed_env, _write_exec, read_fleet_events
 from tests.fixtures.current_runtime import current_runtime  # noqa: F401
+from tests.test_git_update import OTHER_SOURCES, OWN_SOURCES
 from tests.test_maintenance_jobs import _native_fixture
 from tests.test_plane_events_door import _serving
 
@@ -824,6 +825,76 @@ class TestCountsFromTheRunningRevision:
         assert r.returncode == 0, r.stderr
         assert h.captured() == []
         assert "IN SYNC with origin/main and release v" in h.log()
+
+
+class TestCountsToTheNewestTestedVersion:
+    """A root whose origin is Claudlobby's own repository is behind the newest version that passed every test, the
+    one `host update apply` takes, and not behind main, which that command would not take."""
+
+    def _host(self, tmp_path, scratch_plane_env, *, tested, behind=3, address=OWN_SOURCES[0]):
+        h = Harness(tmp_path, behind=behind, scratch_plane_env=scratch_plane_env)
+        self.name(h, tested)
+        _git(h.root, "config", "remote.origin.url", address)
+        _git(h.root, "config", f"url.{h.origin}.insteadOf", address)
+        return h
+
+    @staticmethod
+    def name(h, content):
+        if content is None:
+            return
+        _git(h.origin, "checkout", "--quiet", "--orphan", "naming")
+        _git(h.origin, "rm", "-rfq", ".")
+        with open(os.path.join(h.origin, "version"), "w") as f:
+            f.write(content(h) if callable(content) else content)
+        _git(h.origin, "add", "version")
+        _git(h.origin, "commit", "-qm", "named")
+        _git(h.origin, "branch", "-f", "tested")
+        _git(h.origin, "checkout", "--quiet", "main")
+        _git(h.origin, "branch", "-D", "naming")
+
+    def test_it_counts_to_that_version_and_names_the_command_without_a_commit(self, tmp_path, *, scratch_plane_env):
+        h = self._host(tmp_path, scratch_plane_env, tested=lambda h: h.origin_rev("main~1") + "\n")
+        r = h.run()
+        assert r.returncode == 0, r.stderr
+        (msg,) = h.messages()
+        passed = h.origin_rev("main~1")
+        assert f"is 2 commit(s) behind {passed[:8]}, the newest version that passed every test" in msg, msg
+        assert f"claudlobby --root {os.path.realpath(h.root)} host update apply, then host update status" in msg, msg
+        assert passed not in msg and h.origin_rev("main") not in msg
+
+    @pytest.mark.parametrize("tested", [
+        None, "", lambda h: h.head(), lambda h: h.origin_rev("main")[:12], lambda h: "f" * 40,
+        lambda h: f"{h.origin_rev('main')}\n{h.head()}\n", "x" * 500_000],
+        ids=["no-branch", "empty", "the-running-one", "short", "unknown", "two", "long"])
+    def test_it_is_quiet_when_nothing_newer_has_passed(self, tested, tmp_path, *, scratch_plane_env):
+        h = self._host(tmp_path, scratch_plane_env, tested=tested)
+        r = h.run()
+        assert r.returncode == 0, r.stderr
+        assert h.captured() == []
+        assert "NOTHING NEWER HAS PASSED EVERY TEST — 3 commit(s) on origin/main have not" in h.log(), h.log()
+
+    def test_the_update_clears_the_notice(self, tmp_path, *, scratch_plane_env):
+        h = self._host(tmp_path, scratch_plane_env, tested=lambda h: h.origin_rev("main~1") + "\n")
+        marker = os.path.join(h.root, "state", "currency", "root.source_behind")
+        assert h.run().returncode == 0
+        assert os.path.exists(marker), "precondition: notified"
+        h.runs(h.origin_rev("main~1"))
+        assert h.run().returncode == 0
+        assert not os.path.exists(marker) and len(h.captured()) == 1
+
+    def test_the_script_knows_the_same_sources_as_the_updater(self, tmp_path):
+        """One rule in two languages: `_OWN_SOURCE` in git_update.py and `own_source` here."""
+        with open(SCRIPT) as f:
+            source = f.read()
+        body = source[source.index("own_source() {"):source.index("# newest_tested <repo>")]
+        _git(tmp_path, "init", "--quiet")
+        known = []
+        for url in (*OWN_SOURCES, *OTHER_SOURCES):
+            _git(tmp_path, "config", "remote.origin.url", url)
+            done = subprocess.run(["bash", "-c", f"set -euo pipefail\n{body}\nif own_source \"$1\"; then echo own; fi",
+                                   "-", str(tmp_path)], capture_output=True, text=True, check=True)
+            known += [url] if done.stdout == "own\n" else []
+        assert known == OWN_SOURCES
 
 
 class TestTheGitRuntimeRead:

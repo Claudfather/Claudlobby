@@ -4397,6 +4397,156 @@ def test_public_apply_fetches_missing_commit_only_from_prepared_source(
     assert not (installation.source / "templates/day-two.txt").exists()
 
 
+OWN_SOURCE = "https://github.com/Claudfather/Claudlobby.git"
+OWN_SOURCES = [
+    OWN_SOURCE, "https://github.com/claudfather/claudlobby", "https://GitHub.com/Claudfather/Claudlobby/",
+    "https://someone@github.com:443/Claudfather/Claudlobby.git", "git@github.com:Claudfather/Claudlobby.git",
+    "github.com:Claudfather/Claudlobby", "ssh://git@github.com/Claudfather/Claudlobby.git",
+    "ssh://git@ssh.github.com:443/Claudfather/Claudlobby.git"]
+OTHER_SOURCES = [
+    "/some/folder/Claudfather/Claudlobby", "file:///some/folder/github.com/Claudfather/Claudlobby",
+    "https://elsewhere.example/Claudfather/Claudlobby", "https://elsewhere.example/github.com/Claudfather/Claudlobby",
+    "https://github.com@elsewhere.example/Claudfather/Claudlobby", "https://github.com.example/Claudfather/Claudlobby",
+    "https://notgithub.com/Claudfather/Claudlobby", "https://github.com/someone/Claudlobby.git",
+    "https://github.com/Claudfather/Claudlobby-fork", "https://github.com/x/Claudfather/Claudlobby",
+    "git@elsewhere.example:Claudfather/Claudlobby.git", "git@github.com:someone/Claudlobby"]
+
+
+def test_only_claudlobbys_own_repository_is_asked_for_a_tested_version():
+    from claudlobby import git_update as updater
+    assert [url for url in OWN_SOURCES if not updater._OWN_SOURCE.fullmatch(url)] == []
+    assert [url for url in OTHER_SOURCES if updater._OWN_SOURCE.fullmatch(url)] == []
+
+
+def _own_source(update, tmp_path, monkeypatch):
+    """The prepared remote under Claudlobby's own address: `first`, a merge of a branch's `inner`, `last`.
+    `name(content)` writes what the release run writes; None leaves the branch out."""
+    from claudlobby import git_update as updater
+    installation, before, first, receipt = _prepared_update_remote(update, tmp_path)
+    remote = receipt["remote"]
+
+    def git(*args, **options):
+        return _run(["git", "-C", remote, "-c", "user.name=Example", "-c", "user.email=example@example.invalid", *args],
+                    tmp_path, **options).strip()
+
+    git("checkout", "--quiet", "-b", "topic"); git("commit", "--quiet", "--allow-empty", "-m", "inner")
+    inner = git("rev-parse", "HEAD")
+    git("checkout", "--quiet", "updates"); git("merge", "--quiet", "--no-ff", "-m", "merge", "topic")
+    merge = git("rev-parse", "HEAD")
+    git("commit", "--quiet", "--allow-empty", "-m", "last")
+    commits = {"before": before, "first": first, "inner": inner, "merge": merge, "last": git("rev-parse", "HEAD")}
+
+    def name(content, file="version"):
+        source = tmp_path / "named"; source.write_text(content)
+        blob = git("hash-object", "-w", str(source))
+        index = tmp_path / "tree"; index.write_text(f"100644 blob {blob}\t{file}\n")
+        with index.open() as entries:
+            tree = subprocess.run(["git", "-C", remote, "mktree"], stdin=entries, check=True, capture_output=True,
+                                  text=True, env=constructed_env()).stdout.strip()
+        git("update-ref", "refs/heads/tested", git("commit-tree", tree, "-m", "named"))
+
+    receipt["remote"] = OWN_SOURCE
+    (installation.directory / "preparation.json").write_text(json.dumps(receipt))
+    actual, fetches = updater._git, []
+
+    def redirected(current, *args, **kwargs):
+        if "fetch" in args:
+            fetches.append(args[-1])
+            assert args[-2] == OWN_SOURCE
+            args = (*args[:-2], remote, args[-1])
+        return actual(current, *args, **kwargs)
+
+    monkeypatch.setattr(updater, "_git", redirected)
+    _stop_after_public_target(monkeypatch)
+    return installation, commits, name, fetches
+
+
+def _apply_without_a_commit(installation, target=None):
+    from claudlobby import git_update as updater
+    with pytest.raises(UpdateError, match="target frozen before candidate"):
+        updater.apply_or_continue(installation, target=target, from_prepared_remote=True)
+    return read_update(installation)["target"]
+
+
+@pytest.mark.parametrize("passed,waiting", [
+    ("last", ""), ("merge", " 1 newer one has not passed yet."), ("first", " 2 newer ones have not passed yet.")])
+def test_an_update_without_a_commit_takes_the_newest_version_that_passed(
+        update, tmp_path, monkeypatch, capsys, passed, waiting):
+    installation, commits, name, _ = _own_source(update, tmp_path, monkeypatch)
+    name(commits[passed] + "\n")
+    assert _apply_without_a_commit(installation) == commits[passed]
+    said = capsys.readouterr().err
+    assert re.search(rf"^Taking {commits[passed]} of \d{{4}}-\d\d-\d\d, the newest version that passed every test\."
+                     rf"{re.escape(waiting)}$", said, re.M), said
+
+
+@pytest.mark.parametrize("named", [
+    None, "", "\n", "{inner}\n", "{last} \n", "{last}\n\n", " {last}", "{last}\n{first}\n", "{short}\n", "refs/heads/updates",
+    "{upper}\n", "f" * 40, "x" * 5000, "other-file"],
+    ids=["no-branch", "empty", "a-line-end", "not-a-main-line-commit", "a-space", "two-line-ends", "a-space-before",
+         "two", "short", "a-ref", "capitals", "unknown", "long", "no-such-file"])
+def test_a_version_not_known_to_have_passed_is_never_taken_and_settings_still_are(
+        update, tmp_path, monkeypatch, capsys, named):
+    installation, commits, name, _ = _own_source(update, tmp_path, monkeypatch)
+    if named == "other-file":
+        name(commits["last"] + "\n", file="other")
+    elif named is not None:
+        name(named.format(**commits, short=commits["last"][:12], upper=commits["last"].upper()))
+    assert _apply_without_a_commit(installation) == commits["before"]  # the same version: its settings are rendered
+    said = capsys.readouterr().err
+    assert "No newer version is known to have passed every test. This update keeps your version" in said, said
+
+
+@pytest.mark.parametrize("installed,passed,why", [
+    ("merge", "merge", "You already have the newest version that passed every test."),
+    ("last", "first", "Your version is newer than the last one that passed every test.")])
+def test_a_computer_that_has_the_tested_version_or_a_newer_one_keeps_its_own(
+        update, tmp_path, monkeypatch, capsys, installed, passed, why):
+    installation, commits, name, _ = _own_source(update, tmp_path, monkeypatch)
+    _run(["git", "-C", installation.source, "fetch", "--quiet", tmp_path / "trusted-remote", "updates"], tmp_path)
+    _run(["git", "-C", installation.source, "checkout", "--quiet", commits[installed]], tmp_path)
+    name(commits[passed] + "\n")
+    assert _apply_without_a_commit(installation) == commits[installed]
+    assert why in capsys.readouterr().err
+
+
+def test_a_version_the_prepared_ref_does_not_have_is_not_taken(update, tmp_path, monkeypatch, capsys):
+    """An installation prepared from another ref, or from one commit, stays on it."""
+    installation, commits, name, _ = _own_source(update, tmp_path, monkeypatch)
+    receipt = json.loads((installation.directory / "preparation.json").read_text())
+    receipt["ref"] = commits["first"]
+    (installation.directory / "preparation.json").write_text(json.dumps(receipt))
+    name(commits["last"] + "\n")
+    assert _apply_without_a_commit(installation) == commits["before"]
+    assert "No newer version is known" in capsys.readouterr().err
+
+
+def test_a_source_that_cannot_be_reached_changes_nothing(update, tmp_path, monkeypatch):
+    from claudlobby import git_update as updater
+    installation, commits, name, _ = _own_source(update, tmp_path, monkeypatch)
+    name(commits["last"] + "\n")
+    (tmp_path / "trusted-remote").rename(tmp_path / "away")
+    with pytest.raises(UpdateError, match="Git observation or cutover refused"):
+        updater.apply_or_continue(installation, from_prepared_remote=True)
+    assert read_update(installation) is None and installation.preflight() == commits["before"]
+
+
+def test_a_full_commit_stays_the_operators_choice(update, tmp_path, monkeypatch, capsys):
+    installation, commits, name, fetches = _own_source(update, tmp_path, monkeypatch)
+    name(commits["first"] + "\n")
+    assert _apply_without_a_commit(installation, commits["last"]) == commits["last"]
+    assert fetches == [commits["last"]] and "passed every test" not in capsys.readouterr().err
+
+
+def test_another_source_gives_its_newest_version_and_says_that_it_was_not_checked(
+        update, tmp_path, monkeypatch, capsys):
+    installation, _, target, _ = _prepared_update_remote(update, tmp_path)
+    _stop_after_public_target(monkeypatch)
+    assert _apply_without_a_commit(installation) == target
+    assert (f"Taking {target}, the newest version of this source. The source has no test results, so this version was "
+            "not checked.") in capsys.readouterr().err
+
+
 def test_public_apply_pending_uses_original_request_without_receipt_or_refetch(update, tmp_path, monkeypatch):
     from claudlobby import git_update as updater
     installation, _, _, receipt = _prepared_update_remote(update, tmp_path)
