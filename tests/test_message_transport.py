@@ -477,7 +477,12 @@ def test_overlapping_chunked_sends_to_one_pane(shared):
 
         def runner(command, *, env, **kwargs):
             if env["PLANE_MSG_ID"] == MSG:
-                env["PANE_SEND_CHUNK_SETTLE_S"] = "0.5"
+                if shared:
+                    env["PANE_SEND_CHUNK_SETTLE_S"] = "0.5"
+                else:
+                    # Hold A at its first chunk until B has checked the input box.
+                    native("set-hook", "-g", "after-send-keys",
+                           "set-hook -gu after-send-keys ; wait-for b-finished")
             else:
                 # Launch B once the box shows A's first chunk, before its last.
                 assert "A0300" not in wait_for("A0001")
@@ -488,8 +493,12 @@ def test_overlapping_chunked_sends_to_one_pane(shared):
         with ThreadPoolExecutor(max_workers=1) as pool:
             first = pool.submit(transport.send, package, destination, message_id=MSG,
                                 body=a, timeout=30, runner=runner)
-            second = transport.send(package, destination, message_id=other,
-                                    body=b, timeout=30, runner=runner)
+            try:
+                second = transport.send(package, destination, message_id=other,
+                                        body=b, timeout=30, runner=runner)
+            finally:
+                if not shared:
+                    native("wait-for", "-S", "b-finished")
         assert first.result().status == "submitted", first.result()
         expected = f"{a} ⟦plane:{MSG}⟧\n".encode()
         if shared:
