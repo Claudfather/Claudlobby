@@ -1137,7 +1137,7 @@ class TestTheCredentialsRungReadsTheKeyCheck:
         assert row.detail.startswith("recorded 2026-12-01 09:45 UTC (")
         assert row.detail.endswith(
             " ago): 1 failing: LINEAR_API_KEY (fleet): rejected, HTTP 401: the provider refused the key "
-            "[worker, writer]; 1 work, 1 not checked")
+            "[worker, writer]; 1 work, 1 without a check")
 
     def test_a_record_of_working_keys_passes(self, tmp_path, monkeypatch):
         from types import SimpleNamespace
@@ -1150,7 +1150,7 @@ class TestTheCredentialsRungReadsTheKeyCheck:
         self._plan(monkeypatch, ("manager", "RAILWAY_TOKEN"))
         row = self._rung(SimpleNamespace(name="f"), SimpleNamespace(root=root), declared=self.NOTHING)
         assert row.status == "pass"
-        assert row.detail.endswith(" ago): 1 work, 0 not checked")
+        assert row.detail.endswith(" ago): 1 work, 0 without a check")
 
     def test_a_declared_key_the_record_does_not_answer_warns_and_names_it(self, tmp_path,
                                                                           monkeypatch):
@@ -1169,7 +1169,7 @@ class TestTheCredentialsRungReadsTheKeyCheck:
         row = self._rung(SimpleNamespace(name="f"), SimpleNamespace(root=root), declared=self.NOTHING)
         assert row.status == "warn"
         assert row.detail.endswith(
-            " ago): 1 work, 0 not checked; 2 declared key(s) not in this record: NEW_KEY (for worker, "
+            " ago): 1 work, 0 without a check; 2 not in this record: NEW_KEY (for worker, "
             "writer), The fleet's Telegram alert chat (for manager); `claudlobby --fleet f host doctor "
             "--live` checks now, `host credentials check` checks and records")
 
@@ -1185,7 +1185,7 @@ class TestTheCredentialsRungReadsTheKeyCheck:
                    ("worker", "NEW_KEY"))
         row = self._rung(SimpleNamespace(name="f"), SimpleNamespace(root=root), declared=self.NOTHING)
         assert row.status == "fail"
-        assert "; 1 declared key(s) not in this record: NEW_KEY (for worker); " in row.detail
+        assert "; 1 not in this record: NEW_KEY (for worker); " in row.detail
 
     def test_a_record_whose_coverage_cannot_be_told_warns(self, tmp_path, monkeypatch):
         from types import SimpleNamespace
@@ -1201,7 +1201,7 @@ class TestTheCredentialsRungReadsTheKeyCheck:
         monkeypatch.setattr("claudlobby.key_checks.plan_fleet", broken)
         row = self._rung(SimpleNamespace(name="f"), SimpleNamespace(root=root), declared=self.NOTHING)
         assert row.status == "warn"
-        assert (" ago): 1 work, 0 not checked; whether it covers the fleet's current keys cannot be "
+        assert (" ago): 1 work, 0 without a check; whether it covers the fleet's current keys cannot be "
                 "told: the key check could not be planned (RuntimeError); ") in row.detail
 
     def test_no_record_yet_warns_and_says_what_records_one(self, tmp_path, monkeypatch):
@@ -1296,7 +1296,7 @@ class TestTheCredentialsRungReadsTheKeyCheck:
         assert row.status == "fail"
         assert row.detail.startswith(f"checked now, 2 request(s) to {host} in ")
         assert ", not recorded: 1 failing: TOKEN (fleet): rejected" in row.detail
-        assert row.detail.endswith(" [manager]; 1 work, 0 not checked")
+        assert row.detail.endswith(" [manager]; 1 work, 0 without a check")
         # Nothing was recorded: doctor is not the recording door.
         assert not paths.root.exists()
 

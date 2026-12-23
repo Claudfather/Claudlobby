@@ -21,8 +21,9 @@ guards about the request, takes a request away, and reads the proof.
       delivered to the bot since it (``delivered_since_request``); the bot's own
       session compacted since it (``compacted_since_request``) or started after it
       (``new_session_since_request``); or, for a request made at a close (``by``
-      names an ``assignment:``), the context is under the floor (``below_floor``:
-      ``COMPACT_AT_CLOSE_TOKENS``, default 400000).
+      names an ``assignment:``), the context is under the floor the close itself
+      asked at (``below_floor``: ``compact_request.close_floor``,
+      ``COMPACT_AT_CLOSE_TOKENS``, default 250000).
     - ``skip``: not now, and the request stays. A composed PreCompact hook would
       refuse the first compaction (``precompact_hook_refuses``, hook ``claudron``
       where the Claudron session loop is on and the engine its hook names reports
@@ -80,7 +81,6 @@ from pathlib import Path
 from typing import Optional
 
 MAX_AGE_S = 7200          # a request 2 hours old or more expires unsent
-FLOOR_DEFAULT = 400000    # a close's request acts at this context or more (PR 5)
 VERSION_TIMEOUT_S = 5.0   # the engine's `version`, read once per request
 FIXED_ENGINE = (0, 10, 0)  # Claudron's hook stopped refusing in 0.10.0
 CACHE_NAME = ".compact-guard-cache"
@@ -255,13 +255,6 @@ def precompact(bot_dir: Path, loop: str, reflect: str, request_id) -> dict:
     return out
 
 
-def _floor() -> int:
-    try:
-        return int(os.environ.get("COMPACT_AT_CLOSE_TOKENS") or FLOOR_DEFAULT)
-    except ValueError:
-        return FLOOR_DEFAULT
-
-
 def _field(value) -> str:
     text = "" if value is None else str(value)
     text = re.sub(r"[\t\r\n]", " ", text)
@@ -329,10 +322,10 @@ def check(args) -> int:
         return ends("drop", "compacted_since_request")
     if since["session_after"]:
         return ends("drop", "new_session_since_request")
-    if str(request.get("by") or "").startswith("assignment:"):
+    if str(request.get("by") or "").startswith(cr.CLOSE_BY):
         live = tu.context_in(transcripts)
         readings["context"] = {"tokens": live["tokens"], "at": live["at"], "reason": live["reason"]}
-        readings["floor"] = _floor()
+        readings["floor"] = cr.close_floor()
         if live["tokens"] is None:
             return ends("skip", "context_unread")
         if live["tokens"] < readings["floor"]:

@@ -117,7 +117,8 @@ def _read_declared(fleet: FleetConfig, paths: Paths) -> _Declared:
 def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport,
                    declared: _Declared | None = None) -> None:
     """Every value each bot declares it needs, resolved through the four `.env`
-    levels its session starts with: host, root, fleet and the bot's own.
+    levels its session starts with, host, root, fleet and the bot's own, and
+    what fleet.yaml gives the bot itself.
 
     Missing and empty keys are reported in the same run (#1661, #1662), and
     either fails the rung: a bot runs without an empty key as without a missing
@@ -128,9 +129,11 @@ def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport,
     A channel bot's `token_env` token that no level sets counts as present
     when the channel's own `.env` holds one, since the channel and the key
     check both read it there (`key_checks.channel_token`). The line names that
-    source, never the value.
+    source, never the value. A tool that cannot be read is named and warns,
+    since what it needs is not known.
     """
     from .credentials import unset
+    from .env_tiers import IN_FLEET_YAML, place
     from .key_checks import channel_token
 
     declared = declared if declared is not None else _read_declared(fleet, paths)
@@ -140,7 +143,10 @@ def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport,
     names: set[str] = set()
     found: dict[str, dict[str, list[str]]] = {"missing": {}, "empty": {}}
     from_channel: dict[str, list[str]] = {}
+    tools: dict[str, list[str]] = {}
     for bot_id, (declarations, values) in declared.read.items():
+        for why in getattr(declarations, "unread", {}).values():
+            tools.setdefault(why, []).append(bot_id)
         for decl in declarations:
             names.add(decl.name)
             res = values.get(decl.name)
@@ -156,16 +162,14 @@ def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport,
                 shell = ", set only in your shell" if os.environ.get(decl.name) else ""
                 found[state].setdefault(f"{decl.name} ({decl.origin}{shell}{unread})", []).append(bot_id)
             elif state == "empty":
-                where = f"bot {bot_id}" if res.tier == "bot" else res.tier
-                found[state].setdefault(f"{decl.name} ({decl.origin}, set empty at the {where} level{unread})",
-                                        []).append(bot_id)
+                where = place(res.tier, bot_id)
+                where = f"under {where}" if res.tier in IN_FLEET_YAML else f"at the {where} level"
+                found[state].setdefault(f"{decl.name} ({decl.origin}, set empty {where}{unread})", []).append(bot_id)
     listed = [_listed(state, keys) for state, keys in found.items() if keys]
-    channel = [_listed("token(s) read from the channel's own .env", from_channel)] if from_channel else []
-    if listed:
-        report.add("env-vars", "fail", "; ".join(listed + channel))
-    else:
-        report.add("env-vars", "pass", "; ".join(
-            [f"{len(names)} contracted vars present for {len(declared.read)} bot(s)"] + channel))
+    besides = [_listed("tool(s) that cannot be read, so which keys they need is not known", tools)] if tools else []
+    besides += [_listed("token(s) read from the channel's own .env", from_channel)] if from_channel else []
+    report.add("env-vars", "fail" if listed else "warn" if tools else "pass", "; ".join(
+        (listed or [f"{len(names)} contracted vars present for {len(declared.read)} bot(s)"]) + besides))
 
 
 # ----------------------------------------------------------------------
@@ -557,8 +561,9 @@ def _key_rung(groups) -> tuple[str, str]:
     """The rung's status and what it names, from the key check's answers
     grouped as the job groups them (`key_problems.group_results`): each failing
     key with its bots, each key with no answer, and how many work or have no
-    check. A failing key fails the rung; a key with no answer warns, since no
-    answer is no evidence the key is dead."""
+    check, which is another thing than a key that no test has covered yet
+    (`_not_recorded`). A failing key fails the rung; a key with no answer warns,
+    since no answer is no evidence the key is dead."""
     def line(g) -> str:
         return f"{g.named}: {g.result}" + (f", {g.detail}" if g.detail else "")
 
@@ -571,7 +576,7 @@ def _key_rung(groups) -> tuple[str, str]:
     if unverified:
         parts.append(f"{len(unverified)} without an answer: " + "; ".join(map(line, unverified)))
     parts.append(f"{sum(g.state == 'works' for g in groups)} work, "
-                 f"{sum(g.state == 'unchecked' for g in groups)} not checked")
+                 f"{sum(g.state == 'unchecked' for g in groups)} without a check")
     return ("fail" if failing else "warn" if unverified else "pass"), "; ".join(parts)
 
 
@@ -590,27 +595,30 @@ def _plan_keys(fleet: FleetConfig, paths: Paths, declared: _Declared | None):
 
 
 def _not_recorded(planned, run) -> str:
-    """The plan's (bot, key) pairs the recorded run has no answer for, as
-    ``N declared key(s) not in this record: KEY (for bots)``, or ""."""
+    """The plan's (bot, key) pairs the record has no answer for, as ``N not in
+    this record: KEY (for bots)``, or "". The alert chat, which only a whole
+    check asks about, is one of them, and no key."""
     from .key_checks import key_label
 
     by_key: dict[str, list[str]] = {}
     for bot, key in sorted(planned.pairs - {(r.bot, r.key) for r in run.results}):
         by_key.setdefault(key_label(key), []).append(bot)
-    return _listed("declared key(s) not in this record", by_key) if by_key else ""
+    return _listed("not in this record", by_key) if by_key else ""
 
 
 def check_credentials(fleet: FleetConfig, paths: Paths, report: DoctorReport, *,
                       live: bool = False, declared: _Declared | None = None) -> None:
     """The fleet's keys, as the one key check answers them (#3400, part 2c).
 
-    By default this reads what the newest check recorded in the Plane, the
-    hourly `creds-check` job's or a `host credentials check` run by hand, and
-    contacts no provider. The rung shows that run's own answers, grouped as the
-    job groups them, and when it ran. It also reads the check's plan, which
-    sends nothing: a declared key the record has no answer for warns, naming
-    it, however recent the run. With no record a fleet with no key to check
-    passes and any other warns.
+    By default this reads what the Plane has of the newest check, the hourly
+    `creds-check` job's or a `host credentials check` run by hand, and of each
+    key tested alone since, as `connector keys set` does; before the first
+    check, of those keys only (`key_problems.last_run`). It contacts no
+    provider. The rung shows those answers, grouped as the job groups them, and
+    the time that none of them is older than. It also reads the check's plan,
+    which sends nothing: a declared key the record has no answer for warns,
+    naming it, however recent the record. With no record a fleet with no key to
+    check passes and any other warns.
 
     With `live` it runs the key check now. It first prints the addresses it
     may contact to stderr, then tests only the keys the fleet's bots declare,
@@ -656,8 +664,9 @@ def check_credentials(fleet: FleetConfig, paths: Paths, report: DoctorReport, *,
         gap = _not_recorded(planned, run) if planned is not None else (
             f"whether it covers the fleet's current keys cannot be told: {unplanned}")
         if gap:
-            # A bot or key added since that run, or the hourly job off: the
-            # record cannot vouch for what it never asked (no time threshold).
+            # A bot or key added since that run, no whole run yet, or the hourly
+            # job off: the record cannot vouch for what it never asked (no time
+            # threshold).
             status = "fail" if status == "fail" else "warn"
             detail += (f"; {gap}; `claudlobby --fleet {fleet.name} host doctor --live` checks now, "
                        "`host credentials check` checks and records")

@@ -305,8 +305,9 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # The prompt tokens of the first main-chain call after a compaction, beside
     # its post_tokens, recorded once by the pulse (claudlobby.compactions, #2206).
     "compaction_first_call": "notice",
-    # #1053: a bot's request for its own compaction (`bot compact` on itself:
-    # data.request_id, data.context) and its withdrawal (`--cancel`). A reader
+    # #1053: a bot's request for its own compaction (`bot compact` on itself, or
+    # its close of an assignment past the floor: data.by, data.request_id,
+    # data.context) and its withdrawal (`--cancel`). A reader
     # acts on the request file, data/.compact-request, never on these rows.
     "compact_requested": "notice",
     "compact_cancelled": "notice",
@@ -464,7 +465,7 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # `host update continue`. The updater posts its own Telegram alert.
     "host_update_stopped": "critical",
     # The key check (key_problems, #3400): a key at one level that a provider
-    # refused, or that no level supplies, opens a problem; reminders follow at
+    # refused, or that nothing gives a bot, opens a problem; reminders follow at
     # 1, 3 and 7 days and then weekly, and a works ends it. The newest of these
     # says whether it is open. A key that gets no answer is never a problem:
     # it says "not verified since" on the same days. Kept for good, since a
@@ -473,6 +474,11 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     "key_problem_reminded": "critical",
     "key_problem_recovered": "notice",
     "key_unverified_reminded": "notice",
+    # A key was saved or removed through claudlobby (connector_changes, #3401):
+    # which key, at which level, what was done and through what, never the
+    # value or anything about it. Kept for good, as the record of when each
+    # key changed.
+    "key_changed": "notice",
 }
 
 # ---------------------------------------------------------------------------

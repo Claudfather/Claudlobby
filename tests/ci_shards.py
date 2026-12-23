@@ -2,7 +2,7 @@
 
 CI runs each supported platform's suite, the Linux harness, and main's Linux
 3.11 suite in shards (.github/workflows/test.yml: TEST_SPLITS, MACOS_TEST_SPLITS,
-HARNESS_SPLITS, PYTEST_SPLITS; the nightly's 3.11 suite is one shard).
+HARNESS_SPLITS, PYTEST_SPLITS; one-process.yml's suite is one shard).
 pytest-split hands each shard a share of the collected suite by the times in
 .test_durations, or by count where it holds none, and the shares add up to the
 suite only while every shard collects the same tests in the same order. So each
@@ -35,7 +35,9 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+import functools
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -54,6 +56,9 @@ import xml.etree.ElementTree as ET
 #
 # Linux skips the same tests on 3.10 and 3.11, and a pull request runs only 3.10:
 # one number, so that raising it there cannot leave main's 3.11 behind.
+#
+# A new test that skips on Linux because it needs a Mac also goes into
+# MAC_ONLY in tests/macos_choice.py: no pull request runs it otherwise.
 _LINUX_SKIPS = 34
 SKIP_CEILINGS = {
     # 34: 17, +16 Darwin-only BSD-stat/Bash-3.2 cases (8 + 3 + 4 + 1), and +1
@@ -218,12 +223,14 @@ def _same_suite(lists: dict[int, list[str]]) -> list[str]:
     return suite
 
 
-def check(root: Path, lane: str, splits: int, require_passed: list[str]) -> list[str]:
+def check(root: Path, lane: str, splits: int, require_passed: list[str], *, whole: bool = True) -> list[str]:
     """What the shards in root show, as lines for the job log; raises
-    ShardError naming every problem found."""
-    if lane not in SKIP_CEILINGS:
+    ShardError naming every problem found. With `whole` false the lane ran a
+    chosen part of the suite (tests/macos_choice.py): a ceiling counts the skips
+    of a whole suite, so none applies."""
+    if whole and lane not in SKIP_CEILINGS:
         raise ShardError(f"no skip ceiling for {lane!r}; SKIP_CEILINGS has {sorted(SKIP_CEILINGS)}")
-    ceiling = SKIP_CEILINGS[lane]
+    ceiling = SKIP_CEILINGS[lane] if whole else None
     shards = _shards(root, splits)
     for group, path in shards.items():
         rc = _read(path / "pytest.rc").strip()
@@ -269,7 +276,7 @@ def check(root: Path, lane: str, splits: int, require_passed: list[str]) -> list
         problems.append(f"{len(twice)} test(s) ran in more than one shard:{_listed(twice)}")
     if partial:
         problems.append(f"module(s) skipped at collection in some shards only:{_listed(partial)}")
-    if len(skipped) > ceiling:
+    if whole and len(skipped) > ceiling:
         problems.append(
             f"{len(skipped)} tests skipped across the {splits} shards, over the ceiling of "
             f"{ceiling} for {lane} (SKIP_CEILINGS in tests/ci_shards.py). A skip is a test that "
@@ -290,8 +297,8 @@ def check(root: Path, lane: str, splits: int, require_passed: list[str]) -> list
         mine = [outcome for key, outcome, _ in cases if key in keys]
         lines.append(f"  shard {group}: {len(mine)} ran, {mine.count('skipped')} skipped")
     lines.append("Every collected test ran in exactly one shard.")
-    lines.append(f"Skipped: {len(skipped)} (ceiling {ceiling}).")
-    if len(skipped) < ceiling:
+    lines.append(f"Skipped: {len(skipped)}" + (f" (ceiling {ceiling})." if whole else "."))
+    if whole and len(skipped) < ceiling:
         lines.append(
             f"::notice::{lane} skips {len(skipped)} tests, under its ceiling of {ceiling}: "
             f"lower its entry in SKIP_CEILINGS (tests/ci_shards.py) to {len(skipped)}."
@@ -300,16 +307,30 @@ def check(root: Path, lane: str, splits: int, require_passed: list[str]) -> list
     return lines
 
 
+@functools.cache
+def _content_check():
+    path = Path(__file__).resolve().parent.parent / ".github/actions/content-check/content_check.py"
+    spec = importlib.util.spec_from_file_location("content_check", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _publishable(nodeid: str) -> bool:
+    """Whether .test_durations may name this test. The content check, which a pull
+    request must pass, takes a made-up address or token in a test's name for a real
+    one, so its own generic patterns decide."""
+    return not _content_check().layer1(nodeid)
+
+
 def merge_durations(root: Path) -> dict[str, float]:
     """The time of every test the shards ran, from their JUnit reports: its
     setup, call and teardown, as pytest-split counts them. Each shard ran its
     tests in parallel, which pytest-split cannot store times under, and a test
     beside others takes longer than alone, but only the proportions matter.
 
-    A node id holding an @ is left out: the content check, which a pull
-    request must pass, reads a user@host in an added line as an address (a
-    test's URL with user:password@ is one). A test left out still runs, at the
-    average time."""
+    A name the content check's generic patterns refuse is left out (_publishable).
+    Its test still runs, at the average time."""
     merged, untimed = {}, set()
     for path in sorted(p for p in root.iterdir() if p.is_dir()):
         nodeids = {junit_key(nodeid): nodeid for nodeid in _read(path / "collected.txt").splitlines()}
@@ -326,7 +347,7 @@ def merge_durations(root: Path) -> dict[str, float]:
     return {
         nodeid: max(secs, 0.0001)
         for nodeid, secs in sorted(merged.items())
-        if "@" not in nodeid
+        if _publishable(nodeid)
     }
 
 

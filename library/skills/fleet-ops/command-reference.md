@@ -122,6 +122,8 @@ worker's selected private session, or `claudlobby --json bot compact WORKER`
 to submit `/compact`. A successful result means only that the control was
 submitted; inspect the session before claiming interruption or compaction.
 An unknown result may have reached the pane, so do not automatically retry.
+Do not compact workers by hand between tasks: a worker's own close asks for its
+compaction at about 250k tokens or more (`context-management`).
 
 For your own compaction, name yourself:
 `claudlobby --json bot compact BOT --request-id UUID`. It records a request and
