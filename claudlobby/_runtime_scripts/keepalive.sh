@@ -9,7 +9,7 @@
 # input the user never typed. Each path is safe because it types FIXED text as
 # the first input, then Enter (so Enter submits that text, never ghost text).
 # The recovery prompt (work_resume_tick) is typed once, for a turn a restart
-# cut off (data/.interrupted, written by start-bot.sh). The reload path
+# cut off or Claude refused for its sign-in (data/.interrupted, written by start-bot.sh). The reload path
 # fires ONLY when a fleet reload is pending (data/.reload-pending) and the pane
 # is confirmed IDLE: the single activation point for Mechanism 1 of the fleet
 # update lifecycle (reload-fleet.sh marks bots; keepalive performs the /reload at
@@ -786,7 +786,8 @@ held_press_tick() {
 # first IDLE tick that tried nothing else (no reload, no later press),
 # work_resume_tick removes the marker with a plain rm, and only the run whose
 # rm succeeded types: two overlapping runs send once. It types one fixed
-# prompt, with no time in it, through pane_send_verified, idle only. A
+# prompt, with no time in it, through pane_send_verified, idle only; for a
+# refused turn it says so instead of naming a restart. A
 # submitted prompt is work_resume_prompt (notice). A send refused before
 # anything was typed (rc 4: the pane went busy, held text, showed a menu or
 # could not be read) used no attempt: the marker goes back for a later idle
@@ -797,7 +798,7 @@ held_press_tick() {
 _WORK_RESUME_PROMPT="Recovery check: a restart cut off your last turn. Before you continue, check what was in flight: a command that may not have finished, a change left half made, a message you meant to send. For anything with an effect outside this machine, check whether it already happened before doing it again. Then carry on. If you cannot tell whether something happened, say so in your next report, or to the operator in your channel if you have no manager."
 
 work_resume_tick() {
-    local rc=0 why owed
+    local rc=0 why owed cut="a restart cut off" prompt="$_WORK_RESUME_PROMPT"
     owed=$(cat "$BOT_DIR/data/.interrupted" 2>/dev/null || true)
     if ! rm "$BOT_DIR/data/.interrupted" 2>/dev/null; then
         echo "$(ts_iso) RESUME-PROMPT — data/.interrupted was not removed (another run took it, or it cannot be removed); no prompt from this run" >> "$LOG"
@@ -807,10 +808,14 @@ work_resume_tick() {
         echo "$(ts_iso) RESUME-PROMPT — not needed: Claude has taken the sign-in since it refused it" >> "$LOG"
         return 0
     fi
+    if [ "$owed" = signed-out ]; then
+        prompt="${prompt/$cut your last turn/Claude refused your sign-in during your last turn}"
+        cut="Claude refused its sign-in during"
+    fi
     _work_resume_tried=1
-    PANE_SEND_IDLE_ONLY=1 pane_send_verified "$TMUX_SOCKET" "$TMUX_SESSION" "$_WORK_RESUME_PROMPT" || rc=$?
+    PANE_SEND_IDLE_ONLY=1 pane_send_verified "$TMUX_SOCKET" "$TMUX_SESSION" "$prompt" || rc=$?
     if [ "$rc" -eq 0 ]; then
-        echo "$(ts_iso) RESUME-PROMPT — sent the recovery prompt for the turn a restart cut off" >> "$LOG"
+        echo "$(ts_iso) RESUME-PROMPT — sent the recovery prompt: $cut its last turn" >> "$LOG"
         emit_fleet_event work_resume_prompt keepalive '{"outcome":"submitted"}' "$BOT_DIR" "$BOT_NAME" || true
         return 0
     fi
@@ -826,7 +831,7 @@ work_resume_tick() {
     esac
     echo "$(ts_iso) RESUME-PROMPT — NOT sent: $why (rc $rc); nothing retries" >> "$LOG"
     emit_failure_alert "$(dirname "$BOT_DIR")" work_resume_failed \
-        "$BOT_NAME: a restart cut off its last turn, and keepalive could not send its one recovery prompt ($why, rc $rc). Nothing retries: look at its pane, and if it is idle, ask it to check what was in flight and carry on." || true
+        "$BOT_NAME: $cut its last turn, and keepalive could not send its one recovery prompt ($why, rc $rc). Nothing retries: look at its pane, and if it is idle, ask it to check what was in flight and carry on." || true
 }
 
 # ---------------------------------------------------------------------------

@@ -259,7 +259,7 @@ its finish settles; `goal_unsent` when the team runs and no finish is running or
 settled (the computer run's team intent with no goal sends it:
 [first-team setup](../first-team-setup.md#the-computer-runs-team-intent));
 `unfinished`, the same for a start with no goal (the same intent finishes it, and
-nothing is sent);
+nothing is sent; both also after a later update);
 `failed` with `request_id` and core's `line` (an update that stopped, a
 start that stopped after its preparation finished, or a team file kept aside, whose line
 names where); `running` once the finish settled, with its `goal`
@@ -433,11 +433,11 @@ approval and begin refuses a current attempt of another approval.
 
 The website asks for the approval through the existing workspace challenge, its host
 statement and the host's stage protocol ([owner workspace](owner-workspace.md)). None of
-these confirms a binding, initializes the host, grants an action or connects. A staged
-proposal returns a short-lived code, which a screen shows only for that computer, beside
-the workspace, issuer and hostname it is for.
+these confirms a binding, initializes the host, grants an action or connects. A screen
+shows the staged request's eight digits only for that computer, beside the workspace,
+issuer and hostname they are for.
 
-On that computer use `claudlobby --root DATA_ROOT host owner confirm-workspace`, replacing DATA_ROOT with the existing installation's data root. Paste the code at the hidden prompt, inspect the local issuer/account/workspace and prior-binding preview, then approve locally, and connect afterwards. These are existing-host approval instructions, not installation or native principal provisioning. An existing active binding is inspected and managed through the local owner CLI; a browser never revokes or replaces it.
+On that computer use `claudlobby --root DATA_ROOT host owner confirm-workspace`, replacing DATA_ROOT with the existing installation's data root. Type the eight digits the page shows, inspect the local issuer/account/workspace and prior-binding preview, then approve locally, and connect afterwards. These are existing-host approval instructions, not installation or native principal provisioning. An existing active binding is inspected and managed through the local owner CLI; a browser never revokes or replaces it.
 
 A stage that was refused, malformed, lost or timed out is uncertain: the proposal may already exist. Never send it again; inspect it on the computer. Forgetting the code in the browser cancels and revokes nothing on the host. The code is never a URL argument, stored, logged or passed to another window. The host is the authority on when a statement or a proposal expires. Enrollment statements share the host's 8192-character limit.
 

@@ -800,7 +800,12 @@ def _sent(view, value, text):
 
 
 def _goal(paths, store, card, record, value, effects):
-    """Send the card's goal once: look its id up first (never resend), then check and send."""
+    """Send the card's goal once: look its id up first (never resend), then check and send.
+
+    ``record`` is the update the finish runs under. A team start's may be a later one than its own
+    (``_finish_team``): its goal is then the one its row keeps, and the team file is not read again."""
+    start = getattr(card, "request_id", None)  # a team start's id; None for a guide's Launch
+    late = start is not None and start != record["request_id"]
     goal = value["goal"]
     request_id = goal["request_id"]
     with store._connection() as conn:
@@ -817,21 +822,28 @@ def _goal(paths, store, card, record, value, effects):
 
     def check(ctx, route):
         """Immediately before the send, inside runtime admission."""
-        from ..git_update import healthy_done, read_update
+        from ..git_update import healthy_done, read_update, settled_update
         from ..plane.owner_setup import managed_setup
-        if (ctx.caller.uid, ctx.caller.alias, route.peer.uid) != (value["actor_uid"], value["alias"], value["lead_uid"]):
-            raise _Halt("stale")
-        # The Launch or team start is still the computer's current healthy update: none finished since.
+        # The update the finish began under is still the computer's current one: none came since.
         package = managed_setup(paths.root)
         current = read_update(package.installation)
-        if current != record or not healthy_done(current) or package.source_revision != record["target"]:
+        if (current != record or not (settled_update(current) if late else healthy_done(current))
+                or package.source_revision != record["target"]):
+            # A team start's finish can run again under the next update, so its goal keeps waiting.
+            raise _Halt("stale" if start is None else "update_changed")
+        if (ctx.caller.uid, ctx.caller.alias) != (value["actor_uid"], value["alias"]):
             raise _Halt("stale")
+        if route.peer.uid != value["lead_uid"]:
+            # An update gave the team another lead: the next finish reads it (``_lead_now``).
+            raise _Halt("stale" if start is None else "update_changed")
         with store._connection() as conn:
             reason = _stands(store, conn, card, value)
             if reason is not None:
                 raise _Halt(reason)
             if card.payload(conn)["goal"] != text:
                 raise _Halt("goal_changed")
+        if late:
+            return
         try:
             card.check_frozen(record, text)
         except (AccessDenied, AccessUnavailable, OSError, ValueError, KeyError):
@@ -840,7 +852,8 @@ def _goal(paths, store, card, record, value, effects):
     try:
         effects.send(value["alias"], request_id, text, check)
     except _Halt as halt:
-        return {"request_id": request_id, "state": "not_sent", "reason": halt.reason}
+        return {"request_id": request_id, "state": "pending" if halt.reason == "update_changed" else "not_sent",
+                "reason": halt.reason}
     except Exception:
         pass  # An error can follow an effect: only the receipt says what happened.
     try:
@@ -850,6 +863,19 @@ def _goal(paths, store, card, record, value, effects):
     if view is None:
         return {"request_id": request_id, "state": "pending", "reason": "send_unavailable"}
     return {"request_id": request_id, **_sent(view, value, text)}
+
+
+def _lead_now(store, card, value, effects):
+    """A team start's record whose goal still waits, with the team's lead as it is now: an update may have
+    changed it since the record was written. A goal that has a receipt went to the lead recorded, and
+    keeps it; what cannot be read changes nothing, and the send's own check then refuses."""
+    try:
+        if effects.receipt(value["fleet_uid"], value["goal"]["request_id"]) is not None:
+            return value
+        lead = effects.register(value["alias"], _still_stands(store, card))["lead_uid"]
+    except Exception:
+        return value
+    return value if lead in (None, value["lead_uid"]) else _keep(store, card, {**value, "lead_uid": lead})
 
 
 def card_answer(store, grant, value):
@@ -1218,10 +1244,14 @@ def finish_running(root, request_id, suffix="lock"):
 def _card_messages(paths, store, grant, record, *, by, effects=None):
     """The finish for a marked card, after a healthy Launch or team start (``grant``: the Launch's
     approval, or the team start's ``StartCard``): lock, record, label, registration, one checked
-    transaction, then the goal's checked send and receipt match. Safe to run again."""
+    transaction, then the goal's checked send and receipt match. Safe to run again.
+
+    ``record`` is the update the finish runs under. The lock and the goal's message id come from the
+    team start's own id, never from a later update's: two finishes under two updates are one finish."""
     card = _card(store, grant)
     effects = effects or _CardEffects(paths, store, card)
-    with _finish_lock(paths.root, record["request_id"]) as held:
+    request_id = getattr(card, "request_id", record["request_id"])
+    with _finish_lock(paths.root, request_id) as held:
         if not held:
             return {"state": "in_progress", "by": by}
         with store._connection() as conn:
@@ -1245,7 +1275,7 @@ def _card_messages(paths, store, grant, record, *, by, effects=None):
                     # Written before anything is registered: a finish that dies resumes with this label.
                     value = _keep(store, card, {"state": "in_progress", "by": by, "alias": "human:" + name,
                         "renamed": name != base,
-                        "goal": dict(goal) if goal else {"request_id": goal_request_id(record["request_id"])}})
+                        "goal": dict(goal) if goal else {"request_id": goal_request_id(request_id)}})
                 ids = effects.register(value["alias"], stands)
             except _Halt as halt:
                 start = value or {"by": by, "alias": card.alias, "renamed": False}
@@ -1253,6 +1283,8 @@ def _card_messages(paths, store, grant, record, *, by, effects=None):
                     "reason": _REASONS[halt.reason],
                     "goal": dict(goal) if goal else _unsent(None, halt.reason)}))
             value = _admit(store, card, ids, value)
+        elif hasattr(card, "request_id") and _unsettled(value):
+            value = _lead_now(store, card, value, effects)
         if value["state"] == "allowed" and value["goal"]["state"] in ("pending", "unknown"):
             value = _keep(store, card, {**value, "goal": _goal(paths, store, card, record, value, effects)})
         return card_answer(store, card, value)
@@ -1305,10 +1337,15 @@ def _team_finished(binding, paths, store, card, record, package, *, by):
             or not healthy_done(record) or package.source_revision != record["target"]
             or scope != {"manifests": {card.start["path"]: card.start["sha256"]}}):
         raise CommandFailure("conflict", "the team start is not current healthy DONE; inspect its update")
+    return _start_finished(paths, store, card, record, by=by)
+
+
+def _start_finished(paths, store, card, record, *, by):
+    """The finish itself, once its caller checked ``record``, and its answer."""
     messages = _card_messages(paths, store, card, record, by=by)
     # Unattended, the line goes to the finish's log: never the name (nor, as ever, the goal).
     shown = {key: value for key, value in messages.items() if key != "alias"} if by == "computer" else messages
-    return CommandOutput({"state": "setup_complete", "request_id": record["request_id"], "messages": messages},
+    return CommandOutput({"state": "setup_complete", "request_id": card.request_id, "messages": messages},
                          lines=(card_line(shown),))
 
 
@@ -1553,15 +1590,15 @@ def _intent_first(paths, installation, profile, state, *, consent, ssh):
     and no ``update_record``: the page read nothing before it. The prelude and the profile have checked
     the account against the page's account id, the installed source exactly at the page's revision
     (``revision_differs``), and the whole preparation receipt, whose binding the computer reads itself;
-    a revision past the receipt's is admitted only by the clean finished record on disk. A retained
+    a revision past the receipt's is admitted only by the settled record on disk. A retained
     setup approval or an unrecognised state has already refused ``use_full_guide``. Then here, in
     this order, before any card and writing nothing: ``not_here`` (not Linux, or over SSH),
-    ``not_started``, ``use_full_guide`` while the update record is anything but a clean finish (an
-    update or a team launch under way, or one that stopped), and ``start_failed`` when the lasting
+    ``not_started``, ``use_full_guide`` while the update record is not settled (an update or a team
+    launch under way, or one that stopped; not a refused change, ``settled_update``), and ``start_failed`` when the lasting
     service does not answer within ``INTENT_FIRST_READY_SECONDS`` as the plain run's ``computer_ready``
     requires. A page may answer any of
     these once with its full sequence."""
-    from ..git_update import UpdateError, healthy_done, read_update
+    from ..git_update import UpdateError, read_update, settled_update
     from ..plane.owner_setup import _linux
     from ..plane.owner_source import STARTED
     from .owner_stdio import StdioRefused
@@ -1573,7 +1610,7 @@ def _intent_first(paths, installation, profile, state, *, consent, ssh):
         record = read_update(installation)
     except (UpdateError, OSError, ValueError):
         raise StdioRefused("use_full_guide") from None
-    if record is not None and not healthy_done(record):
+    if record is not None and not settled_update(record):
         raise StdioRefused("use_full_guide")
     _computer_ready(paths, installation, profile, None, {}, consent, wait=INTENT_FIRST_READY_SECONDS)
 
@@ -1732,17 +1769,36 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
     return CommandOutput({"state": "team_starting", "request_id": ids["request_id"]})
 
 
+def _can_finish(store, package, card, record):
+    """Whether the person's finish of the team start ``card`` may run under ``record``, the computer's
+    current update. Reads only: a no saves nothing, so the start keeps waiting.
+
+    Always: the owner and the workspace link are the ones the start was approved under. Under a later
+    update than the start's own also: that update settled (``settled_update``) at the installed revision,
+    and the committed configuration still has this team, from the same team file."""
+    from ..git_update import settled_update
+    with store._connection() as conn:
+        if card.stands(conn) is not None:
+            return False
+    if record["request_id"] == card.request_id:
+        return True  # ``_team_finished`` checks the start's own record
+    return (settled_update(record) and package.source_revision == record["target"]
+            and card.committed(package.installation) is True)
+
+
 def _finish_team(paths, store, package, current, *, consent):
     """The team intent with no goal on ``goal_unsent``: send the goal of a team that runs with its goal
     unsent; on ``unfinished`` (a start with no goal) finish it: the person and the team can then message
     each other, and nothing is sent.
 
     Only on ``goal_unsent`` or ``unfinished``; otherwise ``busy`` (``launching``), ``team_exists`` (``running``) or
-    ``no_team``. Then ``goal_unsendable`` when a later update replaced the start's record, which its
-    finish is bound to, before the card or while it was open. The ``finish_team`` card shows the
+    ``no_team``. Then ``goal_unsendable``, before the card or after its yes, when ``_can_finish`` says no,
+    when the computer's update changed while the card was open, or when the goal could not go and still
+    waits: the same run may work later. A later update is no reason by itself, and
+    never sends anything without this card's yes. The ``finish_team`` card shows the
     start's request id, team, goal (null for none) and name, as its row recorded them; the answer must carry that same
-    name. On a yes the page's finish runs from the start's own row and record (``_team_finished``,
-    ``by="page"``): nothing of the finish comes from the page. It answers ``team_running``, or ``busy``
+    name. On a yes the page's finish runs from the start's own row (``_team_finished``, or
+    ``_start_finished`` under a later update, ``by="page"``): nothing of the finish comes from the page. It answers ``team_running``, or ``busy``
     when another finish holds the start's lock."""
     from .operator_context import require_operator_context
     from .owner_stdio import StdioRefused
@@ -1754,7 +1810,7 @@ def _finish_team(paths, store, package, current, *, consent):
     request_id = current["request_id"]
     record = read_update(package.installation)
     card = team_start.recorded_start(store, request_id)
-    if card is None or record is None or record.get("request_id") != request_id:
+    if card is None or record is None or not _can_finish(store, package, card, record):
         raise StdioRefused("goal_unsendable")
     require_operator_context(paths.root)
     alias = consent.approve("finish_team", {"request_id": request_id, "fleet": card.fleet,
@@ -1762,12 +1818,19 @@ def _finish_team(paths, store, package, current, *, consent):
     if alias != card.alias:
         raise StdioRefused("invalid_request")
     consent.check_cancel()
-    if read_update(package.installation) != record:  # replaced while the card was open
+    # Again: the update, the owner or the link may have changed while the card was open.
+    if read_update(package.installation) != record or not _can_finish(store, package, card, record):
         raise StdioRefused("goal_unsendable")
-    binding = [card.plan_id, request_id, record["config_fingerprint"], record["target"]]
-    finished = _team_finished(binding, paths, store, card, record, package, by="page")
-    if finished.data["messages"].get("state") == "in_progress":
+    if record["request_id"] == request_id:
+        binding = [card.plan_id, request_id, record["config_fingerprint"], record["target"]]
+        finished = _team_finished(binding, paths, store, card, record, package, by="page")
+    else:
+        finished = _start_finished(paths, store, card, record, by="page")
+    messages = finished.data["messages"]
+    if messages.get("state") == "in_progress":
         raise StdioRefused("busy")
+    if (messages.get("goal") or {}).get("state") == "pending":  # an update came just before the send
+        raise StdioRefused("goal_unsendable")
     return CommandOutput({"state": "team_running", "request_id": request_id})
 
 

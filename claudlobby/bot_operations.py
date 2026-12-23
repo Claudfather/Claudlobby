@@ -939,9 +939,13 @@ def _operation_lock(root: Path):
         info = os.fstat(fd)
         linked = path.lstat()
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                or stat.S_IMODE(info.st_mode) != 0o600
                 or (info.st_dev, info.st_ino) != (linked.st_dev, linked.st_ino)):
             raise BotLifecycleError("bot lifecycle lock is not private or changed")
+        if stat.S_IMODE(info.st_mode) & 0o022:
+            raise BotLifecycleError("only this account may change the file state/bot-lifecycle.lock; "
+                                    "run chmod 600 on it, then try again")
+        if stat.S_IMODE(info.st_mode) != 0o600:
+            os.fchmod(fd, 0o600)  # a copy or a restore opened it
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
@@ -1449,7 +1453,10 @@ def _start_past_stop(root: Path, label: str, bot: str, *, by: str, asked_ns: int
     except stop_request.StopRequestError:
         # One nobody can read: a person's start removes it, as a person's cancel does.
         if by == "operator":
-            stop_request.withdraw(root, label)
+            try:
+                stop_request.withdraw(root, label)
+            except stop_request.StopRequestError as exc:
+                raise BotLifecycleError(str(exc)) from exc
             return True
         raise BotLifecycleError(f"{bot} may be stopping: its stop cannot be read", unavailable=True) from None
     raise BotLifecycleError(f"{bot} was asked to stop after this start; it stops", skip_reason="stopping")
