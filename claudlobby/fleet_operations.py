@@ -27,14 +27,11 @@ class FleetLifecycleError(RuntimeError):
     def __init__(self, reason: str, *, completed=(), bot: str | None = None,
                  effect_attempted: bool = False, unavailable: bool = False,
                  release_id: str | None = None, source_revision: str | None = None,
-                 config_fingerprint: str | None = None, stops_withdrawn=(),
-                 sweep_ended: bool = True):
+                 config_fingerprint: str | None = None, stops_withdrawn=()):
         self.completed = tuple(completed)
         #: bots this start took a waiting stop back from, and then never got to
         self.stops_withdrawn = tuple(stops_withdrawn)
         self.bot = bot
-        #: False for a stop, which goes on past a bot that cannot stop yet
-        self.sweep_ended = sweep_ended
         self.effect_attempted = effect_attempted
         self.unavailable = unavailable
         self.release_id = release_id

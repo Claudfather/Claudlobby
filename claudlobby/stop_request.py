@@ -75,6 +75,7 @@ class StopRequest:
 
 
 _FIELDS = {field.name for field in fields(StopRequest)}
+_REQUIRED = _FIELDS - {"team"}  # which a stop recorded before there were team stops lacks
 
 
 def _is_bot(by: str) -> bool:
@@ -142,7 +143,7 @@ def _read(path: Path) -> StopRequest | None:
         value = json.loads(raw, object_pairs_hook=unique_object)
     except (ValueError, RecursionError) as exc:
         raise StopRequestError("the stop request cannot be read") from exc
-    if not isinstance(value, dict) or not _FIELDS - {"team"} <= set(value) <= _FIELDS:
+    if not isinstance(value, dict) or not _REQUIRED <= set(value) <= _FIELDS:
         raise StopRequestError("the stop request is not valid")
     return _check(StopRequest(**value))
 

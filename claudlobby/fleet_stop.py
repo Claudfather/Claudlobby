@@ -40,7 +40,7 @@ def stop_fleet(*, root: Path, fleet: str | None, workers_only: bool = False,
                    else bot_stop.carry_out(root=root, fleet=fleet, bot=bot))
         except bot_stop.StopPending as exc:  # --now, and it is not down yet
             row = BotLifecycleResult(fleet, bot, None, "", "stopping", False, "not_checked", reason=str(exc),
-                                     waits_for=exc.waits_for, waits_on=exc.waits_on, stopping_by="operator",
+                                     waits_for=exc.waits_for, waits_on=exc.waits_on,
                                      nobody_looks=exc.nobody_looks or None)
             failed.append((bot, exc))
         except Exception as exc:  # its text can hold private values: the command names only what it may
@@ -49,21 +49,25 @@ def stop_fleet(*, root: Path, fleet: str | None, workers_only: bool = False,
             failed.append((bot, exc))
         if isinstance(row, bot_stop.StopCancelResult):
             # The every-minute job was faster, or somebody took it back meanwhile.
-            down = read_stop(destination.paths.bot_runtime(bot)) is not None
-            row = BotLifecycleResult(fleet, bot, None, "", "stopped" if down else "running", False, "not_checked")
+            row = BotLifecycleResult(fleet, bot, None, "", _state(destination, bot), False, "not_checked")
         rows.append(row)
     if failed:
         names = ", ".join(bot for bot, _ in failed)
         kept = [row.bot for row in rows if row.state == "running"]
-        first = failed[0][1]
+        bot, first = failed[0]
         raise FleetLifecycleError(
             f"not every bot is down: {names}" if now else
             f"a stop did not work for {names}. The others go on, and what is still on record is tried again "
-            "every minute" + "".join(f"; {bot} keeps running" for bot in kept), completed=rows, bot=failed[0][0],
+            "every minute" + "".join(f"; {bot} keeps running" for bot in kept), completed=rows, bot=bot,
             effect_attempted=any(getattr(exc, "effect_attempted", False) for _, exc in failed),
             unavailable=getattr(first, "unavailable", True),
-            sweep_ended=False, **runtime_provenance(selected)) from first
+            **runtime_provenance(selected)) from first
     return FleetLifecycleResult(fleet, None, "stop", workers_only, tuple(rows), **runtime_provenance(selected))
+
+
+def _state(destination, bot: str) -> str:
+    """Of a bot with no stop on record."""
+    return "running" if read_stop(destination.paths.bot_runtime(bot)) is None else "stopped"
 
 
 def _record(root: Path, fleet: str, destination, targets, by: str) -> None:
@@ -101,6 +105,6 @@ def cancel_fleet_stop(*, root: Path, fleet: str | None, workers_only: bool = Fal
                 raise
             outcome = "refused"
         if outcome == "none_pending":
-            outcome = "running" if read_stop(destination.paths.bot_runtime(bot)) is None else "stopped"
+            outcome = _state(destination, bot)
         outcomes[bot] = "kept" if outcome == "cancelled" else outcome
     return FleetStopCancelResult(destination.fleet.name, workers_only, tuple((bot, outcomes[bot]) for bot in targets))

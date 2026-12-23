@@ -773,6 +773,8 @@ def _asked_to_stop(store, key, package):
     stop has begun then, so the every-minute job finishes it once the update is done."""
     from . import stop_request
     from .bot_stop import team_goes
+    if not stop_request.any_on_record(store.root):
+        return
     record = store.load()
     progress = record["consumers"][key]
     row = progress["intent"]
