@@ -148,6 +148,8 @@ def _run_argvs(run):
         except ValueError:
             continue
         for i, tok in enumerate(tokens):
+            if i and tokens[i - 1] == "--lane":  # a gate's lane name, which may be `pytest`
+                continue
             direct = tok == "pytest" or tok.endswith("/pytest")
             module = tok == "pytest" and i > 0 and tokens[i - 1] == "-m"
             if direct or module:
