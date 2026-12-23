@@ -33,6 +33,8 @@ REASON = "Answered from the workspace."
 LIST_LIMIT = 20
 #: ``team.requests_waiting`` stops counting here.
 COUNT_CAP = 99
+#: Rows ``task permission list`` prints.
+CLI_LIMIT = 50
 #: The most of the reviewer's report a card carries.
 REVIEW_TEXT = 400
 _PERMISSION_ID = re.compile(r"perm_[0-9a-f]{32}")
@@ -422,20 +424,38 @@ def answer(access, package, plan):
     return {"decision": decision, "notified": notice == "received"}
 
 
+def _unanswered(conn, root, host_uid, fleet_uid):
+    """One team's requests nobody has answered as (permission, asked_at, task), newest first; whether it has
+    others; and whether one may be missing because it, or its task, could not be read."""
+    from ..task_permissions import WAITING_SCAN, list_waiting_permissions
+    from ..task_queries import TaskQueryError
+    from ..task_state import TaskStateError, read_tasks
+    items, more, missed = list_waiting_permissions(conn, root=root, host_uid=host_uid, fleet_uid=fleet_uid,
+                                                   limit=WAITING_SCAN)
+    try:
+        tasks = read_tasks(conn, fleet_uid=fleet_uid, task_ids={permission.task_id for permission, _ in items})
+    except (TaskQueryError, TaskStateError):
+        return [], more, True
+    found = [(permission, asked_at, tasks.get(permission.task_id)) for permission, asked_at in items]
+    # A task has no state while it is unfinished and its history does not add up.
+    known = [item for item in found if item[2] is not None and item[2].state is not None]
+    return known, more, missed or len(known) < len(found)
+
+
 def _waiting_rows(access, package):
-    """Every team's waiting requests as (asked_at, row), newest first, up to one more than the count
-    shows; whether a team has others; and the names of the teams not read in full, None when the
-    computer cannot say even which teams it has. Reads only, and never raises: what it cannot read, it
-    names.
+    """Every team's waiting requests as (asked_at, row), newest first, from each team up to one more than
+    the count shows; whether a team has others; and the names of the teams not read in full, None when the
+    computer cannot say even which teams it has. A request whose work has ended or moved on is not waiting:
+    nobody can approve it (``asks_for_open_work``), and ``task permission list`` is where it can still be
+    declined. Reads only, and never raises: what it cannot read, it names.
 
     A committed team always has its identities and its database: the updater makes both before it lists
     the team. So neither missing is "nothing yet"; that is a computer with no team, or a team whose
     records hold no request.
     """
     from ..task_operations import TaskConflictError
-    from ..task_permissions import _current, list_waiting_permissions
-    from ..task_queries import TaskQueryError, show_task
-    from ..task_state import TaskStateError
+    from ..task_permissions import _current, asks_for_open_work
+    from ..task_queries import TaskQueryError
     root = access.root
     try:
         aliases, fleets = _aliases(access, package.installation)
@@ -453,15 +473,10 @@ def _waiting_rows(access, package):
             except AccessDenied:
                 ctx = None
             with _snapshot(root, host_uid) as conn:
-                items, cut, missed = list_waiting_permissions(conn, root=root, host_uid=host_uid,
-                                                              fleet_uid=fleet_uid, limit=COUNT_CAP + 1)
-                more = more or cut
-                for permission, asked_at in items:
-                    try:
-                        task = show_task(conn, permission.task_id, fleet_uid=fleet_uid).require_resolved()
-                    except (TaskQueryError, TaskStateError):
-                        missed = True
-                        continue
+                items, cut, missed = _unanswered(conn, root, host_uid, fleet_uid)
+                waiting = [item for item in items if asks_for_open_work(item[2], item[0])]
+                more = more or cut or len(waiting) > COUNT_CAP + 1
+                for permission, asked_at, task in waiting[:COUNT_CAP + 1]:
                     answerable = ctx is not None
                     if answerable:
                         try:
@@ -486,30 +501,24 @@ def _waiting_rows(access, package):
 
 
 def cli_rows(conn, root, fleet, bindings):
-    """``task permission list``: the selected fleet's waiting requests, from the same query the workspace's
-    request list uses, as (rows, more, unread): ``unread`` says that one which waits may be missing because it
-    could not be read. A row carries the request, its task, the target and when it was asked, and a merge also
-    its project and branch. Reads only."""
-    from ..task_permissions import list_waiting_permissions
-    from ..task_queries import TaskQueryError, show_task
-    from ..task_state import TaskStateError
-    items, more, unread = list_waiting_permissions(conn, root=root, host_uid=bindings["host_uid"],
-                                                   fleet_uid=bindings["fleet_uid"], limit=50)
+    """``task permission list``: the selected fleet's requests nobody has answered, from the same query the
+    workspace's request list uses, as (rows, more, unread): ``unread`` says that one which waits may be missing
+    because it could not be read. A row carries the request, its task, the target and when it was asked, and a
+    merge also its project and branch. ``open`` is false once the request's work has ended or moved on: it can
+    only be declined then, so those come after all the others. Reads only."""
+    from ..task_permissions import asks_for_open_work
+    items, more, unread = _unanswered(conn, root, bindings["host_uid"], bindings["fleet_uid"])
     rows = []
-    for permission, asked_at in sorted(items, key=lambda item: item[1], reverse=True):
-        try:
-            task = show_task(conn, permission.task_id, fleet_uid=bindings["fleet_uid"]).require_resolved()
-        except (TaskQueryError, TaskStateError):
-            unread = True
-            continue
+    for permission, asked_at, task in sorted(items, key=lambda item: item[1], reverse=True):
         row = {"permission_id": permission.permission_id, "kind": permission.scope.action,
                "asked_by": _short(permission.requester), "task_id": task.task_id, "task_title": task.title,
-               "target": permission.scope.target, "asked_at": asked_at}
+               "target": permission.scope.target, "asked_at": asked_at, "open": asks_for_open_work(task, permission)}
         if permission.scope.action == "merge":
             parts = _merge_parts(SimpleNamespace(context=SimpleNamespace(fleet=fleet)), permission)
             row.update(project=None if parts is None else parts[0].name, branch=None if parts is None else parts[1])
         rows.append(row)
-    return rows, more, unread
+    rows.sort(key=lambda row: not row["open"])
+    return rows[:CLI_LIMIT], more or len(rows) > CLI_LIMIT, unread
 
 
 def waiting(access, package):

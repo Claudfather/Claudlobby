@@ -1028,6 +1028,22 @@ def test_one_teams_unreadable_record_hides_only_its_own_tasks(tmp_path):
     assert client.get("/api/tasks").json()["state"] == "unreadable", "with no team left to show it is no longer a list"
 
 
+def test_a_whole_page_of_an_unreadable_teams_tasks_leads_on_to_the_other_teams(tmp_path):
+    initialize_plane(tmp_path)
+    emit_batch(tmp_path, [{"event_type": "work_item", "emitter": "t", "fleet": fleet, "payload": {
+        "work_item_id": f"wi_{number:032x}", "title": fleet, "workstream_id": "ws-test",
+        "created_by": f"bot:{fleet}/lead"}} for number, fleet in enumerate(["another"] + ["example"] * 200, 1)])
+    emit_batch(tmp_path, [{"event_type": "system", "emitter": "claudlobby.tasks.v1", "fleet": "example", "payload": {
+        "event": "task_moved", "subject_kind": "fleet", "subject": "example", "data": {"task_id": "not a move"}}}])
+    client = TestClient(create_app(tmp_path, package=source_package()))
+    page = client.get("/api/tasks").json()
+    assert (page["state"], page["data"]["truncated"]) == ("ok", True)
+    assert [task["state"] for task in page["data"]["tasks"]] == [None] * 200
+    assert (page["data"]["issues"][0]["code"], page["data"]["issues"][0]["fleet"]) == ("unreadable_team", "example")
+    older = client.get("/api/tasks", params={"cursor": page["data"]["task_page"]["next_cursor"]}).json()
+    assert [task["title"] for task in older["data"]["tasks"]] == ["another"]
+
+
 def test_spool_count_excludes_quarantine_and_sidecars(tmp_path):
     _seed_conversation(tmp_path)
     spool = tmp_path / "state" / "plane" / "spool"
