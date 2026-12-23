@@ -112,8 +112,9 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # A hung push would hold up main's next run for GitHub's six hours. A push
-    # takes 50 to 53 minutes; the nightly's one process has taken 88 to 110.
-    timeout-minutes: ${{ github.event_name == 'push' && 90 || 180 }}
+    # took 50 to 62 minutes on 2026-12-22 and 76 a day later, on a quick runner.
+    # The nightly's one process has taken 88 to 110.
+    timeout-minutes: ${{ github.event_name == 'push' && 120 || 180 }}
     env:
       # Deleting the files fails the run when a test left some that cannot be
       # deleted; the `rm` in Run tests does the same for pytest's own directories.
@@ -361,9 +362,10 @@ jobs:
       ${{ !cancelled() && (contains(github.event.pull_request.labels.*.name, 'macos-on-draft') ||
       (github.event.pull_request.draft != true && needs.macos-scope.outputs.docs-only != 'true')) }}
     runs-on: macos-latest
-    # Each xdist shard runs half the suite. Both shards have reached the
-    # 40-minute limit at 98–99% (#3070).
-    timeout-minutes: 50
+    # Each xdist shard runs half the suite: 38 to 41 minutes on 2026-12-22, and a
+    # day and 58 more minutes of tests later one took 49 and the other was cut
+    # off at the 50-minute limit with 19 tests left. The rest is for a slow runner.
+    timeout-minutes: 70
     strategy:
       fail-fast: false
       matrix:
