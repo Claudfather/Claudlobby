@@ -24,14 +24,14 @@ concurrency:
 env:
   # How many shards run each supported platform's suite. Each shard job's matrix
   # lists 1..its count, and each shard refuses to run if the two disagree.
-  # Linux has four, each running four tests at a time (pytest-xdist), and macOS
+  # Linux has six, each running four tests at a time (pytest-xdist), and macOS
   # two, each running three, one per core of its runner. macOS has only two: the
   # account runs at most five macOS jobs at once (GitHub's limit on its plan),
   # and a full run holds three, the two shards and harness-macos.
-  TEST_SPLITS: "4"
+  TEST_SPLITS: "6"
   MACOS_TEST_SPLITS: "2"
   # The Linux harness, one test at a time in each of its shards.
-  HARNESS_SPLITS: "2"
+  HARNESS_SPLITS: "3"
   # GitHub discards each runner, so a passed session leaves its temporary files
   # for that instead of deleting them one by one (tests/conftest.py). The pytest
   # job still deletes them.
@@ -122,9 +122,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ fromJSON(github.event_name == 'push' && '[1, 2, 3, 4]' || '[1]') }}
+        group: ${{ fromJSON(github.event_name == 'push' && '[1, 2, 3, 4, 5, 6]' || '[1]') }}
     env:
-      PYTEST_SPLITS: &pytest-splits ${{ github.event_name == 'push' && '4' || '1' }}
+      PYTEST_SPLITS: &pytest-splits ${{ github.event_name == 'push' && '6' || '1' }}
       TEST_GROUP: ${{ matrix.group }}
       TEST_WORKERS: ${{ github.event_name == 'push' && '4' || '0' }}
       # A push's shards need one collection order. The nightly's changes every time.
@@ -265,14 +265,13 @@ jobs:
   supported-ubuntu-shard:
     name: supported (ubuntu-latest, py3.10) shard ${{ matrix.group }}
     runs-on: ubuntu-latest
-    # A shard runs about a quarter of the suite, four tests at a time: 9 to 16
-    # minutes when that was first measured (2026-12-22), by the runner's speed. A
-    # hung one still fails here, long before GitHub's six-hour default.
+    # A shard runs a sixth of the suite, four tests at a time. A hung one still
+    # fails here, long before GitHub's six-hour default.
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4]
+        group: [1, 2, 3, 4, 5, 6]
     env:
       # One collection order in every shard (a set's order follows the hash seed).
       PYTHONHASHSEED: "0"
@@ -580,16 +579,16 @@ jobs:
   harness-shard:
     name: harness shard ${{ matrix.group }}
     runs-on: ubuntu-latest
-    # A shard runs about half the harness, which took a median of 47 minutes and
-    # up to 53 in one job. It stays serial: the canaries share the runner's one
-    # systemd user manager, and a forecast read while another canary's units
-    # start or stop answers observation_changed, as it should (seen at -n 2 on
-    # 2026-12-22). A runner of its own is what keeps one shard out of the other.
+    # A shard runs about a third of the harness, which held 41 minutes of tests on
+    # 2026-12-23. It stays serial: the canaries share the runner's one systemd user
+    # manager, and a forecast read while another canary's units start or stop
+    # answers observation_changed, as it should (seen at -n 2 on 2026-12-22). A
+    # runner of its own is what keeps one shard out of the other.
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        group: [1, 2]
+        group: [1, 2, 3]
     env:
       PYTHONHASHSEED: "0"
       TEST_GROUP: ${{ matrix.group }}
