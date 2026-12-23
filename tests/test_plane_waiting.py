@@ -175,11 +175,13 @@ def test_a_title_is_shown_as_written_and_a_long_text_says_that_it_is_cut(team, r
 @pytest.mark.parametrize("ask", ["raise_", "ask"])
 def test_what_a_task_asks_when_its_history_does_not_add_up_is_never_taken_for_nothing(team, read, ask):
     broken, fine = team.task("Its history names another task"), team.task("Another task")
+    tasks.accept(team.worker, str(uuid4()), broken.assignment_id)
     getattr(team, ask)(broken)
     assert len(read()["waiting"]) == 1
-    # a later event of the task names the other task's assignment
-    team.conn.execute("UPDATE events SET assignment_id=? WHERE event_id=(SELECT event_id FROM events WHERE kind='task'"
-                      " AND work_item_id=? ORDER BY ingest_seq LIMIT 1)", (fine.assignment_id, broken.task_id))
+    # its first event names the other task's assignment
+    assert team.conn.execute("UPDATE events SET assignment_id=? WHERE event_id=(SELECT event_id FROM events WHERE"
+                             " kind='task' AND work_item_id=? ORDER BY ingest_seq LIMIT 1)",
+                             (fine.assignment_id, broken.task_id)).rowcount == 1
     assert read() == {"waiting": [], "more": False, "unread": ["example"], "limit": 100}
 
 
