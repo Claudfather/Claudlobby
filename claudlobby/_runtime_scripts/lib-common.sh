@@ -3638,15 +3638,18 @@ pane_shows_payload() {
     [ -n "$payload" ] || return 1
     floor=$_PANE_MIN_VISIBLE_MATCH
     [ "${#payload}" -lt "$floor" ] && floor=${#payload}
-    while IFS= read -r line; do
+    # The lines are split off in the shell. A here-document can need a file (see
+    # first_bot_with_conf_any_fleet), and with no room for one a payload still in
+    # the box read as submitted, so no retry Enter was pressed.
+    while [ -n "$pane" ]; do
+        line=${pane%%$'\n'*}
+        pane=${pane:$((${#line} + 1))}
         stripped=$(_pane_strip_chrome "$line")
         [ "${#stripped}" -ge "$floor" ] || continue
         # Quoted inside the pattern so glob metacharacters in the rendering are
         # literal, not wildcards.
         case "$payload" in *"$stripped"*) return 0 ;; esac
-    done <<EOF
-$pane
-EOF
+    done
     return 1
 }
 
@@ -3773,7 +3776,9 @@ _pane_box_end() {
 _pane_leave_mode() {
     local socket="$1" target="$2" look mode attached
     look=$(bot_tmux "$socket" display-message -p -t "$target" '#{pane_in_mode} #{session_attached}' 2>/dev/null) || return 1
-    read -r mode attached <<< "$look"
+    # Split in the shell. A here-string can need a file (see first_bot_with_conf_any_fleet),
+    # and with no room for one the payload was typed and its Enter not pressed.
+    mode=${look%% *} attached=${look#* }
     case "$mode" in 0) return 0 ;; ''|*[!0-9]*) return 1 ;; esac
     case "$attached" in ''|*[!0-9]*) return 1 ;; esac
     if [ "$attached" -gt 0 ]; then
@@ -4439,8 +4444,10 @@ END {
 pane_capture() {
     local socket="$1" target="$2" frame
     shift 2
+    # awk reads from a pipe, not a here-string, which can need a file (see
+    # first_bot_with_conf_any_fleet). It reads to the end, so no pipe closes early.
     if frame=$(bot_tmux "$socket" capture-pane -t "$target" -p -e "$@") &&
-        frame=$(LC_ALL=C awk -v glyph="$_PANE_INPUT_GLYPH_RE" "$_PANE_MARK_HINT_AWK" <<<"$frame"); then
+        frame=$(printf '%s\n' "$frame" | LC_ALL=C awk -v glyph="$_PANE_INPUT_GLYPH_RE" "$_PANE_MARK_HINT_AWK"); then
         printf '%s\n' "$frame"
     else
         bot_tmux "$socket" capture-pane -t "$target" -p "$@"
