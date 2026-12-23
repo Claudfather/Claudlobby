@@ -309,7 +309,7 @@ expect 0 svc_bot_enroll_exact "$loop_source" "$loop_installed" "$target"
         [ "$(cat "$TRACE")" = "$2" ] || { echo "FAIL: $1: $(cat "$TRACE")"; exit 1; }
         cmp "$loop_source" "$loop_installed"
         [ "$(cat "$T/stop.out")" = "effect-attempted
-refused: worker.service was stopped, but 10 s later $3. Its unit file is kept: run bot stop --now again, or keepalive starts the bot again." ] \
+refused: worker.service was stopped, but 10 s later $3; its unit file is kept" ] \
             || { echo "FAIL: $1: $(cat "$T/stop.out")"; exit 1; }
     }
     begin activating start-pre 0 42; expect 0 disenroll

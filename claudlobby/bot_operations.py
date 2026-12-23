@@ -56,7 +56,7 @@ class BotLifecycleError(RuntimeError):
                  unavailable: bool = False, release_id: str | None = None,
                  target: str | None = None, handoff_reason: str | None = None,
                  busy: bool = False, skip_reason: str | None = None,
-                 stop_refused: bool = False,
+                 stop_refused: bool = False, stop_on_record: bool = False,
                  source_revision: str | None = None, config_fingerprint: str | None = None):
         self.effect_attempted = effect_attempted
         self.unavailable = unavailable
@@ -69,8 +69,9 @@ class BotLifecycleError(RuntimeError):
         self.busy = busy
         # A deliberate operator state (for example de-enrolled) refused this verb.
         self.skip_reason = skip_reason
-        # A stop ran, left something and said what: `bot stop` can be run again.
-        self.stop_refused = stop_refused
+        # A stop ran, left something and said what. On record, the every-minute job runs it
+        # again; without a record, keepalive starts the bot again.
+        self.stop_refused, self.stop_on_record = stop_refused, stop_on_record
         # A start that was refused after it took back a stop that was waiting.
         self.stop_withdrawn = False
         super().__init__(reason)
@@ -1713,6 +1714,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                         raise BotLifecycleError(f"bot stop refused or proof is incomplete: {stage}",
                                                 effect_attempted=attempted,
                                                 stop_refused=getattr(exc, "stop_refused", False),
+                                                stop_on_record=getattr(
+                                                    stop_request.on_record(root, spec.bot_dir), "begun", False),
                                                 unavailable=True,
                                                 release_id=_release_id(release), **_provenance(release),
                                                 target=entry["target"]) from exc

@@ -516,8 +516,8 @@ _svc_bot_stop_private_server() {
 # running: end its tmux server first. All of it gets 10 s to settle, well inside
 # the 30 s that the caller gives the whole stop. What is still left then, or
 # cannot be read, refuses on stdout and keeps the file, so that the stop can be
-# run again. keepalive starts a bot that has its file and no session: the
-# refusal says so, and it is why a unit can read activating here.
+# run again. With no stop on record, as in bot start --fresh, keepalive starts a
+# bot that has its file and no session, so a unit can read activating here.
 _svc_bot_settle_stopped() {
     local file="$1" target="$2" known="$3" settle=10 deadline ended="" pids why
     shift 3
@@ -541,7 +541,7 @@ _svc_bot_settle_stopped() {
         fi
         [ -n "$why" ] || break
         [ "$SECONDS" -lt "$deadline" ] || {
-            printf 'refused: %s was stopped, but %s s later %s. Its unit file is kept: run bot stop --now again, or keepalive starts the bot again.\n' \
+            printf 'refused: %s was stopped, but %s s later %s; its unit file is kept\n' \
                 "$target" "$settle" "$why"
             return 3
         }
