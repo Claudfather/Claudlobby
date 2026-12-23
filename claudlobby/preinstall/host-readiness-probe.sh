@@ -300,7 +300,34 @@ receipt_uncertain() {
     if [ "$kind" != ingress ]; then
         case "$prefix" in *',"dispatch":{"boot_id":"'*) ;; *) uncertain=true; return 0 ;; esac
     fi
-    case "$state" in completed|failed_partial|conflict) ;; *) uncertain=true ;; esac
+    case "$state" in completed|failed_partial|conflict) ;; *)
+        if [ "$kind" = ingress ] && receipt_reconciled; then return 0; fi
+        uncertain=true ;;
+    esac
+}
+
+# A nonterminal ingress receipt the leaf reconciled (its exact postcondition
+# observed under the store lock, nothing resent) no longer holds back a new
+# operation there, so it is not uncertain here either. Only the leaf's exact
+# top-level mark counts, once.
+receipt_reconciled() {
+    mark='},"reconciled":{"causality":"not_proved_by_status","observed_at":'
+    case "$content" in *"$mark"*) ;; *) return 1 ;; esac
+    # dash's ${content#*"$mark"} is quadratic; these two are not. The text
+    # before the first mark and after the last one make up the whole receipt
+    # only when the mark is there once.
+    before=${content%%"$mark"*}
+    after=${content##*"$mark"}
+    [ $((${#before} + ${#mark} + ${#after})) -eq "${#content}" ] || return 1
+    case "$before$after" in *'"reconciled":'*) return 1 ;; esac
+    at=${after%%,*}
+    case "$at" in ''|0?*|*[!0-9]*) return 1 ;; esac  # canonical JSON: no leading zero
+    after=${after#"$at"}
+    case "$after" in ',"postcondition_digest":"'*) after=${after#',"postcondition_digest":"'} ;; *) return 1 ;; esac
+    sum=${after%%'"'*}
+    case "$sum" in *[!0-9a-f]*) return 1 ;; esac
+    [ "${#sum}" -eq 64 ] || return 1
+    case "${after#"$sum"}" in '"},"request_id":"'*) ;; *) return 1 ;; esac
 }
 
 # The leaf names its receipts by request UUID, lowercase.
