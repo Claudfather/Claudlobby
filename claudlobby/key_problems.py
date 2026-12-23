@@ -54,6 +54,8 @@ REMINDED = "key_problem_reminded"
 RECOVERED = "key_problem_recovered"
 UNVERIFIED = "key_unverified_reminded"
 EVENTS = (OPENED, REMINDED, RECOVERED, UNVERIFIED)
+#: The one message of a run whose record cannot be used.
+UNUSABLE = "key_record_unusable"
 SOURCE = "key-check"
 #: Which way a failing answer reads, worst first, when one problem's bots got
 #: different answers (one bot's project is not found, another's is).
@@ -409,6 +411,8 @@ class LastRun:
 
     at: datetime
     results: tuple[KeyResult, ...]
+    #: When each answer was recorded, by bot and key: later than ``at`` for a key tested alone since.
+    times: dict[tuple[str, str], datetime] = field(default_factory=dict)
 
 
 #: The samples of a fleet's bots, through the samples' subject index. A value
@@ -429,11 +433,11 @@ _LAST_RUN_SQL = _SAMPLES_OF + (
     " ORDER BY s.ingest_seq")
 
 
-def _answers(fleet: str, rows) -> dict[tuple[str, str], KeyResult]:
-    """The newest answer per bot and key in ``rows`` of (alias, time, value)."""
-    results: dict[tuple[str, str], KeyResult] = {}
+def _answers(fleet: str, rows) -> dict[tuple[str, str], tuple[str, KeyResult]]:
+    """The newest answer per bot and key in ``rows`` of (alias, time, value), with its time."""
+    results: dict[tuple[str, str], tuple[str, KeyResult]] = {}
     prefix = f"bot:{fleet}/"
-    for alias, _at, value in rows:
+    for alias, at, value in rows:
         try:
             data = json.loads(value)
             key, level, result = str(data["key"]), str(data.get("level") or ""), str(data["result"])
@@ -444,7 +448,7 @@ def _answers(fleet: str, rows) -> dict[tuple[str, str], KeyResult]:
         # rows are the ones that read `unknown`.
         checked = data["checked"] is not False if "checked" in data else result != "unknown"
         bot = str(alias).removeprefix(prefix)
-        results[bot, key] = KeyResult(
+        results[bot, key] = at, KeyResult(
             bot, key, str(data.get("service") or ""), level, result,
             str(data.get("detail") or ""), at_fault if isinstance(at_fault, str) else None,
             checked, part_of if isinstance(part_of, str) else None)
@@ -459,7 +463,7 @@ def _with_newer(root, fleet: str, check: FleetCheck, now: datetime) -> FleetChec
                             " AND julianday(occurred_at) > julianday(?) ORDER BY ingest_seq", (uid, uid, began)).fetchall()
 
     newer = _answers(fleet, _read_plane(root, read))
-    return replace(check, results=tuple(newer.get((row.bot, row.key), row) for row in check.results))
+    return replace(check, results=tuple(newer.get((row.bot, row.key), ("", row))[1] for row in check.results))
 
 
 def last_run(root, fleet: str) -> LastRun | None:
@@ -480,7 +484,8 @@ def last_run(root, fleet: str) -> LastRun | None:
     if not results:
         # Read as a run with no answers, the record would pass as "0 work".
         raise RecordUnusable(f"none of the newest key check's {len(rows)} sample(s) can be read")
-    return LastRun(_parse(rows[0][1]), tuple(results.values()))
+    return LastRun(_parse(rows[0][1]), tuple(row for _at, row in results.values()),
+                   {who: _parse(at) for who, (at, _row) in results.items()})
 
 
 def _event_data(notice: Notice, fleet: str) -> dict:
@@ -570,7 +575,7 @@ def report(context, check: FleetCheck, *, now: datetime | None = None,
         listed = "; ".join(f"{g.named}: {g.detail}" for g in failing) or "no key fails"
         text = (f"Key check: the record of key problems could not be used ({unusable}), so no "
                 f"problem can be opened, reminded or ended until it can. Failing now: {listed}.")
-        sent.append(notify(context, check, "key_record_unusable", text))
+        sent.append(notify(context, check, UNUSABLE, text))
     for notice in notices:
         sent.append(notify(context, check, notice.event, notice.text))
         if notice.event in (OPENED, RECOVERED):

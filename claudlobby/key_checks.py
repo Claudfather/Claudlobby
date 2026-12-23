@@ -1370,6 +1370,18 @@ class FleetPlan:
     manager_values: dict = field(repr=False)
     started: float
     whole: bool = True
+    #: What each bot declares that it needs (``credentials.Declared``): names, no value.
+    needs: dict[str, list] = field(default_factory=dict, repr=False)
+    #: The other key that a bot can have in the place of one it lacks (``Row.either``), by bot and that one's name.
+    instead: dict[tuple[str, str], str] = field(default_factory=dict, repr=False)
+
+    @property
+    def reads(self) -> dict[str, set[str]]:
+        """The names of the values each bot uses: those it declares, and those the check of one of them reads."""
+        names = {bot: {need.name for need in needs} for bot, needs in self.needs.items()}
+        for target in self.targets:
+            names[target.bot].update(target.reads)
+        return names
 
     def only(self, name: str, bots) -> FleetPlan:
         """This plan cut to what the value ``name`` can change for ``bots``: its
@@ -1468,6 +1480,7 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
     table = load_table() if table is None else table
 
     targets: list[_Target] = []
+    instead: dict[tuple[str, str], str] = {}
     telegram_targets: dict[str, tuple[str, _Target]] = {}
     read = declared if declared is not None else declared_and_resolved(fleet, paths, resolve=resolve)
     for bot_id in sorted(fleet.bots):
@@ -1494,6 +1507,7 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
                 row = _row_for(table, service, decl.name, decl.instance)
             if row is not None and row.either and unset(values.get(decl.name)) and (
                     row.either in seen or not unset(values.get(row.either))):
+                instead[bot_id, decl.name] = row.either
                 continue  # the bot has the other key, or is told once that it has neither
             reads = _read_names(row, decl, names) if row else []
             planned.append((decl, service, row, reads))
@@ -1525,7 +1539,8 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
     manager_values = read[fleet.manager][1] if fleet.manager in read else {}
     # The fleet's notifications go where the manager's four levels say, whatever fleet.yaml gives its session.
     manager_values = getattr(manager_values, "levels", manager_values)
-    return FleetPlan(session, fleet, targets, telegram_targets, manager_values, started)
+    return FleetPlan(session, fleet, targets, telegram_targets, manager_values, started,
+                     needs={bot_id: read[bot_id][0] for bot_id in fleet.bots}, instead=instead)
 
 
 def check_fleet(paths, fleet, **kwargs) -> FleetCheck:
