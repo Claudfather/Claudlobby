@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -22,7 +23,7 @@ import time
 import pytest
 
 from tests.plane_fixtures import F, REPO, _live_dispatch, _scene, ro
-from tests.test_plane_events_door import _serving
+from tests.test_plane_events_door import _door, _serving
 
 LIB = REPO / "claudlobby/_runtime_scripts"
 needs_tmux = pytest.mark.skipif(shutil.which("tmux") is None, reason="fleet-pulse needs tmux")
@@ -109,6 +110,32 @@ def test_the_escalation_and_the_summary_read_the_plane_with_no_flag(tmp_path, *,
     summary = _summary(root)
     assert "session_missing" in summary and "unknown" not in summary
     assert not list(paths.runtime_bots.glob("*/data/events/*")), "no file is written or read"
+
+
+@needs_tmux
+@pytest.mark.parametrize("timed_out", [("w1",), ("w1", "w2")], ids=["single", "burst"])
+def test_startup_timeouts_page_only_as_a_burst(tmp_path, scratch_plane_env, timed_out):
+    """#533: both bots have missing sessions. Only a burst adds startup timeouts to the page."""
+    root, paths = _two_dead_bots(tmp_path)
+    for bot in timed_out:
+        args = shlex.join(["rc_timeout", "startup", "{}", str(paths.runtime_bots / bot), bot])
+        seed = _door(root, args, scratch_plane_env=scratch_plane_env)
+        assert seed.returncode == 0, seed.stderr
+    count = len(timed_out)
+    assert _await(root, "SELECT COUNT(*) FROM events WHERE event = 'rc_timeout'", count) == count
+
+    capture = tmp_path / "tg.log"
+    result = _pulse(root, _pulse_lib(tmp_path, capture), scratch_plane_env=scratch_plane_env,
+                    FLEET_PULSE_ESCALATION_THRESHOLD="")  # use the runtime default
+    assert result.returncode == 0, result.stderr
+    # The native unit reader can send an unrelated diagnostic on this scratch fleet.
+    page, = (line for line in capture.read_text().splitlines()
+             if "session_missing" in line or "rc_timeout" in line)
+    assert page.startswith("FLEET ALERT: session_missing on 2 bots"), page
+    if count == 2:
+        assert "rc_timeout on 2 bots (w1 w2)" in page
+    else:
+        assert "rc_timeout" not in page
 
 
 @needs_tmux
