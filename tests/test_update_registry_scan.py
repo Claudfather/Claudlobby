@@ -1,142 +1,203 @@
-"""What an ordinary update records in the plane registry, through the updater's own stages (#3768).
+"""What an ordinary update records in the plane registry (#3768).
 
-The computer is tests/no_team_start.py's, with the teams of tests/test_add_team_or_bot.py running on it. The
-registry, its database and its scans are the real ones. The registry writes no second row for an entry that did not
-change, so these tests count the finished scans as well.
+Only the updater's last stage runs here, `restore_operation`, for small teams that the registry already holds. The
+prepared configuration, the registry's database and its scans are the real ones; the services just say that they are
+back. A whole update that changes a team is in tests/test_team_projects.py. The registry writes no second row for an
+entry that did not change, so these tests count the finished scans as well.
 """
 
 from __future__ import annotations
 
 from collections import Counter
 from contextlib import closing
+from dataclasses import replace
 import json
+import shutil
 import signal
 
 import pytest
 
 from claudlobby import activation_identity, git_update as updater, resources, update_operation
 from claudlobby.commands.plane_registry import _verify
-from claudlobby.git_update import read_update
+from claudlobby.config_plan import ConfigPlanBuilder
+from claudlobby.installation import Installation
 from claudlobby.paths import Paths
 from claudlobby.plane import emit_api
 from claudlobby.plane.db import connect_ro, db_file
 from claudlobby.plane.registry_read import entity_history
-from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
-from tests.test_add_team_or_bot import _Killed, _after, _in_use, _second
-from tests.test_update_addition import _start
-from tests.test_update_operation import ended  # noqa: F401 (a fixture)
+from tests.package_fixtures import source_package
+from tests.plane_setup import initialize_plane
+from tests.test_add_team_or_bot import _Killed, _after
+from tests.test_update_operation import Store, ended, record  # noqa: F401 (`ended` is a fixture)
+
+REVISION = "a" * 40
 
 
-def _plane(case):
-    return closing(connect_ro(db_file(case.root)))
+class Computer:
+    """A computer whose teams the registry holds as they are, and the last stage of an update that changes them."""
+
+    def __init__(self, folder, monkeypatch, *teams):
+        self.root = folder / "data"
+        self.models = dict.fromkeys(teams, "opus")  # each lead's
+        self.switches = {}  # by team, as an update was approved with them
+        self.trace = []
+        library = folder / "library"  # a small one: each scan reads all of it
+        (library / "voices").mkdir(parents=True)
+        self.voice = library / "voices/example.md"
+        self.voice.write_text("a voice\n")
+        self.package = replace(source_package(), library=library, voices=self.voice.parent, source_revision=REVISION,
+                               installation=Installation(folder / "installation", self.root))
+        initialize_plane(self.root)
+        monkeypatch.setenv("PLANE_EMIT_DISABLED", "0")  # tests record nothing unless they say so
+        monkeypatch.setattr(resources, "get_resources", lambda **_: self.package)
+        monkeypatch.setattr(update_operation, "read_current_config", lambda *_, **__: self.store.record["candidate_config"])
+        monkeypatch.setattr(update_operation, "restore_consumer", self._back)
+        monkeypatch.setattr(update_operation, "_resume_restarted", lambda *_: self.trace.append("told"))
+        activation_identity.scan_registry(self._plan(), package=self.package)
+
+    def _back(self, store, key, *_):
+        current = store.load()
+        current["consumers"][key]["restore"] = "done"
+        store.save(current)
+        self.trace.append("back")
+
+    def _plan(self):
+        """The prepared configuration, from the teams' files as they are now."""
+        files = {}
+        for name, model in self.models.items():
+            files[name] = self.root / "local" / name / "fleet.yaml"
+            files[name].parent.mkdir(parents=True, exist_ok=True)
+            files[name].write_text(json.dumps({"fleet": {
+                "name": name, "service_prefix": f"com.example.{name}", "manager": "lead", "system_defaults": False,
+                "bots": {"lead": {"model": model}, "engineer": {}}}}))
+        shutil.rmtree(self.root / "state/update-work/render", ignore_errors=True)  # the update before this one's
+        builder = ConfigPlanBuilder(self.root, fleets=tuple(sorted(files)), effects={
+            "fleet_manifests": {name: str(path) for name, path in files.items()},
+            "switches": {"fleets": {name: self.switches.get(name, {}) for name in files}}})
+        builder.effects["fleet_sources"] = {name: {
+            kind: {"path": str(source), "sha256": builder.input_content(source)}
+            for kind, source in (("fleet", path), ("projects", path.with_name("projects.yaml")))}
+            for name, path in files.items()}
+        return builder.freeze(REVISION)
+
+    def prepare(self):
+        """An update whose configuration is in place, and whose services are still to come back."""
+        plan, data = self._plan(), record()
+        data.update(phase="restore", config_fingerprint=plan.fingerprint, config_committed=True, maintenance=False,
+                    candidate_config={"fingerprint": "candidate", "fleets": {name: {} for name in plan.fleets}})
+        self.store, self.trace[:] = Store(data), []
+        self.store.root, self.store.installation = self.root, self.package.installation
+        self.store.state = self.root / "state"
+
+    def restore(self):
+        return update_operation.restore_operation(self.store, None)
+
+    def update(self):
+        self.prepare()
+        return self.restore()
+
+    def _plane(self):
+        return closing(connect_ro(db_file(self.root)))
+
+    def scans(self):
+        """How many finished scans each team has."""
+        with self._plane() as conn:
+            details = [json.loads(row[0]) for row in conn.execute(
+                "SELECT detail FROM events WHERE kind = 'declaration' AND event = 'scan_completed'")]
+        return Counter(detail["scope"].removeprefix("host+shared+fleet:") for detail in details if detail["complete"])
+
+    def rows(self, name):
+        """What the registry holds for one entry, oldest first."""
+        with self._plane() as conn:
+            return [row["payload"] for row in entity_history(conn, name)]
+
+    def recorded_models(self):
+        """The model in each row of web-app's lead."""
+        return [row["model"] for row in self.rows("bot:web-app/lead")]
+
+    def agrees(self):
+        """`plane registry --verify` for every team: it raises and names what differs."""
+        with self._plane() as conn:
+            return all(_verify(conn, Paths(self.root, package=self.package, fleet_dir=self.root / "local" / team))
+                       .data["checked"] > 0 for team in self.models)
 
 
-def _scans(case):
-    """How many finished scans each team has."""
-    with _plane(case) as conn:
-        details = [json.loads(row[0]) for row in conn.execute(
-            "SELECT detail FROM events WHERE kind = 'declaration' AND event = 'scan_completed'")]
-    return Counter(detail["scope"].removeprefix("host+shared+fleet:") for detail in details if detail["complete"])
-
-
-def _models(case):
-    """The lead's model in each row the registry holds for that bot, oldest first."""
-    with _plane(case) as conn:
-        return [row["payload"]["model"] for row in entity_history(conn, "bot:web-app/lead")]
-
-
-def _agrees(case, fleet="web-app"):
-    """`plane registry --verify` for one team: it raises and names what differs."""
-    package = resources.get_resources(installation=case.installation, limit=None)
-    paths = Paths(case.root, package=package, fleet_dir=case.root / "local" / fleet)
-    with _plane(case) as conn:
-        return _verify(conn, paths).data["checked"] > 0
-
-
-def _edit(case, old=b"model: opus", new=b"model: haiku"):
-    """An edit of the first team's file, for the next update to take in."""
-    path = case.root / "local/web-app/fleet.yaml"
-    assert old in path.read_bytes()
-    path.write_bytes(path.read_bytes().replace(old, new))
-
-
-def _new_voice(case, text):
-    """The next version changes a text of the shared library, which no team uses."""
-    (case.installation.source / "library/voices/example.md").write_text(text)
+@pytest.fixture
+def two_teams(tmp_path, monkeypatch):
+    return Computer(tmp_path.resolve(), monkeypatch, "web-app", "docs-site")
 
 
 def _status(done):
     return updater.status_view({**done, "job_outcome": {"attempt": 1, "at": 1, "result": "finished"}})
 
 
-def _bots(case):
-    return [case.native.states[f"com.claudlobby.web-app.{bot}.service"].rpartition(" ")[2]
-            for bot in ("lead", "engineer", "reviewer")]
-
-
-def test_an_update_records_one_scan_for_the_team_it_changed_and_none_for_another(tmp_path, monkeypatch):
-    case = _in_use(tmp_path, monkeypatch)
-    _start(case, _second(case))
-    assert case.run_job()["phase"] == "done"
-    # A new team is recorded before it starts, and not once more at the end.
-    assert _scans(case) == {"web-app": 1, "docs-site": 1} and _models(case) == ["opus"]
-    _edit(case)
-    _new_voice(case, "another voice\n")
-    done = case.update(case.add_target())
-    assert _scans(case) == {"web-app": 2, "docs-site": 1} and _models(case) == ["opus", "haiku"]
-    assert _agrees(case) and _agrees(case, "docs-site")
-    assert done["phase"] == "done" and done["registry_scans"] == {"web-app": "recorded"}
+def test_an_update_records_one_scan_for_the_team_it_changed_and_none_for_another(two_teams):
+    assert two_teams.scans() == {"web-app": 1, "docs-site": 1} and two_teams.recorded_models() == ["opus"]
+    two_teams.models["web-app"] = "haiku"
+    two_teams.voice.write_text("another voice\n")
+    done = two_teams.update()
+    assert two_teams.scans() == {"web-app": 2, "docs-site": 1} and two_teams.recorded_models() == ["opus", "haiku"]
+    assert two_teams.agrees()
+    assert updater.healthy_done(done) and done["registry_scans"] == {"web-app": "recorded"}
     assert _status(done)["update"]["registry_scans"] == {"web-app": "recorded"} and "finished" not in _status(done)
     # An update can only go forward. One that takes the change back is a change too.
-    _edit(case, b"model: haiku", b"model: opus")
-    case.update(case.add_target("Later source"))
-    assert _scans(case) == {"web-app": 3, "docs-site": 1} and _models(case) == ["opus", "haiku", "opus"]
+    two_teams.models["web-app"] = "opus"
+    two_teams.update()
+    assert two_teams.scans() == {"web-app": 3, "docs-site": 1}
+    assert two_teams.recorded_models() == ["opus", "haiku", "opus"] and two_teams.agrees()
 
 
-def test_a_change_that_no_team_uses_is_one_scan_in_all(tmp_path, monkeypatch):
-    case = _in_use(tmp_path, monkeypatch)
-    _start(case, _second(case))
-    assert case.run_job()["phase"] == "done"
-    _new_voice(case, "another voice\n")
-    done = case.update(case.add_target())
-    assert _agrees(case) and _agrees(case, "docs-site")
+def test_a_change_that_no_team_uses_is_one_scan_in_all(two_teams):
+    two_teams.voice.write_text("another voice\n")
+    done = two_teams.update()
     # The first team by name makes it, and it covers the others.
-    assert _scans(case) == {"web-app": 1, "docs-site": 2} and done["registry_scans"] == {"docs-site": "recorded"}
+    assert two_teams.scans() == {"web-app": 1, "docs-site": 2} and two_teams.agrees()
+    assert done["registry_scans"] == {"docs-site": "recorded"}
 
 
-def test_an_update_that_changes_no_row_records_none(tmp_path, monkeypatch):
-    case = _in_use(tmp_path, monkeypatch)
-    _edit(case)
-    case.update(case.add_target())
-    assert _scans(case) == {"web-app": 2}  # that change is in, so nothing is behind
-    done = case.update(case.add_target("Later source"))
-    assert _scans(case) == {"web-app": 2} and "registry_scans" not in done and _agrees(case)
+def test_an_update_that_changes_no_row_records_none(two_teams):
+    two_teams.models["web-app"] = "haiku"
+    two_teams.update()
+    assert two_teams.scans() == {"web-app": 2, "docs-site": 1}  # that change is in, so nothing is behind
+    done = two_teams.update()
+    assert two_teams.scans() == {"web-app": 2, "docs-site": 1} and "registry_scans" not in done and two_teams.agrees()
 
 
-def test_a_scan_that_fails_is_reported_and_stops_nothing(tmp_path, monkeypatch, capsys):
-    case = _in_use(tmp_path, monkeypatch)
-    _edit(case)
-    seen = []
+def test_a_scan_that_fails_is_reported_and_stops_nothing(two_teams, monkeypatch, capsys):
+    two_teams.models["web-app"] = "haiku"
 
     def refused(_context):
-        seen.append(_bots(case))
+        two_teams.trace.append("scan")
         raise activation_identity.ActivationError("the database is away")
     with monkeypatch.context() as patch:
         patch.setattr(activation_identity, "_registry_scan", refused)
-        done = case.update(case.add_target())
-    assert seen == [["active"] * 3]  # every bot was back before the scan
-    assert updater.healthy_done(done) and _models(case) == ["opus"]
-    assert updater.apply_or_continue(case.installation)["dispatch"] == "nothing_pending"
+        done = two_teams.update()
+    # Every service was back, and the lead told, before the scan.
+    assert two_teams.trace == ["back"] * len(done["consumers"]) + ["told", "scan"]
+    assert updater.healthy_done(done) and two_teams.recorded_models() == ["opus"]
     why = done["registry_scans"]["web-app"]
     assert "the database is away" in why
     message = _status(done)["finished"]["message"]
     assert message == (
         "The update is done and its bots are back, but `claudlobby plane registry` was not brought up to date for "
         f"web-app: {why}. What it shows there is from before the update; the bots run as updated. The next update tries again.")
+    updater._finish(two_teams.store)
     assert message in capsys.readouterr().err
-    later = case.update(case.add_target("Later source"))
+    later = two_teams.update()
     assert later["registry_scans"] == {"web-app": "recorded"} and "finished" not in _status(later)
-    assert _models(case) == ["opus", "haiku"] and _agrees(case)
+    assert two_teams.recorded_models() == ["opus", "haiku"] and two_teams.agrees()
+
+
+def test_a_team_whose_recording_is_switched_off_keeps_its_rows(two_teams):
+    two_teams.models["web-app"] = "haiku"
+    (two_teams.root / ".env").write_text("PLANE_EMIT_ENABLED=0\n")
+    # An update goes by the switches it was approved with, so the line counts from the next one on (#3401).
+    assert two_teams.update().get("registry_scans") == {"web-app": "recorded"}
+    two_teams.models["web-app"], two_teams.switches["web-app"] = "opus", {"PLANE_EMIT_ENABLED": "0"}
+    done = two_teams.update()
+    assert updater.healthy_done(done) and "finished" not in _status(done)
+    assert done["registry_scans"] == {"web-app": "switched off"}
+    assert two_teams.scans() == {"web-app": 2, "docs-site": 1} and two_teams.recorded_models() == ["opus", "haiku"]
 
 
 def _cut_in_the_scan(patch):
@@ -163,52 +224,32 @@ def _asked_to_end_in_the_scan(patch):
     patch.setattr(activation_identity, "_registry_scan", asked)
 
 
-#: Where the run ends, and how many scans the team has by then: the new team's own, and this update's once it finished.
+#: Where the run ends, and what is recorded by then: the finished scans, the rows of the team's lead, and those of the
+#: library text that every team shares. One of each is from before the update.
 CUTS = {
-    "before the scan": (lambda patch: _after(patch, update_operation, "_resume_restarted"), 1),
-    "in the scan": (_cut_in_the_scan, 1),
-    "asked to end in the scan": (_asked_to_end_in_the_scan, 2),
-    "after the scan": (lambda patch: _after(patch, update_operation, "scan_registry"), 2),
+    "before the scan": (lambda patch: _after(patch, update_operation, "_resume_restarted"), (1, 1, 1)),
+    "in the scan": (_cut_in_the_scan, (1, 2, 1)),
+    "asked to end in the scan": (_asked_to_end_in_the_scan, (2, 2, 2)),
+    "after the scan": (lambda patch: _after(patch, update_operation, "scan_registry"), (2, 2, 2)),
 }
 
 
 @pytest.mark.parametrize("cut", CUTS)
 def test_an_update_that_was_cut_off_and_goes_on_records_once(tmp_path, monkeypatch, ended, cut):  # noqa: F811
-    case, (end, scans) = _in_use(tmp_path, monkeypatch), CUTS[cut]
-    _edit(case)
-    _new_voice(case, "another voice\n")
-    told, tell = [], update_operation._resume_restarted
-    monkeypatch.setattr(update_operation, "_resume_restarted", lambda *args: told.append(tell(*args)))
+    computer, (end, by_then) = Computer(tmp_path.resolve(), monkeypatch, "web-app"), CUTS[cut]
+
+    def recorded():
+        return computer.scans()["web-app"], len(computer.rows("bot:web-app/lead")), len(computer.rows("shared/voices/example"))
+    computer.models["web-app"] = "haiku"
+    computer.voice.write_text("another voice\n")
+    computer.prepare()
     with monkeypatch.context() as patch:
         end(patch)
         with pytest.raises((_Killed, ended)):
-            case.update(case.add_target())
-    assert read_update(case.installation)["phase"] == "restore" and _bots(case) == ["active"] * 3
-    assert _scans(case) == {"web-app": scans}
-    updater.apply_or_continue(case.installation)
-    done = case.run_job()
+            computer.restore()
+    assert computer.store.record["phase"] == "restore" and recorded() == by_then
+    done = computer.restore()
     assert updater.healthy_done(done) and "finished" not in _status(done)
-    assert _scans(case) == {"web-app": 2} and _models(case) == ["opus", "haiku"] and _agrees(case)
+    assert recorded() == (2, 2, 2) and computer.recorded_models() == ["opus", "haiku"] and computer.agrees()
     # Held messages and the lead's notice go out once, unless the run ended in that very step.
-    assert len(told) == (2 if cut == "before the scan" else 1)
-
-
-def test_a_team_whose_recording_is_switched_off_keeps_its_rows(tmp_path, monkeypatch):
-    case = _in_use(tmp_path, monkeypatch)
-    _edit(case)
-    tell = update_operation._resume_restarted
-
-    def switched_off_by_then(*args):
-        with (case.root / ".env").open("a") as settings:
-            settings.write("PLANE_EMIT_ENABLED=0\n")
-        return tell(*args)
-    with monkeypatch.context() as patch:
-        patch.setattr(update_operation, "_resume_restarted", switched_off_by_then)
-        done = case.update(case.add_target())
-    # An update goes by the switches it was approved with, so the line counts from the next one on (#3401).
-    assert done["registry_scans"] == {"web-app": "recorded"} and _models(case) == ["opus", "haiku"]
-    _edit(case, b"model: haiku", b"model: opus")
-    done = case.update(case.add_target("Later source"))
-    assert updater.healthy_done(done) and "finished" not in _status(done)
-    assert done["registry_scans"] == {"web-app": "switched off"}
-    assert _scans(case) == {"web-app": 2} and _models(case) == ["opus", "haiku"]
+    assert computer.trace.count("told") == (2 if cut == "before the scan" else 1)
