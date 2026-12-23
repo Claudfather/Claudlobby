@@ -157,7 +157,7 @@ def own_compaction_lines(result) -> tuple[str, ...]:
                          ", then sends you one line to carry on." if carry_on
                          else "; you then stay idle until somebody writes to you."),
         "pending": f"{who}: a compaction request is already pending, {'with' if carry_on else 'without'} "
-                   f"--carry-on (request {request_id}); nothing new was recorded.",
+                   f"--carry-on (request {request_id}); no second one was recorded.",
         "replayed": f"{who}: this request ID was already recorded; nothing new was recorded.",
         "cancelled": f"{who}: compaction request {request_id} cancelled.",
         "none_pending": f"{who}: no compaction request is pending; nothing was cancelled.",

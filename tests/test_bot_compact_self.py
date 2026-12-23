@@ -10,6 +10,7 @@ import json
 
 import pytest
 
+from claudlobby.compact_request import CLOSE_BY, record_own_compaction
 from claudlobby.plane import emit_api
 from claudlobby.plane.ids import derive_hex
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
@@ -95,6 +96,29 @@ def test_carry_on_is_a_field_of_the_request_and_of_its_row(worker):
     assert worker.native.calls == []
 
 
+@pytest.mark.parametrize("by", [None, CLOSE_BY + "asg_1"], ids=["its-own", "a-closes"])
+def test_carry_on_is_added_to_the_request_that_is_pending(worker, by):
+    """A close asks by itself and knows nothing of the bot's other work, so the bot adds the line in one call."""
+    record_own_compaction(worker.root, fleet="example", bot="worker", bot_dir=worker.root / "runtime/bots/worker",
+                          request_id=RID1, cancel=False, context=dict, by=by)
+    before = _record(worker)
+    data = worker.call("bot", "compact", "worker", "--request-id", RID2, "--carry-on", use_root=False)["data"]
+    assert (data["outcome"], data["recording"]) == ("pending", None)
+    assert _record(worker) == data["request"] == {**before, "carry_on": True}
+    # Asked once more without the flag: the line stays.
+    worker.call("bot", "compact", "worker", "--request-id", RID3, use_root=False)
+    assert _record(worker)["carry_on"] is True
+    assert len(worker.rows) == 1 and worker.native.calls == []
+
+
+def test_a_pending_request_that_cannot_be_read_stays_as_it_is(worker):
+    path = worker.root / "runtime/bots/worker/data/.compact-request"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{")
+    data = worker.call("bot", "compact", "worker", "--request-id", RID1, "--carry-on", use_root=False)["data"]
+    assert (data["outcome"], data["request"]) == ("pending", {}) and path.read_text() == "{"
+
+
 def test_carry_on_for_another_bot_is_refused_in_plain_words(worker, monkeypatch):
     _as(monkeypatch, worker, "manager")
     refused = worker.call("bot", "compact", "worker", "--carry-on", expected=4, use_root=False)
@@ -117,8 +141,7 @@ def test_carry_on_does_not_go_with_cancel(worker):
     ("pending", None, "is already pending, without --carry-on"),
 ])
 def test_the_answer_says_what_follows_the_compaction(outcome, carry_on, said):
-    """A pending request stands as it is: a bot that asked again with --carry-on
-    must see that the first one has no such field."""
+    """Whether the line follows is said of the request that stands, not of the call."""
     from types import SimpleNamespace
 
     from claudlobby.commands.bot_runtime import own_compaction_lines

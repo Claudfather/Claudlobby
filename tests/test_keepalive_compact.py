@@ -848,6 +848,19 @@ def test_a_close_request_under_the_floor_is_dropped_and_one_over_it_sends(rig):
     assert _sent(rig.keys()) == 1
 
 
+def test_a_closes_request_with_the_line_is_held_to_the_floor_and_then_gets_it(rig):
+    rig.request(by="assignment:asg_1", carry_on=True)
+    rig.env["COMPACT_AT_CLOSE_TOKENS"] = "500000"   # the context reads 450010
+    rig.tick()
+    assert rig.keys() == [] and not rig.pending() and _carry_rows(rig) == []
+    rig.env["COMPACT_AT_CLOSE_TOKENS"] = "450010"
+    _compacted(rig, by="assignment:asg_2", request_id="req-2", carry_on=True)
+    rig.tick()
+    assert _lines(rig) == 1 and _carry_rows(rig) == [("sent", None)]
+    [row] = rig.rows("compaction_carry_on_sent")
+    assert (row["data"]["by"], row["data"]["request_id"]) == ("assignment:asg_2", "req-2")
+
+
 def test_a_close_request_waits_while_the_bot_is_stopping(rig):
     """#3726: a stop comes first. The request stays, for a cancelled stop or a next start."""
     stop = rig.tmp / "state" / "stop-requests" / "com.k.b1.json"

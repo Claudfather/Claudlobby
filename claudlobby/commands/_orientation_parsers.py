@@ -299,7 +299,8 @@ def register_orientation_subparsers(sub, *, list_only=None):
                     how.add_argument("--carry-on", action="store_true",
                                      help="On your own ID: once the compaction is done, one line tells you to "
                                           "carry on with your open work. Without it you stay idle until "
-                                          "somebody writes to you (#3779)")
+                                          "somebody writes to you. A pending request, such as your "
+                                          "close's, gets the line too (#3779)")
                     how.add_argument("--cancel", action="store_true",
                                      help="On your own ID: withdraw your pending compaction request")
             elif domain == "project" and verb == "show":

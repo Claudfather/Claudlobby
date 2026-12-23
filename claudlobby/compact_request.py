@@ -17,6 +17,8 @@ away and writes `compact_cancelled`.
   request (`recording: degraded`), as with the stop door's record (#2243).
 - `--carry-on` adds `carry_on: true` (#3779): once the compaction is proven,
   keepalive sends the bot one fixed line. A request without it has no such key.
+  A pending request, a close's included, is rewritten with the key: its ID, its
+  age and who asked stay, so a close's is still held to the floor.
 
 A close makes the same request (build PR 5): once `assignment complete`, `fail` or
 `return` has committed, `request_at_close` reads the caller's own context and, at
@@ -109,11 +111,12 @@ def read_request(bot_dir: Path) -> dict | None:
     return _read(record_path(bot_dir))
 
 
-def write_request(bot_dir: Path, record: dict) -> bool:
+def write_request(bot_dir: Path, record: dict, *, replace: bool = False) -> bool:
     """Create the request unless one is pending: True when this call created it,
     False when one was already there, which stays as it was. A reader sees the
     whole line or no file: the line goes to a temporary file, which is then
-    linked to the name, and a link refuses a name that exists."""
+    linked to the name, and a link refuses a name that exists. With `replace` it
+    takes the place of a pending one instead, in one step, and the answer is True."""
     data = _data_dir(bot_dir)
     fd, tmp = tempfile.mkstemp(dir=data, prefix=RECORD_NAME + ".", suffix=".tmp")
     try:
@@ -121,6 +124,9 @@ def write_request(bot_dir: Path, record: dict) -> bool:
             stream.write(json.dumps(record, sort_keys=True) + "\n")
             stream.flush()
             os.fsync(stream.fileno())
+        if replace:
+            os.replace(tmp, data / RECORD_NAME)
+            return True
         try:
             os.link(tmp, data / RECORD_NAME)
         except FileExistsError:
@@ -200,6 +206,10 @@ def record_own_compaction(root: Path, *, fleet: str, bot: str, bot_dir: Path, re
         return "cancelled", taken, recording
     pending = read_request(bot_dir)
     if pending is not None:
+        if carry_on and pending and pending.get("carry_on") is not True:
+            # The caller's own turn is running, so no reader acts on it in between.
+            pending = {**pending, "carry_on": True}
+            write_request(bot_dir, pending, replace=True)
         return "pending", pending, None
     try:
         live = context() or {}

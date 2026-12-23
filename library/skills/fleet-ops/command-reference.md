@@ -130,8 +130,9 @@ For your own compaction, name yourself:
 types nothing; keepalive types `/compact` once your turn has ended. With
 `--carry-on` after the UUID, keepalive then sends you one line, "Your compaction
 is done. Carry on with your open work.", unless a turn has begun by then.
-Without it you stay idle until somebody writes to you. `--cancel` withdraws a
-pending request.
+Without it you stay idle until somebody writes to you. On a request that is
+already pending, your close's included, the flag adds the line to that one.
+`--cancel` withdraws a pending request.
 
 Permanent removal is not available: `bot remove` refuses, because the Git
 updater does not yet support roster changes. Keep the bot's declaration and

@@ -321,7 +321,8 @@ reassigns the same task to itself, accepts that final assignment, and records
 
 `complete`, `fail` and `return` also answer `compaction_request`. `requested`
 means your context was at about 250k tokens or more and the framework compacts
-you once your turn ends: do nothing (`context-management`).
+you once your turn ends. Do nothing more; with other work still open, make the
+one call with `--carry-on` (`context-management`).
 
 `complete`, `fail` and `return` leave your open assignments. `block` keeps it and changes nothing in the table. Only your
 manager or an operator moves a deadline (`assignment reschedule`, above). If you

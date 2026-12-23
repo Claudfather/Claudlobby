@@ -5,8 +5,9 @@ title: Context Management
 # Context Management
 
 - **`/compact` and `/clear` are not available to you.** A person or the watchdog types them.
-- **At a close, the framework does it.** When `assignment complete`, `fail` or `return` finds your context at about 250k tokens or more, it asks for your compaction itself and answers `compaction_request: requested`. Do nothing more. A task your manager reassigns is not your close, so nothing asks for you there.
-- **Same project, context too big, and no close asked:** ask for your own compaction with `claudlobby --json bot compact {{BOT_ID}} --request-id UUID`. It runs once your turn ends. Is your work still open? Put `--carry-on` after the UUID: once the compaction is done, one line tells you to carry on. Without it you stay idle until somebody writes to you.
+- **At a close, the framework does it.** When `assignment complete`, `fail` or `return` finds your context at about 250k tokens or more, it asks for your compaction itself and answers `compaction_request: requested`. With no other work open, do nothing more. With other work still open, make the one call with `--carry-on` (below). A task your manager reassigns is not your close, so nothing asks for you there.
+- **Same project, context too big, and no close asked:** ask for your own compaction with `claudlobby --json bot compact {{BOT_ID}} --request-id UUID`. It runs once your turn ends.
+- **Work of yours still open?** Put `--carry-on` after the UUID: once the compaction is done, one line tells you to carry on. Without it you stay idle until somebody writes to you. After a close that answered `requested`, the same call adds the line to that request.
 - **A different project, or the conversation has gone bad:** report `context-degraded`. Your manager gives you a fresh session, which starts from your saved handoff. With no manager, use the `restart` skill.
 - **After a plain restart** this same conversation continues. It frees no context.
 - **Managers do not compact workers by hand** between tasks. A worker that is still too big asks for itself, and one that reports `context-degraded` gets a fresh session.
