@@ -79,7 +79,7 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "1fb86403fcc0c833c5f48a4f53eef4c5b4fc078ed33025df8d8f56893f4d57dd",
+            "SKILL.md": "2457beb7794b04c89b2a287dbcc11f39528b1d0bc78e851da51f4d158998a526",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
             "command-reference.md": "7ac3fc29621956d25627aabf55f8817467385d11a55b851fb3693dbce8a059e3",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
@@ -437,7 +437,7 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "1fb86403fcc0c833c5f48a4f53eef4c5b4fc078ed33025df8d8f56893f4d57dd",
+            "SKILL.md": "2457beb7794b04c89b2a287dbcc11f39528b1d0bc78e851da51f4d158998a526",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
             "command-reference.md": "7ac3fc29621956d25627aabf55f8817467385d11a55b851fb3693dbce8a059e3",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
