@@ -12,6 +12,10 @@ does. Otherwise it says to keep the old key, and names each bot and file that is
 the old key and does not use it is named too, but keeps nothing back. Run the command again with the same
 value to see what each bot runs with once more: it then saves nothing.
 
+A bot's tools count now: a key that a tool lists under `env:` in its `tool.yaml` is one the bot needs, so
+`host doctor`, `host credentials reconcile` and the hourly key check say when it is missing, and it can be
+replaced this way too.
+
 The message about a key that stopped working now names this command.
 
 A key check that was already under way when a key was replaced no longer reports the old key's answer.

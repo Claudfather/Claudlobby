@@ -35,7 +35,7 @@ params:                       # optional — compose-time structure baked into t
     default: 7
   ledger_name:
     required: true            # no default → fleet.yaml must supply it
-env:                          # optional — runtime env contract (validator warns if unset)
+env:                          # optional — runtime env contract: keys the bot needs (host doctor and the key check say when one is missing)
   - SIMPLEFIN_ACCESS_URL
 ```
 

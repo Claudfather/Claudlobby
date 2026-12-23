@@ -76,7 +76,7 @@ class Declaration:
 
     var: str
     source: str  # "railway", "github" ...
-    kind: str  # "integration" | "mcp" | "git_credentials" | "telegram" | "project"
+    kind: str  # "integration" | "mcp" | "git_credentials" | "telegram" | "project" | "tool"
     equipped_by: list[str] = field(default_factory=list)
 
 
@@ -154,7 +154,8 @@ def declared_by_bot(name: str, bot, paths, *, projects) -> list:
     `declared_and_resolved`, and the reconcile through `declared_for_fleet`, so
     they cannot count two different sets for the same bot again. Its records
     are `mcp_resolve.RequiredVar`s. It reads the four surfaces the composer
-    registers (`collect_env_contracts`), and the fleet's `projects`:
+    registers (`collect_env_contracts`), the fleet's `projects`, and the bot's
+    tools:
 
     - `mcp_resolve.required_vars`: the bot's MCP fragments and integration
       docs, instance names applied, labelled `mcp/<fragment>` and
@@ -179,6 +180,11 @@ def declared_by_bot(name: str, bot, paths, *, projects) -> list:
       keeps the project's git copy. A value that is not a variable name
       declares nothing. The key check has no check for it, so it reads "not
       checked" there when it is set.
+    - `env:` of each of the bot's `tools:` (`tool.yaml`): the variables that
+      tool reads when it runs, labelled `tool/<name>` (#3401). It is a list of
+      names, which says nothing about which one is a key, so each counts as
+      one unless another surface of the bot says it is not. The key check has
+      a check only for one that another surface declares too.
 
     A walk that raises refuses, with `DeclarationsUnreadable` naming the bot:
     read as declaring nothing, that bot's credentials would go unchecked with
@@ -187,6 +193,7 @@ def declared_by_bot(name: str, bot, paths, *, projects) -> list:
     from .config import GITHUB_APP_ENV_VARS, shares_repo
     from .known_values import SHELL_IDENT_RE
     from .mcp_resolve import RequiredVar, required_vars
+    from .tool_resolve import load_tool_manifest
 
     try:
         needed = list(required_vars(bot, paths))
@@ -209,6 +216,19 @@ def declared_by_bot(name: str, bot, paths, *, projects) -> list:
                 and (key in kept or shares_repo(bot, project))):
             needed.append(RequiredVar(var, "fleet", None, f"preview bypass secret of project {key}",
                                       True, None, f"project/{key}"))
+    is_key = {need.name: need.secret for need in needed}
+    for tool in getattr(bot, "tools", None) or ():
+        try:
+            folder = paths.find_library_dir("tools", tool.name)
+            if folder is None:
+                raise ValueError(f"tool '{tool.name}' not in any library/tools/")
+            read = load_tool_manifest(folder).get("env")
+        except Exception as exc:  # noqa: BLE001 - as above
+            raise DeclarationsUnreadable(name, exc) from exc
+        needed += [RequiredVar(var, "fleet", None, f"read by the tool {tool.name}", is_key.get(var, True), None,
+                               f"tool/{tool.name}")
+                   for var in (read if isinstance(read, list) else ())
+                   if isinstance(var, str) and SHELL_IDENT_RE.fullmatch(var)]
     seen: set[tuple[str, str]] = set()
     declared = []
     for req in needed:
@@ -298,16 +318,17 @@ def declared_for_fleet(fleet, paths) -> tuple[list[Declaration], set[str]]:
             integrations.add(name)
         for req in declared_by_bot(bot_name, bot, paths, projects=projects):
             # The walk labels its ORIGIN "integration/<name>", "mcp/<name>",
-            # "git_credentials/<org>", "telegram/<bot>" and "project/<key>". Split on that
+            # "git_credentials/<org>", "telegram/<bot>", "project/<key>" and "tool/<name>". Split on that
             # rather than testing membership in the equipped-integration set,
             # which silently mislabelled every integration var as mcp because
             # the prefixed string never matched a bare name. Read `.origin`,
             # never `.source` — since #1214 the latter is the resolver
             # descriptor and would partition to garbage.
             kind, _, short = req.origin.partition("/")
-            if kind not in ("integration", "mcp", "git_credentials", "telegram", "project"):
+            if kind not in ("integration", "mcp", "git_credentials", "telegram", "project", "tool"):
                 kind, short = "mcp", req.origin
-            key = (req.name, short)
+            # A tool can have the name of a connector, and is still another thing that needs it.
+            key = (req.name, req.origin if kind == "tool" else short)
             decl = by_var.get(key)
             if decl is None:
                 decl = Declaration(var=req.name, source=short, kind=kind)

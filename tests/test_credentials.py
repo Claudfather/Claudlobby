@@ -907,3 +907,53 @@ class TestWhatTheGitRoutingReadsIsDeclared:
         assert result["ok"] is False and result["error"]["code"] == "unavailable"
         assert result["error"]["message"] == (
             "the credentials bot worker declares cannot be read: a fragment that cannot be read")
+
+
+def _with_tool(estate, extra: str = "", *, name: str = "bank", env: str = "[BANK_ACCESS_KEY]"):
+    """The estate's fleet, whose bot has a tool that lists `env` in its tool.yaml."""
+    folder = estate[1] / "library/tools" / name
+    folder.mkdir(parents=True)
+    (folder / "tool.yaml").write_text(f"type: script\nenv: {env}\n")
+    (folder / f"{name}.py.j2").write_text("print(1)\n")
+    return _refleet(estate, f"      tools: [{name}]\n{extra}")
+
+
+class TestAToolsKeysAreDeclared:
+    """#3401: what a bot's tool lists under `env:` in its tool.yaml is a key that bot needs, through the one walk.
+    Before, a key that only a tool reads had no bot, so a stored one read as an orphan and a missing one as fine."""
+
+    def test_a_tools_key_is_declared_by_the_bots_that_have_the_tool(self, estate):
+        fleet_dir, fleet, paths = _with_tool(
+            estate, "    idle:\n      expertise: [software-engineering]\n", env="[BANK_ACCESS_KEY, 'not a name', 7]")
+        declared, _ = creds.declared_for_fleet(fleet, paths)
+        assert [(d.var, d.source, d.kind, d.equipped_by) for d in declared if d.kind == "tool"] == [
+            ("BANK_ACCESS_KEY", "bank", "tool", ["worker"])]
+        rows, _scope = creds.reconcile(paths, fleet)
+        row = next(f for f in _shape(rows, 1) if f.subject == "BANK_ACCESS_KEY")
+        assert row.verdict == "FAIL" and "declared by tool:bank; absent from every tier" in row.detail, row
+        _write_env(fleet_dir / ".env", ACME_TOKEN="x", BANK_ACCESS_KEY="y")
+        rows, _scope = creds.reconcile(paths, fleet)
+        assert not _shape(rows, 2)
+        row = next(f for f in _shape(rows, 1) if f.subject == "BANK_ACCESS_KEY")
+        assert row.verdict == "OK" and "declared by tool:bank" in row.detail, row
+
+    def test_a_tool_that_reads_a_connectors_value_adds_a_need_and_no_other_meaning(self, estate):
+        """It can even have the connector's name. The list says nothing about which one is a key."""
+        root = estate[0]
+        (root / "library/integrations/acme.md").write_text(INTEGRATION.replace(
+            "    default_tier: fleet\n", "    default_tier: fleet\n    secret: false\n"))
+        _fleet_dir, fleet, paths = _with_tool(estate, name="acme", env="[ACME_TOKEN, ACME_KEY]")
+        declared, _ = creds.declared_for_fleet(fleet, paths)
+        assert {(d.var, d.kind) for d in declared} == {
+            ("ACME_TOKEN", "integration"), ("ACME_TOKEN", "tool"), ("ACME_KEY", "tool")}
+        needs = creds.declared_by_bot("worker", fleet.bots["worker"], paths, projects={})
+        assert {(need.origin, need.name): need.secret for need in needs} == {
+            ("integration/acme", "ACME_TOKEN"): False, ("tool/acme", "ACME_TOKEN"): False, ("tool/acme", "ACME_KEY"): True}
+
+    @pytest.mark.parametrize("breaks", ["gone", "not yaml"])
+    def test_a_tool_that_cannot_be_read_refuses_and_names_the_bot(self, estate, breaks):
+        fleet_dir, fleet, paths = _with_tool(estate)
+        manifest = fleet_dir / "library/tools/bank/tool.yaml"
+        manifest.unlink() if breaks == "gone" else manifest.write_text("env: [unclosed\n")
+        with pytest.raises(creds.DeclarationsUnreadable, match="bot worker"):
+            creds.declared_by_bot("worker", fleet.bots["worker"], paths, projects={})
