@@ -32,6 +32,7 @@ from .supervision_inventory import _catalog
 from .update_services import (
     freeze_service_intent, bind_native_parking, consumer_scope, validate_candidate_consumers,
     quiesce_consumer, mark_session_gone, observe_quiet, restore_consumer, native_state_matches,
+    STARTED_SINCE,
 )
 
 
@@ -797,15 +798,52 @@ def publish_operation(store):
     return record
 
 
+def _asked_to_stop(store, key, package):
+    """Right before this update would start a bot again: a stop on record leaves it down. The
+    stop has begun then, so the every-minute job finishes it once the update is done."""
+    from . import stop_request
+    from .bot_stop import team_goes
+    if not stop_request.any_on_record(store.root):
+        return
+    record = store.load()
+    progress = record["consumers"][key]
+    row = progress["intent"]
+    if (not row["bot_binding"] or row["disposition"] != "running" or row.get("kind") == "added"
+            or progress.get("restore") not in (None, "files")):
+        return
+    label = row["bot_binding"][1]
+    try:
+        standing = stop_request.read_request(store.root, label)
+        if standing is None:
+            return
+        if standing.team and not standing.begun:
+            # A team that cannot be read cannot say that it runs on: its lead stays down, as asked.
+            context = _fleets(store.root, record, package).get(row["declaration"]["fleet"])
+            if (context is not None and team_goes(context) is None
+                    and stop_request.leave_team_stop(store.root, label, by="operator", asked_ns=standing.asked_ns)):
+                return
+        if stop_request.begin(store.root, label, request_id=standing.request_id, mode=standing.mode) is None:
+            return  # taken back meanwhile
+    except Exception as exc:  # never holds an update up: a stop still on record is carried out after it
+        print(f"stop-requests: a stop was not looked at ({type(exc).__name__})", file=sys.stderr, flush=True)
+        return
+    progress["stop_asked"] = True
+    store.save(record)
+
+
 def _restore_one(store, key, adapter, current, progress):
     try:
         # A bot this update left paused stays a health error until it runs
         # again or its stop is recorded, so every pass reads it again (#2699).
         if progress.get("restore") != "done" or progress["intent"].get("preserved_mask"):
             restore_consumer(store, key, adapter, current)
-        if progress.get("checkpoint") is not None:
+        now, proof = store.load()["consumers"][key], progress.get("checkpoint")
+        # Of a bot left down this update resumed no session; one started since may have a new one.
+        resumed = not now.get("stop_asked") or (
+            proof is not None and proof.get("kind") != "native-session-v1" and now.get("outcome") != STARTED_SINCE)
+        if proof is not None and resumed:
             from .bot_operations import retire_planned_checkpoint
-            retire_planned_checkpoint(Path(progress["intent"]["bot_binding"][0]), progress["checkpoint"])
+            retire_planned_checkpoint(Path(progress["intent"]["bot_binding"][0]), proof)
     except (OSError, ValueError, RuntimeError) as exc:
         latest = store.load()
         latest["consumers"][key]["restore_error"] = str(exc)
@@ -833,6 +871,7 @@ def restore_operation(store, adapter):
         if progress.get("restore") == "done" and not progress.get("restore_error"):
             continue
         with undivided():
+            _asked_to_stop(store, key, getattr(adapter, "package", None))
             _restore_one(store, key, adapter, current, progress)
     record = store.load()
     record["health_errors"] = {key: item["restore_error"] for key, item in record["consumers"].items()

@@ -83,8 +83,8 @@ def waiting_bots(snapshot, *, now=None):
 
 
 def _stopping(snapshot):
-    """The bots asked to stop after their step. The update brings each back running and leaves its
-    stop on record, so the every-minute job then stops it."""
+    """The bots asked to stop after their step, a lead that waits for its team included. The update
+    leaves each of them down (update_operation._asked_to_stop)."""
     root = Path(snapshot["data_root"])
     return sorted(name for name, folder in _bot_units(snapshot).items()
                   if isinstance(on_record(root, folder), StopRequest))

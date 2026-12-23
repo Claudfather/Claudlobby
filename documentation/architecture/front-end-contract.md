@@ -342,6 +342,14 @@ step somebody cancelled by hand in the bot's own window counts as a step until t
 now" from the start. While an update replaces Claudlobby itself every command is refused, a stop too: nothing is
 recorded, so offer the button again.
 
+`fleet stop` does the same for a whole team, and its lead goes last. Until its team is down, the lead's
+`stopping_waits_for` is `team`: such a lead still works and takes messages, so say "stops after its team". `fleet stop
+--now` stops everybody at once. `fleet stop --cancel` takes back every stop in the team that still waits, one pressed
+for a single bot too, and answers with an `outcome` for each bot: `kept`, `begun` and `stopped` (`fleet start` brings
+these two back), `running` (it had no stop) or `refused` (a bot asked, and a person had pressed the stop). When a bot of
+a stopping team is started, kept running or added, its lead keeps running too; the answer to that start or cancel names
+it in `lead_kept`.
+
 Three records are easy to misread. `expected_by` is the due time on record, and nothing says whether somebody
 set it or the lead's setting filled it in at hand-out (24 hours unless changed); null is no due time.
 `workstream_id` is on record; a task gets one of its own unless it joined another or was moved there, so it seldom
@@ -381,7 +389,7 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | `provider.signin.phase` | `approved` (no try yet, and `state` is null), `waiting`, `ended`; there is no `signin` without a link approval |
 | a sign-in's `state` | `starting`, `waiting`, `connected`, `cancelled`, *`needs_attention`*, *`unknown`* |
 | `stopping` | null, `waiting`, `unreadable` |
-| `stopping_waits_for` | null, *`step`*, *`queued_message`*, *`background_command`*, *`compaction`*, *`unsent_message`* (a message sits in its box), *`unreadable_screen`*, *`other_command`* and *`update`* (it comes after them), *`failed_try`* (the last try to stop it did not work). Null while a stop waits means nobody has looked yet, or that it is being stopped now. |
+| `stopping_waits_for` | null, *`step`*, *`queued_message`*, *`background_command`*, *`compaction`*, *`unsent_message`* (a message sits in its box), *`unreadable_screen`*, *`other_command`* and *`update`* (it comes after them), *`failed_try`* (the last try to stop it did not work), *`team`* (a lead that stops after its team, and still takes messages). Null while a stop waits means nobody has looked yet, or that it is being stopped now. |
 | a sign-in's `reason` | null, `effect_uncertain`, *`timeout`*, *`interrupted`*, *`service_stopped`*, *`provider_failed`*, *`child_quiet_unproven`*, *`credential_already_present`*, *`environment_link`* (`.env` is a link, or one file under two names: make it a file of its own), *`environment_changed`* (it changed while the sign-in was being saved, and nothing was saved), *`environment_busy`* (another program on the computer held it until the sign-in's time was up, and nothing was saved), *`environment_format`* (it holds a line that can't be read), *`new_signin_refused`* (Claude turned the new sign-in down, and the old one stays), *`new_signin_untested`* (no answer from Claude, and the old one stays), and more for a computer that isn't as it should be: word those by `state` |
 | `team.state` in `setup/state` | `none`, `launch_unfinished` (a team is being set up, or that stopped before its end or can't be read), *`approved`* (the older guided setup only). A project change doesn't alter it. |
 | `team.state` in `setup/team` | `not_started`; `team` is null once a team is being started, or an older guided setup has a plan |
