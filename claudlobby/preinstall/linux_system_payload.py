@@ -23,6 +23,7 @@
 import os
 import sys
 import re
+import itertools
 import json
 import time
 import uuid
@@ -74,6 +75,7 @@ RELAY_DIR = Path("/etc/systemd/system")
 RELAY_RUN = "/run"
 RELAY_TAIL = "/.local/share/claudlobby-browser/data/state/owner/owner.sock"
 RELAY_SAFE = re.compile(r"[A-Za-z0-9._/-]+")
+RELAY_TEMPORARY = re.compile(r"\.claudlobby-[a-z0-9_]{8}")  # tempfile.mkstemp(prefix=".claudlobby-")
 RELAY_DISCLOSURE = ("Installs a root-owned socket and a relay service that runs as the selected account, then "
     "reloads the system manager (systemctl daemon-reload) and enables the socket.")
 # The system step's settled receipt: written only when a system request completed for an
@@ -83,6 +85,8 @@ RELAY_DISCLOSURE = ("Installs a root-owned socket and a relay service that runs 
 SETTLED = Path("/var/lib/claudlobby-browser-system-settled")
 SETTLED_DISCLOSURE = ("When this completes, a root-owned note that local accounts can read records that it "
     "completed for the selected account with these exact bytes.")
+APT_ACTIVITY = ("/var/log/dpkg.log", "/var/log/apt/term.log", "/var/cache/apt/archives",
+                "/var/cache/apt/archives/partial", "/var/lib/apt/lists/partial")
 TEAM = "claudlobby"
 TEAM_HOME = "/home/claudlobby"
 TEAM_DISCLOSURE = ("Creates or uses the local account claudlobby: its own group only, folder /home/claudlobby "
@@ -201,12 +205,12 @@ def trusted_parents(path):
                 and not info.st_mode & 0o022, "unsafe_parent")
 
 
-def read_file(path, limit=LIMIT, mode=0o600):
+def read_file(path, limit=LIMIT, mode=0o600, links=1):
     trusted_parents(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
-        require(stat.S_ISREG(info.st_mode) and info.st_uid == OWNER and info.st_nlink == 1
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == OWNER and info.st_nlink == links
                 and stat.S_IMODE(info.st_mode) == mode and info.st_size <= limit, "unsafe_file")
         raw = os.read(fd, limit + 1)
         require(len(raw) <= limit, "oversize_file")
@@ -779,23 +783,48 @@ def relay_proxy():
             and not info.st_mode & 0o022, "relay_proxy_missing")
 
 
+def relay_leftover(path):
+    # relay_install links a temporary file to the unit's name, then removes the
+    # temporary name. A run stopped between the two leaves the unit file with a
+    # second link under that temporary name. Returns that name when it is the
+    # file's only other link, else None.
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 2:
+        return None
+    found = []
+    for entry in RELAY_DIR.iterdir():
+        if RELAY_TEMPORARY.fullmatch(entry.name):
+            try:
+                other = entry.lstat()
+            except FileNotFoundError:
+                continue  # gone since the listing; never read as the unit file's absence
+            if (other.st_dev, other.st_ino) == (info.st_dev, info.st_ino):
+                found.append(entry)
+    return found[0] if len(found) == 1 else None
+
+
 def relay_state(uid, account, home):
     # present: both files exactly ours; install: both absent; partial: some
     # exactly ours and the rest absent, as an install stopped before its reload
-    # leaves them. Anything else is relay_custom.
+    # leaves them, or a file of ours still linked from the temporary name of a
+    # run stopped just after writing it. Anything else is relay_custom.
     found = []
     for name, text in relay_units(uid, account, home).items():
         path = RELAY_DIR / name
         trusted_parents(path)
         try:
-            raw = read_file(path, mode=0o644)
+            leftover = relay_leftover(path)
+            raw = read_file(path, mode=0o644, links=1 if leftover is None else 2)
         except FileNotFoundError:
-            found.append(False); continue
+            found.append("absent"); continue
         except (OSError, Refusal):
             raise Refusal("relay_custom") from None
         require(raw == text.encode("ascii"), "relay_custom")
-        found.append(True)
-    return "present" if all(found) else "partial" if any(found) else "install"
+        found.append("ours" if leftover is None else "leftover")
+    return ("present" if set(found) == {"ours"} else "install" if set(found) == {"absent"} else "partial")
 
 
 def relay_plan(selection):
@@ -847,6 +876,12 @@ def relay_install(uid, account, home):
     for name, text in relay_units(uid, account, home).items():
         path = RELAY_DIR / name
         trusted_parents(path)
+        leftover = relay_leftover(path)
+        if leftover is not None:
+            # The second name a stopped run left on a file of ours (relay_state
+            # checked it); the unit file itself stays.
+            os.unlink(leftover)
+            sync_relay_directory()
         if os.path.lexists(path):
             continue  # exactly ours (relay_state checked it, and checks again after)
         fd, temporary = tempfile.mkstemp(prefix=".claudlobby-", dir=RELAY_DIR)
@@ -861,11 +896,15 @@ def relay_install(uid, account, home):
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
-        dirfd = os.open(RELAY_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            os.fsync(dirfd)
-        finally:
-            os.close(dirfd)
+        sync_relay_directory()
+
+
+def sync_relay_directory():
+    dirfd = os.open(RELAY_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(dirfd)
+    finally:
+        os.close(dirfd)
 
 
 def relay_activate(selection, planned):
@@ -880,9 +919,24 @@ def relay_activate(selection, planned):
         # Reload before enabling, also for files an interrupted run wrote but
         # the manager never read.
         require(native([SYSTEMCTL, "daemon-reload"], effect=True) == 0, "relay_failed")
-        # A drop-in or another fragment is never enabled or started.
+        # A drop-in or another fragment is never enabled.
         require(relay_loaded(uid, account, home) is not None, "relay_custom")
-        require(native([SYSTEMCTL, "enable", "--now", socket_unit], effect=True) == 0, "relay_failed")
+        # Link the socket into sockets.target without starting it. systemd then
+        # reports every unit as needing a reload, so reload and check again,
+        # and start only what that check saw: start never reloads.
+        try:
+            require(native([SYSTEMCTL, "enable", "--no-reload", socket_unit], effect=True) == 0, "relay_failed")
+            require(native([SYSTEMCTL, "daemon-reload"], effect=True) == 0, "relay_failed")
+            require(relay_loaded(uid, account, home) is not None, "relay_custom")
+        except Exception:
+            # Not proved as first checked, whatever the reason: remove the link,
+            # so the next boot does not start it.
+            try:
+                require(native([SYSTEMCTL, "disable", "--no-reload", socket_unit], effect=True) == 0, "relay_left_enabled")
+            except Exception:
+                raise Refusal("relay_left_enabled") from None
+            raise
+        require(native([SYSTEMCTL, "start", socket_unit], effect=True) == 0, "relay_failed")
     require(relay_running(uid, account, home), "relay_postcondition_unproved")
 
 
@@ -1082,7 +1136,7 @@ def team_plan(uid, api):
             and lookup(pwd.getpwuid, uid) is None and lookup(grp.getgrgid, uid) is None, "team_uid_changed")
     require(not subordinate(uid) and lstat(PATHS["mail"]) is None, "team_leftovers")
     sudo_rules("team_leftovers")
-    require(not running(uid) and unit_state("user@" + str(uid) + ".service").get("ActiveState") == "inactive"
+    require(not running(uid) and unit_state("user@" + str(uid) + ".service").get("ActiveState") in ("inactive", "failed")
             and lstat(os.path.join(PATHS["run"], str(uid))) is None, "team_uid_unavailable")
     # Never made beside another setup that already holds port 443.
     _, served = api_get(api, "serve-config")
@@ -1302,6 +1356,23 @@ def inspect_plan(kind, selection, api):
     return plan
 
 
+def package_activity(since):
+    # When apt last changed a file it writes as it works: a time, never a name or text.
+    # A finished download carries its server's date, so only times within this run count.
+    now, seen = time.time(), None
+    for root in APT_ACTIVITY:
+        try:
+            info = os.lstat(root)  # a link in a listed place is never followed
+            paths = [root, *(entry.path for entry in itertools.islice(os.scandir(root), 512))] if stat.S_ISDIR(info.st_mode) else [root]
+        except OSError:
+            continue
+        for path in paths:
+            info = lstat(path)
+            if info is not None and since <= info.st_mtime <= now:
+                seen = max(seen or 0, int(info.st_mtime))
+    return seen
+
+
 def observe(record, api):
     if record["proposal"]["kind"] in PUBLICATION_KINDS:
         return observe_publication(record, api)
@@ -1348,6 +1419,12 @@ def observe(record, api):
         return result
     if result["state"] == "running":
         result["package_health"] = "in_progress"
+        try:
+            seen = package_activity(record["dispatch"]["submitted_at"])
+            if seen is not None:
+                result["last_activity_at"] = seen
+        except Exception:
+            pass  # only a hint: the answer stands without it
     else:
         try:
             package_health(); result["package_health"] = "clean"
@@ -1386,6 +1463,12 @@ def reconcile(record, api):
     save(record)
 
 
+def from_another_boot(record):
+    # Only a well-formed id that differs proves a restart since the record was sent.
+    sent = (record.get("dispatch") or {}).get("boot_id")
+    return valid_uuid(sent) and sent != boot_id()
+
+
 def no_pending(api=None, *, stop_selection=None):
     remnants = 0
     for path in STORE.iterdir():
@@ -1410,15 +1493,21 @@ def no_pending(api=None, *, stop_selection=None):
             continue
         if record["proposal"]["kind"] == "ingress":
             if record["state"] not in TERMINAL and "reconciled" not in record:
-                reconcile(record, api)
+                try:
+                    reconcile(record, api)
+                except Refusal:
+                    # A restart ended both ends of that one request, so nothing of it is left to happen.
+                    if not from_another_boot(record):
+                        raise
             continue
         require("dispatch" in record, "prior_operation_uncertain")
         unit = unit_state(unit_name(record["request_id"]))
-        same_boot = boot_id() == record["dispatch"]["boot_id"]
+        same_boot = not from_another_boot(record)
         loaded_inactive = unit.get("LoadState") == "loaded" and unit.get("ActiveState") in ("inactive", "failed") and unit.get("MainPID") == "0"
         # Completed native units may be collected on this boot. Only a retained
         # terminal result permits same-boot absence; uncertain dispatch does not.
-        absent_admitted = (record["state"] in TERMINAL or not same_boot) and unit.get("LoadState") == "not-found" and unit.get("ActiveState") == "inactive" and unit.get("MainPID") == "0"
+        # A worker marks itself running under the lock held here, so with its unit gone it is over.
+        absent_admitted = (record["state"] in TERMINAL or record["state"] == "running" or not same_boot) and unit.get("LoadState") == "not-found" and unit.get("ActiveState") == "inactive" and unit.get("MainPID") == "0"
         require(loaded_inactive or absent_admitted, "prior_operation_not_inactive")
         if record["proposal"]["kind"] not in TRIAL_PHASES and record["proposal"]["kind"] not in PUBLICATION_KINDS:
             package_health()  # a new ingress UUID cannot bypass dirty prior packages

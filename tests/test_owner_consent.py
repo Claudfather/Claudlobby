@@ -531,7 +531,7 @@ def test_console_binds_through_the_shared_consent_with_unchanged_text(
     staged = proposed(local)
     monkeypatch.setattr(host_owner, "_challenge", lambda *a, **k: staged.nonce)
     tty = console(iter(["BIND-WORKSPACE\n"]))
-    result = host_owner._confirm_workspace(access, tty, owner)
+    result = host_owner._confirm_workspace(access, tty, owner, recover=True)
     assert tty.getvalue() == expected_review(staged)
     state, binding = access.workspace().status()
     assert (

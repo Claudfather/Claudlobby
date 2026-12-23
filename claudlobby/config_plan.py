@@ -33,7 +33,19 @@ class PlanError(ValueError):
 
 
 class ConfigInputChanged(PlanError):
-    """An observed input or publication destination differs from its frozen state."""
+    """An observed input or publication destination differs from its frozen state; ``path`` names it."""
+
+    def __init__(self, message, path=None):
+        super().__init__(message)
+        self.path = path
+
+
+class LevelUnopened(PlanError):
+    """A `.env` file that a bot reads as it starts is there and cannot be opened."""
+
+    def __init__(self, path, why):
+        super().__init__(f"{path} cannot be opened ({why}), and a bot that reads it cannot start until it can: "
+                         "make it readable again")
 
 
 def _json(value) -> bytes:
@@ -198,13 +210,19 @@ class _FrozenConfiguration:
 
         The Git updater separately binds the exact source revision. Sharing this
         check keeps composition/publication independent of release packaging.
+
+        A render from before `effects["switches"]` listed its `.env` files too. They are passed
+        over: a key may change at any moment, and such a render is continued only once it is
+        approved (an earlier one is always made again, see `git_update.unconsented_candidate`).
         """
         for path, recorded in self.inputs.items():
+            if "switches" not in self.effects and Path(path).name == ".env":
+                continue
             if path_state(Path(path), source=recorded["follow_links"]) != recorded["state"]:
-                raise ConfigInputChanged(f"configuration input changed: {path}; create a new plan")
+                raise ConfigInputChanged(f"configuration input changed: {path}; create a new plan", path)
         for change in self.changes:
             if path_state(Path(change.target)) != change.before:
-                raise ConfigInputChanged(f"generated destination changed: {change.target}; create a new plan")
+                raise ConfigInputChanged(f"generated destination changed: {change.target}; create a new plan", change.target)
 
 
 @dataclass(frozen=True)

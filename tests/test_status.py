@@ -928,6 +928,38 @@ class TestRecordedStop:
             "stopped", "bot:test-fleet/bob", "2026-10-09T20:40:00Z", "parked")
         assert "stopped" in format_table([alice], "test-fleet")
 
+    def test_a_stop_that_waits_is_shown_until_the_bot_is_stopped(self, tmp_path, mock_fleet, mock_paths, monkeypatch):
+        from claudlobby import stop_request
+        self._stage(tmp_path, mock_paths, monkeypatch, record=False, unit=True)
+        (mock_paths.root / "state").mkdir(exist_ok=True)
+        for label, bot in (("com.test.alice", "alice"), ("com.another.bob", "bob")):
+            stop_request.ask(mock_paths.root, label, request_id="1", fleet="f", bot=bot,
+                             mode="after_step", by="operator", now_ns=60 * 10**9)
+        alice, row = self._alice(mock_fleet, mock_paths, sessions=["alice"])
+        assert (row["stopping_since"], row["stopping_by"], row["stopping_now"]) == (
+            "1970-01-01T00:01:00Z", "operator", False)
+        assert row["stopping_nobody_looks"] is True  # nothing has ever stamped this bot
+        (mock_paths.bot_runtime("alice") / "data/.observed").touch()
+        # The bot is looked at, and the stop itself has not been tried for ten minutes.
+        assert self._alice(mock_fleet, mock_paths, sessions=["alice"])[1]["stopping_nobody_looks"] is True
+        stop_request.looked(mock_paths.root, "com.test.alice", request_id="1", waits_for="step")
+        assert self._alice(mock_fleet, mock_paths, sessions=["alice"])[1]["stopping_nobody_looks"] is False
+        with patch("claudlobby.status._check_tmux_sessions", return_value=set()):
+            others = [bs.name for bs in collect_fleet_status(mock_fleet, mock_paths) if bs.stopping]
+        assert others == ["alice"]  # never another team's bot of the same name
+
+        stop_request.request_path(mock_paths.root, "com.test.alice").write_text("{")
+        alice, row = self._alice(mock_fleet, mock_paths, sessions=["alice"])
+        assert (row["stopping"], row["stopping_since"], row["stopping_nobody_looks"]) == ("unreadable", None, None)
+        for shown in (format_table([alice], "test-fleet"), format_bot_detail(alice)):
+            assert ("a stop is on record here but can't be read; run bot stop alice --cancel to clear it, "
+                    "or --now to stop it") in shown
+
+        self._stage(tmp_path, mock_paths, monkeypatch, record=True, unit=False)
+        monkeypatch.setenv("HOME", str(tmp_path / "empty"))
+        alice, row = self._alice(mock_fleet, mock_paths)
+        assert (alice.state, row["stopping_since"]) == ("stopped", None)
+
     def test_a_damaged_record_is_not_called_a_stop(self, tmp_path, mock_fleet, mock_paths, monkeypatch):
         self._stage(tmp_path, mock_paths, monkeypatch, record=True, unit=False)
         (mock_paths.bot_runtime("alice") / "data/.stopped").write_text('{"by": "bot:test-fleet/bob"}')

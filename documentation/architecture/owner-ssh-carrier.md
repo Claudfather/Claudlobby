@@ -361,7 +361,9 @@ update record on disk, read as strictly as a named one (`installation_changed`
 otherwise). A retained setup approval or an unrecognised state refuses
 `use_full_guide` first. Then, in this order: `not_here` (not Linux, or over SSH),
 `not_started`, `use_full_guide` when the update record is anything but a clean
-finish (an update or a team launch under way, or one that stopped), and
+finish (an update or a team launch under way, or one that stopped; a mission or
+project change refused over a clean finish changed nothing and still counts as
+one, here and at the admission), and
 `start_failed` when the lasting service does not answer within 3 seconds as
 `computer_ready` requires. Only then does the run take its intent, with its own refusals and
 card. A page may answer any refusal before the card once with its full
@@ -475,7 +477,7 @@ client reads: `request_id`, `kind` (`update`, `start`, `first_team` or
 
 | Field | Values | Read from the record |
 |---|---|---|
-| `stage` | an updater stage (`authorize`, `retire-render`, `render`, `connectors`, `prepare`, `conversion-check`, `quiesce`, `quiet`, `publish`, `restore`), `other`, or `null` | `stage_error.stage`; `null` when there is no stage error |
+| `stage` | an updater stage (`authorize`, `retire-render`, `render`, `connectors`, `prepare`, `conversion-check`, `check-inputs`, `quiesce`, `quiet`, `publish`, `restore`), `other`, or `null` | `stage_error.stage`; `null` when there is no stage error |
 | `units` | `{"done": n, "total": n}` or `null` | `consumers`: during `quiesce` the units whose `stop` is done, during `restore` those whose `restore` is done; a unit with a `restore_error` is not done. `null` in any other phase or with no units |
 | `runner` | `none`, `pending`, `entered` or `finished` | `job_dispatch.state` |
 | `pending_seconds`, `entered_seconds` | whole seconds, or `null` | the computer's clock less `job_clock.pending_at` / `job_clock.entered_at` |
@@ -504,6 +506,10 @@ included, `refused` when it was refused before entering). A process refused
 before it has shown it is the job, and a record with no dispatch, get no
 outcome; so `outcome` is `null` whenever there is no dispatch. The notice that
 the update did not finish is sent even when that save fails.
+The same write keeps why the run ended early, as `stage_error`, when no stage
+has: its `stage` is then the phase the job was in, so `git`, `environment`,
+`migrate` and `commit` read here as `other`. SIGTERM ends a run that way too,
+and only a hard stop leaves it with no outcome.
 
 The receipt is checked against its own
 revision, never against one a client sent; the installed revision is whatever
@@ -556,7 +562,7 @@ phase that writes additions must use that key, or an undispatched addition
 would read as an ordinary update and could be continued or applied. Its value
 is `{"manifests": {<absolute fleet.yaml path>: <sha256 of the approved bytes>}}`;
 the script reads only whether the key is present. An addition that stopped
-before it was finalized is never dispatched: until the next `update` (or team
+before its preparation finished is never dispatched: until the next `update` (or team
 start) clears it, `update-continue` refuses it like any undispatched team
 preparation.
 "Dispatched" means the record has `job_dispatch`.

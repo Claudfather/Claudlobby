@@ -286,6 +286,12 @@ Files in `runtime/bots/<name>/` are composed by the Git updater. Hand-edits are 
 
 CI's `rollout-check / Rollout check` fails a PR whose body has no `## Harness` or no `## Rollout check` section. `gh pr create --body` and the API skip `.github/pull_request_template.md`, so copy its lines into the body and fill them in. Under `## Harness`: `- **CI:**` (what CI ran: the harness job's scenarios, any test that runs an instrument), `- **Live:**` (each instrument or live test run, with its result), or both; or the one line `N/A: <why none applies>`. Under `## Rollout check`: `- **Observe:**`, `- **Control:**`, `- **When:**`, `- **Who:**`. A PR that changes only `documentation/**`, `README.md`, `CHANGELOG.md` or `changelog.d/**` may put the one line `N/A: docs-only` there instead, and one that changes only `tests/**` or `changelog.d/**` the line `N/A: tests-only`. Rules: `library/guardrails/verify-rollout.md`.
 
+### Before every push
+
+Merge `origin/main` in, commit, then run `python3 bin/test-local.py --push`, unsandboxed: in under two minutes it finds most of what GitHub would refuse. A branch that sits on another unmerged branch adds `--base <that branch>`, and its PR opens with the same base. Nothing merges before its own Linux run has passed.
+
+A throwaway or measuring branch opens no PR, and its workflow always ends green: `continue-on-error: true` on the job, the result in `$GITHUB_STEP_SUMMARY`.
+
 ### Changelog
 
 Entries go in `changelog.d/<head branch, each / as ->.md`, never in `CHANGELOG.md`.

@@ -5,6 +5,7 @@ import json
 import os
 import stat
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -122,12 +123,21 @@ def test_a_send_to_a_teammate_gone_for_an_update_is_held_then_delivered_once(est
     assert calls == [held.message_id]
 
 
-def test_a_gone_session_with_no_running_update_stays_an_ordinary_failure(estate):
+def test_a_gone_session_with_no_running_update_stays_an_ordinary_failure(estate, monkeypatch):
     route, package, _ = estate
     root = route.selected.paths.root
     planned_restart.write_marker(_worker_dir(route), request_id=str(uuid4()), reason="update")
     failed = _call(route, package, str(uuid4()), transport=_gone)
     assert (failed.delivery, failed.code, failed.ok) == ("failed", "transport_failed", False)
+    assert planned_restart.held(root) == []
+    # Nor is a message for a bot that is to stop: it would start another step after the update.
+    update = str(uuid4())
+    _update(root, update)
+    planned_restart.write_marker(_worker_dir(route), request_id=update, reason="update")
+    for standing in ("unreadable", SimpleNamespace(waits_for="team")):  # the second is a lead that goes last
+        with monkeypatch.context() as stopping:
+            stopping.setattr(messages.stop_request, "on_record", lambda *_a, standing=standing: standing)
+            assert _call(route, package, str(uuid4()), transport=_gone).code == "transport_failed"
     assert planned_restart.held(root) == []
     # Any other refusal is never held, even mid-update.
     update = str(uuid4())

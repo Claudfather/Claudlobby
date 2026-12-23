@@ -123,3 +123,14 @@ def test_the_live_poll_judges_the_whole_screen_not_the_lines_it_keeps(tmp_path):
         asyncio.run(poll._capture(pane, THUMB_LINES))
         (seen,) = poll.snapshot()["panes"]
         assert first not in seen["lines"] and seen["no_turn"] is calm
+
+
+def test_a_look_counts_from_when_it_began(tmp_path):
+    """A slow look can show the screen as it was before the step ended, so its age includes the wait."""
+    tmux = tmp_path / "tmux"
+    tmux.write_text("#!/bin/sh\nsleep 0.3\n")
+    tmux.chmod(0o755)
+    poll = PaneSampler(tmp_path, tmux=str(tmux))
+    poll._panes = [pane] = [{"fleet": "f", "bot": "b", "socket": "s"}]
+    asyncio.run(poll._capture(pane, THUMB_LINES))
+    assert poll.snapshot()["panes"][0]["captured_ago_s"] >= 0.3

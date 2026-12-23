@@ -49,6 +49,7 @@ from pathlib import Path
 
 from ..claude_signin import signed_out
 from ..context import resolve_paths
+from ..git_projects import merge_scope, parse_merge_target
 from ..planned_restart import held_message_ids
 from .health import staged_summary
 from ..paths import Paths, load_lib_module, tmux_socket_for_bot
@@ -57,7 +58,8 @@ from ..task_state import TASK_EMITTER, TaskStateError, read_tasks
 from ..report_payload import decode_report_body
 from ..message_payload import MESSAGE_EMITTER
 from ..task_queries import TaskQueryError, task_board_candidates, task_board_candidate_pages, task_escalations_from_snapshot
-from ..task_permissions import EMITTER as PERMISSION_EMITTER, list_task_permissions
+from ..task_permissions import (
+    EMITTER as PERMISSION_EMITTER, WAITING_SCAN, asks_for_open_work, list_task_permissions, list_waiting_permissions)
 from ..task_recheck import digest_message_id
 
 try:  # §14: the optional local reads degrade without disabling the core ledger
@@ -71,6 +73,7 @@ else:
     _IMPORT_ERROR = None
 
 from ..stop_record import deliberate_stop
+from ..stop_request import on_record as stop_on_record
 from ..turn_marks import turn_marks
 from ..source_state import (
     SOURCE_ABSENT,
@@ -84,6 +87,7 @@ from .emit_api import CaptureConfigError, capture_mode, load_capture_config
 from .identity import provisional_actors
 from .ingest import CONSTRUCT_TABLES
 from .owner_access import AccessUnavailable
+from .owner_source import SourceUnavailable, source_host_uid
 from .spool import oldest_spooled_at, scan_spool
 from .ingest import now_iso as _now_iso
 from .inventory import fleet_of, qualified, qualified_labels
@@ -117,16 +121,20 @@ _CHANNEL_LINEAGE_INCOMPLETE = frozenset({
 # carrier structure, not prose (gauntlet: the client-side strip leaked the
 # tail on the two most common real message shapes). The verbatim body stays
 # in the payload as evidence; `body_words` is the derived render form.
-_FRAME_RE = re.compile(r"^\[BOT(?:COMMAND|REPORT)\]\s*[^|\n]*\|\s*[^|\n]*\|\s*")
-_TAIL_RE = re.compile(r"(?:\s*\|\s*[A-Za-z_][A-Za-z0-9_-]*:[^|\n]*)+\s*$")
+# Each pattern has one way to match a text and the tail is read from its end, so a
+# text takes time in step with its length: nothing limits a title when it is written.
+_FRAME_RE = re.compile(r"^\[BOT(?:COMMAND|REPORT)\]\s*(?:[^|\s][^|\n]*)?\|\s*(?:[^|\s][^|\n]*)?\|\s*")
+_TAIL_FIELD_RE = re.compile(r"\s*[A-Za-z_][A-Za-z0-9_-]*:[^\n]*")
 
 
 def body_words(text: str | None) -> str | None:
     if not text:
         return text
     out = _FRAME_RE.sub("", text)
-    out = _TAIL_RE.sub("", out)
-    return out.strip() or text
+    end = len(out)
+    while (bar := out.rfind("|", 0, end)) >= 0 and _TAIL_FIELD_RE.fullmatch(out[bar + 1:end].rstrip()):
+        end = bar
+    return out[:end].strip() or text
 
 
 def _qualified(alias: str | None) -> str | None:
@@ -997,11 +1005,14 @@ def _detail_attention(conn, snapshot, task):
 
 
 def _permission_attention(conn, root, task):
-    """Discovery only: decisions and authority remain in the permission owner."""
+    """Discovery only: decisions and authority remain in the permission owner. A request nobody can approve
+    any more waits for nobody. An ended task never opens again, so nothing on it can."""
+    if task.terminal_event is not None:
+        return 0, False
     try:
         items, truncated = list_task_permissions(conn, task.task_id, root=root,
             host_uid=task.host_uid, fleet_uid=task.fleet_uid)
-        pending = sum(item["state"] == "pending" for item in items)
+        pending = sum(item["state"] == "pending" and item["open"] for item in items)
         incomplete = truncated or any(item["state"] == "unavailable" for item in items)
     except (TaskQueryError, TaskStateError):
         pending, incomplete = 0, True
@@ -1147,16 +1158,24 @@ def _query_tasks(conn: sqlite3.Connection, fleet: str | None = None, *, root: Pa
             reducer_fleets.add(selected_uid)
         if not reducer_fleets and fleet is None:
             reducer_fleets.update(fleet_names)
-        snapshots = {uid: read_tasks(conn, fleet_uid=uid,
-                                    task_ids=tuple(row[0] for row in candidates if row[1] == uid)
-                                    if candidates or cursor else None)
-                     for uid in reducer_fleets}
+        snapshots, unreadable = {}, {}
+        for uid in reducer_fleets:
+            try:
+                snapshots[uid] = read_tasks(conn, fleet_uid=uid,
+                                            task_ids=tuple(row[0] for row in candidates if row[1] == uid)
+                                            if candidates or cursor else None)
+            except TaskStateError as exc:  # one team's: its tasks come as unresolved, and an issue names it
+                unreadable[uid] = exc
+        if unreadable and (fleet is not None or unreadable.keys() == fleet_names.keys()):
+            raise next(iter(unreadable.values()))  # the one team asked for, or every team there is
         escalations = {item.task_id: item for snapshot in snapshots.values()
                        for item in task_escalations_from_snapshot(snapshot).items}
         tasks = [task for snapshot in snapshots.values() for task in snapshot.tasks
                  if task.task_id in selected]
         by_id = {task.task_id: task for task in tasks}
-        issues = [issue for snapshot in snapshots.values() for issue in snapshot.issues]
+        issues = [{"code": "unreadable_team", "fleet": fleet_names.get(uid), "task_id": None,
+                   "assignment_id": None, "event_id": None, "blocking": True} for uid in unreadable]
+        issues += [issue for snapshot in snapshots.values() for issue in snapshot.issues]
         for task_id, uid in candidates:
             if uid is None or task_id not in by_id:
                 issues.append({"code": "unresolved_task", "task_id": task_id,
@@ -1313,6 +1332,100 @@ def _fetch_task_summary(conn: sqlite3.Connection, fleet: str | None = None, *, r
                         _candidate_page=None) -> dict:
     return _query_tasks(conn, fleet, root=root, summary_only=True,
                         _candidate_page=_candidate_page)
+
+
+#: Rows ``/api/waiting`` answers; ``more`` says there are others.
+_WAITING_LIMIT = 100
+#: The longest title and question such a row shows, in characters. Nothing limits a title when it is written, and a
+#: row stays until somebody answers, so one long text must not keep the whole list from arriving.
+_WAITING_TITLE, _WAITING_QUESTION = 300, 2000
+#: Every task a bot ever raised to a person, with its team: candidates only, the reducer says which still wait.
+_RAISED_TASKS_SQL = (
+    "SELECT DISTINCT w.fleet_uid, w.work_item_id FROM events e"
+    " LEFT JOIN assignments a ON e.work_item_id IS NULL AND a.assignment_id = e.assignment_id"
+    " JOIN work_items w ON w.work_item_id = COALESCE(e.work_item_id, a.work_item_id)"
+    " WHERE e.kind = 'task' AND e.event = 'escalated'")
+
+
+def _shortened(text: str | None, limit: int) -> str | None:
+    return text if text is None or len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def _team_waiting(conn: sqlite3.Connection, uid: str, alias: str, raised: set, *, root: Path,
+                  host_uid: str | None) -> tuple[list[dict], bool, bool]:
+    """One team's part of ``_fetch_waiting``: its rows, whether it has others, and whether some that wait may
+    be missing because they could not be read."""
+    if host_uid is None:
+        requests, more, missed = (), False, True
+    else:  # all it can find: they come newest first, and a cut here would drop the ones that waited longest
+        requests, more, missed = list_waiting_permissions(
+            conn, root=root, host_uid=host_uid, fleet_uid=uid, limit=WAITING_SCAN)
+    wanted = raised | {permission.task_id for permission, _ in requests}
+    if not wanted:
+        return [], more, missed
+    try:
+        snapshot = read_tasks(conn, fleet_uid=uid, task_ids=wanted)
+    except (TaskStateError, TaskQueryError):  # a record of this team that nobody can read; the others still answer
+        return [], more, True
+
+    def row(kind, task, asked_at, asked_by_uid, **extra):
+        return {"kind": kind, "fleet": alias, "fleet_uid": uid, "task_id": task.task_id,
+                "task_title": _shortened(task.title, _WAITING_TITLE), "asked_at": asked_at,
+                "asked_by_uid": asked_by_uid, **extra}
+
+    # A task has no state while it is unfinished and its history does not add up. What it asked may still wait.
+    missed = missed or any(task.state is None for task in snapshot.tasks)
+    rows = []
+    for permission, asked_at in requests:
+        task, scope = snapshot.get(permission.task_id), permission.scope
+        if task is None:
+            missed = True
+        elif asks_for_open_work(task, permission):
+            merge = parse_merge_target(scope.target)
+            project, branch, _ = merge if merge and scope == merge_scope(*merge) else (None, None, None)
+            rows.append(row(scope.action, task, asked_at, permission.requester.uid,
+                            permission_id=permission.permission_id, target=scope.target, project=project, branch=branch))
+    for item in task_escalations_from_snapshot(snapshot).items:
+        rows.append(row("question", snapshot.get(item.task_id), item.occurred_at, item.actor_uid,
+                        event_id=item.event_id, question=_shortened(item.question, _WAITING_QUESTION)))
+    return rows, more, missed
+
+
+def _fetch_waiting(conn: sqlite3.Connection, fleet: str | None = None, *, root: Path) -> dict:
+    """What waits for a person's answer in one team or in all of them, oldest first: the requests of
+    ``task permission list`` and the raised questions of ``inbox``.
+
+    The board shows the newest 200 tasks and says only that something waits; this goes by the requests and
+    the raises themselves, so an old one stays on the list. A request whose task has ended, or has gone to
+    somebody else since, is left out: it can no longer be approved. A team that could not be read in full is
+    named in ``unread``: an empty list means "nothing waits" only when ``unread`` is empty and ``more`` false.
+    """
+    fleet = _fleet_scope(conn, fleet)
+    try:
+        host_uid = source_host_uid(root)
+    except SourceUnavailable:  # without this computer's own id no request can be proven
+        host_uid = None
+    raised: dict[str, set] = {}
+    for uid, task_id in conn.execute(_RAISED_TASKS_SQL):
+        raised.setdefault(uid, set()).add(task_id)
+    rows, more, unread = [], False, []
+    for uid, alias, *_ in conn.execute(_FLEET_ROWS_SQL).fetchall():
+        if fleet is not None and alias != fleet:
+            continue
+        found, cut, missed = _team_waiting(conn, uid, alias, raised.get(uid, set()), root=root, host_uid=host_uid)
+        rows += found
+        more = more or cut
+        if missed:
+            unread.append(alias)
+    rows.sort(key=lambda item: (_epoch(item["asked_at"]) or 0, item["task_id"]))
+    more = more or len(rows) > _WAITING_LIMIT
+    rows = rows[:_WAITING_LIMIT]
+    names = dict(conn.execute(
+        "SELECT uid, alias FROM identity_registry WHERE uid IN (SELECT value FROM json_each(?))",
+        (json.dumps([item["asked_by_uid"] for item in rows]),)).fetchall())
+    for item in rows:
+        item["asked_by_alias"] = names.get(item["asked_by_uid"])
+    return {"waiting": rows, "more": more, "unread": unread, "limit": _WAITING_LIMIT}
 
 
 # The rail renders PARTICIPANTS. The 2b registry scan mints an identity
@@ -1637,8 +1750,8 @@ def _live_panes(sampler) -> tuple[list, bool]:
 def _bot_records(root: Path, live: list, bot_dirs: dict | None = None) -> dict:
     """What each bot's own folder says beyond its heartbeat, by alias, as
     `derive_presence` takes it: a Claude sign-in that was refused, its turn marks,
-    and for a pane the live poll found dead the stop door's record, which tells stopped
-    from crashed."""
+    a stop that waits for its step to end, and for a pane the live poll found dead the
+    stop door's record, which tells stopped from crashed."""
     if bot_dirs is None:
         bot_dirs = {(fleet, bot): path for fleet, bot, path in discover_bot_dirs(root)}
     out = {f"bot:{fleet}/{bot}": record for (fleet, bot), path in bot_dirs.items()
@@ -1655,7 +1768,9 @@ def _bot_records(root: Path, live: list, bot_dirs: dict | None = None) -> dict:
             if stop is not None:
                 found[f"bot:{pane['fleet']}/{pane['bot']}"] = stop
     marks = {f"bot:{fleet}/{bot}": turn_marks(path) for (fleet, bot), path in bot_dirs.items()}
-    return {"stops": found, "signed_out": out, "marks": marks}
+    stopping = {f"bot:{fleet}/{bot}": stop for (fleet, bot), path in bot_dirs.items()
+                if (stop := stop_on_record(root, path)) is not None}
+    return {"stops": found, "signed_out": out, "marks": marks, "stopping": stopping}
 
 
 def _heartbeat_rows(conn: sqlite3.Connection) -> list[dict]:
@@ -1768,12 +1883,13 @@ def _spawn_epoch(bot_dir: Path) -> int | None:
     """Mtime of `<bot_dir>/data/.spawn` — start-bot.sh touches it on EVERY
     start, so it dates the current incarnation of the session — the same
     reading as `dispatch-overdue.py`'s `_spawn_epoch` (a stdlib script every
-    consumer shells, so it is mirrored, not imported); None = unreadable,
+    consumer shells, so it is mirrored, not imported); None = no such file,
     and the matcher's rule for that is "not an orphan" (the row stays
-    overdue), never a guess."""
+    overdue), never a guess. Raises OSError when nobody can tell, where
+    the script answers None."""
     try:
         return int((bot_dir / "data" / ".spawn").stat().st_mtime)
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
 
 
@@ -1803,10 +1919,12 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
       shared bounded query and canonical attention/permission definitions.
       Overdue is tasks with the deadline arm; `attention_truncated` discloses
       the same task cap as the board, without building its presentation.
+      None + `attention_reason` when this fleet's task records cannot be read.
     * `orphaned` — the watchdog's split (#835): an id'd overdue dispatch
       older than the bot's `.spawn` was lost to a restart. It needs the
       bot's DIRECTORY, so a fleet with none under the view's root reports
-      None + a reason (UNKNOWN is not zero — #1014's rule).
+      None + a reason (UNKNOWN is not zero — #1014's rule). So does one
+      whose overdue dispatch went to a bot whose folder nobody can open.
     * `newest_report_at` / `reports_24h` — `report`-class communications
       on the room axis (sent by the fleet OR to it).
     * `unacked` — the same axis past the fleet's newest ack (chunk K:
@@ -1835,8 +1953,9 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
         capture, capture_state = {}, "malformed"
     recorded = phase("heartbeat", lambda: _heartbeat_rows(conn))
     stale_after = _stale_after_s()
+    shut: set = set()
     bot_dirs = phase("bot_directories", lambda: {
-        (fl, b): d for fl, b, d in discover_bot_dirs(root)})
+        (fl, b): d for fl, b, d in discover_bot_dirs(root, shut=shut)})
     records = phase("bot_directories", lambda: _bot_records(root, live, bot_dirs))
     actors = phase("fleet_actors", lambda: _fleet_actors(conn))
     pr = phase("reader_module", lambda: _plane_readers(paths))
@@ -1861,15 +1980,22 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
         open_n = len(open_rows)
         # Ownership-axis summary shares the board's bounded canonical task and
         # permission reduction, without constructing its cards/evidence.
-        task_summary = phase("task_summary", lambda: _fetch_task_summary(
-            conn, alias, root=root, _candidate_page=task_pages[f["uid"]]))
+        attention_reason = None
+        try:
+            task_summary = phase("task_summary", lambda: _fetch_task_summary(
+                conn, alias, root=root, _candidate_page=task_pages[f["uid"]]))
+        except TaskStateError as exc:  # this fleet's alone; the others keep their figures
+            task_summary = {"attention_count": None, "overdue_count": None, "truncated": True}
+            attention_reason = f"this fleet's task records cannot be read: {exc}"
         attention = task_summary["attention_count"]
         overdue = task_summary["overdue_count"]
         orphaned: int | None = 0
         orphaned_reason = None
         fleet_dirs = {b: d for (fl_, b), d in bot_dirs.items() if fl_ == alias}
+        fleet_shut = {b for fl_, b in shut if fl_ == alias}
         if not fleet_dirs:
             orphaned, orphaned_reason = None, (
+                "none of this fleet's bot folders can be opened" if fleet_shut else
                 "no bot directories for this fleet under the view's root —"
                 " orphan-ness compares a dispatch against the bot's .spawn")
         else:
@@ -1880,8 +2006,17 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
                 # id-less one closes on ANY later terminal report)
                 idd = bool(ref) and ref.startswith("dispatch-log:") \
                     and not ref.startswith("dispatch-log:sha:")
-                bot_dir = fleet_dirs.get(_short(alias_of.get(uid)) or "")
-                spawn = _spawn_epoch(bot_dir) if bot_dir else None
+                bot = _short(alias_of.get(uid)) or ""
+                bot_dir = fleet_dirs.get(bot)
+                try:
+                    spawn = _spawn_epoch(bot_dir) if bot_dir else None
+                    unopened = bot_dir is None and bot in fleet_shut
+                except OSError:  # its data folder
+                    spawn, unopened = None, True
+                if idd and unopened:
+                    orphaned, orphaned_reason = None, (
+                        f"{bot}'s folder can't be opened, so nobody can tell whether a restart lost its dispatches")
+                    break
                 da = _epoch(occurred)
                 # whole seconds on both sides, the matcher's comparison: a
                 # restart in the dispatch's own second is not an orphan
@@ -1923,6 +2058,7 @@ def _fetch_overview(conn: sqlite3.Connection, paths: Paths, live: list,
             "attention": attention, "overdue": overdue,
             "attention_scope": "owning_fleet_tasks",
             "attention_truncated": task_summary["truncated"],
+            "attention_reason": attention_reason,
             "orphaned": orphaned, "orphaned_reason": orphaned_reason,
             "newest_report_at": newest[0] if newest else None,
             "reports_24h": reports_24h,
@@ -1969,9 +2105,14 @@ def _totals(rows: list[dict], live_poll: str) -> dict:
     `bots`/`working`/`attention`/`overdue` itself and dropped the unconfirmed
     part and the live-poll state on the way — one definition of a total, and
     it ships the caveats with the number. `fleets` is the count summed over,
-    so a header can say "no fleet recorded" rather than four zeros."""
+    so a header can say "no fleet recorded" rather than four zeros. A sum over
+    a fleet that cannot tell its own figure is None: a smaller number would
+    pass for the whole."""
     def _sum(pick) -> int:
         return sum(int(pick(r) or 0) for r in rows)
+
+    def _sum_known(key) -> int | None:
+        return None if any(r[key] is None for r in rows) else _sum(lambda r: r[key])
 
     worst = max((r["presence"]["live_poll"] for r in rows),
                 key=lambda s: _POLL_RANK.get(s, 3), default=live_poll)
@@ -1980,8 +2121,8 @@ def _totals(rows: list[dict], live_poll: str) -> dict:
         "bots": _sum(lambda r: r["bots"]),
         "provisional": _sum(lambda r: r["provisional"]),
         "working": _sum(lambda r: r["presence"]["counts"].get("working")),
-        "attention": _sum(lambda r: r["attention"]),
-        "overdue": _sum(lambda r: r["overdue"]),
+        "attention": _sum_known("attention"),
+        "overdue": _sum_known("overdue"),
         "live_poll": worst,
     }
 
@@ -2234,6 +2375,11 @@ def create_app(
         names = _channel_names(root)
         return JSONResponse(envelope(lambda c: _fetch_task_detail(c, task_id, fleet, names, root=root),
                                      snapshot=True))
+
+    @app.get("/api/waiting")
+    def waiting(fleet: str | None = None):
+        """Every request and question that waits for a person, all teams or one."""
+        return JSONResponse(envelope(lambda c: _fetch_waiting(c, fleet, root=root), snapshot=True))
 
     @app.get("/api/identities")
     def identities(fleet: str | None = None):

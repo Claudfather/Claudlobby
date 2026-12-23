@@ -179,6 +179,7 @@ WARNING_CATEGORIES: dict[str, str] = {
     # credentials
     "env-empty": "a required var is assigned the EMPTY string at some .env tier, which wins over any upstream value",
     "env-unset": "a required var resolves to no value at any .env tier",
+    "env-not-text": "a team's or a bot's own .env is not text, so its settings are not checked",
     "credential-reserved": "credential_sources names a source no boot-time resolver reads",
     # grants
     "grant-broad": "a grant source hands out bare Bash, directly or through allow_all",
@@ -676,6 +677,15 @@ def _validate_env_contracts(paths: Paths, report: ValidationReport) -> None:
             )
 
 
+def _env_settings(path: Path, report: ValidationReport) -> dict[str, str]:
+    """One ``.env`` file's settings. A shell also reads one that is not text, so that only warns."""
+    try:
+        return dotenv.read(path)
+    except UnicodeDecodeError as exc:  # it names the file and the line
+        report.warn("env-not-text", f"{exc}: its settings are not checked")
+        return {}
+
+
 def _validate_bots(
     fleet: FleetConfig,
     paths: Paths,
@@ -752,7 +762,7 @@ def _validate_bots(
         defaults_obs = {}
 
     for bot_name, bot in fleet.bots.items():
-        bot_env = dotenv.read(paths.bot_runtime(bot_name) / ".env")
+        bot_env = _env_settings(paths.bot_runtime(bot_name) / ".env", report)
         effective_env: dict[str, str] = {**os.environ, **fleet_env, **bot_env}
 
         for sf in audit_bot_sources(bot, fleet, paths, _load_bot_fragments(bot, paths)):
@@ -2897,7 +2907,7 @@ def validate(
 
     _validate_placeholders(fleet, report)
 
-    fleet_env = dotenv.read(paths.env_file)
+    fleet_env = _env_settings(paths.env_file, report)
     _warn_dead_flags(fleet_env, paths, report)
     if migration_reader is None:
         migration_reader = claudron_compat.vault_migration_reader()

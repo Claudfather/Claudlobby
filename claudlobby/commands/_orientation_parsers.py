@@ -1,13 +1,13 @@
 """Dependency-light registration for read-only context and equipment views."""
 
+from argparse import SUPPRESS
 from importlib import import_module
 
 from . import lazy
 from ..command_result import execute
 
 
-# Accepted before a plain stop learns to let a step finish; until then the two do the same.
-_STOP_NOW = "Stop at once, even in the middle of a step (a plain stop does the same today)"
+_STOP_NOW = "Stop at once, even in the middle of a step"
 
 
 def _dispatch(args):
@@ -153,8 +153,9 @@ def register_orientation_subparsers(sub, *, list_only=None):
                      " and the cursor; record nothing and leave the cursor as it is")
             record.set_defaults(func=_compactions_dispatch,
                                 public_command="fleet.compactions.record")
-            from ._setup_parsers import register_fleet_setup
+            from ._setup_parsers import register_fleet_add, register_fleet_setup
             register_fleet_setup(children)
+            register_fleet_add(children)
             move = children.add_parser("move", help="Move an unselected cold fleet into a system container")
             move.add_argument("--system", required=True, metavar="SYSTEM",
                               help="Destination local/SYSTEM/FLEET container")
@@ -167,7 +168,11 @@ def register_orientation_subparsers(sub, *, list_only=None):
                     route.add_argument("--workers", action="store_true",
                                        help="Operate workers serially, leaving the manager running")
                 if action == "stop":
-                    route.add_argument("--now", action="store_true", help=_STOP_NOW)
+                    how = route.add_mutually_exclusive_group()
+                    how.add_argument("--now", action="store_true",
+                                     help=_STOP_NOW + "; without it each bot finishes its step first, the lead last")
+                    how.add_argument("--cancel", action="store_true",
+                                     help="Take back every stop in the team that is still waiting; starts nothing")
                 route.set_defaults(func=_fleet_runtime_dispatch, public_command=f"fleet.{action}")
             from ._message_write_parsers import register_report_write_subparsers
             register_report_write_subparsers(children)
@@ -200,6 +205,8 @@ def register_orientation_subparsers(sub, *, list_only=None):
         if domain == "bot":
             from ._bot_create_parsers import register_bot_create
             register_bot_create(children, _bot_create_dispatch)
+            from ._setup_parsers import register_bot_add
+            register_bot_add(children)
             remove = children.add_parser("remove", help="Unavailable until common Git roster removal is supported")
             remove.add_argument("bot_id", metavar="BOT", help="Exact retired bot ID")
             remove.add_argument("--purge", action="store_true", help="Reserved; no retained directory is currently deleted")
@@ -273,7 +280,13 @@ def register_orientation_subparsers(sub, *, list_only=None):
                 elif verb == "stop":
                     route.add_argument("--reason", metavar="TEXT",
                                        help="Why it is stopped, recorded with the stop (#2243)")
-                    route.add_argument("--now", action="store_true", help=_STOP_NOW)
+                    how = route.add_mutually_exclusive_group()
+                    how.add_argument("--now", action="store_true",
+                                     help=_STOP_NOW + "; without it the bot finishes its step first")
+                    how.add_argument("--cancel", action="store_true",
+                                     help="Take back a stop that is still waiting for the step to end")
+                    # The every-minute job's (keepalive-all.sh): carry out the stop on record.
+                    how.add_argument("--carry-out", action="store_true", help=SUPPRESS)
                 elif verb == "handoff":
                     route.add_argument("--check", action="store_true",
                                        help="Send nothing; read whether the last requested handoff "

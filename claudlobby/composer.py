@@ -117,6 +117,7 @@ def _bot_template_context(
         "BOT_ID_UPPER": bot.bot_id.upper(),
         "BOT_NAME": bot.name,
         "BOT_NAME_UPPER": bot.name.upper(),
+        "BOT_ROLE": bot.role or "",
         "FLEET_NAME": fleet.name,
         "SERVICE_PREFIX": fleet.service_prefix,
         **native_environment(paths),
@@ -3038,6 +3039,7 @@ def _resolve_fleet_ops_grants(bot: BotConfig, fleet: FleetConfig) -> list[str]:
         for verb in ("start", "stop", "restart"):
             grants.append(f"Bash(claudlobby --json fleet {verb} --workers)")
         grants.append("Bash(claudlobby --json fleet stop --workers --now)")
+        grants.append("Bash(claudlobby --json fleet stop --workers --cancel)")
         # The public lifecycle guard admits only this exact manager operating
         # another declared bot. Enumerate targets to avoid a wildcard mutation.
         for target in fleet.bots:
@@ -3055,6 +3057,7 @@ def _resolve_fleet_ops_grants(bot: BotConfig, fleet: FleetConfig) -> list[str]:
             grants.append(f"Bash(claudlobby --json bot stop {target} --reason *)")
             grants.append(f"Bash(claudlobby --json bot stop {target} --now)")
             grants.append(f"Bash(claudlobby --json bot stop {target} --now --reason *)")
+            grants.append(f"Bash(claudlobby --json bot stop {target} --cancel)")
             grants.append(f"Bash(claudlobby --json bot restart {target} --ceiling *)")
             grants.append(f"Bash(claudlobby --json bot restart {target} --fresh)")
     # Any generated bot can request only its own restart: continuing its session,
@@ -5556,6 +5559,20 @@ FLEET_JOB_ARMING: dict[str, tuple[str, ...]] = _switches.jobs_with_env(
 HOST_JOB_ARMING: dict[str, tuple[str, ...]] = _switches.jobs_with_env(
     _switches.HOST_JOB, _switches.HOST_SERVICE, _switches.DOOR)
 
+#: The recording switches a fleet's units carry whichever job they run; every
+#: bot.conf carries the second.
+_FLEET_BASELINE = ("PLANE_EMIT_ENABLED", "PLANE_EMIT_DISABLED")
+
+#: Every `.env` switch a render reads, by the scope it is resolved for. A
+#: managed update hands the renderers these names alone, and records what they
+#: resolved to (config_staging, #3401), so a switch read here and missing from
+#: this table reaches no unit.
+ENV_SWITCHES: dict[str, tuple[str, ...]] = {
+    "host": tuple(dict.fromkeys(flag for flags in HOST_JOB_ARMING.values() for flag in flags)),
+    "fleet": tuple(dict.fromkeys(
+        (*_FLEET_BASELINE, *(flag for flags in FLEET_JOB_ARMING.values() for flag in flags)))),
+}
+
 
 def _switch_env(cascade, flags) -> dict[str, str]:
     """The Environment= values a unit must carry for *flags*.
@@ -5591,6 +5608,7 @@ def compose_fleet_timers(
     *,
     output_dir: Path | None = None,
     require_complete: bool = False,
+    cascade: dict | None = None,
 ) -> Path:
     """Generate fleet-level systemd/launchd timer units into runtime/fleet/timers/.
 
@@ -5622,6 +5640,9 @@ def compose_fleet_timers(
     ``require_complete`` is for a staged whole-tree replacement: a guard that
     would merely skip pruning in ordinary generate must refuse the plan even
     when the scratch directory contains no stale units.
+
+    ``cascade`` is the fleet's resolved .env cascade, for a caller that already
+    read it; it is resolved here otherwise.
     """
     timers = merged_defaults.get("jobs", {})
     has_leaf_manager = bool(fleet.leaf_manager_bots())
@@ -5719,7 +5740,7 @@ def compose_fleet_timers(
     job_extra_env: dict[str, dict[str, str]] = {}
     job_baseline_env: dict[str, str] = {}
     try:
-        _cascade = _env_tiers.cascade(
+        _cascade = cascade if cascade is not None else _env_tiers.cascade(
             _env_tiers.read_tiers(paths, fleet_name=fleet.name)
         )
         for _job, _flags in FLEET_JOB_ARMING.items():
@@ -5737,8 +5758,9 @@ def compose_fleet_timers(
         # GENERATE time (the registry scan), by the compositor, not by any
         # timer script. A stamp exists so a script can read its own flag, so
         # spelling a "0" onto units that never look at it would be noise.
-        if _env_tiers.armed(_cascade, "PLANE_EMIT_ENABLED"):
-            job_baseline_env = {"PLANE_EMIT_ENABLED": "1"}
+        _recording, _silencer = _FLEET_BASELINE
+        if _env_tiers.armed(_cascade, _recording):
+            job_baseline_env = {_recording: "1"}
         # THE SILENCER, on every fleet job unit — the fold's F2. The switch
         # table told an operator to put PLANE_EMIT_DISABLED in the fleet .env,
         # and that reached generate and nothing else: a timer sources no .env,
@@ -5746,7 +5768,7 @@ def compose_fleet_timers(
         # An off switch that reaches only some of its doors is not an off
         # switch. Stamped as the RESOLVED value (0 or 1), like every other
         # opt-out, and by the same one-comparison helper.
-        job_baseline_env.update(_switch_env(_cascade, ("PLANE_EMIT_DISABLED",)))
+        job_baseline_env.update(_switch_env(_cascade, (_silencer,)))
     except _env_tiers.ResolverUnavailable as exc:
         _log.warning(
             "plane switch carriers unresolved (%s) — timer units carry no"
@@ -6065,7 +6087,8 @@ def _host_job_armed(name: str, cfg: dict) -> bool:
     return declared and not _switches.missing_extra(name)
 
 
-def compose_host_timers(paths: Paths, *, output_dir: Path | None = None) -> Path:
+def compose_host_timers(paths: Paths, *, output_dir: Path | None = None,
+                        cascade: dict | None = None) -> Path:
     """Emit host-global singleton units from system.yaml ``host.jobs``.
 
     Host jobs are platform equipment with a default ``claudlobby-<name>``
@@ -6074,7 +6097,8 @@ def compose_host_timers(paths: Paths, *, output_dir: Path | None = None) -> Path
     ``host-timers`` compose them; sealed CLI activation enrolls custom labels.
 
     Returns the host timers dir (``runtime/_host/timers/`` under the repo
-    root), only created when host jobs are declared.
+    root), only created when host jobs are declared. ``cascade`` is the host's
+    resolved .env cascade, for a caller that already read it.
     """
     host_jobs = load_host_jobs()
     prefix = load_host_unit_prefix()
@@ -6088,7 +6112,8 @@ def compose_host_timers(paths: Paths, *, output_dir: Path | None = None) -> Path
         return timers_dir
 
     timers_dir.mkdir(parents=True, exist_ok=True)
-    _host_cascade: dict = {}      # lazily filled by the first job that asks
+    # Filled by the first job that asks, unless the caller already read it.
+    _host_cascade: dict = {} if cascade is None else {"cascade": cascade}
     host_slot = _host_timer_slot(paths, host=True)
     host_seconds = _calendar_seconds(
         {name: _resolve_timer_schedule(cfg, {}) for name, cfg in host_jobs.items()

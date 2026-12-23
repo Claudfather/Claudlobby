@@ -828,10 +828,14 @@ def _managed_environment(profile):
         raise InstallationError("managed Darwin runtime refused: " + exc.code) from None
 
 
+#: What every Git command on an installation's checkout runs with: no lock another command waits on,
+#: and no hook, file watcher or background maintenance from the person's own Git configuration.
+_GIT_FLAGS = ("--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+              "-c", "maintenance.auto=false", "-c", "gc.auto=0")
+
+
 def _managed_git_flags():
-    return ["--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-            "-c", "credential.helper=", "-c", "core.askPass=/usr/bin/false", "-c", "http.sslVerify=true",
-            "-c", "maintenance.auto=false", "-c", "gc.auto=0"]
+    return [*_GIT_FLAGS, "-c", "credential.helper=", "-c", "core.askPass=/usr/bin/false", "-c", "http.sslVerify=true"]
 
 
 def _inspect_git(command, env, deadline):
@@ -839,9 +843,6 @@ def _inspect_git(command, env, deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError("inspection expired")
-    if "core.fsmonitor=false" not in command:
-        command = [command[0], "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-                   "-c", "maintenance.auto=false", "-c", "gc.auto=0", *command[1:]]
     return subprocess.run(command, capture_output=True, timeout=remaining,
                           env=dict(env, GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1",
                                    GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
@@ -849,8 +850,12 @@ def _inspect_git(command, env, deadline):
 
 
 def checkout_revision(checkout: Path, *, clean: bool = False, _run_git=None, _installation=None,
-                      _inspection_deadline=None) -> str:
-    """Read only this explicit Git worktree; dirty scans are update preflight."""
+                      _inspection_deadline=None, limit=15) -> str:
+    """Read only this explicit Git worktree; dirty scans are update preflight.
+
+    `limit` is the seconds each Git command may take. An ordinary command holds the runtime lock, which the
+    updater waits for, so a stuck Git must end there. Only the updater's own checks take None, for no limit.
+    """
     checkout = _path(checkout)
     # Only the exact account-derived source opts into managed Darwin tools.
     account = pwd.getpwuid(os.geteuid()) if platform.system() == "Darwin" else None
@@ -868,11 +873,10 @@ def checkout_revision(checkout: Path, *, clean: bool = False, _run_git=None, _in
     def git(*args):
         try:
             command = ([str(profile.git), *_managed_git_flags()] if profile is not None
-                       else ["git", "--no-optional-locks"])
+                       else ["git", *_GIT_FLAGS])
             command.extend(["-C", str(checkout), *args])
             if _run_git is None and _inspection_deadline is None:
-                result = subprocess.run(command, env=env, capture_output=True,
-                                        text=True, timeout=15, check=True)
+                result = subprocess.run(command, env=env, capture_output=True, text=True, check=True, timeout=limit)
             else:
                 result = (_inspect_git(command, env, _inspection_deadline) if _inspection_deadline is not None
                           else _run_git(command))
@@ -939,10 +943,10 @@ class Installation:
         return self.source / "claudlobby/_runtime_scripts"
 
     def preflight(self, *, expected_revision: str | None = None, _run_git=None,
-                  _inspection_deadline=None) -> str:
+                  _inspection_deadline=None, limit=15) -> str:
         """Verify the managed checkout before effects; never repair local edits."""
         revision = checkout_revision(self.source, clean=True, _run_git=_run_git, _installation=self,
-                                     _inspection_deadline=_inspection_deadline)
+                                     _inspection_deadline=_inspection_deadline, limit=limit)
         if expected_revision is not None and expected_revision != revision:
             raise InstallationError("managed source revision differs from the expected revision")
         return revision

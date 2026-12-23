@@ -3,10 +3,12 @@
 from __future__ import annotations
 import argparse
 import hashlib
+import http.server
 import json
 import os
 import shutil
 import shlex
+import socketserver
 import stat
 import subprocess
 import sys
@@ -208,8 +210,38 @@ def pytest_terminal_summary(terminalreporter, config):
         terminalreporter.write_line(f"retained failed-test files: {kept}")
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _web_servers_start_without_a_name_lookup():
+    """A web server that a test starts in this process would look up the name of its address,
+    which no test reads. Where that lookup gets no answer it takes 35 seconds, as on GitHub's
+    Macs."""
+    def bind(server):
+        socketserver.TCPServer.server_bind(server)
+        server.server_name, server.server_port = server.server_address[:2]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(http.server.HTTPServer, "server_bind", bind)
+        yield
+
+
 @pytest.fixture(autouse=True)
-def _isolate_claudlobby_root(monkeypatch, _isolate_plane_session):
+def _path_is_left_as_found():
+    """A test that changes PATH for good fails itself, not the later tests in its
+    process that then cannot find a program. The fixtures below ask for this one
+    before monkeypatch, so that monkeypatch has already put its own changes back."""
+    before = os.environ.get("PATH")
+    yield
+    after = os.environ.get("PATH")
+    if after != before:
+        if before is None:
+            del os.environ["PATH"]
+        else:
+            os.environ["PATH"] = before
+        pytest.fail(f"this test left PATH changed\nbefore: {before}\nafter:  {after}", pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_claudlobby_root(_path_is_left_as_found, monkeypatch, _isolate_plane_session):
     """Reset the default for each test; explicit local overrides still win."""
     # The session owns cleanup after every test monkeypatch has been undone.
     # Deleting here runs before this dependent monkeypatch fixture tears down;
@@ -231,7 +263,7 @@ def _isolate_claudlobby_root(monkeypatch, _isolate_plane_session):
 
 
 @pytest.fixture(autouse=True)
-def _isolate_host_override(monkeypatch):
+def _isolate_host_override(_path_is_left_as_found, monkeypatch):
     """A host that runs the suite may carry a real host override
     (~/.config/claudlobby/system.yaml, #1251). Point the loader at a file that
     does not exist, or every host-job assertion reads that host's pauses."""

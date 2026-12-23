@@ -451,6 +451,11 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # clone_failed, not_a_clone, origin_differs, not_a_shared_repository). The bot
     # starts without that copy; critical so its brief shows the missing copy.
     "project_clone_failed": "critical",
+    # A run of the managed updater's job ended unfinished or refused, left a unit
+    # unhealthy, or was killed (git_update: data.reason, request_id, phase,
+    # attempt). Once a run: by the run itself or, for a killed one, by the next
+    # `host update continue`. The updater posts its own Telegram alert.
+    "host_update_stopped": "critical",
     # The key check (key_problems, #3400): a key at one level that a provider
     # refused, or that no level supplies, opens a problem; reminders follow at
     # 1, 3 and 7 days and then weekly, and a works ends it. The newest of these
