@@ -325,6 +325,34 @@ def _integration(repo: Repo) -> str:
     return repo.commit("integration work", {"changelog.d/codex-int.md": GOOD})
 
 
+@pytest.mark.parametrize("files", [
+    {"changelog.d/fix-12-thing.md": GOOD},
+    {"changelog.d/fix-12-thing.md": "### Fix — typo\n"},
+    {"src.txt": "two\n"},
+], ids=["valid", "malformed", "missing"])
+def test_a_late_check_gives_the_same_verdict_after_the_pr_merges(cl, repo, files):
+    branch = "fix/12-thing"
+    stale = repo.pr(branch, files)["pull_request"]["base"]["sha"]
+    before = cl.check(repo.path, _event(repo, branch, "main", stale))
+    _github_merge(repo, 12, branch)
+    assert cl.check(repo.path, _event(repo, branch, "main", stale)) == before
+
+    repo.pr("fix/13-next", {"changelog.d/fix-13-next.md": GOOD})
+    _github_merge(repo, 13, "fix/13-next")
+    assert cl.check(repo.path, _event(repo, branch, "main", stale)) == before
+
+
+def test_an_indirect_merge_does_not_count_as_the_pr_landing_on_this_base(cl, repo):
+    branch = "fix/12-thing"
+    event = repo.pr(branch, {"changelog.d/fix-12-thing.md": GOOD})
+    _integration(repo)
+    _github_merge(repo, 12, branch)
+    repo.git("checkout", "-q", "main")
+    _github_merge(repo, 13, "codex/int")
+    head = event["pull_request"]["head"]["sha"]
+    assert cl.comparison_base(repo.path, "main", head) == head
+
+
 def test_a_stacked_pr_is_judged_against_the_live_tip_of_its_base(cl, repo):
     """GitHub does not update an open PR's base.sha when its base branch moves (#3022). Once
     the base merges the PR this one stacks on, the event's base.sha predates that merge,
@@ -340,6 +368,11 @@ def test_a_stacked_pr_is_judged_against_the_live_tip_of_its_base(cl, repo):
     problems, passed = cl.check(repo.path, event)
     assert problems == []
     assert passed == "`changelog.d/claude-a-followup.md` adds 1 entry"
+
+    # A late check must still exclude the earlier PR, even with a stale event base.
+    _github_merge(repo, 3, "claude/a-followup")
+    late = _event(repo, "claude/a-followup", "codex/int", stale)
+    assert cl.check(repo.path, late) == (problems, passed)
 
     # Only where the checkout has no origin/<base ref> is the event's sha the base.
     repo.git("update-ref", "-d", "refs/remotes/origin/codex/int")
