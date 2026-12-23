@@ -101,7 +101,7 @@ def _waiting(access, installation):
     state = team_state(access, installation)
     if state["state"] in ("planning", "launching"):
         raise AccessDenied("busy")
-    if finish_waits(access, state):
+    if finish_waits(access, installation, state):
         raise AccessDenied("goal_unsent")
 
 
@@ -390,7 +390,8 @@ class ProjectChange:
         open work (read here, the one read of it after the yes). Work admitted after this is carried
         through the restart by the update's own handoff, as for any update."""
         from .team_start import finish_waits, team_state
-        if finish_waits(self.access, team_state(self.access, self.package.installation)):
+        if finish_waits(self.access, self.package.installation,
+                        team_state(self.access, self.package.installation)):
             raise AccessDenied("goal_unsent")
         if INTENTS[self.intent] == "add":
             self._unmoved()

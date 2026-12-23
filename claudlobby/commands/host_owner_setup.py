@@ -832,14 +832,17 @@ def _goal(paths, store, card, record, value, effects):
         """Immediately before the send, inside runtime admission."""
         from ..git_update import healthy_done, read_update
         from ..plane.owner_setup import managed_setup
-        if (ctx.caller.uid, ctx.caller.alias, route.peer.uid) != (value["actor_uid"], value["alias"], value["lead_uid"]):
-            raise _Halt("stale")
         # The update the finish began under is still the computer's current one: none came since.
         package = managed_setup(paths.root)
         current = read_update(package.installation)
         if (current != record or not (_settled_update(current) if late else healthy_done(current))
                 or package.source_revision != record["target"]):
             # A team start's finish can run again under the next update, so its goal keeps waiting.
+            raise _Halt("stale" if start is None else "update_changed")
+        if (ctx.caller.uid, ctx.caller.alias) != (value["actor_uid"], value["alias"]):
+            raise _Halt("stale")
+        if route.peer.uid != value["lead_uid"]:
+            # An update gave the team another lead: the next finish reads it (``_lead_now``).
             raise _Halt("stale" if start is None else "update_changed")
         with store._connection() as conn:
             reason = _stands(store, conn, card, value)
@@ -868,6 +871,19 @@ def _goal(paths, store, card, record, value, effects):
     if view is None:
         return {"request_id": request_id, "state": "pending", "reason": "send_unavailable"}
     return {"request_id": request_id, **_sent(view, value, text)}
+
+
+def _lead_now(store, card, value, effects):
+    """A team start's record whose goal still waits, with the team's lead as it is now: an update may have
+    changed it since the record was written. A goal that has a receipt went to the lead recorded, and
+    keeps it; what cannot be read changes nothing, and the send's own check then refuses."""
+    try:
+        if effects.receipt(value["fleet_uid"], value["goal"]["request_id"]) is not None:
+            return value
+        lead = effects.register(value["alias"], _still_stands(store, card))["lead_uid"]
+    except Exception:
+        return value
+    return value if lead in (None, value["lead_uid"]) else _keep(store, card, {**value, "lead_uid": lead})
 
 
 def card_answer(store, grant, value):
@@ -1275,6 +1291,8 @@ def _card_messages(paths, store, grant, record, *, by, effects=None):
                     "reason": _REASONS[halt.reason],
                     "goal": dict(goal) if goal else _unsent(None, halt.reason)}))
             value = _admit(store, card, ids, value)
+        elif hasattr(card, "request_id") and _unsettled(value):
+            value = _lead_now(store, card, value, effects)
         if value["state"] == "allowed" and value["goal"]["state"] in ("pending", "unknown"):
             value = _keep(store, card, {**value, "goal": _goal(paths, store, card, record, value, effects)})
         return card_answer(store, card, value)
@@ -1766,20 +1784,13 @@ def _can_finish(store, package, card, record):
     Always: the owner and the workspace link are the ones the start was approved under. Under a later
     update than the start's own also: that update settled (``_settled_update``) at the installed revision,
     and the committed configuration still has this team, from the same team file."""
-    from ..active_config import read_current_config
-    from ..config_plan import PlanError
     with store._connection() as conn:
         if card.stands(conn) is not None:
             return False
     if record["request_id"] == card.request_id:
         return True  # ``_team_finished`` checks the start's own record
-    if not _settled_update(record) or package.source_revision != record["target"]:
-        return False
-    try:
-        fleets = read_current_config(store.root, installation=package.installation, revision=record["target"])["fleets"]
-    except PlanError:
-        return False
-    return card.fleet in fleets and fleets[card.fleet]["manifest"] == card.start["path"]
+    return (_settled_update(record) and package.source_revision == record["target"]
+            and card.committed(package.installation) is True)
 
 
 def _finish_team(paths, store, package, current, *, consent):
@@ -1790,7 +1801,7 @@ def _finish_team(paths, store, package, current, *, consent):
     Only on ``goal_unsent`` or ``unfinished``; otherwise ``busy`` (``launching``), ``team_exists`` (``running``) or
     ``no_team``. Then ``goal_unsendable``, before the card or after its yes, when ``_can_finish`` says no,
     when the computer's update changed while the card was open, or when the goal could not go and still
-    waits: nothing was sent, and the same run may work later. A later update is no reason by itself, and
+    waits: the same run may work later. A later update is no reason by itself, and
     never sends anything without this card's yes. The ``finish_team`` card shows the
     start's request id, team, goal (null for none) and name, as its row recorded them; the answer must carry that same
     name. On a yes the page's finish runs from the start's own row (``_team_finished``, or

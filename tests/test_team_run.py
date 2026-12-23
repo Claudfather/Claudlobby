@@ -11,6 +11,7 @@ import json
 import os
 import sqlite3
 import threading
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -648,17 +649,26 @@ def test_an_update_just_before_the_send_keeps_the_goal_waiting(started, monkeypa
 
 @pytest.mark.parametrize("when", ["before the card", "while it is open"])
 @pytest.mark.parametrize("changed", ["binding_snapshot", "owner_revision"])
-def test_a_changed_owner_or_link_refuses_and_saves_nothing(started, changed, when):
+def test_a_changed_owner_or_link_refuses_and_saves_nothing(started, monkeypatch, changed, when):
     """No finish can take that start up again, so a project change no longer waits for it."""
     from tests.test_team_start import _edit_row
     computer = started
+    installation = computer.case.installation
     request_id = _goal_unsent(computer)
     state = computer.team()
-    assert team_start.finish_waits(computer.access, state)
+    assert team_start.finish_waits(computer.access, installation, state)
     value = _payload(computer)[changed]
 
     def change():
-        _edit_row(computer, request_id, **{changed: value + 1 if changed == "owner_revision" else "other"})
+        if when == "before the card":
+            _edit_row(computer, request_id, **{changed: value + 1 if changed == "owner_revision" else "other"})
+        elif changed == "binding_snapshot":  # another website account bound, as its row would read
+            with sqlite3.connect(computer.access.path) as conn:
+                conn.execute("UPDATE workspace_bindings SET subject=?", ("00000000-0000-4000-8000-00000000000b",))
+        else:  # paired again
+            grant = computer.access._grant
+            monkeypatch.setattr(type(computer.access), "_grant",
+                                lambda self, conn: replace(grant(conn), revision=value + 1))
     if when == "before the card":
         change()
         _refused(computer, {}, "goal_unsendable")
@@ -667,7 +677,7 @@ def test_a_changed_owner_or_link_refuses_and_saves_nothing(started, changed, whe
             _run(computer, {}, Channel(during=change))
     assert "messages" not in _payload(computer)
     assert computer.card.sent == [] and computer.card.registered == []
-    assert computer.team() == state and not team_start.finish_waits(computer.access, state)
+    assert computer.team() == state and not team_start.finish_waits(computer.access, installation, state)
 
 
 @pytest.mark.parametrize("wrong", ["unfinished", "unhealthy", "another revision", "another team file"])
@@ -693,6 +703,44 @@ def test_a_later_update_that_does_not_stand_refuses_and_keeps_the_goal_waiting(s
     _refused(computer, {}, "goal_unsendable")
     assert computer.card.sent == [] and "messages" not in _payload(computer)
     assert computer.team() == {"state": "goal_unsent", "request_id": request_id}
+    # Another team file is for good, so a project change stops waiting; the others end with the next update.
+    waits = team_start.finish_waits(computer.access, computer.case.installation, computer.team())
+    assert waits is (wrong != "another team file")
+
+
+@pytest.mark.parametrize("when", ["just before the send", "between two runs"])
+def test_a_lead_changed_by_an_update_gets_the_goal(started, monkeypatch, when):
+    computer = started
+    request_id = _goal_unsent(computer)
+    card, send, new = computer.card, computer.card.send, "act_" + "9" * 32
+
+    def another_lead(alias, sent_id, text, check):
+        def checked(ctx, route):
+            check(ctx, SimpleNamespace(peer=SimpleNamespace(uid=new)))
+        send(alias, sent_id, text, checked)
+        card.receipts[sent_id].recipient_uid = new
+
+    def stops(*args):
+        if when == "between two runs":
+            raise OSError("synthetic: nothing was sent")
+        change()
+        another_lead(*args)
+
+    def change():
+        register = card.register
+        _replace_record(computer)
+        monkeypatch.setattr(card, "register", lambda *args: {**register(*args), "lead_uid": new})
+        monkeypatch.setattr(card, "send", another_lead)
+    monkeypatch.setattr(card, "send", stops)
+    with pytest.raises(StdioRefused, match="^goal_unsendable$"):
+        _run(computer, {})
+    if when == "between two runs":
+        change()
+    assert card.sent == [] and computer.team() == {"state": "goal_unsent", "request_id": request_id}
+    assert _run(computer, {}) == {"state": "team_running", "request_id": request_id}
+    _sent_once(computer)
+    assert _payload(computer)["messages"]["lead_uid"] == new
+    assert computer.team()["goal"] == {"state": "sent"}
 
 
 def test_the_computers_own_finish_never_runs_under_a_later_update(started):
