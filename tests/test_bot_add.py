@@ -16,6 +16,7 @@ from claudlobby.command_result import CommandFailure
 from claudlobby.commands.bot_add import bot_add as command
 from claudlobby.git_update import read_update
 from claudlobby.team_add import TeamAddRefused
+from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import DESIGNER, _bots, _config, _in_use, _state
 
 FIRST = ["web-app/engineer", "web-app/lead", "web-app/reviewer"]
