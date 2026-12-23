@@ -125,7 +125,7 @@ card carries `replaces: true` when there is a saved sign-in, so the page can say
 so, and the approval records it. The saved one stays in `.env`, and in use,
 until the new one has worked once: the computer asks Claude one short question
 with it, and only after an answer does the new `.env` take the old one's place,
-in one step. When Claude turns the new one down the sign-in ends as
+in one step. When the question ends, whatever it started is stopped too. When Claude turns the new one down the sign-in ends as
 `needs_attention` with `new_signin_refused`; with no answer either way (offline,
 overloaded, an account at its limit) it is `new_signin_untested`. Those, a no, a
 cancel and a timeout leave the saved one, and so does a `.env` that can't take
