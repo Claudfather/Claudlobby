@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import constructed_env, read_fleet_events
+from tests.test_credential_echo_guard import _env_with_no_temp_folder
 from tests.test_plane_events_door import _serving
 
 REPO = Path(__file__).resolve().parent.parent
@@ -197,6 +198,16 @@ class TestTheHookEndToEnd:
         _, out = _run({"tool_name": "Bash", "cwd": vault,
                        "tool_input": {"command": "ls -la"}}, vault)
         assert _decision(out) is None
+
+    def test_a_refusal_is_printed_when_no_temp_folder_can_be_made(self, tree, tmp_path):
+        vault, _ = tree
+        p = subprocess.run(["bash", str(GUARD)],
+                           env=_env_with_no_temp_folder(tmp_path, CLAUDRON_VAULT_PATH=vault),
+                           capture_output=True, text=True, timeout=60,
+                           input=json.dumps({"tool_name": "Bash", "cwd": vault,
+                                             "tool_input": {"command": "git checkout -b x"}}))
+        assert p.returncode == 0, (p.returncode, p.stderr)
+        assert _decision(p.stdout) == "deny", p.stdout
 
 
 # --- the decision is recorded as data ---------------------------------------

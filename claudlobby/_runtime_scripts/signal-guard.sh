@@ -54,28 +54,29 @@ esac
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 _bail() { # <reason> — fail open, but leave a breadcrumb
-    # shellcheck source=lib-common.sh
-    . "$LIB_DIR/lib-common.sh" 2>/dev/null || true
-    if command -v emit_script_error >/dev/null 2>&1; then
-        emit_script_error "" "signal-guard.sh" 1 \
-            "$1 — signal guard INACTIVE" 2>/dev/null || true
-    fi
+    # lib-common is sourced in a subshell: an `exit` inside it ends the subshell,
+    # not this hook.
+    (
+        # shellcheck source=lib-common.sh
+        . "$LIB_DIR/lib-common.sh" &&
+            emit_script_error "" "signal-guard.sh" 1 \
+                "$1 — signal guard INACTIVE"
+    ) >/dev/null 2>&1 || true
     _allow
 }
 
 _event() { # <event> <data_json> — count a refusal
-    . "$LIB_DIR/lib-common.sh" 2>/dev/null || true
-    if command -v emit_fleet_event >/dev/null 2>&1; then
-        # Guarded: sourcing lib-common re-armed set -e, and an exit here would
-        # skip the _deny that follows.
-        emit_fleet_event "$1" signal-guard "$2" 2>/dev/null || true
-    fi
+    # A subshell, as in _bail.
+    (
+        # shellcheck source=lib-common.sh
+        . "$LIB_DIR/lib-common.sh" &&
+            emit_fleet_event "$1" signal-guard "$2"
+    ) >/dev/null 2>&1 || true
 }
 
-_deny() { # <reason>
+_deny() { # <reason> — print the refusal; the caller then records it and exits
     jq -nc --arg r "$1" \
         '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
-    exit 0
 }
 
 command -v jq >/dev/null 2>&1 || _bail "jq not available"
@@ -96,9 +97,10 @@ case "$kind" in
 allow) _allow ;;
 deny)
     [ -n "$reason" ] || _bail "decider returned no reason"
+    _deny "$reason"
     # The record names the kinds of target refused, never the command.
     _event signal_guard_refused "$(jq -nc --arg k "$kinds" '{kinds: ($k | split(","))}' 2>/dev/null || echo '{}')"
-    _deny "$reason"
+    exit 0
     ;;
 esac
 _bail "decider returned an unknown verdict"

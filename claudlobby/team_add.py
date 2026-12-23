@@ -23,7 +23,8 @@ from .active_config import read_current_config
 from .claude_signin import signed_out
 from .config import host_override_path, load_fleet_snapshot
 from .config_plan import PlanError
-from .git_update import AdditionLapsed, UpdateError, _digest, read_update, start_addition, unfinalized_addition
+from .git_update import (AdditionLapsed, UpdateError, UpdateStore, _digest, changed_words, closing_update, read_update,
+                         start_addition, unfinalized_addition)
 from .paths import Paths
 from .published_state import ChangesNotLive, _read, require_live
 from .stop_record import read_stop
@@ -126,9 +127,11 @@ def _at_rest(package):
         record = read_update(package.installation)
     except UpdateError as exc:
         raise TeamAddRefused("busy", "This computer's update can't be read.") from exc
-    if unfinalized_addition(record):
+    if unfinalized_addition(record) or closing_update(UpdateStore(package.installation), record):
         raise TeamAddRefused("busy", "An earlier start stopped part way. "
                              "Run host update continue to clear it, then plan again.")
+    if words := changed_words(record):
+        raise TeamAddRefused("busy", words)
     if record is not None and (record["phase"] != "done" or record.get("health_errors")):
         raise TeamAddRefused("busy", "This computer is busy with another update. Finish that one first.")
     try:
