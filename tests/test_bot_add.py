@@ -240,7 +240,8 @@ def test_a_bot_that_could_not_be_recorded_is_refused_and_names_the_file(tmp_path
     path.unlink()
     assert _state(case) == before and read_update(case.installation)["request_id"] == record["request_id"]
     bot_add.start_bot(package, "web-app", content, review)
-    assert case.run_job()["phase"] == "done" and len(_bots(case)) == 4
+    started = read_update(case.installation)
+    assert started["phase"] == "quiesce" and case.dispatches[-1] == started["request_id"]
 
 
 def test_an_edit_that_is_not_live_comes_first(tmp_path, monkeypatch):

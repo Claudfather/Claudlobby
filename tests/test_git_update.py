@@ -432,6 +432,148 @@ def test_status_time_is_the_record_save_only_when_the_record_held_still(update, 
         assert view["record_written_at"] == expected and view["update"]["target"] == target
 
 
+# The `.env` switches (#3401) in an update whose stages and render are stand-ins. Whole updates that compare them are in
+# tests/test_update_operation.py, and the comparison itself is in tests/test_config_staging.py.
+
+
+def _candidate_render(store, target, monkeypatch, compares):
+    """Prepare a candidate with `compares` in place of the comparison; the names of the stages that ran, in order."""
+    from claudlobby import git_update as updater
+    ran = []
+
+    def stage(store, name, **_options):
+        ran.append(name)
+        record = store.load()
+        record.pop("candidate_render", None)
+        if name == "render":
+            record["candidate_render"] = SHA
+        store.save(record)
+        return record
+    monkeypatch.setattr(updater, "_fresh_index", lambda *_args: None)  # it waits for the end of the index's second
+    monkeypatch.setattr(updater, "_application_stage", stage)
+    monkeypatch.setattr(updater, "_install_connectors", lambda *_args, **_kwargs: bool(ran.append("connectors")))
+    monkeypatch.setattr(updater, "_changed_switches", compares)
+    store.prepare_target(target, request_id="00000000-0000-4000-8000-000000000001")
+    updater.prepare_candidate_render(store, interpreter=Path(sys.executable).resolve())
+    return ran
+
+
+def test_a_level_that_opens_again_before_the_second_render_lets_the_update_go_on(update, monkeypatch, capsys):
+    """It is compared once more after that render, which refuses only while the file is still shut."""
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    answers = [subprocess.CalledProcessError(updater._LEVEL_UNOPENED_EXIT, "switches", stderr="it cannot be opened"), []]
+
+    def compares(*_args, **_kwargs):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    with UpdateStore(installation) as store:
+        assert _candidate_render(store, target, monkeypatch, compares) == ["render", "connectors", "retire-render", "render"]
+        assert store.load()["candidate_render"] == SHA and answers == []
+    assert capsys.readouterr().err == "update: a .env file cannot be opened: rendering again\n"
+
+
+def test_a_checkout_that_cannot_compare_the_switches_stops_nothing(update, monkeypatch, capsys):
+    """One from before the comparison: its entry refuses the name, as argparse does. The run says why once and goes on
+    with the render it has, and status shows the rest."""
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    asks = updater._changed_switches
+    monkeypatch.setattr(updater, "_STAGE_IMPORT", (
+        "import argparse, sys\nparser = argparse.ArgumentParser(prog='update_entry')\n"
+        "parser.add_argument('installation'); parser.add_argument('stage', choices=['render', 'prepare'])\n"
+        "parser.parse_args(sys.argv[2:4])\n"))
+
+    def compares(installation, fingerprint, *, source, python, timeout=None):
+        return asks(installation, fingerprint, source=source, python=Path(sys.executable).resolve(), timeout=timeout)
+    why = "update_entry: error: argument stage: invalid choice: 'switches'"
+    with UpdateStore(installation) as store:
+        assert _candidate_render(store, target, monkeypatch, compares) == ["render", "connectors"]
+        [told] = capsys.readouterr().err.splitlines()
+        assert told.startswith("update: the switches in the .env files could not be compared with this render, so the "
+                               f"update goes on with it as it is: {why}")
+        store.finalize_prepare(config_fingerprint=SHA, scope={})
+        (store.work / "render").mkdir()
+    view = updater._status(installation, "status")
+    assert view["update"]["target"] == target and view["switches"]["message"].startswith(
+        f"The switches in the .env files could not be compared with this configuration: {why}")
+
+
+def test_status_asks_the_candidate_s_checkout_only_until_the_update_moves_the_installed_one(update, monkeypatch):
+    """A folder that a clean-up left behind, in part, never answers for a finished update."""
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    asked = []
+    monkeypatch.setattr(updater, "_changed_switches",
+                        lambda *_args, source, python, timeout=None: asked.append((source, python)) or [])
+
+    def asks():
+        asked.clear()
+        assert "switches" not in updater._status(installation, "status")
+        return asked
+    installed = installation.source, installation.environment / "bin/python"
+    with UpdateStore(installation) as store:
+        record = prepare(store, target)
+        candidate = store.work / ("candidate-" + record["request_id"]), store.work / "dependency-check/bin/python"
+        for folder in (candidate[0], store.work / "render"):
+            folder.mkdir()
+        store.save({**record, "candidate_source": str(candidate[0]), "candidate_python": str(candidate[1])})
+        assert asks() == [candidate]
+        quiet(store)
+        assert asks() == [candidate]
+        store.cutover_git()
+        assert asks() == [installed]
+        store.save({**store.load(), "phase": "done", "maintenance": False, "config_committed": True, "health_errors": {}})
+        assert asks() == [installed] and candidate[0].is_dir()
+
+
+def test_only_a_plain_status_of_an_approved_update_that_nobody_runs_asks_the_levels(update, monkeypatch, capsys):
+    """Each level costs a shell. `--full` is also read by programs, in a loop, with an exact set of fields."""
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    install_launcher(installation, interpreter=Path(sys.executable).resolve())
+    monkeypatch.setattr(updater, "__file__", str(installation.bin / "update.py"))
+    for key in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE", "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT"):
+        monkeypatch.delenv(key, raising=False)  # `--progress` refuses inside a bot
+    asked = []
+    monkeypatch.setattr(updater, "_changed_switches", lambda *_args, **_kwargs: asked.append(1) or ["X changed"])
+
+    def asks(*flags):
+        asked.clear()
+        capsys.readouterr()
+        updater.main(["--root", str(installation.data_root), "host", "update", "status", *flags])
+        return len(asked), json.loads(capsys.readouterr().out)
+
+    def saved(**fields):
+        with UpdateStore(installation) as store:
+            store.save({**store.load(), **fields})
+    with UpdateStore(installation) as store:
+        store.prepare_target(target, request_id="00000000-0000-4000-8000-000000000001")
+        (store.work / "render").mkdir()
+    assert asks()[0] == 0  # nobody has approved it, so there is nothing to compare
+    with UpdateStore(installation) as store:
+        store.finalize_prepare(config_fingerprint=SHA, scope={})
+    saved(phase="quiesce")
+    count, answer = asks()
+    assert count == 1 and answer["switches"]["message"].startswith("X changed. ")
+    count, answer = asks("--full", "--json")
+    assert count == 0 and set(answer) == {"update", "read_only"}
+    assert asks("--browser-status")[0] == asks("--progress", "--json")[0] == 0
+    saved(job_dispatch={"state": "pending", "attempt": 1})
+    assert asks()[0] == 0  # its run is about to begin
+    saved(job_dispatch={"state": "finished", "attempt": 1}, job_outcome={"attempt": 1, "at": 1, "result": "unfinished"},
+          stage_error={"stage": "publish", "detail": "fixture job failure"})
+    count, answer = asks()
+    assert count == 1 and "stopped" in answer  # a person decides what is next
+    with monkeypatch.context() as patch:
+        patch.setattr(updater, "job_now", lambda *_args: {"running": {"message": "at work", "can_end": True}})
+        assert asks()[0] == 0
+    saved(phase="done", config_committed=True, health_errors={}, stage_error=None)
+    assert asks()[0] == 1
+
+
 def _installed_door(installation):
     """`claudlobby --json host update ...` through the installed stable launcher and updater."""
     interpreter = Path(sys.executable).resolve()

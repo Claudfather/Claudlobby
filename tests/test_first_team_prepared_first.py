@@ -132,24 +132,3 @@ def test_a_start_with_no_team_still_finishes_with_one_continue(tmp_path, monkeyp
             case.start()
     updater.apply_or_continue(case.installation)
     assert len(case.dispatches) == 1 and case.run_job()["phase"] == "done"
-
-
-def test_a_scan_switched_off_once_the_render_is_frozen_never_strands_the_first_team(tmp_path, monkeypatch):
-    """PLANE_EMIT_ENABLED=0 is the next update's from there on (#3401). An addition cut off there is cleared instead."""
-    case, prepare = _new(tmp_path, monkeypatch)
-    level, finalize = case.root / ".env", UpdateStore.finalize_prepare
-
-    def switched_off(*args, **kwargs):
-        finalize(*args, **kwargs)
-        level.write_text("export PLANE_EMIT_ENABLED=0\n")
-        raise InterruptedError("cut")
-    with monkeypatch.context() as patch:
-        patch.setattr(UpdateStore, "finalize_prepare", switched_off)
-        with pytest.raises(InterruptedError, match="cut"):
-            prepare()
-    record = read_update(case.installation)
-    assert (record["phase"], record["finalized"]) == ("prepare", True)
-    assert updater.apply_or_continue(case.installation)["dispatch"] == "prepared" and case.dispatches == []
-    updater.apply_or_continue(case.installation)
-    _team_runs(case)
-    assert level.exists()

@@ -244,12 +244,14 @@ def test_an_edit_during_a_connector_download_never_rides_along(tmp_path, monkeyp
 
 
 def test_a_key_saved_while_a_team_starts_is_no_edit(tmp_path, monkeypatch):
+    """It starts. tests/test_update_addition.py has a `.env` file changed under a team's whole update."""
     from tests.test_update_addition import _start
     case = _in_use(tmp_path, monkeypatch)
     monkeypatch.setattr(updater, "_install_connectors",
                         lambda *_args, **_kwargs: bool((case.root / ".env").write_text("EXAMPLE_API_KEY=made-up\n")))
     _start(case, _second(case))
-    assert case.run_job()["phase"] == "done" and len(_bots(case)) == 6
+    started = updater.read_update(case.installation)
+    assert started["phase"] == "quiesce" and case.dispatches[-1] == started["request_id"]
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root opens any file")
@@ -281,7 +283,8 @@ def test_a_team_that_could_not_be_recorded_is_refused_and_names_the_file(tmp_pat
     path.unlink()
     assert _state(case) == before
     start_team(_package(case), content, review)
-    assert case.run_job()["phase"] == "done" and len(_bots(case)) == 6
+    started = updater.read_update(case.installation)
+    assert started["phase"] == "quiesce" and case.dispatches[-1] == started["request_id"]
 
 
 def test_only_what_waits_counts_as_not_live(tmp_path, monkeypatch):

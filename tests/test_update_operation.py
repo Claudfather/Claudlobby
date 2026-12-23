@@ -2634,8 +2634,7 @@ def _holding_the_key(case):
             if path.is_file() and not path.is_symlink() and path.name != ".env" and FAKE_KEY.encode() in path.read_bytes()]
 
 
-@pytest.mark.parametrize("changes", [1, 3])
-def test_a_switch_changed_before_approval_is_rendered_again_by_the_same_run(tmp_path, monkeypatch, capsys, changes):
+def test_a_switch_changed_before_approval_is_rendered_again_by_the_same_run(tmp_path, monkeypatch, capsys):
     """However often it changes: the run goes on once its render says what the levels say."""
     from claudlobby import git_update as updater
     case, level = _switched_team(tmp_path, monkeypatch, "SESSION_EXPORT_ENABLED=0")
@@ -2643,23 +2642,23 @@ def test_a_switch_changed_before_approval_is_rendered_again_by_the_same_run(tmp_
 
     def rendered():
         renders.append(updater.read_update(case.installation)["candidate_render"])
-        if len(renders) <= changes:
+        if len(renders) <= 3:
             _env(level, f"SESSION_EXPORT_ENABLED={len(renders) % 2}")
     _after(case, monkeypatch, render=rendered)
     capsys.readouterr()
     record = updater.apply_or_continue(case.installation, target=later)["update"]
     assert (record["phase"], record["finalized"]) == ("quiesce", True) and "stage_error" not in record
-    assert len(renders) == changes + 1 and record["config_fingerprint"] == renders[-1]
-    assert _recorded_switches(case, record)["fleets"]["web-app"]["SESSION_EXPORT_ENABLED"] == str(changes % 2)
+    assert len(renders) == 4 and record["config_fingerprint"] == renders[-1]
+    assert _recorded_switches(case, record)["fleets"]["web-app"]["SESSION_EXPORT_ENABLED"] == "1"
     told = capsys.readouterr().err
-    assert told.count(": rendering again") == changes and FAKE_KEY not in told
+    assert told.count(": rendering again") == 3 and FAKE_KEY not in told
     assert f"update: SESSION_EXPORT_ENABLED for team web-app was 0 and is now 1 in {level}: rendering again" in told
     assert case.run_job()["phase"] == "done" and _said(case) is None
 
 
-@pytest.mark.parametrize("while_", ["quiesce", "quiet", "publish"])
-def test_a_switch_changed_while_the_team_is_stopped_is_left_to_the_next_update(tmp_path, monkeypatch, while_):
-    """The approved contents are published, the team is up again, and status names the switch."""
+def test_a_switch_changed_while_the_team_is_stopped_is_left_to_the_next_update(tmp_path, monkeypatch):
+    """The approved contents are published, the team is up again, and status names the switch. It changes right after
+    the stop, so every later stage runs with it changed; none of them compares it."""
     from claudlobby import git_update as updater
     case, level = _switched_team(tmp_path, monkeypatch, "SESSION_EXPORT_ENABLED=1")
     bot = next(key for key in case.native.states if key.endswith(".engineer.service"))
@@ -2669,9 +2668,9 @@ def test_a_switch_changed_while_the_team_is_stopped_is_left_to_the_next_update(t
     def changed():
         seen.append(case.native.states[bot])
         _env(level, "SESSION_EXPORT_ENABLED=0")
-    _after(case, monkeypatch, **{while_: changed})
+    _after(case, monkeypatch, quiesce=changed)
     done = case.update(later)
-    assert seen and all(state.endswith(" inactive") for state in seen)
+    assert len(seen) == 1 and seen[0].endswith(" inactive")
     assert (done["phase"], done["health_errors"], case.trace.count("render")) == ("done", {}, 1)
     assert case.native.states[bot].endswith(" active")
     assert all(item["restore"] == "done" for item in done["consumers"].values())
@@ -2683,20 +2682,15 @@ def test_a_switch_changed_while_the_team_is_stopped_is_left_to_the_next_update(t
     assert "SESSION_EXPORT_ENABLED=0" in unit.read_text() and _said(case) is None
 
 
-@pytest.mark.parametrize("change", ["a key saved", "a key removed", "a new file", "a switch",
-                                    pytest.param("a file that cannot be opened", marks=pytest.mark.skipif(
-                                        os.geteuid() == 0, reason="root opens any file"))])
-def test_an_env_file_that_changes_between_the_start_and_the_first_stop_is_no_changed_file(tmp_path, monkeypatch, change):
-    """Any other file the update was prepared from is named there, and `apply` closes the update for it
-    (tests/test_update_changed_file.py). `test_an_approved_update_of_the_older_version...` has an older render."""
+def test_an_env_file_that_changes_between_the_start_and_the_first_stop_is_no_changed_file(tmp_path, monkeypatch):
+    """A key saved, a key removed, a new file and a switch. Any other file the update was prepared from is named there,
+    and `apply` closes the update for it (tests/test_update_changed_file.py). Each change alone, and a file that cannot
+    be opened: tests/test_config_staging.py, `test_a_key_or_a_level_file_that_changes_after_the_render_is_no_input`."""
     from claudlobby import git_update as updater
     case, level = _switched_team(tmp_path, monkeypatch, "SESSION_EXPORT_ENABLED=1")
     started = updater.apply_or_continue(case.installation, target=case.add_target())["update"]
-    {"a key saved": lambda: level.write_text(level.read_text() + "ANOTHER_KEY=made-up\n"),
-     "a key removed": lambda: level.write_text("export SESSION_EXPORT_ENABLED=1\n"),
-     "a new file": lambda: _env(case.root / "local/web-app/runtime/bots/engineer/.env"),
-     "a switch": lambda: _env(level, "SESSION_EXPORT_ENABLED=0"),
-     "a file that cannot be opened": lambda: level.chmod(0)}[change]()
+    level.write_text("export SESSION_EXPORT_ENABLED=0\nexport ANOTHER_KEY=made-up\n")
+    _env(case.root / "local/web-app/runtime/bots/engineer/.env")
     noted = []
     _after(case, monkeypatch, check_inputs=lambda: noted.append(updater.read_update(case.installation).get("changed_input")))
     with updater.UpdateStore(case.installation) as store:  # as `continue` looks, and then the job itself
@@ -2705,26 +2699,8 @@ def test_an_env_file_that_changes_between_the_start_and_the_first_stop_is_no_cha
     assert noted == [None] and done.get("changed_input") is None
     assert (done["request_id"], done["phase"], done["health_errors"]) == (started["request_id"], "done", {})
     assert not (case.root / "state/closed-updates").exists()
-    assert _said(case) == {
-        "a switch": f"SESSION_EXPORT_ENABLED for team web-app was 1 and is now 0 in {level}. This configuration keeps "
-                    "what it was approved with. The next update uses the change.",
-        "a file that cannot be opened": f"{_unopened(level)}."}.get(change)
-
-
-def test_status_names_a_changed_switch_and_its_file_and_nothing_else_of_that_file(tmp_path, monkeypatch):
-    case, level = _switched_team(tmp_path, monkeypatch, "TASK_RECHECK_ENABLED=1")
-    from claudlobby import git_update as updater
-    root = _env(case.root / ".env", "PLANE_PRUNE_ENABLED=1", "OTHER_ENABLED=1")
-    _write(level, f"# a note\nexport OTHER_TOKEN='{FAKE_KEY}'\nexport TASK_RECHECK_ENABLED=\n")
-    view = json.dumps(updater._status(case.installation, "status"))
-    assert _said(case) == (f"PLANE_PRUNE_ENABLED for this computer was not set and is now 1 in {root}; TASK_RECHECK_ENABLED "
-                           f"for team web-app was 1 and is no longer 0 or 1 in {level}. This configuration keeps what it "
-                           "was approved with. The next update uses the change.")
-    for hidden in (FAKE_KEY, "EXAMPLE_API_KEY", "OTHER_TOKEN", "OTHER_ENABLED", "a note"):
-        assert hidden not in view
-    root.unlink()
-    level.unlink()
-    assert _said(case).startswith("TASK_RECHECK_ENABLED for team web-app was 1 and no .env file sets it now.")
+    assert _said(case) == (f"SESSION_EXPORT_ENABLED for team web-app was 1 and is now 0 in {level}. This configuration "
+                           "keeps what it was approved with. The next update uses the change.")
 
 
 def test_a_key_changed_at_any_moment_of_an_update_is_no_part_of_it(tmp_path, monkeypatch, capsys):
@@ -2757,32 +2733,24 @@ def test_a_key_changed_at_any_moment_of_an_update_is_no_part_of_it(tmp_path, mon
     assert FAKE_KEY not in told.err + told.out + json.dumps(done)
 
 
-@pytest.mark.parametrize("reason", ["not text", "not text from the start", "older checkout"])
+@pytest.mark.parametrize("reason", ["not text", "not text from the start"])
 def test_switches_that_cannot_be_compared_stop_no_update_and_no_status(tmp_path, monkeypatch, capsys, reason):
-    """The run says why once and goes on with the render it has, and status shows the rest."""
-    from claudlobby import git_update as updater
+    """The run says why once and goes on with the render it has, and status shows the rest. A checkout from before the
+    comparison: tests/test_git_update.py, `test_a_checkout_that_cannot_compare_the_switches_stops_nothing`."""
     case, level = _switched_team(tmp_path, monkeypatch, "SESSION_EXPORT_ENABLED=1")
     why = f"{level} is not text (line 3)"
     if reason == "not text":
         _after(case, monkeypatch, connectors=lambda: level.write_bytes(level.read_bytes() + b"\xff\n"))
-    elif reason == "not text from the start":  # a team's own, which the render's checks read too
+    else:  # a team's own, which the render's checks read too
         level.write_bytes(level.read_bytes() + b"\xff\n")
-    else:  # one from before the comparison: its entry refuses the name, as argparse does
-        why = "update_entry: error: argument stage: invalid choice: 'switches'"
-        monkeypatch.setattr(updater, "_STAGE_IMPORT", (
-            "import argparse, sys\nparser = argparse.ArgumentParser(prog='update_entry')\n"
-            "parser.add_argument('installation'); parser.add_argument('stage', choices=['render', 'prepare'])\n"
-            "parser.parse_args(sys.argv[2:4])\n"))
     capsys.readouterr()
     assert case.update(case.add_target())["phase"] == "done"
+    # Each is the whole line: nothing of what the file holds.
     [told] = [line for line in capsys.readouterr().err.splitlines() if "could not be compared" in line]
-    assert told.startswith("update: the switches in the .env files could not be compared with this render, so the "
-                           f"update goes on with it as it is: {why}")
+    assert told == ("update: the switches in the .env files could not be compared with this render, so the update goes "
+                    f"on with it as it is: {why}")
     assert case.trace.count("render") == 1
-    said = _said(case)
-    assert said.startswith(f"The switches in the .env files could not be compared with this configuration: {why}")
-    if reason != "older checkout":
-        assert told.endswith(why) and said.endswith(why)  # and nothing of what the file holds
+    assert _said(case) == f"The switches in the .env files could not be compared with this configuration: {why}"
 
 
 def _command(case, monkeypatch, capsys, *argv):
@@ -2839,18 +2807,6 @@ def test_a_level_that_cannot_be_opened_stops_an_update_while_every_bot_runs(tmp_
     done = case.run_job()
     assert (done["phase"], done["health_errors"], done["request_id"]) == ("done", {}, record["request_id"])
     assert _said(case) is None
-
-
-@pytest.mark.skipif(os.geteuid() == 0, reason="root opens any file")
-def test_a_level_that_opens_again_before_the_second_render_lets_the_update_go_on(tmp_path, monkeypatch, capsys):
-    case, level = _switched_team(tmp_path, monkeypatch, "SESSION_EXPORT_ENABLED=1")
-    _after(case, monkeypatch, connectors=lambda: level.chmod(0), retire_render=lambda: level.chmod(0o600))
-    later, _ = _recorded_source(case, tmp_path)
-    code, told = _command(case, monkeypatch, capsys, "apply", later)
-    assert (code, case.trace.count("render"), told) == (
-        0, 2, "update: a .env file cannot be opened: rendering again\n")
-    done = case.run_job()
-    assert (done["phase"], done["health_errors"]) == ("done", {}) and _said(case) is None
 
 
 def _starts_as_a_computer_does(case, monkeypatch, level):
@@ -2967,68 +2923,6 @@ def test_a_stopped_bot_is_no_failure_of_an_unopened_level_and_stays_down(tmp_pat
     assert read_stop(folder) is not None and not (case.directory / gone).exists()
 
 
-def test_status_asks_the_candidate_s_checkout_only_until_the_update_moves_the_installed_one(tmp_path, monkeypatch):
-    """A folder that a clean-up left behind, in part, never answers for a finished update."""
-    from claudlobby import git_update as updater
-    case, _level = _switched_team(tmp_path, monkeypatch)
-    asked = []
-    monkeypatch.setattr(updater, "_changed_switches",
-                        lambda *_args, source, python, timeout=None: asked.append((source, python)) or [])
-    record = updater.apply_or_continue(case.installation, target=case.add_target())["update"]
-    asked.clear()  # the run's own comparison
-    candidate = Path(record["candidate_source"]), Path(record["candidate_python"])
-    installed = case.installation.source, case.installation.environment / "bin/python"
-    with updater.UpdateStore(case.installation) as store:
-        store.save({**store.load(), "stage_error": {"stage": "quiesce", "detail": "the run was cut"}})
-    assert _said(case) is None and asked.pop() == candidate and record["git_complete"] is False
-    done = case.run_job()
-    assert done["phase"] == "done" and done["git_complete"] is True
-    candidate[0].mkdir(parents=True, exist_ok=True)
-    assert _said(case) is None and asked == [installed]
-
-
-def test_only_a_plain_status_of_an_approved_update_that_nobody_runs_asks_the_levels(tmp_path, monkeypatch):
-    """Each level costs a shell. `--full` is also read by programs, in a loop, with an exact set of fields."""
-    from claudlobby import git_update as updater
-    from tests.no_team_start import Case
-    case = Case(tmp_path, monkeypatch, home=tmp_path / "account")
-    asked = []
-    monkeypatch.setattr(updater, "_changed_switches", lambda *_args, **_kwargs: asked.append(1) or ["X changed"])
-    monkeypatch.setattr(updater, "_switch_moved", lambda *_args, **_kwargs: False)
-    case.start()
-
-    def asks(*flags):
-        asked.clear()
-        _code, answer = _as_the_script_runs(case, monkeypatch, "status", *flags)
-        return len(asked), answer
-    count, answer = asks()
-    assert count == 1 and answer["switches"]["message"].startswith("X changed. ")
-    count, answer = asks("--full", "--json")
-    assert count == 0 and set(answer) == {"update", "read_only"}
-    assert asks("--browser-status")[0] == asks("--progress", "--json")[0] == 0
-    later, _ = _recorded_source(case, tmp_path)
-    # Refused before its approval: there is nothing approved to compare.
-    with monkeypatch.context() as patch:
-        patch.setattr(operation, "prepare_operation", lambda *_args, **_kwargs: (_ for _ in ()).throw(UpdateError("no")))
-        with pytest.raises(UpdateError):
-            _as_the_script_runs(case, monkeypatch, "apply", later)
-    assert asks()[0] == 0
-    _as_the_script_runs(case, monkeypatch, "continue")
-    assert asks()[0] == 0  # dispatched: its run is about to begin
-    failed = _fail_once(monkeypatch, "commit")
-    with pytest.raises(RuntimeError, match="fixture job failure"):
-        case.run_job()
-    with updater.UpdateStore(case.installation) as store:
-        store.save({**store.load(), "stage_error": {"stage": "publish", "detail": "fixture job failure"}})
-    count, answer = asks()
-    assert failed and "stopped" in answer and count == 1  # a person decides what is next
-    with monkeypatch.context() as patch:
-        patch.setattr(updater, "job_now", lambda *_args: {"running": {"message": "at work", "can_end": True}})
-        assert asks()[0] == 0
-    _as_the_script_runs(case, monkeypatch, "continue")
-    assert case.run_job()["phase"] == "done" and asks()[0] == 1
-
-
 def _as_the_older_version(patch, *levels):
     """Render as the version before this one did: each `.env` level an input, and no switches recorded."""
     from claudlobby import git_update as updater
@@ -3044,41 +2938,40 @@ def _as_the_older_version(patch, *levels):
     patch.setattr(updater, "_switch_moved", lambda *_args, **_kwargs: False)
 
 
-@pytest.mark.parametrize("stopped", ["finalized", "prepared", "dispatched", "quiesce", "publish"])
-def test_an_approved_update_of_the_older_version_goes_on_past_a_changed_env_file(tmp_path, monkeypatch, stopped):
-    """Its plan lists the `.env` files; nothing after its approval refuses because of them."""
+def test_an_approved_update_of_the_older_version_goes_on_past_a_changed_env_file(tmp_path, monkeypatch):
+    """Its plan lists the `.env` files; nothing after its approval refuses because of them. They change right after it,
+    when the run is cut off: both places that look at the inputs from there on, the prepare stage of `continue` and the
+    stop, see them changed. They change again while the team is stopped, and once more before it starts."""
     from claudlobby import git_update as updater
+    from claudlobby.config_plan import RenderedConfiguration, path_state
     case, level = _switched_team(tmp_path, monkeypatch, "SESSION_EXPORT_ENABLED=1")
     root, later = case.root / ".env", case.add_target()
-    finalize = updater.UpdateStore.finalize_prepare
+    finalize, check, looked = updater.UpdateStore.finalize_prepare, RenderedConfiguration.check_inputs, []
 
     def cut(*args, **kwargs):
         finalize(*args, **kwargs)
         raise InterruptedError("cut")
     with monkeypatch.context() as patch:
         _as_the_older_version(patch, level, root)
-        if stopped == "finalized":
-            patch.setattr(updater.UpdateStore, "finalize_prepare", cut)
-        elif stopped == "prepared":
-            patch.setattr(updater, "_dispatch_locked", lambda *_args: (_ for _ in ()).throw(InterruptedError("cut")))
-        if stopped in ("finalized", "prepared"):
-            with pytest.raises(InterruptedError, match="cut"):
-                updater.apply_or_continue(case.installation, target=later)
-        else:
+        patch.setattr(updater.UpdateStore, "finalize_prepare", cut)
+        with pytest.raises(InterruptedError, match="cut"):
             updater.apply_or_continue(case.installation, target=later)
     record = updater.read_update(case.installation)
-    assert record["finalized"] and record["phase"] == ("prepare" if stopped == "finalized" else "quiesce")
+    assert (record["phase"], record["finalized"]) == ("prepare", True)
 
-    def change():
-        _env(level, "SESSION_EXPORT_ENABLED=0")
-        _env(root)
-    if stopped in ("quiesce", "publish"):
-        _after(case, monkeypatch, **{stopped: change})
-    else:
-        change()
-    if stopped in ("finalized", "prepared"):
+    def looks(rendered):
+        looked.append((case.trace[-1], [key for key, was in rendered.inputs.items()
+                                        if path_state(Path(key), source=was["follow_links"]) != was["state"]]))
+        return check(rendered)
+    _env(level, "SESSION_EXPORT_ENABLED=0")
+    _env(root)
+    _after(case, monkeypatch, quiesce=level.unlink, publish=lambda: _env(level, "SESSION_EXPORT_ENABLED=0"))
+    with monkeypatch.context() as patch:
+        patch.setattr(RenderedConfiguration, "check_inputs", looks)
         assert updater.apply_or_continue(case.installation)["job"] == {"dispatch": "started"}
-    done = case.run_job()
+        done = case.run_job()
+    assert {stage for stage, _ in looked} == {"prepare", "quiesce"}
+    assert all(sorted(changed) == sorted(map(str, (level, root))) for _, changed in looked)
     assert (done["phase"], done["health_errors"]) == ("done", {})
     assert (done["request_id"], done["config_fingerprint"]) == (record["request_id"], record["config_fingerprint"])
     assert _said(case) is None  # it recorded no switches to compare

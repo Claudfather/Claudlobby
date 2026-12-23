@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
@@ -1820,7 +1821,8 @@ def test_each_scope_is_resolved_once_for_all_that_renders_from_it(staging_case, 
 
 
 def test_a_key_or_a_level_file_that_changes_after_the_render_is_no_input(staging_case):
-    """Nor to the check of an updater from before the switches were recorded, which compares every input."""
+    """Nor to the check of an updater from before the switches were recorded, which compares every input. One whole
+    update has them change before its first stop: tests/test_update_operation.py, `test_an_env_file_that_changes...`."""
     case = staging_case
     level = _env(case.root / ".env", "PLANE_EMIT_DISABLED=1")
     bot = case.paths.bot_runtime("primary-worker")
@@ -1832,8 +1834,12 @@ def test_a_key_or_a_level_file_that_changes_after_the_render_is_no_input(staging
         for path, recorded in plan.inputs.items():  # the older check_inputs, as it was
             assert path_state(Path(path), source=recorded["follow_links"]) == recorded["state"], path
 
-    _write(level, "export PLANE_EMIT_DISABLED=1\nexport EXAMPLE_API_KEY=another-made-up-key\n")
-    check()
+    for text in ("export PLANE_EMIT_DISABLED=1\nexport EXAMPLE_API_KEY=another-made-up-key\n",  # a key replaced
+                 f"export PLANE_EMIT_DISABLED=1\nexport EXAMPLE_API_KEY={FAKE_KEY}\nexport ANOTHER_KEY=made-up\n",  # saved
+                 "export PLANE_EMIT_DISABLED=1\n",  # removed
+                 "export PLANE_EMIT_DISABLED=0\n"):  # a switch
+        _write(level, text)
+        check()
     for path in (Path.home() / ".env", bot / ".env"):  # levels that were not there
         _env(path)
         check()
@@ -1885,6 +1891,37 @@ def test_a_changed_switch_is_named_with_its_scope_and_file_and_nothing_else_of_i
                          (None, "PLANE_PRUNE_ENABLED", "1", None, None),
                          ("secondary", "SESSION_EXPORT_ENABLED", "1", "0", str(own)),
                          ("secondary", "TASK_RECHECK_ENABLED", "0", None, str(own))]
+
+
+def test_status_names_a_changed_switch_and_its_file_and_nothing_else_of_that_file(staging_case, monkeypatch):
+    """The words a person reads, around the comparison itself. A whole update has them in
+    tests/test_update_operation.py, `test_a_switch_changed_while_the_team_is_stopped...`."""
+    from claudlobby import git_update as updater
+    case = staging_case
+    team = _fleet(case.root, case.root / "local/secondary", "secondary", case.package)
+    root, level = _env(case.root / ".env"), _env(team.fleet_dir / ".env", "TASK_RECHECK_ENABLED=1")
+    plan = _render(case, team)
+
+    def answers(command, **_options):  # what the checkout that rendered it prints
+        return subprocess.CompletedProcess(command, 0, json.dumps(config_staging.changed_switches(plan, case.package)), "")
+    monkeypatch.setattr(updater, "_application_environment", lambda *_args: {})
+    monkeypatch.setattr(updater.subprocess, "run", answers)
+
+    def said():
+        record = {"phase": "done", "git_complete": True, "config_fingerprint": plan.fingerprint}
+        view = updater._switches_now(case.package.installation, record, {})
+        for hidden in (FAKE_KEY, "EXAMPLE_API_KEY", "OTHER_TOKEN", "OTHER_ENABLED", "a note"):
+            assert hidden not in json.dumps(view)
+        return view.get("switches", {}).get("message")
+    assert said() is None
+    _env(root, "PLANE_PRUNE_ENABLED=1", "OTHER_ENABLED=1")
+    _write(level, f"# a note\nexport OTHER_TOKEN='{FAKE_KEY}'\nexport TASK_RECHECK_ENABLED=\n")
+    assert said() == (f"PLANE_PRUNE_ENABLED for this computer was not set and is now 1 in {root}; TASK_RECHECK_ENABLED "
+                      f"for team secondary was 1 and is no longer 0 or 1 in {level}. This configuration keeps what it "
+                      "was approved with. The next update uses the change.")
+    root.unlink()
+    level.unlink()
+    assert said().startswith("TASK_RECHECK_ENABLED for team secondary was 1 and no .env file sets it now.")
 
 
 def test_the_computers_switches_are_compared_through_the_team_they_were_rendered_through(staging_case):
