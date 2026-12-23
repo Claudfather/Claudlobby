@@ -33,7 +33,11 @@ class PlanError(ValueError):
 
 
 class ConfigInputChanged(PlanError):
-    """An observed input or publication destination differs from its frozen state."""
+    """An observed input or publication destination differs from its frozen state; ``path`` names it."""
+
+    def __init__(self, message, path=None):
+        super().__init__(message)
+        self.path = path
 
 
 def _json(value) -> bytes:
@@ -201,10 +205,10 @@ class _FrozenConfiguration:
         """
         for path, recorded in self.inputs.items():
             if path_state(Path(path), source=recorded["follow_links"]) != recorded["state"]:
-                raise ConfigInputChanged(f"configuration input changed: {path}; create a new plan")
+                raise ConfigInputChanged(f"configuration input changed: {path}; create a new plan", path)
         for change in self.changes:
             if path_state(Path(change.target)) != change.before:
-                raise ConfigInputChanged(f"generated destination changed: {change.target}; create a new plan")
+                raise ConfigInputChanged(f"generated destination changed: {change.target}; create a new plan", change.target)
 
 
 @dataclass(frozen=True)

@@ -427,6 +427,8 @@ class Case:
             return {**authorized, "interpreter": str(self.python)}
         if stage == "retire-render" and record["phase"] == "prepare":
             update_entry._retire_unconsented_render(store)
+        elif stage == "retire-render" and record["phase"] == "quiesce":
+            update_entry._retire_closed_update(store)
         elif stage == "retire-render":
             update_entry._retire_completed_render(store)
         elif stage == "render":
@@ -449,6 +451,8 @@ class Case:
                 record["request_id"],
                 initialize=record.get("initialization_scope") is not None,
             )
+        elif stage == "check-inputs":
+            update_operation.note_changed_input(store, self.native)
         elif stage == "quiesce":
             update_operation.quiesce_operation(store, self.native)
         elif stage == "quiet":
