@@ -511,23 +511,199 @@ def test_a_finish_card_without_its_yes_sends_nothing(started, answer, refusal):
     assert computer.team() == {"state": "goal_unsent", "request_id": request_id}
 
 
-def test_the_finish_is_refused_where_there_is_nothing_to_send(started, monkeypatch):
-    """A start in flight (busy), and a start whose record a later update replaced. With no team the intent
-    with no goal is a start (see the tests of a start with no goal)."""
-    from claudlobby import git_update
+def test_the_finish_is_refused_while_the_start_is_in_flight(started):
+    """With no team the intent with no goal is a start (see the tests of a start with no goal)."""
     computer = started
-    result = _run(computer, {"goal": GOAL})
-    _refused(computer, {}, "busy")  # launching: the addition is in flight
+    _run(computer, {"goal": GOAL})
+    _refused(computer, {}, "busy")
     assert computer.card.sent == []
-    computer.case.run_job()
-    # The finish is bound to the start's own record, so once a later one replaced it the goal cannot be sent.
+
+
+# A finish the person asks for also runs under a later update than the start's own.
+def _payload(computer):
+    with sqlite3.connect(computer.access.path) as conn:
+        return json.loads(conn.execute("SELECT payload FROM team_starts").fetchone()[0])
+
+
+def _written(computer, **changes):
+    """Another update's record, written as ``_replace_record`` writes it."""
+    path = computer.case.installation.data_root / "state" / "update.json"
+    record = {**read_update(computer.case.installation), **changes}
+    path.write_bytes(json.dumps(record, sort_keys=True, separators=(",", ":")).encode())
+    return read_update(computer.case.installation)
+
+
+def _refused_mission(computer, monkeypatch):
+    """A real mission change the updater refuses: the team file changes just before it reads it again."""
+    from claudlobby import mission_edit, mission_texts
+    package = computer.case.package(read_update(computer.case.installation)["target"])
+    source = computer.root / "local/web-app/fleet.yaml"
+    declared, keep = source.read_bytes(), mission_texts.keep
+
+    def then_edited(*args, **kwargs):
+        keep(*args, **kwargs)
+        source.write_bytes(declared + b"# a later edit\n")
+    preview = mission_edit.preview_mission(package, "web-app", "Another mission", target="team")
+    with monkeypatch.context() as patch:
+        patch.setattr(mission_texts, "keep", then_edited)
+        with pytest.raises(ValueError):
+            mission_edit.recompose_mission(package, "web-app", "Another mission", preview["request_id"],
+                                           preview["review"], target="team")
+    source.write_bytes(declared)
     record = read_update(computer.case.installation)
-    later = {**{key: value for key, value in record.items() if key != "addition_scope"},
-             "request_id": "00000000-0000-4000-8000-00000000000a"}
-    monkeypatch.setattr(git_update, "read_update", lambda installation: later)
-    assert computer.team() == {"state": "goal_unsent", "request_id": result["request_id"]}
+    assert record["request_id"] == preview["request_id"] and record["mission_refused"]
+    return record
+
+
+@pytest.mark.parametrize("later", ["update", "refused mission"])
+def test_a_goal_is_sent_once_after_a_later_update(started, monkeypatch, later):
+    """The message id and the lock are the start's own, never the later update's. The team file is not
+    read for the goal again: it may have been made under words this version no longer writes."""
+    from claudlobby.commands.host_owner_setup import _finish_path, goal_request_id
+    computer = started
+    request_id = _goal_unsent(computer)
+    record = _replace_record(computer) if later == "update" else _refused_mission(computer, monkeypatch)
+    assert record["request_id"] != request_id
+    monkeypatch.setattr(team_start.StartCard, "check_frozen", lambda *_: pytest.fail("read the team file"))
+    channel = Channel()
+    assert _run(computer, {}, channel) == {"state": "team_running", "request_id": request_id}
+    assert channel.scopes == [{"request_id": request_id, "fleet": "web-app", "goal": GOAL, "alias": ALIAS}]
+    assert computer.card.sent == [(ALIAS, goal_request_id(request_id), GOAL)]
+    assert _finish_path(computer.root, request_id, "lock").exists()
+    assert not _finish_path(computer.root, record["request_id"], "lock").exists()
+    assert computer.team() == {"state": "running", "request_id": request_id, "goal": {"state": "sent"}}
+    _refused(computer, {}, "team_exists")
+    _sent_once(computer)
+
+
+def test_a_start_with_no_goal_is_finished_after_a_later_update_and_sends_nothing(started):
+    computer = started
+    request_id = _run(computer, {})["request_id"]
+    computer.case.run_job()
+    _replace_record(computer)
+    assert computer.team() == {"state": "unfinished", "request_id": request_id}
+    assert _run(computer, {}) == {"state": "team_running", "request_id": request_id}
+    assert computer.card.sent == [] and computer.card.registered == [ALIAS]
+    assert computer.team() == {"state": "running", "request_id": request_id, "goal": {"state": "none"}}
+
+
+def test_a_goal_sent_by_a_finish_that_then_stopped_is_not_sent_again_after_an_update(started, monkeypatch):
+    """The send happened and its record did not: the next finish finds the receipt, under any update."""
+    computer = started
+    request_id = _goal_unsent(computer)
+    keep = guide._keep
+
+    def stops(store, card, value, **kwargs):
+        if (value.get("goal") or {}).get("state") == "sent":
+            raise KeyboardInterrupt
+        return keep(store, card, value, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(guide, "_keep", stops)
+        with pytest.raises(KeyboardInterrupt):
+            _run(computer, {})
+    _sent_once(computer)
+    assert computer.team() == {"state": "goal_unsent", "request_id": request_id}
+    _replace_record(computer)
+    assert _run(computer, {}) == {"state": "team_running", "request_id": request_id}
+    _sent_once(computer)
+    assert computer.team()["goal"] == {"state": "sent"}
+
+
+def test_a_goal_whose_outcome_is_unknown_is_never_sent_again(started, monkeypatch):
+    computer = started
+    _goal_unsent(computer)
+    send = computer.card.send
+
+    def uncertain(*args):
+        send(*args)
+        monkeypatch.setattr(computer.card, "receipt", lambda *_: (_ for _ in ()).throw(OSError("synthetic")))
+    monkeypatch.setattr(computer.card, "send", uncertain)
+    _run(computer, {})
+    assert computer.team()["goal"]["state"] == "unknown"
+    _replace_record(computer)
+    _refused(computer, {}, "team_exists")
+    _sent_once(computer)
+
+
+@pytest.mark.parametrize("already", [False, True])
+def test_an_update_just_before_the_send_keeps_the_goal_waiting(started, monkeypatch, already):
+    """``already``: the finish itself runs under a later update. Nothing is sent, and the next run sends it."""
+    computer = started
+    request_id = _goal_unsent(computer)
+    if already:
+        _replace_record(computer)
+    send = computer.card.send
+
+    def updated(*args):
+        _written(computer, request_id="00000000-0000-4000-8000-00000000000b", addition_scope=None)
+        send(*args)
+    with monkeypatch.context() as patch:
+        patch.setattr(computer.card, "send", updated)
+        with pytest.raises(StdioRefused, match="^goal_unsendable$"):
+            _run(computer, {})
+    assert computer.card.sent == [] and computer.team() == {"state": "goal_unsent", "request_id": request_id}
+    assert _run(computer, {}) == {"state": "team_running", "request_id": request_id}
+    _sent_once(computer)
+
+
+@pytest.mark.parametrize("when", ["before the card", "while it is open"])
+@pytest.mark.parametrize("changed", ["binding_snapshot", "owner_revision"])
+def test_a_changed_owner_or_link_refuses_and_saves_nothing(started, changed, when):
+    """No finish can take that start up again, so a project change no longer waits for it."""
+    from tests.test_team_start import _edit_row
+    computer = started
+    request_id = _goal_unsent(computer)
+    state = computer.team()
+    assert team_start.finish_waits(computer.access, state)
+    value = _payload(computer)[changed]
+
+    def change():
+        _edit_row(computer, request_id, **{changed: value + 1 if changed == "owner_revision" else "other"})
+    if when == "before the card":
+        change()
+        _refused(computer, {}, "goal_unsendable")
+    else:
+        with pytest.raises(StdioRefused, match="^goal_unsendable$"):
+            _run(computer, {}, Channel(during=change))
+    assert "messages" not in _payload(computer)
+    assert computer.card.sent == [] and computer.card.registered == []
+    assert computer.team() == state and not team_start.finish_waits(computer.access, state)
+
+
+@pytest.mark.parametrize("wrong", ["unfinished", "unhealthy", "another revision", "another team file"])
+def test_a_later_update_that_does_not_stand_refuses_and_keeps_the_goal_waiting(started, monkeypatch, wrong):
+    computer = started
+    request_id = _goal_unsent(computer)
+    _replace_record(computer)
+    if wrong == "unfinished":
+        _written(computer, phase="quiesce")
+    elif wrong == "unhealthy":
+        _written(computer, health_errors={"lead": "synthetic"})
+    elif wrong == "another revision":
+        _written(computer, target="f" * 40)
+    else:
+        from claudlobby import active_config
+        read = active_config.read_current_config
+
+        def moved(root, **kwargs):
+            snapshot = read(root, **kwargs)
+            return {**snapshot, "fleets": {name: {**team, "manifest": team["manifest"] + ".other"}
+                                           for name, team in snapshot["fleets"].items()}}
+        monkeypatch.setattr(active_config, "read_current_config", moved)
     _refused(computer, {}, "goal_unsendable")
-    assert computer.card.sent == []
+    assert computer.card.sent == [] and "messages" not in _payload(computer)
+    assert computer.team() == {"state": "goal_unsent", "request_id": request_id}
+
+
+def test_the_computers_own_finish_never_runs_under_a_later_update(started):
+    from claudlobby.command_result import CommandFailure
+    computer = started
+    _goal_unsent(computer)
+    ids = _last_ids(computer)
+    _replace_record(computer)
+    with pytest.raises(CommandFailure):
+        computer.finish(ids, unattended=True)
+    assert computer.card.sent == [] and computer.card.registered == []
 
 
 def test_a_finish_that_finds_another_finish_running_refuses_busy(started):
@@ -554,6 +730,9 @@ def test_a_record_replaced_while_the_finish_card_was_open_sends_nothing(started)
         _run(computer, {}, Channel(during=lambda: _replace_record(computer)))
     assert computer.card.sent == [] and computer.card.registered == []
     assert computer.team() == {"state": "goal_unsent", "request_id": request_id}
+    # The next run finds that update done, and sends the goal.
+    assert _run(computer, {}) == {"state": "team_running", "request_id": request_id}
+    _sent_once(computer)
 
 
 def test_a_finish_carried_on_from_another_finisher_records_who_finished_it(started):

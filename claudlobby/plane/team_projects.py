@@ -88,20 +88,20 @@ def _shown(origin):
 
 def _waiting(access, installation):
     """``busy`` while an update is pending or ended unhealthy, or a team start is planning or launching;
-    then ``goal_unsent`` while a team on this computer runs without its goal (any later update would
-    make that goal unsendable)."""
+    then ``goal_unsent`` while a team on this computer waits for its start's finish (``finish_waits``),
+    which a team run with no goal gives it. The start comes first; the change is asked again after it."""
     from ..git_update import UpdateError, read_update
-    from .team_start import team_state
+    from .team_start import finish_waits, team_state
     try:
         record = read_update(installation)
     except UpdateError:
         raise AccessDenied("busy") from None
     if record is not None and (record["phase"] != "done" or record.get("health_errors")):
         raise AccessDenied("busy")
-    state = team_state(access, installation)["state"]
-    if state in ("planning", "launching"):
+    state = team_state(access, installation)
+    if state["state"] in ("planning", "launching"):
         raise AccessDenied("busy")
-    if state in ("goal_unsent", "unfinished"):
+    if finish_waits(access, state):
         raise AccessDenied("goal_unsent")
 
 
@@ -389,8 +389,8 @@ class ProjectChange:
         sent and no start is unfinished; an Add's or a New's copies are as they were read (``_unmoved``); a Remove's project has no
         open work (read here, the one read of it after the yes). Work admitted after this is carried
         through the restart by the update's own handoff, as for any update."""
-        from .team_start import team_state
-        if team_state(self.access, self.package.installation)["state"] in ("goal_unsent", "unfinished"):
+        from .team_start import finish_waits, team_state
+        if finish_waits(self.access, team_state(self.access, self.package.installation)):
             raise AccessDenied("goal_unsent")
         if INTENTS[self.intent] == "add":
             self._unmoved()

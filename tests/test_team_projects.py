@@ -282,6 +282,7 @@ class Plan:
         monkeypatch.setattr(git_update, "read_update", lambda installation: {"phase": "quiesce"} if "busy" in self.refuse else None)
         monkeypatch.setattr(team_start, "team_state", lambda access, installation: {
             "state": "goal_unsent" if "goal_unsent" in self.refuse else "running"})
+        monkeypatch.setattr(team_start, "finish_waits", lambda access, state: state["state"] == "goal_unsent")
 
         def preview(package, fleet, op, name, *, origin=None):
             self.calls.append(("preview", op, name, origin))

@@ -472,6 +472,16 @@ def named_start(access, values):
     return None if row is None else StartCard(access, plan_id, request_id, json.loads(row["payload"]))
 
 
+def finish_waits(access, state):
+    """Whether ``state`` (``team_state``'s) is a start that still waits for its finish: not one whose owner
+    or workspace link changed since its card, which no finish can take up again."""
+    if state["state"] not in ("goal_unsent", "unfinished"):
+        return False
+    card = recorded_start(access, state["request_id"])
+    with access._connection() as conn:
+        return card is None or card.stands(conn) is None
+
+
 def goalless_start(access, fleet):
     """The newest start of team ``fleet`` that was not cleared, if it carried no goal: its request id,
     its finish's record (``messages``: the person, the team's and the lead's ids) and its lead's

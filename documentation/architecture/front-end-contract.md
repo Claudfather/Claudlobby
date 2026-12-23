@@ -234,7 +234,10 @@ and sends the goal, if there is one, by itself. `running` only says that this is
 what became of the goal, `team.start.live` whether any bot is up, and the message `context` whether a person can
 write. `goal_unsent`, or `unfinished` when there was no goal, means that the bots were started and nobody is
 finishing the start. Offer one more team run then, **with no `goal`**: its card sends the goal the computer kept, and
-a goal in that run is refused as `team_exists`. Only `failed` is an ending, and no run from the website goes on from
+a goal in that run is refused as `team_exists`. That works after later updates too. `goal_unsendable` means that
+nothing was sent and the goal still waits: offer the run again when no update is running. When it keeps coming back,
+the computer's owner or link changed since the start, and the goal can only be written as a message. After a start
+with no goal is finished late, invite the person to write first: the lead no longer opens the conversation. Only `failed` is an ending, and no run from the website goes on from
 it: `host update continue` on the computer can. `planning` and `planned` come before the yes.
 `team.projects_change.state` goes from `changing` to `done`, `failed` or `refused`. An approval in `requests` holds
 no reason, scope or review: those are only on the card of an answer run.
