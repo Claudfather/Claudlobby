@@ -22,6 +22,13 @@ from types import SimpleNamespace
 import pytest
 
 from tests.conftest import constructed_env
+from tests.test_credential_echo_guard import (
+    LONGER,
+    REFUSAL,
+    SHORT_AND_LONG,
+    _beside_a_quick_decider,
+    _file_size_limit_zero,
+)
 
 REPO = Path(__file__).resolve().parent.parent
 GUARD = REPO / "claudlobby/_runtime_scripts" / "heavy-slot-guard.sh"
@@ -59,7 +66,8 @@ def se(tmp_path):
     (tmp_path / "release").touch()
 
 
-def _hook(se, command: str, tool: str = "Bash", env: dict | None = None, **extra):
+def _hook(se, command: str, tool: str = "Bash", env: dict | None = None, guard: Path = GUARD,
+          before=None, **extra):
     # The keys of a live PreToolUse payload (claude 2.1.281, captured on #1686),
     # identifiers faked.
     payload = {
@@ -74,12 +82,13 @@ def _hook(se, command: str, tool: str = "Bash", env: dict | None = None, **extra
         "prompt_id": "p",
     }
     p = subprocess.run(
-        [BASH, str(GUARD)],
+        [BASH, str(guard)],
         input=json.dumps(payload),
         env=env or se.env,
         capture_output=True,
         text=True,
         timeout=60,
+        preexec_fn=before,
     )
     return p.returncode, p.stdout, p.stderr
 
@@ -160,6 +169,24 @@ def test_a_taken_slot_refuses_the_call_before_anything_runs(se):
     assert len(refused) == 1 and refused[0]["data"]["where"] == "hook"
     (se.tmp / "release").touch()
     holder.wait(15)
+
+
+@SHORT_AND_LONG
+def test_a_refusal_is_printed_for_a_short_and_a_long_command(se, more, rules):
+    holder = _hold(se)
+    # The events file is the tests' own: on a host the hook records on the plane.
+    env = {k: v for k, v in se.env.items() if k != "HEAVY_SLOT_EVENTS_FILE"} | rules
+    rc, out, err = _hook(se, "cd app && npm ci" + more, env=env, before=_file_size_limit_zero)
+    (se.tmp / "release").touch()
+    holder.wait(15)
+    assert rc == 0 and out, (rc, out, err)
+    assert json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_an_answer_counts_when_its_input_was_not_read_to_the_end(se):
+    lone = _beside_a_quick_decider(se.tmp, GUARD, "heavy-slot.py", REFUSAL)
+    rc, out, err = _hook(se, "npm ci" + LONGER, guard=lone)
+    assert (rc, out) == (0, REFUSAL + "\n"), err
 
 
 def test_the_off_file_lets_everything_through(se):

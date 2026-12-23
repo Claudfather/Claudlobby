@@ -84,6 +84,11 @@ _deny() { # <reason> — print the refusal; the caller then records it and exits
         '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
 }
 
+_feed() { # <text> <command...> — the command reads the text through a pipe; its own status counts
+    printf '%s\n' "$1" | "${@:2}"
+    return "${PIPESTATUS[1]}"
+}
+
 # --- the vault must exist for this hook to have a subject -------------------
 [ -n "${CLAUDRON_VAULT_PATH:-}" ] || _allow
 
@@ -93,15 +98,15 @@ PY_BIN="$(command -v python3 || true)"
 DECIDER="$LIB_DIR/vault-git-decide.py"
 [ -r "$DECIDER" ] || _bail "vault-git-decide.py missing"
 
-tool="$(jq -r '.tool_name // empty' <<<"$payload" 2>/dev/null)" || _bail "unparseable hook payload"
+tool="$(_feed "$payload" jq -r '.tool_name // empty' 2>/dev/null)" || _bail "unparseable hook payload"
 case "$tool" in
 Bash) ;;
 *) _allow ;;
 esac
 
-cmd="$(jq -r '.tool_input.command // empty' <<<"$payload" 2>/dev/null)" || _bail "unparseable hook payload"
+cmd="$(_feed "$payload" jq -r '.tool_input.command // empty' 2>/dev/null)" || _bail "unparseable hook payload"
 [ -n "$cmd" ] || _allow
-cwd="$(jq -r '.cwd // empty' <<<"$payload" 2>/dev/null)" || _bail "unparseable hook payload"
+cwd="$(_feed "$payload" jq -r '.cwd // empty' 2>/dev/null)" || _bail "unparseable hook payload"
 
 verdict="$("$PY_BIN" "$DECIDER" --vault "$CLAUDRON_VAULT_PATH" --cwd "$cwd" --command "$cmd" 2>/dev/null)" \
     || _bail "decider failed"

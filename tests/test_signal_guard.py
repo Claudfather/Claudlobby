@@ -28,7 +28,17 @@ import yaml
 
 from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
 from tests.conftest import constructed_env, read_fleet_events
-from tests.test_credential_echo_guard import _decision, _env_with_no_temp_folder
+from tests.test_credential_echo_guard import (
+    LONG,
+    LONGER,
+    QUOTED,
+    SHORT_AND_LONG,
+    _beside_a_quick_decider,
+    _decision,
+    _env_with_a_failing,
+    _env_with_no_temp_folder,
+    _file_size_limit_zero,
+)
 from tests.test_plane_events_door import _serving
 
 REPO = Path(__file__).resolve().parent.parent
@@ -53,6 +63,7 @@ def _run(
     tool: str = "Bash",
     guard: Path = GUARD,
     raw: str | None = None,
+    before=None,
 ) -> subprocess.CompletedProcess:
     # The keys of a live PreToolUse payload (as in test_credential_echo_guard), identifiers faked.
     payload = {
@@ -73,6 +84,7 @@ def _run(
         text=True,
         env=env or constructed_env(),
         timeout=60,
+        preexec_fn=before,
     )
 
 
@@ -352,6 +364,37 @@ def test_a_refusal_is_printed_when_no_temp_folder_can_be_made(tmp_path):
     p = _run("pkill -f watcher", env=_env_with_no_temp_folder(tmp_path))
     assert p.returncode == 0, (p.returncode, p.stderr)
     assert _decision(p) is not None and _decision(p)[0] == "deny", p.stdout
+
+
+@SHORT_AND_LONG
+def test_a_refusal_is_printed_for_a_short_and_a_long_command(more, rules):
+    p = _run("pkill -f watcher" + more, env=constructed_env(**rules), before=_file_size_limit_zero)
+    assert p.returncode == 0, (p.returncode, p.stderr)
+    assert _decision(p) is not None and _decision(p)[0] == "deny", p.stdout
+
+
+def test_an_answer_counts_when_its_input_was_not_read_to_the_end(tmp_path):
+    lone = _beside_a_quick_decider(tmp_path, GUARD, "signal-decide.py", "deny\tname\twhy")
+    p = _run("pkill -f watcher" + LONGER, guard=lone)
+    assert p.returncode == 0 and _decision(p) == ("deny", "why"), (p.returncode, p.stdout, p.stderr)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["pkill -f watcher" + QUOTED, "pk'ill' -f watcher" + LONG, "pk\\\nill -f watcher" + LONG],
+    ids=["full-of-quotes", "split-name", "split-by-a-line-end"],
+)
+def test_a_long_command_is_refused_like_a_short_one(command):
+    _refusal(command)
+
+
+def test_a_long_command_that_names_only_the_skills_folder_is_not_judged(tmp_path):
+    lone = _beside_a_quick_decider(tmp_path, GUARD, "signal-decide.py", "deny\tname\twhy")
+    assert _decision(_run("ls ~/.claude/skills" + LONG, guard=lone)) is None
+
+
+def test_a_long_command_is_refused_when_sed_fails(tmp_path):
+    _refusal("pk'ill' -f watcher #" + "x" * 1_500, env=_env_with_a_failing("sed", tmp_path))
 
 
 def test_the_guard_event_is_registered_as_a_notice():
