@@ -1,7 +1,7 @@
 name: stop-tests-on-close
 
 # Closing or merging a pull request stops what is left of its `tests` and
-# `macos-changes` runs. After a merge to main, main's next full run tests the merged code.
+# `macos-changes` runs. After a merge to main, main's next Linux run tests the merged code.
 # Each job here joins one of the pull request's concurrency groups, which is what cancels
 # the run in it, so the groups below must stay the ones test.yml and macos-changes.yml give a
 # pull request (pinned by tests/test_ci_lanes.py). The jobs exist only because a

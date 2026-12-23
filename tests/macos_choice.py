@@ -2,7 +2,7 @@
 
 GitHub runs at most five macOS jobs at once for this account, and the whole suite
 takes three of them for an hour. So a pull request gets one macOS job
-(.github/workflows/macos-changes.yml), and main's full runs do the rest. It runs:
+(.github/workflows/macos-changes.yml), and the nightly and release runs do the rest. It runs:
 
 - the test files the pull request changes, with their harness tests,
 - the test files that name a changed file, by the rule of `bin/test-local.py --push`,
@@ -155,7 +155,7 @@ def described(choice):
     if choice["harness"]:
         lines.append("Then the harness tests of " + ", ".join(choice["harness"]) + ", one at a time.")
     if choice["dropped"]:
-        lines.append(f"Left to main's full run, to stay under {LIMIT_MINUTES} minutes ({len(choice['dropped'])} that only name "
+        lines.append(f"Left to the nightly, to stay under {LIMIT_MINUTES} minutes ({len(choice['dropped'])} that only name "
                      "a changed file): " + ", ".join(choice["dropped"]))
     if choice["untimed"]:
         lines.append("No recorded time, so counted as average tests: " + ", ".join(choice["untimed"]))
@@ -187,8 +187,8 @@ def _may_skip(source):
 
 
 def uncounted_skips(choice, results, base):
-    """Tests this change adds that skip on a Mac, unless the change raises the ceiling for them. Only main
-    runs the whole suite there, so without this a forgotten one would turn main red. A test that moved is
+    """Tests this change adds that skip on a Mac, unless the change raises the ceiling for them. Only the
+    nightly and release runs hold the whole suite there, so without this a forgotten one would turn them red. A test that moved is
     not new, and one that took the place of a skipping one may skip as that one did."""
     names = _test_local().TEST.findall
     old, now, skipping = set(), set(), set()
@@ -231,7 +231,7 @@ def check(choice, results, base):
     if choice["harness"]:
         lines += ci_shards.check(results / "harness", "macOS harness tests of this change", 1, [], whole=False)
     if new := uncounted_skips(choice, suite, base):
-        raise ChoiceError(f"{len(new)} new test(s) skip on macOS, so main's full run would go over its ceiling. If they are "
+        raise ChoiceError(f"{len(new)} new test(s) skip on macOS, so the nightly would go over its ceiling. If they are "
                           f"meant to, raise the macOS number in SKIP_CEILINGS (tests/ci_shards.py) by {len(new)} and say why "
                           "there: " + ", ".join(new))
     return lines

@@ -11,11 +11,12 @@ platform.
 
 A pull request runs the rest of the suite on Linux with Python 3.10, in shards
 that pytest-split divides it into. The macOS Python 3.11 lane runs on PRs with the
-``macos-on-draft`` label, and on main in every full run and every night. Any other
+``macos-on-draft`` label, and on main in release runs, of which the nightly is one
+(release-tests.yml, tests/test_release_runs.py). Any other
 ready PR runs the macOS tests of what it changes (macos-changes.yml,
 tests/test_macos_choice.py).
 ``pytest``, Linux with Python 3.11, runs on main
-only (#1945): in shards in a full run, whole in one process at night. Each platform's gate job carries the platform's check
+only (#1945): in shards, and at night also whole in one process (one-process.yml). Each platform's gate job carries the platform's check
 name and passes only when its shards ran the suite they collected, each test
 once (tests/ci_shards.py, tests/test_ci_shards.py).
 
@@ -35,7 +36,7 @@ expression rather than by reading the expressions:
 - the macOS lane skips a PR without the label, marking a draft ready repeats
   none of its Linux jobs, and the gate a skipped lane leaves behind does not
   carry the gate's check name;
-- main's full runs take turns, and only a failed nightly run files an issue.
+- main's Linux runs take turns.
 """
 
 from __future__ import annotations
@@ -67,8 +68,9 @@ UBUNTU_SHARDS = ("test.yml", "supported-ubuntu-shard")
 MACOS_SHARDS = ("test.yml", "supported-macos-shard")
 VAULT = ("conformance.yml", "vault-tests")
 QUARANTINE = ("quarantine.yml", "quarantine")
+ONE_PROCESS = ("one-process.yml", "pytest")
 MACOS_CHANGES = ("macos-changes.yml", "macos")  # one job: chosen tests, then a changed harness
-REQUIRED = (PYTEST, HARNESS, HARNESS_MACOS, UBUNTU_SHARDS, MACOS_SHARDS, VAULT, MACOS_CHANGES)
+REQUIRED = (PYTEST, HARNESS, HARNESS_MACOS, UBUNTU_SHARDS, MACOS_SHARDS, VAULT, MACOS_CHANGES, ONE_PROCESS)
 
 # Each sharded lane's gate: its job id, and the check name the merge gate reads.
 GATES = {
@@ -388,17 +390,6 @@ def _job(lane):
     return _workflow(workflow)["jobs"][job]
 
 
-def _on(event, value):
-    """A workflow value as GitHub gives it on this event: one side of `event == 'schedule' && a || b`:
-    the nightly is the exception, so a new way to start a run gets the shards."""
-    choice = re.fullmatch(
-        r"\$\{\{ (fromJSON\()?github\.event_name == 'schedule' && (.+) \|\| (.+?)(?(1)\)) \}\}", str(value))
-    if not choice:
-        return value
-    side = choice[2 if event == "schedule" else 3]
-    return json.loads(side.strip("'")) if choice[1] else side.strip("'")
-
-
 def _shard_step(lane):
     steps = [s for s in _job(lane)["steps"] if _run_argvs(s.get("run", ""))]
     assert len(steps) == 1, [s.get("name") for s in steps]  # one step, one environment
@@ -406,7 +397,7 @@ def _shard_step(lane):
 
 
 MACOS_LABEL = "contains(github.event.pull_request.labels.*.name, 'macos-on-draft')"
-MACOS_RUNS = f"github.event_name != 'pull_request' || {MACOS_LABEL}"
+MACOS_RUNS = f"inputs.commit || {MACOS_LABEL}"  # a release run has a commit, a Linux run of main has none
 # The `if` of each job of the macOS lane: its shards, its harness and its gate.
 MACOS_LANE = {
     MACOS_SHARDS[1]: MACOS_RUNS,
@@ -422,12 +413,12 @@ MACOS_GATE_NAME_KEY = "macos-ci-not-selected"
 def test_the_linux_311_lane_runs_on_main_only():
     """A pull request runs the Linux suite once, on 3.10, the floor version;
     3.11 runs on Linux on main, after the merge and every night. The other Linux test
-    jobs run on every event; `report` files a failed nightly run's issue."""
+    jobs run on every event; `complete` is a release run's (test_release_runs.py)."""
     jobs = _workflow("test.yml")["jobs"]
     assert jobs[PYTEST[1]]["if"] == "github.event_name != 'pull_request'"
     others = {
         job: spec.get("if") for job, spec in jobs.items()
-        if job not in {PYTEST[1], GATES[PYTEST][0], "report", "next", *MACOS_LANE}
+        if job not in {PYTEST[1], GATES[PYTEST][0], "complete", "next", *MACOS_LANE}
     }
     assert set(others.values()) <= {None, "${{ !cancelled() }}"}, others
 
@@ -526,22 +517,7 @@ def test_marking_a_draft_ready_repeats_no_linux_job():
     assert set(triggers["pull_request"]["types"]) == {
         "opened", "synchronize", "reopened",
     }
-    assert set(triggers) == {"workflow_dispatch", "pull_request", "schedule"}
-    assert triggers["schedule"] == [{"cron": "23 7 * * *"}]
-
-
-def test_a_failed_nightly_run_files_one_issue_and_nothing_else_does():
-    report = _workflow("test.yml")["jobs"]["report"]
-    # always(), not failure(): a job that hits its timeout ends cancelled.
-    assert report["if"] == (
-        "always() && github.event_name == 'schedule' && "
-        "(needs.pytest.result != 'success' || needs.supported-macos.result != 'success' || "
-        "needs.harness-macos.result != 'success')"
-    )
-    assert report["needs"] == [GATES[PYTEST][0], GATES[MACOS_SHARDS][0], HARNESS_MACOS[1]]
-    assert report["permissions"] == {"issues": "write"}
-    run = " ".join(step["run"] for step in report["steps"])
-    assert "gh issue list --label nightly-macos --state open" in run
+    assert set(triggers) == {"workflow_dispatch", "pull_request", "workflow_call"}
 
 
 @pytest.mark.parametrize("lane", [UBUNTU_SHARDS, PYTEST], ids=lambda lane: lane[1])
@@ -570,15 +546,15 @@ def test_a_run_needs_no_more_macos_jobs_than_the_account_runs_at_once():
 MAIN = "refs/heads/main"
 
 
-def _concurrency_group(name, event, number, run_id, ref=MAIN):
+def _concurrency_group(name, event, number, run_id, ref=MAIN, commit=None):
     """The group GitHub gives a run of workflow ``name``: ``number`` is its pull
-    request's, or None for a full or a scheduled run."""
+    request's, or None for a run of main, and ``commit`` a release run's."""
     doc = _workflow(name)
     context = {
         "github.workflow": doc["name"],
         "github.event.pull_request.number": number,
-        f"(github.event_name == 'workflow_dispatch' && github.ref == '{MAIN}' && 'main')":
-            "main" if (event, ref) == ("workflow_dispatch", MAIN) else False,
+        f"(github.event_name == 'workflow_dispatch' && github.ref == '{MAIN}' && !inputs.commit && 'main')":
+            "main" if (event, ref, commit) == ("workflow_dispatch", MAIN, None) else False,
         "github.run_id": run_id,
     }
 
@@ -590,14 +566,14 @@ def _concurrency_group(name, event, number, run_id, ref=MAIN):
     return re.sub(r"\$\{\{(.*?)\}\}", value, doc["concurrency"]["group"])
 
 
-def test_mains_full_runs_wait_for_one_another_and_cancel_nothing():
-    """One group for main's full runs, and no cancelling, so the run going now
-    finishes. The nightly, a pull request and a run started by hand on another
+def test_mains_linux_runs_wait_for_one_another_and_cancel_nothing():
+    """One group for main's Linux runs, and no cancelling, so the run going now
+    finishes. A release run, a pull request and a run started by hand on another
     branch neither wait for them nor take a waiting one's place."""
     full = "workflow_dispatch"
     assert _concurrency_group("test.yml", full, None, 1) == _concurrency_group("test.yml", full, None, 2)
     others = [_concurrency_group("test.yml", *run) for run in (
-        (full, None, 1), (full, None, 6, "refs/heads/topic"), ("schedule", None, 2), ("schedule", None, 3),
+        (full, None, 1), (full, None, 6, "refs/heads/topic"), (full, None, 2, MAIN, "a"), (full, None, 3, MAIN, "a"),
         ("pull_request", 7, 4), ("pull_request", 8, 5))]
     assert len(set(others)) == len(others), others
     assert _workflow("test.yml")["concurrency"]["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
@@ -606,47 +582,45 @@ def test_mains_full_runs_wait_for_one_another_and_cancel_nothing():
 ON_MAIN = f"github.ref == '{MAIN}'"
 
 
-def test_a_full_run_of_main_is_split_as_a_pull_request_and_the_nightly_is_not():
-    """The values themselves: one that fell to the nightly's side would make main's run one
-    process with a limit of 350 minutes, and nothing would fail."""
+def test_mains_linux_311_suite_is_split_as_a_pull_requests():
     job = _job(PYTEST)
-    values = {event: (_on(event, job["timeout-minutes"]), _on(event, job["strategy"]["matrix"]["group"]),
-                      *(_on(event, job["env"][name]) for name in ("PYTEST_SPLITS", "TEST_WORKERS", "PYTHONHASHSEED")))
-              for event in ("workflow_dispatch", "schedule")}
-    assert values == {"workflow_dispatch": ("60", [1, 2, 3, 4, 5, 6], "6", "4", "0"),
-                      "schedule": ("350", [1], "1", "0", "random")}
+    assert job["timeout-minutes"] == 60 and job["strategy"]["matrix"]["group"] == [1, 2, 3, 4, 5, 6]
+    assert _workflow("test.yml")["env"]["PYTEST_SPLITS"] == "6" and "PYTEST_SPLITS" not in job["env"]
 
 
-def test_the_end_of_a_full_run_looks_for_the_next_one():
+def test_the_end_of_a_linux_run_looks_for_the_next_one():
     """After a failure and a time limit too, on main only, and without a say in the result.
     It waits for every other job, so that a re-run of any of them runs it again."""
     jobs = _workflow("test.yml")["jobs"]
     last = jobs["next"]
-    assert last["if"] == f"always() && github.event_name == 'workflow_dispatch' && {ON_MAIN}"
+    assert last["if"] == f"always() && github.event_name == 'workflow_dispatch' && {ON_MAIN} && !inputs.commit"
     assert last["continue-on-error"] is True and last["permissions"] == {"actions": "write"}
     needed, reach = set(), list(last["needs"])
     while reach:
         job = reach.pop()
         needed.add(job)
         reach += jobs[job].get("needs", [])
-    assert needed == set(jobs) - {"next", "report"}
+    assert needed == set(jobs) - {"next", "complete"}
     (step,) = last["steps"]
     assert 'gh workflow run main-tests.yml --ref main -f after="$RUN_ID" && exit 0' in step["run"]
     assert step["run"].startswith("for pause in ") and step["run"].endswith("exit 1\n")  # tried again
 
 
 def test_no_job_with_a_right_to_start_runs_or_write_statuses_serves_a_pull_request():
-    """Only these two jobs in the workflows of the full runs hold either right."""
+    """Only these jobs in the workflows of main's runs hold either right. `tests` passes one on
+    to `next` (test_release_runs.py)."""
+    workflows = ("test.yml", "main-tests.yml", "release-tests.yml")
     holders = {
-        (name, job) for name in ("test.yml", "main-tests.yml") for job, spec in _workflow(name)["jobs"].items()
+        (name, job) for name in workflows for job, spec in _workflow(name)["jobs"].items()
         if {"actions", "statuses"} & set(spec.get("permissions", {}))
     }
-    assert holders == {("test.yml", "next"), ("main-tests.yml", "look")}
-    assert all("permissions" not in _workflow(name) or _workflow(name)["permissions"] == {}
-               for name in ("test.yml", "main-tests.yml"))
+    assert holders == {("test.yml", "next"), ("main-tests.yml", "look"),
+                       *(("release-tests.yml", job) for job in ("check", "tests", "result"))}
+    assert [_workflow(name)["permissions"] for name in workflows] == [{"contents": "read"}, {}, {}]
+    assert all("pull_request" not in _workflow(name)[True] for name in workflows[1:])
 
 
-def test_looks_for_the_next_full_run_take_turns_and_none_is_dropped():
+def test_looks_for_the_next_run_take_turns_and_none_is_dropped():
     """Two looks at once could each start a run, and a dropped one could be the newest merge's."""
     doc = _workflow("main-tests.yml")
     assert doc["concurrency"] == {"group": "main-tests", "queue": "max"}
@@ -682,21 +656,15 @@ def test_closing_a_pull_request_stops_its_test_runs_and_no_other():
     assert set(step) == {"run"} and step["run"].startswith("echo ") and "${{" not in step["run"]
 
 
-@pytest.mark.parametrize("event", ["workflow_dispatch", "schedule"])
 @pytest.mark.parametrize("lane", GATES, ids=lambda lane: lane[1])
-def test_each_shard_job_runs_every_group_once(lane, event):
+def test_each_shard_job_runs_every_group_once(lane):
     doc = _workflow(lane[0])
     job = doc["jobs"][lane[1]]
     splits_env = SPLITS_ENV[lane]
-    # The nightly's one shard is the only event-dependent count, so its gate reads the job's own value.
-    given = job["env"] if lane == PYTEST else doc["env"]
-    splits = int(_on(event, given[splits_env]))
-    if lane == PYTEST:
-        assert doc["jobs"][GATES[lane][0]]["env"][splits_env] == given[splits_env]
-        assert (splits == 1) is (event == "schedule")
+    splits = int(doc["env"][splits_env])
     assert job["strategy"]["fail-fast"] is False and set(job["strategy"]) == {"fail-fast", "matrix"}
     assert set(job["strategy"]["matrix"]) == {"group"}
-    assert _on(event, job["strategy"]["matrix"]["group"]) == list(range(1, splits + 1))
+    assert job["strategy"]["matrix"]["group"] == list(range(1, splits + 1))
     assert job["env"]["TEST_GROUP"] == "${{ matrix.group }}"
     # The first step refuses a matrix that does not match the lane's shard count.
     check = job["steps"][0]["run"]
@@ -719,11 +687,7 @@ def test_each_shard_lists_its_suite_with_the_selection_it_runs(lane):
     assert run[run.index("--splitting-algorithm") + 1] == "least_duration", run
     assert "--junitxml=pytest-results.xml" in run, run
     assert "tests/ci_shards.py ids collection.txt collected.txt" in step["run"]
-    seed = _job(lane)["env"]["PYTHONHASHSEED"]
-    if lane == PYTEST:  # the nightly is one shard, and its order changes every time
-        assert _on("schedule", seed) == "random"
-        seed = _on("workflow_dispatch", seed)
-    assert seed == "0"  # one collection order in every shard
+    assert _job(lane)["env"]["PYTHONHASHSEED"] == "0"  # one collection order in every shard
     _expression(lane)  # the listing and the run select the same tests
 
 
@@ -824,11 +788,12 @@ def test_only_the_full_suite_lanes_run_tests_in_parallel_under_a_short_base():
         assert "/tmp/pt." in run[run.index("--basetemp") + 1], run
         assert "--store-durations" not in run, run
     _, whole = _pytest_argvs(PYTEST)
-    assert whole[whole.index("-n") + 1] == "$TEST_WORKERS", whole
+    assert whole[whole.index("-n") + 1] == "4", whole
     assert "--maxschedchunk=1" in whole, whole
     assert whole[whole.index("--basetemp") + 1] == "$base", whole
     assert any('base="$(mktemp -d /tmp/pt.XXXX)"\n' in s.get("run", "") for s in _steps(PYTEST))
-    assert _job(PYTEST)["env"]["TEST_WORKERS"] == "${{ github.event_name == 'schedule' && '0' || '4' }}"
+    alone = _pytest_argvs(ONE_PROCESS)[1]  # and by the loop below it passes no -n
+    assert "--splits" not in alone and _job(ONE_PROCESS)["env"]["PYTHONHASHSEED"] == "random"
     addopts = [line for line in CONFIG.read_text().splitlines() if line.startswith("addopts")]
     assert not any(" -n" in line for line in addopts), addopts  # local runs stay serial
     parallel = {MACOS_SHARDS, UBUNTU_SHARDS, PYTEST, MACOS_CHANGES}
