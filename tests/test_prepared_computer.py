@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-import itertools
+from collections import Counter
 import json
 import os
 import re
@@ -25,6 +25,7 @@ STATES = {"in use": lambda monkeypatch: _in_use(None, monkeypatch),
 
 #: What differs between any two computers: a time, and an id, a digest or a random name.
 VARIES = [(re.compile(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?"), "<time>"),
+          (re.compile(r"\b\d+\.\d{4,}\b"), "<seconds>"),
           (re.compile(r"\b[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"), "<id>"),
           (re.compile(r"(?<![0-9a-f])[0-9a-f]{7,}(?![0-9a-f])"), "<id>"),
           (re.compile(r"\b\d{9,}(\.\d+)?\b"), "<number>")]
@@ -44,6 +45,8 @@ def _leaves(value, at=""):
         return [leaf for item in value for leaf in _leaves(item, at + "[]")]
     if at.endswith(".base64"):
         value = base64.b64decode(value).decode(errors="replace")
+    if at.endswith(".runtime_waits[].seconds"):
+        value = "<seconds>"  # rounded, so 0.0 or, on a slow computer, more
     return [f"{at} = {_plain(str(value))}"]
 
 
@@ -68,26 +71,27 @@ def _said(path):
 
 
 def _computer(case):
-    """Everything about a computer that must not depend on how it came about."""
+    """Everything about a computer that must not depend on how it came about, as {line: how often}."""
     folder, found = live(), []
     for path, (mode, _, links, _) in listed(folder).items():
         if ".git/objects" in path:
             continue  # named and packed by content; what they hold is what Git answers below
-        file = folder / path
-        inside = ".git/" in f"{path}/"  # Git's own files hold ids and times in bytes; its answers are compared below
-        said = _said(file) if file.is_file() and not file.is_symlink() and not inside else None
-        found.append((_plain(path), mode, links, os.readlink(file) if file.is_symlink() else None, said))
+        file, place = folder / path, _plain(path)
+        found.append(f"{place}: {mode}, {links} links, {os.readlink(file) if file.is_symlink() else 'no link'}")
+        if file.is_file() and not file.is_symlink() and ".git/" not in path:  # Git's own files: its answers below
+            found += [f"{place}: {line}" for line in _said(file)]
     for checkout in checkouts(folder):
         for ask in (["status", "--porcelain=v1", "--untracked-files=all"], ["diff-files", "--name-only"],
                     ["ls-files", "--stage"], ["log", "--format=%s"], ["worktree", "list", "--porcelain"]):
             answer = subprocess.run(["git", "--no-optional-locks", "-C", checkout, *ask], check=True,
                                     capture_output=True, text=True).stdout
-            found.append((_plain(str(checkout)), *ask, _plain(answer)))
-    memory = {name: value for name, value in vars(case).items() if isinstance(value, (str, int, list, dict, type(None)))}
-    found.append(("memory", sorted(_leaves({**memory, "states": case.native.states, "calls": repr(case.native.calls)}))))
-    found.append(("environment", os.environ["HOME"], os.environ["CLAUDLOBBY_HOST_SYSTEM_YAML"],
-                  os.environ.get("PLANE_EMIT_DISABLED")))
-    return sorted(found, key=repr)
+            found += [_plain(f"{checkout}, git {ask[0]}: {line}") for line in answer.splitlines()]
+    for owner in (case, case.native):
+        found += [f"in memory{line}" for name, value in vars(owner).items()
+                  if isinstance(value, (str, int, list, dict, type(None)))
+                  for line in _leaves([repr(call) for call in value] if name == "calls" else value, f".{name}")]
+    found += [f"{name}={os.environ.get(name)}" for name in ("HOME", "CLAUDLOBBY_HOST_SYSTEM_YAML", "PLANE_EMIT_DISABLED")]
+    return Counter(found)
 
 
 def _held(folder):
@@ -124,8 +128,10 @@ def test_a_computer_put_back_equals_one_freshly_prepared(monkeypatch, name):
         # The state is one that a copy can get wrong.
         assert [row for path in records(live()) for row in named_folders(json.loads(path.read_bytes()))]
     back = _computer(STATES[name](monkeypatch))
-    differ = [pair for pair in itertools.zip_longest(fresh, back) if pair[0] != pair[1]]
-    assert not differ, f"{len(differ)} differ; freshly prepared, then put back:\n{differ[0][0]}\n{differ[0][1]}"
+    only = [f"only {what}: {line}" for what, some in (("freshly prepared", fresh - back), ("put back", back - fresh))
+            for line in sorted(some)]
+    if only:
+        pytest.fail(f"{len(only)} lines differ:\n" + "\n".join(line[:400] for line in only[:40]), pytrace=False)
 
 
 def test_each_test_gets_a_computer_of_its_own(monkeypatch):
