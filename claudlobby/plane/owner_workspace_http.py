@@ -16,13 +16,13 @@ from ..stdio_json import unique_object
 from .owner_access import AccessDenied, PrincipalRef
 from .owner_source import inspect_source, inspect_owner_setup
 from .db import db_file
-from .workspace_assertion import (AssertionRefused,
-                                  _canonical_32_bytes, _origin, verify_workspace_assertion)
+from .workspace_assertion import (AssertionRefused, _canonical_32_bytes, _canonical_uuid, _origin,
+                                  verify_workspace_assertion)
 
 RESPONSE_SECONDS = 35
 _DEADLINE = ContextVar("workspace_bootstrap_deadline")
 
-PATHS = frozenset({"/api/owner/workspace/challenge", "/api/owner/workspace/stage"})
+PATHS = frozenset({"/api/owner/workspace/challenge", "/api/owner/workspace/stage", "/api/owner/workspace/link"})
 
 
 class InvalidRequest(ValueError):
@@ -101,6 +101,16 @@ class WorkspaceBootstrapHTTP:
             raise AccessDenied("workspace_bootstrap_denied")
         return principal
 
+    async def _admit_owner(self, scope, deadline):
+        principal = await self._principal(scope, deadline)
+        owner = await self._blocking(self.access.current_grant)
+        if (owner is None or not owner.active or owner.principal != principal or principal.namespace != "tailscale:controlplane.tailscale.com"
+                or not principal.subject.isascii() or not principal.subject.isdecimal()
+                or int(principal.subject) <= 0 or str(int(principal.subject)) != principal.subject):
+            raise AccessDenied("workspace_bootstrap_denied")
+        await self._blocking(self._setup_source)
+        return principal
+
     async def _blocking(self, fn, *args, **kwargs):
         deadline = _DEADLINE.get()
         lock = threading.Lock()
@@ -153,34 +163,38 @@ class WorkspaceBootstrapHTTP:
     async def _perform(self, scope, receive):
         deadline = _DEADLINE.get()
         is_stage = scope["path"].endswith("/stage")
+        is_link = scope["path"].endswith("/link")
         if scope["method"] == "OPTIONS":
             requested = _header(scope, b"access-control-request-headers") or ""
             fields = [field.strip().lower() for field in requested.split(",")]
             if (_header(scope, b"access-control-request-method") != "POST"
                     or len(fields) != 2 or set(fields) != {"content-type", "x-claudlobby-owner"}):
                 raise AccessDenied("workspace_bootstrap_denied")
-            principal = await self._principal(scope, deadline)
-            owner = await self._blocking(self.access.current_grant)
-            if (owner is None or not owner.active or owner.principal != principal or principal.namespace != "tailscale:controlplane.tailscale.com"
-                    or not principal.subject.isascii() or not principal.subject.isdecimal()
-                    or int(principal.subject) <= 0 or str(int(principal.subject)) != principal.subject):
-                raise AccessDenied("workspace_bootstrap_denied")
-            await self._blocking(self._setup_source)
+            await self._admit_owner(scope, deadline)
             return None, 204
         if (_header(scope, b"x-claudlobby-owner") != "1"
                 or (_header(scope, b"content-type") or "").split(";", 1)[0].lower() != "application/json"
                 or _header(scope, b"cookie") is not None or _header(scope, b"authorization") is not None):
             raise AccessDenied("workspace_bootstrap_denied")
+        principal = await self._admit_owner(scope, deadline)
         payload = await asyncio.wait_for(_json(receive, 16384 if is_stage else 1024), 5)
         if is_stage:
             if (set(payload) != {"nonce", "assertion"} or not _canonical_32_bytes(payload["nonce"])
                     or not isinstance(payload["assertion"], str)
                     or not payload["assertion"].isascii() or not 1 <= len(payload["assertion"]) <= 8192):
                 raise InvalidRequest
+        elif is_link:
+            if set(payload) != {"subject", "workspace_id"} or not all(map(_canonical_uuid, payload.values())):
+                raise InvalidRequest
         elif payload:
             raise InvalidRequest
-        principal = await self._principal(scope, deadline)
-        await self._blocking(self._setup_source)
+        if is_link:
+            # A read: whoever asks is looked at once more, then answered from one transaction that checks the owner.
+            principal = await self._principal(scope, deadline)
+            await self._blocking(self._setup_source)
+            state, host_uid = await self._blocking(self.workspace.link_state, principal, issuer=self.config.issuer,
+                                                   operational_origin=self.config.operational_origin, **payload)
+            return {"version": 1, "state": state, "issuer": self.config.issuer, "host_uid": host_uid}, 200
         if is_stage:
             expected = await self._blocking(self.workspace.expected, payload["nonce"], principal)
             if (expected.issuer != self.config.issuer
@@ -220,11 +234,7 @@ class WorkspaceBootstrapHTTP:
             self._cancel_operation(operation)
             await asyncio.gather(operation, return_exceptions=True)
             return {"state": "unavailable"}, 503
-        except AccessDenied as exc:
-            if exc.code == "too_many_workspace_requests":
-                return {"state": "unavailable"}, 503
-            return {"state": "denied"}, 403
-        except AssertionRefused:
+        except (AccessDenied, AssertionRefused):
             return {"state": "denied"}, 403
         except InvalidRequest:
             return {"state": "invalid_request"}, 400

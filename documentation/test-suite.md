@@ -17,7 +17,51 @@ for recording, standalone-shell, and census conventions.
 
 **`python3 bin/test-local.py [pytest args]` does all of the above for a few tests.** It exports this working tree, makes a Python 3.11 venv with uv, prepares resources, runs the named tests (or, when no argument names a test path, the test files changed against `origin/main`) with a scratch HOME/TMPDIR and the venv on `PATH`, and removes the export and venv afterwards. Run it unsandboxed. It runs only what you name. CI runs the full suite. For a before/after comparison, run it once at each commit.
 
-**Run `python3 bin/test-local.py --pins` before you push, with `origin/main` merged in.** It runs only the tests marked `pin`:
+**Run `python3 bin/test-local.py --push` before every push, with the change committed and `origin/main` merged in.** It says
+what four of GitHub's checks would find, in under two minutes:
+
+- *Changelog fragment*, by that check's own code.
+- *content-check*: addresses, keys and home folders in the added lines. The operator's private list is on GitHub only.
+- *Rollout check*, with `--body FILE` holding the pull request's description.
+- *tests*: every pinned list (below), then the test files you changed and those that name a changed file,
+  cheapest first, for up to 80 seconds of test time shared by two workers.
+
+Changed test files that are new or slow run last, for the time that is left and to the first failure. It names those
+it could not finish, with the command that runs them. It says when an added line skips a test, which GitHub counts,
+though it misses a skip marker that is only reused. When tests fail and time is left, it runs them on the base branch
+too and says which fail there, so you know a fault that is not yours. Otherwise it prints the `--on` command that does.
+With less than 1.4 GB of free disk it runs only the pinned lists, and says so.
+It is no full run: it leaves out `harness` and `quarantine` tests, and it can't show what only Linux or only a Mac does.
+
+A branch that sits on another unmerged branch adds `--base <that branch>`, and its pull request opens with the same
+base. Opened against `main`, it also shows the lower branch's changelog note, and *Changelog fragment* fails. Its base
+is set to `main` once the lower branch is merged, before it is merged itself.
+
+**Nothing merges before its own Linux run has passed**, on the exact commit that merges. A fault that reaches `main`
+fails every other branch's run until it is fixed.
+
+**A throwaway or measuring branch never ends in a failed run.** A failed run alerts the person whose account pushed it.
+Such a branch opens no pull request, not even a draft. Its own workflow runs on a push to that branch only, sets
+`continue-on-error: true` on each job, and writes its result to the summary, so read the result there and not from
+the run's colour:
+
+```yaml
+on:
+  push:
+    branches: [measure/my-question]
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Measure
+        run: |
+          rc=0; ./measure.sh > result.txt 2>&1 || rc=$?
+          { echo "Result: exit $rc"; echo '```'; tail -50 result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+```
+
+**`python3 bin/test-local.py --pins` runs only the pinned lists.** They are the tests marked `pin`:
 exact lists and counts that an ordinary change has to refresh, such as the canary bots' expected
 files. A failure names the list and where its refresh steps are; the command never refreshes one.
 When a list that is not marked breaks a branch on CI, mark its test too, beside the test:
@@ -128,8 +172,8 @@ run of the whole suite in one process, so a test that fails only after another o
 
 Open a PR as a draft while you iterate and mark it ready when its Linux lanes are green. Marking
 it ready starts a fresh run that checks whether macOS is needed. An unlabeled draft skips its
-macOS shards and harness. Whenever the macOS lane skips, its gate is shown as
-`matrix.macos-ci-not-selected`. The check name `supported (macos-latest, py3.11)` is reserved
+macOS shards and harness. Whenever the macOS lane skips, or its run is cancelled before
+the shards finish, its gate is shown as `matrix.macos-ci-not-selected`. The check name `supported (macos-latest, py3.11)` is reserved
 for the gate that evaluates the shards. See [supported-platform testing](testing-platforms.md)
 for how the check name interacts with branch rules.
 
@@ -138,7 +182,8 @@ docs-only PR or on a long-lived draft that other PRs merge into. A fresh workflo
 a push, picks up label changes. Re-running an older run uses its original draft flag and labels
 and can cancel a newer run in the same concurrency group. Merging or closing a PR cancels
 what is left of its run (`stop-tests-on-close.yml`), which frees its macOS slots. GitHub starts no such
-workflow for a PR with a merge conflict, so cancel that run by hand when you close one. A full run needs three of the account's
+workflow for a PR with a merge conflict, so cancel that run by hand when you close one. When a run is
+cancelled, summary checks that had not finished read `cancelled`, not passed or failed. A full run needs three of the account's
 five slots (two shards and `harness-macos`). When macOS ran on every PR push, the median runner wait was 19 minutes across 14 runs
 (2026-11-21).
 

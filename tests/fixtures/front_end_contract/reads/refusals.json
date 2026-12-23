@@ -160,7 +160,14 @@
               "live": "up",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             },
             {
               "alias": "bot:web-app/lead",
@@ -170,7 +177,14 @@
               "live": "up",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             },
             {
               "alias": "bot:web-app/reviewer",
@@ -180,7 +194,14 @@
               "live": "down",
               "stopped_since": null,
               "stopped_by": null,
-              "signed_out_since": null
+              "signed_out_since": null,
+              "step": "cant_tell",
+              "stopping": null,
+              "stopping_since": null,
+              "stopping_by": null,
+              "stopping_waits_for": null,
+              "stopping_waits_on": null,
+              "stopping_looked_at": null
             }
           ],
           "counts": {

@@ -44,7 +44,7 @@
   },
   "bots": {
     "manager": {
-      "instruction_sha256": "45ccebeeff29aa62af70235d24f7344941008657ec7af542293838f6d162977e",
+      "instruction_sha256": "e4b7731f88285ecf79bdd24a76defea37a384350149c3ae0024c8350512c02f8",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -79,9 +79,9 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "1fb86403fcc0c833c5f48a4f53eef4c5b4fc078ed33025df8d8f56893f4d57dd",
+            "SKILL.md": "2457beb7794b04c89b2a287dbcc11f39528b1d0bc78e851da51f4d158998a526",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "e9a7104cd944f3c2b915159e5e2ef6e0ad8d96d0dbf4ff65f048e00559516411",
+            "command-reference.md": "ecd72d20587c4bc60464e60dae5fd09547aa670d2c47a36bf07c8ee4c3b39cdc",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
             "merge-policy-reference.md": "8edb5925d424519350c323eea5644a7b39c8c338bab0eed900f0052c84ee89be",
@@ -204,6 +204,7 @@
           "Bash(claudlobby --json bot show *)",
           "Bash(claudlobby --json bot start worker)",
           "Bash(claudlobby --json bot status *)",
+          "Bash(claudlobby --json bot stop worker --cancel)",
           "Bash(claudlobby --json bot stop worker --now --reason *)",
           "Bash(claudlobby --json bot stop worker --now)",
           "Bash(claudlobby --json bot stop worker --reason *)",
@@ -233,6 +234,7 @@
           "Bash(claudlobby --json fleet restart --workers)",
           "Bash(claudlobby --json fleet start --workers)",
           "Bash(claudlobby --json fleet status)",
+          "Bash(claudlobby --json fleet stop --workers --cancel)",
           "Bash(claudlobby --json fleet stop --workers --now)",
           "Bash(claudlobby --json fleet stop --workers)",
           "Bash(claudlobby --json fleet uptime *)",
@@ -401,7 +403,7 @@
       ]
     },
     "worker": {
-      "instruction_sha256": "5a6b9d66b6ac814f832039ecefa6461b78aa67cf5441b2b74bde2596569fcda8",
+      "instruction_sha256": "83bfdb7d3d961277dfa71bca1a99ad8fd7efce0178a94005362649e3e4ec5a7b",
       "snippets": [
         {
           "source": "expertise/canary.md",
@@ -436,9 +438,9 @@
         "fleet-ops": {
           "resource": "command-reference.md",
           "files": {
-            "SKILL.md": "1fb86403fcc0c833c5f48a4f53eef4c5b4fc078ed33025df8d8f56893f4d57dd",
+            "SKILL.md": "2457beb7794b04c89b2a287dbcc11f39528b1d0bc78e851da51f4d158998a526",
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
-            "command-reference.md": "e9a7104cd944f3c2b915159e5e2ef6e0ad8d96d0dbf4ff65f048e00559516411",
+            "command-reference.md": "ecd72d20587c4bc60464e60dae5fd09547aa670d2c47a36bf07c8ee4c3b39cdc",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
             "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
             "merge-policy-reference.md": "8edb5925d424519350c323eea5644a7b39c8c338bab0eed900f0052c84ee89be",

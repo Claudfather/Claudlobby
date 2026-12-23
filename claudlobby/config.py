@@ -945,7 +945,7 @@ class BotConfig:
     bot_id: str  # dict key — immutable system slug
     name: str  # display name (defaults to bot_id)
     expertise: list[str]  # list of library/expertise/<name>.md
-    role: str | None = None  # signs its GitHub posts; its fleet sets "manager" or "worker" when unset
+    role: str | None = None  # what it does: signs its GitHub posts, and its instructions may name it; its fleet sets "manager" or "worker" when unset
     voice: str | None = None
     mission: str | None = None  # one-paragraph charter
     reports_to: str | None = None  # bot_id this bot reports to
@@ -3053,6 +3053,8 @@ def _fleet_document(fleet_yaml: Path, doc, projects_reader) -> tuple[FleetConfig
         bot_name: _coerce_bot(bot_name, bot_def, merged_defaults)
         for bot_name, bot_def in (fleet.get("bots", {}) or {}).items()
     }
+    for bot_name, bot in bots.items():
+        bot.expertise = _defaults.with_lead_expertise(bot.expertise, manager=bot_name == fleet.get("manager"))
 
     # projects.yaml is the OVERRIDE, not the prerequisite: a fleet that never
     # wrote one still gets a registry derived from the repos its bots already

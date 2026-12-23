@@ -252,6 +252,42 @@ def test_pending_requests_surface_in_board_detail_and_team_counts(estate):
     assert not read()["attention"]
 
 
+def test_a_request_nobody_can_approve_any_more_asks_for_no_attention(estate):
+    from fastapi.testclient import TestClient
+    from claudlobby.plane.view import create_app
+    from tests.package_fixtures import source_package
+
+    ctx, conn, worker, human, moved = _setup(estate)
+    early = tasks.admit(ctx, str(uuid4()), title="Asked for before anybody had it")
+    ended = tasks.assign(ctx, str(uuid4()), tasks.admit(ctx, str(uuid4()), title="Ends unanswered").task_id,
+                         bot_id="worker")
+    client = TestClient(create_app(ctx.root, package=source_package()))
+    waits = ["permission_pending"]
+
+    def reasons(task):
+        board = client.get("/api/tasks?fleet=example").json()["data"]
+        card = next(row for row in board["tasks"] if row["task_id"] == task.task_id)
+        detail = client.get("/api/tasks/" + task.task_id + "?fleet=example").json()["data"]["task"]
+        overview = client.get("/api/overview").json()["data"]
+        team = next(row for row in overview["fleets"] if row["alias"] == "example")
+        assert team["attention"] == board["attention_count"] == sum(row["attention"] for row in board["tasks"])
+        assert card["attention_reason"] == detail["attention_reason"]
+        assert card["permission_pending"] == detail["permission_pending"] == len(card["attention_reason"])
+        assert not detail["permission_incomplete"]
+        return card["attention_reason"]
+
+    _request(worker, moved), _request(ctx, early), _request(worker, ended)
+    assert reasons(moved) == reasons(early) == reasons(ended) == waits
+    tasks.reassign(ctx, str(uuid4()), moved.task_id, bot_id="other", reason="Another pair of hands")
+    assert reasons(moved) == [] and reasons(early) == waits
+    given = tasks.assign(ctx, str(uuid4()), early.task_id, bot_id="worker")
+    assert reasons(early) == []
+    _request(worker, given)
+    assert reasons(early) == waits
+    tasks.withdraw(ctx, str(uuid4()), ended.task_id, reason="Not needed any more")
+    assert reasons(ended) == []
+
+
 def test_permission_discovery_does_not_invent_decisions_or_hide_unknowns(estate, monkeypatch):
     from fastapi.testclient import TestClient
     from claudlobby.plane.view import create_app
@@ -553,6 +589,7 @@ def test_a_list_walks_the_records_the_same_few_times_however_many_requests_there
                    for plan in plans)
     waiting = lambda: permissions.list_waiting_permissions(Spy(), limit=20, **options)  # noqa: E731
     of_task = lambda: permissions.list_task_permissions(Spy(), task.task_id, **options)  # noqa: E731
+    assert walks(waiting) == 0, "a team that never asked costs no walk"
     _request(worker, task)
     one = walks(waiting), walks(of_task)
     for _ in range(4):
@@ -617,7 +654,7 @@ def test_cli_list_shows_waiting_requests_the_same_as_the_workspace_list(active, 
                       "--reason", "Ready", "--request-id", str(uuid4()))["data"]
     rows = _call(capsys, root, "task", "permission", "list")["data"]["requests"]
     assert len(rows) == 1
-    assert set(rows[0]) == {"permission_id", "kind", "asked_by", "task_id", "task_title", "target", "asked_at"}
+    assert set(rows[0]) == {"permission_id", "kind", "asked_by", "task_id", "task_title", "target", "asked_at", "open"}
     assert (rows[0]["permission_id"], rows[0]["kind"], rows[0]["task_id"], rows[0]["target"]) == (
         requested["permission_id"], "deploy", tid, "the shop to production")
     assert rows[0]["asked_by"] == "manager" and rows[0]["task_title"] == "Improve signup"
@@ -636,7 +673,7 @@ def test_cli_list_text_and_empty_line(active, monkeypatch, capsys):
         monkeypatch.setenv(key, value)
     assert dispatch(args).lines == ("No requests waiting.",)
     row = {"permission_id": "perm_" + "0" * 32, "kind": "merge", "asked_by": "lead", "task_id": "wi_x",
-           "task_title": "T", "target": "shop: branch b at " + "a" * 40, "asked_at": "t", "project": "shop", "branch": "b"}
+           "task_title": "T", "target": "shop: branch b at " + "a" * 40, "asked_at": "t", "project": "shop", "branch": "b", "open": True}
     unread = "Some requests could not be read, so more may be waiting than are listed."
     monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([], False, True))
     told = dispatch(args)
@@ -646,3 +683,6 @@ def test_cli_list_text_and_empty_line(active, monkeypatch, capsys):
     monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([row], True, False))
     lines = dispatch(args).lines
     assert lines[0].split("\t")[:3] == ["perm_" + "0" * 32, "merge", "lead"] and len(lines) == 2
+    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([row, {**row, "open": False}], False, False))
+    lines = dispatch(args).lines
+    assert lines[1] == lines[0] + "\tits work has ended or moved on: it can only be declined"

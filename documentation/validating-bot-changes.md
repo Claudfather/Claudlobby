@@ -56,8 +56,9 @@ has a channel, token or destination. Only the manager expects the omission.
 It starts with `BRIDGE_SKIP` in `bot logs manager`. The worker starts
 separately so the test can observe the failure.
 
-Run `bot start worker` in this private installation. Allow several minutes
-for the normal readiness timeout. Expect an unverified start. Check
+Run `bot start worker` in this private installation. Expect it to fail
+without waiting for the readiness limit, and to say that the worker has no
+Telegram token. Check
 `bot logs worker` for `BRIDGE_MISSING no_token` and require one worker
 readiness timeout and one bring-up alert before `fleet pulse`. After the
 pulse, check `event list --type bridge_down --source pulse` for the worker
@@ -71,7 +72,7 @@ with `config explain CANARY_TIER_CONTEST --bot worker` and the other
 `CANARY_TIER_` keys. Each tier supplies its own label. `CONTEST` resolves
 at the bot and `GUARDED` keeps the host assignment after scaffolding.
 Expect `config explain CANARY_TIER_BLANK --bot worker` to report
-`BLANKED` and exit 4. Run `bot stop worker` and `bot start worker`.
+`BLANKED` and exit 4. Run `bot stop worker --now` and `bot start worker`.
 Check for a different worker pane and two identical log entries.
 The log contains fixed labels, an empty string, or null for an unknown
 or missing value. The boolean `host_placeholder` must be true on both
@@ -284,7 +285,7 @@ submissions and just one `absent unit_missing`, even though the missing
 unit was recorded on all eight sweeps. Recover the worker before teardown.
 
 For a recorded stop (#2243), start a fresh `--with-legacy-pulse` fixture.
-Run `bot stop worker --reason "offline maintenance"` on `canary`. Verify
+Run `bot stop worker --now --reason "offline maintenance"` on `canary`. Verify
 the operator and reason on the committed `bot_stopped` event. Pulse the
 owning roster first so shared alert history cannot mask a push. Before
 three days, the worker should read `stopped stopped` and only the two
@@ -303,7 +304,7 @@ Check for one new `bot_started` event from the operator.
 
 The separate `test_stale_stop_cannot_hide_a_later_unit_loss` case keeps
 a private copy of the canary's two unit registrations. After a real
-`bot stop worker`, the first pulse sees those files with the native
+`bot stop worker --now`, the first pulse sees those files with the native
 service down and a clock just past the 15-minute stop grace period.
 Expect one `service_down` alert carrying the missing session. The next
 pulse sees the original home with the worker registration gone. Expect
