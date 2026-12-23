@@ -164,8 +164,12 @@ class KeyChange:
 
     def save(self, value: str) -> None:
         """Save ``value``. A failure raises ``CommandFailure``, with the file as it was."""
+        def now() -> float:
+            return datetime.now(timezone.utc).timestamp()
+
         try:
             dotenv.set_key(self.path, self.name, value)
+            self.saved_at = now()
         except OSError as exc:
             raise CommandFailure("unavailable", f"the key was not saved ({exc.strerror or type(exc).__name__}); "
                                                 f"{self.path} is as it was") from exc
@@ -173,7 +177,7 @@ class KeyChange:
             if not self.saved_already(value):
                 raise
             # It came after the new file was in place: the key is saved, so the rest goes on.
-        self.saved_at = datetime.now(timezone.utc).timestamp()
+            self.saved_at = now()
 
     def record(self) -> None:
         """Record the save, and the answer to its test. Never raises: the key is saved whatever

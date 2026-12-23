@@ -8,10 +8,13 @@ the contract. Every key is made up.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+import io
 import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import termios
@@ -330,6 +333,49 @@ def test_ctrl_c_just_after_the_file_was_replaced_does_not_say_nothing_changed(cr
     assert status == 0 and out.startswith(f"{KEY} is saved") and _events(crew, "key_changed")
 
 
+def test_ctrl_c_between_the_save_and_its_time_does_not_say_nothing_changed(crew, set_key, monkeypatch):
+    came = []
+
+    class Clock(connector_changes.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            if not came and read(crew.level).get(KEY) == NEW_KEY:
+                came.append(True)
+                raise KeyboardInterrupt
+            return super().now(tz)
+
+    monkeypatch.setattr(connector_changes, "datetime", Clock)
+    status, out, _shown = set_key(NEW_KEY, "yes", "")
+    assert came and status == 0 and out.startswith(f"{KEY} is saved") and _events(crew, "key_changed")
+
+
+def test_a_terminal_that_goes_away_after_the_yes_loses_neither_record(crew, monkeypatch, capsys):
+    from claudlobby.__main__ import main
+
+    _problem(crew)
+    mine, its = os.openpty()
+
+    class Leaves(connector_keys.Terminal):
+        def hidden(self, _prompt):
+            return NEW_KEY
+
+        def ask(self, prompt):
+            if not prompt.startswith("Save it?"):
+                return super().ask(prompt)
+            os.close(mine)
+            return "yes"
+
+    @contextmanager
+    def opened():
+        with open(its, "r+b", buffering=0) as raw:
+            yield Leaves(io.TextIOWrapper(raw, line_buffering=True))
+
+    monkeypatch.setattr(connector_keys, "open_terminal", opened)
+    assert main(["--root", str(crew.root), "--fleet", FLEET, "connector", "keys", "set", KEY]) == 0
+    assert capsys.readouterr().out.startswith(f"{KEY} is saved") and read(crew.level)[KEY] == NEW_KEY
+    assert _events(crew, "key_changed") and _events(crew, "key_problem_recovered") and crew.restarts == []
+
+
 def test_ctrl_c_during_a_restart_still_ends_with_where_each_bot_stands(crew, set_key):
     crew.refuses["tester"] = KeyboardInterrupt()
     status, out, _shown = set_key(NEW_KEY, "yes", "yes")
@@ -548,6 +594,16 @@ def test_what_was_typed_before_a_question_answers_nothing_and_is_not_shown(
     assert [path for path in tmp_path.rglob("*") if path.is_file() and rest.encode() in path.read_bytes()] == []
 
 
+def test_a_window_closed_while_the_save_is_recorded_loses_neither_record(tmp_path, crew, fake):  # noqa: F811
+    """Closing it ends whatever runs in it, unless that has something to finish."""
+    _problem(crew)
+    status, shown = _in_a_terminal(tmp_path, fake.base, KEY, [
+        ("not shown as you type: ", NEW_KEY), ("to change nothing: ", "yes"), ("Saved.", None)])
+    assert "Saved." in shown and status != -signal.SIGHUP
+    assert read(crew.level)[KEY] == NEW_KEY
+    assert _events(crew, "key_changed") and _events(crew, "key_problem_recovered")
+
+
 def test_the_rest_of_a_pasted_key_does_not_reach_the_shell(tmp_path, crew, fake):  # noqa: F811
     """A shell would show it, run it and keep it in its history. Here no question came to drop it."""
     terminal = _typed_while_asked(fake, "made-up-second-line\n")
@@ -559,7 +615,8 @@ def test_the_rest_of_a_pasted_key_does_not_reach_the_shell(tmp_path, crew, fake)
 def _in_a_terminal(folder: Path, base: str, name: str, script: list[tuple[str, str]], opened: list[int] | None = None,
                    shell: bool = False) -> tuple[int, str]:
     """Run `connector keys set NAME` on a new terminal, typing each answer when its prompt ends. ``opened`` is given
-    that terminal, to type on at any time. With ``shell``, a shell runs it and then says how much it finds typed."""
+    that terminal, to type on at any time. With ``shell``, a shell runs it and then says how much it finds typed.
+    An answer of None closes the terminal there."""
     import fcntl
 
     mine, its = os.openpty()
@@ -585,14 +642,20 @@ def _in_a_terminal(folder: Path, base: str, name: str, script: list[tuple[str, s
                 if not more:
                     break
                 shown += more
+            if prompt is not None and answer is None:
+                break
             if prompt is not None:
                 time.sleep(0.2)  # getpass flushes what was typed before it turned the echo off
                 os.write(mine, answer.encode() + b"\n")
+        if script[-1][1] is None:
+            os.close(mine)
+            mine = None
         return child.wait(timeout=60), shown.decode(errors="replace").replace("\r\n", "\n")
     finally:
         child.kill()
         child.wait()
-        os.close(mine)
+        if mine is not None:
+            os.close(mine)
 
 
 def test_the_change_is_kept_for_good():

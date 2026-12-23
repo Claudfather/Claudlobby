@@ -175,12 +175,15 @@ def _fix(group: Group, fleet: str) -> str:
     if group.key == ALERT_CHAT:
         return "add the sending bot to the alert chat, or correct the chat in fleet.yaml"
     key = group.at_fault or group.key
-    # A Telegram token with a name of its own is read before the channel folder's, so the command fixes that too.
-    if group.level == "bot" or key == TELEGRAM_PLUGIN_TOKEN_VAR:
+    # The command saves for one fleet: a refused key at a wider level would stay there, for every other fleet.
+    # A Telegram token with a name of its own is read before the channel folder's, so the command fixes that one.
+    if group.level in ("host", "root", "bot") or key == TELEGRAM_PLUGIN_TOKEN_VAR:
         what = f"correct {key}" if group.at_fault else f"set {key}"
         return (f"{what} in the {group.where if group.level else 'channel'} .env, then run "
                 f"`claudlobby --fleet {fleet} host credentials check`")
-    return f"run `claudlobby --fleet {fleet} connector keys set {key}`, which asks for the value, tests it and saves it"
+    # The bots read this too, and the command refuses them.
+    return (f"a person runs `claudlobby --fleet {fleet} connector keys set {key}` in a terminal on this computer; "
+            "it asks for the value, tests it and saves it")
 
 
 def _names(bots: tuple[str, ...]) -> str:
@@ -396,15 +399,17 @@ class LastRun:
 
 #: The newest whole run's samples for the fleet's bots, through the samples'
 #: subject index (every sample of one run carries the run's time), then those
-#: of the runs cut to one key since, which take the place of its answers.
+#: of the runs cut to one key since, which take the place of its answers. A
+#: value that is no JSON is left to ``last_run``, which skips it.
 _LAST_RUN_SQL = (
-    "WITH s AS (SELECT m.ingest_seq, m.occurred_at, m.value, i.alias FROM identity_registry i"
+    "WITH s AS (SELECT m.ingest_seq, m.occurred_at, m.value, i.alias,"
+    " CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.partial') END AS partial FROM identity_registry i"
     " JOIN metric_samples m ON m.subject_uid = i.uid AND m.metric = 'env.key_state'"
     " WHERE i.kind = 'bot_instance' AND i.parent_uid = ? AND m.fleet_uid = ?),"
     " run AS (SELECT ingest_seq, occurred_at FROM s"
-    " WHERE json_extract(value, '$.partial') IS NULL ORDER BY ingest_seq DESC LIMIT 1)"
+    " WHERE partial IS NULL ORDER BY ingest_seq DESC LIMIT 1)"
     " SELECT s.alias, s.occurred_at, s.value FROM s, run WHERE s.occurred_at = run.occurred_at"
-    " OR (s.ingest_seq > run.ingest_seq AND json_extract(s.value, '$.partial') IS NOT NULL)"
+    " OR (s.ingest_seq > run.ingest_seq AND s.partial IS NOT NULL)"
     " ORDER BY s.ingest_seq")
 
 

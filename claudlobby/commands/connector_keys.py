@@ -11,6 +11,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import asdict
 import getpass
 import io
+import signal
 import sys
 import termios
 import warnings
@@ -26,8 +27,11 @@ class Terminal:
         self._showing = None  # the terminal's settings, while what is typed is not shown
 
     def say(self, *lines: str) -> None:
-        self._stream.write("".join(f"{line}\n" for line in lines))
-        self._stream.flush()
+        """Show ``lines``. A terminal that is gone stops nothing: what follows a save still has to happen,
+        and no question on it gets a yes."""
+        with suppress(OSError):
+            self._stream.write("".join(f"{line}\n" for line in lines))
+            self._stream.flush()
 
     def hidden(self, prompt: str) -> str:
         """What is typed, without showing it; "" for Enter alone or Ctrl-C.
@@ -85,13 +89,25 @@ def open_terminal():
         stream = io.TextIOWrapper(io.FileIO("/dev/tty", "r+"), encoding="utf-8", errors="replace", line_buffering=True)
     except OSError as exc:
         raise refusal from exc
-    with stream:
-        terminal = Terminal(stream)
-        try:
-            yield terminal
-        finally:
-            # With no question since the key, the rest of a pasted one would go to the person's shell.
-            terminal.show()
+    terminal = Terminal(stream)
+    try:
+        yield terminal
+    finally:
+        # With no question since the key, the rest of a pasted one would go to the person's shell.
+        terminal.show()
+        with suppress(OSError):
+            stream.close()
+
+
+@contextmanager
+def _finishing():
+    """Go on when the terminal is closed, which would end the program: a key on its way into the file is
+    still recorded, and its bots are told."""
+    before = signal.signal(signal.SIGHUP, lambda *_: None)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGHUP, before or signal.SIG_DFL)
 
 
 def _names(bots) -> str:
@@ -277,16 +293,17 @@ def _ask_and_save(terminal, change) -> CommandOutput:
         return CommandOutput(data, lines=("That is the value already saved there, so nothing was changed.",))
     if terminal.ask("Save it? Type yes, or press Enter to change nothing: ").lower() not in ("yes", "y"):
         return CommandOutput(data, lines=("Nothing was changed.",))
-    change.save(value)
-    data["saved"] = True
-    terminal.say("Saved.")
-    try:
-        change.record()
-    except KeyboardInterrupt:
-        change.gaps.append("Recording it was interrupted from this terminal, so its record may be missing.")
-    restarted = _restart(terminal, change)
-    change.look()
-    lines, data["bots"] = _after(change, restarted)
+    with _finishing():
+        change.save(value)
+        data["saved"] = True
+        terminal.say("Saved.")
+        try:
+            change.record()
+        except KeyboardInterrupt:
+            change.gaps.append("Recording it was interrupted from this terminal, so its record may be missing.")
+        restarted = _restart(terminal, change)
+        change.look()
+        lines, data["bots"] = _after(change, restarted)
     data["not_recorded"] = change.gaps
     return CommandOutput(data, lines=tuple(lines))
 

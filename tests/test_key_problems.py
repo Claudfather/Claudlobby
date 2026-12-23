@@ -10,6 +10,7 @@ replaced by recorders: what is sent, and to whom, is the contract.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import sqlite3
 from types import SimpleNamespace
 
 import pytest
@@ -234,6 +235,17 @@ def test_another_value_at_fault_opens_a_problem_naming_it(run):
     assert event == "key_problem_opened" and "connector keys set POSTHOG_PROJECT_ID`" in text
 
 
+@pytest.mark.parametrize("level, where", [
+    ("host", "host"), ("root", "root"), ("bot", "bot worker"), ("fleet", None), ("", None)])
+def test_the_fix_names_the_level_the_key_is_kept_at(run, level, where):
+    """The command saves for one fleet, so it cannot mend a key that others read from a wider level."""
+    run(check(row(level=level, result="missing" if level == "" else "rejected")), at())
+    text = run.sent[0][1]
+    if where:
+        assert f"set LINEAR_API_KEY in the {where} .env" in text and "host credentials check`" in text
+    assert ("a person runs `claudlobby --fleet f connector keys set LINEAR_API_KEY`" in text) == (where is None)
+
+
 def test_the_fix_of_a_telegram_token_names_the_place_it_is_read_from(run):
     run(check(row(key="WRITER_TG", service="telegram", level="channel", result="rejected"),
               row(bot="tester", key="TELEGRAM_BOT_TOKEN", service="telegram", level="", result="missing"),
@@ -323,6 +335,20 @@ class TestTheLastRun:
         run(check(row(result="unknown", detail="the check failed (OSError)")), at(hours=1))
         (newest,) = kp.last_run(run.root, FLEET).results
         assert newest.checked
+
+    def test_a_sample_that_is_no_json_is_left_out_and_the_others_are_read(self, run):
+        run(check(row(), row(bot="writer"), row(bot="tester")), at())
+        run(check(row(result="rejected"), row(bot="writer"), row(bot="tester", key="X")), at(hours=1))
+        with sqlite3.connect(run.root / "state/plane/plane.db") as conn:
+            changed = conn.execute(
+                "UPDATE metric_samples SET value = 'not json' WHERE metric = 'env.key_state' AND ingest_seq IN"
+                " (SELECT min(ingest_seq) FROM metric_samples UNION SELECT max(ingest_seq) FROM metric_samples)").rowcount
+        conn.close()
+        run(check(row(result="works"), whole=False), at(hours=2))
+        found = kp.last_run(run.root, FLEET)
+        assert changed == 2 and found.at == at(hours=1)
+        assert {(r.bot, r.key): r.result for r in found.results} == {
+            ("worker", "LINEAR_API_KEY"): "works", ("writer", "LINEAR_API_KEY"): "works"}
 
     def test_a_run_none_of_whose_samples_can_be_read_is_unusable_never_empty(self, run):
         """Read as a run with no answers, it would pass as "0 work"."""
