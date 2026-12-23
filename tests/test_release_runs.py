@@ -48,6 +48,9 @@ class Hub:
     def release_status(self, _commit):
         return self.status
 
+    def named(self):
+        return "", ""
+
     def set_status(self, *status):
         self.written.append(status)
 
@@ -228,6 +231,13 @@ def test_the_newest_green_commit_of_main_is_named(statuses, newest):
     assert release_runs.newest_green(hub) == newest
 
 
+def test_a_named_commit_whose_run_is_no_longer_listed_stays_named():
+    hub = Hub(_status("success"), main=(SHA, OTHER))
+    hub.release_runs = lambda: []
+    hub.named = lambda: ("d" * 40, f"{OTHER}\n")
+    assert release_runs.newest_green(hub) == OTHER
+
+
 def test_the_version_is_one_file_on_a_branch_of_its_own_and_nothing_else_is_pushed(tmp_path, monkeypatch):
     env = _git_env()
     origin, clone = tmp_path / "origin.git", tmp_path / "clone"
@@ -306,7 +316,8 @@ def test_the_tested_code_gets_no_right_to_write():
 
 
 def test_one_job_alone_may_write_to_the_repository_and_runs_mains_code_only():
-    """It gets nothing from the tests: no output, artifact or commit, and no action but the checkout."""
+    """It gets nothing from the tests: no output, artifact or commit, and no action but the checkout. A workflow
+    that states no rights has the repository's default, which is to read."""
     holders = set()
     for path in (REPO / ".github/workflows").glob("*.y*ml"):
         doc = yaml.safe_load(path.read_text())

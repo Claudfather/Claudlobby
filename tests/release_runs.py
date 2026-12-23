@@ -102,8 +102,9 @@ def result(hub, commit, nightly, checked, passed, own_id, link):
 
 
 def newest_green(hub):
-    """Main's newest commit that is green, or "". Only a commit with a release run can be."""
-    tested = {run["display_title"].partition(" tests of ")[2] for run in hub.release_runs()}
+    """Main's newest commit that is green, or "". Only one with a release run can be. GitHub lists the newest 100
+    runs, so the one that is named already is looked at too."""
+    tested = {hub.named()[1].strip(), *(run["display_title"].partition(" tests of ")[2] for run in hub.release_runs())}
     return next((commit for commit in hub.history() if commit in tested
                  and (hub.release_status(commit) or {}).get("state") == "success"), "")
 
@@ -119,13 +120,18 @@ class Hub(GitHub):
         return next((status for status in written if status["context"] == CONTEXT
                      and (status["creator"] or {}).get("login") == WRITER), None)
 
+    def named(self):
+        """The branch's commit and what its file says; both empty when there is no branch."""
+        old = self._run(["git", "for-each-ref", "--format=%(objectname)", f"refs/remotes/origin/{BRANCH}"]).strip()
+        return old, self._run(["git", "show", f"{old}:{FILE}"]) if old else ""
+
     def name_tested(self, commit):
         """Write `commit` on the branch, unless it stands there. The push is no forced one."""
         if commit and not re.fullmatch(r"[0-9a-f]{40}", commit):
             raise ValueError(f"not a full commit id: {commit!r}")
-        old = self._run(["git", "for-each-ref", "--format=%(objectname)", f"refs/remotes/origin/{BRANCH}"]).strip()
+        old, said = self.named()
         content = f"{commit}\n" if commit else ""
-        if old and self._run(["git", "show", f"{old}:{FILE}"]) == content:
+        if old and said == content:
             print(f"`{BRANCH}` stays at {commit or 'no version'}.")
             return
         blob = self._run(["git", "hash-object", "-w", "--stdin"], input=content).strip()
