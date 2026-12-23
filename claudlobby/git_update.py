@@ -291,14 +291,14 @@ def _git(installation, *args, check=True, index=None):
 def _head(installation):
     _, env = _git_command(installation)
 
-    def run(command):
+    def read_git(command):
         # No time limit: these read local files, and a slow computer is not a broken checkout (#3529).
         result = _run_local(command, env=env, text=True)
         result.check_returncode()  # its error keeps what Git wrote
         return result
 
     try:
-        return installation.preflight(_run_git=run)
+        return installation.preflight(_run_git=read_git)
     except ValueError as exc:
         raise UpdateError(str(exc)) from exc
 
