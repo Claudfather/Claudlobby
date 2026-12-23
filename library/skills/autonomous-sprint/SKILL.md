@@ -141,9 +141,9 @@ For each issue, sequentially:
      - Mechanical: auto-dispatch back to engineer (max 3 cycles)
      - Ambiguous: flag the user, pause this issue, move to next
 
-3. **After merge**: when the engineer's context is too big for the next issue
-   on the same project, run `claudlobby --json bot compact ENGINEER`
-   (`context-management`)
+3. **After merge**: do not compact the engineer by hand. The framework compacts a
+   bot whose context is too big when it closes its own task, and one whose task was
+   reassigned instead asks for itself (`context-management`)
 
 4. **Between issues**: check the engineer's reported state — NOT a context
    percentage, which no bot can measure (`context-management`)
@@ -199,7 +199,7 @@ Reviewer is whichever reviewer bot is idle and least-context-saturated.
 - **Never merge to shared repos** (configure your fleet's exclusion list) — create PRs only
 - **Always verify CI green** before any merge
 - **Max 3 review cycles** per issue — flag the user after that
-- **Respect context limits** — compact bots, or give them fresh sessions (`bot restart BOT --fresh`), proactively; a plain restart keeps the same context
+- **Respect context limits** — the framework compacts a bot at its close; give one that reports `context-degraded` a fresh session (`bot restart BOT --fresh`); a plain restart keeps the same context
 - **One plan post, one summary** — the Step 6 plan and the Step 8 summary reach Telegram; per-merge and per-dispatch updates go to the plane
 
 ## Scheduling

@@ -598,7 +598,7 @@ def test_public_credential_check_reports_each_key_and_fails_on_a_problem(estate,
 
 
 def test_the_fix_line_a_problem_message_gives_is_a_command_that_runs(estate, monkeypatch, capsys):
-    """A manager told "then run `claudlobby ...`" runs exactly that. On a
+    """A person told "run `claudlobby ...`" runs exactly that. On a
     canary the first form, with ``--fleet`` after the command, was refused as
     command syntax (exit 2), so the line is run here through the real parser."""
     import re
@@ -606,16 +606,19 @@ def test_the_fix_line_a_problem_message_gives_is_a_command_that_runs(estate, mon
 
     from claudlobby import context
     from claudlobby.__main__ import main
-    from claudlobby import credential_check
+    from claudlobby.command_result import CommandOutput
+    from claudlobby.commands import connector_keys
 
     root, _fleet_dir, _fleet, paths = estate
     monkeypatch.setattr(context, "get_resources", lambda: paths.package)
-    monkeypatch.setattr(credential_check, "check_credentials", lambda **kwargs: _checked(failing=True))
+    asked = []
+    monkeypatch.setattr(connector_keys, "dispatch", lambda args: (
+        asked.append((args.public_command, args.fleet, args.name)) or CommandOutput({}, lines=("asked",))))
     texts = [n.text for n in _checked(failing=True).report.notices]
     commands = [c for text in texts for c in re.findall(r"`(claudlobby [^`]+)`", text)]
-    assert commands == ["claudlobby --fleet t host credentials check"]
-    assert main(["--root", str(root), *shlex.split(commands[0])[1:]]) == 4
-    assert "rejected         ACME_TOKEN (fleet)" in capsys.readouterr().out
+    assert commands == ["claudlobby --fleet t connector keys set ACME_TOKEN"]
+    assert main(["--root", str(root), *shlex.split(commands[0])[1:]]) == 0
+    assert asked == [("connector.keys.set", "t", "ACME_TOKEN")] and "asked" in capsys.readouterr().out
 
 
 def test_an_unusable_record_says_where_its_message_went(estate, monkeypatch, capsys):
@@ -904,3 +907,198 @@ class TestWhatTheGitRoutingReadsIsDeclared:
         assert result["ok"] is False and result["error"]["code"] == "unavailable"
         assert result["error"]["message"] == (
             "the credentials bot worker declares cannot be read: a fragment that cannot be read")
+
+
+def _with_tool(estate, extra: str = "", *, name: str = "bank", env: str = "[BANK_ACCESS_KEY]", secret: bool = True):
+    """The estate's fleet, whose bot has a tool that lists `env` in its tool.yaml, and a connector that says whether
+    its own value is a key: the key check takes only those that are."""
+    (estate[0] / "library/integrations/acme.md").write_text(INTEGRATION.replace(
+        "    default_tier: fleet\n", f"    default_tier: fleet\n    secret: {str(secret).lower()}\n"))
+    folder = estate[1] / "library/tools" / name
+    folder.mkdir(parents=True)
+    (folder / "tool.yaml").write_text(f"type: script\nenv: {env}\n")
+    (folder / f"{name}.py.j2").write_text("print(1)\n")
+    return _refleet(estate, f"      tools: [{name}]\n{extra}")
+
+
+class TestAToolsKeysAreDeclared:
+    """#3401: what a bot's tool lists under `env:` in its tool.yaml is a key that bot needs, through the one walk.
+    Before, a key that only a tool reads had no bot, so a stored one read as an orphan and a missing one as fine."""
+
+    def test_a_tools_key_is_declared_by_the_bots_that_have_the_tool(self, estate):
+        fleet_dir, fleet, paths = _with_tool(
+            estate, "    idle:\n      expertise: [software-engineering]\n", env="[BANK_ACCESS_KEY, 'not a name', 7]")
+        declared, _ = creds.declared_for_fleet(fleet, paths)
+        assert [(d.var, d.source, d.kind, d.equipped_by) for d in declared if d.kind == "tool"] == [
+            ("BANK_ACCESS_KEY", "bank", "tool", ["worker"])]
+        rows, _scope = creds.reconcile(paths, fleet)
+        row = next(f for f in _shape(rows, 1) if f.subject == "BANK_ACCESS_KEY")
+        assert row.verdict == "FAIL" and "declared by tool:bank; absent from every tier" in row.detail, row
+        _write_env(fleet_dir / ".env", ACME_TOKEN="x", BANK_ACCESS_KEY="y")
+        rows, _scope = creds.reconcile(paths, fleet)
+        assert not _shape(rows, 2)
+        row = next(f for f in _shape(rows, 1) if f.subject == "BANK_ACCESS_KEY")
+        assert row.verdict == "OK" and "declared by tool:bank" in row.detail, row
+
+    def test_a_tool_that_reads_a_connectors_value_adds_a_need_and_no_other_meaning(self, estate):
+        """It can even have the connector's name. The list says nothing about which one is a key."""
+        _fleet_dir, fleet, paths = _with_tool(estate, name="acme", env="[ACME_TOKEN, ACME_KEY]", secret=False)
+        declared, _ = creds.declared_for_fleet(fleet, paths)
+        assert {(d.var, d.kind) for d in declared} == {
+            ("ACME_TOKEN", "integration"), ("ACME_TOKEN", "tool"), ("ACME_KEY", "tool")}
+        needs = creds.declared_by_bot("worker", fleet.bots["worker"], paths, projects={})
+        assert {(need.origin, need.name): need.secret for need in needs} == {
+            ("integration/acme", "ACME_TOKEN"): False, ("tool/acme", "ACME_TOKEN"): False, ("tool/acme", "ACME_KEY"): True}
+
+    def test_one_name_that_is_no_list_is_a_list_of_one(self, estate):
+        _fleet_dir, fleet, paths = _with_tool(estate, env="BANK_ACCESS_KEY")
+        needs = creds.declared_by_bot("worker", fleet.bots["worker"], paths, projects={})
+        assert [need.name for need in needs] == ["ACME_TOKEN", "BANK_ACCESS_KEY"] and not needs.unread
+
+    def test_what_every_bot_is_given_is_no_key_to_set_when_a_tool_reads_it(self, estate, monkeypatch):
+        """Its `bot.conf`, its launch or its Telegram channel gives it, so nothing calls it missing. Only a bot that
+        has the channel needs that token, and the channel asks for it."""
+        from claudlobby import connector_changes, doctor, key_checks
+        from claudlobby.command_result import CommandFailure
+
+        names = ("BOT_DIR", "FLEET_NAME", "FLEET_ROOT", "HOME", "CLAUDRON_VAULT_PATH", "TELEGRAM_BOT_TOKEN",
+                 "TELEGRAM_GROUP_CHAT_ID")
+        fleet_dir, fleet, paths = _with_tool(estate, "      channels: []\n", env=f"[{', '.join(names)}, BANK_ACCESS_KEY]")
+        _write_env(fleet_dir / ".env", ACME_TOKEN="x", BANK_ACCESS_KEY="y")
+        keys = {"ACME_TOKEN", "BANK_ACCESS_KEY"}
+        read = creds.declared_and_resolved(fleet, paths)
+        assert {need.name for need in read["worker"][0]} == keys
+        assert {target.key for target in key_checks.plan_fleet(paths, fleet, gh=None, declared=read).targets} == keys
+        report = doctor.DoctorReport()
+        doctor.check_env_vars(fleet, paths, report, doctor._Declared(read))
+        assert [(rung.status, rung.detail) for rung in report.checks] == [("pass", "2 contracted vars present for 1 bot(s)")]
+        assert {row.subject: row.verdict for row in creds.reconcile(paths, fleet)[0] if row.shape < 3} == dict.fromkeys(keys, "OK")
+        monkeypatch.setattr(connector_changes, "resolve_operation_scope",
+                            lambda **_k: (SimpleNamespace(paths=paths, fleet=fleet), None))
+        for name in names:
+            with pytest.raises(CommandFailure) as refused:
+                connector_changes.begin_set(root=paths.root, fleet="t", name=name)
+            assert refused.value.error.code == ("not_found" if name == "TELEGRAM_BOT_TOKEN" else "invalid_argument")
+
+    @pytest.mark.parametrize("manifest, why", [
+        (None, "missing tool.yaml manifest"),
+        ("type: script\nenv: [hushword\n", "tool.yaml, line 3, cannot be read (ParserError)"),
+        ("type: script\nenv: {BANK_ACCESS_KEY: hushword}\n", "env: is not a list of names")])
+    def test_a_tool_that_cannot_be_read_is_named_and_every_other_key_goes_on(self, estate, monkeypatch, manifest, why):
+        """Which keys it reads is not known, so only the command that has to know who uses a key refuses."""
+        from claudlobby import connector_changes, doctor, key_checks
+
+        fleet_dir, fleet, paths = _with_tool(estate, "      channels: []\n    idle:\n      integrations: [acme]\n"
+                                                     "      expertise: [x]\n      channels: []\n")
+        _write_env(fleet_dir / ".env", ACME_TOKEN="x", BANK_ACCESS_KEY="y")
+        path = fleet_dir / "library/tools/bank/tool.yaml"
+        path.unlink() if manifest is None else path.write_text(manifest)
+
+        read = creds.declared_and_resolved(fleet, paths)
+        rows = key_checks.plan_fleet(paths, fleet, gh=None, declared=read).run().results
+        assert [(row.bot, row.key, row.where, row.result, row.checked) for row in rows] == [
+            ("idle", "ACME_TOKEN", "fleet", "unknown", False), ("worker", "ACME_TOKEN", "fleet", "unknown", False),
+            ("worker", "tool bank", "tool.yaml", "unknown", True)]
+        report = doctor.DoctorReport()
+        doctor.check_env_vars(fleet, paths, report, doctor._Declared(read))
+        (rung,) = report.checks
+        assert rung.status == "warn" and rung.detail.startswith("1 contracted vars present for 2 bot(s); 1 tool(s) that")
+        assert "(for worker)" in rung.detail
+        found, _scope = creds.reconcile(paths, fleet)
+        # A key that only it may read is no orphan that anybody can be told of.
+        assert {(row.shape, row.subject): row.verdict for row in found if row.shape < 3} == {
+            (1, "tool bank"): "UNKNOWN", (1, "ACME_TOKEN"): "OK", (2, "BANK_ACCESS_KEY"): "UNKNOWN"}
+        assert not creds.exits_nonzero(found)
+        monkeypatch.setattr(connector_changes, "resolve_operation_scope",
+                            lambda **_k: (SimpleNamespace(paths=paths, fleet=fleet), None))
+        with pytest.raises(creds.DeclarationsUnreadable, match="bot worker declares cannot be read: tool 'bank'") as refused:
+            connector_changes.begin_set(root=paths.root, fleet="t", name="ACME_TOKEN")
+        for text in (rows[-1].detail, rung.detail, found[0].detail, str(refused.value)):
+            assert "tool 'bank'" in text and why in text and "hushword" not in text
+
+
+class TestWhatABotGetsOutsideTheFleetsOwnLevels:
+    """#3401: a key that a bot has in its own `.env`, by `env:` or `secret_files:` in fleet.yaml, or, for its Telegram
+    token, in its channel's folder, is one it gets. The reconcile, doctor and the key check all say so, and each
+    still says when a bot gets one nowhere."""
+
+    NAMES = ("ACME_TOKEN", "BANK_ACCESS_KEY", "WORKER_TG_TOKEN")  # a connector's, a tool's, and the bot's Telegram token
+    TELEGRAM = "      channels: [telegram]\n      telegram: {handle: w_bot, token_env: WORKER_TG_TOKEN}\n"
+
+    @pytest.mark.parametrize("place, where", [
+        ("its own .env", "bot worker"), ("env", "env: of worker in fleet.yaml"),
+        ("secret_files", "secret_files: of worker, or of defaults:, in fleet.yaml"), ("channel", "the channel of worker"),
+        ("env, empty", None), ("nowhere", None)])
+    def test_a_key_is_missing_only_for_a_bot_that_gets_it_nowhere(self, estate, place, where):
+        from claudlobby import doctor, key_checks
+
+        given = {"env": "made-up-{}", "env, empty": "", "secret_files": "secrets/{}"}.get(place)
+        part = "secret_files" if place == "secret_files" else "env"
+        lines = [] if given is None else [f"      {part}:\n", *(f"        {name}: '{given.format(name.lower())}'\n"
+                                                                for name in self.NAMES)]
+        _fleet_dir, fleet, paths = _with_tool(estate, self.TELEGRAM + "".join(lines))
+        bot_dir, channel = paths.bot_runtime("worker"), Path(os.environ["HOME"]) / ".claude/channels/telegram-w_bot"
+        for folder in (bot_dir, channel):
+            folder.mkdir(parents=True)
+        if place == "its own .env":
+            _write_env(bot_dir / ".env", **{name: f"made-up-{at}" for at, name in enumerate(self.NAMES)})
+        if place == "channel":
+            _write_env(channel / ".env", TELEGRAM_BOT_TOKEN="made-up-token")
+        gets = set(self.NAMES if place != "channel" else self.NAMES[2:]) if where else set()
+
+        rows, _scope = creds.reconcile(paths, fleet)
+        said = {row.subject: row for row in _shape(rows, 1)}
+        assert {name for name in self.NAMES if said[name].verdict == "OK"} == gets
+        for name in self.NAMES:
+            assert (where in said[name].detail if name in gets else
+                    "absent from every tier" in said[name].detail and said[name].detail.endswith("found for worker"))
+
+        read = creds.declared_and_resolved(fleet, paths)
+        report = doctor.DoctorReport()
+        doctor.check_env_vars(fleet, paths, report, doctor._Declared(read))
+        (rung,) = report.checks
+        assert rung.status == ("pass" if len(gets) == 3 else "fail")
+        without = rung.detail.partition("token(s) read from")[0]
+        for name in self.NAMES:
+            assert (f"{name} (" in without) == (name not in gets)
+        assert ("set empty under env: of worker in fleet.yaml" in rung.detail) == (place == "env, empty")
+
+        targets = key_checks.plan_fleet(paths, fleet, gh=None, declared=read).targets
+        missing = {t.key for t in targets if t.answer and t.answer.result == "missing"}
+        assert missing == set(self.NAMES) - gets
+        if place != "channel":
+            assert {t.level for t in targets} == {{"its own .env": "bot", "nowhere": "", "env, empty": "env"}.get(place, place)}
+        for text in (repr(rows), rung.detail, repr([t.answer for t in targets])):
+            assert "made-up" not in text and "secrets/" not in text
+
+    def test_the_bots_that_get_a_key_nowhere_are_named(self, estate):
+        _fleet_dir, fleet, paths = _refleet(
+            estate, "      env: {ACME_TOKEN: made-up}\n    second:\n      integrations: [acme]\n      expertise: [x]\n")
+        rows, _scope = creds.reconcile(paths, fleet)
+        row = next(f for f in _shape(rows, 1) if f.subject == "ACME_TOKEN")
+        assert row.verdict == "FAIL" and row.detail.endswith("none of its own was found for second"), row
+
+    def test_the_values_are_those_a_shell_gets_from_the_composed_bot_conf(self, estate):
+        """The composer decides what wins and how a value is written, so its file is asked, by the shell that reads it."""
+        import subprocess
+
+        from claudlobby import env_tiers
+        from claudlobby.composer import compose_bot_conf
+
+        texts = {"ONE": "it's \"$HOME\" `id` #1 ", "TWO": "${FLEET_ROOT}/keys/two", "THREE": "$BOT_DIR/three", "FOUR": "",
+                 "FIVE": "$OTHER/five", "SIX": "both", "SEVEN": "${CLAUDLOBBY_ROOT}"}
+        extra = "".join(f"        {name}: {json.dumps(text)}\n" for name, text in texts.items())
+        _fleet_dir, fleet, paths = _refleet(
+            estate, f"      env:\n        EIGHT: '8'\n{extra}      secret_files: {{SIX: keys/six, NINE: keys/nine}}\n")
+        names = [*texts, "EIGHT", "NINE"]
+        conf = estate[0] / "bot.conf"
+        conf.write_text(compose_bot_conf(fleet.bots["worker"], fleet, paths))
+        levels = {name: env_tiers.Resolution(name, "from a level", "bot", None, (("bot", True),)) for name in (*names, "TEN")}
+        shell = subprocess.run(["bash", "-c", f"set -a; . '{conf}'; env -0"], capture_output=True, text=True, check=True,
+                               env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "TEN": "from a level"}).stdout
+        gets = dict(one.split("=", 1) for one in shell.split("\0") if "=" in one)
+        found = env_tiers.with_fleet_yaml(levels, "worker", fleet.bots["worker"], paths)
+        assert {name: found[name].value for name in (*names, "TEN")} == {name: gets[name] for name in (*names, "TEN")}
+        assert {name: found[name].tier for name in ("ONE", "SIX", "NINE", "TEN")} == {
+            "ONE": "env", "SIX": "secret_files", "NINE": "secret_files", "TEN": "bot"}
+        assert found["SIX"].assigned_by == ("bot", "env", "secret_files") and found.levels is levels

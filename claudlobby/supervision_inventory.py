@@ -316,6 +316,13 @@ class Adapter:
 
     def plain_session(self, bot_dir: Path, label: str, tmpdir: str) -> str | None:
         """Observe an exact unbridged session. Missing sockets need the full observer."""
+        process = self.session_process(bot_dir, label, tmpdir)
+        # Stale sockets and failed or ambiguous reads need independent quiet proof.
+        return None if process is None else "ready" if process else "unknown"
+
+    def session_process(self, bot_dir: Path, label: str, tmpdir: str) -> int | None:
+        """The process in the only pane of the bot's exact session: 0 when tmux names no one live pane, and
+        None when there is no socket of this user's, or no tmux, to ask."""
         if not bot_dir.is_absolute() or not Path(tmpdir).is_absolute() or not re.fullmatch(r"[a-zA-Z0-9_.-]+", label):
             raise InventoryError("invalid private session binding")
         socket = private_socket_path(tmpdir, label)
@@ -342,10 +349,8 @@ class Adapter:
             result = self._invoke(argv, 30, tmux_tmpdir=tmpdir)
         except FileNotFoundError:
             return None
-        # Stale sockets and failed or ambiguous reads need independent quiet proof.
-        if result.returncode or not re.fullmatch(r"0:[1-9][0-9]*\n?", result.stdout):
-            return "unknown"
-        return "ready"
+        found = re.fullmatch(r"0:([1-9][0-9]*)\n?", result.stdout)
+        return int(found[1]) if found and not result.returncode else 0
 
     def _invoke(self, argv, timeout, *, tmux_tmpdir=None):
         # Inherited shell functions must not replace uname or the manager.

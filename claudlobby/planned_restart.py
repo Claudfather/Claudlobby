@@ -229,9 +229,11 @@ def restart_reason(record: dict) -> str:
     return "projects change" if (record.get("mission_edit") or {}).get("kind") == "projects" else "update"
 
 
-def lead_notice(delivered: int, undelivered: int, *, reason: str) -> str:
-    """The one plain line the lead reads after the team is back."""
-    text = f"Your team restarted for {'the projects change' if reason == 'projects change' else 'an update'} and is back."
+def lead_notice(delivered: int, undelivered: int, *, reason: str, down: str = "") -> str:
+    """The one plain line the lead reads after the restart. `down` names the team's bots that are not back."""
+    text = f"Your team restarted for {'the projects change' if reason == 'projects change' else 'an update'}"
+    text += (f". {down} The rest of the team is back. The operator puts that right, then runs: "
+             "claudlobby host update continue." if down else " and is back.")
     if delivered:
         text += f" {delivered} message{'s' if delivered != 1 else ''} sent during the restart "
         text += "reached their teammates." if delivered != 1 else "reached its teammate."

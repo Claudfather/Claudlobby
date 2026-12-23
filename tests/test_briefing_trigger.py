@@ -8,16 +8,18 @@ at its next idle check inside the window, emit the right fleet event in each
 case, and send exactly one ``briefing_missed`` FLEET NOTICE for a slot that is
 missed (#1826).
 
-Like test_dispatch_slash.py, this copies the real script next to stub helpers so
-it exercises the real control flow without a live tmux server. The event type
-and the dispatched payload are captured to files the assertions read.
+The unit tests steer failures with stub helpers. The harness runs the shipped
+trigger and dispatch against worker and manager input boxes and a private Plane.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -242,3 +244,73 @@ def test_a_skill_absent_refusal_is_noticed_once(tmp_path):
     )
     assert rc != 0, err
     _assert_one_missed_notice(tmp_path, "skill_absent")
+
+
+def test_briefing_instructions_read_and_render_the_configured_sections():
+    skill = (REPO / "library/skills/briefing/SKILL.md").read_text()
+    instructions = skill.partition("\n## Instructions\n")[2].partition("\n## ")[0]
+    assert "BRIEFING_SECTIONS_<SLOT>" in instructions
+    assert "configured section" in instructions.lower()
+
+
+@pytest.mark.harness
+@pytest.mark.parametrize("case", ["idle", "busy", "retry", "missing-skill"])
+def test_briefing_reaches_the_worker_or_pages_the_manager_once(tmp_path, scratch_plane_env, case):
+    """#627. Compare each committed outcome with what Enter actually submitted."""
+    from tests.conftest import constructed_env, read_fleet_events
+    from tests.test_plane_events_door import _serving
+    from tests.test_vault_sync import _manager_box
+
+    sockets = scratch_plane_env.socket_dir()
+    with (_manager_box(tmp_path, sockets, "f", "mgr", tmp_path / "vault") as notices,
+          _manager_box(tmp_path, sockets, "f", "worker", tmp_path / "vault") as submitted,
+          _serving(tmp_path, scratch_plane_env) as socket):
+        bot = tmp_path / "local/f/runtime/bots/worker"
+        (bot / "bot.conf").write_text(
+            "BOT_ID=worker\nFLEET_NAME=f\nTMUX_SOCKET=worker\nMANAGER_TMUX=mgr\nMANAGER_TMUX_SOCKET=mgr\n")
+        if case != "missing-skill":
+            shutil.copytree(REPO / "library/skills/briefing", bot / ".claude/skills/briefing")
+        marker = bot / "data/.last-tool-call"
+        marker.parent.mkdir()
+        if case in ("busy", "retry"):
+            marker.touch()
+        env = constructed_env(TMUX_TMPDIR=sockets, FLEET_NAME="f", BRIEFING_RETRY_POLL_S=1,
+                              BRIEFING_RETRY_WINDOW_S=20 if case == "retry" else 2,
+                              **scratch_plane_env(tmp_path, socket=socket))
+        run = subprocess.Popen(["bash", TRIGGER, "f", "worker", "morning"], env=env, text=True,
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            if case == "retry":
+                # Release only after the trigger observed the busy marker.
+                log = bot / "logs/briefing-trigger.log"
+                deadline = time.monotonic() + 15
+                while run.poll() is None and time.monotonic() < deadline and not (
+                        log.exists() and "DEFER " in log.read_text()):
+                    time.sleep(0.05)
+                assert log.exists() and "DEFER " in log.read_text(), "trigger never deferred"
+                marker.unlink()
+            _, err = run.communicate(timeout=60)
+        finally:
+            if run.poll() is None:
+                run.kill()
+                run.communicate()
+        assert run.returncode == (1 if case == "missing-skill" else 0), err
+        pane = subprocess.check_output(["tmux", "-L", "worker", "capture-pane", "-p", "-t", "worker"],
+                                       env=env, text=True, timeout=10)
+
+    expected = []
+    if case in ("busy", "retry"):
+        expected.append(("worker", "briefing_deferred", "bot_busy"))
+    if case in ("idle", "retry"):
+        expected.append(("worker", "briefing_dispatched", "ok"))
+        assert re.fullmatch(r"/briefing morning ⟦plane:msg_[0-9a-f]{32}⟧\n", submitted.read_text())
+        assert notices.read_text() == ""
+    else:
+        reason = "bot_busy" if case == "busy" else "skill_absent"
+        message = f"worker morning ({reason})"
+        expected.extend([("worker", "briefing_failed", reason), ("fleet", "briefing_missed", message)])
+        assert submitted.read_text() == "" and "/briefing" not in pane
+        assert notices.read_text().splitlines() == [f"[FLEET-NOTICE] briefing_missed: {message}"]
+    events = map(json.loads, read_fleet_events(tmp_path).splitlines())
+    assert [(e["bot"], e["type"], e["data"]["reason"])
+            for e in events if e["type"].startswith("briefing_")] == expected

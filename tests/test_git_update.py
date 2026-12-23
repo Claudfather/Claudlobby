@@ -432,6 +432,184 @@ def test_status_time_is_the_record_save_only_when_the_record_held_still(update, 
         assert view["record_written_at"] == expected and view["update"]["target"] == target
 
 
+# The `.env` switches (#3401) in an update whose stages and render are stand-ins. Whole updates that compare them are in
+# tests/test_update_operation.py, and the comparison itself is in tests/test_config_staging.py.
+
+
+_UNOPENED = object()
+
+
+def _answers(*rounds):
+    """A comparison that finds these lines, one round after the other, or a file that cannot be opened."""
+    from claudlobby import git_update as updater
+    left = list(rounds)
+
+    def compares(*_args, **_kwargs):
+        lines = left.pop(0)  # a round too many is an answer that cannot be read, and ends the renders
+        if lines is _UNOPENED:
+            raise subprocess.CalledProcessError(updater._LEVEL_UNOPENED_EXIT, "switches", stderr="it cannot be opened")
+        return lines
+    return compares
+
+
+def _candidate_render(store, target, monkeypatch, compares):
+    """Prepare a candidate with `compares` in place of the comparison; the names of the stages that ran, in order."""
+    from claudlobby import git_update as updater
+    ran = []
+
+    def stage(store, name, **_options):
+        ran.append(name)
+        record = store.load()
+        record.pop("candidate_render", None)
+        if name == "render":
+            record["candidate_render"] = SHA
+        store.save(record)
+        return record
+    monkeypatch.setattr(updater, "_fresh_index", lambda *_args: None)  # it waits for the end of the index's second
+    monkeypatch.setattr(updater, "_application_stage", stage)
+    monkeypatch.setattr(updater, "_install_connectors", lambda *_args, **_kwargs: bool(ran.append("connectors")))
+    monkeypatch.setattr(updater, "_changed_switches", compares)
+    store.prepare_target(target, request_id="00000000-0000-4000-8000-000000000001")
+    updater.prepare_candidate_render(store, interpreter=Path(sys.executable).resolve())
+    return ran
+
+
+def test_a_level_that_opens_again_before_the_second_render_lets_the_update_go_on(update, monkeypatch, capsys):
+    """It is compared once more after that render, which refuses only while the file is still shut."""
+    installation, _, target, _ = update
+    with UpdateStore(installation) as store:
+        assert _candidate_render(store, target, monkeypatch, _answers(_UNOPENED, [])) == [
+            "render", "connectors", "retire-render", "render"]
+        assert store.load()["candidate_render"] == SHA
+    assert capsys.readouterr().err == "update: a .env file cannot be opened: rendering again\n"
+
+
+_ONE = "ONE_ENABLED for this computer was 0 and is now 1 in /data/.env"
+_TWO = "TWO_ENABLED for team web-app was 1 and no .env file sets it now"
+_KEPT = "and a new render still has the old value"
+
+
+@pytest.mark.parametrize("rounds, told", [
+    ([[_ONE], [_ONE]], [f"{_ONE}: rendering again", f"{_ONE}, {_KEPT}, so the update goes on with it as it is"]),
+    ([[_ONE, _TWO], [_TWO]], [f"{_ONE}: rendering again", f"{_TWO}: rendering again",
+                              f"{_TWO}, {_KEPT}, so the update goes on with it as it is"]),
+    ([[_ONE], [_ONE, _TWO], [_ONE]], [f"{_ONE}: rendering again", f"{_TWO}: rendering again",
+                                      f"{_ONE}, {_KEPT}, so the update goes on with it as it is"]),
+    ([_UNOPENED, _UNOPENED], ["a .env file cannot be opened: rendering again",
+                              "a .env file cannot be opened, but a new render opened each of them, so the update goes on "
+                              "with it as it is"]),
+], ids=["the same one", "one of two", "a new one beside it", "a file that cannot be opened"])
+def test_what_a_new_render_left_as_it_was_brings_no_further_one(update, monkeypatch, capsys, rounds, told):
+    """The comparison and the render are two processes, so they can read the files differently for ever. A switch that
+    somebody keeps changing says another line each time: tests/test_update_operation.py has three in a row."""
+    installation, _, target, _ = update
+    with UpdateStore(installation) as store:
+        ran = _candidate_render(store, target, monkeypatch, _answers(*rounds))
+        assert ran == ["render", "connectors"] + ["retire-render", "render"] * (len(rounds) - 1)
+        record = store.finalize_prepare(config_fingerprint=store.load()["candidate_render"], scope={})
+    assert record["finalized"] and "stage_error" not in record  # the update goes on with that render
+    assert capsys.readouterr().err.splitlines() == [f"update: {line}" for line in told]
+
+
+def test_a_checkout_that_cannot_compare_the_switches_stops_nothing(update, monkeypatch, capsys):
+    """One from before the comparison: its entry refuses the name, as argparse does. The run says why once and goes on
+    with the render it has, and status shows the rest."""
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    asks = updater._changed_switches
+    monkeypatch.setattr(updater, "_STAGE_IMPORT", (
+        "import argparse, sys\nparser = argparse.ArgumentParser(prog='update_entry')\n"
+        "parser.add_argument('installation'); parser.add_argument('stage', choices=['render', 'prepare'])\n"
+        "parser.parse_args(sys.argv[2:4])\n"))
+
+    def compares(installation, fingerprint, *, source, python, timeout=None):
+        return asks(installation, fingerprint, source=source, python=Path(sys.executable).resolve(), timeout=timeout)
+    why = "update_entry: error: argument stage: invalid choice: 'switches'"
+    with UpdateStore(installation) as store:
+        assert _candidate_render(store, target, monkeypatch, compares) == ["render", "connectors"]
+        [told] = capsys.readouterr().err.splitlines()
+        assert told.startswith("update: the switches in the .env files could not be compared with this render, so the "
+                               f"update goes on with it as it is: {why}")
+        store.finalize_prepare(config_fingerprint=SHA, scope={})
+        (store.work / "render").mkdir()
+    view = updater._status(installation, "status")
+    assert view["update"]["target"] == target and view["switches"]["message"].startswith(
+        f"The switches in the .env files could not be compared with this configuration: {why}")
+
+
+def test_status_asks_the_candidate_s_checkout_only_until_the_update_moves_the_installed_one(update, monkeypatch):
+    """A folder that a clean-up left behind, in part, never answers for a finished update."""
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    asked = []
+    monkeypatch.setattr(updater, "_changed_switches",
+                        lambda *_args, source, python, timeout=None: asked.append((source, python)) or [])
+
+    def asks():
+        asked.clear()
+        assert "switches" not in updater._status(installation, "status")
+        return asked
+    installed = installation.source, installation.environment / "bin/python"
+    with UpdateStore(installation) as store:
+        record = prepare(store, target)
+        candidate = store.work / ("candidate-" + record["request_id"]), store.work / "dependency-check/bin/python"
+        for folder in (candidate[0], store.work / "render"):
+            folder.mkdir()
+        store.save({**record, "candidate_source": str(candidate[0]), "candidate_python": str(candidate[1])})
+        assert asks() == [candidate]
+        quiet(store)
+        assert asks() == [candidate]
+        store.cutover_git()
+        assert asks() == [installed]
+        store.save({**store.load(), "phase": "done", "maintenance": False, "config_committed": True, "health_errors": {}})
+        assert asks() == [installed] and candidate[0].is_dir()
+
+
+def test_only_a_plain_status_of_an_approved_update_that_nobody_runs_asks_the_levels(update, monkeypatch, capsys):
+    """Each level costs a shell. `--full` is also read by programs, in a loop, with an exact set of fields."""
+    from claudlobby import git_update as updater
+    installation, _, target, _ = update
+    install_launcher(installation, interpreter=Path(sys.executable).resolve())
+    monkeypatch.setattr(updater, "__file__", str(installation.bin / "update.py"))
+    for key in ("BOT_ID", "BOT_NAME", "BOT_DIR", "BOT_SERVICE", "FLEET_ROOT", "CLAUDLOBBY_TIMER_CONTEXT"):
+        monkeypatch.delenv(key, raising=False)  # `--progress` refuses inside a bot
+    asked = []
+    monkeypatch.setattr(updater, "_changed_switches", lambda *_args, **_kwargs: asked.append(1) or ["X changed"])
+
+    def asks(*flags):
+        asked.clear()
+        capsys.readouterr()
+        updater.main(["--root", str(installation.data_root), "host", "update", "status", *flags])
+        return len(asked), json.loads(capsys.readouterr().out)
+
+    def saved(**fields):
+        with UpdateStore(installation) as store:
+            store.save({**store.load(), **fields})
+    with UpdateStore(installation) as store:
+        store.prepare_target(target, request_id="00000000-0000-4000-8000-000000000001")
+        (store.work / "render").mkdir()
+    assert asks()[0] == 0  # nobody has approved it, so there is nothing to compare
+    with UpdateStore(installation) as store:
+        store.finalize_prepare(config_fingerprint=SHA, scope={})
+    saved(phase="quiesce")
+    count, answer = asks()
+    assert count == 1 and answer["switches"]["message"].startswith("X changed. ")
+    count, answer = asks("--full", "--json")
+    assert count == 0 and set(answer) == {"update", "read_only"}
+    assert asks("--browser-status")[0] == asks("--progress", "--json")[0] == 0
+    saved(job_dispatch={"state": "pending", "attempt": 1})
+    assert asks()[0] == 0  # its run is about to begin
+    saved(job_dispatch={"state": "finished", "attempt": 1}, job_outcome={"attempt": 1, "at": 1, "result": "unfinished"},
+          stage_error={"stage": "publish", "detail": "fixture job failure"})
+    count, answer = asks()
+    assert count == 1 and "stopped" in answer  # a person decides what is next
+    with monkeypatch.context() as patch:
+        patch.setattr(updater, "job_now", lambda *_args: {"running": {"message": "at work", "can_end": True}})
+        assert asks()[0] == 0
+    saved(phase="done", config_committed=True, health_errors={}, stage_error=None)
+    assert asks()[0] == 1
+
+
 def _installed_door(installation):
     """`claudlobby --json host update ...` through the installed stable launcher and updater."""
     interpreter = Path(sys.executable).resolve()
@@ -1476,7 +1654,9 @@ def test_schedule_pause_notice_groups_once_across_attempts_but_keeps_each_incide
     updater._run_native_update(installation)
     first, second = [row[-1] for row in _posted(installation)]
     assert "incident 2" in first and "planned pause for 2 schedules" in first and "sample.timer" not in first
-    assert "restore failed" in second and "planned pause" not in second
+    assert "lead (team studio) stays stopped, but its service could not be put back" in second
+    assert "planned pause" not in second
+    assert "restore failed" not in second, "an error's own text stays in the record"
     assert all(f"host update continue --expected-request {record['request_id']}" in text for text in (first, second))
     with UpdateStore(installation) as store:
         record = store.load()
@@ -1592,23 +1772,27 @@ def test_an_update_job_that_ends_unfinished_tells_the_alert_chat_once(update, mo
     chat, state, token, text = posted[0]
     # The pair resolve_alert_target found for a host-scoped alert; tg-post reads the token itself.
     assert (chat, state, token) == (CHAT, str(channel), "<none>")
+    assert "posted that this update did not finish (scan:bot:worker)" in stderr
+    again = f"claudlobby host update continue --expected-request {record['request_id']} from a shell outside any bot session."
+    if ending == "health_error":  # it did finish, with a unit down: that comes first (#2737)
+        assert text == ("FLEET ALERT: The service example of this computer could not start: its service could not be put "
+                        f"back. Everything else is back, with its checks and alerts. Put that right, then run: {again} "
+                        f"Every detail: claudlobby host update status --full (root {installation.data_root}).")
+        assert "The service example of this computer could not start" in stderr, "the run's own last line says it too"
+        return
     assert text.startswith(f"FLEET ALERT: host update {record['request_id']} did not finish "
                            f"(root {installation.data_root}, phase {record['phase']}): ")
-    assert text.endswith("read claudlobby host update status, then run claudlobby host update continue "
-                         f"--expected-request {record['request_id']} from a shell outside any bot session.")
-    assert "posted that this update did not finish (scan:bot:worker)" in stderr
+    assert text.endswith(f"read claudlobby host update status, then run {again}")
     if ending == "interrupted":
         assert record["stage_error"] == {"stage": "restore", "detail":
             "restoring example.service\ninterrupted: no unit finished within 3 s; the stage process was stopped"}
         assert ("application stage restore interrupted; continue the same operation "
                 "(interrupted: no unit finished within 3 s; the stage process was stopped)") in text
-    elif ending == "cannot_start":
+    else:
         assert record["stage_error"]["stage"] == "restore"
         assert record["stage_error"]["detail"].startswith("interrupted: the stage process could not run: ")
         assert ("application stage restore interrupted; continue the same operation "
                 "(interrupted: the stage process could not run: ") in text
-    else:
-        assert "1 unit(s) reported a health error; example.service: unit failed to start" in text
 
 
 def _lines(*lines):
@@ -1646,22 +1830,17 @@ def test_a_quiesce_that_keeps_stopping_units_runs_past_the_stage_limit(update, m
         assert "stage_error" not in store.load()
 
 
-def test_a_restore_failing_every_unit_is_stopped_at_the_limit(update, monkeypatch, tmp_path):
-    """#2734: a unit with a restore error has not finished, and saving is not progress.
-
-    Its three failures end by 0.9 s, and 1.0 s after them it would reach `reached`:
-    past a 1.5 s limit counted from its start, but 0.5 s before the limit a stage
-    that counted those failures as finished would set from the last of them.
-    """
+def test_a_restore_failing_one_unit_again_and_again_is_stopped_at_the_limit(update, monkeypatch, tmp_path):
+    """#2737: a unit that failed counts once a run, so neither its next failure nor a save is progress (#2734)."""
     from claudlobby import git_update as updater
     reached = tmp_path / "reached-the-end"
-    restore = _lines('for unit in sorted(record["consumers"]):',
-                     "    time.sleep(0.3)",
-                     '    record["consumers"][unit].update(restore="done", restore_error="unit failed")',
+    restore = _lines("from .git_update import this_run",
+                     'unit = sorted(record["consumers"])[0]',
+                     "for _again in range(60):",
+                     '    record["consumers"][unit].update(restore="pending", restore_error="unit failed", tried=this_run(record))',
                      "    store.save(record)",
-                     "time.sleep(1.0)",
-                     f"pathlib.Path({str(reached)!r}).touch()",
-                     HANG)
+                     "    time.sleep(0.2)",
+                     f"pathlib.Path({str(reached)!r}).touch()")
     installation, _ = _notice_job(update, monkeypatch, restore, units=UNITS)
     monkeypatch.setattr(updater, "_STAGE_TIMEOUT", 1.5)
     with pytest.raises(UpdateError, match="^application stage restore interrupted; continue the same operation$"):
@@ -2128,8 +2307,9 @@ def test_a_run_that_returns_but_cannot_save_its_outcome_still_tells_and_raises(u
         updater._run_native_update(installation)
     record = read_update(installation)
     assert "job_outcome" not in record and record["job_dispatch"]["state"] == "entered"
-    (posted,) = _posted(installation)
-    assert "1 unit(s) reported a health error" in posted[3]
+    (posted,), (event,) = _posted(installation), _events(installation)
+    for words in (posted[3], event["reason"]):
+        assert "The service example of this computer could not start" in words
     assert "this run's outcome was not recorded: OSError" in capsys.readouterr().err
 
 
@@ -2424,7 +2604,10 @@ def test_a_run_that_left_a_unit_down_is_one_plane_event(update, monkeypatch):
                         lambda *args: (told.append(len(_posted(installation))), record_event(*args)))
     updater._run_native_update(installation)
     assert told == [1]  # the alert goes out first: the computer may be shutting down
-    assert [event["reason"] for event in _events(installation)] == ["The update left 1 unit unhealthy: example.service"]
+    # In the words of the alert and of status, and without the error's own text.
+    assert [event["reason"] for event in _events(installation)] == [
+        "The service example of this computer could not start: its service could not be put back. Everything else is "
+        "back, with its checks and alerts. Put that right, then run: claudlobby host update continue"]
 
 
 @pytest.mark.parametrize("silenced", [False, True], ids=["no-door", "silenced"])
@@ -2539,7 +2722,7 @@ def test_a_refused_git_command_keeps_what_git_wrote(update):
 def _hold_git(installation, directory):
     """A clean filter that holds each Git command that reads one file of the checkout, until `release` exists."""
     release, hold = directory / "release", directory / "hold.sh"
-    hold.write_text(f'#!/bin/sh\nwhile [ ! -e "{release}" ]; do sleep 0.05; done\ncat\n')
+    hold.write_text(f'#!/bin/sh\nwhile [ -d "{directory}" ] && [ ! -e "{release}" ]; do sleep 0.05; done\ncat\n')
     hold.chmod(0o755)
     _run(["git", "-C", installation.source, "config", "filter.hold.clean", str(hold)], directory)
     (installation.source / ".git/info").mkdir(exist_ok=True)
@@ -2556,7 +2739,7 @@ def _hold_native_read(installation, directory):
         record = store.load()
         support = store.work / f"quiet-{record['request_id']}" / "supervisor.sh"
         support.write_text(support.read_text() + "svc_activation_quiet() {\n"
-                           f"    /bin/sh -c 'while [ ! -e \"{release}\" ]; do sleep 0.05; done'\n"
+                           f"    /bin/sh -c 'while [ -d \"{directory}\" ] && [ ! -e \"{release}\" ]; do sleep 0.05; done'\n"
                            "    printf 'inactive\\tno-cgroup-witness\\n'\n}\n")
         record["quiet_support"]["supervisor.sh"] = hashlib.sha256(support.read_bytes()).hexdigest()
         record.update(phase="publish", maintenance=True)
@@ -2602,7 +2785,7 @@ VERSION = "OLD"
 def held(name):
     if (HOLD/"at").read_text()==name:
         (HOLD/"held").touch()
-        while not (HOLD/"release").exists():
+        while HOLD.is_dir() and not (HOLD/"release").exists():
             time.sleep(0.02)
 def main(args):
     directory,stage,fd,parent,request,*_=args
@@ -2645,7 +2828,7 @@ def _held_update(update, monkeypatch, tmp_path, at):
     (installation.source / "claudlobby/_runtime_scripts").mkdir(parents=True, exist_ok=True)
     _, target = _runner_source(installation, commit, entry=_HELD_ENTRY.replace("@HOLD@", str(hold)), quiet_read=(
         f'if [ "$(cat "{hold}/at")" = svc_activation_quiet ]; then\n    : > "{hold}/held"\n'
-        f'    while [ ! -e "{hold}/release" ]; do sleep 0.05; done\nfi\n'))
+        f'    while [ -d "{hold}" ] && [ ! -e "{hold}/release" ]; do sleep 0.05; done\nfi\n'))
     with UpdateStore(installation) as store:
         record = prepare(store, target, consumers={"bot.service": {"intent": {
             "installed": [{"path": str(installation.data_root / "bot.service")}], "disposition": "running",
@@ -2659,7 +2842,8 @@ def _held_update(update, monkeypatch, tmp_path, at):
     monkeypatch.setattr(updater, "_send_notice", lambda *_args: ("carrier_accepted", "1"))
     if at.startswith("git "):
         script = hold / "hold.sh"
-        script.write_text(f'#!/bin/sh\n: > "{hold}/held"\nwhile [ ! -e "{hold}/release" ]; do sleep 0.05; done\ncat\n')
+        script.write_text(f'#!/bin/sh\n: > "{hold}/held"\n'
+                          f'while [ -d "{hold}" ] && [ ! -e "{hold}/release" ]; do sleep 0.05; done\ncat\n')
         script.chmod(0o755)
         # The merge writes the stage entry; the refresh reads a file that changed since the index was written.
         side, path = ("smudge", "update_entry.py") if at == "git merge" else ("clean", "__init__.py")
@@ -2785,7 +2969,7 @@ def test_a_leftover_index_lock_is_told_before_any_bot_stops(update, monkeypatch,
     assert _index_files(installation) == ["index", "index.lock"]
 
 
-@pytest.mark.parametrize("of", ["any-command", "the-look-at-the-checkout"])
+@pytest.mark.parametrize("of", ["any-command", "the-look-at-the-checkout", "the-look-at-the-switches"])
 def test_a_signal_that_another_thread_takes_still_ends_the_held_command(update, tmp_path, monkeypatch, of):
     """Linux can give a SIGTERM to any thread of the updater. Here the main thread blocks it, so another one always
     takes it, and nothing interrupts the main thread's wait."""
@@ -2816,6 +3000,8 @@ def test_a_signal_that_another_thread_takes_still_ends_the_held_command(update, 
         try:
             if of == "any-command":
                 updater._run_local(["git"], env=dict(os.environ))
+            elif of == "the-look-at-the-switches":
+                updater._changed_switches(installation, "a-render", source=installation.source, python=tools / "git")
             else:
                 updater._head(installation)
         finally:
@@ -2927,14 +3113,14 @@ def test_status_names_what_a_run_waits_for_and_a_killed_run_goes_on_later(update
     release = _hold_git(installation, tmp_path)
     command = [str(installation.bin / "claudlobby-update"), "_run"]
     job = subprocess.Popen(command, env=constructed_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    held = r"The updater's job is running, in quiesce: git update-index, since \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\."
     try:
-        for _ in range(100):
+        for _ in range(100):  # a short Git command before the held one is named too, while it runs
             now = _update_status(installation).get("running", {}).get("message", "")
-            if "git " in now:
+            if re.fullmatch(held, now):
                 break
             time.sleep(0.1)
-        assert re.fullmatch(r"The updater's job is running, in quiesce: git update-index, since "
-                            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\.", now), now
+        assert re.fullmatch(held, now), now
         assert set(_update_status(installation, "--full")) == {"read_only", "update"}
         job.send_signal(getattr(signal, ending))
         # On SIGTERM the job stops its Git and says so. SIGKILL gives it no time to.
@@ -3151,14 +3337,9 @@ def test_a_notice_that_hangs_is_stopped_at_its_limit_and_leaves_no_token_behind(
                                                                                 carrier):
     """#2702, #2715: the notice's time limit holds, and stopping it leaves no token-bearing file.
 
-    The real tg-post.sh writes its curl config, which holds the token, into
-    lib-common's scratch directory, which its EXIT trap removes; a SIGKILL skips
-    that trap. macOS's mktemp puts that directory where it likes, whatever TMPDIR
-    says, and so does the stand-in here, so no private TMPDIR can catch it. The
-    door gets SIGTERM first, and SIGKILL after a grace for whatever ignores it.
-    A carrier that ignores SIGTERM is promised only that it ends: the bash
-    waiting on it may run its trap only once it ends, which on macOS's bash 3.2
-    was after the SIGKILL.
+    The real tg-post.sh hands curl the address, which holds the token, through a
+    pipe, so there is no file to leave. The door gets SIGTERM first, and SIGKILL
+    after a grace for whatever ignores it.
     """
     from claudlobby import git_update as updater
     installation, _ = _notice_job(update, monkeypatch, FINISHED_UNHEALTHY, real_carrier=True)
@@ -3167,25 +3348,20 @@ def test_a_notice_that_hangs_is_stopped_at_its_limit_and_leaves_no_token_behind(
     (fake / "curl").write_text(
         "#!/bin/bash\n"
         "while [ $# -gt 0 ]; do\n"
-        '  case "$1" in --config) printf "%s\\n" "$2" > "$CLAUDLOBBY_ROOT/curl-config"; shift 2 ;; *) shift ;; esac\n'
+        '  case "$1" in --config) [ -p "$2" ] && echo pipe > "$CLAUDLOBBY_ROOT/curl-config"; shift 2 ;; *) shift ;; esac\n'
         "done\n"
         'printf "%s\\n" "$$" > "$CLAUDLOBBY_ROOT/curl-pid"\n'
         + ("trap '' TERM\n" if carrier == "stalls_ignoring_sigterm" else "")
         + "exec sleep 60\n")
     (fake / "curl").chmod(0o755)
-    (fake / "mktemp").write_text('#!/bin/bash\nunset TMPDIR\nPATH=/usr/bin:/bin exec mktemp "$@"\n')
-    (fake / "mktemp").chmod(0o755)
     monkeypatch.setattr(updater, "_NOTICE_PATH", f"{fake}:{updater._NOTICE_PATH}")
     monkeypatch.setattr(updater, "_NOTICE_TIMEOUT", 8)  # the door gets as far as its carrier on a busy computer too
     monkeypatch.setattr(updater, "_NOTICE_GRACE", 1)
     started = time.monotonic()
     updater._run_native_update(installation)
     elapsed = time.monotonic() - started
-    config = Path((installation.data_root / "curl-config").read_text().strip())
-    left = config.exists()
-    if left:  # remove what a kill leaves, the fixture's token included
-        shutil.rmtree(config.parent, ignore_errors=True)
-    assert not left or carrier == "stalls_ignoring_sigterm", "the token-bearing curl config outlived the notice"
+    config = installation.data_root / "curl-config"
+    assert config.exists() and config.read_text() == "pipe\n", "the carrier got the token in a file"
     assert elapsed < 30
     assert "nobody was told that this update did not finish: failed: no answer within 8 s" in capsys.readouterr().err
     pid, deadline = int((installation.data_root / "curl-pid").read_text()), time.monotonic() + 10
@@ -3399,10 +3575,18 @@ def _shared_write(top):
     return found
 
 
+def _written(path):
+    """The second a file carries. The clock can show another one, even right before or after the write."""
+    return int(path.stat().st_mtime)
+
+
+def _index(checkout):
+    return checkout / _run(["git", "-C", checkout, "rev-parse", "--git-path", "index"], checkout).strip()
+
+
 def _racy(checkout):
     """The files Git reads again on every look: its index holds them with the index's own second or a later one."""
-    index = checkout / _run(["git", "-C", checkout, "rev-parse", "--git-path", "index"], checkout).strip()
-    second = int(index.stat().st_mtime)
+    second = _written(_index(checkout))
     listed = _run(["git", "-C", checkout, "ls-files", "--debug"], checkout)
     return [name for name, seconds in re.findall(r"^(\S.*)\n(?:  .*\n)*?  mtime: (\d+):", listed, re.MULTILINE)
             if int(seconds) >= second]
@@ -3418,11 +3602,11 @@ def test_a_refreshed_index_leaves_git_no_file_to_read_again(update, tmp_path, wo
         _run(["git", "-C", installation.source, "worktree", "add", "--detach", checkout, target], tmp_path)
     for _ in range(10):
         time.sleep(1 - time.time() % 1)
-        started = int(time.time())
-        for path in sorted((checkout / "templates").iterdir()):
+        files = sorted((checkout / "templates").iterdir())
+        for path in files:
             path.write_bytes(path.read_bytes())
         _run(["git", "-C", checkout, "update-index", "-q", "--refresh", "--force-write-index"], tmp_path)
-        if int(time.time()) == started:
+        if _written(_index(checkout)) in map(_written, files):
             break
     else:
         pytest.skip("this computer cannot write and refresh a checkout within one second")
@@ -3438,11 +3622,11 @@ def test_a_refresh_never_hides_a_change_nor_another_gits_index(update, monkeypat
     path, index = installation.source / "templates/changed.txt", installation.source / ".git/index"
     for _ in range(10):
         time.sleep(1 - time.time() % 1)
-        started = int(time.time())
         path.write_text("one\n")
+        first = _written(path)
         _run(["git", "-C", installation.source, "add", path], tmp_path)
         path.write_text("two\n")
-        if int(time.time()) == started:
+        if first == _written(index) == _written(path):
             break
     else:
         pytest.skip("this computer cannot stage a file and change it within one second")
@@ -5247,6 +5431,10 @@ def test_progress_evidence_is_bound_to_dispatch_outcome_and_health():
     frame = _frame(record, "inactive")
     assert frame["state"] == "health_issues" and frame["units"]["done"] == 2
     assert frame["schedules"]["restored"] == 0 and "PRIVATE" not in json.dumps(frame)
+    # The line of a progress read opens with what is down, and says the way on once (#2737).
+    line = updater._progress_text(frame)
+    assert line.startswith("The timed job sample of team studio is off: ") and line.count("host update continue") == 1
+    assert "health error" in line and "PRIVATE" not in line
     display = updater._browser_status_v2(record, frame)["progress"]
     assert display["state"] == "health_issues" and display["next"] == "repair"
     assert display["unhealthy_units"] == 1 and "sample.timer" not in json.dumps(display)
@@ -5440,7 +5628,8 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
             if not timer:
                 jobs[name] = row
             consumers[key] = {"intent": dict(target=key, manager=manager, installed=[{}], scheduled=not timer,
-                declaration=dict(source=source, fleet="studio"), bot_binding=None, restore_native="enabled loaded active")}
+                declaration=dict(source=source, fleet="studio", service=service), bot_binding=None,
+                restore_native="enabled loaded active")}
             if added and name == "keepalive":
                 intent = consumers[key]["intent"]
                 del intent["restore_native"]
@@ -5477,13 +5666,23 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
         return path
 
     assert native._job_observation(installation, jobs["keepalive"], snapshot, dict(record, phase="restore")) is None
-    # Health repair stays in done while its schedules are still being restored.
-    repair = dict(record, health_errors={"schedule": "not restored"})
+    # Health repair stays in done. A job whose own schedule is not back leaves no result, and every other does (#2737).
+    schedule = "keepalive.timer" if manager == "Linux" else "gui/123/keepalive"
+    repair = deepcopy(dict(record, health_errors={schedule: "not restored"}))
+    repair["consumers"][schedule]["restore_error"] = "not restored"
     assert native._job_observation(installation, jobs["keepalive"], snapshot, repair) is None
+    os.close(native._job_observation(installation, jobs["fleet-pulse"], snapshot, repair))
+    native.recovery_file(root, jobs["fleet-pulse"]).unlink()
     assert all(item == dict(expected=1, verified=0, empty=0) for item in counts().values())
     observe("keepalive", b"lead\ndone\n")
     assert {job: item["verified"] for job, item in counts().items()} == {
         "keepalive": 1, "fleet-pulse": 0, "session-export": 0}
+    # A daily job that ran before `continue` need not run again: an earlier entry's result counts, a later one's not.
+    for (attempt, entry), verified in {(2, 2): 1, (1, 9): 1, (2, 4): 0, (3, 1): 0}.items():
+        facts = {**record["runner_progress"], "attempt": attempt, "entry_seq": entry}
+        observe("keepalive", b"lead\ndone\n", runner_progress=facts, health_errors={"other.service": "down"})
+        assert counts()["keepalive"]["verified"] == verified, (attempt, entry)
+    observe("keepalive", b"lead\ndone\n")
     # A failed lookup cannot establish that a stopped bot has no unit.
     (root / "units").touch()
     assert counts()["keepalive"]["verified"] == 0
@@ -5621,6 +5820,23 @@ def test_progress_reconciliation_advances_on_an_actual_repair_without_rewinding_
     assert "health errors" not in updater._progress_text(frame)
     assert frame["units"]["done"] == 3 and frame["since_unit_s"] == 15
     assert updater._browser_status_v2(record, frame)["progress"]["unhealthy_units"] is None
+
+
+def test_progress_counts_a_failed_unit_as_work_and_not_as_done(monkeypatch):
+    """#2737: the stage's watch goes on past it, so the record's clock must too, or the frame calls the run stuck."""
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record.update(phase="restore", git_complete=True, config_committed=True)
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 100, "monotonic": 10})
+    updater._begin_progress(record, entering=True)
+    before = deepcopy(record)
+    done = _frame(record)["units"]
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 130, "monotonic": 40})
+    record["consumers"]["lead.service"].update(restore="pending", restore_error="PRIVATE", tried=updater.this_run(record))
+    updater._save_progress(before, record, updater._entry_identity(before))
+    frame = _frame(record)
+    assert frame["units"] == done and frame["since_unit_s"] == frame["stage_inactive_s"] == 15
+    assert "Last unit done or given up 15s ago." in updater._progress_text(frame)
 
 
 @pytest.mark.parametrize("defect", ["stage_after_outcome", "unit_after_outcome", "wrong_advance",

@@ -21,10 +21,11 @@ export CLAUDLOBBY_ROOT="$T"
 mkdir -p "$T/bin"
 # Stub curl: emit $CURL_STUB_JSON, exit $CURL_STUB_RC (default 0) — models the
 # API body without a network call. When CURL_URL_CAPTURE is set it also records
-# the url line of the --config file tg-post passes (the token rides there, never
-# argv).
+# the url line of the --config tg-post passes (the token rides there, never
+# argv). That record needs room in a file; the post must not.
 cat > "$T/bin/curl" <<'STUB'
 #!/bin/bash
+ulimit -S -f unlimited
 cfg=""
 while [ $# -gt 0 ]; do
     if [ "$1" = "--config" ]; then cfg="$2"; fi
@@ -102,6 +103,23 @@ printf 'TELEGRAM_BOT_TOKEN="123:ABC";\n' > "$T/chan/.env"
 env -u TELEGRAM_BOT_TOKEN PATH="$T/bin:$PATH" HOME="$T/home" TELEGRAM_STATE_DIR="$T/chan" \
     TELEGRAM_GROUP_CHAT_ID=-100999 bash "$LIB_DIR/tg-post.sh" hello >/dev/null 2>"$T/err" || true
 assert_eq "a rejected token line never quotes the token on stderr" "false" "$(grep -q '123:ABC' "$T/err" && echo true || echo false)"
+
+echo ""
+echo "=== #2484: a post needs no free disk space ==="
+# The alert about a full disk goes out through here: no temporary folder can be
+# made, and no byte gets into a file.
+mkdir "$T/full"
+printf '#!/bin/bash\nexit 1\n' > "$T/full/mktemp"
+chmod +x "$T/full/mktemp"
+printf 'TELEGRAM_BOT_TOKEN=123:ABC\n' > "$T/chan/.env"
+rm -f "$T/url"
+rc=0
+( trap '' XFSZ; ulimit -S -f 0
+  env -u TELEGRAM_BOT_TOKEN PATH="$T/full:$T/bin:$PATH" HOME="$T/home" TELEGRAM_STATE_DIR="$T/chan" \
+      CURL_STUB_JSON='{"ok":true,"result":{"message_id":7}}' CURL_URL_CAPTURE="$T/url" \
+      TELEGRAM_GROUP_CHAT_ID=-100999 bash "$LIB_DIR/tg-post.sh" hello >/dev/null 2>&1 ) || rc=$?
+assert_eq "a full disk → exit 0" "0" "$rc"
+assert_eq "a full disk → the post goes out" "$WANT" "$(cat "$T/url" 2>/dev/null || echo "<no url captured>")"
 
 echo ""
 echo "=== Results: $PASS/$TOTAL passed, $FAIL failed ==="
