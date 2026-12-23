@@ -15,6 +15,7 @@ from claudlobby.command_result import CommandFailure
 from claudlobby.commands import operator_context
 from claudlobby.commands.fleet_add import fleet_add
 from claudlobby.team_add import TeamAddRefused, plan_team, start_team
+from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import _bots, _config, _in_use, _second, _state
 
 FIRST = ["web-app/engineer", "web-app/lead", "web-app/reviewer"]

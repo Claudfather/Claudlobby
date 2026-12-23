@@ -14,6 +14,7 @@ from claudlobby import git_update as updater, update_entry, update_operation, up
 from claudlobby.git_update import UpdateStore, read_update
 from claudlobby.planned_restart import marker_path, write_marker
 from claudlobby.team_add import TeamAddRefused
+from tests.prepared_computer import put_back, saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import BOTS, _add, _add_bot, _bots, _config, _in_use
 
 CHANGED = "<data root>/local/web-app/fleet.yaml changed after "
@@ -62,8 +63,13 @@ def _job(case):
 
 
 def _stopped(tmp_path, monkeypatch, kind):
-    """An update that was dispatched and refused by its job, because a file changed first."""
-    case = _in_use(tmp_path, monkeypatch)
+    """An update that was dispatched and refused by its job, because a file changed first; put back from a copy."""
+    case = put_back(f"stopped {kind}", lambda _folder, patch: _stopping(patch, kind), monkeypatch)
+    return case, *case.stopped
+
+
+def _stopping(monkeypatch, kind):
+    case = _in_use(None, monkeypatch)
     before = read_update(case.installation)
     if kind == "update":
         case.later = case.add_target()
@@ -73,7 +79,8 @@ def _stopped(tmp_path, monkeypatch, kind):
     unchanged = _file(case).read_bytes()
     _change(case)
     assert str(_job(case)) == (UPDATE if kind == "update" else STARTED)
-    return case, before, unchanged
+    case.stopped = [before, unchanged]
+    return case
 
 
 def _view(case):
