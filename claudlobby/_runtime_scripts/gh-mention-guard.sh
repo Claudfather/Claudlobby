@@ -80,6 +80,11 @@ _bail() { # <reason> — fail open, but leave a breadcrumb
     _allow
 }
 
+_feed() { # <text> <command...> — the command reads the text through a pipe; its own status counts
+    printf '%s\n' "$1" | "${@:2}"
+    return "${PIPESTATUS[1]}"
+}
+
 command -v jq >/dev/null 2>&1 || _bail "jq not available"
 PY_BIN="$(command -v python3 || true)"
 [ -n "$PY_BIN" ] || _bail "python3 not available"
@@ -91,17 +96,17 @@ BOTS_FILE="${GH_MENTION_HANDLES_FILE:-$HOST_DIR/bot-handles}"
 ALLOW_FILE="${GH_MENTION_ALLOWLIST_FILE:-$HOST_DIR/mention-allowlist}"
 [ -r "$BOTS_FILE" ] || _bail "no bot-handles manifest at $BOTS_FILE (run: claudlobby --root <data-root> host update apply FULL_COMMIT_SHA)"
 
-tool="$(jq -r '.tool_name // ""' <<<"$payload" 2>/dev/null)" || _bail "unparseable hook payload"
+tool="$(_feed "$payload" jq -r '.tool_name // ""' 2>/dev/null)" || _bail "unparseable hook payload"
 case "$tool" in
 mcp__*github*__*) ;;
 *) _allow ;; # a fleet that wires this hook without its matcher
 esac
 
-orig="$(jq -c '.tool_input' <<<"$payload" 2>/dev/null)"
-updated="$(printf '%s' "$orig" | "$PY_BIN" "$REWRITER" --bots "$BOTS_FILE" --allow "$ALLOW_FILE" 2>/dev/null)" \
+orig="$(_feed "$payload" jq -c '.tool_input' 2>/dev/null)"
+updated="$(_feed "$orig" "$PY_BIN" "$REWRITER" --bots "$BOTS_FILE" --allow "$ALLOW_FILE" 2>/dev/null)" \
     || _bail "rewriter failed"
 [ -z "$updated" ] && _bail "rewriter produced nothing"
-[ "$(jq -cS . <<<"$updated" 2>/dev/null)" = "$(jq -cS . <<<"$orig" 2>/dev/null)" ] && _allow
+[ "$(_feed "$updated" jq -cS . 2>/dev/null)" = "$(_feed "$orig" jq -cS . 2>/dev/null)" ] && _allow
 
 jq -n --argjson u "$updated" \
     '{hookSpecificOutput:{hookEventName:"PreToolUse",updatedInput:$u}}'

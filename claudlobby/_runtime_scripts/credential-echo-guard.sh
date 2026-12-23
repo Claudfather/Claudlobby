@@ -26,15 +26,19 @@ PLANE_EMIT_CLASS=hook   # a live Claude Code turn waits on its plane record: its
 
 _allow() { exit 0; }   # no decision — normal permission flow applies
 
-# --- zero-fork prefilters ----------------------------------------------------
+# --- prefilters, zero-fork up to 1,000 characters ----------------------------
 # A payload naming none of the registry's CLIs or sub-commands cannot trip a
 # row: neonctl/neon, pip ... config, gh auth token. Deliberately over-matches.
-# Quotes and backslashes are stripped first, still without a fork: a name
-# split by quoting (ne'on'ctl, "n"eonctl) runs the same CLI but never contains
-# the name as written. An ANSI-C string can spell a name in escapes, so a
-# payload holding one goes to the decider whatever it names.
+# Quotes and backslashes are stripped first: a name split by quoting
+# (ne'on'ctl, "n"eonctl) runs the same CLI but never contains the name as
+# written. One tr strips a payload of over 1,000 characters; bash strips a
+# shorter one, and a longer one when tr cannot. An ANSI-C string can spell a
+# name in escapes, so a payload holding one goes to the decider whatever it
+# names.
 payload="$(cat)"
-_bare="${payload//[\"\'\\]/}"
+_bare=
+[ "${#payload}" -le 1000 ] || _bare="$(printf '%s' "$payload" | LC_ALL=C tr -d "\"'\\\\")" || _bare=
+[ -n "$_bare" ] || _bare="${payload//[\"\'\\]/}"
 case "$_bare" in
 *neon*|*config*|*auth*) ;;
 *)
@@ -75,22 +79,32 @@ _deny() { # <reason> — print the refusal; the caller then records it and exits
         '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$r}}'
 }
 
+_feed() { # <text> <command...> — the command reads the text through a pipe; its own status counts
+    printf '%s\n' "$1" | "${@:2}"
+    return "${PIPESTATUS[1]}"
+}
+
 command -v jq >/dev/null 2>&1 || _bail "jq not available"
 PY_BIN="$(command -v python3 || true)"
 [ -n "$PY_BIN" ] || _bail "python3 not available"
 DECIDER="$LIB_DIR/credential-echo-decide.py"
 [ -r "$DECIDER" ] || _bail "credential-echo-decide.py missing"
 
-tool="$(jq -r '.tool_name // empty' <<<"$payload" 2>/dev/null)" || _bail "unparseable hook payload"
+tool="$(_feed "$payload" jq -r '.tool_name // empty' 2>/dev/null)" || _bail "unparseable hook payload"
 case "$tool" in
 Bash) ;;
 *) _allow ;;
 esac
-cmd="$(jq -r '.tool_input.command // empty' <<<"$payload" 2>/dev/null)" || _bail "unparseable hook payload"
+cmd="$(_feed "$payload" jq -r '.tool_input.command // empty' 2>/dev/null)" || _bail "unparseable hook payload"
 [ -n "$cmd" ] || _allow
 
-verdict="$("$PY_BIN" "$DECIDER" <<<"$cmd" 2>/dev/null)" || _bail "decider failed"
-IFS=$'\t' read -r kind row cli reason <<<"$verdict"
+verdict="$(_feed "$cmd" "$PY_BIN" "$DECIDER" 2>/dev/null)" || _bail "decider failed"
+# kind, row, cli, reason, with tabs between. The tabs added here leave a missing field empty.
+rest="$verdict"$'\t\t\t'
+kind="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+row="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+cli="${rest%%$'\t'*}"; rest="${rest#*$'\t'}"
+reason="${rest%%$'\t'*}"
 
 case "$kind" in
 allow) _allow ;;

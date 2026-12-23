@@ -26,6 +26,12 @@ import pytest
 from claudlobby.composer import compose_host_bot_handles, compose_host_mention_allowlist
 from tests.conftest import constructed_env
 from tests.package_fixtures import source_package
+from tests.test_credential_echo_guard import (
+    LONGER,
+    SHORT_AND_LONG,
+    _beside_a_quick_decider,
+    _file_size_limit_zero,
+)
 from claudlobby.paths import Paths
 
 
@@ -130,7 +136,7 @@ GITHUB_SERVERS = ["github", "github-app", "plugin_github_github"]
 REWRITTEN_FIELDS = ["body", "title", "commit_title", "commit_message", "message", "comment"]
 
 
-def _guard(tmp_path: Path, payload: dict, *, missing_handles=False) -> str:
+def _guard(tmp_path: Path, payload: dict, *, missing_handles=False, guard=GUARD, before=None, **rules) -> str:
     handles = tmp_path / "bot-handles"
     if not missing_handles:
         handles.write_text("worker-1\nworker-2\n", encoding="utf-8")
@@ -140,11 +146,12 @@ def _guard(tmp_path: Path, payload: dict, *, missing_handles=False) -> str:
         GH_MENTION_HANDLES_FILE=str(handles),
         GH_MENTION_ALLOWLIST_FILE=str(tmp_path / "mention-allowlist"),
         CLAUDLOBBY_ROOT=str(tmp_path),
+        **rules,
     )
     with request.open(encoding="utf-8") as stdin:
         r = subprocess.run(
-            ["bash", str(GUARD)], cwd=tmp_path, stdin=stdin,
-            capture_output=True, text=True, env=env,
+            ["bash", str(guard)], cwd=tmp_path, stdin=stdin,
+            capture_output=True, text=True, env=env, preexec_fn=before,
         )
     assert r.returncode == 0, r.stderr
     return r.stdout
@@ -166,6 +173,22 @@ def test_every_github_server_has_its_mentions_rewritten(tmp_path, server):
 @pytest.mark.parametrize("field", REWRITTEN_FIELDS)
 def test_every_text_field_of_the_apps_server_is_rewritten(tmp_path, field):
     assert _rewritten(tmp_path, "github-app", field) == "thanks `worker-2`"
+
+
+@SHORT_AND_LONG
+def test_a_mention_is_rewritten_in_a_short_and_a_long_text(tmp_path, more, rules):
+    payload = {"tool_name": "mcp__github__add_issue_comment", "tool_input": {"body": "thanks @worker-2" + more}}
+    out = _guard(tmp_path, payload, before=_file_size_limit_zero, **rules)
+    assert out
+    assert json.loads(out)["hookSpecificOutput"]["updatedInput"] == {"body": "thanks `worker-2`" + more}
+
+
+def test_an_answer_counts_when_its_input_was_not_read_to_the_end(tmp_path):
+    lone = _beside_a_quick_decider(tmp_path, GUARD, "mention-rewrite.py", '{"body": "other"}')
+    payload = {"tool_name": "mcp__github__add_issue_comment", "tool_input": {"body": "@worker-2" + LONGER}}
+    out = _guard(tmp_path, payload, guard=lone)
+    assert out
+    assert json.loads(out)["hookSpecificOutput"]["updatedInput"] == {"body": "other"}
 
 
 def test_a_bash_command_is_left_to_the_bots_gh(tmp_path):
