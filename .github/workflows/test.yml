@@ -111,9 +111,9 @@ jobs:
     # macOS (#1945).
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    # A hung push would hold up main's next run for GitHub's six hours. The
-    # nightly's one process has taken 88 to 110 minutes.
-    timeout-minutes: 180
+    # A hung push would hold up main's next run for GitHub's six hours. A push
+    # takes 50 to 53 minutes; the nightly's one process has taken 88 to 110.
+    timeout-minutes: ${{ github.event_name == 'push' && 90 || 180 }}
     env:
       # Deleting the files fails the run when a test left some that cannot be
       # deleted; the `rm` in Run tests does the same for pytest's own directories.

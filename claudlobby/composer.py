@@ -117,6 +117,7 @@ def _bot_template_context(
         "BOT_ID_UPPER": bot.bot_id.upper(),
         "BOT_NAME": bot.name,
         "BOT_NAME_UPPER": bot.name.upper(),
+        "BOT_ROLE": bot.role or "",
         "FLEET_NAME": fleet.name,
         "SERVICE_PREFIX": fleet.service_prefix,
         **native_environment(paths),
@@ -3038,6 +3039,7 @@ def _resolve_fleet_ops_grants(bot: BotConfig, fleet: FleetConfig) -> list[str]:
         for verb in ("start", "stop", "restart"):
             grants.append(f"Bash(claudlobby --json fleet {verb} --workers)")
         grants.append("Bash(claudlobby --json fleet stop --workers --now)")
+        grants.append("Bash(claudlobby --json fleet stop --workers --cancel)")
         # The public lifecycle guard admits only this exact manager operating
         # another declared bot. Enumerate targets to avoid a wildcard mutation.
         for target in fleet.bots:

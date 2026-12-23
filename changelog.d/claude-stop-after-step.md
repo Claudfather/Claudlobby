@@ -21,4 +21,3 @@ conversation is being compacted, or its screen can't be read. There is no time l
 
 While an update replaces Claudlobby itself every command is refused, as before; a stop pressed then is not recorded.
 A step cancelled by hand in the bot's own window still counts as running, so stop that bot with `--now`.
-`fleet stop` still stops every bot at once.

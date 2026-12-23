@@ -8,14 +8,18 @@ reported as a pass.
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib.util
+import json
 import os
+import select
 import signal
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -138,12 +142,14 @@ def test_pins_says_what_it_leaves_out_and_keeps_every_file_in_its_own_directory(
         return subprocess.CompletedProcess(cmd, rc if "pytest" in cmd else 0)
 
     monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
     monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
     monkeypatch.setattr(tl, "_run_whole_group", run)
     monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
     monkeypatch.setattr(tl.signal, "signal", lambda *_args: None)
     assert tl.main(["--pins"]) == rc
     argv, env = ran[-1]
+    assert "PYTHONDONTWRITEBYTECODE" not in env  # the tests run as on GitHub
     assert argv[1:6] == ["-m", "pytest", "-q", "-m", "pin"] and argv[6:] == tl.pinned_test_files()
     own = Path(env["CLAUDLOBBY_TEST_TMPDIR"])
     assert own.parent == tmp_path  # its own tl-* directory, not the shared root
@@ -167,6 +173,309 @@ def test_the_file_pins_leaves_out_exists_and_every_pin_names_its_list_and_steps(
     assert marks
     for mark in marks:
         assert len(mark.args) == 1 and [word.arg for word in mark.keywords] == ["steps"], ast.unparse(mark)
+
+
+GOOD_NOTE = "### Fixed — a thing (#1)\n\nWhy.\n"
+
+
+@pytest.fixture
+def branch(tl, tmp_path, monkeypatch):
+    """A repository on branch fix/a, one commit past origin/main, with this checkout's checkers."""
+    repo = tmp_path / "repo"
+    checkers = ("bin/changelog.py", ".github/actions/content-check/content_check.py",
+                ".github/content-check-allow.txt", ".github/workflows/verify-rollout.yml",
+                ".github/workflows/rollout-check.yml")
+    _write(repo, {name: (REPO / name).read_text(encoding="utf-8") for name in checkers})
+    _write(repo, {"changelog.d/README.md": "x\n", "CHANGELOG.md": "## [Unreleased]\n", "claudlobby/thing.py": "a = 1\n",
+                  "tests/ci_shards.py": "LIMIT = 1\n"})
+    _git(repo, "init", "-q", "-b", "main")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "checkout", "-q", "-b", "fix/a")
+    monkeypatch.setattr(tl, "REPO", repo)
+
+    def commit(files):
+        _write(repo, files)
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "work")
+    return commit
+
+
+@pytest.mark.parametrize("files, body, says", [
+    ({"changelog.d/fix-a.md": GOOD_NOTE}, None, None),
+    ({"claudlobby/thing.py": "a = 2\n"}, None, "adds no changelog entry"),
+    ({"claudlobby/thing.py": "a = 2\n"}, "Changelog: none — a rename\n\n## Harness\nN/A: a rename\n\n## Rollout check\n"
+     "- **Observe:** it runs\n- **Control:** it did not\n- **When:** today\n- **Who:** me\n", None),
+    ({"changelog.d/fix-a.md": GOOD_NOTE}, "Words.", 'no "## Harness" section'),
+    ({"changelog.d/fix-a.md": GOOD_NOTE}, "## Harness\nN/A: docs\n## Rollout check\nN/A: docs-only\n", None),
+    ({"changelog.d/fix-a.md": GOOD_NOTE, "claudlobby/thing.py": "a = 2\n"},
+     "## Harness\nN/A: docs\n## Rollout check\nN/A: docs-only\n", "outside docs-paths"),
+    ({"changelog.d/fix-a.md": GOOD_NOTE, "claudlobby/thing.py": "a = '/ho" "me/marta/x'\n"}, None, "home-path"),
+], ids=["note", "no-note", "opted-out", "no-sections", "docs-only", "not-docs-only", "home-folder"])
+def test_push_says_what_githubs_checks_would_say_of_the_last_commit(tl, branch, capsys, files, body, says):
+    branch(files)
+    assert tl.push_text("main", body) is (says is None)
+    out = capsys.readouterr().out
+    assert says is None or says in out, out
+    assert ("would fail" in out) is (says is not None)
+
+
+def test_push_judges_a_description_by_the_commit_and_not_by_loose_files(tl, branch, capsys):
+    """GitHub sees neither, so a docs-only description holds beside them."""
+    branch({"changelog.d/fix-a.md": GOOD_NOTE, "documentation/a.md": "x\n"})
+    _write(tl.REPO, {"bin/loose.txt": "never added\n", "claudlobby/thing.py": "a = 'not committed'\n"})
+    assert tl.push_text("main", "## Harness\nN/A: docs\n## Rollout check\nN/A: docs-only\n") is True
+    out = capsys.readouterr().out
+    assert "Rollout check: would pass" in out and "the changelog, content and description checks don't" in out
+    _git(tl.REPO, "rm", "-q", "-f", "claudlobby/thing.py")
+    _git(tl.REPO, "commit", "-q", "-m", "a deleted file counts")
+    assert tl.push_text("main", "## Harness\nN/A: docs\n## Rollout check\nN/A: docs-only\n") is False
+    assert "claudlobby/thing.py" in capsys.readouterr().out
+
+
+def test_push_judges_a_stacked_branch_against_the_branch_below_it(tl, branch, capsys):
+    branch({"changelog.d/fix-a.md": GOOD_NOTE})
+    _git(tl.REPO, "update-ref", "refs/remotes/origin/fix/a", "HEAD")
+    _git(tl.REPO, "checkout", "-q", "-b", "fix/b")
+    branch({"changelog.d/fix-b.md": GOOD_NOTE})
+    assert tl.push_text("main", None) is False
+    assert "--base <that branch>" in capsys.readouterr().out
+    assert tl.push_text("fix/a", None) is True
+
+
+def test_push_notes_a_new_skip_unless_the_limits_move_too(tl, branch):
+    branch({"tests/test_new.py": "import pytest\n@pytest.mark.skipif(True, reason='x')\ndef test_a(): ...\n",
+            "tests/test_b c.py": "import pytest\n@pytest.mark.skip\ndef test_a(): ...\n"})
+    assert tl.new_skips("main") == ["tests/test_b c.py", "tests/test_new.py"]
+    branch({"tests/ci_shards.py": "LIMIT = 2\n"})
+    assert tl.new_skips("main") == []
+
+
+def test_push_picks_changed_tests_then_related_ones_and_counts_the_rest(tl, branch, monkeypatch):
+    monkeypatch.setattr(tl, "PUSH_SECONDS", 10)
+    branch({
+        "claudlobby/thing.py": "a = 2\n",
+        "tests/test_changed.py": "def helper(): ...\n",
+        "tests/test_imports_a_changed_test.py": "from tests.test_changed import helper\n",
+        "tests/test_names_it.py": "from claudlobby import thing\n",
+        "tests/test_too_slow.py": "from claudlobby import thing\n",
+        "tests/test_other.py": "something = 1\n",
+        ".test_durations": "{}",
+    })
+    _git(tl.REPO, "update-ref", "refs/remotes/origin/main", "HEAD")
+    branch({
+        "claudlobby/thing.py": "a = 3\n", "tests/test_changed.py": "def helper(): return 1\n", "tests/test_new.py": "x = 1\n",
+        ".test_durations": json.dumps({"tests/test_changed.py::test_a": 4, "tests/test_changed.py::test_b": 2,
+                                       "tests/test_names_it.py::test_a": 1, "tests/test_imports_a_changed_test.py::test_a": 2,
+                                       "tests/test_too_slow.py::test_a": 9, "tests/test_other.py::test_a": 0}),
+    })
+    assert tl.quick_test_files("main") == (
+        ["tests/test_changed.py", "tests/test_names_it.py", "tests/test_imports_a_changed_test.py"],
+        ["tests/test_new.py"], 1)
+
+
+@pytest.mark.parametrize("text, codes, result", [
+    (True, [0, 0, 0], 0), (False, [0, 0, 0], 1), (True, [1, 0], 1), (True, [0, 1], 1), (True, [0, 5, 5], 0),
+    (True, [0, 2], 2), (True, [2, 0], 2), (True, [0, 0, 1], 1), (True, [0, 0, None], 0), (True, [0, 0, 2], 2),
+    (True, [-9, 0], 137), (True, [0, -11], 139), (True, [None, 0], 1), (True, [0, None], 1),
+    (True, [0, 0, "failed, then stopped"], 1), (True, [0, 0, "failed, then 2"], 1), (True, ["failed, then 2", None], 1),
+], ids=["all-hold", "text", "pins", "quick", "nothing-selected", "quick-broken", "pins-broken", "slow", "slow-unfinished", "slow-broken",
+        "pins-killed", "quick-killed", "pins-unfinished", "quick-unfinished", "slow-failed-then-stopped", "slow-failed", "pins-failed-quick-unfinished"])
+def test_push_passes_only_when_every_part_does(tl, tmp_path, monkeypatch, capsys, text, codes, result):
+    """One code per pytest run: the pins, the quick files, then the new or slow ones only while nothing has failed.
+    None is a run stopped at its limit. One that saw a failure first still counts as failed."""
+    ran = []
+
+    def run(cmd, cwd, env=None, check=False, limit=None):
+        if "pytest" not in cmd:
+            return subprocess.CompletedProcess(cmd, 0)
+        ran.append(cmd)
+        assert 0 < limit <= tl.PUSH_LIMIT
+        code = codes[len(ran) - 1]
+        if isinstance(code, str):
+            tl._noter(cwd).with_suffix(".failed").write_text("tests/test_slow.py::test_a\n")
+            code = 2 if code.endswith("2") else None
+        if code is None:
+            raise subprocess.TimeoutExpired(cmd, limit)
+        return subprocess.CompletedProcess(cmd, code)
+
+    asked = []
+    monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6))
+    monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
+    monkeypatch.setattr(tl, "say_what_the_base_fails", lambda ref, failed, *_rest: asked.append((ref, failed)))
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body: text)
+    monkeypatch.setattr(tl, "quick_test_files", lambda _base: (["tests/test_quick.py"], ["tests/test_slow.py"], 3))
+    monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
+    monkeypatch.setattr(tl, "_run_whole_group", run)
+    monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
+    monkeypatch.setattr(tl.signal, "signal", lambda *_args: None)
+    assert tl.main(["--push"]) == result
+    assert len(ran) == len(codes)
+    assert "pin" in ran[0] and "tests/test_quick.py" in ran[1] and all("tests/test_slow.py" in cmd for cmd in ran[2:])
+    out = capsys.readouterr().out
+    finished = len(codes) == 3 and codes[2] not in (None, "failed, then stopped")
+    saw_a_failure = any(isinstance(code, str) for code in codes)
+    assert ("Quick tests NOT finished. Run them: python3 bin/test-local.py tests/test_quick.py" in out) is (codes[1] is None)
+    assert asked == ([("origin/main", ["tests/test_slow.py::test_a"])] if saw_a_failure else [])
+    assert ("  failed: tests/test_slow.py::test_a" in out) is (saw_a_failure and codes[-1] in (None, "failed, then stopped"))
+    assert ("NOT finished. Run them: python3 bin/test-local.py tests/test_slow.py" in out) is not finished
+    assert "3 slower or never timed test file(s)" in out
+    assert ("Push it." in out) is (result == 0 and finished)
+    assert ("nothing found in what ran" in out) is (result == 0 and not finished)
+    assert list(tmp_path.glob("tl-*")) == []
+
+
+@pytest.mark.parametrize("rc, kept, says", [
+    (1, ["tests/test_old.py::test_a"], ["fails on origin/main too: tests/test_old.py::test_a", "1 of them passed there"]),
+    (0, [], ["2 of them passed there"]),
+    (1, ["tests/test_old.py::test_other"], ["2 of them passed there"]),
+    (4, ["tests/test_old.py"], ["too: tests/test_old.py::test_a", "too: tests/test_old.py::test_c"]),  # it can't be read there
+    (4, [], ["Nothing is known about origin/main for the other 2"]),
+    (None, ["tests/test_old.py::test_a"], ["too: tests/test_old.py::test_a", "for the other 1"]),
+])
+def test_push_says_which_failures_the_base_has_too(tl, branch, tmp_path, capsys, rc, kept, says):
+    branch({"tests/test_old.py": "def test_a(): ...\ndef test_c(): ...\n"})
+    _git(tl.REPO, "update-ref", "refs/remotes/origin/main", "HEAD")
+    run, ran = tmp_path / "run", []
+    run.mkdir()
+
+    def execute(cmd, cwd, check=False, env=None, limit=None):
+        if cmd[0] == "bash":
+            return subprocess.run(cmd, check=check)
+        if "pytest" in cmd:
+            assert (cwd / "tests/test_old.py").is_file()  # the base's own files are there
+            assert env["PATH"].startswith(str(run / "base/.venv/bin"))
+            ran.append(cmd)
+            tl._noter(cwd).with_suffix(".failed").write_text("".join(f"{node}\n" for node in kept))
+            if rc is None:
+                raise subprocess.TimeoutExpired(cmd, limit)
+            return subprocess.CompletedProcess(cmd, rc)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    failed = ["tests/test_new.py::test_b", "tests/test_old.py::test_a", "tests/test_old.py::test_c", "tests/test_old.py::test_added"]
+    tl.say_what_the_base_fails("origin/main", failed, 60, "uv", run, {"PATH": f"{run / 'export'}/.venv/bin:/bin"}, execute, None)
+    assert ran[0][-3:] == ["--continue-on-collection-errors", *failed[1:3]]  # a test the base lacks is not asked for
+    out = capsys.readouterr().out
+    assert all(line in out for line in says), out
+    tl.say_what_the_base_fails("origin/main", failed, 5, "uv", run, {}, None, None)  # no time left: starts nothing
+    assert "--on origin/main tests/test_old.py::test_a tests/test_old.py::test_c" in capsys.readouterr().out
+
+
+def test_on_runs_the_named_tests_on_that_commit(tl, branch, tmp_path, monkeypatch):
+    branch({"claudlobby/thing.py": "a = 2\n"})
+    ran, real = [], subprocess.run
+
+    def run(cmd, cwd=None, **options):
+        if cmd[0] != ".venv/bin/python":
+            return real(cmd, cwd=cwd, **options)
+        ran.append((cmd, (cwd / "claudlobby/thing.py").read_text(encoding="utf-8")))
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
+    monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
+    monkeypatch.setattr(tl.signal, "signal", lambda *_args: None)
+    monkeypatch.setattr(tl, "_prepare", lambda *_args: None)
+    monkeypatch.setattr(tl.subprocess, "run", run)
+    assert tl.main(["--on", "origin/main", "tests/test_gone.py::test_a"]) == 0
+    assert ran[-1][0][-1] == "tests/test_gone.py::test_a" and ran[-1][1] == "a = 1\n"
+    for wrong in ([], ["-q"], ["--push"], ["--pins"], ["tests/test_gone.py", "--push"]):
+        assert tl.main(["--on", "origin/main", *wrong]) == 4
+
+
+@pytest.mark.parametrize("rc, quick", [(0, ["tests/test_quick.py"]), (0, []), (1, ["tests/test_quick.py"])])
+def test_push_with_little_disk_runs_the_pins_and_says_what_it_left_out(tl, tmp_path, monkeypatch, capsys, rc, quick):
+    ran, seconds = [], []
+
+    def run(cmd, cwd, env=None, check=False, limit=None):
+        if "pytest" not in cmd:
+            return subprocess.CompletedProcess(cmd, 0)
+        ran.append(cmd)
+        if rc:
+            tl._noter(cwd).with_suffix(".failed").write_text("tests/test_pin.py::test_a\n")
+        return subprocess.CompletedProcess(cmd, rc)
+
+    monkeypatch.setattr(tl, "say_what_the_base_fails", lambda _ref, _failed, left, *_rest: seconds.append(left))
+
+    monkeypatch.setenv("CLAUDLOBBY_TEST_TMPDIR", str(tmp_path))
+    monkeypatch.setattr(tl.shutil, "disk_usage", lambda _path: SimpleNamespace(free=tl.PUSH_DISK * 10**6 - 10**6))
+    monkeypatch.setattr(tl, "push_text", lambda _base, _body: True)
+    monkeypatch.setattr(tl, "quick_test_files", lambda _base: (quick, ["tests/test_slow.py"], 0))
+    monkeypatch.setattr(tl, "export_working_tree", lambda _repo, dest: dest.mkdir(parents=True) or dest)
+    monkeypatch.setattr(tl, "_run_whole_group", run)
+    monkeypatch.setattr(tl.shutil, "which", lambda _name: "/bin/true")
+    monkeypatch.setattr(tl.signal, "signal", lambda *_args: None)
+    assert tl.main(["--push"]) == rc
+    out = capsys.readouterr().out
+    assert len(ran) == 1 and "pin" in ran[0]
+    assert seconds == [0] * rc  # no time: a second tree would take disk too
+    assert "MB of disk is free" in out
+    assert ("Quick tests NOT run. Run them: python3 bin/test-local.py tests/test_quick.py" in out) is bool(quick)
+    assert "NOT finished. Run them: python3 bin/test-local.py tests/test_slow.py" in out and "Push it." not in out
+
+
+def test_a_test_is_looked_for_on_the_base_by_its_own_name(tl, branch):
+    branch({"tests/test_old.py": "class TestB:\n    def test_a(self): ...\n"})
+    _git(tl.REPO, "update-ref", "refs/remotes/origin/main", "HEAD")
+    has = [node for node in ("", "::TestB", "::TestB::test_a", "::TestB::test_a[tests/x.py::TestC::test_d -q]", "::test_ab", "::TestC")
+           if tl._on_the_base("origin/main", f"tests/test_old.py{node}")]
+    assert has == ["", "::TestB", "::TestB::test_a", "::TestB::test_a[tests/x.py::TestC::test_d -q]"]
+
+
+def test_a_failure_is_known_even_if_its_run_is_stopped(tl, tmp_path):
+    """Real pytest, two workers: one test fails, the others outlast the limit. Pytest's own summary never comes."""
+    _write(tmp_path, {"test_it.py": "import time\ndef test_bad(): assert 0\ndef test_b(): time.sleep(600)\ndef test_c(): time.sleep(600)\n",
+                      "test_unread.py": "import no_such_module\n", "pytest.ini": "[pytest]\n"})
+    here = tl._noter(tmp_path).parent
+
+    def execute(cmd, cwd, env, limit):
+        with subprocess.Popen([sys.executable, *cmd[1:]], cwd=cwd, env=env, start_new_session=True) as child:
+            deadline = time.monotonic() + 60
+            while len(tl.failed_tests(cwd)) < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            still_going = child.poll() is None
+            os.killpg(child.pid, signal.SIGKILL)
+        assert still_going
+        raise subprocess.TimeoutExpired(cmd, limit)
+
+    env = constructed_env(PYTHONPATH=here)
+    assert tl.run_tests(tmp_path, ["-q", "-n", "2", "--continue-on-collection-errors"], 60, execute, env) is None
+    assert tl.failed_tests(tmp_path) == ["test_it.py::test_bad", "test_unread.py"]
+
+
+def test_push_says_what_no_check_here_covers(tl, branch, capsys):
+    branch({"changelog.d/fix-a.md": GOOD_NOTE, "tests/conftest.py": "x = 1\n", "CLAUDE.md": "x\n",
+            "tests/test_live.py": "import pytest\npytestmark = pytest.mark.harness\ndef test_a(): ...\n"})
+    assert tl.push_text("main", None) is True
+    out = capsys.readouterr().out
+    assert "none was looked up: CLAUDE.md, tests/conftest.py" in out
+    assert "tests/test_live.py holds harness or quarantine tests" in out
+    assert "commits this branch lacks" not in out
+
+
+def test_push_says_when_the_base_has_moved_on(tl, branch, capsys):
+    branch({"changelog.d/fix-a.md": GOOD_NOTE})
+    _git(tl.REPO, "checkout", "-q", "main")
+    branch({"claudlobby/thing.py": "a = 5\n"})
+    _git(tl.REPO, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(tl.REPO, "checkout", "-q", "fix/a")
+    tl.push_text("main", None)
+    assert "origin/main has commits this branch lacks" in capsys.readouterr().out
+
+
+def test_push_does_not_pass_without_what_it_needs(tl, branch, capsys):
+    branch({"changelog.d/fix-a.md": GOOD_NOTE})
+    assert tl.main(["--push", "--base", "nowhere"]) == 3
+    assert "git fetch origin nowhere:" in capsys.readouterr().err
+    assert tl.main(["--push"]) == 3  # no .test_durations
+    _git(tl.REPO, "checkout", "-q", "--detach")
+    assert tl.push_text("main", None) is False
+    assert "on no branch" in capsys.readouterr().out
+
+
+def test_a_step_with_a_limit_is_stopped_at_it(tl):
+    with pytest.raises(subprocess.TimeoutExpired):
+        tl._run_whole_group(["sleep", "60"], limit=0.2)
 
 
 @pytest.mark.parametrize("stop", ["INT", "TERM"])
@@ -201,6 +510,43 @@ def test_a_stopped_pins_run_leaves_no_files_and_no_process(tmp_path, stop):
         process.kill()
     assert process.returncode != 0, output
     assert list(roots.iterdir()) == [] and list(outside.iterdir()) == [], output
+
+
+def test_a_stopped_step_is_over_only_when_all_it_started_has_ended(tl, tmp_path, monkeypatch):
+    """Here the first signal misses what the step started, and what it started lives on for half
+    a second of further ones. It holds the pipe's other end, so the pipe ends when it does."""
+    started, first = tmp_path / "started", []
+    kill, wait = os.killpg, subprocess.Popen.wait
+
+    def slow_kill(group, number):
+        if number != signal.SIGKILL:
+            kill(group, number)
+        elif not first:
+            first.append((group, time.monotonic()))
+            os.kill(group, number)
+        elif time.monotonic() > first[0][1] + 0.5:
+            kill(group, number)
+
+    def stopped(child, timeout=None):
+        monkeypatch.setattr(subprocess.Popen, "wait", wait)
+        deadline = time.monotonic() + 60
+        while not started.exists():
+            assert time.monotonic() < deadline, "the step did not start"
+            time.sleep(0.01)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(tl.os, "killpg", slow_kill)
+    monkeypatch.setattr(subprocess.Popen, "wait", stopped)
+    ours, theirs = os.pipe()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            tl._run_whole_group(["bash", "-c", 'sleep 60 & : > "$1"; wait', "_", str(started)], stdout=theirs)
+        os.close(theirs)
+        assert select.select([ours], [], [], 0)[0], "what the step started still runs"
+    finally:
+        os.close(ours)
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            kill(first[0][0], signal.SIGKILL)
 
 
 @pytest.mark.parametrize("workers", ["0", "2"])

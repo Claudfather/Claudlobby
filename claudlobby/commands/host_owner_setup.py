@@ -799,14 +799,6 @@ def _sent(view, value, text):
     return {"state": "unknown", "reason": "send_uncertain"}
 
 
-def _settled_update(record):
-    """Whether ``record`` leaves the computer as it should be: healthy and done, or a team file change
-    that was refused and changed nothing."""
-    from ..git_update import healthy_done
-    return healthy_done(record) or (record.get("mission_refused") is True and record["phase"] == "done"
-                                    and record["maintenance"] is False and not record.get("health_errors"))
-
-
 def _goal(paths, store, card, record, value, effects):
     """Send the card's goal once: look its id up first (never resend), then check and send.
 
@@ -830,12 +822,12 @@ def _goal(paths, store, card, record, value, effects):
 
     def check(ctx, route):
         """Immediately before the send, inside runtime admission."""
-        from ..git_update import healthy_done, read_update
+        from ..git_update import healthy_done, read_update, settled_update
         from ..plane.owner_setup import managed_setup
         # The update the finish began under is still the computer's current one: none came since.
         package = managed_setup(paths.root)
         current = read_update(package.installation)
-        if (current != record or not (_settled_update(current) if late else healthy_done(current))
+        if (current != record or not (settled_update(current) if late else healthy_done(current))
                 or package.source_revision != record["target"]):
             # A team start's finish can run again under the next update, so its goal keeps waiting.
             raise _Halt("stale" if start is None else "update_changed")
@@ -1598,15 +1590,15 @@ def _intent_first(paths, installation, profile, state, *, consent, ssh):
     and no ``update_record``: the page read nothing before it. The prelude and the profile have checked
     the account against the page's account id, the installed source exactly at the page's revision
     (``revision_differs``), and the whole preparation receipt, whose binding the computer reads itself;
-    a revision past the receipt's is admitted only by the clean finished record on disk. A retained
+    a revision past the receipt's is admitted only by the settled record on disk. A retained
     setup approval or an unrecognised state has already refused ``use_full_guide``. Then here, in
     this order, before any card and writing nothing: ``not_here`` (not Linux, or over SSH),
-    ``not_started``, ``use_full_guide`` while the update record is anything but a clean finish (an
-    update or a team launch under way, or one that stopped), and ``start_failed`` when the lasting
+    ``not_started``, ``use_full_guide`` while the update record is not settled (an update or a team
+    launch under way, or one that stopped; not a refused change, ``settled_update``), and ``start_failed`` when the lasting
     service does not answer within ``INTENT_FIRST_READY_SECONDS`` as the plain run's ``computer_ready``
     requires. A page may answer any of
     these once with its full sequence."""
-    from ..git_update import UpdateError, healthy_done, read_update
+    from ..git_update import UpdateError, read_update, settled_update
     from ..plane.owner_setup import _linux
     from ..plane.owner_source import STARTED
     from .owner_stdio import StdioRefused
@@ -1618,7 +1610,7 @@ def _intent_first(paths, installation, profile, state, *, consent, ssh):
         record = read_update(installation)
     except (UpdateError, OSError, ValueError):
         raise StdioRefused("use_full_guide") from None
-    if record is not None and not healthy_done(record):
+    if record is not None and not settled_update(record):
         raise StdioRefused("use_full_guide")
     _computer_ready(paths, installation, profile, None, {}, consent, wait=INTENT_FIRST_READY_SECONDS)
 
@@ -1742,7 +1734,7 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
     Without a goal (``{}``) the computer's own state decides, so each press gets the card of what it
     will do: on ``goal_unsent`` or ``unfinished`` the finish of a team that runs (``_finish_team``); otherwise the same
     refusals and the same ``start_team`` card for a team with no goal (its ``goal`` null), whose team
-    file keeps the template's mission and whose lead asks the person what to work on. That start sends
+    file has no mission and whose lead asks the person what to work on. That start sends
     nothing on the person's behalf."""
     from .owner_stdio import StdioRefused
     from ..plane import team_start
@@ -1782,14 +1774,15 @@ def _can_finish(store, package, card, record):
     current update. Reads only: a no saves nothing, so the start keeps waiting.
 
     Always: the owner and the workspace link are the ones the start was approved under. Under a later
-    update than the start's own also: that update settled (``_settled_update``) at the installed revision,
+    update than the start's own also: that update settled (``settled_update``) at the installed revision,
     and the committed configuration still has this team, from the same team file."""
+    from ..git_update import settled_update
     with store._connection() as conn:
         if card.stands(conn) is not None:
             return False
     if record["request_id"] == card.request_id:
         return True  # ``_team_finished`` checks the start's own record
-    return (_settled_update(record) and package.source_revision == record["target"]
+    return (settled_update(record) and package.source_revision == record["target"]
             and card.committed(package.installation) is True)
 
 

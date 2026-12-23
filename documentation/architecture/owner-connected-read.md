@@ -81,7 +81,7 @@ authentication.
 ## Canonical reads and loss
 
 The read prefix maps once onto the SAME canonical view instance and sampler:
-summary,overview,fleets,channel,tasks,exact tasks/wi_ID,identities,inventory,org,
+summary,overview,fleets,channel,tasks,exact tasks/wi_ID,waiting,identities,inventory,org,
 utilization,equipment,search,grid,presence,trust,stream. No action, root, asset or
 arbitrary added route is exposed. Canonical query/window/ownership/source
 snapshot contracts remain authoritative, including detail beyond the board cap.

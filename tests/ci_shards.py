@@ -71,8 +71,13 @@ SKIP_CEILINGS = {
     # parent-death signal or the address-space limit (RLIMIT_AS), or start a
     # render's scope, and only Linux has them. 194: a plain run starts a browser
     # on Linux only, so the ten cases that run a browser through plain run in
-    # tests/test_heavy_slot_render.py run there alone.
-    "supported (macos-latest, py3.11)": 194,
+    # tests/test_heavy_slot_render.py run there alone. 195 from #3710: a test in
+    # that file left quarantine, and it stops a render's scope. 197 from #3668:
+    # two cases in tests/test_replace_claude_signin.py need os.waitid, which a
+    # Mac's Python has from 3.13, and the sign-in they test runs on Linux only.
+    # 209 from #3728: twelve cases in tests/test_bridge_state.py read a live
+    # bridge's owner from /proc; its token half has a test that runs on macOS too.
+    "supported (macos-latest, py3.11)": 209,
     # The heavy-slot render case that needs a sandboxed Chromium, which the Ubuntu
     # runner image does not allow.
     "harness": 1,
