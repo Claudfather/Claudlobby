@@ -54,6 +54,7 @@ def _settings(case):
 def _start(case, files=None, **kwargs):
     kwargs.setdefault("previous_config", read_current_config(case.root, installation=case.installation)["fingerprint"])
     kwargs.setdefault("settings", _settings(case))
+    kwargs.setdefault("package", case.package(updater._head(case.installation)))
     return updater.start_addition(case.installation, files=files or _team(case), **kwargs)
 
 
@@ -134,8 +135,8 @@ def test_a_team_is_added_to_a_started_computer(tmp_path, monkeypatch):
     bots = {f"com.claudlobby.web-app.{bot}.service" for bot in ("lead", "engineer", "reviewer")}
     assert bots <= set(result["consumers"]) and all(case.native.states[key].endswith(" active") for key in bots)
     assert len(after["units"]) > len(before["units"])
-    # A second addition is refused: the addition is the first team only.
-    with pytest.raises(UpdateError, match="first team"):
+    # The same team under another folder is refused, and nothing of it stays.
+    with pytest.raises((UpdateError, ValueError), match="requested fleet|must be unique"):
         _start(case, {str(case.root / "local/other/fleet.yaml"): content})
     assert not (case.root / "local/other").exists()
 

@@ -1478,7 +1478,7 @@
       }
     },
     "approval": {
-      "about": "An approval waits. This read only counts it (`permission_pending`); setup/requests has its id, and the answer run its card.",
+      "about": "An approval waits. This read only counts it (`permission_pending`); `waiting` has its id, and the answer run its card.",
       "world": "reads",
       "request": "GET /api/owner/connected/read/tasks/wi_00000000000000000000000000000032?fleet=web-app",
       "status": 200,
