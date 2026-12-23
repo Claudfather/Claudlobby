@@ -1,0 +1,22 @@
+[
+  {
+    "request": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "digest": "0f007385b6f9d4b7eeb2748605afe1a984a0a3bfa3f014d09e2a784ce9e5cd1a",
+    "code": "23680011"
+  },
+  {
+    "request": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE",
+    "digest": "1aeb305eae63ed6eac9ab26d46ef146ad48f5ae59c608cd41115ec4b19b5cd72",
+    "code": "21575544"
+  },
+  {
+    "request": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABA",
+    "digest": "a82240da5425f76fdb452e6c4da89ae36315e8ee91db4414660983a8e0d3a1ab",
+    "code": "08535575"
+  },
+  {
+    "request": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAF8",
+    "digest": "0a724f830c960e7be445e8342b1b41d5c9d858ea6375852b378f78313615e1d3",
+    "code": "00406344"
+  }
+]
