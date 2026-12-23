@@ -48,17 +48,19 @@ jobs:
         # This workflow's own result, or the whole suite's from test.yml. No answer means
         # that the tests run.
         run: |
-          for check in 'changed tests (macos-latest, py3.11)' 'supported (macos-latest, py3.11)'; do
-            green="$(gh api --method GET "repos/$GH_REPO/commits/$PR_HEAD/check-runs" \
-              -f check_name="$check" -f filter=all \
-              --jq '[.check_runs[] | select(.conclusion == "success")] | length')" || green=0
-            if [ "$green" -gt 0 ]; then
-              echo "This commit already passed: $check."
-              echo "run=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          done
+          green() {
+            count="$(gh api --method GET "repos/$GH_REPO/commits/$PR_HEAD/check-runs" \
+              -f check_name="$1" -f filter=all \
+              --jq '[.check_runs[] | select(.conclusion == "success")] | length')" || count=0
+            [ "$count" -gt 0 ]
+          }
+          if green 'changed tests (macos-latest, py3.11)' ||
+            { green 'supported (macos-latest, py3.11)' && green 'harness (macos-latest, py3.11)'; }; then
+            echo "This commit already passed its macOS tests."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v4
+        if: steps.earlier.outputs.run != 'false'
         with:
           fetch-depth: 0 # The merge base needs full history.
           persist-credentials: false
@@ -75,9 +77,8 @@ jobs:
     needs: [choose]
     if: needs.choose.outputs.run == 'true'
     runs-on: macos-latest
-    # The choice is kept to 20 minutes of tests, but a changed test file always runs. The
-    # longest are the canary's harness, 50 minutes on 2026-12-23, and tests/test_git_update.py.
-    timeout-minutes: 100
+    # Each step below stops its own tests and says why. This is for what hangs outside them.
+    timeout-minutes: 180
     env:
       PYTHONHASHSEED: "0"
     steps:
@@ -116,8 +117,9 @@ jobs:
       - name: Run the chosen tests
         env:
           CLAUDLOBBY_CI_NATIVE_SMOKE: '1'
+          STOP_AFTER: ${{ fromJSON(needs.choose.outputs.choice).stop_after }}
         run: |
-          out="suite/part-shard-1"; mkdir -p "$out"
+          out="macos-results/suite/part-shard-1"; mkdir -p "$out"
           test_scratch="$(mktemp -d)"
           mkdir -p "$test_scratch"/{home,tmp,config,cache,state,data}
           # Exported once, so that the listing and the run see one environment.
@@ -132,10 +134,14 @@ jobs:
           result=$?
           if [ "$result" -eq 0 ]; then
             # One worker per core and a short base, as in test.yml's macOS shards.
-            .venv/bin/python -m pytest -v -n 3 --maxschedchunk=1 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
+            gtimeout --signal=INT --kill-after=60 "${STOP_AFTER}m" \
+              .venv/bin/python -m pytest -v -n 3 --maxschedchunk=1 --basetemp "$(mktemp -d /tmp/pt.XXXX)" \
               --maxfail=20 --junitxml="$out/pytest-results.xml" \
               -m "not quarantine and not harness" @suite.txt 2>&1 | tee "$out/pytest.log"
             result=${PIPESTATUS[0]}
+            case "$result" in 124 | 137)
+              echo "::error::Stopped at the limit of $STOP_AFTER minutes. That is not a failed test. The macos-on-draft label runs the whole suite instead, on more computers." ;;
+            esac
           else
             cat "$out/collection.txt"
           fi
@@ -143,8 +149,10 @@ jobs:
           exit "$result"
       - name: Run the harness tests of the changed files
         if: ${{ !cancelled() && needs.choose.outputs.harness == 'true' }}
+        env:
+          STOP_AFTER: "75" # The canary's took 50 on 2026-12-23, and the others under 4 each.
         run: |
-          out="harness/part-shard-1"; mkdir -p "$out"
+          out="macos-results/harness/part-shard-1"; mkdir -p "$out"
           test_scratch="$(mktemp -d)"
           mkdir -p "$test_scratch"/{home,tmp,config,cache,state,data}
           export HOME="$test_scratch/home" TMPDIR="$test_scratch/tmp" \
@@ -158,9 +166,13 @@ jobs:
           result=$?
           if [ "$result" -eq 0 ]; then
             # One at a time, as everywhere: the canaries share the computer's service manager.
-            .venv/bin/python -m pytest -v --junitxml="$out/pytest-results.xml" \
+            gtimeout --signal=INT --kill-after=60 "${STOP_AFTER}m" \
+              .venv/bin/python -m pytest -v --junitxml="$out/pytest-results.xml" \
               -m "harness and not quarantine" @harness.txt 2>&1 | tee "$out/pytest.log"
             result=${PIPESTATUS[0]}
+            case "$result" in 124 | 137)
+              echo "::error::Stopped at the limit of $STOP_AFTER minutes. That is not a failed test. The macos-on-draft label runs the whole suite instead, on more computers." ;;
+            esac
           else
             cat "$out/collection.txt"
           fi
@@ -172,8 +184,7 @@ jobs:
           name: pytest-macos-changes
           path: |
             suite.txt
-            suite
-            harness
+            macos-results
           if-no-files-found: error
           overwrite: true
 
@@ -183,9 +194,7 @@ jobs:
   changed-tests:
     name: ${{ matrix.macos-changes-not-run }}
     needs: [choose, macos]
-    if: >-
-      ${{ !cancelled() && github.event.pull_request.draft != true && (github.event.action == 'ready_for_review' ||
-      !contains(github.event.pull_request.labels.*.name, 'macos-on-draft')) }}
+    if: ${{ !cancelled() && needs.choose.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -209,9 +218,9 @@ jobs:
         if: needs.choose.outputs.run == 'true'
         with:
           name: pytest-macos-changes
-          path: results
+          path: uploaded
       - name: Require that every chosen test ran
         if: needs.choose.outputs.run == 'true'
         env:
           CHOICE: ${{ needs.choose.outputs.choice }}
-        run: python3 tests/macos_choice.py check results
+        run: python3 tests/macos_choice.py check uploaded/macos-results

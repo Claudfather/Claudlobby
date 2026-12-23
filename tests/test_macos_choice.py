@@ -50,7 +50,8 @@ def test_past_the_limit_the_longest_files_that_only_name_a_changed_one_go_first(
     (line,) = [line for line in macos_choice.described(choice) if "main's full run" in line]
     assert b in line and "1 that only name" in line
     _timed(monkeypatch, {own: 30, a: 5, b: 15, c: 10}, [a, b, c])  # 60: just fits
-    assert macos_choice.choose([own])["dropped"] == []
+    choice = macos_choice.choose([own])
+    assert (choice["dropped"], choice["stop_after"]) == ([], 40)
 
 
 def test_a_changed_test_file_stays_however_long_it_is(monkeypatch):
@@ -58,6 +59,7 @@ def test_a_changed_test_file_stays_however_long_it_is(monkeypatch):
     _timed(monkeypatch, {own: 200, other: 1}, [other])
     choice = macos_choice.choose([own])
     assert (choice["changed"], choice["named"], choice["dropped"]) == ([own], [], [other])
+    assert choice["stop_after"] == 133  # its 67 minutes are no reason to be cut off at 40
 
 
 def test_a_change_to_the_updater_stays_under_the_limit(monkeypatch):
@@ -85,6 +87,11 @@ def test_a_file_never_timed_counts_as_so_many_average_tests(monkeypatch, tmp_pat
         monkeypatch.setattr(module, "REPO", tmp_path)
     names = {"tests/test_old.py", "tests/test_new.py"}
     assert macos_choice.expected_seconds(names, rule) == {"tests/test_old.py": 6.0, "tests/test_new.py": 6.0}
+    monkeypatch.setattr(macos_choice, "_test_local", lambda: rule)
+    monkeypatch.setattr(rule, "related_test_files", lambda _paths: [])
+    choice = macos_choice.choose(sorted(names))
+    assert choice["untimed"] == ["tests/test_new.py"]
+    assert macos_choice.described(choice)[-1].endswith("average tests: tests/test_new.py")
 
 
 @pytest.mark.parametrize("paths", [
@@ -214,10 +221,12 @@ def _results(root, outcomes, rc=0, part="suite", listed=None):
 
 
 GREEN = dict.fromkeys([*ONLY, DARWIN, OWN], "passed")
-CHOICE = {"run": True, "changed": ["tests/test_own.py"], "named": [], "dropped": [], "minutes": 1, "harness": []}
+CHOICE = {"run": True, "changed": ["tests/test_own.py"], "tests": ["tests/test_own.py"], "named": [], "dropped": [],
+          "untimed": [], "minutes": 1, "stop_after": 40, "harness": []}
 
 
-def test_a_run_of_every_chosen_test_passes(tmp_path):
+def test_a_run_of_every_chosen_test_passes(tmp_path, merge):
+    merge({"tests/test_own.py": "def test_own(): pass\n"})
     lines = macos_choice.check(CHOICE, _results(tmp_path, GREEN), "HEAD")
     assert not any("::notice::" in line for line in lines), lines  # the ceiling is the whole suite's
 
@@ -237,7 +246,8 @@ def test_a_run_that_leaves_something_out_is_red(tmp_path, change, said):
         macos_choice.check(CHOICE, results, "HEAD")
 
 
-def test_a_chosen_harness_must_have_run_too(tmp_path):
+def test_a_chosen_harness_must_have_run_too(tmp_path, merge):
+    merge({"tests/test_own.py": "def test_own(): pass\n"})
     choice = {**CHOICE, "harness": ["tests/scenarios/test_canary.py"]}
     results = _results(tmp_path, GREEN)
     with pytest.raises((FileNotFoundError, ci_shards.ShardError)):
@@ -247,13 +257,14 @@ def test_a_chosen_harness_must_have_run_too(tmp_path):
 
 
 @pytest.mark.parametrize("raised,passes", [(0, False), (1, False), (2, True)])
-def test_a_new_skip_on_macos_needs_its_ceiling_raised(tmp_path, merge, raised, passes):
+def test_a_new_skip_on_macos_needs_its_ceiling_raised(tmp_path, merge, monkeypatch, raised, passes):
     """Only main counts the whole suite's skips there. A test that was in the file before is no new one."""
     lane, name = "supported (macos-latest, py3.11)", "tests/test_own.py"
     source = 'SKIP_CEILINGS = {"%s": %d}\n'
     before = "def test_own(): pass\n"
     merge({name: before + "def test_added(): pass\n", "tests/ci_shards.py": source % (lane, 209 + raised)},
           on_fork={name: before, "tests/ci_shards.py": source % (lane, 209)})
+    monkeypatch.setitem(ci_shards.SKIP_CEILINGS, lane, 209 + raised)  # the checkout's own
     old = _results(tmp_path / "old", {**GREEN, OWN: "skipped"})
     assert macos_choice.check(CHOICE, old, "HEAD^1")
     new = _results(tmp_path / "new", {**GREEN, f"{name}::test_added[a]": "skipped", f"{name}::test_added[b]": "skipped"})
@@ -262,6 +273,29 @@ def test_a_new_skip_on_macos_needs_its_ceiling_raised(tmp_path, merge, raised, p
         return
     with pytest.raises(macos_choice.ChoiceError, match=r"SKIP_CEILINGS .* by 2 .*test_added\[a\]"):
         macos_choice.check(CHOICE, new, "HEAD^1")
+
+
+@pytest.mark.parametrize("name", ["test_kept", "test_renamed"])
+def test_a_test_that_moved_or_took_anothers_place_is_no_new_skip(tmp_path, merge, name):
+    ceiling = 'SKIP_CEILINGS = {"supported (macos-latest, py3.11)": %d}\n' % (
+        ci_shards.SKIP_CEILINGS["supported (macos-latest, py3.11)"])
+    merge({"tests/test_old.py": None, "tests/test_own.py": f"def {name}(): pass\n"},
+          on_fork={"tests/test_old.py": "def test_kept(): pass\n", "tests/ci_shards.py": ceiling})
+    choice = {**CHOICE, "tests": ["tests/test_old.py", "tests/test_own.py"]}
+    results = _results(tmp_path, {**GREEN, f"tests/test_own.py::{name}": "skipped"})
+    assert macos_choice.check(choice, results, "HEAD^1")
+
+
+def test_a_new_file_skipped_whole_needs_the_ceiling_too(tmp_path, merge):
+    ceiling = 'SKIP_CEILINGS = {"supported (macos-latest, py3.11)": %d}\n' % (
+        ci_shards.SKIP_CEILINGS["supported (macos-latest, py3.11)"])
+    merge({"tests/test_own.py": "def test_linux(): pass\n"}, on_fork={"tests/ci_shards.py": ceiling})
+    results = _results(tmp_path, {node: "passed" for node in GREEN if node != OWN})
+    report = results / "suite/part-shard-1/pytest-results.xml"
+    report.write_text(report.read_text().replace("</testsuite>", '<testcase classname="" name="tests.test_own">'
+                      '<skipped message="why"/></testcase></testsuite>', 1))
+    with pytest.raises(macos_choice.ChoiceError, match=r"by 1 .*tests/test_own.py"):
+        macos_choice.check(CHOICE, results, "HEAD^1")
 
 
 def test_the_ceiling_is_read_from_the_file_as_it_is(merge):
@@ -312,18 +346,20 @@ def test_the_gate_is_green_only_for_a_run_or_a_reason(choose, run, macos, passes
     assert (done.returncode == 0) is passes, done.stdout
 
 
-@pytest.mark.parametrize("name,green,starts", [
-    (CHECK_NAME, "1", False), (CHECK_NAME, "2", False), (CHECK_NAME, "0", True),
-    ("supported (macos-latest, py3.11)", "1", False),  # the whole suite, by the label
-    ("supported (macos-latest, py3.11) shard 1", "1", True),
-    (None, "", True),
-], ids=["one", "two", "none", "whole-suite", "a-part", "no-answer"])
-def test_marking_ready_repeats_no_green_result(tmp_path, name, green, starts):
+WHOLE_SUITE, WHOLE_HARNESS = "supported (macos-latest, py3.11)", "harness (macos-latest, py3.11)"  # by the label
+
+
+@pytest.mark.parametrize("green,starts", [
+    ([CHECK_NAME], False), ([], True), ([WHOLE_SUITE, WHOLE_HARNESS], False), ([WHOLE_SUITE], True),
+    ([WHOLE_HARNESS], True), ([f"{WHOLE_SUITE} shard 1"], True), (None, True),
+], ids=["its-own", "none", "the-whole-suite", "no-harness", "only-the-harness", "a-part", "no-answer"])
+def test_marking_ready_repeats_no_green_result(tmp_path, green, starts):
     (step,) = [step for step in JOBS["choose"]["steps"] if step.get("id") == "earlier"]
     assert step["if"] == "github.event.action == 'ready_for_review'"
     gh = tmp_path / "gh"
-    answer = f'case " $* " in *" check_name={name} "*) echo {green} ;; *) echo 0 ;; esac' if name else "exit 1"
-    gh.write_text(f"#!/bin/bash\n{answer}\n"); gh.chmod(0o755)
+    known = "".join(f'*" check_name={name} "*) echo 1 ;; ' for name in green or [])
+    gh.write_text("#!/bin/bash\n" + ("exit 1\n" if green is None else f'case " $* " in {known}*) echo 0 ;; esac\n'))
+    gh.chmod(0o755)
     output = tmp_path / "output"; output.touch()
     subprocess.run(["bash", "-e", "-c", step["run"]], check=True, capture_output=True, env={
         "PATH": f"{tmp_path}:/usr/bin:/bin", "GH_REPO": "o/r", "PR_HEAD": "a" * 40, "GITHUB_OUTPUT": str(output)})
@@ -338,10 +374,42 @@ def test_the_workflow_starts_one_macos_job_for_a_ready_pull_request():
               "!contains(github.event.pull_request.labels.*.name, 'macos-on-draft'))")
     assert JOBS["choose"]["if"] == wanted
     gate = JOBS["changed-tests"]
-    assert gate["if"] == f"${{{{ !cancelled() && {wanted} }}}}" and gate["needs"] == ["choose", "macos"]
+    assert gate["if"] == "${{ !cancelled() && needs.choose.result != 'skipped' }}" and gate["needs"] == ["choose", "macos"]
     # A skipped gate must not carry the check's name: a rule reads a skipped check as met.
     (key, names), = gate["strategy"]["matrix"].items()
     assert names == [CHECK_NAME] and gate["name"] == f"${{{{ matrix.{key} }}}}"
+
+
+def test_the_results_go_into_a_folder_of_their_own():
+    """The gate reads each folder as one part's results, so nothing tracked may lie in it."""
+    text = (REPO / ".github/workflows/macos-changes.yml").read_text()
+    assert set(re.findall(r'out="([^"]+)"', text)) == {f"macos-results/{part}/part-shard-1" for part in ("suite", "harness")}
+    tracked = subprocess.run(["git", "-C", str(REPO), "ls-files", "macos-results"], check=True, capture_output=True)
+    assert tracked.stdout == b""
+    (upload,) = [step for step in JOBS["macos"]["steps"] if "upload-artifact" in step.get("uses", "")]
+    # Two paths in the workspace, so the artifact keeps the folder's name.
+    assert upload["with"]["path"].split() == ["suite.txt", "macos-results"]
+    (download,) = [step for step in JOBS["changed-tests"]["steps"] if "download-artifact" in step.get("uses", "")]
+    assert JOBS["changed-tests"]["steps"][-1]["run"] == (
+        f"python3 tests/macos_choice.py check {download['with']['path']}/macos-results")
+
+
+@pytest.mark.parametrize("name", ["Run the chosen tests", "Run the harness tests of the changed files"])
+@pytest.mark.parametrize("rc,limit", [(0, False), (1, False), (124, True), (137, True)])
+def test_a_run_stopped_at_its_limit_says_so(tmp_path, name, rc, limit):
+    """The real step, with a stand-in Python and a stand-in gtimeout that ends as the real one does."""
+    (step,) = [step for step in JOBS["macos"]["steps"] if step.get("name") == name]
+    bin_ = tmp_path / ".venv/bin"; bin_.mkdir(parents=True)
+    for path, body in ((bin_ / "python", "exit 0"), (tmp_path / "gtimeout", f'echo "$*" > "{tmp_path}/called"; exit {rc}')):
+        path.write_text(f"#!/bin/bash\n{body}\n"); path.chmod(0o755)
+    done = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp_path, capture_output=True, text=True,
+                          env={"PATH": f"{tmp_path}:/usr/bin:/bin", "TMPDIR": str(tmp_path), "STOP_AFTER": "7"})
+    assert done.returncode == rc, done.stderr
+    assert ("::error::Stopped at the limit of 7 minutes. That is not a failed test." in done.stdout) is limit
+    called = (tmp_path / "called").read_text()
+    assert called.startswith("--signal=INT --kill-after=60 7m .venv/bin/python -m pytest ")
+    for made in re.findall(r"--basetemp (/tmp/pt\.\w+)", called):
+        os.rmdir(made)
 
 
 def test_the_workflow_runs_the_workers_the_estimate_counts_on():

@@ -90,6 +90,12 @@ in the same way: `parse_env_file` skips any other line that holds `;`, `|`, a ba
 a line without `export` usually does not reach the bot. `parse_env_file` and `read` go row by row,
 so to them a row inside a longer value is a line of its own.
 
+A line you write by hand can also stop the bot's shell before it gets to a key below it. Before a key
+is saved, `connector keys set` asks `bash -n` whether it does. That finds a quote, an `if` or a brace
+with no end. It does not find a `return`, or what stops only zsh, the shell of a Mac, such as
+`SHARE=~no-such-user`. So once the key is saved, the command does not go by the files: it looks at what each
+running bot has.
+
 ## Keys that are files
 
 Some services give a file instead of a value, such as a GitHub App's private key. `set_key_file`

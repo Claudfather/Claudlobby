@@ -60,9 +60,9 @@ rule that requires a check names the gate, never a shard. When the macOS
 lane skips, or its run is cancelled before the shards finish, its gate appears under `matrix.macos-ci-not-selected`. A required check
 reads a skipped job as met: a skipped result under the gate's own name would say that the
 whole suite passed on macOS. The gate of a PR's own macOS job works the same way and shows as
-`matrix.macos-changes-not-run` on a draft. A rule for every PR can require
-`changed tests (macos-latest, py3.11)`, which also reports when a PR needs no macOS job. It cannot
-require `supported (macos-latest, py3.11)`, which only a labeled PR gets. Removing a lane later
+`matrix.macos-changes-not-run` on a draft. No rule for every
+PR can require either name: a labeled PR gets the whole suite's, and any other PR gets `changed tests
+(macos-latest, py3.11)`, which also reports when no macOS job is needed. Removing a lane later
 requires updating its required-check rule together with the workflow so a
 nonexistent check does not block every merge.
 
