@@ -199,10 +199,13 @@ macOS job did not finish, and when the PR adds tests that skip on macOS without 
 A PR that changes only `documentation/**`, `changelog.d/**` or a `.md` file at the top of the
 repository starts no macOS job.
 
-**What only the nightly and a release run prove.** The whole suite on Linux with Python 3.11 runs only there, so
-a fault of that version alone shows up to a day after its merge, unless the harness, which runs on 3.11, or a
-PR's macOS job meets it. So does a test that leaves files nobody can delete: only the 3.11 suite and the nightly
-one-process run check that. The whole suite and the whole harness run on macOS
+**What only the nightly and a release run prove.** The whole suite and the Git installation rehearsal on Linux with
+Python 3.11 run only there. A fault of that version alone therefore shows up about a day after its merge, a little
+more on a quiet night, unless the harness, which runs on 3.11, or a PR's macOS job meets it. So does a test that
+leaves files nobody can delete: only the 3.11 suite and the nightly one-process run check that. A test that fails
+only now and then, or only after certain others, also takes longer to show up, because main's runs have the suite
+once and not twice. A branch cannot run the Linux 3.11 suite on GitHub: merge the fix, then start a release run of
+that commit (below). The whole suite and the whole harness run on macOS
 only there too (below). So a change that breaks a macOS test which neither changed nor names a changed
 file shows up to a day after its merge, not on the PR and not in main's Linux run. Cold-host validation still applies to changes to onboarding commands.
 

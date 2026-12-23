@@ -448,7 +448,9 @@ def test_each_run_of_main_is_green_only_with_every_part_it_should_have(tmp_path)
                              HARNESS_MACOS[1]]
     assert last["if"] == "${{ !cancelled() && github.event_name != 'pull_request' }}"
     (step,) = last["steps"]
-    assert step["env"] == {"COMMIT": "${{ inputs.commit }}", "RESULTS": "${{ join(needs.*.result, ' ') }}"}
+    # Each part by name, in the order the step compares: GitHub promises no order for `needs.*`.
+    assert step["env"] == {"COMMIT": "${{ inputs.commit }}",
+                           "RESULTS": " ".join("${{ needs.%s.result }}" % part for part in last["needs"])}
     after_a_merge, release = "skipped success skipped success skipped", " ".join(["success"] * 5)
     broken = ["skipped skipped skipped success skipped", "skipped success skipped skipped skipped",
               "skipped failure skipped success skipped", "skipped success skipped cancelled skipped",
@@ -818,7 +820,7 @@ def test_only_the_full_suite_lanes_run_tests_in_parallel_under_a_short_base():
     Unix socket path limit (104 bytes on macOS, 108 on Linux) unless --basetemp
     is short. pytest-split cannot store durations then, so the Linux gate reads
     the times that refresh .test_durations from its shards' JUnit reports. `pytest`
-    runs four on a push and one process at night, the only run of the whole suite in
+    runs four in a release run and one process at night, the only run of the whole suite in
     one process. Every other job is serial: the harness's canaries share one service
     manager."""
     changes, changed_harness = _pytest_argvs(MACOS_CHANGES)[1::2]
