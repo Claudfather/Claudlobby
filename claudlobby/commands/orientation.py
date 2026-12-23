@@ -254,7 +254,7 @@ def _bot(context, bot_id, *, capabilities=False):
     result = {"bot_id": bot_id, "name": bot.name, "alias": projection["alias"],
               "role": "manager" if bot_id == context.fleet.manager else "worker",
               "manager": context.fleet.manager,
-              "declared": {"mission": bot.mission, "reports_to": bot.reports_to,
+              "declared": {"role": bot.role, "mission": bot.mission, "reports_to": bot.reports_to,
                            "manages": list(bot.manages or []), "expertise": list(bot.expertise),
                            "skills": list(bot.skills), "mcp": [item.name for item in bot.mcp],
                            "integrations": list(bot.integrations), "protocols": list(bot.protocols),
