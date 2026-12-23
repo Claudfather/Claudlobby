@@ -59,7 +59,7 @@ claudlobby canary manager <ID> discard-draft  # clear only that synthetic draft
 claudlobby canary manager <ID> ignore-input   # simulate a legacy pulse manager that cannot take a push
 claudlobby canary manager <ID> hide-prompt    # leave that manager blank until accept-input draws its prompt
 claudlobby canary manager <ID> accept-input   # resume input on that same offline manager
-claudlobby canary down <ID>  # only the ID printed by up or list
+claudlobby canary down <ID>  # only the ID printed by up or list; up prints this command with the CLI to use
 
 # Operations
 claudlobby bot start <bot>  # start a declared bot through the lifecycle owner

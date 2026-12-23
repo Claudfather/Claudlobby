@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import stat
@@ -24,7 +25,7 @@ import time
 from .canary_agent import MANAGER_CONTROLS, WORKER_EXIT, WORKER_IDLE
 from .canary_fixture import BOTS, FLEET, prepare
 from .installation import Installation, native_start_fence
-from .resources import get_resources
+from .resources import get_resources, selected_cli
 from .supervision_inventory import Adapter, InventoryError, _catalog
 from .supervision_runtime import assert_native_absent, assert_quiescent
 
@@ -96,6 +97,14 @@ class Canary:
     @property
     def marker(self):
         return self.base / ".canary"
+
+    @property
+    def starter(self):
+        return self.base / ".started-by"
+
+    def removal(self):
+        """The command that removes this canary, for a person: nothing here runs it."""
+        return shlex.join([os.fsdecode(self.starter.read_bytes()), "canary", "down", self.id])
 
     def binding(self):
         info = self.base.lstat()
@@ -444,7 +453,7 @@ def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
     # combined with the otherwise standalone legacy check.
     if with_legacy_pulse and other_options:
         raise CanaryError("legacy pulse needs a separate canary, optionally with --slow-manager")
-    resources = get_resources()
+    resources, cli = get_resources(), selected_cli()
     canary = Canary(secrets.token_hex(10))
     canary.base.mkdir(mode=0o700)
     try:
@@ -458,6 +467,7 @@ def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
         adapter = Adapter(resources)
         try:
             (canary.base / "tmp").mkdir()
+            canary.starter.write_bytes(os.fsencode(cli))
             config = Path.home() / ".config/claudlobby"
             config.mkdir(parents=True)
             (config / "system.yaml").write_text(f"host:\n  unit_prefix: {canary.prefix}\n")
@@ -475,7 +485,8 @@ def up(*, with_undeclared_dir=False, worker_activity=None, manager_dialog=False,
                                    before_replace=lambda: canary.mark(snapshot["fingerprint"]))
             # The missing-token scenario must observe the failed worker start itself.
             starts = _start(canary, adapter, native, bots=("manager",) if tokenless_bridge else BOTS)
-            return {**canary.describe(), "manager": native.manager, "start_seconds": starts}
+            return {**canary.describe(), "manager": native.manager, "start_seconds": starts,
+                    "remove": canary.removal()}
         except BaseException as exc:
             try:
                 _teardown(canary, adapter)
@@ -489,6 +500,10 @@ def down(identifier):
     canary = Canary(identifier)
     resources = get_resources()
     with canary.locked(), _isolated(canary):
+        if Path(__file__).resolve().is_relative_to(canary.base):
+            # The canary's own CLI holds its runtime lock for as long as this command runs, and the removal needs
+            # that lock for itself. It would stop both bots and the recorder first and refuse then.
+            raise CanaryError(f"a canary's own CLI cannot remove it. Nothing was stopped. Run: {canary.removal()}")
         _teardown(canary, Adapter(resources))
     return {"id": identifier, "removed": True}
 

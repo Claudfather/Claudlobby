@@ -403,9 +403,12 @@ Run the next sweep and confirm the worker stays ready beyond that interval.
 The test measures recovery under the current watchdog. Supervisor retry
 backoff and notification delivery have their own later acceptance tests.
 
-Always run `claudlobby canary down ID` with the original CLI, including after a
-failed test. `claudlobby canary list` recovers IDs after an interruption.
-If the export is gone, prepare a fresh export of the same revision and
+Always remove the canary, including after a failed test, with the command that
+`canary up` prints after "Remove with" (`remove` in its JSON). It names the CLI
+that started the canary. The canary's own CLI refuses `canary down` before it
+stops anything, and prints that same command.
+`claudlobby canary list` recovers IDs after an interruption.
+If that CLI is gone, prepare a fresh export of the same revision and
 repeat `down` there with the same ID. The fixture retains its core Python
 dependencies and still requires the host Python installation.
 The directory marker, recorded configuration, labels and native placement
