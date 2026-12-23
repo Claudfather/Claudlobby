@@ -93,9 +93,18 @@ def stop_bot(*, root: Path, fleet: str | None, bot: str, now: bool = False,
         request = stop_request.ask(scope.root, scope.label, request_id=mine, fleet=scope.fleet, bot=bot,
                                    mode=NOW if now else AFTER_STEP, by=scope.by, reason=reason)
     except OSError:
-        # A full disk, say. A stop at once needs no record; one that waits does.
+        # A full disk, say. A stop at once needs no record; one that waits does. What did get
+        # written goes first: a stop that reads "refused" must not come true a minute later.
+        try:
+            written = stop_request.read_request(scope.root, scope.label)
+            if written is not None and written.request_id == mine:
+                stop_request.withdraw(scope.root, scope.label, asked=written)
+        except (OSError, StopRequestError):
+            pass
         if not now or scope.by != "operator" and stop_request.on_record(scope.root, scope.bot_dir) is not None:
             raise
+        if planned_restart.active(scope.bot_dir, scope.root):  # as in _try
+            raise BotLifecycleError(f"the computer is updating; stop {scope.bot} when the update is done", busy=True)
         return bot_operations.set_bot_running(root=scope.root, fleet=scope.fleet, bot=bot, running=False,
                                               reason=reason)
     except StopRequestError as exc:

@@ -1461,11 +1461,15 @@ def _start_ahead_of_stop(root: Path, fleet: str | None, bot: str, asked_ns: int)
 
 
 def _is_stopping(root: Path, fleet: str | None, bot: str) -> bool:
-    """A stop pressed after the one a start took back: then nobody may read that it is gone."""
-    if not stop_request.any_on_record(root):
-        return False
-    destination, _ = resolve_operation_scope(root=root, fleet=fleet)
-    return stop_request.request_path(root, stop_label(destination, bot)).exists()
+    """A stop pressed after the one a start took back: then nobody may read that it is gone.
+    Asked while an error is reported, so it never raises: not knowing counts as stopping."""
+    try:
+        if not stop_request.any_on_record(root):
+            return False
+        destination, _ = resolve_operation_scope(root=root, fleet=fleet)
+        return stop_request.request_path(root, stop_label(destination, bot)).exists()
+    except Exception:
+        return True
 
 
 @contextmanager

@@ -176,8 +176,30 @@ def test_a_stop_at_once_needs_no_room_for_its_record(worker, monkeypatch):
     monkeypatch.setattr(stop_request, "ask", full)
     worker.native.look = "step"
     worker.call("bot", "stop", "worker", expected=6)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(planned_restart, "active", lambda *_a, **_k: {"by": "update"})
+        assert "updating" in worker.call("bot", "stop", "worker", "--now", expected=4)["error"]["message"]
     assert worker.native.actions == []
     assert worker.call("bot", "stop", "worker", "--now")["data"]["state"] == "stopped"
+
+
+def test_a_refused_stop_that_was_written_all_the_same_is_taken_back(worker, monkeypatch):
+    ask = stop_request.ask
+
+    def broken(*args, **kwargs):
+        ask(*args, **kwargs)
+        raise OSError(errno.EIO, "Input/output error")
+    monkeypatch.setattr(stop_request, "ask", broken)
+    worker.call("bot", "stop", "worker", expected=6)
+    assert worker.request() is None and worker.native.actions == []
+
+
+def test_a_start_that_cannot_tell_does_not_hide_its_own_error(tmp_path, monkeypatch):
+    def gone(**_kwargs):
+        raise KeyError("worker")
+    monkeypatch.setattr(stop_request, "any_on_record", lambda _root: True)
+    monkeypatch.setattr(bot_operations, "resolve_operation_scope", gone)
+    assert bot_operations._is_stopping(tmp_path, "example", "worker") is True
 
 
 def test_a_bot_cannot_hurry_a_stop_that_a_person_asked_for_and_is_told_so(worker, monkeypatch):

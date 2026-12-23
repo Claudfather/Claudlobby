@@ -192,7 +192,7 @@ _WORDS = {None: "nobody has looked at it yet",
           "unreadable_screen": "its screen cannot be read",
           "update": "the computer is updating",
           "other_command": "another command is changing a bot on this computer",
-          "failed_try": "the last try to stop it did not work, and it is tried again every minute"}
+          "failed_try": "the last try to stop it did not work"}
 NOBODY_LOOKS = ("Nothing on this computer is finishing this stop: its every-minute job has not "
                 "managed to look at this bot lately.")
 #: fleet-pulse's own bound for a live bot the every-minute job stopped looking at
