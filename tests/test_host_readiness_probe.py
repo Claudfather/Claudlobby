@@ -1578,7 +1578,12 @@ SHAPES = {
     "ingress-dispatched": ("ingress", "dispatched", True, True),
     "ingress-unknown": ("ingress", "unknown", True, True),
     "ingress-unknown-undispatched": ("ingress", "unknown", False, True),
+    # The leaf reconciled it: its exact postcondition was observed under the store lock.
+    "ingress-unknown-reconciled": ("ingress", "unknown", True, False),
+    "ingress-dispatched-reconciled": ("ingress", "dispatched", True, False),
+    "ingress-unknown-undispatched-reconciled": ("ingress", "unknown", False, False),
 }
+RECONCILED = {"causality": "not_proved_by_status", "observed_at": 1700000002, "postcondition_digest": "a" * 64}
 BOOT = "22222222-2222-4222-8222-222222222222"
 # The native unit as no_pending may find it: at rest, collected, or running.
 UNITS = {"quiet": {"LoadState": "loaded", "ActiveState": "inactive", "MainPID": "0"},
@@ -1586,9 +1591,9 @@ UNITS = {"quiet": {"LoadState": "loaded", "ActiveState": "inactive", "MainPID": 
          "busy": {"LoadState": "loaded", "ActiveState": "active", "MainPID": "4242"}}
 
 
-def leaf_receipt(leaf, kind, state, dispatched, request_id):
+def leaf_receipt(leaf, kind, state, dispatched, request_id, reconciled=False):
     """A receipt the leaf itself loads: its request id and its digest."""
-    record = json.loads(receipt(kind=kind, state=state))
+    record = json.loads(receipt(kind=kind, state=state, extra={"reconciled": RECONCILED} if reconciled else ()))
     if not dispatched:
         record.pop("dispatch", None)
         record.pop("submission", None)
@@ -1625,7 +1630,7 @@ def test_uncertain_mirrors_how_the_leaf_judges_each_receipt(name, host, tmp_path
     kind, state, dispatched, expected = SHAPES[name]
     leaf = leaf_module()
     request_id = "44444444-4444-4444-8444-444444444444"
-    data = leaf_receipt(leaf, kind, state, dispatched, request_id)
+    data = leaf_receipt(leaf, kind, state, dispatched, request_id, reconciled=name.endswith("-reconciled"))
     verdicts = {unit: leaf_no_pending(leaf, tmp_path / ("leaf-" + unit), monkeypatch, data, request_id, unit)
                 for unit in UNITS}
     assert host(passwd=[user("demo", 1000)], receipts=[data])["uncertain"] is expected
@@ -1729,3 +1734,34 @@ def test_exact_completed_absence_is_the_only_undispatched_withdrawal_settled_by_
         {**record, "proposal": {**proposal, "shadow": {"kind": "unknown"}}},
     ):
         assert host(receipts=[canonical(forged)])["uncertain"] in (None, True)
+
+
+@pytest.mark.parametrize("change", [
+    lambda mark: {**mark, "observed_at": "1700000002"},
+    lambda mark: {**mark, "postcondition_digest": "A" * 64},
+    lambda mark: {**mark, "postcondition_digest": "a" * 63},
+    lambda mark: {**mark, "causality": "proved"},
+    lambda mark: {**mark, "extra": 1},
+], ids=["time-as-text", "digest-uppercase", "digest-short", "other-causality", "another-field"])
+def test_only_the_leafs_exact_reconciled_mark_settles_an_ingress_receipt(host, change):
+    exact = receipt(kind="ingress", state="unknown", extra={"reconciled": RECONCILED})
+    assert host(passwd=[user("demo", 1000)], receipts=[exact])["uncertain"] is False
+    other = receipt(kind="ingress", state="unknown", extra={"reconciled": change(dict(RECONCILED))})
+    assert host(passwd=[user("demo", 1000)], receipts=[other])["uncertain"] is True
+
+
+def test_a_reconciled_mark_settles_only_an_ingress_receipt(host):
+    data = receipt(kind="system", state="unknown", extra={"reconciled": RECONCILED})
+    assert host(passwd=[user("demo", 1000)], receipts=[data])["uncertain"] is True
+
+
+def test_a_reconciled_mark_the_leaf_never_writes_stays_uncertain(host):
+    exact = receipt(kind="ingress", state="unknown", extra={"reconciled": RECONCILED})
+    leading_zero = exact.replace(b'"observed_at":1700000002', b'"observed_at":01700000002')
+    nested = {"a": {}, "reconciled": RECONCILED}  # "q" sorts between "proposal" and "reconciled"
+    twice = receipt(kind="ingress", state="unknown", extra={"q": nested, "reconciled": RECONCILED})
+    nested_only = receipt(kind="ingress", state="unknown", extra={"q": nested})
+    mark = b'},"reconciled":{"causality":"not_proved_by_status","observed_at":'
+    assert leading_zero != exact and twice.count(mark) == 2 and nested_only.count(mark) == 1
+    for data in (leading_zero, twice, nested_only):
+        assert host(passwd=[user("demo", 1000)], receipts=[data])["uncertain"] is True
