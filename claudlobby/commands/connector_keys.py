@@ -207,24 +207,27 @@ def _summary(change, value: str, groups) -> list[str]:
         lines.append(f"  Test       {about}{_tested(group)}")
     if change.hides:
         lines.append(f"  Hides      the value at the {' and '.join(change.hides)} level, for this fleet alone")
-    runs = {bot: change.runs_with(bot) for bot in change.bots}
-    stopped = [bot for bot in runs if runs[bot] == STOPPED]
-    stopping = [bot for bot in runs if bot in change.stopping and runs[bot] not in (STOPPED, CURRENT)]
-    running = [bot for bot in runs if bot not in (*stopped, *stopping) and runs[bot] != CURRENT]
+    runs = {bot: change.runs_with(bot) for bot in change.users}
+    stopped = [bot for bot in change.bots if runs[bot] == STOPPED]
+    late = [bot for bot in runs if runs[bot] not in (STOPPED, CURRENT)]
+    stopping = [bot for bot in late if bot in change.stopping]
+    running = [bot for bot in late if bot not in change.stopping]
     if running and change.kept:
-        lines.append(f"  Restart    {_names(running)} may still run with an earlier key: a restart is offered next")
+        lines.append(f"  Restart    {_names(running)} may still run with an earlier {change.what}: a restart is offered next")
     elif running:
-        lines.append(f"  Restart    {_names(running)} {_s(running, 'reads', 'read')} it only at a restart, offered after "
-                     "the save")
+        lines.append(f"  Restart    {_names(running)} {_s(running, 'reads', 'read')} a changed {change.what} only at a "
+                     "restart, offered after the save")
     if stopping:
-        lines.append(f"  Stopping   {_names(stopping)} {_s(stopping, 'reads', 'read')} it at the next start after the stop")
+        lines.append(f"  Stopping   {_names(stopping)} {_s(stopping, 'reads', 'read')} a changed {change.what} at the next "
+                     "start after the stop")
     if stopped:
         lines.append(f"  Stopped    {_names(stopped)} {_s(stopped, 'reads', 'read')} it when started")
     if change.own:
         lines.append(f"  Unchanged  {_names(change.own)} {_s(change.own, 'keeps a value of its', 'keep values of their')} "
                      "own, at the bot level")
     if change.blank:
-        lines.append(f"  No key     {_names(change.blank)}: an empty line at the bot level hides the one saved here")
+        lines.append(f"  {'No ' + change.what:<9}  {_names(change.blank)}: an empty line at the bot level hides the one saved "
+                     "here")
     return [*lines, ""]
 
 
@@ -245,46 +248,47 @@ def _wanted(terminal, bots: list[str]) -> list[str]:
         terminal.say(f"That is not yes, or only names out of: {', '.join(bots)}.")
 
 
-def _after(change, restarted: dict[str, str | None]) -> tuple[list[str], list[dict]]:
-    """How each bot stands now, and whether anything still runs with an earlier key."""
+def _after(change) -> tuple[list[str], list[dict]]:
+    """How each bot stands now, and whether anything still needs an earlier key."""
     from ..connector_changes import CURRENT, OLD, STOPPED, UNSURE
 
+    what = change.what
     if change.kept:
         first = f"{change.name} already had this value for {change.fleet}, in {change.path}, so nothing was saved."
-        new, before = "this key", "an earlier key"
+        new, before = f"this {what}", f"an earlier {what}"
     else:
         first = f"{change.name} is saved for {change.fleet}, in {change.path}."
-        new, before = "the new key", "the old key" if change.had_value else "no key"
+        new, before = f"the new {what}", f"the old {what}" if change.had_value else f"no {what}"
     lines, rows, behind = [first, *change.gaps], [], []
-    said = {CURRENT: f"runs with {new}.", STOPPED: f"is not running, and reads {new} when it starts.",
-            OLD: f"runs with {before} until it is restarted:", UNSURE: f"may still run with {before}. To be sure, restart it:"}
-    for bot in change.bots:
-        runs, failed = change.runs_with(bot), restarted.get(bot)
-        waits = runs in (OLD, UNSURE) and bot in change.stopping
-        line = f"  {bot} " + ("was restarted and " if bot in restarted and failed is None else "")
-        if waits:
-            line += (f"is stopping and {'still runs' if runs == OLD else 'may still run'} with {before}. It reads {new} "
-                     "the next time it starts after it has stopped. If you take the stop back, restart it.")
+    for bot in change.users:
+        runs, failed, back = change.runs_with(bot), change.restarted.get(bot), change.is_back(bot)
+        late, again = runs in (OLD, UNSURE), change.restart_command(bot)
+        old = bot in change.own_old and not change.kept
+        gets, reads = new, "fleet"
+        if bot in change.own:
+            gets, reads = "a value of its own, at the bot level", "own_value"
+            gets += f", which looks like the old {what}" if old else ""
+        elif bot in change.blank:
+            gets, reads = f"no {what}", "no_key"
+        empty = f"line for {change.name} in {change.blank.get(bot)} is empty, and hides the one saved here. Delete that line"
+        line = f"  {bot} " + ("was restarted and " if back else "")
+        if late and bot in change.stopping:
+            line += (f"is stopping and {'still runs' if runs == OLD else 'may still run'} with {before}. The next time it "
+                     f"starts after it has stopped, it reads {gets}. If you take the stop back, restart it.")
+        elif bot in change.blank and runs == CURRENT:
+            line += f"has no {what}: the {empty}, then restart it: {again}"
         else:
-            line += said[runs]
-        if runs in (OLD, UNSURE):
-            behind.append(bot)
-            line += "" if waits else f" {change.restart_command(bot)}"
+            line += {CURRENT: f"runs with {gets}.", STOPPED: f"is not running, and when it starts it reads {gets}.",
+                     OLD: f"runs with {before} until it is restarted: {again}",
+                     UNSURE: f"may still run with {before}. To be sure, restart it: {again}"}[runs]
+        if bot in change.blank and runs != CURRENT:
+            line += f"\n    The {empty} before its next start."
         if failed:
             line += f"\n    Its restart reported: {failed.rstrip('.')}."
         lines.append(line)
-        rows.append({"bot": bot, "runs_with": runs, "stopping": runs != STOPPED and bot in change.stopping,
-                     "restarted": bot in restarted and failed is None, "problem": failed})
-    for bot in change.own:
-        same = bot in change.own_old and not change.kept
-        lines.append(f"  {bot} runs with a value of its own, at the bot level{', which is the old key' if same else ''}.")
-        rows.append({"bot": bot, "runs_with": "own_value", "own_value_is_the_old_one": same,
-                     "restarted": False, "problem": None})
-        behind += [bot] if same else []
-    for bot, path in change.blank.items():
-        lines.append(f"  {bot} has no key: the line for {change.name} in {path} is empty, and hides the one saved here. "
-                     f"Delete that line, then restart it: {change.restart_command(bot)}")
-        rows.append({"bot": bot, "runs_with": "no_key", "restarted": False, "problem": None})
+        behind += [bot] if late or old else []
+        rows.append({"bot": bot, "reads": reads, "runs_with": runs, "may_use_the_old_one": late or old,
+                     "stopping": runs != STOPPED and bot in change.stopping, "restarted": back, "problem": failed})
     if change.had_value:
         lines.append(_the_key_before(change, behind))
     return lines, rows
@@ -293,20 +297,26 @@ def _after(change, restarted: dict[str, str | None]) -> tuple[list[str], list[di
 def _the_key_before(change, behind: list[str]) -> str:
     """What to do about the key this one replaced: whether anything here still needs it."""
     where = " and ".join(f"at the {level} level, in {path}" for level, path in (change.old_at or change.hides).items())
-    it = "any earlier key" if change.kept else "the old key"
+    others = "any other team on this computer reads it there, unless it has its own"
+    it = f"{'any earlier' if change.kept else 'the old'} {change.what}"
+    gone = (f"No bot of {change.fleet} that reads {change.name}{' from here' if change.own else ''} runs with an earlier "
+            f"{change.what}." if change.kept else
+            f"No bot of {change.fleet} that uses {change.name} runs with {it} any more.")
+    if change.same:
+        return (f"The {change.what} before it looks like the same one" +
+                (", so keep it valid at its provider." if change.what == "key" else "."))
+    if change.what != "key":
+        return f"{_names(behind)} may still use {it}." if behind else gone
     if change.old_at and not change.kept:
-        return (f"The old key is still saved {where}, where other teams on this computer read it: keep it valid at "
-                "its provider.")
+        return f"What is saved {where}, looks like the old key, and {others}: keep it valid at its provider."
     if behind:
         return f"Keep {it} valid at its provider for now: {_names(behind)} may still use it."
     if not change.works:
         return f"Keep {it} valid at its provider until this one is known to work."
     if change.kept:
-        those = " that reads the key from here" if change.own else ""
-        return f"No bot of {change.fleet}{those} runs with an earlier key."
-    gone = f"No bot of {change.fleet} runs with the old key any more."
+        return gone
     if change.hides:
-        return f"{gone} Other teams on this computer read another {change.name}, {where}."
+        return f"{gone} Another {change.name} is saved {where}, and {others}."
     return f"{gone} You can delete it at its provider, unless something else uses it."
 
 
@@ -351,9 +361,9 @@ def _set(args) -> CommandOutput:
                 change = _begin(args)
                 return _ask_and_save(terminal, change)
             except KeyboardInterrupt:
+                done = change and (change.restarted or change.changed_at and not change.kept)
                 raise CommandFailure("conflict", "interrupted; " + (
-                    f"{change.name} is saved, and nothing after that was finished"
-                    if change and change.changed_at and not change.kept else
+                    "what was done until then stands: run the command again with the same value to see it" if done else
                     "nothing was changed")) from None
     except NoTerminal:
         require_operator_context(args.root)  # a bot is refused for what it is, with or without a terminal
@@ -384,42 +394,45 @@ def _ask_and_save(terminal, change) -> CommandOutput:
         terminal.say("That is the value already saved there, so there is nothing to save.")
     elif terminal.ask("Save it? Type yes, or press Enter to change nothing: ").lower() not in ("yes", "y"):
         return CommandOutput(data, lines=("Nothing was changed.",))
+    terminal.show()  # first, since it gives each signal its old meaning back
     with _finishing():
-        if not change.kept:
-            _save(terminal, change, value)
-            data["saved"] = True
-        restarted = _restart(terminal, change)
-        change.look()
-        lines, data["bots"] = _after(change, restarted)
+        try:
+            if not change.kept:
+                _save(terminal, change, value)
+                data["saved"] = True
+            _restart(terminal, change)
+            change.look()
+        except KeyboardInterrupt:
+            if not change.changed_at:
+                raise
+            data["saved"], change.sessions = not change.kept, {}  # what was not looked at to the end may run
+        lines, data["bots"] = _after(change)
     data["gaps"] = change.gaps
     return CommandOutput(data, lines=tuple(lines))
 
 
 def _save(terminal, change, value: str) -> None:
     change.save(value)
-    terminal.say("Saved.")
     try:
+        terminal.say("Saved.")
         change.record()
     except KeyboardInterrupt:
         change.gaps.append("Recording it was interrupted from this terminal, so its record may be missing.")
 
 
-def _restart(terminal, change) -> dict[str, str | None]:
-    """Restart the bots a person says yes to. Each one's name, with why it is not known to be back or None."""
+def _restart(terminal, change) -> None:
+    """Restart the bots a person says yes to."""
     from ..connector_changes import OLD, UNSURE
 
-    done: dict[str, str | None] = {}
     change.look()
     # `bot restart` is refused for a stopping bot, and the stop is somebody's wish.
-    offered = [bot for bot in change.bots if change.runs_with(bot) in (OLD, UNSURE) and bot not in change.stopping]
+    offered = [bot for bot in change.users if change.runs_with(bot) in (OLD, UNSURE) and bot not in change.stopping]
     for bot in _wanted(terminal, offered) if offered else ():
         terminal.say(f"Restarting {bot}...")
         try:
-            done[bot] = change.restart(bot)
+            change.restart(bot)
         except KeyboardInterrupt:
-            done[bot] = "it was interrupted from this terminal, and may still be under way"
-            break
-    return done
+            break  # `restarted` has what is known of it
 
 
 def dispatch(args) -> CommandOutput:

@@ -13,6 +13,7 @@ from functools import partial
 import json
 import os
 from pathlib import Path
+import shlex
 import sys
 import time
 from types import SimpleNamespace
@@ -46,6 +47,7 @@ class Crew:
             (self.paths.bot_runtime(name) / "bot.conf").write_text(f"TMUX_SOCKET=t-{name}\n")
         self.sessions = {name: "ready" for name in self.needs}
         self.restarts: list[str] = []
+        self.slow_restart = folder / "slow-restart"
         self.refuses: dict[str, Exception] = {}
         self.told: list[tuple[str, str]] = []
 
@@ -63,12 +65,15 @@ class Crew:
         patch("claudlobby.context.get_resources", lambda: self.paths.package)
 
     def started(self, name: str, seconds_ago: float = 0) -> None:
-        """The files start-bot.sh leaves for a session that began then."""
+        """The files start-bot.sh leaves for a session that began then, with the level files there are now."""
         if not seconds_ago:
             time.sleep(0.02)  # a real start takes longer; here a file's time could be the same tick as the change's
         folder, at = self.paths.bot_runtime(name), time.time() - seconds_ago
-        for path, when in ((folder / ".tmux-env", at), (folder / "data/.spawn", at + 0.01 if seconds_ago else None)):
-            path.write_text("")
+        levels = [path for path in (self.home / ".env", self.root / ".env", self.level, folder / ".env") if path.is_file()]
+        told = "".join(f". {shlex.quote(str(path))}\n" for path in (*levels, folder / "bot.conf"))
+        for path, text, when in ((folder / ".tmux-env", told, at),
+                                 (folder / "data/.spawn", "", at + 0.01 if seconds_ago else None)):
+            path.write_text(text)
             if when is not None:
                 os.utime(path, (when, when))
 
@@ -88,6 +93,8 @@ class Crew:
         assert (root, fleet, running, restart) == (self.root, FLEET, True, True)
         bot_operations._give_way(root, f"t-{bot}", bot)
         self.restarts.append(bot)
+        if self.slow_restart.exists():
+            time.sleep(1)  # as a real one takes: something can happen meanwhile
         if bot in self.refuses:
             raise self.refuses[bot]
         self.started(bot)
@@ -105,6 +112,9 @@ def scripted(answers, seen: list[str]):
 
         def say(self, *lines):
             seen.extend(lines)
+
+        def show(self):
+            """Everything typed here is shown."""
 
         def ask(self, prompt):
             seen.append(prompt)
