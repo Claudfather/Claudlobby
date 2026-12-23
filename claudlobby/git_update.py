@@ -1351,7 +1351,7 @@ def _process_rows():
         return None
     rows = {}
     for pid, parent, days, clock, state, program in re.findall(
-            r"^ *(\d+) +(\d+) +(?:(\d+)-)?([\d:]+) +(\S+) +(.*)$", listed, re.MULTILINE):
+            r"^ *(\d+) +(\d+) +(?:(-?\d+)-)?(-?\d+(?::-?\d+)*) +(\S+) +(.*)$", listed, re.MULTILINE):
         seconds = 0
         for part in clock.split(":"):
             seconds = seconds * 60 + int(part)
@@ -1413,9 +1413,9 @@ def job_now(installation, record):
         return {}
     ran = now["monotonic"] - entered["monotonic"]
     gone = ran < 0 or pid not in rows  # a reboot restarts the monotonic clock
-    if not gone and _runner_birth(pid, 10) != facts.get("birth"):
-        # Younger than the entry, it only reuses the number. Its age alone proves nothing: on a Mac a clock that
-        # was set back makes the runner itself look younger.
+    if not gone and (facts.get("birth") is None or _runner_birth(pid, 10) != facts["birth"]):
+        # Not proved to be the runner. Younger than the entry, it only reuses the number. Its age alone proves
+        # nothing: on a Mac a clock that was set back makes the runner itself look younger.
         gone = rows[pid][1] + 2 < ran
         if not gone:
             return {}
