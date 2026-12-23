@@ -56,8 +56,9 @@ has a channel, token or destination. Only the manager expects the omission.
 It starts with `BRIDGE_SKIP` in `bot logs manager`. The worker starts
 separately so the test can observe the failure.
 
-Run `bot start worker` in this private installation. Allow several minutes
-for the normal readiness timeout. Expect an unverified start. Check
+Run `bot start worker` in this private installation. Expect it to fail
+without waiting for the readiness limit, and to say that the worker has no
+Telegram token. Check
 `bot logs worker` for `BRIDGE_MISSING no_token` and require one worker
 readiness timeout and one bring-up alert before `fleet pulse`. After the
 pulse, check `event list --type bridge_down --source pulse` for the worker

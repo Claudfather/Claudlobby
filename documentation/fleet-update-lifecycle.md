@@ -24,6 +24,14 @@ Use the stable installation CLI (`INSTALL/bin/claudlobby`) and the explicit, sep
 
 `apply` is an effectful operator command that prepares and dispatches the update; it is not a preview-only command. Inspect its retained operation and exact pending render fingerprint. First-fleet setup has the explicit `fleet setup --plan-only` preparation gate described in [Getting started](getting-started.md). After interruption, continue the original operation rather than request another target or resend unknown work.
 
+**Once, on a computer set up with a version from before #3699:** with the team running, run this right before the `host update apply` that brings #3699 in. INSTALLATION is `update.installation` in `host update status`.
+
+```bash
+git -C INSTALLATION/src update-index --refresh --force-write-index
+```
+
+The updater from before #3699 still runs that update, and without this it can stop half-way with the bots off. If it stops all the same, run the command again, then `host update continue`. A computer set up with this version, or already running it, does not need this.
+
 The operator gate (the `authorize` stage) comes first, before any new operation is recorded. When it refuses with no update pending (no record, or a finished one), the refusal and its reason go only to the command that asked: a finished record stays exactly as it ended, with no `stage_error`, and the next `apply` can start. When it refuses while continuing a pending update, that record keeps the `stage_error`, as with any stage. Wherever the operator gate runs (an update's `authorize` stage, a team start, Link Claude, the computer's own setup finish, an operator command), it is read again, whole, while its only refusal is the unit catalog changing during its inventory, as it does for a while after services are restarted; so is the `prepare` stage's inventory of the current units. The waits are 1, 2, 4, 8 and then 15 s, for at most 120 s (60 s for a guide run's admission and 5 s for a foreground owner action, whose pages give up sooner); any other refusal stands at once. While the `authorize` stage reads again it holds the update lock, so another update or team start in that time refuses as busy. That refusal names the service, timer, socket and path units that appeared or went between its two catalog reads. Scope, slice, mount, device and target units, which come and go with logins, terminal panes, mounts and devices, are not part of the comparison: the inventory never reads them.
 
 A refusal before consent stops nothing. When the candidate's `render` or `prepare` stage refuses before the operation is finalized, `status` shows `phase: prepare`, a `stage_error` naming that stage and no `job_dispatch`. Fix the cause, then run `host update continue`: the updater retires that unconsented candidate render and renders again from current inputs, for the same request and target. Another target still waits for this one. Once the operation is finalized, bound to its job or dispatched, its render is the operation's consent, and continuing never replaces it. A team start is the exception, below: it counts only once its preparation has finished.
@@ -867,15 +875,15 @@ session saved (the renewal records which session it replaced): its own
 session also requires a handoff under 300 s old, when it is requested and again
 after the idle wait. If the unit restart fails after the new UUID is retained,
 the old session runs on and a restart that would continue it refuses; `bot
-stop`, then `bot start`, starts the fresh session.
+stop --now`, then `bot start`, starts the fresh session.
 
 A start that cannot continue the retained session refuses, and the bot stays
 down while its service manager retries the start. It pages once per reason
 (`native_launch_refused`), naming the way out: `bot start BOT --fresh` retains a
 new UUID the same way and starts the unit. A job the retries still hold loaded
 with no ready session (a Linux unit `activating` between tries or mid-start, a
-launchd job relaunching) is first stopped as `bot stop` stops it, without a stop
-record, so the command is `bot stop` then `bot start --fresh` in one; a unit left
+launchd job relaunching) is first stopped as `bot stop --now` stops it, without a stop
+record, so the command is `bot stop --now` then `bot start --fresh` in one; a unit left
 `failed` starts directly. A launchd job waiting to relaunch (`state = spawn
 scheduled`, no PID) reads `activating`, as systemd shows the same wait, and this
 update's parking recheck still refuses it outside a restore. Nothing starts a new
