@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 import threading
 from dataclasses import replace
@@ -536,8 +537,8 @@ def _written(computer, **changes):
 
 def _refused_mission(computer, monkeypatch):
     """A real mission change the updater refuses: the team file changes just before it reads it again."""
-    from claudlobby import mission_edit, mission_texts
-    package = computer.case.package(read_update(computer.case.installation)["target"])
+    from claudlobby import git_update, mission_edit, mission_texts
+    package = computer.case.package(git_update._head(computer.case.installation))
     source = computer.root / "local/web-app/fleet.yaml"
     declared, keep = source.read_bytes(), mission_texts.keep
 
@@ -553,6 +554,7 @@ def _refused_mission(computer, monkeypatch):
     source.write_bytes(declared)
     record = read_update(computer.case.installation)
     assert record["request_id"] == preview["request_id"] and record["mission_refused"]
+    assert record["stage_error"]["stage"] in {"render", "prepare"}  # as a real refusal leaves it
     return record
 
 
@@ -1173,6 +1175,68 @@ def test_intent_first_at_a_later_revision_is_admitted_by_the_record_on_disk(tmp_
     with lasting_service(computer), pytest.raises(StdioRefused, match="^installation_changed$"):
         _first(view, Channel(), answer=intent)
     assert calls == [] and later == computer.revision
+
+
+@pytest.mark.parametrize("updated", [False, True])
+def test_a_refused_change_stops_no_run(started, monkeypatch, updated):
+    """It changed nothing, so the computer is as its last clean update left it: also on a computer updated
+    since it was prepared, where the record on disk is what admits the run."""
+    computer = started
+    request_id = _goal_unsent(computer)
+    for _ in range(2):  # a second refused change replaces the first
+        record = _refused_mission(computer, monkeypatch)
+    if updated:
+        computer.computer.profile.receipt_revision = computer.case.before
+    monkeypatch.setattr(guide, "_computer_ready", lambda *_args, **_kwargs: None)
+
+    def run(channel, **intent):
+        return guide.run_computer(SimpleNamespace(**intent), computer.computer.paths(), computer.access,
+                                  consent=StdioGuideConsent(channel), profile=computer.computer.profile).data
+    named = [record["request_id"], record["target"]]
+    with pytest.raises(StdioRefused, match="^already_linked$"):  # past every admission, to the link itself
+        run(Channel(), update_record=named, link_claude=True)
+    with pytest.raises(StdioRefused, match="^declined$"):
+        run(Channel(decline=True), update_record=named, start_team={})
+    assert run(Channel(), update_record=None, intent_first=True, start_team={}) == {
+        "state": "team_running", "request_id": request_id}
+
+
+@pytest.mark.parametrize("before", [
+    {"stage_error": {"stage": "restore", "detail": "synthetic"}}, {"config_committed": False}, {"target": "before"},
+    # The change's own preparation clears this one; the computer was not admitted before it all the same.
+    {"stage_error": {"stage": "retire-render", "detail": "synthetic"}}])
+def test_a_refused_change_admits_no_computer_that_was_not_admitted_before_it(started, monkeypatch, before):
+    from claudlobby.commands.owner_setup_consent import admitted_update
+    computer = started
+    _goal_unsent(computer)
+    installed, receipt = computer.case.target, computer.case.before
+
+    def refused(record):
+        with pytest.raises(StdioRefused, match="^installation_changed$"):
+            admitted_update(computer.case.installation, receipt, installed, [record["request_id"], record["target"]])
+    clean = read_update(computer.case.installation)
+    assert admitted_update(computer.case.installation, receipt, installed, [clean["request_id"], installed]) == clean
+    refused(_written(computer, **({"target": receipt} if "target" in before else before)))
+    if "target" in before:  # that record's own update left no render of another revision behind
+        shutil.rmtree(computer.case.installation.data_root / "state/update-work/render", ignore_errors=True)
+    for _ in range(2):  # nor does a second one, over the first
+        record = _refused_mission(computer, monkeypatch)
+        assert record["target"] == installed and record["settled_before"] is False
+        refused(record)
+
+
+@pytest.mark.parametrize("changes", [
+    {"settled_before": False}, {"settled_before": None}, {"stage_error": {"stage": "restore", "detail": "synthetic"}},
+    {"health_errors": {"lead": "synthetic"}}, {"mission_refused": False}])
+def test_a_refused_change_is_settled_only_with_its_mark_and_no_error(started, monkeypatch, changes):
+    from claudlobby.git_update import settled_update
+    computer = started
+    _goal_unsent(computer)
+    record = _refused_mission(computer, monkeypatch)
+    assert settled_update(record) and not settled_update(None)
+    assert not settled_update({**record, **changes})
+    # A record kept before the mark existed says nothing about the one it replaced.
+    assert not settled_update({key: value for key, value in record.items() if key != "settled_before"})
 
 
 def test_without_intent_first_the_runs_read_nothing_more(started, monkeypatch):

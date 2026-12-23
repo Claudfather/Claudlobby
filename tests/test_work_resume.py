@@ -46,6 +46,8 @@ PROMPT = (
     "you have no manager."
 )
 
+REFUSED_PROMPT = PROMPT.replace("a restart cut off your last turn", "Claude refused your sign-in during your last turn")
+
 
 # --- bot-vitals.sh: a tool call opens the turn ---------------------------------------
 
@@ -297,7 +299,8 @@ def test_a_prompt_owed_for_a_refusal_is_dropped_once_a_turn_has_succeeded(rig, s
         (rig.data / ".signed-out").write_text("1\n")
     rig.tick()
     rig.tick()
-    assert _prompts(rig) == still_refused and not (rig.data / ".interrupted").exists()
+    assert rig.keys() == (["TEXT " + REFUSED_PROMPT, "KEY Enter"] if still_refused else [])
+    assert not (rig.data / ".interrupted").exists()
     assert rig.rows("work_resume_failed") == []
 
 
@@ -336,21 +339,27 @@ def test_a_recent_tool_call_keeps_the_prompt_for_an_idle_tick(rig):
     assert rig.keys() == [] and (rig.data / ".interrupted").exists()
 
 
-def test_a_prompt_not_sent_is_one_fleet_alert_and_never_retried(rig):
+@pytest.mark.parametrize("refused", [False, True])
+def test_a_prompt_not_sent_is_one_fleet_alert_and_never_retried(rig, refused):
+    prompt = REFUSED_PROMPT if refused else PROMPT
     _owe(rig)
-    (rig.stub_dir / "fault").write_text("fail " + PROMPT)
+    if refused:
+        (rig.data / ".interrupted").write_text("signed-out\n")
+        (rig.data / ".signed-out").write_text("1\n")
+    (rig.stub_dir / "fault").write_text("fail " + prompt)
     rig.tick()
     assert "KEY Enter" not in rig.keys()
     assert not (rig.data / ".interrupted").exists()
     assert rig.rows("work_resume_prompt") == []
     [alert] = rig.rows("work_resume_failed")
     reason = alert["data"]["reason"]
-    assert reason.startswith("b1: a restart cut off its last turn") and "Nothing retries" in reason
+    why = "Claude refused its sign-in during" if refused else "a restart cut off"
+    assert reason.startswith(f"b1: {why} its last turn") and "Nothing retries" in reason
     assert any("NOT sent" in l for l in _resume_log(rig))
     (rig.stub_dir / "fault").write_text("")
     rig.show("idle-before-turn", on_submit="running-turn")
     rig.tick()
-    assert _prompts(rig) == 1   # the failed keystroke, logged once
+    assert rig.keys().count("TEXT " + prompt) == 1   # the failed keystroke, logged once
     assert len(rig.rows("work_resume_failed")) == 1 and rig.rows("work_resume_prompt") == []
 
 
