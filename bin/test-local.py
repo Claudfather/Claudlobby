@@ -20,9 +20,10 @@ the shared temp root, bounded by tests/conftest.py (#3102). CI runs the full sui
 --push is the check to run before every push. It finds in under two minutes most of what
 GitHub would refuse: a missing or misnamed changelog note, an address or key in the added
 lines, a test file that no longer loads (it loads them all), a list or count to refresh (every
-`pin` test) and a broken quick test of a changed file. Changed test files that are new or slow run for as long as its time allows. It says if
-the base branch fails the same test, or, with no time left for that, how to ask. A test file
-that doesn't load there either, with the same error, is named and doesn't refuse the push.
+`pin` test) and a broken quick test of a changed file. Changed test files that are new or slow
+run for as long as its time allows. It says if the base branch fails the same test, or, with no
+time left for that, how to ask. A test file that doesn't load there either, with the same error,
+is named and doesn't refuse the push.
 Commit first: the first two read the last commit. For a branch that sits on another
 unmerged branch, name that one with --base, and open the pull request with the same base.
 --body FILE also checks a pull request's description. Tests it leaves out are named or
@@ -370,7 +371,8 @@ def not_loading_there_either(base, broken, seconds):
     theirs = unloaded(base.export)
     same = [name for name in there if theirs.get(name) == broken[name]]
     for name in there:
-        print(f"  {name} " + (f"does not load on {base.ref} either, with the same error. Its tests did not run." if name in same else
+        print(f"  {name} " + (f"does not load on {base.ref} either, with the same error. "
+                              f"No test of {name.split('::')[0]} ran, apart from its pins." if name in same else
                               f"does not load on {base.ref} either, but the error is another one: look at this branch." if name in theirs else
                               f"loads on {base.ref}: look at this branch."))
     return same
@@ -616,7 +618,7 @@ def main(argv):
             if rc == 0 and not text_holds:
                 rc = 1
             print("test-local: " + ("not ready to push: see above." if rc else
-                                    "nothing found in what ran. The tests named above did not run." if unfinished else
+                                    "nothing found in what ran. The tests named above did not all run." if unfinished else
                                     "nothing found. Push it."))
             return rc
         ran = f"{len(changed)} changed file(s)" if changed else f"{len(argv)} argument(s)"

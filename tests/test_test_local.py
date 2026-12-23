@@ -385,7 +385,7 @@ def test_on_runs_the_named_tests_on_that_commit(tl, branch, tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("theirs, seconds, says, same", [
-    ({"tests/test_old.py": "ImportError: cannot import name 'gone'"}, 60, "either, with the same error. Its tests did not run", True),
+    ({"tests/test_old.py": "ImportError: cannot import name 'gone'"}, 60, "either, with the same error. No test of tests/test_old.py ran, apart from its pins.", True),
     ({"tests/test_old.py": "SyntaxError: invalid syntax"}, 60, "either, but the error is another one", False),
     ({}, 60, "tests/test_old.py loads on origin/main: look at this branch", False),
     (None, 60, "Nothing is known about origin/main. To see if", False),  # its tree could not be made or asked
@@ -405,24 +405,25 @@ def test_push_says_which_files_do_not_load_and_if_the_base_has_that_too(tl, bran
     assert says in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("pin_fails, there_too, code, slow_cut, result", [
-    (False, True, 1, False, 0), (False, True, 1, True, 0), (False, False, 1, False, 1), (True, True, 1, False, 1),
-    (False, True, 137, False, 137), (False, True, None, False, 1),
-], ids=["not-ours", "not-ours-slow-cut-off", "ours", "a-pin-too", "killed", "cut-off"])
+@pytest.mark.parametrize("pin_fails, there_too, code, later, result", [
+    (False, True, 1, [0, 0], 0), (False, True, 1, [0, None], 0), (False, True, 1, [1], 1), (False, False, 1, [0], 1),
+    (True, True, 1, [0], 1), (False, True, 137, [0], 137), (False, True, None, [0], 1),
+], ids=["not-ours", "not-ours-slow-cut-off", "not-ours-but-a-quick-test-fails", "ours", "a-pin-too", "killed", "cut-off"])
+@pytest.mark.parametrize("node", ["tests/test_quick.py", "tests/test_quick.py::TestC"])
 def test_a_file_that_does_not_load_refuses_unless_the_base_has_that_too(tl, tmp_path, monkeypatch, capsys,
-                                                                       pin_fails, there_too, code, slow_cut, result):
+                                                                       node, pin_fails, there_too, code, later, result):
     ran = []
 
     def run(cmd, cwd, env=None, check=False, limit=None):
         if "pytest" not in cmd:
             return subprocess.CompletedProcess(cmd, 0)
         ran.append(cmd)
-        if len(ran) == 3 and slow_cut:
-            raise subprocess.TimeoutExpired(cmd, limit)
         if len(ran) > 1:
-            return subprocess.CompletedProcess(cmd, 0)
-        tl._noter(cwd).with_suffix(".unloaded").write_text(json.dumps(["tests/test_quick.py", "E   ImportError: x"]) + "\n")
-        tl._noter(cwd).with_suffix(".failed").write_text("tests/test_quick.py\n" + "tests/test_pin.py::test_a\n" * pin_fails)
+            if later[len(ran) - 2] is None:
+                raise subprocess.TimeoutExpired(cmd, limit)
+            return subprocess.CompletedProcess(cmd, later[len(ran) - 2])
+        tl._noter(cwd).with_suffix(".unloaded").write_text(json.dumps([node, "E   ImportError: x"]) + "\n")
+        tl._noter(cwd).with_suffix(".failed").write_text(f"{node}\n" + "tests/test_pin.py::test_a\n" * pin_fails)
         if code is None:
             raise subprocess.TimeoutExpired(cmd, limit)
         return subprocess.CompletedProcess(cmd, code)
@@ -441,10 +442,10 @@ def test_a_file_that_does_not_load_refuses_unless_the_base_has_that_too(tl, tmp_
     assert tl.main(["--push"]) == result
     assert "tests" in ran[0] and "--continue-on-collection-errors" in ran[0]  # every test file is loaded
     assert "tests/test_b.py" in ran[1] and "tests/test_quick.py" not in ran[1]
-    assert len(ran) == (3 if result == 0 else 2)  # the slow ones run only while nothing has failed
+    assert len(ran) == 1 + len(later)  # the slow ones run only while nothing has failed
     assert compared == ["tests/test_pin.py::test_a"] * pin_fails
     out = capsys.readouterr().out
-    assert "1 test file(s) do NOT load:\n  tests/test_quick.py: ImportError: x\n" in out
+    assert "1 test file(s) do NOT load:\n  " + node + ": ImportError: x\n" in out
     assert "Push it." not in out and ("nothing found in what ran" in out) is (result == 0)  # that file's tests did not run
 
 
