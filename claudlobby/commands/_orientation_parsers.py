@@ -205,6 +205,8 @@ def register_orientation_subparsers(sub, *, list_only=None):
         if domain == "bot":
             from ._bot_create_parsers import register_bot_create
             register_bot_create(children, _bot_create_dispatch)
+            from ._setup_parsers import register_bot_add
+            register_bot_add(children)
             remove = children.add_parser("remove", help="Unavailable until common Git roster removal is supported")
             remove.add_argument("bot_id", metavar="BOT", help="Exact retired bot ID")
             remove.add_argument("--purge", action="store_true", help="Reserved; no retained directory is currently deleted")

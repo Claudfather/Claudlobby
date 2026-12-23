@@ -611,3 +611,22 @@ def resolve(entity_type: str, roles: tuple[str, ...] = ()) -> list[str]:
 # asserts over the value the composer actually consumes (F4, binding).
 DEFAULT_GUARDRAILS: list[str] = resolve("guardrails")
 DEFAULT_RESOURCES: list[str] = resolve("resources")
+
+
+#: An expertise file and the one that carries its lead's rules. Not a default: it follows a file the
+#: fleet already lists, so no switch turns it off.
+LEAD_EXPERTISE = {"project-team": "project-team-lead"}
+
+
+def with_lead_expertise(expertise: list[str], *, manager: bool) -> list[str]:
+    """A bot's expertise with each listed file's lead rules right after it for the fleet manager, and
+    without them for any other bot, whatever the fleet file lists. So a changed manager takes the
+    rules (and the tool rules in their header) along."""
+    leads = {lead for base, lead in LEAD_EXPERTISE.items() if base in expertise}
+    out: list[str] = []
+    for name in expertise:
+        if name not in leads:
+            out.append(name)
+            if manager and name in LEAD_EXPERTISE:
+                out.append(LEAD_EXPERTISE[name])
+    return out
