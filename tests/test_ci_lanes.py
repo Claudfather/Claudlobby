@@ -51,7 +51,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests import ci_shards
+from tests import ci_shards, main_runs
 
 REPO = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO / ".github" / "workflows"
@@ -754,6 +754,7 @@ def test_looks_for_the_next_full_run_take_turns_and_none_is_dropped():
     assert job["permissions"] == {"actions": "write", "contents": "read", "statuses": "write"}
     checkout, look = job["steps"]
     assert checkout["with"]["ref"] == "main"  # main's own code, never a pull request's
+    assert checkout["with"]["fetch-depth"] == main_runs.COMMITS
     assert look["run"] == 'python3 tests/main_runs.py "$AFTER"'
 
 

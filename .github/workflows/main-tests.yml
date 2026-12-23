@@ -43,6 +43,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
+          fetch-depth: 200
           sparse-checkout: tests/main_runs.py
           sparse-checkout-cone-mode: false
       - env:

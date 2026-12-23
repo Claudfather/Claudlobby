@@ -25,7 +25,7 @@ import time
 
 CONTEXT = "full tests on main"
 WORKFLOW = "test.yml"
-# How far back a status is written. Main had 126 merges on its busiest day so far.
+# How far back a status is written, and the history main-tests.yml checks out. Main had 126 merges on its busiest day so far.
 COMMITS = 200
 
 
@@ -122,8 +122,10 @@ class GitHub:
         self._api(f"repos/{self.repo}/actions/workflows/{WORKFLOW}/dispatches", ref="main")
 
     def commits(self):
-        """Main's own commits, newest first: each merge, without the commits it brought in."""
-        subprocess.run(["git", "fetch", "-q", f"--depth={COMMITS}", "origin", "main"], check=True)
+        """Main's own commits, newest first: each merge, without the commits it brought in.
+        No --depth here: it would cut the history of whoever's clone this runs in. The
+        workflow's checkout sets how much history there is."""
+        subprocess.run(["git", "fetch", "-q", "origin", "main"], check=True)
         return subprocess.run(["git", "rev-list", "--first-parent", f"--max-count={COMMITS}", "FETCH_HEAD"],
                               stdout=subprocess.PIPE, text=True, check=True).stdout.split()
 
