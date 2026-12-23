@@ -329,6 +329,47 @@ class TestDiskMonitor:
         assert "FLEET ALERT [disk_high]" in cap
         assert "disk usage" in cap
 
+    @pytest.mark.parametrize("in_the_way", ["disk-monitor.log", "logs"])
+    def test_the_alert_goes_out_when_the_log_cannot_be_written(self, tmp_path, in_the_way, *, scratch_plane_env):
+        """As on a full disk, no line gets into the log: a folder has its name, or a file has its folder's."""
+        root = _signal_root(tmp_path)
+        log = root / "state" / "logs" / "disk-monitor.log"
+        if in_the_way == "logs":
+            log.parent.parent.mkdir()
+            log.parent.touch()
+        else:
+            log.mkdir(parents=True)
+        r = _run("disk-monitor.sh", ["--threshold", "1"], root, tmp_path,
+                 scratch_plane_env=scratch_plane_env, serve=True)
+        assert "FLEET ALERT [disk_high]" in _captured(tmp_path), r.stdout + r.stderr
+        assert r.returncode == 1, r.stdout + r.stderr
+        _one_script_error(root, "disk-monitor.sh", f"could not write {log}")
+
+    def test_the_alert_reaches_telegram_with_no_free_disk_space(self, tmp_path, *, scratch_plane_env):
+        """No temporary folder can be made and no byte gets into a file; the real tg-post.sh sends.
+
+        BASH_COMPAT=5.0: a here-document is a temporary file, as in the bash 3.2 that macOS ships.
+        """
+        root = _signal_root(tmp_path, bots_at="local/eng/runtime/bots")
+        _native_fixture(tmp_path, "tg-post.sh")
+        channel = tmp_path / "channel"
+        channel.mkdir()
+        (channel / ".env").write_text("TELEGRAM_BOT_TOKEN=8888888:AAAAAAAAAAAAAAAAAAAA\n")
+        with (root / "local/eng/runtime/bots/tbot/bot.conf").open("a") as conf:
+            conf.write(f'export TELEGRAM_STATE_DIR="{channel}"\n')
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        _write_exec(bindir / "mktemp", "#!/bin/bash\nexit 1\n")
+        _write_exec(bindir / "curl", '#!/bin/bash\nulimit -S -f unlimited\nprintf "%s\\n" "$@" >> "$TG_CAPTURE"\n'
+                                     "echo '{\"ok\":true}'\n")
+        full = tmp_path / "full-disk"          # bash reads it before the script
+        full.write_text("trap '' XFSZ\nulimit -S -f 0\n")
+        r = _run("disk-monitor.sh", ["--threshold", "1"], root, tmp_path,
+                 {"PATH": f"{bindir}:{os.environ['PATH']}", "BASH_ENV": str(full), "BASH_COMPAT": "5.0"},
+                 scratch_plane_env=scratch_plane_env)
+        assert "text=FLEET ALERT [disk_high]" in _captured(tmp_path), r.stdout + r.stderr
+        assert r.returncode == 1, r.stdout + r.stderr          # its log got no line
+
     def test_ok_usage_is_silent(self, tmp_path, *, scratch_plane_env):
         root = _signal_root(tmp_path)
         r = _run("disk-monitor.sh", ["--threshold", "100"], root, tmp_path,

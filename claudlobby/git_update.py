@@ -3261,7 +3261,7 @@ def _stop_door(process):
     """Stop an alert door past its limit: SIGTERM first, then SIGKILL for what is left (#2715).
 
     On SIGTERM each bash in the door runs its EXIT trap, where lib-common removes
-    its scratch directory, tg-post.sh's token-bearing curl config among it; a
+    its scratch directory (tg-post.sh makes none, so its token is in no file); a
     SIGKILL skips that. TMPDIR cannot keep that directory private: macOS's mktemp
     puts it in the per-user temp directory whatever TMPDIR says. macOS also sends
     nothing to a group that holds an unreaped zombie, failing with EPERM, so a

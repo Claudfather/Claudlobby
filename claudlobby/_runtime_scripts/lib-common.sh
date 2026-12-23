@@ -34,6 +34,8 @@
 #
 # Context supplied by stateful callers:
 #   CLAUDLOBBY_ROOT — explicit mutable host data root (never the package dir)
+# Set by a script before it sources this file, and not exported:
+#   LIB_COMMON_NO_SCRATCH — 1: the script uses no temporary file (see "Safe temp files")
 # Variables set on source:
 #   _OS          — "Linux" or "Darwin"
 #   _HOMEBREW    — Homebrew prefix (macOS only; empty on Linux)
@@ -759,13 +761,19 @@ job_observation() {
 # nothing connecting that failure back to this one -- #1682's actual defect
 # was that the template bug was silent at the SOURCE, and by the time it
 # surfaced elsewhere, nothing named the helper that had actually failed.
-if ! _LC_TMPDIR=$(mktemp -d 2>/dev/null) && ! _LC_TMPDIR=$(mktemp -d -t 'lib-common.XXXXXXXXXX'); then
+#
+# A script that sets LIB_COMMON_NO_SCRATCH=1 gets no directory, so it also starts
+# when there is no room for one: disk-monitor.sh and tg-post.sh carry the alert
+# about a full disk.
+if [ "${LIB_COMMON_NO_SCRATCH:-}" = 1 ]; then
+    _LC_TMPDIR=""
+elif ! _LC_TMPDIR=$(mktemp -d 2>/dev/null) && ! _LC_TMPDIR=$(mktemp -d -t 'lib-common.XXXXXXXXXX'); then
     echo "lib-common.sh: cannot create a scratch directory for _LC_TMPDIR -- safe_mktemp cannot work, and any later failure in this script is a symptom of THIS one, not its own cause" >&2
     exit 1
 fi
 
 _lc_cleanup() {
-    rm -rf "$_LC_TMPDIR" 2>/dev/null || true
+    [ -z "$_LC_TMPDIR" ] || rm -rf "$_LC_TMPDIR" 2>/dev/null || true
 }
 
 # Source lib-common.sh before setting your own EXIT trap — this overwrites
@@ -774,6 +782,10 @@ _lc_cleanup() {
 trap '_lc_cleanup' EXIT
 
 safe_mktemp() {
+    if [ -z "$_LC_TMPDIR" ]; then
+        echo "safe_mktemp: no scratch directory, because this script sets LIB_COMMON_NO_SCRATCH" >&2
+        return 1
+    fi
     mktemp "$_LC_TMPDIR/tmp.XXXXXXXXXX"
 }
 
@@ -5583,10 +5595,12 @@ bot_in_fleet() {
     # a caller that WRITES, RESTARTS or DELETES behind this predicate, read the
     # door note above declared_bots_strict and use the loud door instead.
     [ -z "$2" ] && return 0
-    # A here-string, never a pipe into grep (#2428). grep -q exits at its first
-    # match; the roster lines still to be written then met a closed pipe, and
-    # under pipefail that failure read a declared bot as undeclared.
-    grep -qx "$1" <<<"$2"
+    # Matched in the shell, never by a pipe into grep (#2428). grep -q exits at its
+    # first match; the roster lines still to be written then met a closed pipe, and
+    # under pipefail that failure read a declared bot as undeclared. Nor by a
+    # here-string, which can need a file (see first_bot_with_conf_any_fleet).
+    case $'\n'"$2"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac
+    return 1
 }
 
 # declared_bots_strict [--bad-out FILE]
@@ -7315,19 +7329,22 @@ host_fleet_bots_dirs() {
     done
 }
 
+# This lookup and the ones below find who gets an alert, so none of them needs a
+# file: before bash 5.1 (macOS ships 3.2) a here-document is a temporary file, and
+# a full disk has no room for it. One that can stop early reads its whole list
+# first, so the writer never meets a closed pipe.
 first_bot_with_conf_any_fleet() {
-    local bots_dir="$1" key="$2" d
+    local bots_dir="$1" key="$2" d dirs=()
     if first_bot_with_conf "$bots_dir" "$key"; then
         return 0
     fi
-    while IFS= read -r d; do
+    while IFS= read -r d; do dirs+=("$d"); done < <(host_fleet_bots_dirs)
+    for d in ${dirs[@]+"${dirs[@]}"}; do
         [ "$d" = "$bots_dir" ] && continue
         if first_bot_with_conf "$d" "$key"; then
             return 0
         fi
-    done <<EOF
-$(host_fleet_bots_dirs)
-EOF
+    done
     return 1
 }
 
@@ -7348,9 +7365,7 @@ bot_dir_for_id() {
     while IFS= read -r d; do
         [ -d "$d/$bot_id" ] || continue
         hit="$d/$bot_id"; n=$((n + 1))
-    done <<EOF
-$(host_fleet_bots_dirs)
-EOF
+    done < <(host_fleet_bots_dirs)
     [ "$n" -eq 1 ] || return 1
     printf '%s' "$hit"
 }
@@ -7464,15 +7479,11 @@ _bot_dirs_by_name() {
 # The bot dir of <bots_dir> that is the fleet manager (bot_is_manager), the first
 # by name should a hand edit make two; prints nothing when none is.
 fleet_manager_dir() {
-    local d
+    local d mgr=""
     while IFS= read -r d; do
-        if [ -n "$d" ] && bot_is_manager "$d"; then
-            printf '%s' "$d"
-            break
-        fi
-    done <<EOF
-$(_bot_dirs_by_name "${1:-}")
-EOF
+        if [ -z "$mgr" ] && bot_is_manager "$d"; then mgr="$d"; fi
+    done < <(_bot_dirs_by_name "${1:-}")
+    printf '%s' "$mgr"
 }
 
 # alert_sender_order <bots_dir> [manager_dir]
@@ -7521,14 +7532,14 @@ _alert_sender_unfit() {
 # manager does not send. Call it in the caller's shell, never in a command
 # substitution, so both reach the caller.
 _bot_with_own_chat() {
-    local bots_dir="$1" chat="$2" declared="${3:-}" d why first="" mgr="" mgr_why=""
+    local bots_dir="$1" chat="$2" declared="${3:-}" d why first="" mgr="" mgr_why="" order=()
     _alert_sender=""
     _alert_manager_why=""
     if [ -d "$bots_dir" ]; then
         [ -n "$declared" ] || declared=$(parse_fleet_bots "${bots_dir%/runtime/bots}/fleet.yaml")
         mgr=$(fleet_manager_dir "$bots_dir")
-        while IFS= read -r d; do
-            [ -n "$d" ] || continue
+        while IFS= read -r d; do order+=("$d"); done < <(alert_sender_order "$bots_dir" "$mgr")
+        for d in ${order[@]+"${order[@]}"}; do
             why=$(_alert_sender_unfit "$d" "$chat" "$declared")
             [ "$d" != "$mgr" ] || mgr_why="$why"
             [ -z "$why" ] || continue
@@ -7537,9 +7548,7 @@ _bot_with_own_chat() {
                 _alert_sender="$d"
                 break
             fi
-        done <<EOF
-$(alert_sender_order "$bots_dir" "$mgr")
-EOF
+        done
         [ -n "$_alert_sender" ] || _alert_sender="$first"
     fi
     if [ -z "$mgr" ]; then

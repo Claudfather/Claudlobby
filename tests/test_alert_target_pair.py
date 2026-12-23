@@ -307,3 +307,22 @@ def test_with_no_token_file_anywhere_the_manager_still_sends(tmp_path):
     _member(tmp_path, bots, "zulu", CHAT_A, manager="zulu", token=False)
     got = _resolve(tmp_path, bots, TELEGRAM_GROUP_CHAT_ID=CHAT_A)
     assert got["src"] == "env:TELEGRAM_GROUP_CHAT_ID+manager:zulu", got
+
+
+def test_the_manager_is_found_when_no_byte_gets_into_a_file(tmp_path):
+    """#2484: the alert about a full disk needs its chat and its sender too.
+
+    BASH_COMPAT=5.0: a here-document is a temporary file, as in the bash 3.2 that
+    macOS ships.
+    """
+    fleet = tmp_path / "root" / "local" / "f1"
+    bots = fleet / "runtime" / "bots"
+    for name in ("alpha", "beta", "zulu"):
+        _member(tmp_path, bots, name, CHAT_A, manager="zulu")
+    # alpha is not in the roster, so it does not send, though it is found first.
+    (fleet / "fleet.yaml").write_text("fleet:\n  bots:\n    beta:\n    zulu:\n")
+    full = tmp_path / "full-disk"  # bash reads it before the script
+    full.write_text("trap '' XFSZ\nulimit -S -f 0\n")
+    got = _resolve(tmp_path, tmp_path / "root" / "runtime" / "bots", "any",
+                   BASH_ENV=full, BASH_COMPAT="5.0")
+    assert (got["chat"], got["src"]) == (CHAT_A, "scan:manager:zulu"), got
