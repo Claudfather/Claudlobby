@@ -416,9 +416,12 @@ class Case:
                 store, record, self.package(record["target"])
             )
         elif stage == "connectors":
-            update_entry._install_connectors(
-                store, record, self.package(record["target"])
-            )
+            # A real stage's PATH ends with its process. This process runs the later tests too.
+            with self.monkeypatch.context() as patch:
+                patch.setenv("PATH", os.environ["PATH"])
+                update_entry._install_connectors(
+                    store, record, self.package(record["target"])
+                )
         elif stage == "prepare":
             update_operation.prepare_operation(
                 store,

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from contextlib import closing, contextmanager
 import json
+import os
 from pathlib import Path
 import subprocess
 import threading
@@ -56,7 +57,9 @@ def test_every_default_job_is_run_here():
 @pytest.fixture
 def started(tmp_path, monkeypatch):
     case = Case(tmp_path, monkeypatch)
+    path = os.environ["PATH"]
     case.start()
+    assert os.environ["PATH"] == path, "an update stage changed PATH for every later test in this process"
     case.admit()
     return case
 
