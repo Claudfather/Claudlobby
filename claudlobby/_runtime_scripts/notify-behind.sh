@@ -194,10 +194,10 @@ PY
 # Whether its origin is Claudlobby's own repository, whose release runs name
 # the newest version that passed every test. git_update.py has the same rule.
 own_source() {
-    local url
+    local url own='^(https?://([^/@[:space:]]*@)?(www\.)?github\.com(:(80|443))?/|ssh://([^/@[:space:]]*@)?(github\.com(:22)?|ssh\.github\.com:443)/|([^/@:[:space:]]+@)?github\.com:/?)claudfather/claudlobby(\.git)?/?$'
     url=$(git -C "$1" config --get remote.origin.url 2>/dev/null || exit $?) || return 1
     url=$(printf '%s' "$url" | tr '[:upper:]' '[:lower:]')
-    [[ "$url" =~ ^(https?://([^/@[:space:]]*@)?(www\.)?github\.com(:(80|443))?/|ssh://([^/@[:space:]]*@)?(github\.com(:22)?|ssh\.github\.com:443)/|([^/@:[:space:]]+@)?github\.com:/?)claudfather/claudlobby(\.git)?/?$ ]]
+    [[ "$url" =~ $own ]]
 }
 
 # newest_tested <repo> <running> <branch>
