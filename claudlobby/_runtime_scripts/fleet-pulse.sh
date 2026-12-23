@@ -487,6 +487,64 @@ _check_overdue() {
     return 0
 }
 
+# --- Check 5b input: how each bot's newest turn ended (#3126) ---------------
+# claudlobby/turn_marks.py owns the question (last_turn); one process a sweep asks
+# it for every bot folder and prints "<bot> <TAB> <end time> <TAB> <error>", the
+# error empty after a normal end, and no line where there is nothing to say.
+_LAST_TURNS='import os, sys, time
+root = os.path.realpath(sys.argv[1])
+for _ in range(3):
+    root = os.path.dirname(root)
+sys.path.insert(0, root)
+from claudlobby.turn_marks import last_turn
+for folder in sys.argv[2:]:
+    said = last_turn(folder, time.time())
+    if said:
+        print("%s\t%d\t%s" % (os.path.basename(folder.rstrip("/")), *said))'
+_last_turns=$(python3 -I -S -c "$_LAST_TURNS" "$LIB_DIR/lib-common.sh" "$BOTS_DIR"/*/) || {
+    echo "fleet-pulse: cannot read how the bots' last turns ended; no failed turn is judged this sweep" >&2
+    _last_turns=""
+}
+
+# _check_failed_turn
+# The newest turn of the bot in the loop ended on an error and nothing has come
+# after it, so it sits idle in the middle of its task. The manager is told once a
+# stop: the marker holds the end time of the stop last told, and is written only
+# once the line reached the manager's pane. A line that reached nobody goes out
+# again on the next sweep, while the stop is news. A turn that ends normally
+# closes it, and a busy pane is a turn that runs, whatever the marks say. The
+# plane's row is the bot's own hook's (usage-limit-hook.sh), so nothing is
+# recorded here.
+#
+# The manager's own stop goes where activity_stuck goes (_alert_current_bot), and
+# its markers are that alert's. The line starts a turn in the manager's pane, and
+# while the error lasts that turn fails too: told as a stop of its own, it would
+# bring the next line on every sweep. So the pane is told again only when the
+# manager has called a tool since, and the alert channel only when a turn has
+# ended normally: errors that come and go are one post there.
+_check_failed_turn() {
+    local _nl=$'\n' _tab=$'\t' _row _ended _error _told="" _text
+    local _marker="$state_dir/$bot_id.turn_failed_alerted"
+    case "$_nl$_last_turns" in *"$_nl$bot_id$_tab"*) ;; *) return 0 ;; esac
+    _row=$_nl$_last_turns$_nl; _row=${_row#*"$_nl$bot_id$_tab"}; _row=${_row%%"$_nl"*}
+    _ended=${_row%%"$_tab"*}; _error=${_row#*"$_tab"}
+    if [ -z "$_error" ]; then _clear_current_bot turn_failed_alerted; return 0; fi
+    ! pane_is_busy "$_pane_buf" || return 0
+    _text="its last turn ended on an error ($_error) $(( ($(date +%s) - _ended) / 60 )) min ago and nothing has come after it. Send it one message: it carries on from where it stopped."
+    if bot_is_manager "$bot_dir"; then
+        if [ -f "$_marker" ] && marker_is_newer "$bot_dir/data/.last-tool-call" "$_marker"; then
+            debounce_clear "$state_dir" "$bot_id" turn_failed_alerted
+        fi
+        _alert_current_bot turn_failed_alerted turn_failed "$_text"
+        return 0
+    fi
+    [ ! -f "$_marker" ] || IFS= read -r _told < "$_marker" || true
+    [ "$_told" != "$_ended" ] || return 0
+    notify_manager "$bot_dir" "$bot_id turn_failed — $_text" || return 0
+    printf '%s\n' "$_ended" > "$_marker" ||
+        echo "fleet-pulse: that the manager was told about $bot_id's failed turn could not be recorded in $_marker" >&2
+}
+
 # --- Check 7 input: the #1024 mirror — reported, never re-tasked ------------
 # Scanned lazily and at most once per sweep, on the first bot that has the check
 # armed. The scan is fleet-wide but the knobs are per-bot, so a fleet with the
@@ -812,7 +870,7 @@ for bot_dir in "$BOTS_DIR"/*/; do
             _clear_current_bot "$_ep"
         done
         if [ "$_session_alive" -eq 0 ]; then
-            for _ep in bridge_alerted subreaper_alerted activity_alerted held_alerted limit_alerted; do
+            for _ep in bridge_alerted subreaper_alerted activity_alerted held_alerted limit_alerted turn_failed_alerted; do
                 _clear_current_bot "$_ep"
             done
         fi
@@ -1276,6 +1334,11 @@ for bot_dir in "$BOTS_DIR"/*/; do
         else
             _clear_current_bot "activity_alerted"
         fi
+    fi
+
+    # --- Check 5b: the newest turn ended on an error (#3126) ---
+    if [ "$_session_alive" -eq 1 ] && [ "$_stopped" -eq 0 ] && [ "$_svc_starting" -eq 0 ]; then
+        _check_failed_turn
     fi
 
     # --- Check 6: overdue dispatch (from pre-sweep cache) ---

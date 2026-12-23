@@ -14,8 +14,10 @@
 #                      removes data/.turn-open   no turn is open
 #
 # The fact is the file's modification time. Its one line names the event that
-# last wrote it, and each write replaces it. They outlive a session restart:
-# nothing removes them, and data-sweep.sh does not match their names.
+# last wrote it, and after a StopFailure the error too ("StopFailure
+# server_error", #3126; last_turn in claudlobby/turn_marks.py reads it). Each
+# write replaces it. They outlive a session restart: nothing removes them, and
+# data-sweep.sh does not match their names.
 #
 # data/.turn-open is the one answer to "is a turn open": its presence, never
 # its time. bot-vitals.sh creates it too, on every PreToolUse: a Stop that
@@ -60,8 +62,15 @@ case "$event" in
     Stop | StopFailure) marker=.turn-ended ;;
     *) exit 0 ;;
 esac
+line=$event
+if [ "$event" = StopFailure ]; then
+    # From the payload's own key too. An error this cannot read is still one.
+    re='"error"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_]+)"'
+    line="$event unknown"
+    ! [[ $PAYLOAD =~ $re ]] || line="$event ${BASH_REMATCH[1]}"
+fi
 # A read-only data/ (or marker) fails the write; the hook still exits 0.
-{ printf '%s\n' "$event" >"$BOT_DIR/data/$marker"; } 2>/dev/null || true
+{ printf '%s\n' "$line" >"$BOT_DIR/data/$marker"; } 2>/dev/null || true
 # The turn-open flag, after .turn-ended (see the header).
 if [ "$marker" = .turn-input ]; then
     { : >"$BOT_DIR/data/.turn-open"; } 2>/dev/null || true
