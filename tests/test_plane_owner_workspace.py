@@ -396,6 +396,7 @@ def test_final_write_time_cannot_precede_delayed_assertion_issue(local, monkeypa
 @pytest.mark.parametrize("ahead, works", [(-6, False), (-5, True), (-2, True), (0, True), (2, True), (5, True), (6, False)])
 def test_a_website_clock_a_little_off_still_links(local, ahead, works):
     _, workspace, owner, clock = local
+    clock[0] = int(clock[0]) + 0.95  # the website signs in whole seconds; this clock has fractions
     challenge = workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
     signed = int(clock[0]) + ahead
     note = WorkspaceAttestation(ISSUER, USER, WORKSPACE, owner.host_uid, challenge.nonce, ORIGIN, signed, signed + 120, JTI)
@@ -411,6 +412,15 @@ def test_a_website_clock_a_little_off_still_links(local, ahead, works):
         workspace.confirm(expected_proposal=found)
     clock[0] -= 1
     assert workspace.confirm(expected_proposal=found).active
+
+
+def test_a_link_is_approved_right_away_when_the_website_clock_is_ahead(local):
+    _, workspace, owner, clock = local
+    challenge = workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
+    signed = int(clock[0]) + 5
+    staged = workspace.stage(WorkspaceAttestation(ISSUER, USER, WORKSPACE, owner.host_uid, challenge.nonce, ORIGIN,
+                                                  signed, signed + 120, JTI), OWNER)
+    assert workspace.confirm(expected_proposal=workspace.inspect_code(link_code(staged.digest))).active
 
 
 @pytest.mark.parametrize("rejection", ["expired", "unknown", "malformed", "unstaged", "expires-at-bind"])

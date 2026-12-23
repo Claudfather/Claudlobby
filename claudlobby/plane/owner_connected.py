@@ -195,7 +195,8 @@ class OwnerConnected:
                     or type(attestation.issued_at) is not int or type(attestation.expires_at) is not int
                     or not 0 < attestation.expires_at - attestation.issued_at <= CHALLENGE_SECONDS):
                 raise AccessDenied("connected_session_denied")
-            # The website's clock may be a little ahead, as for its signature. Neither end is stretched.
+            # The website's clock may be a little ahead, as for its signature. Neither the request's end nor the
+            # note's is stretched.
             valid_from = max(challenge.created_at, attestation.issued_at - LEEWAY_SECONDS)
             valid_until = min(challenge.expires_at, attestation.expires_at)
             if not valid_from <= now < valid_until:

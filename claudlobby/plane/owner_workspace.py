@@ -232,8 +232,9 @@ class OwnerWorkspace:
     @staticmethod
     def _signed_for(row, value, now):
         """Whether the note's times fit its request. The nonce ties the two together; the website's clock and this
-        one may be a little apart, as for the signature. The note's end is never stretched."""
-        return (row["created_at"] - LEEWAY_SECONDS <= value.issued_at <= now + LEEWAY_SECONDS
+        one may be a little apart, as for the signature. The website signs in whole seconds. The note's end is
+        never stretched."""
+        return (int(row["created_at"]) - LEEWAY_SECONDS <= value.issued_at <= now + LEEWAY_SECONDS
                 and now < value.expires_at)
 
     def stage(self, attestation: WorkspaceAttestation, principal: PrincipalRef):
