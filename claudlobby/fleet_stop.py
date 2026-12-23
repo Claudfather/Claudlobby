@@ -91,7 +91,7 @@ def _record(root: Path, fleet: str, destination, targets, by: str) -> None:
                     stop_request.withdraw(root, label, asked=standing)
             except (OSError, stop_request.StopRequestError):
                 pass
-        raise FleetLifecycleError(f"the team's stop could not be recorded, so nothing was stopped",
+        raise FleetLifecycleError("the team's stop could not be recorded, so nothing was stopped",
                                   bot=bot, unavailable=True) from exc
 
 

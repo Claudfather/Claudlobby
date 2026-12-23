@@ -707,6 +707,20 @@ def test_a_bot_that_was_asked_to_stop_is_published_and_left_down(tmp_path, monke
     assert not {"svc_activation_start", "svc_activation_resume"} & {name for name, _ in native.calls[before:]}
 
 
+def test_a_retry_does_not_publish_a_bot_whose_stop_was_carried_out_since(tmp_path, monkeypatch):
+    from claudlobby.stop_record import write_stop
+    row = intent(tmp_path)
+    row.update(bot_binding=[str(tmp_path), "example", str(tmp_path / "tmux")], disposition="running")
+    store, native = Store(tmp_path, row), Native()
+    declarations(monkeypatch, row)
+    store.record["consumers"][row["target"]].update(stop_asked=True, restore="files")
+    Path(services._file(row)).unlink()
+    (tmp_path / "data").mkdir()
+    write_stop(tmp_path, by="operator", reason=None, request_id="one")
+    assert services.restore_consumer(store, row["target"], native, {"data_root": str(tmp_path)})["restore"] == "done"
+    assert not Path(services._file(row)).exists() and native.calls == []
+
+
 class StartingBotNative(Native):
     """launchd acknowledges bootstrap before the private bot session is ready."""
     def __init__(self, store, target, *, fail_ready=False):
