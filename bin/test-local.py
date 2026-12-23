@@ -33,6 +33,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -94,6 +95,19 @@ def _terminate(signum, _frame):
     raise SystemExit(128 + signum)  # so the finally below still removes the export
 
 
+def _end_group(group, limit=5):
+    """Kill what is left of a group whose leader has ended, until nothing is. What the leader
+    started can end after it, and on macOS one signal can miss a process that is just being
+    started. A process that ended and is not collected yet is a PermissionError on macOS and
+    still takes the signal on Linux, until the system collects it. One that cannot end must not
+    hold this command for ever."""
+    deadline = time.monotonic() + limit
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        while time.monotonic() < deadline:
+            os.killpg(group, signal.SIGKILL)
+            time.sleep(0.01)
+
+
 def _run_whole_group(cmd, check=False, **options):
     """subprocess.run for --pins. Stopped, it also stops what the command started, which
     would otherwise go on writing into the directory being removed."""
@@ -104,6 +118,7 @@ def _run_whole_group(cmd, check=False, **options):
             with contextlib.suppress(ProcessLookupError, PermissionError):  # already gone
                 os.killpg(child.pid, signal.SIGKILL)
             child.wait()
+            _end_group(child.pid)
             raise
     if check and code:
         raise subprocess.CalledProcessError(code, cmd)

@@ -85,15 +85,14 @@ def waiting_bots(snapshot, *, now=None):
 
 
 def _restarts(snapshot):
-    """What the updater does to each bot here. ``restart``: every bot it stops and starts. ``stopping``: those
-    of them asked to stop after their step; their stop stays on record, so the every-minute job stops them
-    again once they are back. ``stopped``: the bots somebody stopped, which stay so."""
-    root, bots = Path(snapshot["data_root"]), sorted(_bot_units(snapshot).items())
-    stopped = [name for name, folder in bots if read_stop(folder) is not None]
-    restart = [name for name, _folder in bots if name not in stopped]
-    return {"restart": restart, "stopped": stopped,
-            "stopping": [name for name, folder in bots
-                         if name in restart and isinstance(on_record(root, folder), StopRequest)]}
+    """What the updater does to each bot here. ``restart``: the bots it stops and starts. ``stopping``: the bots
+    asked to stop after their step, a lead that waits for its team included; it leaves each of them down
+    (update_operation._asked_to_stop). ``stopped``: the bots somebody stopped, which stay so."""
+    root, kinds = Path(snapshot["data_root"]), {"restart": [], "stopping": [], "stopped": []}
+    for name, folder in sorted(_bot_units(snapshot).items()):
+        kinds["stopped" if read_stop(folder) is not None
+              else "stopping" if isinstance(on_record(root, folder), StopRequest) else "restart"].append(name)
+    return kinds
 
 
 def _destination(root, name, committed):
@@ -176,9 +175,10 @@ def _review(package, content, *, live=True):
             "bots": [{"name": bot, "expertise": list(item.expertise), "voice": item.voice, "model": item.model}
                      for bot, item in sorted(team.bots.items())],
             **_restarts(current)}
-    # Every bot is bound, not who is stopped or stopping: a stop after the plan changes nothing in it.
+    # Who restarts is bound: once a bot is asked to stop after the plan, or started again, it isn't what was read.
+    # A stop that was already asked for and comes through in between changes nothing in that.
     bound = {"file": _digest(content), "path": str(path), "config": current["fingerprint"],
-             "revision": package.source_revision, "settings": settings, "restart": sorted(_bot_units(current))}
+             "revision": package.source_revision, "settings": settings, "restart": plan["restart"]}
     return {**plan, "review": _digest(json.dumps(bound, sort_keys=True).encode())}, bound
 
 

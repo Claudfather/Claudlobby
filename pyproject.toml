@@ -78,6 +78,10 @@ testpaths = ["tests"]
 # ways, and pinned by tests/test_pytest_reportchars.py so a future -r edit
 # cannot silently blank the names again.
 addopts = "-rsfE"
+# A test still running after 5 minutes prints every thread's stack, so that a hang
+# names itself. It stops and fails nothing. The slowest test takes 223 seconds, on
+# GitHub's Macs.
+faulthandler_timeout = 300
 # The markers that decide which CI lane runs a test (pinned by
 # tests/test_ci_lanes.py). `vault` tests importorskip/skipif on the [vault]
 # extra, so they SKIP in the default `.[dev]` lane and RUN in the vault-tests

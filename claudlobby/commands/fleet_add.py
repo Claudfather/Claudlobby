@@ -11,7 +11,9 @@ def restart_lines(plan):
     if plan["restart"]:
         yield "Every running bot on this computer finishes its step, stops and starts again:"
         for name in plan["restart"]:
-            yield f"  {name}" + (" (asked to stop: it stops again once it is back)" if name in plan["stopping"] else "")
+            yield f"  {name}"
+    for name in plan["stopping"]:
+        yield f"  {name} (asked to stop: it stays down)"
     if plan["stopped"]:
         yield f"Stopped now, and stays stopped: {', '.join(plan['stopped'])}"
 
