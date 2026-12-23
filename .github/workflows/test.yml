@@ -116,8 +116,8 @@ jobs:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # A hung push would hold up main's next run for GitHub's six hours. The Linux
-    # 3.10 shards, the same split, took 27 to 30 minutes on 2026-12-23. The rest is
-    # for a slow runner. The nightly's one process has taken 88 to 110.
+    # 3.10 suite took 27 to 30 minutes in four shards on 2026-12-23. The rest is for
+    # a slow runner. The nightly's one process has taken 88 to 110.
     timeout-minutes: ${{ github.event_name == 'push' && 60 || 180 }}
     strategy:
       fail-fast: false
