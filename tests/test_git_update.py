@@ -1726,8 +1726,9 @@ def test_an_ended_run_waits_for_a_stuck_stage_no_longer_than_its_limit(update, m
         until = time.monotonic() + 90
         while not began and time.monotonic() < until:
             time.sleep(0.05)
-        time.sleep(0.5)
-        os.kill(os.getpid(), signal.SIGTERM)
+        for _ in range(2):  # a second one does not lift the limit
+            time.sleep(0.5)
+            os.kill(os.getpid(), signal.SIGTERM)
     previous = signal.signal(signal.SIGTERM, lambda *_: None)  # a late signal must not end the test run itself
     asked = threading.Thread(target=person)
     asked.start()
