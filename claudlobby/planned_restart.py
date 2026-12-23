@@ -78,6 +78,25 @@ def active(bot_dir: Path, root: Path, *, now: float | None = None) -> dict | Non
     return marker if _update_running(root, marker["request_id"]) else None
 
 
+def holding(bot_dir: Path, root: Path) -> bool:
+    """Has an update taken this bot down, and not brought it back yet? Its own record says
+    so, however long it takes. The bot is down, so a stop that waits for it holds up nothing."""
+    try:
+        record = json.loads((Path(root) / "state/update.json").read_bytes())
+        return record.get("phase") not in (None, "done") and any(
+            (row["intent"].get("bot_binding") or [None])[0] == str(bot_dir)
+            and (row.get("park") is not None or row.get("stop") is not None) and row.get("restore") != "done"
+            for row in record["consumers"].values())
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def held_by_update(bot_dir: Path, root: Path) -> bool:
+    """Must a stop wait, because the update stops this bot and starts it again itself? Its
+    restore then finds the stop on record and leaves the bot down."""
+    return active(bot_dir, root) is not None or holding(bot_dir, root)
+
+
 def describe(bot: str) -> str:
     return f"{bot} is restarting for an update and will be back on its own"
 

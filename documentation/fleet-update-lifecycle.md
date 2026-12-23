@@ -977,7 +977,7 @@ admission/update fence. This command adds no start/re-enrollment or durable
 intent registry. Preserve its JSON outcome with the operator's evidence.
 
 For a disposable fleet, stop its supported health jobs first, use whole
-`fleet stop` (without `--workers`) to stop all bots, and stop the recorder last.
+`fleet stop --now` (without `--workers`) to stop all bots, and stop the recorder last.
 A completed stop must prove all selected families absent and owned writer
 witnesses quiet. The independent updater is not a packaged job: observe it
 naturally exited after its operation finishes; never pass its label to this

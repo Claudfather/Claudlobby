@@ -772,6 +772,35 @@ def publish_operation(store):
     return record
 
 
+def _asked_to_stop(store, key, package):
+    """Right before this update would start a bot again: a stop on record leaves it down. The
+    stop has begun then, so the every-minute job finishes it once the update is done."""
+    from . import stop_request
+    from .bot_stop import team_goes
+    record = store.load()
+    progress = record["consumers"][key]
+    row = progress["intent"]
+    if (not row["bot_binding"] or row["disposition"] != "running" or row.get("kind") == "added"
+            or progress.get("restore") is not None):
+        return
+    label = row["bot_binding"][1]
+    try:
+        standing = stop_request.read_request(store.root, label)
+        if standing is None:
+            return
+        if standing.team and not standing.begun:
+            context = _fleets(store.root, record, package)[row["declaration"]["fleet"]]
+            if team_goes(context) is None:
+                stop_request.leave_team_stop(store.root, label, by="operator")
+                return
+        if stop_request.begin(store.root, label, request_id=standing.request_id, mode=standing.mode) is None:
+            return  # taken back meanwhile
+    except (OSError, stop_request.StopRequestError):
+        return  # nothing carries out a stop nobody can read
+    progress["stop_asked"] = True
+    store.save(record)
+
+
 def _restore_one(store, key, adapter, current, progress):
     try:
         # A bot this update left paused stays a health error until it runs
@@ -808,6 +837,7 @@ def restore_operation(store, adapter):
         if progress.get("restore") == "done" and not progress.get("restore_error"):
             continue
         with undivided():
+            _asked_to_stop(store, key, getattr(adapter, "package", None))
             _restore_one(store, key, adapter, current, progress)
     record = store.load()
     record["health_errors"] = {key: item["restore_error"] for key, item in record["consumers"].items()

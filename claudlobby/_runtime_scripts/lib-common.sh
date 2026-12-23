@@ -3970,9 +3970,11 @@ pane_send_verified() {
 
 # stop_is_waiting <socket>
 # Is a stop on record for the bot on this socket (claudlobby/stop_request.py)? The
-# file is named by the service label, which is also the socket's name.
+# file is named by the service label, which is also the socket's name. Not yet for a
+# lead that waits for its team to stop: it still works, and takes their last reports.
 stop_is_waiting() {
-    [ -n "${1:-}" ] && [ -e "${CLAUDLOBBY_ROOT:-.}/state/stop-requests/$1.json" ]
+    local request="${CLAUDLOBBY_ROOT:-.}/state/stop-requests/${1:-}.json"
+    [ -n "${1:-}" ] && [ -e "$request" ] && ! grep -q '"waits_for": "team"' "$request" 2>/dev/null
 }
 
 # bot_is_stopping <bot_dir>: the same, for a caller that holds the bot's folder.

@@ -702,6 +702,8 @@ def quiesce_consumer(store, key, adapter):
 
 def restore_consumer(store, key, adapter, current_snapshot):
     record, progress, row = _row(store, key)
+    if progress.get("stop_asked"):  # restored as a bot that was stopped before (update_operation.py)
+        row = {**row, "disposition": "stopped"}
     if row.get("kind") == "added":
         return _restore_added(store, record, progress, row, adapter, current_snapshot)
     if row.get("preserved_mask"):

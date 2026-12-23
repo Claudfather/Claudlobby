@@ -427,7 +427,7 @@ def _held_for_restart(route: MessageRoute, result: NativeAttemptResult, *, reque
     bot_dir = route.peer_context.paths.bot_runtime(planned_restart.bot_of(route.peer.alias))
     marker = planned_restart.active(bot_dir, root)
     # A bot that is to stop takes nothing new, also not for after the update.
-    if marker is None or stop_request.on_record(root, bot_dir) is not None:
+    if marker is None or stop_request.takes_nothing_new(root, bot_dir):
         return False
     record = planned_restart.held_record(route, request_id=request_id, message_id=message_id, kind=kind,
                                          parent_message_id=parent_message_id, body=body.text, marker=marker)

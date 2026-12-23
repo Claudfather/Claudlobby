@@ -204,7 +204,7 @@ def test_a_fleet_sweep_keeps_the_text_of_any_other_failure_private(cold, monkeyp
     out = capsys.readouterr().out
     body = json.loads(out)
     assert (rc, body["error"]["code"]) == (6, "unavailable")
-    assert body["error"]["message"] == "fleet lifecycle stopped at unavailable bot evidence"
+    assert body["error"]["message"] == "not every bot is down: worker. The others are not held up"
     assert "cause" not in body["data"]
     assert "private-argument" not in out
 

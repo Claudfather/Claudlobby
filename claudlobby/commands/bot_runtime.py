@@ -6,8 +6,15 @@ from pathlib import Path
 from ..command_result import CommandFailure, CommandOutput
 
 
+def lead_line(result) -> str:
+    """The team was to stop, and one of its bots runs on."""
+    return f"{result.lead_kept} was to stop after its team; it keeps running too, because {result.bot} does."
+
+
 def lifecycle_notes(result) -> tuple[str, ...]:
     """What a stop or a start owes its caller when its record did not land (#2243)."""
+    if result.lead_kept:
+        return (*lifecycle_notes(replace(result, lead_kept=None)), lead_line(result))
     if result.stop_withdrawn:
         kept = "" if result.changed else f"; {result.bot} keeps running"
         return (f"The stop that was waiting is taken back{kept}.",
@@ -344,8 +351,10 @@ def _dispatch(args) -> CommandOutput:
         line = {"cancelled": "the stop is taken back; it keeps running.",
                 "begun": "too late: it is already being stopped.",
                 "none_pending": "no stop is waiting; nothing was changed."}[result.outcome]
-        return CommandOutput({**asdict(result), "native_outcome": "unattempted"},
-                             lines=(f"{result.fleet}/{result.bot}: {line}",))
+        data = {key: value for key, value in asdict(result).items() if value is not None}
+        return CommandOutput({**data, "native_outcome": "unattempted"},
+                             lines=(f"{result.fleet}/{result.bot}: {line}",
+                                    *((lead_line(result),) if result.lead_kept else ())))
     data = {key: value for key, value in asdict(result).items() if value is not None}
     attempted = result.state not in {"requested", "stopping"} and result.readiness != "not_checked"
     data["native_outcome"] = "observed" if attempted else "unattempted"
