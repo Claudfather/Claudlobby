@@ -16,8 +16,8 @@ harness runs only for a change to what it tests (tests/test_linux_choice.py). Th
 (release-tests.yml, tests/test_release_runs.py). Any other
 ready PR runs the macOS tests of what it changes (macos-changes.yml,
 tests/test_macos_choice.py).
-``pytest``, Linux with Python 3.11, runs on main
-only (#1945): in shards, and at night also whole in one process (one-process.yml). Each platform's gate job carries the platform's check
+``pytest``, Linux with Python 3.11, runs in
+release runs only: in shards, and at night also whole in one process (one-process.yml). Each platform's gate job carries the platform's check
 name and passes only when its shards ran the suite they collected, each test
 once (tests/ci_shards.py, tests/test_ci_shards.py).
 
@@ -87,8 +87,8 @@ SPLITS_ENV = {UBUNTU_SHARDS: "TEST_SPLITS", MACOS_SHARDS: "MACOS_TEST_SPLITS", H
 # The tests side of each run: the full-suite lane, the harness lane and the
 # quarantine lane that one event runs for one platform when the lane runs.
 SIDES = {
-    "main-linux": (PYTEST, HARNESS, QUARANTINE),
-    "pull-request-linux": (UBUNTU_SHARDS, HARNESS, QUARANTINE),
+    "release-linux-3.11": (PYTEST, HARNESS, QUARANTINE),
+    "pull-request-and-main-linux": (UBUNTU_SHARDS, HARNESS, QUARANTINE),
     "pull-request-macos": (MACOS_SHARDS, HARNESS_MACOS, QUARANTINE),
 }
 
@@ -419,12 +419,13 @@ MACOS_LANE = {
 MACOS_GATE_NAME_KEY = "macos-ci-not-selected"
 
 
-def test_the_linux_311_lane_runs_on_main_only():
-    """A pull request runs the Linux suite once, on 3.10, the floor version;
-    3.11 runs on Linux on main, after the merge and every night. The other Linux test
-    jobs run on every event; `complete` is a release run's (test_release_runs.py)."""
+def test_the_linux_311_lane_runs_in_release_runs_only():
+    """A pull request and main's run after a merge have the Linux suite once, on 3.10, the
+    floor version. 3.11 runs on Linux only where a run has a commit to test: every night and
+    before a release. The other Linux test jobs run on every event."""
     jobs = _workflow("test.yml")["jobs"]
-    assert jobs[PYTEST[1]]["if"] == "github.event_name != 'pull_request'"
+    assert jobs[PYTEST[1]]["if"] == "inputs.commit"
+    assert jobs[GATES[PYTEST][0]]["if"] == "${{ !cancelled() && inputs.commit }}"
     others = {
         job: spec.get("if") for job, spec in jobs.items()
         if job not in {PYTEST[1], GATES[PYTEST][0], "complete", "next", *MACOS_LANE}
@@ -437,6 +438,30 @@ def test_the_linux_311_lane_runs_on_main_only():
         HARNESS[1]: "${{ !cancelled() && needs.choose.outputs.harness != 'false' }}",
     }
     assert others == {**dict.fromkeys(others, "${{ !cancelled() }}"), **chosen}
+
+
+def test_each_run_of_main_is_green_only_with_every_part_it_should_have(tmp_path):
+    """A skipped job leaves a workflow green, and `linux tests on main` is the run's result. So the
+    last job counts the parts: Linux 3.11 and macOS are left out after a merge and nowhere else."""
+    last = _workflow("test.yml")["jobs"]["complete"]
+    assert last["needs"] == [GATES[PYTEST][0], GATES[UBUNTU_SHARDS][0], GATES[MACOS_SHARDS][0], GATES[HARNESS][0],
+                             HARNESS_MACOS[1]]
+    assert last["if"] == "${{ !cancelled() && github.event_name != 'pull_request' }}"
+    (step,) = last["steps"]
+    # Each part by name, in the order the step compares: GitHub promises no order for `needs.*`.
+    assert step["env"] == {"COMMIT": "${{ inputs.commit }}",
+                           "RESULTS": " ".join("${{ needs.%s.result }}" % part for part in last["needs"])}
+    after_a_merge, release = "skipped success skipped success skipped", " ".join(["success"] * 5)
+    broken = ["skipped skipped skipped success skipped", "skipped success skipped skipped skipped",
+              "skipped failure skipped success skipped", "skipped success skipped cancelled skipped",
+              "skipped success success success success", "success success skipped success skipped", ""]
+    for commit, green in (("", after_a_merge), ("a" * 40, release)):
+        for results in (after_a_merge, release, *broken):
+            output = tmp_path / "output"; output.write_text("")
+            done = subprocess.run(["bash", "-e", "-c", step["run"]], capture_output=True, text=True, env={
+                "PATH": "/usr/bin:/bin", "COMMIT": commit, "RESULTS": results, "GITHUB_OUTPUT": str(output)})
+            assert (done.returncode == 0) is (results == green), (commit, results, done.stdout)
+            assert output.read_text() == ("passed=true\n" if commit and results == green else "")
 
 
 def _remove_base(base):
@@ -539,7 +564,7 @@ def test_marking_a_draft_ready_repeats_no_linux_job():
 @pytest.mark.parametrize("lane", [UBUNTU_SHARDS, PYTEST], ids=lambda lane: lane[1])
 def test_the_git_installation_rehearsal_runs_once_in_each_linux_lane(lane):
     """The real prepare-only proof: in the required Python 3.10 shards on every pull
-    request, and with Python 3.11 on main."""
+    request, and with Python 3.11 in release runs."""
     steps = [s for s in _steps(lane) if "git_installation_smoke.py" in s.get("run", "")]
     assert len(steps) == 1 and steps[0]["if"] == "matrix.group == 1", steps
     assert "--disposable-root" in steps[0]["run"]
@@ -598,7 +623,7 @@ def test_mains_linux_runs_wait_for_one_another_and_cancel_nothing():
 ON_MAIN = f"github.ref == '{MAIN}'"
 
 
-def test_mains_linux_311_suite_is_split_as_a_pull_requests():
+def test_the_linux_311_suite_is_split_as_a_pull_requests():
     job = _job(PYTEST)
     assert job["timeout-minutes"] == 60 and job["strategy"]["matrix"]["group"] == [1, 2, 3, 4, 5, 6]
     assert _workflow("test.yml")["env"]["PYTEST_SPLITS"] == "6" and "PYTEST_SPLITS" not in job["env"]
@@ -616,7 +641,7 @@ def test_the_end_of_a_linux_run_looks_for_the_next_one():
         job = reach.pop()
         needed.add(job)
         reach += jobs[job].get("needs", [])
-    assert needed == set(jobs) - {"next", "complete"}
+    assert needed == set(jobs) - {"next"}
     (step,) = last["steps"]
     assert 'gh workflow run main-tests.yml --ref main -f after="$RUN_ID" && exit 0' in step["run"]
     assert step["run"].startswith("for pause in ") and step["run"].endswith("exit 1\n")  # tried again
@@ -795,7 +820,7 @@ def test_only_the_full_suite_lanes_run_tests_in_parallel_under_a_short_base():
     Unix socket path limit (104 bytes on macOS, 108 on Linux) unless --basetemp
     is short. pytest-split cannot store durations then, so the Linux gate reads
     the times that refresh .test_durations from its shards' JUnit reports. `pytest`
-    runs four on a push and one process at night, the only run of the whole suite in
+    runs four in a release run and one process at night, the only run of the whole suite in
     one process. Every other job is serial: the harness's canaries share one service
     manager."""
     changes, changed_harness = _pytest_argvs(MACOS_CHANGES)[1::2]
@@ -838,8 +863,8 @@ def test_each_gate_carries_its_check_name_and_waits_for_every_shard(lane):
     # always() it ran and read as a failure. The macOS gate skips with its shards
     # where the lane does not run, and only then (MACOS_LANE), under another name.
     expected = MACOS_LANE.get(gate_id, "${{ !cancelled() }}")
-    if lane == PYTEST:  # main only, like its shards
-        expected = "${{ !cancelled() && github.event_name != 'pull_request' }}"
+    if lane == PYTEST:  # release runs only, like its shards
+        expected = "${{ !cancelled() && inputs.commit }}"
     assert gate["if"] == expected
 
 

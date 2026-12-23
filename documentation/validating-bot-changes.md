@@ -421,13 +421,17 @@ Do not repurpose the fixture or remove its files by hand.
 For the observability / trust-loop behaviors, this harness *is* the Observe step. It:
 
 1. stands up a throwaway bot + a manager session in a temp root (no Claude auth, no real fleet),
-2. seeds a stale tool-call marker and a past-deadline dispatch,
+2. seeds a stale tool-call marker and simulates a missing Telegram poller,
 3. runs the real `fleet-pulse.sh` sweep against it, and
-4. **asserts** that `activity_stuck` and `overdue_dispatch` events land on the plane (`claudlobby event list --bot <bot>`) and that the manager receives a `[FLEET-PULSE]` push.
+4. **asserts** that `activity_stuck` and `bridge_down` events land on the plane (`claudlobby event list --bot <bot>`) and that the manager receives a `[FLEET-PULSE]` push.
 
 ```bash
 bash harness/validate-bot-change.sh   # exit 0 = behavior matched intent
 ```
+
+Use `tests/test_fleet_pulse_overdue_episode.py` for expired, overdue and orphaned
+assignments and for idle workers. It checks the manager’s submitted alerts against
+Plane events.
 
 Cover new pulse checks, event types and watchdog decisions with a public
 canary scenario when the CLI exposes the behavior. For internal observations,
@@ -477,7 +481,7 @@ Any change that affects **how a bot behaves at runtime** (claudlobby/_runtime_sc
    - For observability/trust-loop behaviors: `bash harness/validate-bot-change.sh` stands up a throwaway bot + tmux sessions and asserts the events fire end-to-end. For new coverage, follow [the rule above](#harnessvalidate-bot-changesh--the-observe-step-runnable).
    - For other behavior: use the canary's stable CLI to drive the affected path, then inspect `event list --bot BOT` and the receiving session. Keep existing production no-restart holds in force.
 
-**Cite the observation in the PR body** ("ran `validate-bot-change.sh` → activity_stuck + overdue_dispatch fired; manager notified") — claimed evidence is not evidence.
+**Cite the observation in the PR body** ("ran `validate-bot-change.sh` → activity_stuck and bridge_down fired and the manager received the alert") — claimed evidence is not evidence.
 
 **When a change matches an externally produced shape** (a plugin's injection, a carrier's response, a tool's output), ground the canonical fixture in a **live capture** — a transcript or real response — never in reading the producer's source; and commit the capture's **shape, never its identifiers** (the repo is public). Four gauntlet rounds on the Telegram carrier (#1404/#1411) each found the same class: fixtures certifying a shape reality does not produce, the last one shipped and silently dropped the operator's first live message. This is also how latent bugs surface: the harness above caught a `fleet-pulse.sh` sweep-abort that every unit test missed.
 
