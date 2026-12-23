@@ -257,12 +257,11 @@ KILLS = {
 }
 
 
-@pytest.mark.parametrize("killed", KILLS)
-@pytest.mark.parametrize("which", BOTS)
+# An empty computer has no bot to stop.
+@pytest.mark.parametrize("which,killed", [(which, killed) for which in BOTS for killed in KILLS
+                                          if (which, killed) != ("first", "one bot stopped")])
 def test_a_job_killed_at_any_step_is_finished_by_continue(tmp_path, monkeypatch, which, killed):
     """The updater's job can end part way with every bot down, and say nothing. `continue` goes on from there."""
-    if which == "first" and killed == "one bot stopped":
-        pytest.skip("an empty computer has no bot to stop")
     case = _ready(tmp_path, monkeypatch, which)
     before = None if which == "first" else _config(case)["identities"]["fleets"]["web-app"]
     _add(case, which)
