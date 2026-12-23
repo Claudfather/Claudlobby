@@ -17,6 +17,7 @@ import pytest
 
 from claudlobby import key_problems as kp
 from claudlobby.key_checks import ALERT_CHAT, TOOL_FILE, Answer, AlertRoute, FleetCheck, KeyResult
+from tests.fixtures.key_crew import like
 from tests.plane_fixtures import plane_root, ro
 
 T0 = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
@@ -71,6 +72,23 @@ class Run:
 @pytest.fixture
 def run(tmp_path):
     return Run(plane_root(tmp_path, initialize=True))
+
+
+def test_a_message_goes_to_the_carrier_in_a_call_that_it_takes(run, monkeypatch):
+    """A call that it does not take would read as a message that did not arrive, and nothing more."""
+    carrier, sent = "claudlobby.recording_alerts.send_fleet_notification", []
+
+    def send(_context, _package, manager, *, message, event, trusted_tiers, **_rest):
+        sent.append((manager, event, message, trusted_tiers))
+        return SimpleNamespace(manager=SimpleNamespace(status="submitted"), telegram=SimpleNamespace(status="unconfigured"))
+
+    transport = "claudlobby.message_context._transport"
+    monkeypatch.setattr(transport, like(transport, lambda _context, bot: bot))
+    monkeypatch.setattr(carrier, like(carrier, send))
+    route = AlertRoute("-1001234567890", "manager", {"TELEGRAM_GROUP_CHAT_ID": "-1001234567890"})
+    said = kp._notify(run.context, check(route=route), "key_problem_opened", "a key fails")
+    assert said == "key_problem_opened: manager submitted, telegram unconfigured"
+    assert sent == [("manager", "key_problem_opened", "a key fails", route.tiers)]
 
 
 def test_the_reminder_ladder_is_1_3_7_days_then_weekly():
@@ -307,16 +325,16 @@ def test_the_fix_names_the_level_the_key_is_kept_at(run, level, where):
 
 
 @pytest.mark.parametrize("level, at_fault, fix", [
-    ("env", None, "set LINEAR_API_KEY under env: of worker in fleet.yaml and"),
-    ("env", "LINEAR_TEAM", "correct LINEAR_TEAM under env: of worker in fleet.yaml and"),
+    ("env", None, "set LINEAR_API_KEY under env: of worker in fleet.yaml,"),
+    ("env", "LINEAR_TEAM", "correct LINEAR_TEAM under env: of worker in fleet.yaml,"),
     ("secret_files", None, "replace the file that secret_files: of worker, or of defaults:, in fleet.yaml names for "
                            "LINEAR_API_KEY, or correct LINEAR_API_KEY under secret_files: of worker, or of defaults:, in "
-                           "fleet.yaml and")])
+                           "fleet.yaml,")])
 def test_the_fix_of_a_key_in_fleet_yaml_is_made_there(run, level, at_fault, fix):
     run(check(row(level=level, result="rejected", at_fault=at_fault)), at())
     text = run.sent[0][1].split("To fix: ")[1]
-    assert text.startswith(f"{fix} apply that with `claudlobby host update apply`, then run `claudlobby --fleet f host "
-                           "credentials check`")
+    assert text.startswith(f"{fix} which a person applies with `claudlobby host update apply`, then run `claudlobby "
+                           "--fleet f host credentials check`")
     assert "connector keys set" not in text and ".env" not in text
 
 
@@ -383,6 +401,49 @@ class TestTheLastRun:
         run(check(row(result="rejected")), at(hours=2))
         assert [r.result for r in kp.last_run(run.root, FLEET).results] == ["rejected"]
 
+    def test_before_a_whole_run_it_is_the_newest_answer_of_each_key_tested_alone(self, run):
+        """The first hour of an installation: a key that is saved is tested, and the hourly job has not run."""
+        railway = row(bot="writer", key="RAILWAY_TOKEN", service="railway")
+        run(check(row(result="rejected"), whole=False), at())
+        run(check(railway, whole=False), at(hours=1))
+        run(check(row(), whole=False), at(hours=2))
+        found = kp.last_run(run.root, FLEET)
+        assert {(r.bot, r.key): r.result for r in found.results} == {
+            ("worker", "LINEAR_API_KEY"): "works", ("writer", "RAILWAY_TOKEN"): "works"}
+        assert found.at == at(hours=1)  # the oldest answer that still counts
+        assert found.times == {("worker", "LINEAR_API_KEY"): at(hours=2), ("writer", "RAILWAY_TOKEN"): at(hours=1)}
+        # The first whole run takes its place, with what it asked about and no more.
+        run(check(row()), at(hours=3))
+        found = kp.last_run(run.root, FLEET)
+        assert (found.at, found.times) == (at(hours=3), {("worker", "LINEAR_API_KEY"): at(hours=3)})
+        run(check(row(), whole=False), at(hours=4))
+        assert kp.last_run(run.root, FLEET).at == at(hours=3)  # still when every key was asked about
+
+    @staticmethod
+    def _break_the_newest(root) -> None:
+        with sqlite3.connect(root / "state/plane/plane.db") as conn:
+            changed = conn.execute("UPDATE metric_samples SET value = 'not json' WHERE ingest_seq ="
+                                   " (SELECT max(ingest_seq) FROM metric_samples WHERE metric = 'env.key_state')").rowcount
+        conn.close()
+        assert changed == 1
+
+    def test_a_broken_sample_of_a_key_tested_alone_hides_no_whole_run(self, run):
+        """What run it was of cannot be read, so it is not taken for a newer whole one, of that key alone."""
+        run(check(row(result="rejected"), row(bot="writer", key="RAILWAY_TOKEN", service="railway")), at())
+        run(check(row(), row(bot="tester"), whole=False), at(hours=1))
+        self._break_the_newest(run.root)
+        found = kp.last_run(run.root, FLEET)
+        assert found.at == at() and {(r.bot, r.key): r.result for r in found.results} == {
+            ("worker", "LINEAR_API_KEY"): "works", ("writer", "RAILWAY_TOKEN"): "works"}
+        # Nor does it keep the next run from its record.
+        assert run(check(row(result="no_answer")), at(hours=2)).record_unusable is None
+
+    def test_a_broken_sample_and_nothing_else_is_unusable_never_no_run(self, run):
+        run(check(row(), whole=False), at())
+        self._break_the_newest(run.root)
+        with pytest.raises(kp.RecordUnusable, match="none of the 1 newest key answer"):
+            kp.last_run(run.root, FLEET)
+
     @staticmethod
     def _write(root, *values, now):
         """Samples written as an older or a foreign writer left them."""
@@ -427,7 +488,7 @@ class TestTheLastRun:
     def test_a_run_none_of_whose_samples_can_be_read_is_unusable_never_empty(self, run):
         """Read as a run with no answers, it would pass as "0 work"."""
         self._write(run.root, {"name": "LINEAR_API_KEY"}, {"key": "X"}, now=at())
-        with pytest.raises(kp.RecordUnusable, match="none of the newest key check's 2 sample"):
+        with pytest.raises(kp.RecordUnusable, match="none of the 2 newest key answer"):
             kp.last_run(run.root, FLEET)
 
     def test_another_fleets_run_is_not_read(self, run, tmp_path):

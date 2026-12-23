@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 from textwrap import dedent
 
@@ -154,8 +155,11 @@ def _sweep_session_roots(parent, own, now):
             continue
     marked.sort(reverse=True)
     for root in [root for _, root in marked[_KEPT_ROOTS - 1:]] + stale:
-        # Another session may be sweeping the same root.
-        shutil.rmtree(root, ignore_errors=True)
+        # Another session may be sweeping the same root. Python 3.11 then still raises, whatever
+        # ignore_errors says, when a folder goes between its open and its fstat. Another session's
+        # leftovers are no reason to fail a test.
+        with suppress(OSError):
+            shutil.rmtree(root, ignore_errors=True)
 
 
 # Set to 1 where the host itself is thrown away after the run (test.yml). A
@@ -238,6 +242,17 @@ def _path_is_left_as_found():
         else:
             os.environ["PATH"] = before
         pytest.fail(f"this test left PATH changed\nbefore: {before}\nafter:  {after}", pytrace=False)
+
+
+@pytest.fixture(autouse=True)
+def _umask_is_put_back():
+    """The product's own jobs and installers set umask 077 for good, which is right for a process of
+    their own. A test that calls one in this process would leave it to every later test, whose files
+    then get other permissions."""
+    before = os.umask(0o077)  # it can only be read by setting it
+    os.umask(before)
+    yield
+    os.umask(before)
 
 
 @pytest.fixture(autouse=True)

@@ -319,6 +319,10 @@ The reviewer accepts the new assignment and reports the verdict with
 reassigns the same task to itself, accepts that final assignment, and records
 `assignment complete`. Only complete once the reviewed outcome is verified.
 
+`complete`, `fail` and `return` also answer `compaction_request`. `requested`
+means your context was at about 250k tokens or more and the framework compacts
+you once your turn ends: do nothing (`context-management`).
+
 `complete`, `fail` and `return` leave your open assignments. `block` keeps it and changes nothing in the table. Only your
 manager or an operator moves a deadline (`assignment reschedule`, above). If you
 are waiting on something outside you, put what and until when in the

@@ -160,9 +160,11 @@ def test_session(incidental_session, tmp_path_factory, _isolate_claudlobby_root)
     base = tmp_path_factory.getbasetemp()
     assert not base.is_relative_to(_isolate_claudlobby_root)
     (base / "session-lifetime").write_text("survives")
+    (base / "umask").write_text(str(os.umask(0o077)))  # as the product's own jobs do, for good
 
 def test_function(tmp_path, tmp_path_factory):
     assert (tmp_path_factory.getbasetemp() / "session-lifetime").read_text() == "survives"
+    assert str(os.umask(0o077)) == (tmp_path_factory.getbasetemp() / "umask").read_text()
     assert tmp_path.is_dir()
     result = subprocess.run(["bash", os.environ["ISOLATION_SHIM"]],
                             input=os.environ["ISOLATION_BATCH"], text=True,
@@ -184,7 +186,7 @@ def test_function(tmp_path, tmp_path_factory):
         before = _artifacts(REPO)
         result = subprocess.run([sys.executable, "-m", "pytest", "-v", "--override-ini=addopts=",
                                  str(probe / "test_probe.py")],
-                                cwd=REPO, env=env, capture_output=True, text=True, timeout=60)
+                                cwd=REPO, env=env, capture_output=True, text=True, timeout=60, umask=0o022)
         assert result.returncode == 0, result.stdout + result.stderr
         relative = probe.relative_to(REPO)
         for name in ("test_session", "test_function"):
