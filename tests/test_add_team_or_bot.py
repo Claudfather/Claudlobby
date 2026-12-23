@@ -340,6 +340,7 @@ def test_a_bot_stopped_after_the_update_looked_stays_down_and_the_update_goes_on
     case.native.states[unit] = "not-found not-found inactive"
     write_stop(folder, by="operator", reason=None, request_id="one")
     assert case.run_job()["phase"] == "done"
+    assert not read_update(case.installation).get("health_errors")
     assert not (case.directory / unit).exists() and not case.native.states[unit].endswith(" active")
     assert read_stop(folder) is not None
     assert all(case.native.states[f"com.claudlobby.{fleet}.{name}.service"].endswith(" active")
