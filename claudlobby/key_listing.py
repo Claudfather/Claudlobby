@@ -6,25 +6,27 @@ needs and gets is `credentials.declared_and_resolved`, what tests it is `key_che
 `key_problems.last_run`, and what a running bot has is `connector_changes.Look`. Nothing here prints.
 
 What is not known is said to be. A bot that was not seen is never one that is up to date, and an answer recorded for
-another place says nothing of the value that is there now.
+another place says nothing of the value that is there now. Bots share a row only when all of it is true of each.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import cache
 import os
 from pathlib import Path
 import shlex
 
-from .claude_signin import signed_out
+from .claude_signin import refused_session, signed_out
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR
-from .connector_changes import (ANOTHER, NEW, NONE, SETTINGS, UNSEEN, Look, _channel_file, _is_stopping, in_settings,
-                                restart_command, what_it_has)
+from .connector_changes import (ANOTHER, NEW, NONE, SETTINGS, UNSEEN, Line, Look, _channel_file, _is_stopping,
+                                _shell_stops_at, in_settings, lines_giving, restart_command, what_it_has)
 from .credentials import declared_and_resolved, unset
 from .env_tiers import IN_FLEET_YAML
-from .key_checks import SIGN_IN, TOOL_FILE, Answer, _bot_value, channel_token, plan_fleet
+from .key_checks import (SIGN_IN, TOOL_FILE, Answer, _bot_value, channel_token, plan_fleet, runs_without_token,
+                         without_value)
 from .key_problems import RecordUnusable, group_results, last_run
 from .operation_context import resolve_operation_scope
 
@@ -49,13 +51,21 @@ class Source:
     value: str = field(default="", repr=False)
     #: Why it is not known what a bot gets from there, or None.
     unclear: str | None = None
-    #: The level whose value an empty line hides, or "".
-    hides: str = ""
+    #: For an empty line: every line that gives the bot the name, the one that wins first.
+    lines: tuple[Line, ...] = ()
+    #: For a line that a bot's shell does not reach: the number of the line that stops it, 0 when that is not known, and
+    #: the next line, which the bot then has its value from.
+    stops: tuple[int, Line] | None = None
 
     @property
     def set(self) -> bool | None:
         """Whether there is a value: None when that is not known."""
         return bool(self.value) or (None if self.unclear else False)
+
+    @property
+    def sure(self) -> bool:
+        """Whether a bot that starts now is known to get this value."""
+        return bool(self.value) and not self.unclear and self.stops is None
 
 
 @dataclass(frozen=True)
@@ -67,17 +77,25 @@ class LastTest:
     at: datetime | None = None
     #: The key whose test uses this value, when it has none of its own.
     tested_with: str | None = None
+    #: The bots that this is the answer for, when it is not the one for each that uses the value.
+    bots: tuple[str, ...] = ()
 
 
-@dataclass(frozen=True)
+@dataclass
 class User:
     """One bot that uses a key, and whether it runs with the value that its files give it now."""
 
     bot: str
-    #: current, another, none, not_running or not_known.
-    runs_with: str
-    seen: bool
     stopping: bool
+    #: current, another, none, not_running or not_known. None for a sign-in that is no variable.
+    runs_with: str | None = None
+    seen: bool = False
+    #: The key that the bot has in the place of this one.
+    instead: str | None = None
+    #: The key that would do in the place of this one, for a bot that has neither.
+    enough: str | None = None
+    #: The variables that Claude signs in with before it takes this one, when a session has them.
+    before: tuple[str, ...] = ()
 
 
 @dataclass
@@ -87,10 +105,20 @@ class Row:
     key: str
     source: Source
     used_for: set[str] = field(default_factory=set)
-    #: The key that its bots have in the place of this one.
-    instead: str | None = None
     users: list[User] = field(default_factory=list)
     test: LastTest | None = None
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """Claude refused a bot, by the bot's own record."""
+
+    #: Since when, in UTC, or None when that is not known.
+    since: str | None
+    #: Which sign-in it refused: the "current" one, "another", or "not_known".
+    sign_in: str
+    #: For "not_known": the newest file saved since the refused session started, or None when that start is not known.
+    saved: Path | None = None
 
 
 @dataclass
@@ -100,15 +128,14 @@ class SignIn:
     service: str
     source: Source
     #: The variable that has it, or "" for an account.
-    name: str
-    bots: list[str]
+    key: str
     #: The command that signs in, or what to do; "" when that is not known.
     how: str
     #: What to know about ``how``, or "".
     note: str = ""
     test: LastTest | None = None
-    #: The bots that Claude refused, by their own records, each with since when in UTC, or None when that is not known.
-    refused: dict[str, str | None] = field(default_factory=dict)
+    users: list[User] = field(default_factory=list)
+    refused: dict[str, Refusal] = field(default_factory=dict)
 
 
 @dataclass
@@ -120,10 +147,13 @@ class Listing:
     unread: dict[tuple[str, str], str]
     #: Why the last answers cannot be read, or None.
     unrecorded: str | None
+    #: The bot that leads the team, and the one that asked for this list, or None.
+    manager: str = ""
+    asked_by: str | None = None
 
-    def restart(self, row: Row, user: User) -> str | None:
+    def restart(self, row: Row | SignIn, user: User) -> str | None:
         """The command that gives ``user`` the value of ``row``, when it was seen without that and is not stopping."""
-        wants = row.source.set and user.runs_with in (ANOTHER, NONE) and not user.stopping
+        wants = row.source.sure and user.runs_with in (ANOTHER, NONE) and not user.stopping
         return restart_command(self.fleet, user.bot) if wants else None
 
 
@@ -152,62 +182,84 @@ def read_listing(*, root: Path, fleet: str | None, bot: str | None = None) -> Li
     except Exception as exc:  # noqa: BLE001 - the keys are listed whatever the Plane does
         unrecorded = type(exc).__name__
 
+    stops_at = cache(_stops_at)
     rows: dict[tuple, Row] = {}
-    uses: list[tuple[Row, str]] = []
     unread = {}
     for one in bots:
         needs, values = declared[one]
         unread |= {(one, tool): why for tool, why in getattr(needs, "unread", {}).items()}
         targets = {target.key: target for target in plan.targets
                    if target.bot == one and target.level != TOOL_FILE and target.key != SIGN_IN}
-        names = {need.name for need in needs} | set(targets) | {
-            name for target in targets.values() for name in target.reads if not unset(values.get(name))}
+        no_token = runs_without_token(config.bots[one])  # by design, so none is missing
+        names = {need.name for need in needs
+                 if not (no_token and need.origin.startswith("telegram/") and unset(values.get(need.name)))}
+        names |= set(targets) | {name for target in targets.values() for name in target.reads if not unset(values.get(name))}
         for name in names:
-            source = _source(context, plan, one, name, values, targets.get(name))
-            row = rows.setdefault((name, source.level, source.file, source.owner), Row(name, source))
+            source = _source(context, plan, one, name, values, stops_at, targets.get(name))
+            row = rows.setdefault((name, source), Row(name, source))
             row.used_for |= _used_for(name, needs, targets.values())
-            other = plan.instead.get((one, name))
-            if other is not None and not unset(values.get(other)):
-                row.instead = other
-            uses.append((row, one))
+            row.users.append(User(one, one in stopping, instead=plan.instead.get((one, name)),
+                                  enough=_other_of(plan.neither, one, name)))
+    signed = _claude(context, plan, declared, bots, stopping, stops_at)
+    # Before the sessions are asked again: a refusal is of one of them.
+    refused = {user.bot: (found["since"], *refused_session(bot_dir, [one.source.file] if one.source.file else ()))
+               for one in signed for user in one.users
+               if (found := signed_out(bot_dir := paths.bot_runtime(user.bot))) is not None}
     missed = look.missed()
-    for row, one in uses:
-        who = config.name, one
-        why = missed.get(who, UNSEEN)
-        row.users.append(User(one, why or _runs_with(look.had[who], row), not why, one in stopping))
+    for row in (*rows.values(), *(one for one in signed if one.key)):
+        for user in row.users:
+            why = missed.get((config.name, user.bot), UNSEEN)
+            user.seen, user.runs_with = not why, why or _runs_with(look.had[config.name, user.bot], row, user.before)
+    for one in signed:
+        one.refused = {user.bot: _refusal(user, *refused[user.bot]) for user in one.users if user.bot in refused}
     for row in rows.values():
         if row.source.set is not False:
-            row.test = _last_test(row.key, [user.bot for user in row.users], row.source.level, plan, last, unrecorded)
-    signed = [*_github(plan, bots, last, unrecorded), *_claude(context, plan, declared, bots)]
-    return Listing(config.name, sorted(rows.values(), key=_order), signed, unread, unrecorded)
+            row.test = _last_test(row.key, row.users, row.source.level, declared, plan, last, unrecorded)
+    signed = [*_github(plan, bots, stopping, last, unrecorded), *signed]
+    return Listing(config.name, sorted(rows.values(), key=_order), signed, unread, unrecorded, config.manager,
+                   origin.bot_id if origin is not None else None)
 
 
 def _order(row: Row):
-    return row.key, LEVELS.index(row.source.level), str(row.source.file or ""), row.source.owner
+    return row.key, LEVELS.index(row.source.level), str(row.source.file or ""), row.users[0].bot
 
 
-def _source(context, plan, bot: str, name: str, values, target=None) -> Source:
+def _other_of(neither, bot: str, name: str) -> str | None:
+    """The other key of a pair of which ``bot`` has neither, whichever of the two ``name`` is."""
+    return next((b if name == a else a for (who, a), b in neither.items() if who == bot and name in (a, b)), None)
+
+
+def _stops_at(path: Path, name: str) -> int | None:
+    try:
+        return _shell_stops_at(path, name)
+    except (OSError, CommandFailure):  # a line that sets it in another way, so ``_bot_value`` says what is not known
+        return None
+
+
+def _source(context, plan, bot: str, name: str, values, stops_at, target=None) -> Source:
     """What gives ``bot`` its value for ``name``. ``values`` is what its levels and fleet.yaml give it, and
     ``target`` its own test."""
-    found = values.get(name)
-    if (given := in_settings(context, bot, name)) is not None:
-        return Source(SETTINGS, given[0], value=given[1], hides=found.tier if found is not None and found.value else "")
+    found, lines = values.get(name), tuple(lines_giving(context, bot, name, values.get(name)))
+    first, empty = next(iter(lines), None), lines if lines and lines[0].empty else ()
+    if first is not None and first.level == SETTINGS:
+        return Source(SETTINGS, first.file, value=in_settings(context, bot, name)[1], lines=empty)
     own = target is not None and target.service == "telegram" and name == TELEGRAM_PLUGIN_TOKEN_VAR
     if target is not None and target.level == CHANNEL or own and unset(found):
         settings = context.fleet.bots[bot]
         token = channel_token(settings)
         return Source(CHANNEL, _channel_file(settings), bot, token or "",
                       "that file cannot be read" if token is None else None)
-    hides = (found.blanked_upstream or ("",))[-1] if found is not None else ""
-    if found is not None and found.tier in IN_FLEET_YAML:
-        return Source(found.tier, context.paths.fleet_yaml, bot, found.value, hides=hides)
+    if first is not None and first.level in IN_FLEET_YAML:
+        return Source(first.level, first.file, bot, found.value, lines=empty)
     value, unclear = _bot_value(plan.session, values, name), None
     if isinstance(value, Answer):
         unclear = None if value.result == "missing" else value.detail
         value = found.value if unclear and found is not None else ""
-    if found is None:
+    if first is None:
         return Source("", value=value, unclear=unclear)
-    return Source(found.tier, found.path, bot if found.tier == "bot" else "", value, unclear, hides)
+    # With no other line for the name there is nothing that a bot could have in the place of this one.
+    stops = stops_at(first.file, name) if len(lines) > 1 else None
+    return Source(first.level, first.file, first.owner, value, unclear, empty, None if stops is None else (stops, lines[1]))
 
 
 def _used_for(name: str, needs, targets) -> set[str]:
@@ -223,19 +275,22 @@ def _label(origin: str) -> str:
             "git_credentials": f"git pushes to {what}"}.get(kind, what)
 
 
-def _runs_with(had: dict[str, str], row: Row) -> str:
-    """What a session with ``had`` has of the value that ``row`` gives its bot now."""
+def _runs_with(had: dict[str, str], row: Row | SignIn, before) -> str:
+    """What a session with ``had`` has of the value that ``row`` gives its bot now. With one of ``before`` it does not
+    use that value, whether it has it or not."""
     if row.source.level in (SETTINGS, CHANNEL):
         return UNSEEN  # each is read by Claude or the channel itself, so the session does not show it
-    has = what_it_has(had, row.key, row.source.value, (), False).has
+    has = ANOTHER if any(map(had.get, before)) else what_it_has(had, row.key, row.source.value, (), False).has
     return CURRENT if has == NEW else UNSEEN if row.source.unclear else has
 
 
-def _last_test(name: str, bots, level: str, plan, last, unrecorded) -> LastTest:
+def _last_test(name: str, users, level: str, declared, plan, last, unrecorded) -> LastTest:
     """What the last test of this value answered. Only an answer recorded for the place that the value is in now
-    counts; when it was changed there since, by hand, only the time of the test can tell."""
+    counts; when it was changed there since, by hand, only the time of the test can tell. An answer that a value was
+    not there says nothing of one that is there now."""
     if level == SETTINGS:
         return LastTest("not_checked", detail="the key check does not read a Claude settings file")
+    bots = {user.bot for user in users}
     ours = [target for target in plan.targets if target.bot in bots]
     tests = [one for one in ours if one.key == name] or [one for one in ours if name in one.reads]
     if not any(one.checked for one in tests):
@@ -243,7 +298,12 @@ def _last_test(name: str, bots, level: str, plan, last, unrecorded) -> LastTest:
         return LastTest("not_checked", detail=min(said, default=""))
     if unrecorded:
         return LastTest("not_known")
-    recorded = {(row.bot, row.key): row for row in last.results if row.checked} if last is not None else {}
+
+    def filled_in(row) -> bool:
+        return any(one == name or not unset(declared[row.bot][1].get(one)) for one in without_value(row.detail))
+
+    recorded = {(row.bot, row.key): row for row in last.results if row.bot in bots and row.checked
+                and not filled_in(row)} if last is not None else {}
     now = {(one.bot, one.key): one.level for one in tests if one.checked and (one.bot, one.key) in recorded}
     rows = {who: recorded[who] for who, at in now.items() if recorded[who].level == at}
     if not rows:
@@ -251,39 +311,52 @@ def _last_test(name: str, bots, level: str, plan, last, unrecorded) -> LastTest:
     # One answer for the value: a failing one before one that is not known, and that before one that works.
     group = min(group_results([replace(row, part_of=None) for row in rows.values()]),
                 key=lambda one: ("failing", "unverified", "works").index(one.state))
-    same = [who for who, row in rows.items() if row.key == group.key and row.result == group.result]
+    same = [who for who, row in rows.items() if (row.key, row.result) == (group.key, group.result) and (
+        row.detail == group.detail or group.state == "works")]
     main = next((rows[who].part_of for who in same if rows[who].part_of), group.key)
+    theirs = {bot for bot, _key in same}
     return LastTest(group.state, group.result, group.detail, max(last.times[who] for who in same),
-                    None if main == name else main)
+                    None if main == name else main,
+                    () if group.state == "works" or theirs == {bot for bot, _key in rows} else tuple(sorted(theirs)))
 
 
-def _github(plan, bots, last, unrecorded) -> list[SignIn]:
+def _github(plan, bots, stopping, last, unrecorded) -> list[SignIn]:
     """This computer's GitHub sign-in, when one of ``bots`` uses it."""
-    users = [target.bot for target in plan.targets if target.key == SIGN_IN and target.bot in bots]
-    return [SignIn("github", Source("computer"), "", users, "gh auth login",
-                   test=_last_test(SIGN_IN, users, "computer", plan, last, unrecorded))] if users else []
+    users = [User(target.bot, target.bot in stopping) for target in plan.targets
+             if target.key == SIGN_IN and target.bot in bots]
+    return [SignIn("github", Source("computer"), "", "gh auth login", users=users,
+                   test=_last_test(SIGN_IN, users, "computer", {}, plan, last, unrecorded))] if users else []
 
 
-def _claude(context, plan, declared, bots) -> list[SignIn]:
+def _refusal(user: User, since: str | None, newest: bool, saved) -> Refusal:
+    """Which sign-in Claude refused ``user``, of whose last refused session `refused_session` has ``newest`` and
+    ``saved``. What that session was seen to have decides, and the times of the files only when it was not seen."""
+    if user.runs_with is None:
+        return Refusal(since, CURRENT)  # an account, which those files say nothing of
+    if newest and user.runs_with in (CURRENT, ANOTHER, NONE):
+        return Refusal(since, CURRENT if user.runs_with == CURRENT else ANOTHER)
+    return Refusal(since, CURRENT) if saved == [] else Refusal(since, UNSEEN, saved[0] if saved else None)
+
+
+def _claude(context, plan, declared, bots, stopping, stops_at) -> list[SignIn]:
     """What Claude signs these bots in with, one entry per place that has it."""
     from .composer import account_settings_path
 
     found: dict[tuple, SignIn] = {}
     for bot in bots:
-        settings, name = context.fleet.bots[bot], ""
+        settings, key, before = context.fleet.bots[bot], "", []
         folder = account_settings_path(settings, context.fleet, context.paths).parent
         # start-bot.sh gives Claude no folder for the usual one of the default account, which is not the same to Claude.
         given = None if settings.account == "default" and folder == Path.home() / ".claude" else folder
         source, (how, note) = Source("account", folder), _account_command(given)
         for one in _CLAUDES:
-            if (at := _source(context, plan, bot, one, declared[bot][1])).set is not False:
-                name, source, how, note = one, at, _new_line(context, one, at) if at.file else "", ""
+            if (at := _source(context, plan, bot, one, declared[bot][1], stops_at)).set is not False:
+                key, source, how, note = one, at, _new_line(context, one, at) if at.file else "", ""
                 break
-        signed = found.setdefault((name, source.level, source.file, source.owner, given if not name else None),
-                                  SignIn("claude", source, name, [], how, note))
-        signed.bots.append(bot)
-        if (refused := signed_out(context.paths.bot_runtime(bot))) is not None:
-            signed.refused[bot] = refused["since"]
+            if at.level != SETTINGS:  # an empty one there takes away what the session has
+                before.append(one)
+        signed = found.setdefault((key, source, given if not key else None), SignIn("claude", source, key, how, note))
+        signed.users.append(User(bot, bot in stopping, before=tuple(before)))
     return list(found.values())
 
 

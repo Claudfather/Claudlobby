@@ -178,7 +178,7 @@ def _fix(group: Group, fleet: str) -> str:
     """The step that fixes it. The Connectors screen, which phase 6 adds,
     comes first once the computer has a workspace link."""
     if group.key == SIGN_IN:
-        return "run `gh auth login` on this computer"
+        return "a person runs `gh auth login` on this computer"
     if group.key == ALERT_CHAT:
         return "add the sending bot to the alert chat, or correct the chat in fleet.yaml"
     key = group.at_fault or group.key
@@ -187,8 +187,8 @@ def _fix(group: Group, fleet: str) -> str:
     again = f"run `claudlobby --fleet {fleet} host credentials check`"
     if group.level in IN_FLEET_YAML:
         file = f"replace the file that {group.where} names for {key}, or " if group.level == YAML_FILE else ""
-        return (f"{file}{'correct' if group.at_fault or file else 'set'} {key} under {group.where} and apply that with "
-                f"`claudlobby host update apply`, then {again}")
+        return (f"{file}{'correct' if group.at_fault or file else 'set'} {key} under {group.where}, which a person applies "
+                f"with `claudlobby host update apply`, then {again}")
     if group.level in ("host", "root", "bot") or key == TELEGRAM_PLUGIN_TOKEN_VAR:
         what = f"correct {key}" if group.at_fault else f"set {key}"
         return f"{what} in the {group.where if group.level else 'channel'} .env, then {again}"
@@ -545,9 +545,14 @@ def events(fleet: str, notices: list[Notice], now: datetime, *, refused: bool = 
 
 def report(context, check: FleetCheck, *, now: datetime | None = None,
            read: Callable = read_record, emit: Callable | None = None,
-           notify: Callable | None = None, deliver: Callable | None = None) -> Report:
+           notify: Callable | None = None, deliver: Callable | None = None, saved: bool = True) -> Report:
     """Record ``check`` and send what it calls for. Nothing here raises for a
-    Plane or a carrier that fails: each is reported, and the key check stands."""
+    Plane or a carrier that fails: each is reported, and the key check stands.
+
+    ``saved`` says that it tested what the files held. A key saved while it ran
+    was tested then, and that answer takes the place of this one. It is False for
+    the test of a value that is being saved: an answer recorded meanwhile is about
+    the value before."""
     now = now or datetime.now(timezone.utc)
     fleet = context.fleet.name
     root = context.paths.root
@@ -555,7 +560,7 @@ def report(context, check: FleetCheck, *, now: datetime | None = None,
         from .plane.emit_api import emit_batch as emit
     notify = notify or _notify
     deliver = deliver or _deliver
-    if check.whole:
+    if saved:
         with suppress(RecordUnusable):  # told below
             check = _with_newer(root, fleet, check, now)
     groups = group_results(check.results)

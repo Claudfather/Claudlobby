@@ -7,8 +7,11 @@ reads, and the names in ``--json``, are the contract. Every key is made up.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
+import os
+from pathlib import Path
 import re
 import sys
 from types import SimpleNamespace
@@ -20,9 +23,9 @@ from claudlobby.config import TelegramConfig
 from claudlobby.connector_changes import unreached
 from claudlobby.credentials import DeclarationsUnreadable, Declared
 from claudlobby.doctor import DoctorReport, check_credentials
-from claudlobby.key_checks import SIGN_IN, FleetCheck, KeyResult
+from claudlobby.key_checks import SIGN_IN, FleetCheck, FleetPlan, KeyResult
 from tests.fixtures.fake_provider import decl, fake  # noqa: F401 - a fixture
-from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY
+from tests.fixtures.key_crew import BEFORE, FLEET, KEY, NEW_KEY, OLD_KEY, like
 from tests.test_connector_keys import _events, _problem, _samples, crew, set_key  # noqa: F401 - fixtures
 
 AT = datetime(2026, 12, 23, 9, 17, tzinfo=timezone.utc)
@@ -31,6 +34,11 @@ SET = f"claudlobby --fleet crew connector keys set {KEY}"
 
 def _restart(bot: str) -> str:
     return f"claudlobby --fleet crew bot restart {bot}"
+
+
+def _instead(monkeypatch, target: str, fake) -> None:
+    """``fake`` in the place of ``target``, with the same parameters."""
+    monkeypatch.setattr(target, like(target, fake))
 
 
 @pytest.fixture
@@ -91,10 +99,14 @@ def test_the_names_in_json_are_these(crew, listed):  # noqa: F811
     crew.started("tester", **{KEY: "made-up-other"})
     found = listed()
     assert found["keys"] == [{
-        "key": KEY, "used_for": ["linear"], "level": "fleet", "file": str(crew.level), "set": True, "instead": None,
+        "key": KEY, "used_for": ["linear"], "level": "fleet", "file": str(crew.level), "set": True,
         "test": {"state": "works", "result": "works", "detail": "HTTP 200", "at": AT.isoformat(), "tested_with": None},
-        "bots": [{"bot": "tester", "runs_with": "another", "stopping": False, "restart": _restart("tester")},
-                 {"bot": "writer", "runs_with": "current", "stopping": False, "restart": None}]}]
+        "bots": [{"bot": "tester", "runs_with": "another", "stopping": False, "restart": _restart("tester"), "instead": None},
+                 {"bot": "writer", "runs_with": "current", "stopping": False, "restart": None, "instead": None}]}]
+    assert found["sign_ins"] == [{
+        "service": "claude", "level": "account", "file": str(crew.home / ".claude"), "key": None, "test": None,
+        "bots": [{"bot": name, "runs_with": None, "stopping": False, "restart": None} for name in ("lead", "tester", "writer")],
+        "to_sign_in": "claude auth login", "refused": []}]
     assert set(found) == {"fleet", "keys", "sign_ins", "unread", "record_unusable"}
 
 
@@ -223,6 +235,95 @@ def test_an_empty_line_of_a_bots_own_that_hides_nothing(crew, listed):  # noqa: 
         f"  Not set    an empty line in {own} gives it no value. Delete that line, then set it for the team: {SET}")
 
 
+@pytest.mark.parametrize("team, root, host, then", [
+    ("", None, None, "nothing"), ("", NEW_KEY, None, "nothing"), (None, "", NEW_KEY, "nothing"),
+    (None, NEW_KEY, None, "this installation"), (NEW_KEY, "", None, "the team")])
+def test_what_a_bot_gets_without_its_empty_line_is_worked_out(crew, listed, team, root, host, then):  # noqa: F811
+    """The next line that gives the name decides, and an empty one gives nothing, whatever is behind that."""
+    own = crew.paths.bot_runtime("writer") / ".env"
+    for path, value in ((crew.home / ".env", host), (crew.root / ".env", root), (crew.level, team), (own, "")):
+        path.write_text("" if value is None else f"{KEY}={value}\n")
+    said = listed("--bot", "writer", as_json=False)[KEY].splitlines()[1]
+    assert said == f"  Not set    an empty line in {own} " + (
+        f"gives it no value. Delete that line, then set it for the team: {SET}" if then == "nothing" else
+        f"hides the value of {then}. Delete that line. writer reads that value when it next starts")
+    own.unlink()  # and that is so
+    row = listed("--bot", "writer")["keys"][0]
+    assert (row["level"], row["set"]) == {"nothing": ("fleet" if team == "" else "root", False),
+                                          "this installation": ("root", True), "the team": ("fleet", True)}[then]
+
+
+def test_every_empty_line_of_a_bots_own_has_to_go(crew, listed):  # noqa: F811
+    folder = crew.paths.bot_runtime("writer")
+    (folder / ".claude").mkdir()
+    settings = folder / ".claude/settings.json"
+    settings.write_text(json.dumps({"env": {KEY: ""}}))
+    (folder / ".env").write_text(f"{KEY}=\n")
+    said = listed("--bot", "writer", as_json=False)[KEY].splitlines()[1]
+    assert said == (f"  Not set    an empty line in {settings} and an empty line in {folder}/.env hide the value of the team. "
+                    "Delete those lines. writer reads that value when it next starts")
+    # One of its own with a value ends the search, and the place is named with the bot it is of.
+    (folder / ".env").write_text(f"{KEY}=made-up-writers-own\n")
+    assert f"in {settings} hides the value of writer itself. Delete that line. " in listed("--bot", "writer", as_json=False)[KEY]
+    (folder / ".env").unlink()
+    crew.fleet.bots["writer"].env[KEY] = NEW_KEY
+    assert (f"in {settings} hides the value of the env: of writer in {crew.paths.fleet_yaml}. "
+            in listed("--bot", "writer", as_json=False)[KEY])
+
+
+def test_a_fleet_in_the_installations_own_folder_has_one_team_level(crew, listed):  # noqa: F811
+    """Its one file is read as two levels, and is not named as if another place had the key too."""
+    crew.paths = crew.contexts[0].paths = replace(crew.paths, fleet_dir=None)
+    top = crew.root / ".env"
+    top.write_text(f"OTHER=<your-token>\n{KEY}={NEW_KEY}\n")
+    row, = listed()["keys"]
+    assert (row["level"], row["file"]) == ("fleet", str(top)) and "Problem" not in listed(as_json=False)[KEY]
+
+
+@pytest.mark.parametrize("above", ["OTHER=<your-token>\n", "if true; then\n"])
+def test_a_line_that_a_bots_shell_does_not_reach_offers_no_restart(crew, listed, set_key, above):  # noqa: F811
+    """`connector keys set` finds that line too, in the same words, and refuses."""
+    (crew.root / ".env").write_text(f"{KEY}={OLD_KEY}\n")
+    crew.level.write_text(f"{above}{KEY}={NEW_KEY}\n")
+    for name in ("tester", "writer"):
+        crew.started(name, **{KEY: OLD_KEY if name == "writer" else NEW_KEY})  # one began before that line was there
+    block = listed(as_json=False)[KEY]
+    problem = next(line for line in block.splitlines() if "Problem" in line)
+    what = problem.removeprefix("  Problem    ").partition(", so ")[0]
+    assert problem.endswith(f", so when they next start, tester and writer get the {KEY} of this installation, not this one")
+    assert str(crew.level) in what and what in set_key()[1] and "your-token" not in block
+    assert "  To fix     " in block and "bot restart" not in block
+    assert [(bot["runs_with"], bot["restart"]) for bot in listed()["keys"][0]["bots"]] == [("current", None), ("another", None)]
+    crew.down("writer")
+    assert listed(as_json=False)[KEY].splitlines()[-1] == "  Stopped    writer is not running"
+    # With no other line for the name the bots get this one, and with an empty one they get none.
+    (crew.root / ".env").write_text(f"{KEY}=\n")
+    assert f", so when they next start, tester and writer get no {KEY}\n" in listed(as_json=False)[KEY]
+    (crew.root / ".env").write_text("")
+    assert "Problem" not in listed(as_json=False)[KEY]
+
+
+def test_an_empty_line_that_a_bots_shell_does_not_reach_hides_nothing(crew, listed):  # noqa: F811
+    (crew.root / ".env").write_text(f"{KEY}={OLD_KEY}\n")
+    crew.level.write_text(f"OTHER=<your-token>\n{KEY}=\n")
+    crew.started("writer", **{KEY: OLD_KEY})
+    block = listed(as_json=False)[KEY]
+    assert f"  Not set    an empty line in {crew.level}, which a bot's shell does not reach\n" in block
+    assert "  Problem    " in block and "Still has" not in block and SET not in block
+
+
+@pytest.mark.parametrize("first, second", [("tester", "writer"), ("writer", "tester")])
+def test_what_is_not_known_of_one_bot_is_not_said_of_another(crew, listed, first, second):  # noqa: F811
+    """Only the file of ``first`` may set the key in a way that is not read here."""
+    crew.level.write_text(BEFORE.replace(OLD_KEY, NEW_KEY))
+    (crew.paths.bot_runtime(first) / ".env").write_text(f"true; {KEY}=made-up-other\n")
+    for name in ("tester", "writer"):
+        crew.started(name, **{KEY: OLD_KEY})
+    rows = {tuple(bot["bot"] for bot in row["bots"]): row["bots"][0]["restart"] for row in listed()["keys"]}
+    assert rows == {(first,): None, (second,): _restart(second)}
+    assert list(rows) == [("tester",), ("writer",)]
+
+
 def test_a_key_that_nothing_sets_names_the_command_that_does(crew, listed):  # noqa: F811
     crew.level.write_text("")
     for name in ("tester", "writer"):
@@ -239,7 +340,8 @@ def test_a_key_that_nothing_sets_names_the_command_that_does(crew, listed):  # n
     crew.started("writer", **{KEY: OLD_KEY})
     block = listed(as_json=False)[KEY]
     assert "  Still has  writer runs with a value that nothing gives it any more" in block and "bot restart" not in block
-    assert listed()["keys"][0]["bots"][1] == {"bot": "writer", "runs_with": "another", "stopping": False, "restart": None}
+    assert listed()["keys"][0]["bots"][1] == {
+        "bot": "writer", "runs_with": "another", "stopping": False, "restart": None, "instead": None}
 
 
 def test_a_value_that_a_shell_may_read_otherwise_is_not_said_to_be_the_running_one(crew, listed):  # noqa: F811
@@ -261,6 +363,8 @@ def test_a_path_that_begins_at_home_is_the_one_a_bot_runs_with(crew, listed):  #
     crew.started("writer", ACME_KEY_PATH=str(crew.home / "acme.pem"))
     assert listed("--bot", "writer")["keys"][0]["bots"][0]["runs_with"] == "current"
     assert "  Value      the path of a file\n" in listed("--bot", "writer", as_json=False)["ACME_KEY_PATH"]
+    crew.level.write_text("true; ACME_KEY_PATH=/made/up.pem\n")  # and one that may not be there is no path yet
+    assert "  Value      not known: a line in" in listed("--bot", "writer", as_json=False)["ACME_KEY_PATH"]
 
 
 @pytest.mark.parametrize("origin, label", [
@@ -307,9 +411,28 @@ def test_a_bot_without_this_value_is_named_with_what_is_known(crew, listed, monk
         monkeypatch.setattr(key_listing, "plan_fleet", lambda *a, **k: (crew.started("writer"), plan(*a, **k))[1])
     writer = next(bot for bot in listed()["keys"][0]["bots"] if bot["bot"] == "writer")
     assert writer == {"bot": "writer", "runs_with": runs_with, "stopping": state == "stopping",
-                      "restart": _restart("writer") if state in ("another", "none") else None}
+                      "restart": _restart("writer") if state in ("another", "none") else None, "instead": None}
     block = listed(as_json=False)[KEY]
     assert block.splitlines()[-1] == said and block.count("Restart") == (state in ("another", "none"))
+
+
+@pytest.mark.parametrize("state, said", [
+    ("current", "  Stopping   tester and writer are stopping"), ("not set", "  Stopping   tester and writer are stopping"),
+    ("still has", "  Still has  writer runs with a value that nothing gives it any more\n  Stopping   tester and writer are stopping"),
+    ("unseen", "  Stopping   tester and writer are stopping\n  Not known  what writer runs with could not be seen"),
+    ("stopped", "  Stopping   tester is stopping\n  Stopped    writer is not running, and gets it when started")])
+def test_a_stopping_bot_is_always_named_as_that(crew, listed, state, said):  # noqa: F811
+    if state in ("not set", "still has"):
+        crew.level.write_text("")
+        crew.started("tester")
+        crew.started("writer", **({KEY: OLD_KEY} if state == "still has" else {}))
+    if state == "unseen":
+        crew.unseen("writer")
+    for name in ("tester", "writer"):
+        crew.stop(name)
+    if state == "stopped":
+        crew.down("writer")  # between the look at the stops and the one at the sessions
+    assert listed(as_json=False)[KEY].endswith(f"  Used by    tester and writer\n{said}")
 
 
 def test_a_look_is_at_this_team_alone(crew, listed, monkeypatch):  # noqa: F811
@@ -377,6 +500,70 @@ def test_never_tested_not_checked_and_tested_elsewhere_are_three_answers(crew, l
     assert "not checked: the key check does not read a Claude settings file" in listed("--bot", "writer", as_json=False)[KEY]
 
 
+def _tested(listed) -> dict[str, str]:
+    return {row["key"]: row["test"] and row["test"]["state"] for row in listed()["keys"]}
+
+
+@pytest.mark.parametrize("before", [f"{KEY}=\n", ""])
+def test_a_key_that_was_missing_when_it_was_tested_and_is_there_now_was_never_tested(crew, listed, keys, before):  # noqa: F811
+    """The answer that it was missing is recorded, by the check itself, and then a person fills it in by hand."""
+    crew.level.write_text(before)
+    assert keys("test", KEY)[0] == 4
+    assert _tested(listed) == {KEY: None}
+    crew.level.write_text(f"{KEY}={NEW_KEY}\n")
+    assert "  Last test  never tested\n" in listed(as_json=False)[KEY] and _tested(listed) == {KEY: "never_tested"}
+
+
+def test_an_answer_that_another_value_was_missing_ends_when_that_is_there(crew, listed, keys, fake):  # noqa: F811
+    crew.needs = {"lead": [], "tester": [], "writer": [decl("TOKEN", "mcp/example"), decl("PROJECT", "mcp/example", secret=False)]}
+    crew.level.write_text("TOKEN=made-up-example-token\n")
+    keys("test", "TOKEN")
+    assert _tested(listed) == {"PROJECT": None, "TOKEN": "failing"}  # it is missing still, so that is the answer
+    assert "  Last test  no level sets PROJECT, so TOKEN cannot be tested (" in listed(as_json=False)["TOKEN"]
+    crew.level.write_text("TOKEN=made-up-example-token\nPROJECT=demo\n")
+    assert _tested(listed) == {"PROJECT": "never_tested", "TOKEN": "never_tested"}
+    crew.level.write_text("PROJECT=demo\n")
+    keys("test", "TOKEN")
+    assert _tested(listed) == {"PROJECT": "failing", "TOKEN": None}
+
+
+def test_a_file_that_a_path_names_and_that_cannot_be_read_stays_the_answer(crew, listed, keys):  # noqa: F811
+    """The provider was not asked, and still the value was there: it is what was tested."""
+    names = {"GITHUB_APP_ID": "17", "GITHUB_APP_INSTALLATION_ID": "23", "GITHUB_APP_PRIVATE_KEY_PATH": "/home/example/none.pem"}
+    crew.needs = {"lead": [], "tester": [], "writer": [decl(name, "mcp/github-app") for name in names]}
+    crew.level.write_text("".join(f"{name}={value}\n" for name, value in names.items()))
+    assert keys("test", "GITHUB_APP_PRIVATE_KEY_PATH")[0] == 4
+    assert _tested(listed)["GITHUB_APP_PRIVATE_KEY_PATH"] == "failing"
+
+
+def test_a_token_put_in_the_channels_folder_since_was_never_tested(crew, listed, keys):  # noqa: F811
+    lead, folder = crew.fleet.bots["lead"], crew.home / ".claude/channels/telegram-lead_bot"
+    lead.channels, lead.telegram = ["telegram"], TelegramConfig(handle="lead_bot")
+    folder.mkdir(parents=True)
+    assert keys("test", "TELEGRAM_BOT_TOKEN")[0] == 4
+    (folder / ".env").write_text("TELEGRAM_BOT_TOKEN=made-up-token-7q9z\n")
+    assert "  Last test  never tested\n" in listed(as_json=False)["TELEGRAM_BOT_TOKEN"]
+
+
+def test_an_answer_for_some_of_the_bots_names_them(crew, listed):  # noqa: F811
+    _answer(crew, ("tester", KEY, "fleet", "works", "HTTP 200"), ("writer", KEY, "fleet", "rejected", "HTTP 401"))
+    assert "  Last test  for writer: the provider refuses it: HTTP 401 (" in listed(as_json=False)[KEY]
+    _answer(crew, *((bot, KEY, "fleet", "rejected", f"HTTP 40{at}") for at, bot in enumerate(("tester", "writer"), 1)))
+    assert "  Last test  for tester: the provider refuses it: HTTP 401 (" in listed(as_json=False)[KEY]
+
+
+def test_a_bot_that_runs_without_a_token_by_design_misses_none(crew, listed):  # noqa: F811
+    """By the key check's own rule, which has no test for it either."""
+    lead = crew.fleet.bots["lead"]
+    lead.channels, lead.telegram = ["telegram"], TelegramConfig(handle="lead_bot", token_env="LEAD_TG")
+    crew.needs["lead"] = [decl("LEAD_TG", "telegram/lead")]
+    assert "LEAD_TG" in _tested(listed)
+    lead.env["EXPECT_NO_TOKEN"] = "1"
+    assert "LEAD_TG" not in _tested(listed)
+    crew.level.write_text("LEAD_TG=made-up-token-7q9z\n")  # and one that is there is listed
+    assert _tested(listed)["LEAD_TG"] == "not_checked"
+
+
 @pytest.mark.parametrize("declared", [True, False])
 def test_a_value_is_told_the_test_of_the_key_that_uses_it(crew, listed, declared):  # noqa: F811
     """Also one that no bot declares and only that test reads."""
@@ -413,7 +600,7 @@ def test_one_bot_alone(crew, listed, keys):  # noqa: F811
     crew.needs["lead"] = [decl("ACME_TOKEN", "mcp/acme")]
     found = listed("--bot", "writer")
     assert [(row["key"], [bot["bot"] for bot in row["bots"]]) for row in found["keys"]] == [(KEY, ["writer"])]
-    assert [one["bots"] for one in found["sign_ins"]] == [["writer"]]
+    assert [[bot["bot"] for bot in one["bots"]] for one in found["sign_ins"]] == [["writer"]]
     assert "The keys of writer, a bot of crew" in listed("--bot", "writer", as_json=False).values()
     status, out = keys("list", "--bot", "nobody")
     assert status != 0 and out == "crew has no bot by that name\nits bots are lead, tester, writer\n"
@@ -426,32 +613,58 @@ def test_a_team_with_no_key_says_so(crew, listed):  # noqa: F811
     assert "writer uses no key." in listed("--bot", "writer", as_json=False)
 
 
-def test_a_tool_that_cannot_be_read_is_named_and_the_rest_listed(crew, listed):  # noqa: F811
+def test_a_tool_that_cannot_be_read_is_named_and_the_rest_listed(crew, listed, set_key):  # noqa: F811
     crew.needs["writer"] = Declared(crew.needs["writer"])
     crew.needs["writer"].unread["report"] = "tool 'report' not in any library/tools/"
     found, screen = listed(), listed(as_json=False)
     assert [row["key"] for row in found["keys"]] == [KEY]
     assert found["unread"] == [{"bot": "writer", "tool": "report", "problem": "tool 'report' not in any library/tools/"}]
     assert ("The keys that writer's tool report reads are not listed, because it cannot be read: "
-            "tool 'report' not in any library/tools/") in screen.values()
+            "tool 'report' not in any library/tools/\nUntil it can be read, `connector keys set` saves no key for this team."
+            ) in screen.values()
+    assert "tool 'report' not in any library/tools/" in set_key()[1]
 
 
 def test_declarations_that_cannot_be_read_refuse_the_list(crew, keys, monkeypatch):  # noqa: F811
     def broken(*_args, **_kwargs):
         raise DeclarationsUnreadable("writer", ValueError("made up"))
 
-    monkeypatch.setattr("claudlobby.credentials.declared_by_bot", broken)
+    _instead(monkeypatch, "claudlobby.credentials.declared_by_bot", broken)
     status, out = keys("list")
     assert status != 0 and out.startswith("which keys the bots use cannot be told: ") and KEY not in out
 
 
 def test_a_bot_lists_the_keys_of_its_own_team_alone(crew, keys, monkeypatch):  # noqa: F811
     crew.another_team("neighbour")
-    monkeypatch.setattr(key_listing, "resolve_operation_scope", lambda **_k: (crew.contexts[0], crew.contexts[1]))
+    for context, bot in zip(crew.contexts, ("lead", "neighbour")):
+        context.bot_id = bot
+    _instead(monkeypatch, "claudlobby.key_listing.resolve_operation_scope", lambda **_k: (crew.contexts[0], crew.contexts[1]))
     status, out = keys("list")
     assert status != 0 and out == "a bot can list the keys of its own fleet only\n"
-    monkeypatch.setattr(key_listing, "resolve_operation_scope", lambda **_k: (crew.contexts[0], crew.contexts[0]))
+    _instead(monkeypatch, "claudlobby.key_listing.resolve_operation_scope", lambda **_k: (crew.contexts[0], crew.contexts[0]))
     assert keys("list")[0] == 0
+
+
+@pytest.mark.parametrize("asks, restart", [
+    ("lead", _restart("writer")), ("writer", _restart("writer")), ("tester", f"a person or lead runs `{_restart('writer')}`")])
+def test_a_bot_is_told_that_a_person_runs_what_is_refused_for_a_bot(crew, keys, monkeypatch, asks, restart):  # noqa: F811
+    monkeypatch.setenv("BOT_ID", asks)
+    origin = SimpleNamespace(fleet=crew.fleet, bot_id=asks)
+    _instead(monkeypatch, "claudlobby.key_listing.resolve_operation_scope", lambda **_k: (crew.contexts[0], origin))
+    crew.gh = "/usr/bin/false"
+    crew.fleet.bots["writer"].projects = [SimpleNamespace(github="acme/site", name="site")]
+    crew.needs["lead"] = [decl("ACME_TOKEN", "mcp/acme")]
+    crew.fleet.bots["tester"].env["CLAUDE_CODE_OAUTH_TOKEN"] = "made-up-sign-in"
+    crew.fleet.bots["tester"].env[KEY] = ""
+    crew.started("writer", **{KEY: NEW_KEY})
+    text = keys("list")[1]
+    assert f"  Restart    writer runs with another value: {restart}\n" in text
+    assert "to set it: a person runs `claudlobby --fleet crew connector keys set ACME_TOKEN`\n" in text
+    assert "Delete that line, which a person applies with `claudlobby host update apply`. tester" in text
+    assert "  Sign in    a person runs `gh auth login`" in text and "  Sign in    a person runs `claude auth login`" in text
+    assert "  Sign in    a person does this: run `claude setup-token`" in text
+    refused = [line for line in text.splitlines() if re.search("keys set|update apply|auth login|setup-token", line)]
+    assert len(refused) == 5 and all("a person" in line for line in refused)
 
 
 def test_a_key_with_another_in_its_place_is_not_asked_for(crew, listed):  # noqa: F811
@@ -460,6 +673,21 @@ def test_a_key_with_another_in_its_place_is_not_asked_for(crew, listed):  # noqa
     crew.started("writer")
     block = listed("--bot", "writer", as_json=False)["SNOWFLAKE_PRIVATE_KEY_PATH"]
     assert "  Not set    not needed: writer has SNOWFLAKE_PRIVATE_KEY in its place\n" in block
+    # A bot with neither key shares that block, and is told what it needs and that one of the two is enough.
+    crew.needs["tester"] = crew.needs["writer"]
+    crew.level.write_text("")
+    (crew.paths.bot_runtime("writer") / ".env").write_text("SNOWFLAKE_PRIVATE_KEY=made-up-private-key\n")
+    command = "claudlobby --fleet crew connector keys set SNOWFLAKE_PRIVATE_KEY"
+    found = listed(as_json=False)
+    assert found["SNOWFLAKE_PRIVATE_KEY_PATH"].splitlines()[1:4] == [
+        f"  Not set    to set it: {command}_PATH", "             SNOWFLAKE_PRIVATE_KEY in its place is enough",
+        "             not needed by writer, which has SNOWFLAKE_PRIVATE_KEY in its place"]
+    assert [bot["instead"] for bot in next(row for row in listed()["keys"] if row["key"].endswith("_PATH"))["bots"]] == [
+        None, "SNOWFLAKE_PRIVATE_KEY"]
+    # The other one of the pair says it too, and names the bots when it is not enough for each.
+    crew.needs["lead"] = [decl("SNOWFLAKE_PRIVATE_KEY", "tool/report")]
+    assert listed(as_json=False)["SNOWFLAKE_PRIVATE_KEY"].splitlines()[1:3] == [
+        f"  Not set    to set it: {command}", "             for tester, SNOWFLAKE_PRIVATE_KEY_PATH in its place is enough"]
 
 
 def test_listing_asks_no_provider_and_writes_nothing(crew, listed, fake):  # noqa: F811
@@ -496,7 +724,7 @@ def test_claudes_sign_in_is_the_account_of_the_bots(crew, listed, monkeypatch): 
     crew.fleet.accounts = {"work": str(crew.home / ".claude-work")}
     crew.fleet.bots["writer"].account = "work"
     found = listed()["sign_ins"]
-    assert [(one["service"], one["level"], one["file"], one["key"], one["bots"]) for one in found] == [
+    assert [(one["service"], one["level"], one["file"], one["key"], [bot["bot"] for bot in one["bots"]]) for one in found] == [
         ("claude", "account", str(usual), None, ["lead", "tester"]),
         ("claude", "account", f"{crew.home}/.claude-work", None, ["writer"])]
     assert _claude(listed, "--bot", "writer")[3:] == [
@@ -512,7 +740,155 @@ def test_claude_that_refuses_a_bot_is_said_with_since_when(crew, listed):  # noq
     since = int(datetime(2026, 12, 22, 8, 5, tzinfo=timezone.utc).timestamp())
     (crew.paths.bot_runtime("writer") / "data/.signed-out").write_text(f"{since}\n{since - 60}\n")
     assert "  State      Claude refuses it for writer, since 2026-12-22 08:05 UTC" in _claude(listed)
-    assert listed()["sign_ins"][0]["refused"] == [{"bot": "writer", "since": "2026-12-22T08:05:00Z"}]
+    assert listed()["sign_ins"][0]["refused"] == [{"bot": "writer", "since": "2026-12-22T08:05:00Z", "sign_in": "current"}]
+
+
+TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
+OLD_SIGN_IN, NEW_SIGN_IN = "made-up-sign-in-0001", "made-up-sign-in-7q9z"
+
+
+def _at(path: Path, minutes: int) -> None:
+    """``path`` was last saved so many minutes after the refused session started."""
+    when = int(AT.timestamp()) + 60 * minutes
+    os.utime(path, (when, when))
+
+
+def _refuses(crew, name="writer", since=5) -> None:  # noqa: F811
+    """Claude refuses the bot's session, which started at ``AT``."""
+    data = crew.paths.bot_runtime(name) / "data"
+    (data / ".spawn").write_text("made-up\n")
+    _at(data / ".spawn", 0)
+    began = int(AT.timestamp())
+    (data / ".signed-out").write_text(f"{began + 60 * since}\n{began * 10**9}\n")
+    _at(data / ".signed-out", since)
+
+
+@pytest.fixture
+def signs_in(crew):  # noqa: F811
+    """``writer`` alone signs in with a variable of its team, which was saved before its session started."""
+    crew.needs = {name: [] for name in crew.needs}
+    crew.level.write_text(f"{TOKEN}={OLD_SIGN_IN}\n")
+    _at(crew.level, -9)
+    crew.started("writer")
+    _refuses(crew)
+    return crew
+
+
+def _writer(listed) -> tuple[list[str], str]:
+    """The block of the sign-in that ``writer`` has, but for its first and last line, and which one Claude refused."""
+    lines = _claude(listed, "--bot", "writer")
+    return lines[1:-1], listed("--bot", "writer")["sign_ins"][0]["refused"][0]["sign_in"]
+
+
+SINCE = "since 2026-12-23 09:22 UTC"
+REFUSES = [f"  State      Claude refuses it for writer, {SINCE}", "  Used by    writer"]
+
+
+def test_another_key_saved_in_the_same_file_leaves_the_refused_sign_in_refused(signs_in, listed):
+    signs_in.level.write_text(signs_in.level.read_text() + "OTHER=made-up\n")
+    _at(signs_in.level, 30)
+    assert _writer(listed) == (REFUSES, "current")
+
+
+def test_a_new_sign_in_is_not_the_one_that_was_refused(signs_in, listed):
+    """The session still has the one that it started with."""
+    signs_in.level.write_text(f"{TOKEN}={NEW_SIGN_IN}\n")
+    _at(signs_in.level, 30)
+    assert _writer(listed) == ([
+        f"  State      Claude refused writer, {SINCE}, with the sign-in that it started with, which is another one",
+        "  Used by    writer", f"  Restart    writer runs with another value: {_restart('writer')}"], "another")
+    bot, = listed("--bot", "writer")["sign_ins"][0]["bots"]
+    assert bot == {"bot": "writer", "runs_with": "another", "stopping": False, "restart": _restart("writer")}
+    signs_in.stop("writer")
+    assert _writer(listed)[0][-1] == (
+        "  Stopping   writer runs with another value and is stopping: it gets this value when it next starts")
+
+
+def _not_about_this(saved: Path) -> str:
+    return (f"  State      Claude refused writer, {SINCE}, in a session that started before {saved} was last saved, so that may "
+            "not be about this sign-in")
+
+
+STOPPED = "  Stopped    writer is not running, and gets it when started"
+
+
+def test_a_bot_that_is_not_running_was_refused_the_sign_in_of_the_files_when_none_was_saved_since(signs_in, listed):
+    signs_in.down("writer")
+    assert _writer(listed) == ([*REFUSES, STOPPED], "current")
+    _at(signs_in.level, 30)
+    assert _writer(listed) == ([_not_about_this(signs_in.level), "  Used by    writer", STOPPED], "not_known")
+    signs_in.started("writer")  # a session that cannot be looked at is no better known
+    signs_in.unseen("writer")
+    assert _writer(listed) == ([_not_about_this(signs_in.level), "  Used by    writer",
+                                "  Not known  what writer runs with could not be seen"], "not_known")
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_a_line_of_the_bots_own_that_is_gone_had_the_refused_sign_in(signs_in, listed, running):
+    """The file that has the sign-in now is as it was."""
+    own = signs_in.paths.bot_runtime("writer") / ".env"
+    own.write_text(f"{TOKEN}=made-up-writers-own\n")
+    signs_in.started("writer")
+    own.write_text("")
+    _at(own, 30)
+    if running:
+        assert _writer(listed)[1] == "another" and "  Restart  " in _writer(listed)[0][-1]
+    else:
+        signs_in.down("writer")
+        assert _writer(listed) == ([_not_about_this(own), "  Used by    writer", STOPPED], "not_known")
+
+
+@pytest.mark.parametrize("first", ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"])
+def test_a_session_with_a_key_that_claude_takes_first_was_not_refused_its_token(signs_in, listed, first):
+    signs_in.started("writer", **{first: "made-up-key"})
+    lines, which = _writer(listed)
+    assert which == "another" and lines[-1] == f"  Restart    writer runs with another value: {_restart('writer')}"
+    # An empty one in a Claude settings file takes it away again, and then Claude did sign in with the token.
+    folder = signs_in.paths.bot_runtime("writer") / ".claude"
+    folder.mkdir()
+    (folder / "settings.json").write_text(json.dumps({"env": {first: ""}}))
+    assert _writer(listed) == (REFUSES, "current")
+
+
+def test_a_session_after_the_refused_one_does_not_say_what_was_refused(signs_in, listed):
+    """It was saved while the refused one ran, and Claude has not answered the new one yet."""
+    _at(signs_in.level, 3)
+    _at(signs_in.paths.bot_runtime("writer") / "data/.spawn", 9)
+    assert _writer(listed) == ([_not_about_this(signs_in.level), "  Used by    writer"], "not_known")
+
+
+def test_a_refused_session_whose_start_is_not_known_is_said_to_be_that(signs_in, listed):
+    data = signs_in.paths.bot_runtime("writer") / "data"
+    (data / ".signed-out").write_text(f"{int(AT.timestamp()) + 300}\n")  # as an older version kept it
+    _at(data / ".signed-out", 5)
+    _at(data / ".spawn", 9)
+    signs_in.down("writer")
+    assert _writer(listed) == ([f"  State      Claude refused writer, {SINCE}, and which sign-in that was is not known",
+                                "  Used by    writer", STOPPED], "not_known")
+
+
+def test_a_sign_in_of_a_claude_settings_file_goes_by_the_time_of_that_file(signs_in, listed):
+    """The session does not show it, and the files that a bot starts from say nothing of it."""
+    settings = signs_in.paths.bot_runtime("writer") / ".claude/settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"env": {TOKEN: NEW_SIGN_IN}}))
+    _at(settings, -9)
+    assert _writer(listed)[1] == "current"
+    _at(signs_in.level, 20)
+    _at(settings, 30)  # the newest is named
+    lines, which = _writer(listed)
+    assert (lines[0], which) == (_not_about_this(settings), "not_known")
+    assert lines[-1].startswith("  Not known  whether writer runs with it: Claude reads that file itself")
+
+
+def test_each_bot_that_claude_refused_has_its_own_time(signs_in, listed):
+    signs_in.started("tester")
+    _refuses(signs_in, "tester", since=7)
+    lead = signs_in.paths.bot_runtime("lead") / "data/.signed-out"
+    lead.write_text("made up\n")
+    assert _claude(listed)[1:4] == ["  State      Claude refused lead, and which sign-in that was is not known",
+                                    "             Claude refuses it for tester, since 2026-12-23 09:24 UTC",
+                                    f"             Claude refuses it for writer, {SINCE}"]
 
 
 @pytest.mark.parametrize("name, level, page, how", [
@@ -522,12 +898,12 @@ def test_claude_that_refuses_a_bot_is_said_with_since_when(crew, listed):  # noq
     ("ANTHROPIC_API_KEY", "root", True, "make a new one in the Claude Console and put it in the line for "),
 ])
 def test_a_sign_in_that_is_a_variable_wins_over_the_account(crew, listed, monkeypatch, name, level, page, how):  # noqa: F811
-    monkeypatch.setattr(key_listing, "_page_signs_in", lambda _paths: page)
+    _instead(monkeypatch, "claudlobby.key_listing._page_signs_in", lambda _paths: page)
     path = {"root": crew.root / ".env", "fleet": crew.level}[level]
     path.write_text(f"{name}=made-up-sign-in-7q9z\n")
     lines = _claude(listed)
     assert lines[0] == f"  From       {name}, from {'this installation' if level == 'root' else 'the team'}: {path}"
-    assert lines[3].startswith(f"  Sign in    {how}") and str(path) in lines[3] and "claude auth login" not in lines[3]
+    assert lines[-1].startswith(f"  Sign in    {how}") and str(path) in lines[-1] and "claude auth login" not in lines[-1]
     assert "7q9z" not in "".join(lines) + json.dumps(listed())
     assert listed()["sign_ins"][0]["key"] == name
 
@@ -541,17 +917,17 @@ def test_a_sign_in_that_a_line_may_set_unseen_is_not_known(crew, listed):  # noq
 
 def test_a_sign_in_in_fleet_yaml_has_to_be_applied(crew, listed):  # noqa: F811
     crew.fleet.bots["writer"].env["CLAUDE_CODE_OAUTH_TOKEN"] = "made-up-sign-in"
-    assert "and apply that with `claudlobby host update apply`" in _claude(listed, "--bot", "writer")[3]
+    assert "and apply that with `claudlobby host update apply`" in _claude(listed, "--bot", "writer")[-1]
 
 
 def test_the_setup_page_is_named_only_where_it_can_sign_in(crew, monkeypatch):  # noqa: F811
-    monkeypatch.setattr("claudlobby.plane.owner_setup._linux", lambda: True)
-    monkeypatch.setattr("claudlobby.plane.owner_source.start_state", lambda *_a: "started")
+    _instead(monkeypatch, "claudlobby.plane.owner_setup._linux", lambda: True)
+    _instead(monkeypatch, "claudlobby.plane.owner_source.start_state", lambda *_a: "started")
     assert key_listing._page_signs_in(crew.paths)
-    monkeypatch.setattr("claudlobby.plane.owner_source.start_state", lambda *_a: "other")
+    _instead(monkeypatch, "claudlobby.plane.owner_source.start_state", lambda *_a: "other")
     assert not key_listing._page_signs_in(crew.paths)
-    monkeypatch.setattr("claudlobby.plane.owner_source.start_state", lambda *_a: "started")
-    monkeypatch.setattr("claudlobby.plane.owner_setup._linux", lambda: False)
+    _instead(monkeypatch, "claudlobby.plane.owner_source.start_state", lambda *_a: "started")
+    _instead(monkeypatch, "claudlobby.plane.owner_setup._linux", lambda: False)
     assert not key_listing._page_signs_in(crew.paths)
 
 
@@ -606,6 +982,81 @@ def test_with_a_name_it_is_that_key_alone_and_its_problem_ends(two, keys, refuse
                    f"The problem with {KEY} (fleet) has ended. Its bots and the manager get a message.\n")
     assert _events(two, "key_problem_recovered")[0][1]["problem"] == f"{KEY}@fleet"
     assert {row["key"]: row["test"]["state"] for row in listed()["keys"]} == {KEY: "works", "RAILWAY_TOKEN": "never_tested"}
+
+
+def _meanwhile(monkeypatch, what) -> None:
+    """``what`` happens while the first test is out, which takes a minute."""
+    run, first = FleetPlan.run, []
+
+    def takes_long(plan):
+        found = run(plan)
+        if not first:
+            first.append(plan)
+            what()
+        return replace(found, seconds=found.seconds + 60)
+    monkeypatch.setattr(FleetPlan, "run", takes_long)
+
+
+@pytest.mark.parametrize("words", [(KEY,), ()])
+def test_a_key_that_is_saved_while_the_old_one_is_tested_has_its_own_answer(crew, keys, set_key, listed, monkeypatch, words):  # noqa: F811
+    crew.level.write_text(f"{KEY}=made-up-refused-key\n")
+    _meanwhile(monkeypatch, lambda: set_key(NEW_KEY, "yes", ""))
+    status, out = keys("test", *words)
+    assert status == 0 and "  Test       works\n" in out and _tested(listed) == {KEY: "works"}
+    assert _events(crew, "key_problem_opened") == []
+
+
+def test_the_old_key_tested_while_the_new_one_is_saved_does_not_answer_for_it(crew, keys, set_key, listed, monkeypatch):  # noqa: F811
+    crew.level.write_text(f"{KEY}=made-up-refused-key\n")
+    _meanwhile(monkeypatch, lambda: keys("test", KEY))
+    assert set_key(NEW_KEY, "yes", "")[0] == 0
+    assert _tested(listed) == {KEY: "works"}
+    assert [event for event, _data in _events(crew, "key_problem_opened", "key_problem_recovered")] == [
+        "key_problem_opened", "key_problem_recovered"]
+
+
+@pytest.mark.parametrize("value, said", [(NEW_KEY, f"writer has {KEY} from %s, which was not tested"),
+                                         ("", f"writer has no {KEY}: the line for it in %s is empty")])
+def test_a_bot_whose_value_was_not_tested_is_not_said_to_use_the_tested_one(crew, keys, value, said):  # noqa: F811
+    settings = crew.paths.bot_runtime("writer") / ".claude/settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"env": {KEY: value}}))
+    status, out = keys("test", KEY)
+    assert status == 0 and out == f"{KEY}\n  From       the team\n  Test       works\n  Used by    tester\n             {said % settings}\n"
+    crew.fleet.bots["tester"].account = "work"
+    crew.fleet.accounts = {"work": str(settings.parent)}
+    assert "  Used by    no bot\n             tester has " in keys("test")[1]
+
+
+def test_an_answer_that_some_bots_get_names_them(crew, keys, fake):  # noqa: F811
+    crew.needs = {"lead": [], **{name: [decl("TOKEN", "mcp/example"), decl("PROJECT", "mcp/example", secret=False)]
+                                 for name in ("tester", "writer")}}
+    crew.level.write_text("TOKEN=made-up-example-token\nPROJECT=demo\n")
+    (crew.paths.bot_runtime("writer") / ".env").write_text("PROJECT=other\n")
+    fake.on("GET", "/example/projects/demo", body={})
+    fake.on("GET", "/example/projects/other", 403, {"error": "no"})
+    out = keys("test", "TOKEN")[1]
+    assert "  Test       for writer: valid, but it may not do what the bots need" in out
+    assert "  Used by    tester and writer\n" in out
+
+
+@pytest.mark.parametrize("has, why", [(True, "SNOWFLAKE_PRIVATE_KEY is used in its place"),
+                                      (False, "neither it nor SNOWFLAKE_PRIVATE_KEY is set")])
+def test_a_key_that_another_one_stands_in_for_is_not_tested_and_that_is_said(crew, keys, fake, has, why):  # noqa: F811
+    path = "SNOWFLAKE_PRIVATE_KEY_PATH"
+    crew.needs = {"lead": [], "tester": [], "writer": [
+        decl(name, "mcp/snowflake") for name in ("SNOWFLAKE_PRIVATE_KEY", path, "SNOWFLAKE_ACCOUNT", "SNOWFLAKE_USER")]}
+    crew.level.write_text("SNOWFLAKE_PRIVATE_KEY=made-up-private-key\n" if has else "")
+    assert keys("test", path) == (0, f"{path}: not tested for writer, because {why}.\n")
+    if not has:  # the other one of the pair says itself that it is missing
+        status, out = keys("test", "SNOWFLAKE_PRIVATE_KEY")
+        assert status == 4 and "not tested for" not in out
+    # A bot that has the path itself is tested with it, and the other one is still told.
+    crew.needs["tester"] = [decl(path, "tool/report")]
+    (crew.paths.bot_runtime("tester") / ".env").write_text(f"{path}=/home/example/none.pem\n")
+    out = keys("test", path)[1]
+    assert out.startswith(f"{path}\n  From       tester itself\n") and out.endswith(f"\n\n{path}: not tested for writer, because {why}.\n")
+    assert fake.seen == []
 
 
 def _doctor(crew) -> tuple[str, str]:  # noqa: F811
@@ -698,7 +1149,7 @@ def test_a_message_that_did_not_arrive_is_told_without_the_lines_of_a_log(two, k
         print("for a job's log", file=sys.stderr)
         return f"{event}: manager failed, telegram unconfigured"
 
-    monkeypatch.setattr(key_problems, "_notify", notify)
+    _instead(monkeypatch, "claudlobby.key_problems._notify", notify)
     _status, out = keys("test")
     assert "A message about a key did not reach the manager.\n" in out and "job's log" not in out
 

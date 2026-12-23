@@ -307,16 +307,16 @@ def test_the_fix_names_the_level_the_key_is_kept_at(run, level, where):
 
 
 @pytest.mark.parametrize("level, at_fault, fix", [
-    ("env", None, "set LINEAR_API_KEY under env: of worker in fleet.yaml and"),
-    ("env", "LINEAR_TEAM", "correct LINEAR_TEAM under env: of worker in fleet.yaml and"),
+    ("env", None, "set LINEAR_API_KEY under env: of worker in fleet.yaml,"),
+    ("env", "LINEAR_TEAM", "correct LINEAR_TEAM under env: of worker in fleet.yaml,"),
     ("secret_files", None, "replace the file that secret_files: of worker, or of defaults:, in fleet.yaml names for "
                            "LINEAR_API_KEY, or correct LINEAR_API_KEY under secret_files: of worker, or of defaults:, in "
-                           "fleet.yaml and")])
+                           "fleet.yaml,")])
 def test_the_fix_of_a_key_in_fleet_yaml_is_made_there(run, level, at_fault, fix):
     run(check(row(level=level, result="rejected", at_fault=at_fault)), at())
     text = run.sent[0][1].split("To fix: ")[1]
-    assert text.startswith(f"{fix} apply that with `claudlobby host update apply`, then run `claudlobby --fleet f host "
-                           "credentials check`")
+    assert text.startswith(f"{fix} which a person applies with `claudlobby host update apply`, then run `claudlobby "
+                           "--fleet f host credentials check`")
     assert "connector keys set" not in text and ".env" not in text
 
 

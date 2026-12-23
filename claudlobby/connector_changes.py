@@ -40,7 +40,7 @@ from pathlib import Path
 import re
 import subprocess
 from time import monotonic
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import unquote
 
 from . import dotenv, env_tiers, key_problems, session_environment, stop_request
@@ -58,6 +58,8 @@ NEW, OLD, OWN, ANOTHER, NONE = "new", "old", "own", "another", "none"
 UNSEEN, STOPPED = "not_known", "not_running"
 #: Where a bot's own value comes from when it is neither its ``.env`` nor its part of fleet.yaml.
 SETTINGS = "settings"
+#: The places that win over the levels every bot of a fleet reads, where a line is the bot's own.
+OF_A_BOT = ("bot", *env_tiers.IN_FLEET_YAML, SETTINGS)
 #: The files of Claude's own that can give a connector a value. A connector has it from its start on, as its bot does.
 _CLAUDES = ("settings.json", "settings.local.json", "managed-settings.json", ".claude.json", ".config.json")
 #: A session that does not answer in this time was not seen. It is there for one that hangs.
@@ -519,7 +521,7 @@ class KeyChange:
 
         again = f"Once the Plane is back, `claudlobby --fleet {self.fleet} host credentials check` records it."
         try:
-            report = key_problems.report(self.context, self.check, notify=quiet_notify, deliver=deliver)
+            report = key_problems.report(self.context, self.check, notify=quiet_notify, deliver=deliver, saved=False)
         except Exception as exc:  # noqa: BLE001 - as above
             self.gaps.append(f"The test's answer was not recorded ({type(exc).__name__}). {again}")
             return
@@ -582,14 +584,14 @@ def _is_stopping(root: Path, bot_dir: Path) -> bool:
         return False  # its restart then says why it is refused
 
 
-def _sessions(root: Path) -> tuple[tuple, dict]:
-    """The applied teams of this installation, and each of their bots' sessions with the call that asks for the
-    process in it (``observe_sessions``). Both are empty when that cannot be read."""
+def _sessions(root: Path, fleet: str | None = None) -> tuple[tuple, dict]:
+    """The applied teams of this installation, or ``fleet`` alone, and each of their bots' sessions with the call that
+    asks for the process in it (``observe_sessions``). Both are empty when that cannot be read."""
     from .directory import published_directory
     from .directory_observations import observe_sessions
 
     try:
-        found = published_directory(root)
+        found = published_directory(root, fleet)
         return found.contexts, observe_sessions(found, monotonic() + _LOOK_S)
     except Exception:  # noqa: BLE001 - a session that cannot be seen is one that may run
         return (), {}
@@ -610,23 +612,52 @@ def _told(found: env_tiers.Resolution) -> str | None:
 def _own_line(context, bot: str, name: str, found) -> tuple[str, str, str | None] | None:
     """The line of its own that ``bot`` has for ``name``: which place it is in, that place in words, and its value,
     None when that cannot be told. ``found`` is what the bot resolves it to."""
-    line = None
-    if found is not None and found.tier == "bot":
-        line = "bot", str(found.path), _told(found)
-    elif found is not None and found.tier in env_tiers.IN_FLEET_YAML:
-        line = found.tier, f"the {env_tiers.place(found.tier, bot, context.paths.fleet_yaml)}", found.value
-    if (given := in_settings(context, bot, name)) is not None:
-        line = SETTINGS, str(given[0]), given[1]
-    return line
+    line = next(iter(lines_giving(context, bot, name, found)), None)
+    if line is None or line.level not in OF_A_BOT:
+        return None
+    if line.level == SETTINGS:
+        return SETTINGS, str(line.file), in_settings(context, bot, name)[1]
+    if line.level == "bot":
+        return "bot", str(line.file), _told(found)
+    return line.level, f"the {env_tiers.place(line.level, bot, line.file)}", found.value
+
+
+class Line(NamedTuple):
+    """A line that gives a bot a value for one name: where it is, and whether it is empty. Never the value."""
+
+    level: str
+    #: None for a line of a wider level that does not win.
+    file: Path | None
+    empty: bool
+    #: The bot, for a line that no other one can have.
+    owner: str = ""
+
+
+def lines_giving(context, bot: str, name: str, found) -> list[Line]:
+    """Every line that gives ``bot`` a value for ``name``, the one that wins first: a Claude settings file's, then
+    fleet.yaml's, then those of its levels. ``found`` is what the bot resolves the last two to."""
+    paths = context.paths
+    lines = [Line(SETTINGS, path, not given) for path, given in _in_settings(context, bot, name)]
+    if found is None:
+        return lines
+    own = {**dict.fromkeys(env_tiers.IN_FLEET_YAML, paths.fleet_yaml), "bot": paths.bot_runtime(bot) / ".env"}
+    for level, has_value in reversed(found.assignments or ((found.tier, bool(found.value)),)):
+        if level == "root" and lines and lines[-1].level == "fleet" and paths.fleet_config_dir == paths.root:
+            continue  # a fleet in the installation's own folder has one file for both
+        file = found.path if level == found.tier and found.path else own.get(level)
+        lines.append(Line(level, file, not has_value, bot if level in own else ""))
+    return lines
+
+
+def _in_settings(context, bot: str, name: str) -> list[tuple[Path, str]]:
+    """The Claude settings files that give ``bot`` a value for ``name``, the one that wins first, each with that."""
+    files = _settings_files(context.fleet.bots[bot], context.fleet, context.paths)
+    return [(path, str(given)) for path in reversed(files) if (given := _settings_env(path).get(name)) is not None]
 
 
 def in_settings(context, bot: str, name: str) -> tuple[Path, str] | None:
     """The Claude settings file that gives ``bot`` a value for ``name``, the one that wins, and that value."""
-    found = None
-    for path in _settings_files(context.fleet.bots[bot], context.fleet, context.paths):
-        if (given := _settings_env(path).get(name)) is not None:
-            found = path, str(given)
-    return found
+    return next(iter(_in_settings(context, bot, name)), None)
 
 
 def bots_using(plan, name: str, done: str, besides=()) -> list[str]:
@@ -710,11 +741,16 @@ def _unread(path: Path, name: str, stops: int, other: str) -> CommandFailure:
     the bot would run with the other level's value while every check reads this one. With no such
     value, the first reading stands and nothing is wrong.
     """
-    what = (f"line {stops} of {path} stops a bot's shell from reading the lines below it" if stops else
-            f"something in {path}, above the line for {name}, has no end, such as an if or a brace, and stops a bot's "
-            "shell from reading that line")
+    what, repair = stopped_shell(path, name, stops)
     return CommandFailure(
         "conflict", f"{what}, so the bots would run with the {other} level's {name}, not the one saved here; "
-                    "nothing was changed",
-        hint="put single quotes around the value on that line, or delete the line, then run the command again" if stops
-        else "end it, or delete it, then run the command again")
+                    "nothing was changed", hint=f"{repair}, then run the command again")
+
+
+def stopped_shell(path: Path, name: str, stops: int) -> tuple[str, str]:
+    """What ``_shell_stops_at`` found, in words, and what repairs it."""
+    if stops:
+        return (f"line {stops} of {path} stops a bot's shell from reading the lines below it",
+                "put single quotes around the value on that line, or delete the line")
+    return (f"something in {path}, above the line for {name}, has no end, such as an if or a brace, and stops a bot's "
+            "shell from reading that line", "end it, or delete it")
