@@ -1,0 +1,359 @@
+{
+  "door": "POST /api/owner/connected/setup/state, signin-begin, signin-status, signin-cancel",
+  "about": "Linking Claude again where a sign-in is already saved. Needs a link run with `link_claude: \"replace\"` first. The saved one stays until Claude has answered once with the new one. The computer here has no team, so `teams` is 0; yours usually has one.",
+  "command_line": "None from a browser. On the computer, Claude's own sign-in.",
+  "guesses": {},
+  "cases": {
+    "state-with-a-refused-sign-in": {
+      "about": "Claude refused a bot that uses the saved sign-in, and a person has said yes to replacing it: `signin` is there although one is saved.",
+      "world": "replacement",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "computer": "started",
+        "provider": {
+          "state": "signed_out",
+          "signed_out_since": "2027-01-15T07:00:00Z",
+          "link": "available",
+          "can_replace": true,
+          "signin": {
+            "generation": "00000000-0000-4000-8000-000000000001",
+            "phase": "approved",
+            "attempt_id": null,
+            "state": null,
+            "reason": null,
+            "code_sent": false,
+            "retryable": false,
+            "unconfirmed": false
+          }
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "none"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "begun": {
+      "about": "The same as a first sign-in, with a longer end: Claude is asked one question before anything is saved.",
+      "world": "replacement",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-begin",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000001",
+          "attempt_id": "00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "attempt_id": "00000000-0000-4000-8000-000000000002",
+        "generation": "00000000-0000-4000-8000-000000000001",
+        "state": "starting",
+        "reason": null
+      }
+    },
+    "waiting-for-the-code": {
+      "about": "Open `url` in a new tab. `expires_at` is already the last moment the computer takes a code.",
+      "world": "replacement",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-status",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000001",
+          "attempt_id": "00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "attempt_id": "00000000-0000-4000-8000-000000000002",
+        "generation": "00000000-0000-4000-8000-000000000001",
+        "state": "waiting",
+        "reason": null,
+        "url": "https://claude.com/cai/oauth/authorize?code=true&client_id=test&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Ainference&code_challenge=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&code_challenge_method=S256&state=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expires_at": 1800000520
+      }
+    },
+    "a-second-tab-while-the-first-goes-on": {
+      "about": "One try at a time. Read `setup/state` and go on with the `attempt_id` it names.",
+      "world": "replacement",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-begin",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000001",
+          "attempt_id": "00000000-0000-4000-8000-000000000003"
+        }
+      },
+      "status": 403,
+      "answer": {
+        "state": "denied"
+      }
+    },
+    "cancelled-halfway": {
+      "about": "No code was sent, so another try is allowed under the same yes.",
+      "world": "replacement",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-cancel",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000001",
+          "attempt_id": "00000000-0000-4000-8000-000000000002"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "attempt_id": "00000000-0000-4000-8000-000000000002",
+        "generation": "00000000-0000-4000-8000-000000000001",
+        "state": "cancelled",
+        "reason": "effect_uncertain",
+        "retryable": true
+      }
+    },
+    "state-once-cancelled": {
+      "about": "The same from the state read, for any tab. The saved sign-in hasn't changed.",
+      "world": "replacement",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "computer": "started",
+        "provider": {
+          "state": "signed_out",
+          "signed_out_since": "2027-01-15T07:00:00Z",
+          "link": "available",
+          "can_replace": true,
+          "signin": {
+            "generation": "00000000-0000-4000-8000-000000000001",
+            "phase": "ended",
+            "attempt_id": "00000000-0000-4000-8000-000000000002",
+            "state": "cancelled",
+            "reason": "effect_uncertain",
+            "code_sent": false,
+            "retryable": true,
+            "unconfirmed": false
+          }
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "none"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "the-second-tab-once-the-first-has-ended": {
+      "about": "Another tab goes on, with a new `attempt_id`.",
+      "world": "replacement",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-begin",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000001",
+          "attempt_id": "00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "attempt_id": "00000000-0000-4000-8000-000000000004",
+        "generation": "00000000-0000-4000-8000-000000000001",
+        "state": "starting",
+        "reason": null
+      }
+    },
+    "claude-refused-the-new-one": {
+      "about": "Claude turned the new sign-in down. It was not saved. Another try needs a new link run.",
+      "world": "replacement",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-status",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000001",
+          "attempt_id": "00000000-0000-4000-8000-000000000004"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "attempt_id": "00000000-0000-4000-8000-000000000004",
+        "generation": "00000000-0000-4000-8000-000000000001",
+        "state": "needs_attention",
+        "reason": "new_signin_refused"
+      }
+    },
+    "state-with-the-old-one-kept": {
+      "about": "The one saved before is still there, and still refused.",
+      "world": "replacement",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "computer": "started",
+        "provider": {
+          "state": "signed_out",
+          "signed_out_since": "2027-01-15T07:00:00Z",
+          "link": "available",
+          "can_replace": true,
+          "signin": {
+            "generation": "00000000-0000-4000-8000-000000000001",
+            "phase": "ended",
+            "attempt_id": "00000000-0000-4000-8000-000000000004",
+            "state": "needs_attention",
+            "reason": "new_signin_refused",
+            "code_sent": true,
+            "retryable": false,
+            "unconfirmed": false
+          }
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "none"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    },
+    "begun-after-another-yes": {
+      "about": "A new link run gives a new `generation`.",
+      "world": "replacement",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-begin",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000005",
+          "attempt_id": "00000000-0000-4000-8000-000000000006"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "attempt_id": "00000000-0000-4000-8000-000000000006",
+        "generation": "00000000-0000-4000-8000-000000000005",
+        "state": "starting",
+        "reason": null
+      }
+    },
+    "claude-did-not-answer": {
+      "about": "No answer either way: offline, busy, or an account at its limit. The new one was not saved.",
+      "world": "replacement",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-status",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000005",
+          "attempt_id": "00000000-0000-4000-8000-000000000006"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "attempt_id": "00000000-0000-4000-8000-000000000006",
+        "generation": "00000000-0000-4000-8000-000000000005",
+        "state": "needs_attention",
+        "reason": "new_signin_untested"
+      }
+    },
+    "begun-a-third-time": {
+      "about": "After one more link run.",
+      "world": "replacement",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-begin",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000007",
+          "attempt_id": "00000000-0000-4000-8000-000000000008"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "attempt_id": "00000000-0000-4000-8000-000000000008",
+        "generation": "00000000-0000-4000-8000-000000000007",
+        "state": "starting",
+        "reason": null
+      }
+    },
+    "connected": {
+      "about": "Claude answered with the new sign-in, and it is saved in place of the old one.",
+      "world": "replacement",
+      "request": {
+        "post": "/api/owner/connected/setup/signin-status",
+        "body": {
+          "generation": "00000000-0000-4000-8000-000000000007",
+          "attempt_id": "00000000-0000-4000-8000-000000000008"
+        }
+      },
+      "status": 200,
+      "answer": {
+        "attempt_id": "00000000-0000-4000-8000-000000000008",
+        "generation": "00000000-0000-4000-8000-000000000007",
+        "state": "connected",
+        "reason": null
+      }
+    },
+    "state-once-replaced": {
+      "about": "`linked`, and `signed_out_since` is gone. A bot that is running keeps the old one until it starts again.",
+      "world": "replacement",
+      "request": {
+        "post": "/api/owner/connected/setup/state",
+        "body": {}
+      },
+      "status": 200,
+      "answer": {
+        "version": 1,
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "computer": "started",
+        "provider": {
+          "state": "linked",
+          "link": "available",
+          "can_replace": true,
+          "signin": {
+            "generation": "00000000-0000-4000-8000-000000000007",
+            "phase": "ended",
+            "attempt_id": "00000000-0000-4000-8000-000000000008",
+            "state": "connected",
+            "reason": null,
+            "code_sent": true,
+            "retryable": false,
+            "unconfirmed": false
+          }
+        },
+        "team": {
+          "state": "none",
+          "start": {
+            "state": "none"
+          },
+          "requests_waiting": 0,
+          "projects_change": null
+        },
+        "teams": 0,
+        "bots": [],
+        "helper": {
+          "state": "later"
+        }
+      }
+    }
+  }
+}

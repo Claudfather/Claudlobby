@@ -30,16 +30,33 @@ challenge, never from an unverified token. After pure assertion verification,
 `stage(attestation, principal)` freezes the exact metadata, including assertion
 identity and expiry. A dataclass constructor is not authentication: this internal
 door must receive verified evidence, not browser-supplied JSON. No JWT is stored;
-the nonce is stored only as a digest. At most 32 pending challenges are retained.
+the nonce is stored only as a digest. At most 32 pending challenges are retained:
+when all are taken, a new one replaces the oldest, and one waiting for the local
+confirmation goes last.
 
-Confirmation accepts the code with hidden terminal input, displays the exact
-host, native principal, owner revision, issuer, stable application user UUID,
-workspace UUID, operational origin and UTC expiry, plus the retained previous
-binding state, revision and generation, then requires BIND-WORKSPACE.
+A page and the terminal name a request by eight digits. Both work them out from
+the request's digest, so nothing more is stored: the first 64 bits of SHA-256 over
+`claudlobby workspace link code v1`, a newline and the digest in lowercase hex,
+modulo 10^8, with leading zeros. `tests/fixtures/workspace_link_codes.json` holds
+examples, and the website keeps a copy. The digits choose a request and approve
+nothing, so they are typed in the open. A code that no waiting request has, that
+two have, or whose request has no verified statement or has run out, is refused.
+
+`confirm-workspace` takes three codes at most, and never shows one that is
+waiting. If a request runs out while its details are read, that was one of the
+three, and it asks for the code the page shows then. With a link already active it
+stops before it asks. Guided setup takes its own request's nonce through hidden
+input instead.
+
+Before the code it displays the exact host, native principal and owner revision.
+After it come the issuer, stable application user UUID, workspace UUID, operational
+origin and UTC expiry, plus the retained previous binding state, revision and
+generation. Then it requires BIND-WORKSPACE. Every such word counts only when typed
+after its question: what was typed or pasted ahead is dropped.
 It compares the complete immutable preview, including the previous binding
 snapshot, again under the existing authority write transaction. It checks the
-final write timestamp against the challenge/proposal validity interval without
-verifier leeway, then atomically consumes
+final write timestamp against the challenge/proposal validity interval, whose end
+has no leeway, then atomically consumes
 all outstanding workspace nonces and creates a fresh binding generation/revision.
 A competing confirmation, changed owner/binding, clock rollback, expiry, altered
 proposal or storage failure cannot partially approve or silently retarget it.
@@ -72,8 +89,9 @@ above. [Connected reads and revocation](owner-connected-read.md#canonical-reads-
 
 The foreground owner server accepts `--workspace-issuer` and
 `--workspace-origin` together as exact fixed HTTPS origins. Its bootstrap
-routes accept POST and OPTIONS at `/api/owner/workspace/challenge` and
-`/api/owner/workspace/stage`. Startup checks the optional schema and dependencies
+routes accept POST and OPTIONS at `/api/owner/workspace/challenge`,
+`/api/owner/workspace/stage` and `/api/owner/workspace/link`. Startup checks the
+optional schema and dependencies
 without initializing them or fetching keys. No ambient configuration is used.
 
 The operational caller omits host credentials; these routes reject Cookie and
@@ -97,6 +115,15 @@ and drains started local calls before completing the read app lifespan. Lost/den
 proposal: inspect locally rather than automatically replaying. Closing admission
 uses fresh native identity and exact challenge/proposal in one read transaction,
 including expiry/owner/binding/installation; it never confirms or renews.
+
+A page that shows a code asks at `/link` whether it was approved. It sends exactly
+its own `{subject,workspace_id}`, both canonical UUIDs, and gets
+`{version,state,issuer,host_uid}`: `linked` for exactly that account and workspace, the
+issuer it names and this page, under the current pairing; `other_link` when another link, or
+one from an earlier pairing, is in the way, without saying whose; or `not_linked`.
+It is a read. It opens no session and works before any link exists, which the
+connected routes do not. Workspace storage must be prepared, as for the other two:
+without it the answer is `unavailable`.
 
 One fixed issuer `/api/auth/jwks` is fetched without credentials, redirects or
 ambient proxies, with verified TLS, three-second inactivity and eight-second

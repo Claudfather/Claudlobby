@@ -23,7 +23,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 import pytest
 
-from claudlobby import application_messages, git_projects, message_operations, task_operations as tasks
+from claudlobby import application_messages, git_projects, message_operations, stop_request, task_operations as tasks
 from claudlobby import task_permissions as permissions
 from claudlobby.checkin_contract import DELTA_COUNTS
 from claudlobby.checkin_operations import validate_content
@@ -58,10 +58,11 @@ from tests.plane_setup import initialize_plane
 from tests.test_plane_delivery import _nbytes, _sha
 from tests.test_host_install import local_install_source  # noqa: F401
 from tests.test_plane_owner_connected_actions_http import active, cold, connected_actions, gateway, tmp_path  # noqa: F401
-from tests.test_plane_owner_setup import _signin_until, link_signin, setup_authority  # noqa: F401
+from tests.test_plane_owner_setup import _signin_ended, _signin_until, link_signin, setup_authority  # noqa: F401
 from tests.test_plane_owner_setup_http import full_package  # noqa: F401
 from tests.test_plane_owner_workspace_http import HOST, OWNER
 from tests.test_plane_workspace_assertion import profile  # noqa: F401
+from tests.test_replace_claude_signin import CODE, replacing  # noqa: F401
 from tests.test_setup_commands import team_setup  # noqa: F401
 from tests.test_task_operations import estate  # noqa: F401
 from tests.test_team_projects import running  # noqa: F401
@@ -246,7 +247,8 @@ class Team:
 
 
 #: The computer's live look at each bot's terminal. ``down`` is a bot that is not running; its stop record says which kind.
-PANES = [{"fleet": FLEET, "bot": "lead", "status": "up", "lines": "> ", "captured_ago_s": 1.0, "focused": False},
+PANES = [{"fleet": FLEET, "bot": "lead", "status": "up", "lines": "> ", "captured_ago_s": 1.0, "focused": False,
+          "no_turn": True},
          {"fleet": FLEET, "bot": "engineer", "status": "up", "lines": "Editing contact.html", "captured_ago_s": 1.0,
           "focused": False},
          {"fleet": FLEET, "bot": "reviewer", "status": "down", "lines": "", "captured_ago_s": 1.0, "focused": False}]
@@ -384,7 +386,31 @@ def reads(tmp_path, profile, monkeypatch, moment):  # noqa: F811
             folder = busy / "local" / FLEET / "runtime/bots" / bot
             (folder / "data").mkdir(parents=True)
             (folder / "bot.conf").write_text(f"BOT_SERVICE=com.example.sample.{bot}\n")
-        refused = busy / "local" / FLEET / "runtime/bots/engineer/data/.signed-out"
+        marks = busy / "local" / FLEET / "runtime/bots"
+        (marks / "engineer/data/.turn-open").touch()
+        ended = marks / "lead/data/.turn-ended"
+        ended.touch()
+        os.utime(ended, (NOW - 600, NOW - 600))
+        ask(read, "a-team-in-the-middle-of-a-step", "presence" + here)
+        label, asked = "com.example.sample.engineer", (NOW - 240) * 10**9
+        (busy / "state").mkdir(exist_ok=True)
+        # Its turn is over and a command it started runs on: a turn still open would come first.
+        (marks / "engineer/data/.turn-open").unlink()
+        over = marks / "engineer/data/.turn-ended"
+        over.touch()
+        os.utime(over, (NOW - 60, NOW - 60))
+        panes[:] = [{**pane, "lines": "> ", "no_turn": True} if pane["bot"] == "engineer" else pane for pane in PANES]
+        stop_request.ask(busy, label, request_id="1", fleet=FLEET, bot="engineer", mode="after_step",
+                         by="operator", now_ns=asked)
+        stop_request.looked(busy, label, request_id="1", waits_for="background_command", waits_on="npm",
+                            now_ns=(NOW - 20) * 10**9)
+        ask(read, "a-bot-that-is-stopping", "presence" + here)
+        stop_request.request_path(busy, label).write_text("{")
+        ask(read, "a-bot-whose-stop-cannot-be-read", "presence" + here)
+        stop_request.cancel(busy, label, by="operator")
+        over.unlink()
+        panes[:] = PANES
+        refused = marks / "engineer/data/.signed-out"
         refused.write_text(f"{NOW - 1200}\n")
         ask(read, "a-bot-signed-out-of-claude", "presence" + here)
         panes[:] = [{**pane, "status": "down", "lines": ""} for pane in PANES]  # last: every terminal is gone
@@ -665,8 +691,65 @@ def signin(link_signin, profile, monkeypatch):  # noqa: F811
         turns.once()
         ask("signin", "code-taken", "signin-status", args)
         until(args, "connected")
+        app.connected_setup.engine.signin._thread.join(30)  # its lease is closed just after the last word
         ask("signin", "connected", "signin-status", args)
         ask("signin", "state-once-connected", "state")
+    return samples
+
+
+@pytest.fixture
+def replacement(replacing, profile, monkeypatch):  # noqa: F811
+    """Linking again on a computer whose saved sign-in Claude refused, by a program that says what Claude said."""
+    link, samples, turns = replacing, Samples(), Turns()
+    team_run._linux(monkeypatch)
+    monkeypatch.setattr(provider_signin, "select", turns)
+    samples.say(link.access.root.resolve(), DATA)
+    os.utime(link.env, (100, 100))
+    # Beside the computer's folder: a bot inside it needs a team's own session, and this is the one for no team.
+    lead = link.access.root.parent / f"with-a-team/{FLEET}/runtime/bots/lead"
+    monkeypatch.setattr("claudlobby.plane.sampler.discover_bot_dirs", lambda root: [(FLEET, "lead", lead)])
+    monkeypatch.setenv("HOME", str(link.access.root.parent / "a-home"))
+    # An approval names the home it was given for.
+    link.scope = provider_signin.approved_scope(link.program, link.access.root, link.scope["account_directory"])
+    link.approval = link.engine.signin.link.write(link.scope, replaces=True)
+    (lead / "data").mkdir(parents=True)
+    (lead / "bot.conf").write_text("BOT_SERVICE=com.example.lead\n")
+    (lead / "data/.signed-out").write_text(f"{NOW - 3600}\n")
+    (lead / "data/.spawn").touch()
+    os.utime(lead / "data/.spawn", (200, 200))
+    with setup_session(samples, link.access, link.clock, profile, link.approval) as (ask, app), turns:
+        engine, approval = app.connected_setup.engine, link.approval
+
+        def begin(case):
+            args = {"generation": approval.generation, "attempt_id": str(uuid4())}
+            turns.hold()
+            ask("replacement", case, "signin-begin", args)
+            turns.free.set()
+            _signin_until(engine, approval, link.reader, args["attempt_id"], "waiting")
+            return args
+
+        def ends(args, case, said):
+            link.answer(said)
+            engine.signin_code(link.reader, approval.generation, args["attempt_id"], CODE)
+            _signin_ended(engine, approval, link.reader, args["attempt_id"])
+            engine.signin._thread.join(30)
+            ask("replacement", case, "signin-status", args)
+
+        ask("replacement", "state-with-a-refused-sign-in", "state")
+        first = begin("begun")
+        ask("replacement", "waiting-for-the-code", "signin-status", first)
+        ask("replacement", "a-second-tab-while-the-first-goes-on", "signin-begin", {**first, "attempt_id": str(uuid4())})
+        ask("replacement", "cancelled-halfway", "signin-cancel", first)
+        ask("replacement", "state-once-cancelled", "state")
+        second = begin("the-second-tab-once-the-first-has-ended")
+        ends(second, "claude-refused-the-new-one", '{"type":"result","is_error":true,"api_error_status":401}')
+        ask("replacement", "state-with-the-old-one-kept", "state")
+        approval = engine.signin.link.write(link.scope, replaces=True)
+        ends(begin("begun-after-another-yes"), "claude-did-not-answer",
+             '{"type":"result","is_error":true,"api_error_status":529}')
+        approval = engine.signin.link.write(link.scope, replaces=True)
+        ends(begin("begun-a-third-time"), "connected", '{"type":"result","is_error":false}')
+        ask("replacement", "state-once-replaced", "state")
     return samples
 
 
@@ -813,6 +896,15 @@ def link(tmp_path, monkeypatch):  # noqa: F811
     env.write_text("CLAUDE_CODE_OAUTH_TOKEN=synthetic\n")
     env.chmod(0o600)
     run("linked-already")
+
+    def again(case, **ending):
+        channel = link_run.Channel(computer.computer.codes, **ending)
+        ran(samples, "link", case, {"link_claude": "replace"}, lambda: channel, lambda: guide.run_computer(
+            SimpleNamespace(update_record=None, link_claude=True, replace_claude=True), computer.computer.paths(),
+            computer.computer.access, consent=StdioGuideConsent(channel), profile=computer.computer.profile).data)
+
+    again("said-no-to-a-replacement", decline={"link_provider"})
+    again("said-yes-to-a-replacement")
     return samples
 
 
@@ -942,7 +1034,7 @@ def updates(local_install_source, tmp_path):  # noqa: F811
     return samples
 
 
-WORLDS = ("reads", "actions", "setup", "projects", "signin", "team", "link", "project", "answers", "updates")
+WORLDS = ("reads", "actions", "setup", "projects", "signin", "replacement", "team", "link", "project", "answers", "updates")
 
 
 @pytest.mark.parametrize("world", WORLDS)

@@ -70,13 +70,31 @@ claudlobby --json bot restart WORKER
 claudlobby --json bot restart WORKER --fresh
 claudlobby --json bot stop WORKER
 claudlobby --json bot stop WORKER --reason "parked until the review lands"
+claudlobby --json bot stop WORKER --now
+claudlobby --json bot stop WORKER --now --reason "parked until the review lands"
+claudlobby --json bot stop WORKER --cancel
 ```
 
 `start` is idempotent when the selected bot's session is already ready; use
 `restart` for an intentional bounce: it waits for an idle prompt, continues the
 same conversation and ends with a fresh bridge/session readiness check.
-`stop` de-enrolls supervision and stops the session, so keepalive cannot revive
-it; a later `start` is explicit re-enrollment.
+`stop` lets the bot finish its step, then de-enrolls supervision and stops the
+session, so keepalive cannot revive it; a later `start` is explicit
+re-enrollment. A bot with nothing running stops in the same call. Read
+`data.state`: `stopped` is down, and `stopping` is **not down yet**.
+`data.waits_for` says what it waits for, and it stops within about a minute of
+that ending. There is no time limit. Do not repeat the command: `bot status
+WORKER` shows the wait. Until it is down, new messages to it are refused and
+nothing restarts it.
+
+`--now` stops the bot at once, even in the middle of a step, also while a plain
+stop is waiting. Use it when the bot must be down before your next command, and
+go on only when `data.state` is `stopped`: while another command or an update
+runs it is refused as a `conflict`, and the stop comes right after that.
+`--cancel` takes back a stop that is still waiting, and so does `start`. A stop
+that a person asked for is theirs: none of the three changes it, and `--now` is
+then refused as a `conflict` that says so. Type both flags after the bot's name,
+as above: the manager's permissions do not cover them in front of the name.
 
 `stop` also records the stop, with an optional `--reason`, so fleet-pulse raises
 no alert for the bot and shows it as stopped; `start` removes that record.
@@ -114,7 +132,9 @@ state as they are. To take a bot out of service, use `bot stop` with a
 
 The manager can operate its workers serially with one standalone call:
 `claudlobby --json fleet start --workers`,
-`claudlobby --json fleet stop --workers`, or
+`claudlobby --json fleet stop --workers` (or
+`claudlobby --json fleet stop --workers --now`, with `--now` last; a plain
+fleet stop also stops every bot at once), or
 `claudlobby --json fleet restart --workers`. A generated manager must keep
 `--workers` so the sweep cannot stop its own caller midway; whole-fleet sweeps
 belong to an operator outside the fleet. A partial sweep reports completed bots

@@ -1,3 +1,11 @@
+---
+title: "Plane cutover (F18) — design walk"
+type: plan
+status: completed
+created: 2026-09-02
+updated: 2026-12-22
+---
+
 # Plane cutover (F18) — design walk
 
 > **Status, audited 2026-12-22: ✅ COMPLETE.** Ruled, built and closed ([#1444](https://github.com/Claudfather/Claudlobby/issues/1444), [#1467](https://github.com/Claudfather/Claudlobby/issues/1467)). No chunk is still in flight.

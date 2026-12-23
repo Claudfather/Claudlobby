@@ -19,6 +19,7 @@ import pytest
 from claudlobby import composer, config, config_staging, context, env_tiers, releases
 from claudlobby.config_plan import ConfigInputChanged, ConfigPlanBuilder, PlanError, read_rendered
 from claudlobby.active_config import _fingerprint, snapshot_from_plan
+from claudlobby.config_evidence import _compare_staged_policy
 from claudlobby.installation import Installation
 from claudlobby.config_units import _compare_staged_git_units, current_git_declarations, staged_git_declarations
 from claudlobby.paths import Paths
@@ -373,6 +374,85 @@ def test_staged_fleet_job_declared_dormant_is_not_enrollment_authority(staging_c
         jobs = [item for _declaration, item in _units(staging_case, plan, platform)
                 if "weekly-worker-restart" in item["source"]]
         assert jobs and all(item["enroll"] is False for item in jobs)
+
+
+@pytest.mark.parametrize("edit,instructions,settings", [
+    ("none", "same", "same"),
+    ("body", "changed", "same"),
+    ("permissions", "same", "changed"),
+    ("default", "same", "changed"),
+    ("owner", "unknown", "unknown"),
+])
+def test_staged_policy_compares_actual_rendered_files(staging_case, monkeypatch, edit, instructions, settings):
+    case = staging_case
+    manifest = case.paths.fleet_yaml
+    manifest.write_text(manifest.read_text()
+                        .replace("primary-manager:\n", "primary-manager:\n      guardrails: [stage-limit]\n")
+                        .replace("primary-worker:\n", "primary-worker:\n      auto_compact_window: 700000\n"))
+    rule = _write(case.root / "library/guardrails/stage-limit.md",
+                  "---\ntitle: Stage limit\ndescription: Limit edits.\npermissions:\n  deny: [Edit]\n"
+                  "---\n# Stage limit\nReview changes.\n")
+    installation = case.package.installation
+    first = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    current = snapshot_from_plan(first, installation, first.revision)
+    shutil.rmtree(first.directory)
+
+    if edit == "body":
+        rule.write_text(rule.read_text().replace("Review changes.", "Review every change."))
+    elif edit == "permissions":
+        rule.write_text(rule.read_text().replace("[Edit]", "[NotebookEdit]"))
+    elif edit == "default":
+        monkeypatch.setattr(config, "DEFAULT_AUTO_COMPACT_WINDOW", 600000)
+    elif edit == "owner":
+        manifest.write_text(manifest.read_text().replace("name: primary", "name: secondary"))
+    paths = replace(case.paths, package=replace(case.package, source_revision="b" * 40))
+    plan = config_staging.render_git_configuration([paths], revision=paths.package.source_revision)
+    worker = paths.bot_runtime("primary-worker") / ".claude/settings.local.json"
+    if edit != "owner":
+        assert current["fleets"]["primary"]["fleet"] == manifest.read_text()
+        assert _changes(plan)[worker].after == _changes(first)[worker].after
+    if edit == "default":
+        manager = paths.bot_runtime("primary-manager") / ".claude/settings.local.json"
+        assert json.loads(plan.content(_changes(plan)[manager]))["autoCompactWindow"] == 600000
+        assert json.loads(plan.content(_changes(plan)[worker]))["autoCompactWindow"] == 700000
+
+    # The frozen generations remain comparable after the authoring overlay disappears.
+    rule.unlink()
+    result = _compare_staged_policy(current, plan, installation=installation,
+                                    current_fingerprint=current["fingerprint"], render_fingerprint=plan.fingerprint)
+    assert result == {"instructions": instructions, "settings": settings}
+
+
+def test_staged_policy_requires_complete_pinned_files(staging_case):
+    case = staging_case
+    installation = case.package.installation
+    plan = config_staging.render_git_configuration([case.paths], revision=case.package.source_revision)
+    current = snapshot_from_plan(plan, installation, plan.revision)
+    unknown = {"instructions": "unknown", "settings": "unknown"}
+
+    def compare(snapshot, current_pin=current["fingerprint"], render_pin=plan.fingerprint):
+        return _compare_staged_policy(snapshot, plan, installation=installation,
+                                      current_fingerprint=current_pin, render_fingerprint=render_pin)
+
+    assert compare(current, current_pin="0" * 64) == compare(current, render_pin="0" * 64) == unknown
+    target = case.paths.bot_runtime("primary-worker") / "CLAUDE.md"
+    outputs = current["owned_outputs"]
+    row = next(item for item in outputs if item["target"] == str(target))
+    rest = [item for item in outputs if item != row]
+    for rows in (rest, rest + [dict(row, state={"kind": "absent"})],
+                 outputs + [dict(row, target=f"{target.parent}/./CLAUDE.md")]):
+        bad = dict(current, owned_outputs=rows)
+        bad["fingerprint"] = _fingerprint(bad)
+        assert compare(bad, bad["fingerprint"]) == unknown
+    row["state"]["mode"] ^= 0o100
+    assert compare(current) == unknown
+    current["fingerprint"] = _fingerprint(current)
+    assert compare(current, current["fingerprint"]) == {"instructions": "changed", "settings": "same"}
+    blob = plan.directory / "files" / row["state"]["sha256"]
+    blob.write_bytes(b"private-sentinel")
+    assert compare(current, current["fingerprint"]) == unknown
+    blob.unlink()
+    assert compare(current, current["fingerprint"]) == unknown
 
 
 @pytest.fixture
@@ -1296,7 +1376,11 @@ def test_an_empty_plan_renders_the_computers_host_resources_only(staging_case):
     assert plan.content(_changes(plan)[host / "bot-handles"]) == b""
     units = _units(case, plan, "Linux")
     assert units and {declaration.scope for declaration, _ in units} == {"host"}
-    assert snapshot_from_plan(plan, case.package.installation, plan.revision)["fleets"] == {}
+    current = snapshot_from_plan(plan, case.package.installation, plan.revision)
+    assert current["fleets"] == {}
+    result = _compare_staged_policy(current, plan, installation=case.package.installation,
+                                    current_fingerprint=current["fingerprint"], render_fingerprint=plan.fingerprint)
+    assert result == {"instructions": "unknown", "settings": "unknown"}
 
 
 @pytest.mark.parametrize("where", ["root", "local"])
@@ -1391,6 +1475,24 @@ def test_short_mission_renders_among_literal_probe_characters(staging_case, miss
            "Next: X ~ ^ {% if fleet.mission and fleet.mission|length < 25 %}{{ fleet.mission|capitalize }}{% endif %}")
     _publish_mission_snapshot(case)
     assert preview_mission(case.package, "primary", mission, target="team")["instruction_restart"]
+
+
+@pytest.mark.parametrize("extra,target,said", [
+    ("fleet:\n  mission: Old words\n  mission_file: charter.md\n", "team", "mission file"),
+    ("  defaults:\n    mission: Old words\n", "bot:primary-worker", "defaults"),
+])
+def test_going_back_to_no_mission_is_refused_where_the_team_needs_one(staging_case, monkeypatch, extra, target, said):
+    from claudlobby import mission_texts
+    from claudlobby.mission_edit import MissionError, preview_mission
+
+    case = staging_case
+    _write(case.paths.fleet_config_dir / "charter.md", "# Charter\n")
+    path = case.paths.fleet_yaml
+    path.write_text(path.read_text().replace(extra.splitlines(True)[0], extra, 1))
+    _publish_mission_snapshot(case)
+    monkeypatch.setattr(mission_texts, "texts", lambda *_: [{"id": "none", "mission": ""}])
+    with pytest.raises(MissionError, match=said):
+        preview_mission(case.package, "primary", earlier="none", target=target)
 
 
 @pytest.mark.parametrize("literal", ["Shared words. ", "", None])

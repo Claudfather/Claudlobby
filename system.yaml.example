@@ -271,7 +271,7 @@ host:
       enroll: false
       unit: service
       script: "$CLAUDLOBBY_CLI"
-      origin: null
+      origin: null            # null: this computer's own name on Tailscale
       tailscale: null
       tailscale_socket: null
       socket: null

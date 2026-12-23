@@ -80,7 +80,7 @@ _PUBLIC.update({("host", "owner", action): f"host.owner.{action}"
 _PUBLIC.update({("plane", action): f"plane.{action}" for action in
                 ("doctor", "emit", "emit-batch", "expire", "status", "spool", "prune", "registry")})
 _PUBLIC.update({("config", "mission", action): f"config.mission.{action}"
-                for action in ("read", "preview", "recompose", "status")})
+                for action in ("read", "history", "preview", "recompose", "status")})
 _invocation = ContextVar("public_cli_invocation", default=(None, False))
 
 

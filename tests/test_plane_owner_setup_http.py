@@ -184,7 +184,7 @@ def test_ready_never_labels_unadmitted_source_setup_only(setup_http,monkeypatch,
         calls=[]
         def setup_source():
             calls.append(True)
-            if len(calls)<=3:return app.access.current_grant().host_uid
+            if len(calls)<=2:return app.access.current_grant().host_uid
             raise exception
         monkeypatch.setattr(app.connected_reads,'_setup_source',setup_source)
         response=client.get('/api/owner/connected/status',headers=headers(s['token']))
@@ -367,7 +367,8 @@ def test_state_linked_only_for_a_saved_sign_in_line_with_a_value(setup_http,monk
     with TestClient(app,base_url=HOST) as client:
         answer=post(client,'state',session(client,setup_http)['token'])
     assert answer.status_code==200,(case,answer.text)
-    assert _today_provider(answer)=={"state":"linked" if linked else "not_linked"},case
+    cannot_tell=case in ('a malformed earlier line','a mode other than 0600','a file over 64 KiB')
+    assert _today_provider(answer)=={"state":"linked" if linked else "unknown" if cannot_tell else "not_linked"},case
     assert answer.json()['helper']=={"state":"later" if linked else "asleep"},case
     assert 'sk-ant' not in answer.text and (text is None or env.read_bytes()==before)
     # The sign-in check itself is unchanged: any saved line, even an empty one, still refuses a new attempt.
@@ -471,11 +472,11 @@ def _today(answer):
                    b',"requests_waiting":'+_wire(body['team']['requests_waiting']),b',"projects_change":null'):
         assert content.count(marker)==1
         content=content.replace(marker,b'')
-    return content
+    return content.replace(b',"can_replace":true',b'')  # there only while a saved sign-in can be replaced
 
 
 def _today_provider(answer):
-    return {key:value for key,value in answer.json()['provider'].items() if key!='link'}
+    return {key:value for key,value in answer.json()['provider'].items() if key not in ('link','can_replace')}
 
 
 @pytest.mark.parametrize('computer,marker',[('fresh','not_here'),('starting','not_here'),('started','available'),

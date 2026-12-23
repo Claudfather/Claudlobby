@@ -61,6 +61,8 @@ In the setup cases that can't be read, the test damages the computer's real file
 | A message nobody can account for | `unknown` and `no-answer-after-it-started` in `actions/message` |
 | A failed task | `failed` in `reads/task`; the "Publish the site" card in `reads/tasks` |
 | A bot Claude has signed out | `a-bot-signed-out-of-claude` in `reads/presence` |
+| A bot that finishes its step and then stops | `a-bot-that-is-stopping` in `reads/presence` |
+| A bot whose waiting stop can't be read | `a-bot-whose-stop-cannot-be-read` in `reads/presence` |
 | A bot or a team stopped on purpose | `a-team-stopped-on-purpose` in `reads/presence` |
 | A bot or a team that isn't running and wasn't stopped | the reviewer in `a-team-at-work`, and `a-team-that-crashed`, in `reads/presence`; `a-team-that-stopped` in `setup/state` |
 | A waiting question | `question` in `reads/task`; "List the shop's opening hours" in `reads/tasks` |
@@ -208,8 +210,16 @@ four belong to the older guided setup, and new screens start a team with a team 
 
 **Signing in:** make an `attempt_id` for each try. `signin-begin` with the same one only looks at that try. While
 `retryable` is true, a new one starts another. When `state` is `waiting`, `url` is the page to open and
-`expires_at` is the last moment a code is taken; the 20 seconds the computer needs are already off it. The code is
+`expires_at` is the last moment a code is taken; the time the computer needs is already off it (20 seconds, and 60 more when a new sign-in replaces a saved one, to try it first). The code is
 everything Claude shows: a part, `#`, and then the `state` that is in `url`.
+
+**Signing in again:** offer it only while `state` has `provider.can_replace: true`; it is left out while a
+replacement would be refused for what is saved, for a sign-in under way or for an update, and on a computer too old to know it. The computer's guide takes `link_claude: "replace"` for a new sign-in in place of the saved one;
+`true` is refused then: `already_linked`, or `credential_present` when the saved line is empty. The card says `replaces: true` only when something is replaced. The saved one
+stays until Claude has answered once with the new one, so after every other ending it is still there, except perhaps after `interrupted`: read `state`. Once the approval's
+code was sent, another try needs another yes. In a second tab `signin-begin` is a 403 while the first tab's try goes on:
+read `state`, and follow the try it names. `setup/replacement` has all of it. A bot keeps the sign-in it started with; the
+computer restarts by itself, when it is idle, each bot Claude refused.
 
 **How they say no:** 403 `denied` for everything from a missing session to a misspelled field, 404 for an
 operation that doesn't exist, 405 for anything but a POST, 503 `unavailable` when the computer can't say. No
@@ -226,7 +236,11 @@ and sends the goal, if there is one, by itself. `running` only says that this is
 what became of the goal, `team.start.live` whether any bot is up, and the message `context` whether a person can
 write. `goal_unsent`, or `unfinished` when there was no goal, means that the bots were started and nobody is
 finishing the start. Offer one more team run then, **with no `goal`**: its card sends the goal the computer kept, and
-a goal in that run is refused as `team_exists`. Only `failed` is an ending, and no run from the website goes on from
+a goal in that run is refused as `team_exists`. That works after later updates too. `goal_unsendable` means that
+the goal still waits: offer the run again when no update is running. When it keeps coming back, the last update ended
+unhealthy, the computer's owner or its link changed since the start, or the team moved to another team file; after
+those three the goal can only be written as a message. After a start with no goal is finished late, invite the person to write first: the
+lead may no longer open the conversation. Only `failed` is an ending, and no run from the website goes on from
 it: `host update continue` on the computer can. `planning` and `planned` come before the yes.
 `team.projects_change.state` goes from `changing` to `done`, `failed` or `refused`. An approval in `requests` holds
 no reason, scope or review: those are only on the card of an answer run.
@@ -238,7 +252,7 @@ connection. These are the six in the website's `lib/workspace-runs.ts`. It runs 
 
 | Run | Carries | Does | A tab may press |
 | --- | --- | --- | --- |
-| `link` | nothing | Asks to install Claude if it is missing, then to link it. `setup/signin-*` does the rest. | every 30 seconds, 3 in 10 minutes, shared with `update` and `team` |
+| `link` | nothing; the website's page doesn't send `replace` yet | Asks to install Claude if it is missing, then to link it. `setup/signin-*` does the rest. | every 30 seconds, 3 in 10 minutes, shared with `update` and `team` |
 | `team` | `goal` (1 to 2,000 characters), or nothing | Starts the first team. With nothing, it also finishes a start the computer did not finish. The website checks the goal's length, and that it is well-formed text with no NUL; the computer refuses more than one paragraph as `goal_format`. | the same three |
 | `update` | nothing | Updates the computer, or goes on with an update that stopped. | the same three |
 | `check` | nothing | Reads how an update stands. Only the page starts it. | every 20 seconds, 10 in 10 minutes |
@@ -248,7 +262,7 @@ connection. These are the six in the website's `lib/workspace-runs.ts`. It runs 
 - **Asking and hearing back.** A run is asked for with the fields above and ends in one of the endings below. `what-the-page-is-asked-and-says`, in the file of each run a person can press, has them all with every reason, as the two messages the website's page trades today with the view inside it. `the-page-stops-the-run` in `runs/check` has what can stop a run before its question.
 - **Endings:** `approved`, `declined`, `timed_out`, `refused` (the only one with a `reason`) and `stopped`. `approved` means the person said yes and the computer took it, not that the work is done. For an `answer` it means the answer is recorded, and a "not yet" ends as `approved` too: keep the `decision` that was asked for. Asking for an `update` starts nothing: `stopped` means the page brought its own Update offer into view.
 - **Cards** come from the computer and say what the yes is for. Show all of it, and take the yes from a real click. A card lapses after 5 minutes, or sooner when what it asks about does. A plan's own `expires_at`, inside the card, is 10 minutes away.
-- **On the wire,** the website's page starts the computer's guide with one of `link_claude: true`, `start_team` (`{"goal": …}` or `{}`), `answer` or `project`. Each card arrives as a `proposal`, and the `decide` that answers it must repeat its `proposal_id` and `digest`. A refusal arrives as an `error` with a `code`. `every-frame-of-a-yes` in `runs/answer` is one exchange from start to end; the other examples show only what the cards say and what the run came to.
+- **On the wire,** the website's page starts the computer's guide with one of `link_claude: true`, `link_claude: "replace"`, `start_team` (`{"goal": …}` or `{}`), `answer` or `project`. Each card arrives as a `proposal`, and the `decide` that answers it must repeat its `proposal_id` and `digest`. A refusal arrives as an `error` with a `code`. `every-frame-of-a-yes` in `runs/answer` is one exchange from start to end; the other examples show only what the cards say and what the run came to.
 - **Time:** a press is good for 30 seconds. The page then gives 60 seconds to connect, 6 minutes to each step and to the first card, 11 minutes to Claude's install and 22 to an update.
 - **Not on Linux,** the page stops with `failed` before any of the six. The computer's own guide says `not_here`.
 - **Tried again by itself:** only a press the page sent straight to the guide, once, when the computer refuses before its card because the page has to look at it first.
@@ -265,7 +279,7 @@ or are one look at something that moves. Every example file lists its own under 
 | --- | --- |
 | `presence`, and the counts made from it | The last heartbeat, a look at the terminal, what Claude answered the bot last and, for a bot that isn't running, the computer's record of a stop. |
 | `team.start.live` | A look at the terminals: `up` when one of the team's is. `team.start.state: running` only means the start finished. |
-| `provider.state: linked` | A sign-in line is saved. Nobody checked that Claude still takes it. |
+| `provider.state` | `linked`: a sign-in line is saved, and the computer knows of no bot that started with it and was refused. Claude may still turn it down at the next message, and a team folder nobody can open hides every refusal here. `signed_out`: a bot that started with it was refused, and no other bot's running session has used a tool on it since; a stopped bot counts too. `signed_out_since` says when. It reads `linked` again once a new one is saved, or while another bot's running session has used a tool on this one since; it can read `signed_out` again after that bot restarts, until its next tool call. Here `signed_out_since` is left out in every other state; in `presence` it is null. |
 | `attention`, `attention_reason`, `stale_tier`, `overdue` | Rules over times. Only `escalated` and `permission_pending` wait for the person. |
 | `default` team | The one with the newest message, or the first by name. Nobody chose it. |
 | `delivery` | Sent and received words compared. `unconfirmed` is missing proof. |
@@ -282,6 +296,16 @@ or are one look at something that moves. Every example file lists its own under 
 sign-in has ended is `idle` until then. It ends by itself after the bot's next turn that works. An account that reached
 its limit is not signed out: it is never `signed_out`.
 
+**In the middle of a step.** `step` in `presence` is `running`, `none` or `cant_tell`, from the bot's own marks and a look
+at its screen a few seconds old, so it can differ from `presence`, which follows a heartbeat that can be minutes old.
+`running` means its marks say a step is open. `none` takes both: the last step is marked ended, and a screen seen after
+that shows an empty box and no step running. A bot stopped on purpose is `none` too. Everything else is `cant_tell`: also
+a bot that is `down`, whose look may only have failed, and one with typed text or a menu on its screen. Count the
+`cant_tell` bots apart, and say "nobody is in the middle of a step" only when every bot is `none`. A command or a helper
+the bot left running in the background doesn't count here. If somebody pressed Escape in the bot's own window, it reads
+`running` until its next step ends. A bot interrupted by command reads `cant_tell` until its next step ends. One that shows
+a suggested prompt in its box reads `cant_tell` too. A computer that doesn't send the field can't tell.
+
 **Stopped or crashed.** `stopped_since` is the time in UTC and `stopped_by` is the computer's own name for whoever
 asked, such as `operator` or `bot:web-app/lead`: never show it as a person's name. Both are null unless `presence` is
 `stopped`. A bot whose stop is only half done, or that was started again since, is `down` when it isn't running. When the
@@ -289,6 +313,20 @@ record of the stop can't be read, or the computer can't tell whether the stop fi
 is `down`. Each bot is in one of the `counts`, so they add up to the number of bots, and `down` leaves the stopped ones
 out. A team is stopped when every one of its bots is `stopped`. The reason somebody typed for a stop is left out on
 purpose: it is private text, and `bot status` on the computer shows it.
+
+**Stopping.** `bot stop` lets a bot finish its step first, and `bot stop --now` does not. While a stop waits, `presence`
+stays what it is, `stopping` is `waiting`, and five fields say more: `stopping_since` and `stopping_by` (named as in
+`stopped_by`), `stopping_waits_for`, `stopping_waits_on` (the program's name when that is a command left running, and
+null when it isn't known) and `stopping_looked_at`, the last try. All six are null for every other bot. It waits as long
+as it takes: show how long it has waited, with "Stop now" and "Keep running" (`bot stop --cancel`) beside it. The
+computer tries again every minute, so when `stopping_looked_at` (or `stopping_since` while that is null) is more than
+ten minutes old, say that nothing on the computer is finishing the stop. "Keep running" can come too late: then the
+answer's `outcome` is `begun`, and only `bot start` brings the bot back. New messages to a stopping bot are refused.
+When `stopping` is `unreadable`, a stop is on record that can't be read: nothing carries it out, the other five are
+null, and messages are refused all the same, so say so and offer "Keep running" and "Stop now", which both clear it. A
+step somebody cancelled by hand in the bot's own window counts as a step until the bot's next one ends, so offer "Stop
+now" from the start. While an update replaces Claudlobby itself every command is refused, a stop too: nothing is
+recorded, so offer the button again.
 
 Three records are easy to misread. `expected_by` is the due time on record, and nothing says whether somebody
 set it or the lead's setting filled it in at hand-out (24 hours unless changed); null is no due time.
@@ -314,18 +352,21 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | a message's `recheck.state` | *`sent`*, *`not_sent`*, *`unknown`*; most messages have no `recheck` |
 | a message's `report.state` | `captured`; *`withheld`*, *`truncated`*, *`legacy`*, *`invalid`*, *`unsupported`*: its words can't be shown, or only in part |
 | `presence`'s `live` | `up`, `down`, *`sampling`* |
+| `presence`'s `step` | `running`, `none`, `cant_tell` |
 | a check-in's `action` | `ask`, `nothing`, *`dispatch`* |
 | `live_poll` in `overview` | `ok`, *`degraded`*, *`unavailable`* |
 | `checkins_state` in `channel` | `ok`, *`unavailable`*: the check-ins can't all be read |
 | a change's `kind` in `equipment` | `updated`, *`deleted`*, *`recreated`* |
 | a report's `status` | `progress`, `blocked`, `completed`, `failed` |
 | `teams`, `team.requests_waiting` in `setup/state` | a number, or null: can't tell |
-| `computer`, `helper.state` in `setup/state` | `not_started`, `started`; `asleep` (Claude is not linked), `later` (it is) |
+| `computer`, `helper.state` in `setup/state` | `not_started`, `started`; `asleep` (Claude is not linked, or the computer can't tell: read `provider.state`), `later` (one is saved) |
 | `presence` | `working`, `idle`, `signed_out` (Claude refused its sign-in: a person has to sign in again), `stopped` (on purpose: normal), `down` (not running, and nobody stopped it: a problem), `unknown`, *`stale`*, *`sampling`* (not looked at yet) |
-| `provider.state`, `provider.link` | `linked`, `not_linked`; `available`, `not_here` |
+| `provider.state`, `provider.link` | `linked`, `not_linked`, `signed_out` (a sign-in is saved and Claude refused it: offer a new one), *`unknown`* (the settings file is there and can't be read: say you can't tell); `available`, `not_here` |
 | `provider.signin.phase` | `approved` (no try yet, and `state` is null), `waiting`, `ended`; there is no `signin` without a link approval |
 | a sign-in's `state` | `starting`, `waiting`, `connected`, `cancelled`, *`needs_attention`*, *`unknown`* |
-| a sign-in's `reason` | null, `effect_uncertain`, *`timeout`*, *`interrupted`*, *`service_stopped`*, *`provider_failed`*, *`child_quiet_unproven`*, *`credential_already_present`*, *`storage_uncertain`*, and more for a computer that isn't as it should be: word those by `state` |
+| `stopping` | null, `waiting`, `unreadable` |
+| `stopping_waits_for` | null, *`step`*, *`queued_message`*, *`background_command`*, *`compaction`*, *`unsent_message`* (a message sits in its box), *`unreadable_screen`*, *`other_command`* and *`update`* (it comes after them), *`failed_try`* (the last try to stop it did not work). Null while a stop waits means nobody has looked yet, or that it is being stopped now. |
+| a sign-in's `reason` | null, `effect_uncertain`, *`timeout`*, *`interrupted`*, *`service_stopped`*, *`provider_failed`*, *`child_quiet_unproven`*, *`credential_already_present`*, *`environment_link`* (`.env` is a link, or one file under two names: make it a file of its own), *`environment_changed`* (it changed while the sign-in was being saved, and nothing was saved), *`environment_busy`* (another program on the computer held it until the sign-in's time was up, and nothing was saved), *`environment_format`* (it holds a line that can't be read), *`new_signin_refused`* (Claude turned the new sign-in down, and the old one stays), *`new_signin_untested`* (no answer from Claude, and the old one stays), and more for a computer that isn't as it should be: word those by `state` |
 | `team.state` in `setup/state` | `none`, `launch_unfinished` (a team is being set up, or that stopped before its end or can't be read), *`approved`* (the older guided setup only). A project change doesn't alter it. |
 | `team.state` in `setup/team` | `not_started`; `team` is null once a team is being started, or an older guided setup has a plan |
 | `team.start.state` | `none`, `planning`, `planned`, `launching`, `goal_unsent`, `unfinished`, `running`, `failed`, `unknown` (it can't be read) |

@@ -16,7 +16,7 @@ import time
 
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
                          _initialization_scope, _check_initialization_intent, _pending, _plain,
-                         unconsented_candidate)
+                         unconsented_candidate, unfinalized_addition)
 from .installation import read_installation
 
 
@@ -32,7 +32,8 @@ def _retire_completed_render(store):
 def _retire_unconsented_render(store):
     """Retire a candidate render nothing consented to, so continuing renders it afresh.
 
-    Only for `unconsented_candidate`: never once finalized, bound or dispatched.
+    Only for `unconsented_candidate`, never once finalized, bound or dispatched, and for an
+    addition whose preparation did not finish (`unfinalized_addition`), which is cleared whole.
     The frozen intent stays; only `candidate_render` and its owned files go, with
     the same recorded cleanup intent a completed render's retirement keeps, so an
     interruption resumes it. A render the record never named (the render stage
@@ -42,7 +43,7 @@ def _retire_unconsented_render(store):
     from .config_plan import _digest, _json
     store._assert_locked()
     record = store.load()
-    if not unconsented_candidate(record):
+    if not unconsented_candidate(record) and not unfinalized_addition(record):
         raise UpdateError("candidate render has consent or effects; retained")
     intent = record.get("render_retirement")
     fingerprint = intent.get("fingerprint") if isinstance(intent, dict) else record.get("candidate_render")
@@ -382,7 +383,7 @@ def main(argv=None):
             _verify_inherited_lock(store.state / "runtime-use.lock", args.runtime_fd)
         from .resources import get_resources
         if args.stage == "authorize":
-            package = get_resources(installation=installation)
+            package = get_resources(limit=None, installation=installation)
             if record is not None:
                 _check_initialization_intent(record, proposed)
             pending = _pending(record)
@@ -406,27 +407,27 @@ def main(argv=None):
         from .supervision_inventory import Adapter
         from . import update_operation
         if args.stage == "render":
-            _render_candidate(store, record, get_resources(installation=installation, checkout=source))
+            _render_candidate(store, record, get_resources(limit=None, installation=installation, checkout=source))
         elif args.stage == "connectors":
             if os.getpgrp() == os.getpid():
                 threading.Thread(target=_end_with, args=(args.parent_pid,), daemon=True).start()
-            _install_connectors(store, record, get_resources(installation=installation, checkout=source))
+            _install_connectors(store, record, get_resources(limit=None, installation=installation, checkout=source))
         elif args.stage == "prepare":
             from .config_plan import read_rendered
             rendered = read_rendered(store.root, record["candidate_render"])
-            update_operation.prepare_operation(store, rendered, Adapter(get_resources(installation=installation)),
+            update_operation.prepare_operation(store, rendered, Adapter(get_resources(limit=None, installation=installation)),
                 Path(record["native_install_directory"]), Path(record["host_interpreter"]), record["request_id"],
                 initialize=record.get("initialization_scope") is not None)
         elif args.stage == "conversion-check":
-            update_operation.check_conversion_before_retirement(store, Adapter(get_resources(installation=installation)))
+            update_operation.check_conversion_before_retirement(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "quiesce":
-            update_operation.quiesce_operation(store, Adapter(get_resources(installation=installation)))
+            update_operation.quiesce_operation(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "quiet":
-            update_operation.assert_operation_quiet(store, Adapter(get_resources(installation=installation)))
+            update_operation.assert_operation_quiet(store, Adapter(get_resources(limit=None, installation=installation)))
         elif args.stage == "publish":
             update_operation.publish_operation(store)
         else:
-            update_operation.restore_operation(store, Adapter(get_resources(installation=installation)))
+            update_operation.restore_operation(store, Adapter(get_resources(limit=None, installation=installation)))
         return 0
     finally:
         store.__exit__()

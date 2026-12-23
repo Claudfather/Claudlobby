@@ -60,7 +60,7 @@ Before any card the run refuses, in this order: the run's own admission (`revisi
 
 - **With a goal.** A start still launching refuses `busy`, and a team already added or running `team_exists`, before any plan is made. The plan's refusals follow in the order above, then `project_exists` (no free project name: the projects folder is not a plain folder, or the first 20 names are taken). Then one card, `start_team`: the plan's whole card (`goal` word for word, `fleet`, `project`, and `team` with `owner`, `can`, `asks_first` and `members`) with its `plan_id` and `expires_at`. The card never outlives its plan. Its answer is the marked decision: it carries `actor_alias`, the name the team will see, which follows the sender-name rule (`sender_name_refused`). A no is `declined`, no answer `expired`; these, and any other ending before the start, clear the plan. After a yes, `start_team`'s own refusals (`preview_lapsed`, `project_unavailable`, and the admission again) leave nothing started. A start answers `team_starting` with the addition's `request_id` at once; the parts read then shows the start.
 - **With no goal.** On `goal_unsent` (a goal not yet sent) or `unfinished` (a start with no goal whose finish never ran) it finishes that start, below. Otherwise it is a start with no goal: the same refusals and the same `start_team` card as with a goal, its `goal` null. Its finish sends nothing, and the start reads `running` with goal `none`, never `goal_unsent`.
-- **The finish of a running team.** It refuses `goal_unsendable` when a later update replaced the start's update record, which its finish is bound to, before the card or while it was open. One card, `finish_team`, shows the start's `request_id`, `fleet`, `goal` (null for a start with no goal) and `alias` as its row recorded them. Its marked answer must carry that same name (`invalid_request` otherwise). After a yes the finish runs as the page's, from the start's own row and update record: the client sends no completion binding. It answers `team_running` with the `request_id` once the finish settled, or `busy` when another finish holds its lock; the parts read shows whether the goal was sent.
+- **The finish of a running team.** A later update, or a mission change, does not stop it: the goal can still be sent, once. It refuses `goal_unsendable`, before the card or after its yes, while the computer's current update is unfinished or unhealthy, when an update changed the computer while the card was open or just before the send, when the team is no longer there from the same team file, or when the owner or the workspace link is not the one the start was approved under. The goal is not saved as over then, so the same run may work later. Only after a changed owner or link, or a team moved to another team file, it never will, and a project change no longer waits for it: allow messages in the computer's terminal with `claudlobby host owner allow-messages`, and write the goal as a message. After a team file change that was refused, a computer updated since it was prepared refuses every computer run with `installation_changed` until an update ends healthy; the goal waits. One card, `finish_team`, shows the start's `request_id`, `fleet`, `goal` (null for a start with no goal) and `alias` as its row recorded them. Its marked answer must carry that same name (`invalid_request` otherwise). After a yes the finish runs as the page's, from the start's own row: the client sends no completion binding. It answers `team_running` with the `request_id` once the finish settled, or `busy` when another finish holds its lock; the parts read shows whether the goal was sent.
 
 ## An interrupted preparation
 
@@ -361,10 +361,10 @@ provider consent or local authority.
 The person starts the sign-in from the website's setup, opens the Claude link and approves
 at the provider. If Claude gives a code, it goes back through that setup directly to this
 computer, never through the website server, by the moment the answer names in
-`expires_at`: the host's last moment for a code, 20 seconds before the attempt's own
+`expires_at`: the host's last moment for a code, 20 seconds (80 when it replaces a saved sign-in) before the attempt's own
 deadline, so a code is never cut off while it is exchanged. A later code is refused, and
 with no code sent the sign-in ends then and can be retried. A sign-in is not started when
-the setup approval has less than 50 seconds left. Linked means the token was
+the setup approval has less than 50 seconds left (110 when it replaces a saved sign-in). Linked means the token was
 stored in this host's private routing file; it does not mean bots started or
 passed native readiness. Preview and Launch keep their separate approvals.
 
@@ -388,7 +388,7 @@ readiness still require an authorized real trial; synthetic tests are not those
 observations.
 
 Two endings can be retried from the browser, only before the code reached the
-Claude CLI and while the setup approval has at least 50 seconds left: an attempt
+Claude CLI and while the setup approval has at least 50 seconds left (110 for a replacement): an attempt
 that timed out (no code by its paste-by time), and one that was
 cancelled (by the person, or by a lost connection that closed the sign-in). The
 host records that a code was delivered before it types the code, so a restart

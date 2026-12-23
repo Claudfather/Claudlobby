@@ -10,7 +10,7 @@ card between the two entry points:
 - ``start_team`` runs the updater's addition for that plan (``git_update.start_addition``): the
   addition's record first, then this start's row keyed on its request id, then the team file, the
   render checked against the plan, the project folder, and dispatch. It never waits for the updater.
-  A start that stops before its addition is finalized is cleared by the next entry; its row then
+  A start that stops before its preparation finished is cleared by the next entry; its row then
   reads ``cleared``.
 
 The finish (``host_owner_setup._card_messages``, through ``StartCard``) applies only what the card
@@ -84,7 +84,7 @@ def _planning_now(root):
 
 
 def _clear(access, installation):
-    """Clearing, first thing: an addition that stopped before it was finalized, behind the operator
+    """Clearing, first thing: an addition whose preparation did not finish, behind the operator
     gate. Returns the update record that stands; ``busy`` while another update holds the lock.
 
     Every start row left ``prepared`` is marked cleared here, under the same lock, except the standing
@@ -440,6 +440,17 @@ class StartCard:
             return "stale"
         return None
 
+    def committed(self, installation):
+        """Whether the committed configuration has this team from the start's own team file; None when it
+        cannot be read."""
+        from ..active_config import read_current_config
+        from ..config_plan import PlanError
+        try:
+            team = read_current_config(self.access.root, installation=installation)["fleets"].get(self.fleet)
+        except (PlanError, OSError, ValueError, KeyError, TypeError):
+            return None
+        return team is not None and team["manifest"] == self.start["path"]
+
     def check_frozen(self, record, text):
         """The addition's frozen team file is exactly the card's, carrying ``text``; AccessDenied otherwise."""
         from ..config_plan import read_rendered
@@ -470,6 +481,21 @@ def named_start(access, values):
         row = (conn.execute("SELECT payload FROM team_starts WHERE request_id=? AND plan_id=?",
                             (request_id, plan_id)).fetchone() if "team_starts" in _names(conn) else None)
     return None if row is None else StartCard(access, plan_id, request_id, json.loads(row["payload"]))
+
+
+def finish_waits(access, installation, state):
+    """Whether ``state`` (``team_state``'s) is a start that still waits for its finish: not one whose owner
+    or workspace link changed since its card, or whose team now comes from another team file, which no
+    finish can take up again. A configuration that cannot be read keeps it waiting."""
+    if state["state"] not in ("goal_unsent", "unfinished"):
+        return False
+    card = recorded_start(access, state["request_id"])
+    if card is None:
+        return True
+    with access._connection() as conn:
+        if card.stands(conn) is not None:
+            return False
+    return card.committed(installation) is not False
 
 
 def goalless_start(access, fleet):

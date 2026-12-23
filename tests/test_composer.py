@@ -550,6 +550,8 @@ class TestComposeSettingsLocal:
                              "Bash(claudlobby --json bot stop worker --now)",
                              "Bash(claudlobby --json bot stop worker --now --reason *)"]
         assert not any("--now" in g for g in worker_grants)
+        assert "Bash(claudlobby --json bot stop worker --cancel)" in lead_grants
+        assert not any("stop" in g and "--cancel" in g for g in worker_grants)
         assert "Bash(claudlobby --json fleet notify --level * --event * --message *)" in lead_grants
         assert "Bash(claudlobby --json bot handoff lead)" not in lead_grants
         assert "Bash(claudlobby --json bot restart worker)" in worker_grants
@@ -4942,7 +4944,7 @@ class TestPerOrgGitCredentialRouting:
     is no most-specific-wins rule. `useHttpPath` is a fourth line but is not one
     of the three; see its own test for what it does and does not do.
 
-    Spec: documentation/plans/2026-07-27-per-org-git-credential-routing.md
+    Spec: documentation/plans/archive/2026-07-27-per-org-git-credential-routing.md
     """
 
     def _render(self, tmp_path, monkeypatch, creds=None, bot=None):

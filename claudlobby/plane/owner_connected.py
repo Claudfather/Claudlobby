@@ -13,9 +13,11 @@ import secrets
 from .owner_access import ACTION_DENIALS, AccessDenied, AccessUnavailable, OwnerGrant, SESSION_SECONDS, MAX_SESSIONS, MAX_PENDING, _canonical_uid, _digest
 from .owner_workspace import WorkspaceBinding
 from .session_assertion import ExpectedSessionAssertion, SessionAttestation
-from .workspace_assertion import _canonical_32_bytes
+from .workspace_assertion import LEEWAY_SECONDS, _canonical_32_bytes
 
 CHALLENGE_SECONDS = 120
+# Renewals stop this long after the sign-in; then the website signs for the person again.
+SESSION_LIMIT_SECONDS = 30 * 24 * 60 * 60
 _SCHEMA = (
     "CREATE TABLE connected_metadata(singleton INTEGER PRIMARY KEY CHECK(singleton=1),version INTEGER NOT NULL)",
     "INSERT INTO connected_metadata VALUES(1,1)",
@@ -50,10 +52,11 @@ class ConnectedSession:
     admission: ConnectedAdmission
 
 
-def _times(row, lifetime):
+def _times(row, lifetime, renewed_for=0):
+    """A row's start and end. Renewing a session moves its end and keeps its start, the sign-in."""
     start, end = row["created_at"], row["expires_at"]
     if (not all(isinstance(v, (int, float)) and math.isfinite(v) and v >= 0 for v in (start, end))
-            or end - start != lifetime):
+            or not lifetime <= end - start <= lifetime + renewed_for):
         raise AccessUnavailable()
     return start, end
 
@@ -127,18 +130,19 @@ class OwnerConnected:
             binding.owner.host_uid, nonce, binding.operational_origin, binding.revision, binding.generation)
 
     @staticmethod
-    def _cleanup(conn, table, now, owner, binding):
-        conn.execute(f"DELETE FROM {table} WHERE expires_at<=? OR created_at>? OR owner_revision!=? "
+    def _cleanup(conn, table, now, lifetime, owner, binding):
+        conn.execute(f"DELETE FROM {table} WHERE expires_at<=? OR expires_at>? OR owner_revision!=? "
                      "OR binding_revision!=? OR binding_generation!=? OR binding_snapshot!=?",
-                     (now, now, owner.revision, binding.revision, binding.generation, OwnerConnected._snapshot(binding)))
+                     (now, now + lifetime, owner.revision, binding.revision, binding.generation, OwnerConnected._snapshot(binding)))
 
     def begin(self, principal):
         with self.access._connection(write=True) as conn:
             owner, binding = self._context(conn, principal)
             now = self._now()
-            self._cleanup(conn, "connected_challenges", now, owner, binding)
-            if conn.execute("SELECT count(*) FROM connected_challenges").fetchone()[0] >= MAX_PENDING:
-                raise AccessUnavailable()
+            self._cleanup(conn, "connected_challenges", now, CHALLENGE_SECONDS, owner, binding)
+            # A new ask replaces the oldest one still waiting.
+            conn.execute("DELETE FROM connected_challenges WHERE digest IN (SELECT digest FROM connected_challenges "
+                         "ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?)", (MAX_PENDING - 1,))
             nonce = secrets.token_urlsafe(32)
             expires = now + CHALLENGE_SECONDS
             conn.execute("INSERT INTO connected_challenges VALUES(?,?,?,?,?,?,?)",
@@ -168,18 +172,18 @@ class OwnerConnected:
             if self._challenge(conn, challenge.expected.nonce, principal)[0] != challenge:
                 raise AccessDenied("connected_session_denied")
 
-    def _issue(self, conn, owner, binding, now, valid_from, valid_until):
-        self._cleanup(conn, "connected_sessions", now, owner, binding)
+    def _issue(self, conn, owner, binding, now, valid_from, valid_until, signed_in=None):
+        self._cleanup(conn, "connected_sessions", now, SESSION_SECONDS, owner, binding)
         if conn.execute("SELECT count(*) FROM connected_sessions").fetchone()[0] >= MAX_SESSIONS:
             raise AccessUnavailable()
         now = self._now()  # final write sample, after cleanup/capacity work
         if not valid_from <= now < valid_until:
             raise AccessDenied("connected_session_denied")
         token = secrets.token_urlsafe(32)
-        end = now + SESSION_SECONDS
+        start, end = now if signed_in is None else signed_in, now + SESSION_SECONDS
         conn.execute("INSERT INTO connected_sessions VALUES(?,?,?,?,?,?,?)",
-                     (_digest(token), owner.revision, binding.revision, binding.generation, self._snapshot(binding), now, end))
-        return ConnectedSession(token, ConnectedAdmission(owner, binding, now, end))
+                     (_digest(token), owner.revision, binding.revision, binding.generation, self._snapshot(binding), start, end))
+        return ConnectedSession(token, ConnectedAdmission(owner, binding, start, end))
 
     def issue(self, attestation, principal):
         if type(attestation) is not SessionAttestation:
@@ -189,12 +193,15 @@ class OwnerConnected:
             now = self._now()
             if (challenge.expected != attestation.expected
                     or type(attestation.issued_at) is not int or type(attestation.expires_at) is not int
-                    or not 0 < attestation.expires_at - attestation.issued_at <= CHALLENGE_SECONDS
-                    or not max(challenge.created_at, attestation.issued_at) <= now
-                    < min(challenge.expires_at, attestation.expires_at)):
+                    or not 0 < attestation.expires_at - attestation.issued_at <= CHALLENGE_SECONDS):
                 raise AccessDenied("connected_session_denied")
-            session = self._issue(conn, owner, binding, now,
-                max(challenge.created_at, attestation.issued_at), min(challenge.expires_at, attestation.expires_at))
+            # The website's clock may be a little ahead, as for its signature. Neither the request's end nor the
+            # note's is stretched.
+            valid_from = max(challenge.created_at, attestation.issued_at - LEEWAY_SECONDS)
+            valid_until = min(challenge.expires_at, attestation.expires_at)
+            if not valid_from <= now < valid_until:
+                raise AccessDenied("connected_session_denied")
+            session = self._issue(conn, owner, binding, now, valid_from, valid_until)
             conn.execute("DELETE FROM connected_challenges WHERE digest=?", (_digest(challenge.expected.nonce),))
             return session
 
@@ -205,8 +212,9 @@ class OwnerConnected:
         row = conn.execute("SELECT * FROM connected_sessions WHERE digest=?", (_digest(token),)).fetchone()
         if row is None:
             raise AccessDenied("connected_session_denied")
-        start, end = _times(row, SESSION_SECONDS)
-        if (not self._matches(row, owner, binding) or not start <= self._now() < end
+        start, end = _times(row, SESSION_SECONDS, SESSION_LIMIT_SECONDS)
+        now = self._now()
+        if (not self._matches(row, owner, binding) or not start <= now < end <= now + SESSION_SECONDS
                 or host_uid != owner.host_uid or operational_origin != binding.operational_origin):
             raise AccessDenied("connected_session_denied")
         return ConnectedAdmission(owner, binding, start, end)
@@ -232,12 +240,10 @@ class OwnerConnected:
     def renew(self, token, principal, *, host_uid, operational_origin):
         with self.access._connection(write=True) as conn:
             admission = self._admit(conn, token, principal, host_uid, operational_origin)
-            now = self._now()
-            if not admission.created_at <= now < admission.expires_at:
-                raise AccessDenied("connected_session_denied")
+            until = min(admission.expires_at, admission.created_at + SESSION_LIMIT_SECONDS)
             conn.execute("DELETE FROM connected_sessions WHERE digest=?", (_digest(token),))
-            return self._issue(conn, admission.owner, admission.binding, now,
-                               admission.created_at, admission.expires_at)
+            return self._issue(conn, admission.owner, admission.binding, self._now(),
+                               admission.expires_at - SESSION_SECONDS, until, signed_in=admission.created_at)
 
     def end(self, token, principal, *, host_uid, operational_origin):
         with self.access._connection(write=True) as conn:
