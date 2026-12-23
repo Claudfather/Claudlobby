@@ -183,6 +183,28 @@ def test_a_stop_at_once_needs_no_room_for_its_record(worker, monkeypatch):
     assert worker.call("bot", "stop", "worker", "--now")["data"]["state"] == "stopped"
 
 
+def test_a_stop_goes_on_after_a_restore_changed_the_permissions(worker):
+    worker.ask()
+    folder, lock = worker.root / "state/stop-requests", worker.root / "state/bot-lifecycle.lock"
+    lock.touch(0o600)
+    folder.chmod(0o755), lock.chmod(0o644)
+    assert worker.call("bot", "stop", "worker", "--now")["data"]["state"] == "stopped"
+    assert (folder.stat().st_mode & 0o777, lock.stat().st_mode & 0o777) == (0o700, 0o600)
+
+
+def test_a_lock_or_folder_others_can_change_is_refused_with_what_to_run(worker):
+    worker.ask()
+    folder, lock = worker.root / "state/stop-requests", worker.root / "state/bot-lifecycle.lock"
+    lock.touch(0o600)
+    lock.chmod(0o664)
+    refused = worker.call("bot", "stop", "worker", "--now", expected=4)
+    assert "chmod 600" in refused["error"]["message"]
+    lock.chmod(0o600), folder.chmod(0o775)
+    assert "chmod 700" in worker.call("bot", "stop", "worker", "--now", expected=6)["error"]["message"]
+    assert "chmod 700" in worker.call("bot", "start", "worker", expected=4)["error"]["message"]
+    assert worker.native.actions == [] and folder.stat().st_mode & 0o777 == 0o775
+
+
 def test_a_refused_stop_that_was_written_all_the_same_is_taken_back(worker, monkeypatch):
     ask = stop_request.ask
 
