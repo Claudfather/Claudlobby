@@ -503,6 +503,53 @@ _svc_bot_definition_matches() {
     [ -f "$installed" ] && [ ! -L "$installed" ] && cmp -s "$source" "$installed" || return 3
 }
 
+# End the bot's private tmux server if its socket is there: BOT_DIR SOCKET TMPDIR.
+_svc_bot_stop_private_server() {
+    [ ! -S "$3/tmux-$(id -u)/$2" ] || svc_activation_stop_private_server "$1" "$2" "$3" retired || return 3
+}
+
+# FILE TARGET GROUP BOT_DIR SOCKET TMPDIR: after its stop a unit must read
+# inactive before its file is removed. systemd keeps a failed unit even without
+# its file, so that no later start or stop accepts it: reset a failed one here.
+# A stop in the start delay leaves one, and so does a unit that had failed
+# before the stop. No ExecStop runs for that one, so its session can still be
+# running: end its tmux server first. All of it gets 10 s to settle, well inside
+# the 30 s that the caller gives the whole stop. What is still left then, or
+# cannot be read, refuses on stdout and keeps the file, so that the stop can be
+# run again. With no stop on record, as in bot start --fresh, keepalive starts a
+# bot that has its file and no session, so a unit can read activating here.
+_svc_bot_settle_stopped() {
+    local file="$1" target="$2" known="$3" settle=10 deadline ended="" pids why
+    shift 3
+    deadline=$((SECONDS + settle + 1))
+    while :; do
+        why=""
+        if ! _svc_activation_read "$file" "$target"; then
+            why='its state cannot be read'
+        elif [ "$SVC_ACT_ACTIVE" = inactive ]; then
+            return 0
+        elif [ "$SVC_ACT_ACTIVE" != failed ]; then
+            why="it reads $SVC_ACT_ACTIVE"
+        elif [ -z "$ended" ] && ! { _svc_bot_stop_private_server "$@" && ended=1; }; then
+            why='its tmux server cannot be ended'
+        elif ! pids=$(_svc_stopped_members "$known"); then
+            why='its processes cannot be read'
+        else
+            pids=$(printf '%s\n' "$SVC_ACT_MAIN_PID" "$SVC_ACT_CONTROL_PID" "$pids" \
+                | awk '$1 > 0 && !seen[$1]++ { printf "%s%s", sep, $1; sep = " " }')
+            [ -z "$pids" ] || why="it still has processes: $pids"
+        fi
+        [ -n "$why" ] || break
+        [ "$SECONDS" -lt "$deadline" ] || {
+            printf 'refused: %s was stopped, but %s s later %s; its unit file is kept\n' \
+                "$target" "$settle" "$why"
+            return 3
+        }
+        sleep 0.25
+    done
+    systemctl --user reset-failed "$target"
+}
+
 svc_bot_disenroll_exact() {
     local source="$1" installed="$2" target="$3" bot_dir="$4" socket="$5" tmpdir="$6" state link
     case "$source" in /*) ;; *) return 3 ;; esac
@@ -536,9 +583,7 @@ svc_bot_disenroll_exact() {
             fi
             printf 'effect-attempted\n'
             systemctl --user disable --now "$target" || return $?
-            if [ "${state##* }" = failed ]; then
-                systemctl --user reset-failed "$target" || return $?
-            fi
+            _svc_bot_settle_stopped "$installed" "$target" "$SVC_ACT_GROUP" "$bot_dir" "$socket" "$tmpdir" || return $?
             rm -f "$installed" "$link" || return $?
             systemctl --user daemon-reload || return $?
             ;;
@@ -558,9 +603,7 @@ svc_bot_disenroll_exact() {
     # text for this socket is a stale file from a clean exit. A live matching
     # server is still stopped; any other answer refuses. The caller's
     # quiescence check then probes the socket independently.
-    if [ -S "$tmpdir/tmux-$(id -u)/$socket" ]; then
-        svc_activation_stop_private_server "$bot_dir" "$socket" "$tmpdir" retired || return 3
-    fi
+    _svc_bot_stop_private_server "$bot_dir" "$socket" "$tmpdir" || return 3
     rm -f "$bot_dir/.tmux-env" || return $?
 }
 
@@ -1324,14 +1367,9 @@ svc_activation_pause() {
                         && [ "$SVC_ACT_LOAD:$SVC_ACT_ACTIVE:$SVC_ACT_MAIN_PID:$SVC_ACT_CONTROL_PID" = masked:failed:0:0 ]; then
                     printf 'activation parking: %s raw state masked failed MainPID=0 ControlPID=0\n' "$target" >&2
                     if [ "$owner" = bot-owned ]; then
-                        # Retain the pre-stop group even after systemd collects
-                        # it. Unknown or remaining children cannot be reset.
-                        [ -z "$SVC_ACT_GROUP" ] || [ -z "$bot_group" ] || [ "$bot_group" = "$SVC_ACT_GROUP" ] || return 3
-                        [ -n "$bot_group" ] || bot_group="$SVC_ACT_GROUP"
-                        if [ -n "$bot_group" ]; then
-                            members=$(_svc_cgroup_members "$bot_group") || return 3
-                            [ -z "$members" ] || { _svc_activation_unknown "$target failed unit has remaining cgroup members"; return 3; }
-                        fi
+                        # Unknown or remaining children cannot be reset.
+                        members=$(_svc_stopped_members "$bot_group") || return 3
+                        [ -z "$members" ] || { _svc_activation_unknown "$target failed unit has remaining cgroup members"; return 3; }
                     fi
                     systemctl --user reset-failed "$target" || return $?
                     reset=1
@@ -1458,6 +1496,16 @@ EOF
         return 0
     fi
     [ ! -e "$tree" ] || return 3
+}
+
+# Print the processes left of a stopped unit that _svc_activation_read has just
+# read. GROUP is its cgroup from before the stop, because systemd no longer
+# reports one it has collected; when it is empty, the one reported now counts.
+# rc 3 when the unit now reports another cgroup.
+_svc_stopped_members() {
+    local group="${1:-$SVC_ACT_GROUP}"
+    [ "${SVC_ACT_GROUP:-$group}" = "$group" ] || return 3
+    [ -z "$group" ] || _svc_cgroup_members "$group"
 }
 
 # One reading of the proof below. rc 0 prints the verdict, rc 3 refuses, and

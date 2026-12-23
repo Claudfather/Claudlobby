@@ -156,11 +156,11 @@ Redirect, read `$?`, then grep the file. Same `${PIPESTATUS[0]}` trap as
 exactly one CI lane, chosen by its markers (pinned by `tests/test_ci_lanes.py`). On a pull
 request, `test.yml` runs `-m "not quarantine and not harness"` on each supported platform, Linux
 with Python 3.10 and macOS with Python 3.11, in shards (below); a `harness` job runs the
-validation harness (`@pytest.mark.harness`) beside them, on Linux with Python 3.11 (in two
+validation harness (`@pytest.mark.harness`) beside them, on Linux with Python 3.11 (in three
 shards behind a gate; below) and on macOS;
 the macOS jobs follow the PR rules below;
 and `quarantine.yml` runs every test marked `@pytest.mark.quarantine(issue=<N>)`. The `pytest`
-job runs the shards' selection on Linux with Python 3.11, on main only: four tests at a time on a
+job runs the shards' selection on Linux with Python 3.11, on main only: in shards on a
 push, and in one process at night. The `[vault]`
 tests skip in the shards and in `pytest`, and run in conformance's `vault-tests`. Fix a flaky
 test when its cause is clear and small. Otherwise quarantine it: it leaves the required lanes
@@ -207,12 +207,13 @@ into its time limit or somebody stopped the run, so open it. The cause is in one
 the previous finished run. Re-run an old main run only when no newer one is waiting, because the
 re-run takes the waiting one's place.
 
-**CI's shards.** Linux's suite runs in `TEST_SPLITS` (four) shard jobs (`test.yml`),
-`supported (ubuntu-latest, py3.10) shard 1` to `shard 4`, and macOS's in `MACOS_TEST_SPLITS` (two),
+**CI's shards.** Linux's suite runs in `TEST_SPLITS` (six) shard jobs (`test.yml`),
+`supported (ubuntu-latest, py3.10) shard 1` to `shard 6`, and macOS's in `MACOS_TEST_SPLITS` (two),
 `supported (macos-latest, py3.11) shard 1` and `shard 2`. A shard runs one test per core of its
 runner at a time (pytest-xdist: `-n 4` on Linux, `-n 3` on macOS, with a short `--basetemp` because
-xdist's nested worker directories push Unix socket paths past macOS's 104-byte limit). `pytest` does
-the same on a push to main; nothing else passes `-n`, so local runs stay serial. pytest-split
+xdist's nested worker directories push Unix socket paths past macOS's 104-byte limit). On a push to
+main the Linux 3.11 suite runs the same way, in six jobs, `pytest shard 1` to `shard 6`, behind a gate named
+`pytest`; the nightly runs it as one shard in one process. Nothing else passes `-n`, so local runs stay serial. pytest-split
 hands each shard a share by the recorded times in `.test_durations`. Each shard first lists the
 whole suite it collected, in the step and environment it runs it in. The platform's gate job
 carries its check name, `supported (ubuntu-latest, py3.10)` or `supported (macos-latest,
@@ -223,11 +224,11 @@ change that adds a skip on a platform raises its ceiling in the same change and 
 id must not change between runs: a parametrize value that embeds something random (a fresh
 uuid, the time) needs explicit `ids=`, or the shards' listings disagree. To run what one shard
 ran, with the `dev` extra installed: `PYTHONHASHSEED=0 pytest -m "not quarantine and not
-harness" --splits 4 --group 3 --splitting-algorithm least_duration`.
+harness" --splits 6 --group 3 --splitting-algorithm least_duration`.
 
-The Linux harness runs the same way, in `HARNESS_SPLITS` (two) jobs, `harness shard 1` and `shard 2`,
+The Linux harness runs the same way, in `HARNESS_SPLITS` (three) jobs, `harness shard 1` to `shard 3`,
 behind a gate named `harness`. Each runs one test at a time on a runner of its own, because the
-canaries on one computer share its systemd user manager and can disturb one another. The two share
+canaries on one computer share its systemd user manager and can disturb one another. They share
 the tests by count: `.test_durations` holds none of them. The macOS harness is still one job.
 
 **Refreshing `.test_durations`.** A test missing from it gets the average time, so stale times

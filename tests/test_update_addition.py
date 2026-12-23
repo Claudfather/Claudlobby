@@ -24,14 +24,18 @@ from tests.no_team_start import Case, nobody_reads
 GOAL = "Build a small page that lists my reading"
 
 
+def _home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # The new team's registry scan runs at publication, as a first install's does.
+    monkeypatch.delenv("PLANE_EMIT_DISABLED", raising=False)
+
+
 def _computer(tmp_path, monkeypatch, *, owner=None):
     """A started computer whose home holds the starter team's project folder."""
     home = tmp_path / "home"
     (home / "project").mkdir(parents=True)
     (home / "account").mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    # The new team's registry scan runs at publication, as a first install's does.
-    monkeypatch.delenv("PLANE_EMIT_DISABLED", raising=False)
+    _home(tmp_path, monkeypatch)
     case = Case(tmp_path, monkeypatch, owner=owner)
     case.start()
     return case

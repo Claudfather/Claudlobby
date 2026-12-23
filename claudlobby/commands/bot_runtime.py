@@ -299,6 +299,13 @@ def _dispatch(args) -> CommandOutput:
                 else:
                     hint = (f"the handoff can still land: read claudlobby --json bot handoff {args.bot_id} "
                             "--check until it reads saved; do not automatically resend the handoff")
+            elif exc.stop_refused:
+                message = str(exc)
+                then = f", then bot start {args.bot_id} --fresh" if action == "start" else ""
+                hint = (f"it is tried again every minute; bot stop {args.bot_id} --now tries at once"
+                        if exc.stop_on_record else
+                        f"run bot stop {args.bot_id} --now again{then}, or keepalive starts the bot again; "
+                        "if the stop refuses again, inspect what is left")
             else:
                 message = "bot lifecycle effect is unverified; inspect native state"
                 hint = "inspect the exact bot's native unit and private session before retrying"
