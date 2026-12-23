@@ -224,8 +224,8 @@ def _emptied():
     folder = live()
     _at_rest(folder)
     if folder.exists():
-        kept = _Copies.folder / f"failed-{_Copies.session.testsfailed}"
-        if _Copies.failed < _Copies.session.testsfailed <= _FAILED_KEPT and not kept.exists():
+        kept, others = _Copies.folder / f"failed-{_Copies.session.testsfailed}", _Copies.folder.glob("failed-*")
+        if _Copies.failed < _Copies.session.testsfailed and len(list(others)) < _FAILED_KEPT:
             os.rename(folder, kept)  # to be read; the paths inside still name `folder`
             (kept / "last put back for").write_text(f"{_Copies.user}\n")
         else:

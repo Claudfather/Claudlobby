@@ -99,6 +99,15 @@ def _computer(case):
     return Counter(found)
 
 
+def _file_numbers(value, name=""):
+    """The names in a record that say they are a file's number and hold a number, not a digest."""
+    if isinstance(value, dict):
+        return [found for key, item in value.items() for found in _file_numbers(item, key)]
+    if isinstance(value, list):
+        return [found for item in value for found in _file_numbers(item, name)]
+    return [name] if type(value) is int and name in ("inode", "ino", "identity") else []
+
+
 def _held(folder):
     """What records hold of a file that a copy changes: its inode, or the time of its last change of any kind.
     `named_folders` are left out, because `put_back` writes those anew. A small inode may well be something else, so
@@ -121,8 +130,7 @@ def _held(folder):
                 del row["identity"]
             text = json.dumps(record)
         with suppress(ValueError):
-            held += [f"{path.relative_to(folder)} holds a file number: {leaf}" for leaf in _leaves(json.loads(text))
-                     if re.search(r"(inode|\bino|identity)(\[\])* = (\d+|<\w+>)$", leaf)]
+            held += [f"{path.relative_to(folder)} holds a file number: {name}" for name in _file_numbers(json.loads(text))]
         held += [f"{path.relative_to(folder)} holds {marks[number]}"
                  for number in sorted(set(re.findall(r"(?<![\w.])\d{5,}(?![\w.])", text))) if number in marks]
     return held
@@ -204,7 +212,7 @@ def test_a_failed_tests_computer_is_kept(monkeypatch):
     (live() / "what it did").touch()
     session = SimpleNamespace(testsfailed=prepared_computer._Copies.failed + 1)
     monkeypatch.setattr(prepared_computer._Copies, "session", session)
-    monkeypatch.setattr(prepared_computer, "_FAILED_KEPT", session.testsfailed)
+    monkeypatch.setattr(prepared_computer, "_FAILED_KEPT", 1000)
     _in_use(None, monkeypatch)
     kept = live().with_name(f"failed-{session.testsfailed}")
     try:
@@ -215,7 +223,14 @@ def test_a_failed_tests_computer_is_kept(monkeypatch):
         prepared_computer._Copies.failed -= 1
 
 
-@pytest.mark.parametrize("how", ["works in it", "has a file open", "was started with it", "this process"])
+def test_the_search_for_file_numbers_tells_them_from_digests():
+    record = {"quiet": {"unit": {"identity": "a524301b"}}, "rows": [{"identity": [16777232, 57]}], "lock": {"inode": 9}}
+    assert _file_numbers(record) == ["identity", "identity", "inode"]
+
+
+@pytest.mark.parametrize("how", ["works in it", "has a file open", "was started with it", "this process",
+                                 # A Mac does not tell another process's environment.
+                                 *(["knows it from its environment"] if sys.platform == "linux" else [])])
 def test_nothing_is_put_back_while_the_folder_is_in_use(monkeypatch, how):
     monkeypatch.setattr(prepared_computer, "_SETTLE_S", 0)
     _in_use(None, monkeypatch)
@@ -224,9 +239,12 @@ def test_nothing_is_put_back_while_the_folder_is_in_use(monkeypatch, how):
         with open(live() / "still open", "w"), pytest.raises(pytest.fail.Exception, match="still open"):
             _in_use(None, monkeypatch)
         return
+    known = {name: value for name, value in os.environ.items() if str(live()) not in value}
+    if how == "knows it from its environment":
+        known["HOME"] = str(live() / "home")
     with open(live() / "held", "w") as held:
         words = [sys.executable, "-c", wait, *([str(live())] if how == "was started with it" else [])]
-        child = subprocess.Popen(words, stdin=subprocess.PIPE, cwd=live() if how == "works in it" else "/",
+        child = subprocess.Popen(words, stdin=subprocess.PIPE, cwd=live() if how == "works in it" else "/", env=known,
                                  stdout=subprocess.PIPE, stderr=held if how == "has a file open" else None)
     try:
         child.stdout.readline()
