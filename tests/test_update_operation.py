@@ -2,6 +2,7 @@
 from copy import deepcopy
 import os
 import shutil
+import signal
 import socket
 import tempfile
 from pathlib import Path
@@ -629,6 +630,42 @@ def test_failed_consumer_keeps_committed_configuration_and_other_consumers_resto
     assert result["phase"] == "done"
 
 
+@pytest.fixture
+def ended():
+    """SIGTERM raises here, instead of ending the test run as it ends a stage."""
+    class Ended(BaseException):
+        pass
+
+    def end(*_):
+        raise Ended()
+    previous = signal.signal(signal.SIGTERM, end)
+    yield Ended
+    signal.signal(signal.SIGTERM, previous)
+
+
+@pytest.mark.parametrize("field, first", [("stop", "timer"), ("restore", "recorder")])
+def test_an_ended_stage_first_finishes_the_unit_it_is_at(monkeypatch, ended, field, first):
+    """#3529: a row saved as pending is only looked at again, so a stop or a start cut off would never be made."""
+    data = record()
+    if field == "restore":
+        data.update(phase="restore", config_committed=True)
+    store = Store(data)
+    monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: (
+        data["candidate_config"] if field == "restore" else {"fingerprint": "previous"}))
+    monkeypatch.setattr(operation, "read_rendered", lambda *_: SimpleNamespace(check_inputs=lambda: None))
+
+    def unit(store, key, *_):
+        for said in ("pending", "done"):
+            current = store.load()
+            current["consumers"][key][field] = said
+            store.save(current)
+            signal.raise_signal(signal.SIGTERM)
+    monkeypatch.setattr(operation, {"stop": "quiesce_consumer", "restore": "restore_consumer"}[field], unit)
+    with pytest.raises(ended):
+        getattr(operation, {"stop": "quiesce_operation", "restore": "restore_operation"}[field])(store, SessionAdapter())
+    assert {key: row[field] for key, row in store.record["consumers"].items() if field in row} == {first: "done"}
+
+
 def _with_owner_and_view():
     """The record with the host's owner and view services, declared as the composer writes them."""
     data = record()
@@ -1045,6 +1082,22 @@ def test_initialize_unknown_registry_is_reobserved_without_new_scan(initial_stor
             operation._initialize_identities(store, rendered)
         assert store.load()["initialization"]["registry"]["state"] == "pending"
     assert calls == ["scan", "read"]
+
+
+def test_an_ended_first_registry_scan_is_finished_first(initial_store, monkeypatch, ended):
+    """#3529: the scan is sent once, so one cut off would leave the first install with nothing to read."""
+    from claudlobby import resources
+    store, sent = initial_store, []
+    store.record["initialization"] = {}
+    monkeypatch.setattr(resources, "get_resources", lambda **_: object())
+
+    def scan(*_args, **_kwargs):
+        signal.raise_signal(signal.SIGTERM)
+        sent.append(store.load()["initialization"]["registry"])
+    monkeypatch.setattr(operation, "scan_registry", scan)
+    with pytest.raises(ended):
+        operation._initialize_identities(store, SimpleNamespace())
+    assert sent == [{"state": "pending"}]
 
 
 def test_initialize_quiet_has_no_current_snapshot_or_database(initial_store, monkeypatch):
@@ -2216,6 +2269,74 @@ def test_a_failure_in_maintenance_is_continued(tmp_path, monkeypatch, kind, phas
     finished = case.run_job()
     assert (finished["request_id"], finished["phase"], finished["health_errors"]) == (request, "done", {})
     assert case.installation.preflight() == (later if kind == "update" else case.target)
+
+
+@pytest.mark.parametrize("ending, phase", [("SIGTERM", "git"), ("SIGKILL", "git"), ("SIGTERM", "commit"),
+                                           ("SIGTERM", "restore")])
+def test_a_first_installation_that_stops_early_goes_on_later(tmp_path, monkeypatch, ended, ending, phase):
+    """#3529: it has no Plane before its restore, and its next run refuses a queue folder there. So it records no
+    event until then, through the real door. At `commit` its database is published already."""
+    import json
+    from claudlobby import git_update as updater
+    from claudlobby.git_update import UpdateStore, read_update
+    from tests.no_team_start import REPO, Case
+    case, told, over = Case(tmp_path, monkeypatch), [], []
+    monkeypatch.setenv("PLANE_EMIT_DISABLED", "0")
+    retained, record_event = updater._retained_job, updater._record_event
+
+    def runner(store):
+        jobs, *rest = retained(store)
+        jobs.verify_update_job_runner = lambda *_args, **_kwargs: {"native_member": True}
+        return jobs, *rest
+
+    def door(event, store, record, reason):
+        # The fixture's checkout has no scripts of its own: the event goes through this one's.
+        native = SimpleNamespace(root=store.root, installation=SimpleNamespace(native=REPO / "claudlobby/_runtime_scripts"))
+        record_event(event, native, record, reason)
+    monkeypatch.setattr(updater, "_retained_job", runner)
+    monkeypatch.setattr(updater, "_record_event", door)
+    monkeypatch.setattr(updater, "_send_notice", lambda _store, _door, text: told.append(text) or ("carrier_accepted", "1"))
+    owner, name = {"git": (UpdateStore, "cutover_git"), "commit": (operation, "publish_current_config"),
+                   "restore": (operation, "restore_operation")}[phase]
+    real = getattr(owner, name)
+
+    def once(*args, **kwargs):
+        if not over:
+            over.append(phase)
+            os.kill(os.getpid(), getattr(signal, ending))
+        return real(*args, **kwargs)
+    monkeypatch.setattr(owner, name, once)
+    updater.apply_or_continue(case.installation, target=case.target, initialization=case.scope)
+    if ending == "SIGKILL":
+        job = os.fork()
+        if not job:
+            try:
+                updater._run_native_update(case.installation)
+            finally:
+                os._exit(1)
+        over.append(phase)  # the child's own list goes with it
+        assert os.waitstatus_to_exitcode(os.waitpid(job, 0)[1]) == -signal.SIGKILL
+    else:
+        with pytest.raises(SystemExit):
+            updater._run_native_update(case.installation)
+    record = read_update(case.installation)
+    assert (over, record["phase"]) == ([phase], phase)
+    assert operation.db_file(case.root).exists() is (phase != "git")
+    said = updater._status_now(case.installation, record) if ending == "SIGKILL" else updater.status_view(record)
+    if ending == "SIGKILL":
+        assert "its process ended before it could save one" in said["stopped"]["message"] and told == []
+    else:
+        why = "the run was ended from outside (SIGTERM)"
+        assert why in record["stage_error"]["detail"] and why in said["stopped"]["message"] and why in told[0]
+    updater.apply_or_continue(case.installation)  # after a kill, this is what records the event
+    plane = operation.db_file(case.root).parent
+    names = {path.name for path in plane.iterdir()} if plane.exists() else set()
+    if phase == "restore":
+        batch, = (plane / "staged").glob("*.batch")
+        assert why in json.loads(batch.read_text())["events"][0]["payload"]["data"]["data"]["reason"]
+    else:
+        assert names <= {f"{base}.db{end}" for base in ("plane", "owner-access") for end in ("", "-wal", "-shm")}
+    assert updater.healthy_done(updater._run_native_update(case.installation))
 
 
 def _team_preparation(case, kind, bound):
