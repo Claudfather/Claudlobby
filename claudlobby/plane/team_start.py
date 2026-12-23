@@ -10,7 +10,7 @@ card between the two entry points:
 - ``start_team`` runs the updater's addition for that plan (``git_update.start_addition``): the
   addition's record first, then this start's row keyed on its request id, then the team file, the
   render checked against the plan, the project folder, and dispatch. It never waits for the updater.
-  A start that stops before its addition is finalized is cleared by the next entry; its row then
+  A start that stops before its preparation finished is cleared by the next entry; its row then
   reads ``cleared``.
 
 The finish (``host_owner_setup._card_messages``, through ``StartCard``) applies only what the card
@@ -84,7 +84,7 @@ def _planning_now(root):
 
 
 def _clear(access, installation):
-    """Clearing, first thing: an addition that stopped before it was finalized, behind the operator
+    """Clearing, first thing: an addition whose preparation did not finish, behind the operator
     gate. Returns the update record that stands; ``busy`` while another update holds the lock.
 
     Every start row left ``prepared`` is marked cleared here, under the same lock, except the standing
