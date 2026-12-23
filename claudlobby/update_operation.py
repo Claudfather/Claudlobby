@@ -20,7 +20,6 @@ from pathlib import Path
 from .active_config import context_from_plan, read_current_config, snapshot_from_plan, publish_current_config
 from .activation_identity import (read_registry_identity_bindings, identity_bindings_from_registry,
                                   preflight_registry_scan, registry_rows_behind, require_registered, scan_registry)
-from .activation_state import ActivationRefusal
 from .config_install import prepare_publication, apply_publication, verify_authored_publication
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
@@ -929,8 +928,6 @@ def _record_changed_teams(store, record, current):
     def kept(fleet):
         try:
             yield
-        except ActivationRefusal:  # worded for a first set-up; with the recording on, nothing else can refuse
-            note(fleet, "its .env files could not be read")
         except Exception as exc:
             note(fleet, _reason(record, exc))
 

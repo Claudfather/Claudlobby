@@ -15,7 +15,6 @@ import signal
 import pytest
 
 from claudlobby import activation_identity, git_update as updater, resources, update_operation
-from claudlobby.activation_state import ActivationRefusal
 from claudlobby.commands.plane_registry import _verify
 from claudlobby.git_update import read_update
 from claudlobby.paths import Paths
@@ -25,7 +24,7 @@ from claudlobby.plane.registry_read import entity_history
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import _Killed, _after, _in_use, _second
 from tests.test_update_addition import _start
-from tests.test_update_operation import Store, ended, record  # noqa: F401 (ended is a fixture)
+from tests.test_update_operation import ended  # noqa: F401 (a fixture)
 
 
 def _plane(case):
@@ -196,23 +195,20 @@ def test_an_update_that_was_cut_off_and_goes_on_records_once(tmp_path, monkeypat
 
 def test_a_team_whose_recording_is_switched_off_keeps_its_rows(tmp_path, monkeypatch):
     case = _in_use(tmp_path, monkeypatch)
-    with (case.root / ".env").open("a") as settings:
-        settings.write("PLANE_EMIT_ENABLED=0\n")
     _edit(case)
-    done = case.update(case.add_target())
+    tell = update_operation._resume_restarted
+
+    def switched_off_by_then(*args):
+        with (case.root / ".env").open("a") as settings:
+            settings.write("PLANE_EMIT_ENABLED=0\n")
+        return tell(*args)
+    with monkeypatch.context() as patch:
+        patch.setattr(update_operation, "_resume_restarted", switched_off_by_then)
+        done = case.update(case.add_target())
+    # An update goes by the switches it was approved with, so the line counts from the next one on (#3401).
+    assert done["registry_scans"] == {"web-app": "recorded"} and _models(case) == ["opus", "haiku"]
+    _edit(case, b"model: haiku", b"model: opus")
+    done = case.update(case.add_target("Later source"))
     assert updater.healthy_done(done) and "finished" not in _status(done)
     assert done["registry_scans"] == {"web-app": "switched off"}
-    assert _scans(case) == {"web-app": 1} and _models(case) == ["opus"]
-
-
-def test_a_refusal_worded_for_a_first_set_up_is_said_in_other_words(monkeypatch):
-    store, record_now = Store(record()), record()
-
-    def refused(*_args, **_kwargs):
-        raise ActivationRefusal("no way to read the tiers that first-fleet setup needs; run host update continue")
-    monkeypatch.setattr(update_operation, "read_rendered", lambda *_args: object())
-    monkeypatch.setattr(resources, "get_resources", lambda **_kwargs: object())
-    monkeypatch.setattr(update_operation, "registry_rows_behind", lambda *_args, **_kwargs: {"own"})
-    monkeypatch.setattr(update_operation, "scan_registry", refused)
-    update_operation._record_changed_teams(store, record_now, {"fleets": {"web-app": {}}})
-    assert store.load()["registry_scans"] == {"web-app": "its .env files could not be read"}
+    assert _scans(case) == {"web-app": 2} and _models(case) == ["opus", "haiku"]

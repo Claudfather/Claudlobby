@@ -185,17 +185,17 @@ def registry_rows_behind(plan: RenderedConfiguration, fleet: str, *, package: Pa
 
     "own": the rows of the team, its bots, its projects and its library overlay. "shared": the ones every
     team's scan records too, for this computer, the vault and the shared library. Empty: the registry agrees,
-    as `plane registry --verify` compares it. None: the team's recording is switched off.
+    as `plane registry --verify` compares it. None: the team's recording is switched off, in this process's
+    environment or in the `.env` levels as the plan found them. A line changed since is the next update's (#3401).
     """
     from contextlib import closing
-    import os
     from .plane.db import connect_ro, db_file
     from .plane.ids import read_host_uid
-    from .plane.registry_emit import _generate_scan_on, assemble_entities
+    from .plane.registry_emit import assemble_entities, process_scan_refusal
     from .plane.registry_read import verify_current
-    context = context_from_plan(plan, fleet, package=package)
-    if os.environ.get("PLANE_EMIT_ENABLED") == "0" or not _generate_scan_on(context.paths, context.fleet):
+    if process_scan_refusal() or plan.effects["switches"]["fleets"][fleet].get("PLANE_EMIT_ENABLED") == "0":
         return None
+    context = context_from_plan(plan, fleet, package=package)
     entities, _ = assemble_entities(context.paths, context.fleet, None)  # the vault's revision isn't compared
     with closing(connect_ro(db_file(plan.data_root))) as conn:
         report = verify_current(conn, entities, fleet=fleet, host_uid=read_host_uid(plan.data_root / "state"))
