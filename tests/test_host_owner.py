@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import pytest
 
+from claudlobby import application_messages
 from claudlobby.__main__ import main
 from claudlobby.commands import host_owner
 from claudlobby.plane.ids import ensure_host_uid
@@ -100,6 +101,15 @@ def test_pairing_flag_never_enters_managed_service_command(tmp_path):
         "bootstrap_pairing_origin": "https://plane.example.test"})
     assert "--bootstrap-pairing-origin" not in command
     assert "https://plane.example.test" not in command
+
+
+def test_managed_service_command_leaves_an_unset_origin_to_the_server(tmp_path):
+    import sys
+    from claudlobby.plane.owner_service import service_command
+    assert service_command(tmp_path, tmp_path / "claudlobby", {"origin": None, "tailscale": sys.executable}) == [
+        str(tmp_path / "claudlobby"), "--root", str(tmp_path), "host", "owner", "serve", "--tailscale", sys.executable]
+    with pytest.raises(ValueError, match="canonical external HTTPS origin"):
+        service_command(tmp_path, tmp_path / "claudlobby", {"origin": "http://host.example.test", "tailscale": sys.executable})
 
 
 def test_status_reports_pairing_then_revocation_without_secret(owner, capsys):
@@ -896,6 +906,7 @@ def test_card_finish_registers_the_name_and_sends_the_goal_through_the_local_pat
     assert card.receipt(ids["fleet_uid"], request_id) is None
     calls, checked = [], []
     _native(monkeypatch, calls)
+    monkeypatch.setattr(application_messages, "_RECEIPT_WAIT_S", 0)  # none will come
     def refuse(ctx, route):
         raise _Halt("revoked")
     with pytest.raises(_Halt):

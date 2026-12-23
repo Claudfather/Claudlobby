@@ -1,7 +1,7 @@
 """Finite connected-session evidence; never enrollment approval or read authority."""
 from dataclasses import dataclass, field
 
-from .workspace_assertion import (AssertionRefused, AssertionUnavailable, _canonical_uuid,
+from .workspace_assertion import (LEEWAY_SECONDS, AssertionRefused, AssertionUnavailable, _canonical_uuid,
                                   _canonical_32_bytes, _origin, _HOST, _KID, _public_keys)
 
 PURPOSE = "claudfather-workspace-host-session-v1"
@@ -57,7 +57,7 @@ def verify_session_assertion(assertion, public_jwks, *, expected):
             raise AssertionUnavailable()
         claims = jwt.decode_complete(assertion, key, algorithms=["EdDSA"], issuer=expected.issuer,
             audience=f"urn:claudfather:host:{expected.host_uid}:workspace-read-session:v1",
-            options={"require": sorted(_CLAIMS), "strict_aud": True}, leeway=5)["payload"]
+            options={"require": sorted(_CLAIMS), "strict_aud": True}, leeway=LEEWAY_SECONDS)["payload"]
         if (set(claims) != _CLAIMS or claims["purpose"] != PURPOSE
                 or any(claims[k] != v for k, v in {
                     "sub": expected.subject, "workspace_id": expected.workspace_id,

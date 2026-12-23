@@ -23,6 +23,7 @@ import shutil
 import sys
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import yaml
 
@@ -366,7 +367,24 @@ class Case:
             require_complete=lambda: SimpleNamespace(payload=lambda: deepcopy(payload))
         )
 
-    def stage(
+    def stage(self, store, stage, **options):
+        """One application stage and what `_application_stage` keeps of it: a refused edit's reason stays on
+        the record, and a stage that worked clears its own earlier error."""
+        try:
+            result = self._stage(store, stage, **options)
+        except updater.MissionConflict as exc:
+            record = store.load()
+            if record.get("mission_edit") and stage in {"render", "prepare"}:
+                updater._keep_stage_error(store, record, stage, str(exc))
+            raise
+        record = store.load()
+        if record is not None and (record.get("stage_error") or {}).get("stage") == stage:
+            record.pop("stage_error")
+            store.save(record)
+            return result if stage == "authorize" else record
+        return result
+
+    def _stage(
         self,
         store,
         stage,
@@ -416,9 +434,11 @@ class Case:
                 store, record, self.package(record["target"])
             )
         elif stage == "connectors":
-            update_entry._install_connectors(
-                store, record, self.package(record["target"])
-            )
+            # An update runs each stage in a process of its own; this one sets PATH for its process.
+            with patch.dict(os.environ):
+                update_entry._install_connectors(
+                    store, record, self.package(record["target"])
+                )
         elif stage == "prepare":
             update_operation.prepare_operation(
                 store,

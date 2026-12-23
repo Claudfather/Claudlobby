@@ -131,6 +131,31 @@ def test_competing_issue_consumes_once(connected):
     admit(store, next(r.token for r in results if r), binding)
 
 
+@pytest.mark.parametrize("ahead, works", [(-3, True), (0, True), (2, True), (5, True), (6, False)])
+def test_a_website_clock_a_little_off_still_opens_a_session(connected, ahead, works):
+    store, _, _, binding, clock = connected
+    note = evidence(store, clock)
+    note = replace(note, issued_at=note.issued_at + ahead, expires_at=note.expires_at + ahead)
+    if works:
+        session = store.issue(note, OWNER)
+        assert session.admission.created_at == clock[0]
+        admit(store, session.token, binding)
+    else:
+        with pytest.raises(AccessDenied):
+            store.issue(note, OWNER)
+
+
+def test_a_note_from_a_slow_website_clock_ends_when_it_says(connected):
+    store, _, _, _, clock = connected
+    note = evidence(store, clock)
+    note = replace(note, issued_at=note.issued_at - 3, expires_at=note.expires_at - 3)
+    clock[0] = note.expires_at
+    with pytest.raises(AccessDenied):
+        store.issue(note, OWNER)
+    clock[0] -= 1
+    assert store.issue(note, OWNER).token
+
+
 @pytest.mark.parametrize("change", ["principal", "origin", "host"])
 def test_bound_reader_refusals(connected, change):
     store, _, _, binding, clock = connected
@@ -330,6 +355,18 @@ def test_real_private_terminal_initialization_and_refusal(local):
         access.path.read_bytes() == before or pytest.fail("storage changed before consent completed")))
     assert rc == 0 and "workspace authority and connected read-session storage" in text
     assert access.path.read_bytes() == before
+
+
+def test_a_new_ask_replaces_the_oldest_one_and_no_session(connected):
+    store, _, _, binding, clock = connected
+    session = store.issue(evidence(store, clock), OWNER)
+    asks = [store.begin(OWNER) for _ in range(33)]
+    with pytest.raises(AccessDenied):
+        store.expected(asks[0].expected.nonce, OWNER)
+    for ask in asks[1:]:
+        assert store.expected(ask.expected.nonce, OWNER) == ask.expected
+    store.issue(evidence(store, clock, asks[1]), OWNER)
+    admit(store, session.token, binding)
 
 
 def test_capacity_refusal_keeps_challenge_and_full_retained_binding_is_checked(connected, monkeypatch):

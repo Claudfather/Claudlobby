@@ -1172,7 +1172,8 @@ def test_a_cooldown_batch_lands_through_the_daemon_under_the_capture_policy(
 
         row = _until(landed)
         assert row["body"] is None and row["privacy"] == "metadata"
-        assert not list(staged.glob("*.batch"))
+        # The daemon removes the batch only after its row is committed.
+        _until(lambda: not list(staged.glob("*.batch")))
     finally:
         daemon.stop()
         if t.ident is not None:

@@ -54,6 +54,20 @@ async def until(condition):
         await loop.run_in_executor(None, time.sleep, .01)
 
 
+def test_own_origin_needs_a_signed_in_online_computer_with_an_official_name():
+    own = {'Online': True, 'DNSName': 'computer.example-net.ts.net.'}
+    assert owner_ingress.own_origin({'BackendState': 'Running', 'Self': own}) == 'https://computer.example-net.ts.net'
+    for state, changes in (('NeedsLogin', {}), (None, {}), ('Running', {'Online': False}), ('Running', {'Online': 1}),
+                           ('Running', {'Expired': True}), ('Running', {'DNSName': None}), ('Running', {'DNSName': ''}),
+                           ('Running', {'DNSName': 'computer.example-net.ts.net'}),
+                           ('Running', {'DNSName': 'computer.example.test.'}), ('Running', {'DNSName': '.ts.net.'}),
+                           ('Running', {'DNSName': 'Computer.example-net.ts.net.'}),
+                           ('Running', {'DNSName': 'a/b.example-net.ts.net.'}),
+                           ('Running', {'DNSName': 'computer.example-net.ts.net.\n'})):
+        assert owner_ingress.own_origin({'BackendState': state, 'Self': {**own, **changes}}) is None, (state, changes)
+    assert owner_ingress.own_origin({'BackendState': 'Running'}) is None
+
+
 def test_verified_numeric_human_uses_fixed_namespace_and_checks_realm_each_admission(monkeypatch):
     verify, calls = verifier(monkeypatch, [PREFS, WHOIS, PREFS] * 2)
     async def run():

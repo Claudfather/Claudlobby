@@ -4,7 +4,8 @@ A caller must independently pin the generation. Neither a snapshot nor a
 restored backup can supply that history. The trial compares merged fleet job
 schedules before host slot placement, an external policy proof and the bot
 model selectors seen by each renderer. Only live render contexts supply the
-last category. A match says nothing about the remaining settings.
+last category. A separate trial compares two whole rendered files per bot.
+A match says nothing about the remaining settings.
 """
 
 from dataclasses import dataclass
@@ -15,9 +16,9 @@ import shlex
 from typing import Literal
 
 from . import config
-from .active_config import _fingerprint, _validate_snapshot
+from .active_config import _fingerprint, _validate_snapshot, snapshot_from_plan
 from .composer import LEAF_MANAGER_GATED_JOBS, _claude_flags, _resolve_timer_schedule
-from .config_plan import PlanError, _digest, _json
+from .config_plan import PlanError, RenderedConfiguration, _digest, _json
 from .context import Context
 from .installation import Installation, InstallationError, checkout_revision
 from .known_values import is_known_model
@@ -205,3 +206,59 @@ def _compare_evidence(before: _Projection, after: _Projection) -> dict[str, str]
     return {"schedules": compare(before.schedules_sha256, after.schedules_sha256),
             "policy": compare(before.policy_sha256, after.policy_sha256),
             "models": compare(before.models_sha256, after.models_sha256)}
+
+
+_POLICY_FILES = {"instructions": "CLAUDE.md", "settings": ".claude/settings.local.json"}
+
+
+def _policy_files(snapshot: dict, installation: Installation, rendered: RenderedConfiguration | None = None):
+    """Use frozen contexts for owners only. File states bind the original digest and mode."""
+    contexts = _validate_snapshot(snapshot, installation)
+    outputs = {item["target"]: item["state"] for item in snapshot["owned_outputs"]}
+    # Snapshot validation rejects duplicate strings, but Path also accepts
+    # other spellings of the same target (e.g. a redundant './').
+    if any(str(Path(target)) != target for target in outputs):
+        raise PlanError
+    files = {}
+    for fleet, context in contexts.items():
+        if not context.fleet.bots:
+            raise PlanError
+        for bot, declaration in context.fleet.bots.items():
+            if not bot or bot == ".." or Path(bot).name != bot or declaration.agent_cli != "claude":
+                raise PlanError
+            directory = context.paths.bot_runtime(bot)
+            row = {}
+            for category, name in _POLICY_FILES.items():
+                # Consume each required target once, even across fleet roots.
+                state = outputs.pop(str(directory / name))
+                if state["kind"] != "file":
+                    raise PlanError
+                if rendered is not None:
+                    rendered.blob(state["sha256"])
+                row[category] = state
+            files[fleet, bot, directory] = row
+    return files
+
+
+def _compare_staged_policy(current: dict, rendered: RenderedConfiguration, *,
+                           installation: Installation, current_fingerprint: str,
+                           render_fingerprint: str) -> dict[str, str]:
+    """Compare pinned rendered files only. This cannot establish effective policy or admit an update."""
+    unknown = dict.fromkeys(_POLICY_FILES, "unknown")
+    try:
+        if (current["fingerprint"] != current_fingerprint or rendered.fingerprint != render_fingerprint
+                or rendered.directory != installation.data_root / "state/update-work/render"
+                or len(set(rendered.fleets)) != len(rendered.fleets)):
+            return unknown
+        before = _policy_files(current, installation)
+        candidate = snapshot_from_plan(rendered, installation, rendered.revision)
+        after = _policy_files(candidate, installation, rendered)
+        if not before or before.keys() != after.keys():
+            return unknown
+        result = {}
+        for category in _POLICY_FILES:
+            changed = any(before[owner][category] != after[owner][category] for owner in before)
+            result[category] = "changed" if changed else "same"
+        return result
+    except (OSError, RuntimeError, ValueError, TypeError, LookupError, AttributeError, OverflowError):
+        return unknown

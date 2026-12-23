@@ -42,7 +42,7 @@ from claudlobby.git_update import read_update
 from tests.package_fixtures import source_package
 update_entry.__file__ = sys.argv[1] + "/claudlobby/update_entry.py"
 update_entry.sys = SimpleNamespace(executable=sys.argv[2] + "/env/bin/python", stderr=sys.stderr)
-resources.get_resources = lambda *, installation, checkout: replace(
+resources.get_resources = lambda *, installation, checkout, limit: replace(
     source_package(), installation=installation, artifact_id="", source_revision=read_update(installation)["target"])
 raise SystemExit(update_entry.main(sys.argv[2:]))
 """

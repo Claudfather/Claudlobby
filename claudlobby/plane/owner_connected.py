@@ -13,7 +13,7 @@ import secrets
 from .owner_access import ACTION_DENIALS, AccessDenied, AccessUnavailable, OwnerGrant, SESSION_SECONDS, MAX_SESSIONS, MAX_PENDING, _canonical_uid, _digest
 from .owner_workspace import WorkspaceBinding
 from .session_assertion import ExpectedSessionAssertion, SessionAttestation
-from .workspace_assertion import _canonical_32_bytes
+from .workspace_assertion import LEEWAY_SECONDS, _canonical_32_bytes
 
 CHALLENGE_SECONDS = 120
 # Renewals stop this long after the sign-in; then the website signs for the person again.
@@ -140,8 +140,9 @@ class OwnerConnected:
             owner, binding = self._context(conn, principal)
             now = self._now()
             self._cleanup(conn, "connected_challenges", now, CHALLENGE_SECONDS, owner, binding)
-            if conn.execute("SELECT count(*) FROM connected_challenges").fetchone()[0] >= MAX_PENDING:
-                raise AccessUnavailable()
+            # A new ask replaces the oldest one still waiting.
+            conn.execute("DELETE FROM connected_challenges WHERE digest IN (SELECT digest FROM connected_challenges "
+                         "ORDER BY created_at DESC,rowid DESC LIMIT -1 OFFSET ?)", (MAX_PENDING - 1,))
             nonce = secrets.token_urlsafe(32)
             expires = now + CHALLENGE_SECONDS
             conn.execute("INSERT INTO connected_challenges VALUES(?,?,?,?,?,?,?)",
@@ -192,12 +193,15 @@ class OwnerConnected:
             now = self._now()
             if (challenge.expected != attestation.expected
                     or type(attestation.issued_at) is not int or type(attestation.expires_at) is not int
-                    or not 0 < attestation.expires_at - attestation.issued_at <= CHALLENGE_SECONDS
-                    or not max(challenge.created_at, attestation.issued_at) <= now
-                    < min(challenge.expires_at, attestation.expires_at)):
+                    or not 0 < attestation.expires_at - attestation.issued_at <= CHALLENGE_SECONDS):
                 raise AccessDenied("connected_session_denied")
-            session = self._issue(conn, owner, binding, now,
-                max(challenge.created_at, attestation.issued_at), min(challenge.expires_at, attestation.expires_at))
+            # The website's clock may be a little ahead, as for its signature. Neither the request's end nor the
+            # note's is stretched.
+            valid_from = max(challenge.created_at, attestation.issued_at - LEEWAY_SECONDS)
+            valid_until = min(challenge.expires_at, attestation.expires_at)
+            if not valid_from <= now < valid_until:
+                raise AccessDenied("connected_session_denied")
+            session = self._issue(conn, owner, binding, now, valid_from, valid_until)
             conn.execute("DELETE FROM connected_challenges WHERE digest=?", (_digest(challenge.expected.nonce),))
             return session
 

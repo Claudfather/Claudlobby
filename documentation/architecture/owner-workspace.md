@@ -30,16 +30,33 @@ challenge, never from an unverified token. After pure assertion verification,
 `stage(attestation, principal)` freezes the exact metadata, including assertion
 identity and expiry. A dataclass constructor is not authentication: this internal
 door must receive verified evidence, not browser-supplied JSON. No JWT is stored;
-the nonce is stored only as a digest. At most 32 pending challenges are retained.
+the nonce is stored only as a digest. At most 32 pending challenges are retained:
+when all are taken, a new one replaces the oldest, and one waiting for the local
+confirmation goes last.
 
-Confirmation accepts the code with hidden terminal input, displays the exact
-host, native principal, owner revision, issuer, stable application user UUID,
-workspace UUID, operational origin and UTC expiry, plus the retained previous
-binding state, revision and generation, then requires BIND-WORKSPACE.
+A page and the terminal name a request by eight digits. Both work them out from
+the request's digest, so nothing more is stored: the first 64 bits of SHA-256 over
+`claudlobby workspace link code v1`, a newline and the digest in lowercase hex,
+modulo 10^8, with leading zeros. `tests/fixtures/workspace_link_codes.json` holds
+examples, and the website keeps a copy. The digits choose a request and approve
+nothing, so they are typed in the open. A code that no waiting request has, that
+two have, or whose request has no verified statement or has run out, is refused.
+
+`confirm-workspace` takes three codes at most, and never shows one that is
+waiting. If a request runs out while its details are read, that was one of the
+three, and it asks for the code the page shows then. With a link already active it
+stops before it asks. Guided setup takes its own request's nonce through hidden
+input instead.
+
+Before the code it displays the exact host, native principal and owner revision.
+After it come the issuer, stable application user UUID, workspace UUID, operational
+origin and UTC expiry, plus the retained previous binding state, revision and
+generation. Then it requires BIND-WORKSPACE. Every such word counts only when typed
+after its question: what was typed or pasted ahead is dropped.
 It compares the complete immutable preview, including the previous binding
 snapshot, again under the existing authority write transaction. It checks the
-final write timestamp against the challenge/proposal validity interval without
-verifier leeway, then atomically consumes
+final write timestamp against the challenge/proposal validity interval, whose end
+has no leeway, then atomically consumes
 all outstanding workspace nonces and creates a fresh binding generation/revision.
 A competing confirmation, changed owner/binding, clock rollback, expiry, altered
 proposal or storage failure cannot partially approve or silently retarget it.
@@ -72,8 +89,9 @@ above. [Connected reads and revocation](owner-connected-read.md#canonical-reads-
 
 The foreground owner server accepts `--workspace-issuer` and
 `--workspace-origin` together as exact fixed HTTPS origins. Its bootstrap
-routes accept POST and OPTIONS at `/api/owner/workspace/challenge` and
-`/api/owner/workspace/stage`. Startup checks the optional schema and dependencies
+routes accept POST and OPTIONS at `/api/owner/workspace/challenge`,
+`/api/owner/workspace/stage` and `/api/owner/workspace/link`. Startup checks the
+optional schema and dependencies
 without initializing them or fetching keys. No ambient configuration is used.
 
 The operational caller omits host credentials; these routes reject Cookie and
@@ -97,6 +115,15 @@ and drains started local calls before completing the read app lifespan. Lost/den
 proposal: inspect locally rather than automatically replaying. Closing admission
 uses fresh native identity and exact challenge/proposal in one read transaction,
 including expiry/owner/binding/installation; it never confirms or renews.
+
+A page that shows a code asks at `/link` whether it was approved. It sends exactly
+its own `{subject,workspace_id}`, both canonical UUIDs, and gets
+`{version,state,issuer,host_uid}`: `linked` for exactly that account and workspace, the
+issuer it names and this page, under the current pairing; `other_link` when another link, or
+one from an earlier pairing, is in the way, without saying whose; or `not_linked`.
+It is a read. It opens no session and works before any link exists, which the
+connected routes do not. Workspace storage must be prepared, as for the other two:
+without it the answer is `unavailable`.
 
 One fixed issuer `/api/auth/jwks` is fetched without credentials, redirects or
 ambient proxies, with verified TLS, three-second inactivity and eight-second
@@ -195,12 +222,26 @@ replaced by that step; any other route on port 443 is refused as before. The
 owner service itself is unchanged.
 
 If System tools stopped after writing one unit file, the next System tools
-proposal reads the relay as `partial` and writes only the missing file. If the
+proposal reads the relay as `partial` and writes only the missing file. A file
+is written under a temporary `.claudlobby-*` name and then linked to its own
+name. If System tools stopped between the two, the file has a second name. The
+next proposal also reads that as `partial`; once it is approved, the run removes
+the temporary name and keeps the file. If the
 files were written but never loaded, the next run reloads the manager before it
 enables the socket. A unit file that is not exactly the one System tools writes
-is never completed or replaced (`relay_custom`). After the reload and before
-enabling the socket, System tools checks the units as the manager loaded them,
-so a drop-in or another fragment is never started.
+is never completed or replaced (`relay_custom`).
+
+Activation runs in this order: reload, check the units as the manager loaded
+them, enable the socket without starting it (`enable --no-reload`), reload
+again, check again, then `start`. Enabling a unit makes systemd report every
+unit as needing a reload until the next one, so the second reload is what lets
+the second check pass. `start` never reloads, so what starts is what the second
+check saw; the running relay is then checked once more. If enabling, the second
+reload or the second check fails, the run disables the socket again (`disable
+--no-reload`), so the next boot does not start what was not proved. If that
+fails too, the code is `relay_left_enabled`: the socket may still be enabled, so
+remove the relay by hand, as below. A run killed at that moment can also leave it
+enabled; the next System tools run checks it again.
 
 To remove the relay by hand: `systemctl disable --now
 claudlobby-owner-relay-<uid>.socket claudlobby-owner-relay-<uid>.service`,
@@ -214,9 +255,23 @@ exact route on the same account, node and profile records that observation in
 the earlier receipt (`reconciled`). The earlier request keeps its state and its
 unknown causality. Later requests are then not refused because of it, even
 after the route moves to the relay. A request whose route has never been
-observed still refuses (`prior_operation_uncertain`). A restart of the Tailscale
+observed still refuses (`prior_operation_uncertain`) until the computer
+restarts; nothing of the request can outlive that. A restart of the Tailscale
 daemon does not stop the earlier request's route from being recognised. Status
-reports the observation as `reconciled`.
+reports the observation as `reconciled`. The readiness probe's `uncertain` also
+leaves out a reconciled receipt. It cannot see a restart, so an earlier request
+that no longer blocks anything still reads as uncertain there until a later
+request observes its exact route, which may never happen. A System tools run
+stopped by hand also stays uncertain there.
+
+While System tools or an index refresh runs, its status may carry
+`last_activity_at`: when apt last changed a file it writes as it works. It is a
+time only, taken from file dates; package output is still discarded. A package's
+own script can be silent for long, so an old time does not prove a stuck
+install, and the field is absent when nothing is known. A run that had begun
+and was stopped by hand (`systemctl stop`) no longer holds back the next one by
+itself; packages it left half installed still do
+(`package_intervention_required`), and so does a half-made team account.
 
 First activation preserves only validated private owner authority files. It
 attests its newly initialized recorder with the existing source-binding owner

@@ -691,13 +691,14 @@ parse_env_file() {
         case "$line" in
             export[[:space:]]*) line="${line#export}"; line="${line#"${line%%[![:space:]]*}"}" ;;
         esac
+        # Both checks read bytes, whatever the locale.
         # Only accept KEY=VALUE where KEY is a valid shell identifier
-        if ! printf '%s' "$line" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*='; then
+        if ! printf '%s' "$line" | LC_ALL=C grep -qE '^[A-Za-z_][A-Za-z0-9_]*='; then
             printf 'parse_env_file: %s:%s: invalid assignment\n' "$1" "$2" >&2
             continue
         fi
         # Reject lines with command substitution, backticks, pipes, semicolons
-        if printf '%s' "$line" | grep -qE '(\$\(|`|\||\;)'; then
+        if printf '%s' "$line" | LC_ALL=C grep -qE '(\$\(|`|\||\;)'; then
             printf 'parse_env_file: %s:%s: disallowed shell syntax\n' "$1" "$2" >&2
             continue
         fi
@@ -1322,24 +1323,65 @@ check_tmux_session() {
 #   up        a live `bun server.ts` poller OWNED by this bot (exact, NUL-delimited
 #             TELEGRAM_STATE_DIR env match) whose parent is a live `claude`.
 #   no_bridge handle + token configured, but no such live owned bridge.
-#   no_token  handle configured but the resolved token is empty (the plugin exits
+#   no_token  handle configured but no token found for the plugin (it exits
 #             before writing bot.pid; a bounce cannot help — escalate, don't heal).
 #   no_handle the bot has no Telegram handle (not a channel bot; callers skip).
 #   unknown   a candidate poller exists but ownership can't be verified (its
 #             /proc/<pid>/environ is unreadable, or this is not Linux). Callers
 #             MUST NOT heal on `unknown`.
 # The token VALUE is not in bot.conf — only its var NAME (TELEGRAM_TOKEN_ENV_NAME)
-# is; the value lives in the .env chain, which keepalive/fleet-pulse never source.
-# Resolve it via source_env_tiered IN A SUBSHELL so the caller's env is untouched.
+# is; the value lives in the .env chain, which keepalive/fleet-pulse never source,
+# or in the channel folder. Resolve it IN A SUBSHELL so the caller's env is untouched.
+# _bot_named_token
+# Set _token to the value of the variable TELEGRAM_TOKEN_ENV_NAME names, or to
+# nothing. rc 1 when that is not a variable name (start-bot.sh runs the same case).
+_bot_named_token() {
+    _token=""
+    [ -n "${TELEGRAM_TOKEN_ENV_NAME:-}" ] || return 0
+    case "$TELEGRAM_TOKEN_ENV_NAME" in
+        [0123456789]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*)
+            return 1
+            ;;
+    esac
+    _token="${!TELEGRAM_TOKEN_ENV_NAME:-}"
+}
+
+# _bot_session_env <bot_dir>
+# Set the variables the bot's session gets, as start-bot.sh makes them: it loads
+# bot.conf and every .env tier, exports the named token as TELEGRAM_BOT_TOKEN, and
+# starts a session that reads the tiers and then bot.conf again. What bot.conf sets
+# stands; the exported token stands where no tier and no bot.conf sets that name.
+# _token_handed_down is then 1: a session gets it only from a tmux server this
+# start created. The Telegram names start empty: those of the caller are not this
+# bot's. Call it in a subshell. rc 1 when bot.conf cannot be loaded.
+_bot_session_env() {
+    TELEGRAM_STATE_DIR="" TELEGRAM_BOT_TOKEN="" TELEGRAM_TOKEN_ENV_NAME="" _token_handed_down=""
+    load_bot_conf "$1" >/dev/null 2>&1 || true
+    BOT_DIR="$1"
+    unset TELEGRAM_BOT_TOKEN
+    source_env_tiered 2>/dev/null || true
+    if [ -z "${TELEGRAM_BOT_TOKEN+set}" ]; then
+        _bot_named_token || true
+        TELEGRAM_BOT_TOKEN="$_token"
+        [ -z "$_token" ] || _token_handed_down=1
+    fi
+    load_bot_conf "$1" >/dev/null 2>&1 || return 1
+}
+
 # resolve_bot_telegram_token <bot_dir> [--cause]
-# Print the bot's Telegram token, resolved the way start-bot.sh resolves it:
-# bot.conf names the var (TELEGRAM_TOKEN_ENV_NAME); the value lives in the
-# tiered .env chain. Runs in a subshell so the calling env is untouched.
-# Empty output = no token reaches this bot. The key check (key_checks.py)
-# resolves the same variable through the same tiers (env_tiers.py), so it never
-# validates a token no bot actually runs with. A TELEGRAM_TOKEN_ENV_NAME
-# that is not a variable name reads no token, as an unset one does, with one
-# line on stderr that does not repeat it (start-bot.sh runs the same case).
+# Print the token the bot's Telegram plugin runs with, the first there is of:
+#   1. the var bot.conf names (TELEGRAM_TOKEN_ENV_NAME), which start-bot.sh
+#      exports as TELEGRAM_BOT_TOKEN;
+#   2. the TELEGRAM_BOT_TOKEN its session has (see _bot_session_env);
+#   3. the one in the channel folder's .env, which the plugin reads when its
+#      session has none.
+# A bot meant to have no token (bot_expects_no_token) has only the first: one
+# that a shared .env holds for other bots does not make it a Telegram bot.
+# Runs in a subshell so the calling env is untouched.
+# Empty output = no token reaches this bot. The key check (key_checks.py) looks
+# in 1 and 3 through the same tiers (env_tiers.py). A TELEGRAM_TOKEN_ENV_NAME
+# that is not a variable name gives no token, as an unset one does, with one
+# line on stderr that does not repeat it.
 # With --cause it prints, in place of the token, `not_a_name` for such a name
 # and nothing otherwise, never the token: the daily check names that cause in
 # its reason (#2975). It returns 0 either way, as a caller under an ERR trap
@@ -1347,63 +1389,124 @@ check_tmux_session() {
 resolve_bot_telegram_token() {
     local bot_dir="${1:?Usage: resolve_bot_telegram_token /path/to/bot/dir [--cause]}"
     (
-        load_bot_conf "$bot_dir" >/dev/null 2>&1 || true
-        # shellcheck disable=SC2030  # subshell-local by design: never touch the calling env
         # NO apostrophes in comments inside subshells scanned by bash 3.2 —
         # see the warning at bridge_state; gate: tests/test_bash_parse.py
-        BOT_DIR="$bot_dir"
-        source_env_tiered 2>/dev/null || true
-        _te="${TELEGRAM_TOKEN_ENV_NAME:-}"
-        if [ -n "$_te" ]; then
-            case "$_te" in
-                [0123456789]*|*[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_]*)
-                    # The mode is read from the arguments, which a sourced .env never sets.
-                    if [ "${2:-}" = --cause ]; then
-                        printf 'not_a_name'
-                    else
-                        printf 'resolve_bot_telegram_token: TELEGRAM_TOKEN_ENV_NAME is not a variable name, so no token is read for %s\n' "$bot_dir" >&2
-                    fi
-                    ;;
-                *) [ "${2:-}" = --cause ] || printf '%s' "${!_te:-}" ;;
-            esac
+        _bot_session_env "$bot_dir" || true
+        # The mode is read from the arguments, which a sourced .env never sets.
+        if ! _bot_named_token; then
+            if [ "${2:-}" = --cause ]; then
+                printf 'not_a_name'
+            else
+                printf 'resolve_bot_telegram_token: TELEGRAM_TOKEN_ENV_NAME is not a variable name, so no token is read through it for %s\n' "$bot_dir" >&2
+            fi
         fi
+        [ "${2:-}" != --cause ] || exit 0
+        if [ -z "$_token" ] && ! bot_expects_no_token "$bot_dir"; then
+            _token="${TELEGRAM_BOT_TOKEN:-}"
+            [ -n "$_token" ] || _token="$(channel_state_token "${TELEGRAM_STATE_DIR:-}")"
+        fi
+        printf '%s' "$_token"
     ) || true
 }
 
-# bot_token_missing <bot_dir>
-# True only when this bot is KNOWN to have no Telegram token: bot.conf and every
-# .env tier was read, or is proved absent, and resolve_bot_telegram_token finds
-# none in them. Its empty answer alone does not say that, because it reads a file
-# it cannot open as one that is not there. False means a token exists or nobody
-# can tell, so a caller keeps waiting.
-bot_token_missing() {
-    local bot_dir="${1:?Usage: bot_token_missing /path/to/bot/dir}"
-    (
-        [ -r "$bot_dir/bot.conf" ] || exit 1
-        load_bot_conf "$bot_dir" >/dev/null 2>&1 || exit 1
-        # shellcheck disable=SC2030  # subshell-local by design: never touch the calling env
-        BOT_DIR="$bot_dir"
-        while IFS= read -r row; do
-            [ "${row##*$'\t'}" != unresolved ] || continue # this tier does not apply
-            path="${row#*$'\t'}"
-            path="${path%$'\t'*}"
-            case "$path" in /*) ;; *) exit 1 ;; esac
-            if [ -f "$path" ]; then
-                cat "$path" >/dev/null 2>&1 || exit 1
-                continue
-            fi
-            [ ! -e "$path" ] || exit 1 # there, and not a file: nobody can tell
-            # Not there, unless a folder on the way cannot be searched or a link
-            # leads nowhere: climb to the nearest thing that does exist.
-            while [ -n "$path" ] && [ ! -e "$path" ]; do
-                [ ! -L "$path" ] || exit 1
-                path="${path%/*}"
-            done
-            [ -d "${path:-/}" ] && [ -x "${path:-/}" ] || exit 1
-        done < <(env_tier_rows)
-        [ -z "$(resolve_bot_telegram_token "$bot_dir" 2>/dev/null)" ]
-    )
+# bot_token_state <bot_dir>
+# Whether the bot's Telegram plugin gets a token, as resolve_bot_telegram_token
+# finds it. Prints one of:
+#   token    there is one;
+#   none     there is none;
+#   unknown  a place it looks in could not be read the way the bot's session or the
+#            plugin reads it. Never say that such a bot has no token.
+bot_token_state() {
+    local bot_dir="${1:?Usage: bot_token_state /path/to/bot/dir}"
+    if ! _bot_token_places_read "$bot_dir"; then
+        printf 'unknown'
+    elif [ -n "$(resolve_bot_telegram_token "$bot_dir" 2>/dev/null)" ]; then
+        printf 'token'
+    else
+        printf 'none'
+    fi
 }
+
+# _lines <text> <regex>: how many lines match. -1 when that could not be asked.
+_lines() {
+    local count
+    # Inside, as install_error_trap says: a count of 0 is no error.
+    count="$(printf '%s\n' "$1" | LC_ALL=C grep -cE "$2" || true)"
+    printf '%s' "${count:--1}"
+}
+
+# rc 0 when bot.conf, every .env tier and the channel folder's .env were each read,
+# or proved absent, and hold only what this library reads as their real reader does.
+# The session sources a .env as shell; parse_env_file takes it as text. So every
+# line must be a comment or ONE assignment that runs nothing and sets nothing else,
+# and a line that mentions a name the answer hangs on must give it a plain value.
+_bot_token_places_read() (
+    [ -r "$1/bot.conf" ] || exit 1
+    _bot_session_env "$1" || exit 1
+    channel="$TELEGRAM_STATE_DIR"
+    conf="$(cat "$1/bot.conf")"
+    begin="(^|[^A-Za-z0-9_])"
+    # Unless bot.conf names the folder, the plugin may read one of its own choice.
+    [ -n "$channel" ] && [ "$(_lines "$conf" "${begin}TELEGRAM_STATE_DIR=")" -gt 0 ] || exit 1
+    names="(TELEGRAM_(BOT_TOKEN|STATE_DIR|TOKEN_ENV_NAME))"
+    named="" assigned=1 given=""
+    if _bot_named_token && [ -n "$TELEGRAM_TOKEN_ENV_NAME" ]; then
+        named="$TELEGRAM_TOKEN_ENV_NAME"
+        names="$names|$named"
+        given="^[[:space:]]*(export[[:space:]]+)?$named="
+    fi
+    if [ -n "$_token" ]; then
+        assigned="$(_lines "$conf" "$begin$named=")"
+    elif [ -n "$TELEGRAM_BOT_TOKEN" ]; then
+        # Whether the session has it hangs on who started tmux.
+        [ -z "$_token_handed_down" ] || exit 1
+        # So it does for one that no file exports; bot.conf exports all it sets.
+        assigned="$(_lines "$conf" "${begin}TELEGRAM_BOT_TOKEN=")"
+        given="^[[:space:]]*export[[:space:]]+TELEGRAM_BOT_TOKEN="
+    fi
+    set="^[[:space:]]*(export[[:space:]]+)?"
+    word="('[^']*'|\"[^\"\`\\]*\"|[^][:space:]'\"\`;|&<>()\\])*"
+    one="^[[:space:]]*(#.*)?\$|${set}[A-Za-z_][A-Za-z0-9_]*=$word([[:space:]]+(#.*)?)?\$"
+    runs='\$[([]|\$\{[A-Za-z0-9_]*[^A-Za-z0-9_}]' # also ${A:=b} and ${A:?b}
+    where="$set(HOME|BOT_DIR|FLEET_NAME|FLEET_ROOT|CLAUDLOBBY_ROOT)=" # moves a tier
+    mention="^[[:space:]]*(($names)|[^#[:space:]](.*[^A-Za-z0-9_])?($names))([^A-Za-z0-9_]|\$)"
+    plain="$set($names)=('[^';|]*'|\"[^\"\`\$\\;|]*\"|[A-Za-z0-9_:/.,@%+=-]*)\$"
+    while IFS= read -r row; do
+        [ "${row##*$'\t'}" != unresolved ] || continue # this tier does not apply
+        path="${row#*$'\t'}"
+        path="${path%$'\t'*}"
+        case "$path" in /*) ;; *) exit 1 ;; esac
+        if [ -f "$path" ]; then
+            held="$(cat "$path" 2>/dev/null)" || exit 1
+            case "$held" in *$'\r'*) exit 1 ;; esac
+            if [ "${row%%$'\t'*}" = channel ]; then
+                # The plugin takes the first line that begins with the name, as it is.
+                first="$(grep -m1 '^TELEGRAM_BOT_TOKEN=' "$path" 2>/dev/null || true)"
+                first="${first#*=}"
+                case "$first" in *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_:.-]*) exit 1 ;; esac
+                [ "$first" = "$(channel_state_token "$channel")" ] || exit 1
+            else
+                all="$(_lines "$held" "")"
+                mentions="$(_lines "$held" "$mention")"
+                [ "$all" -ge 0 ] && [ "$(_lines "$held" "$one")" = "$all" ] || exit 1
+                [ "$(_lines "$held" "$runs")" = 0 ] && [ "$(_lines "$held" "$where")" = 0 ] || exit 1
+                [ "$mentions" -ge 0 ] && [ "$(_lines "$held" "$plain")" = "$mentions" ] || exit 1
+                [ -z "$given" ] || [ "$(_lines "$held" "$given")" = 0 ] || assigned=1
+            fi
+            continue
+        fi
+        [ ! -e "$path" ] || exit 1 # there, and not a file: nobody can tell
+        # Not there, unless a folder on the way cannot be searched or a link
+        # leads nowhere: climb to the nearest thing that does exist.
+        while [ -n "$path" ] && [ ! -e "$path" ]; do
+            [ ! -L "$path" ] || exit 1
+            path="${path%/*}"
+        done
+        [ -d "${path:-/}" ] && [ -x "${path:-/}" ] || exit 1
+    done < <(env_tier_rows; printf 'channel\t%s/.env\tabsent\n' "$channel")
+    # A named token that no file sets is one of the caller: the session may not have it.
+    [ "$assigned" -gt 0 ]
+)
 
 # channel_state_token <state_dir>
 # The Telegram token a channel state dir holds (its .env TELEGRAM_BOT_TOKEN), read
@@ -1955,7 +2058,7 @@ bridge_fence_write() {
 #                                                       read stays in here so
 #                                                       the caller keeps one
 #                                                       call)
-#   no_token, and bot_token_missing "$bot_dir"      -> no_token: return 1 at
+#   no_token, and bot_token_state says none         -> no_token: return 1 at
 #                                                       once, as waiting cannot
 #                                                       bring one. A token that
 #                                                       could not be read keeps
@@ -2010,7 +2113,7 @@ wait_bridge_ready_state() {
                 # Asked once: the token this loop polls with never changes.
                 if [ -z "$token_checked" ]; then
                     token_checked=1
-                    if bot_token_missing "$bot_dir"; then
+                    if [ "$(bot_token_state "$bot_dir")" = none ]; then
                         printf '%s' "$state"
                         return 1
                     fi
@@ -2041,7 +2144,7 @@ wait_bridge_ready_state() {
 # unread (BRIDGE_UNVERIFIED) after the marker has answered (#2423): return 1 at
 # once, WAIT_BRIDGE_READY_OUTCOME refused or unknown, where a ceiling reached
 # returns 1 with the outcome empty. So has one that logged BRIDGE_MISSING
-# no_token, when the bot is known to have no token (bot_token_missing): outcome
+# no_token, when the bot is known to have no token (bot_token_state): outcome
 # no_token. A token that could not be read keeps the whole ceiling.
 #
 # Why a marker, not a byte offset (#696 review, finding 1): log-rotate.sh keeps
@@ -2089,7 +2192,7 @@ wait_bridge_ready() {
             *BRIDGE_REFUSED*) WAIT_BRIDGE_READY_OUTCOME=refused; return 1 ;;
             *BRIDGE_UNVERIFIED*) WAIT_BRIDGE_READY_OUTCOME=unknown; return 1 ;;
             *'BRIDGE_MISSING no_token'*)
-                if bot_token_missing "$bot_dir"; then WAIT_BRIDGE_READY_OUTCOME=no_token; return 1; fi ;;
+                if [ "$(bot_token_state "$bot_dir")" = none ]; then WAIT_BRIDGE_READY_OUTCOME=no_token; return 1; fi ;;
         esac
         [ "$waited" -ge "$ceiling" ] && return 1
         sleep "$step"
@@ -3894,7 +3997,9 @@ _pane_with_send_lock() {
             fi
             if [ "$rc" -eq 75 ]; then
                 IFS= read -r holder <&9 || true
-                _pane_send_lock_refused "$what" "$socket" "$session" "$wait" "$holder"
+                # A look types nothing (supervisor.sh, svc_stop_look): no send was missed.
+                [ "$what" = look ] ||
+                    _pane_send_lock_refused "$what" "$socket" "$session" "$wait" "$holder"
                 exit 75
             fi
             why="the lock helper failed (rc $rc)"
@@ -3965,6 +4070,24 @@ pane_send_verified() {
         _pane_send_verified_locked "$socket" "$session" "$text" || return $?
 }
 
+# stop_is_waiting <socket>
+# Is a stop on record for the bot on this socket (claudlobby/stop_request.py)? The
+# file is named by the service label, which is also the socket's name. Not yet for a
+# lead that waits for its team to stop: it still works, and takes their last reports.
+stop_is_waiting() {
+    local request="${CLAUDLOBBY_ROOT:-.}/state/stop-requests/${1:-}.json"
+    [ -n "${1:-}" ] && [ -e "$request" ] && ! grep -q '"waits_for": "team"' "$request" 2>/dev/null
+}
+
+# bot_is_stopping <bot_dir>
+# Is any stop on record for this bot? For a caller that would restart it: a lead that
+# waits for its team is not restarted either.
+bot_is_stopping() {
+    local socket
+    socket=$(tmux_socket_for_bot "$1" 2>/dev/null) || return 1
+    [ -n "$socket" ] && [ -e "${CLAUDLOBBY_ROOT:-.}/state/stop-requests/$socket.json" ]
+}
+
 # _pane_send_verified_locked <socket> <session> <text>
 # The send itself, run by pane_send_verified with the recipient's send lock
 # held. Never call it directly: without the lock it is the #2036 interleave.
@@ -3975,6 +4098,18 @@ _pane_send_verified_locked() {
     # a substring of the payload but NOT of its first N characters — so truncating
     # here would silently reintroduce half the bug.
     local probe="$text"
+
+    # A bot that is stopping takes nothing new: it would start another step, and the
+    # stop would never come. Asked under this lock, which the stop's own look takes
+    # after it is on record, so no send slips in behind that look. PANE_SEND_ACCEPTED=1
+    # is for a message the bot was already owed (message_transport.send).
+    if [ "${PANE_SEND_ACCEPTED:-}" != 1 ] && stop_is_waiting "$socket"; then
+        emit_fleet_event send_miss dispatch \
+            "$(printf '{"session":"%s","reason":"recipient-stopping"}' \
+                "$(json_escape "$session")")"
+        printf 'pane_send: recipient-stopping; no payload or Enter was sent\n' >&2
+        return 4
+    fi
 
     # Wait for a box to send into (#860). A pre-draw send is lost outright: the
     # keystrokes reach a TUI that does not exist yet. Best-effort — a pane that

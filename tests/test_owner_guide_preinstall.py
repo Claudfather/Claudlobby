@@ -675,7 +675,7 @@ def test_prelude_computer_request_takes_the_link_key(known):
 
 
 @pytest.mark.parametrize("action, raw", [
-    *[("computer", frame(update_record=None, link_claude=value)) for value in (False, None, 1, "true", [True])],
+    *[("computer", frame(update_record=None, link_claude=value)) for value in (False, None, 1, "true", "replace", [True])],
     ("computer", frame(link_claude=True)),  # the computer run's record key is still required
     *[(action, frame(link_claude=True)) for action in ("setup", "status", "api")],
     *[(action, frame(update_record=None, link_claude=True)) for action in ("setup", "status", "api")],
