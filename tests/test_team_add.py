@@ -373,6 +373,9 @@ def test_a_bot_that_is_stopping_is_named_and_stays_down(tmp_path, monkeypatch, a
     down = {name for name in FIRST + ["docs-site/engineer", "docs-site/lead", "docs-site/reviewer"]
             if not case.native.states[f"com.claudlobby.{name.replace('/', '.')}.service"].endswith(" active")}
     assert down == set(named)
+    # Down is not enough: the update ended well, and each unit is back for its stop to finish.
+    assert not updater.read_update(case.installation).get("health_errors")
+    assert all((case.directory / f"com.claudlobby.{name.replace('/', '.')}.service").is_file() for name in named)
     # Each stop has begun, so nothing takes it back and the every-minute job finishes it.
     for bot, label in labels.items():
         standing = stop_request.read_request(case.root, label)
