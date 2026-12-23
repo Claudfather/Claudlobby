@@ -759,7 +759,8 @@ tools:
   names and missing required params are validation **errors**.
 - Secrets never pass through params — a tool declares runtime env vars under
   `env:` in its `tool.yaml` and reads them via `os.environ`; the validator
-  warns when one is unset (same contract as MCP fragments).
+  warns when one is unset (same contract as MCP fragments), and `host doctor`,
+  the hourly key check and `connector keys set` count it as a key the bot needs.
 - `tools/` in the bot dir is compositor-owned: hand-edits are overwritten and
   files for detached tools are removed on every generate. Tool runtime
   outputs belong in `data/`.
@@ -1355,7 +1356,7 @@ fleet:
 
   defaults:
     model: opus
-    effort: max
+    effort: xhigh
     guardrails: [no-push-main, no-destructive-git, pii-protection]
     protocols: [report-back, context-management, telegram-routing]
 

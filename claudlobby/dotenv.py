@@ -45,6 +45,13 @@ from .command_result import CommandFailure
 _log = logging.getLogger(__name__)
 
 
+class NotText(UnicodeDecodeError):
+    """A file that is not UTF-8 text, in words that name the file and the line and nothing in it."""
+
+    def __str__(self) -> str:
+        return self.reason
+
+
 def read(path: Path) -> dict[str, str]:
     """Parse a .env file into {var: value}.
 
@@ -59,7 +66,7 @@ def read(path: Path) -> dict[str, str]:
         return parse(path.read_text())
     except UnicodeDecodeError as exc:  # the same error, with the file and the line in it
         row = exc.object.count(b"\n", 0, exc.start) + 1
-        raise UnicodeDecodeError(exc.encoding, exc.object, exc.start, exc.end, f"{exc.reason}, in line {row} of {path}") from None
+        raise NotText(exc.encoding, exc.object, exc.start, exc.end, f"{path} is not text (line {row})") from None
 
 
 def parse(text: str) -> dict[str, str]:
