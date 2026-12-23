@@ -29,7 +29,7 @@ class Hub:
         self.main, self.real, self.listed = ["c0"], [], []
         self.painted = {"c0": ("pending", "", "")}  # not the first commit ever looked at
         self.merges, self.results = sorted(merges), list(results)
-        self.looks, self.calls, self.later = [None], 0, []
+        self.looks, self.calls, self.later, self.asked = [None], 0, [], set()
 
     def _call(self):
         self.calls += 1
@@ -88,6 +88,7 @@ class Hub:
 
         self.later.append((self.calls + self.LAG, ended))
         self.looks.append(run["id"])
+        self.asked.add(run["id"])
 
     def play(self):
         """Every look that is asked for, and every run to its end, until nothing is left to do."""
@@ -98,7 +99,10 @@ class Hub:
             if not going:
                 return
             run, = going
-            self.end(run, self.results.pop(0) if self.results else "success")
+            if run["id"] in self.asked:  # its last job asks once: nobody looks when it ends after all
+                self.wait()
+            else:
+                self.end(run, self.results.pop(0) if self.results else "success")
 
     def colours(self):
         return {sha: status[0] for sha, status in self.painted.items()}
@@ -135,6 +139,7 @@ def test_the_moments_tried_include_one_while_the_last_job_ends():
     run, = hub.real
     hub.looks = []
     hub.merge()
+    hub.LAG = 20  # still going when the merge's look has done its work
     hub.end(run)
     main_runs.look(hub, hub.looks.pop(0))  # the merge's look comes first and sees the run going
     assert len(hub.real) == 1 and hub.colours() == {"c0": "pending", "c1": "pending"}
