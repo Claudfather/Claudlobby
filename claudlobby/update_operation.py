@@ -248,6 +248,9 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             return _operation(store)
     elif initialize and existing is not None:
         raise UpdateError("initialization refuses prior update recovery evidence")
+    # Finalized before and stopped short of its next phase: what is asked of the `.env` levels was
+    # asked then, and no later change of a switch refuses what was approved (#3401).
+    approved = existing is not None and existing["phase"] == "prepare" and existing.get("finalized", True)
     try:
         rendered.check_inputs()
     except ConfigInputChanged as exc:
@@ -269,8 +272,9 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             current = read_current_config(store.root, installation=store.installation)
             added = _added_fleets(existing, rendered, current, adapter.package)
             require_registered(rendered, current["identities"], package=adapter.package, added=added_bot(existing))
-        preflight_registry_scan(context_from_plan(rendered, fleet, package=adapter.package)
-                                for fleet in added)
+        preflight_registry_scan((context_from_plan(rendered, fleet, package=adapter.package)
+                                 for fleet in added), approved=approved,
+                                adding=None if initialize else "bot" if added_bot(existing) else "team")
         identities = None
     elif baseline is not None:
         current = None
@@ -300,13 +304,15 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
         raise UpdateError("native install directory differs from committed placement")
     candidate = snapshot_from_plan(rendered, store.installation, rendered.revision,
                                    identities=identities, supervision=placement)
-    if existing and (existing.get("mission_edit") or {}).get("kind") == "projects":
+    # The check of a reviewed edit renders again from the levels as they are, so it is asked before approval too.
+    edit = existing.get("mission_edit") if existing and not approved else None
+    if edit and edit.get("kind") == "projects":
         from .projects_edit import check_candidate
-        check_candidate(current, candidate, rendered, existing["mission_edit"], package=adapter.package,
+        check_candidate(current, candidate, rendered, edit, package=adapter.package,
                         candidate_source=existing.get("candidate_source"))
-    elif existing and existing.get("mission_edit"):
+    elif edit:
         from .mission_edit import check_candidate
-        check_candidate(current, candidate, rendered, existing["mission_edit"])
+        check_candidate(current, candidate, rendered, edit)
     validate_candidate_consumers(current, candidate, platform.system(), baseline=baseline)
     if not addition and current is not None and current["identities"] != candidate["identities"]:
         raise UpdateError("identity changes require an explicit configuration scope")

@@ -98,7 +98,8 @@ def _closed(case, before):
     assert (record["request_id"], record["phase"]) == (before["request_id"], "done")
     assert not (state / "update-work/render").exists() and not list((state / "update-work").glob("candidate-*"))
     assert not list(state.glob("update-before-*")) and not (case.root / "local/docs-site").exists()
-    assert _view(case).get("stopped") is None and _running(case)
+    view = _view(case)  # the older record's render is gone, so there is nothing to compare its switches with
+    assert "stopped" not in view and "switches" not in view and _running(case)
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -291,7 +292,9 @@ def test_a_closing_cut_after_any_step_is_finished_whatever_the_files_say(tmp_pat
         assert updater.apply_or_continue(case.installation)["dispatch"] == "nothing_pending"
     else:
         # Until it is finished, status says that it was closed, and nothing can be added.
-        said = _view(case)["stopped"]
+        view = _view(case)
+        said = view["stopped"]
+        assert "switches" not in view  # it publishes none any more, and its render may be gone in part
         assert said["message"].endswith("was closed. Run host update continue to finish closing it." if kind == "update"
                                         else "was cleared. Run host update continue to finish closing it.")
         assert said["next"] == "claudlobby host update continue"
@@ -357,15 +360,14 @@ def test_closing_takes_its_own_restart_marks_off_and_no_other(tmp_path, monkeypa
 def test_the_closed_updates_file_names_the_file_and_never_a_value(tmp_path, monkeypatch):
     case = _in_use(tmp_path, monkeypatch)
     updater.apply_or_continue(case.installation, target=case.add_target())
-    path = case.root / ".env"  # the one this test computer's render reads
-    path.write_text((path.read_text() if path.exists() else "") + "SOME_TOKEN=made-up-value\n")
+    _change(case, b"# made-up-value\n")
     failure = str(_job(case))
-    if "<data root>/.env changed after" not in failure:
+    if CHANGED not in failure:
         pytest.fail(failure)
     updater.apply_or_continue(case.installation, target=updater.read_update(case.installation)["target"])
     kept = next((case.root / "state/closed-updates").iterdir())
     assert "made-up-value" not in kept.read_text() + failure
-    assert json.loads(kept.read_text())["file"] == "<data root>/.env" and kept.stat().st_mode & 0o77 == 0
+    assert json.loads(kept.read_text())["file"] == "<data root>/local/web-app/fleet.yaml" and kept.stat().st_mode & 0o77 == 0
 
 
 def test_an_update_whose_replaced_record_was_not_kept_can_only_go_on_without_the_change(tmp_path, monkeypatch):

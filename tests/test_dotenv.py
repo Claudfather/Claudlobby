@@ -26,7 +26,7 @@ class TestRead:
         env_file.write_bytes(b"A=1\n# note\nTOKEN=fake\xe9value\n")
         with pytest.raises(UnicodeDecodeError) as refused:
             read(env_file)
-        assert f"in line 3 of {env_file}" in str(refused.value) and "value" not in str(refused.value)
+        assert str(refused.value) == f"{env_file} is not text (line 3)"
 
     def test_read_value_with_equals(self, tmp_path):
         env_file = tmp_path / ".env"

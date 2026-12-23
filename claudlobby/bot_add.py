@@ -22,7 +22,7 @@ import yaml
 
 from .active_config import context_from_plan
 from .config import load_fleet_snapshot, telegram_handle
-from .config_plan import read_rendered
+from .config_plan import LevelUnopened, read_rendered
 from .git_update import AdditionLapsed, UpdateError, _digest, _redacted, read_update, start_addition
 from .mission_edit import MissionError, _key
 from .paths import Paths
@@ -30,7 +30,8 @@ from .plane.db import connect_ro, db_file
 from .plane.identity import lookup
 from .projects_edit import _line_after, _render
 from .published_state import ChangesNotLive
-from .team_add import (TeamAddRefused, _at_rest, _not_live, _plan_changed, _ready, _restarts, _saved)
+from .team_add import (TeamAddRefused, _at_rest, _not_live, _parsed, _plan_changed, _ready, _recording_on, _restarts,
+                       _saved)
 
 NAME = re.compile(r"[a-z][a-z0-9_-]*")
 #: An allow rule for every command.
@@ -205,17 +206,17 @@ def _unused(package, team, name, folder):
                              "still kept under that name. Choose another name.", [name])
 
 
-def _planned_permissions(package, current, path, source, updated, team, name, *, live):
-    projects = current["fleets"][team]["projects"]
+def _planned_permissions(package, current, paths, source, updated, team, name, *, live):
+    path, projects = paths.fleet_yaml, current["fleets"][team]["projects"]
     try:
         builder = _render(package, current, path, source, updated)
         fleet, _ = load_fleet_snapshot(path, updated, None if projects is None else projects.encode())
+    except LevelUnopened:  # it names the file, and that is no change of the plan
+        raise
     except (ValueError, TypeError, KeyError, AttributeError, OSError, RuntimeError) as exc:
         if not live:  # the plan rendered it, so something here changed since
             raise _plan_changed() from exc
         raise TeamAddRefused("bot_file", f"The bot's settings are not valid: {_redacted(str(exc))[:500]}") from exc
-    root = package.installation.data_root
-    paths = Paths(root, package=package, fleet_dir=None if path.parent == root else path.parent)
     folder = Path(builder.effects["bot_paths"][f"{team}/{name}"][0])
     _unused(package, team, name, folder)
     return _permissions(folder, lambda file: builder.contents[builder.changes[str(file)].after["sha256"]],
@@ -245,9 +246,12 @@ def _review(package, team, content, *, live=True):
         raise TeamAddRefused("bot_taken", f"{team} already has a bot named {name}.", [name])
     if entry.setdefault("reports_to", fleet["manager"]) != fleet["manager"]:
         raise TeamAddRefused("other_lead", f"A new bot reports to the team's lead, {fleet['manager']}.", [name])
+    root = package.installation.data_root
+    paths = Paths(root, package=package, fleet_dir=None if path.parent == root else path.parent)
+    _recording_on(paths, _parsed(path, source), "bot")
     settings = _ready(package, current, live=live)
     updated = splice_bot(source, name, entry)
-    may = _planned_permissions(package, current, path, source, updated, team, name, live=live)
+    may = _planned_permissions(package, current, paths, source, updated, team, name, live=live)
     scope = {"manifest": str(path), "source": _digest(source), "proposed": _digest(updated),
              "fleet": team, "name": name, "entry": _yaml(entry)}
     plan = {"team": team, "lead": fleet["manager"], "bot": name, "entry": entry, "mode": may["mode"],
