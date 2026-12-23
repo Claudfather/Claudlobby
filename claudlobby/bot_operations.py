@@ -93,6 +93,16 @@ class SessionStillExiting(BotLifecycleError):
                          unavailable=True, **kwargs)
 
 
+class TelegramTokenMissing(BotLifecycleError):
+    """A bot was started, and is known to have no Telegram token: it cannot become ready.
+
+    ``env_file`` is the bot's own .env, where the token belongs."""
+
+    def __init__(self, bot: str, env_file: Path, **kwargs):
+        self.env_file = env_file
+        super().__init__(f"{bot} has no Telegram token", effect_attempted=True, unavailable=True, **kwargs)
+
+
 class StaleHandoffError(BotLifecycleError):
     """A saved handoff the verifier read and found too old for its window (#2553).
 
@@ -1867,6 +1877,10 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                 _observed(root, declarations, adapter, entry["target"], installed)
                 readiness = _native(adapter, "svc_activation_bot_ready", root, spec.bot_dir,
                                     fence[0], fence[1], spec.environment["TMUX_TMPDIR"], timeout=int(fence[0]) + 30)
+                if readiness == "no-token":
+                    raise TelegramTokenMissing(bot, spec.bot_dir / ".env",
+                                               release_id=_release_id(release), **_provenance(release),
+                                               target=entry["target"])
                 if readiness not in {"bridge-ready", "session-ready"}:
                     raise BotLifecycleError("bot native readiness outcome is unknown",
                                             effect_attempted=True, unavailable=True)
@@ -1883,6 +1897,8 @@ def set_bot_running(*, root: Path, fleet: str | None, bot: str, running: bool,
                     # Proved as a host update proves a continued session: the
                     # session SessionStart confirmed is the identity renewed above.
                     confirm(spec.bot_dir, expected=renewed)
+            except TelegramTokenMissing:
+                raise
             except (BotLifecycleError, RuntimeEvidenceError, InventoryError, OSError,
                     NativeSessionError) as exc:
                 raise BotLifecycleError("bot restart effect or readiness proof is incomplete" if restart
