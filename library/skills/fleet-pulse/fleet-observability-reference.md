@@ -1,6 +1,6 @@
 # Fleet observability reference
 
-Reference that the `fleet-observability` protocol points to: the event writers and their marker files, payload fields, detection mechanisms, history, reasons, and the critical-types table, word for word under the protocol's own section names. The protocol keeps every rule and every command a manager runs; this file adds none.
+Reference that `fleet-events.md` points to: the event writers and their marker files, payload fields, detection mechanisms, history, reasons, and the critical-types table, word for word under the same section names. The protocol and `fleet-events.md` keep every rule and every command a manager runs; this file adds none.
 
 ## Event Sources
 
@@ -18,7 +18,7 @@ The idle marker is a special case: keepalive touches `data/.idle` when it classi
 
 ## Decision Table
 
-Each row in the protocol keeps what its event means and what the manager does; the rest of the row is here.
+Each row in `fleet-events.md` keeps what its event means and what the manager does; the rest of the row is here.
 
 - `activity_stuck` — Uses marker-file mtime comparison, not pane regex.
 - `keepalive_silent` — fleet-pulse keeps the epoch it first saw each live, supervised bot unwatched in `state/pulse/<fleet>.<bot>.unwatched`, and the bots the open episode names in `<fleet>.keepalive_silent.named`; a bot not among them sends the alert again at once. It is raised through the FLEET ALERT primitive, so it reaches the manager's pane and the alert channel. The threshold is each bot's own (`OBSERVABILITY_KEEPALIVE_SILENT_THRESHOLD`; at `0` the sweep names the bot on stderr instead).

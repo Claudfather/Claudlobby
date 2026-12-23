@@ -83,7 +83,8 @@
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
             "command-reference.md": "981b0c09fa0cd2ca6ec5a088a58d0bd8d0d724db254d77184a917161d7a69e47",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
-            "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
+            "github-cases.md": "39e57add799a00e402bc5119613fd366724d70700e40ff778dd79b8589d24ecd",
+            "github-reference.md": "3c595553e685013fc3e9e814051bbdee4a1817f25a349350ee223804de356565",
             "merge-policy-reference.md": "8edb5925d424519350c323eea5644a7b39c8c338bab0eed900f0052c84ee89be",
             "vault-reference.md": "5fea6bb957f44dc96dda084953c09bc99332ef9cbc2771d60b5c3d00b753f677",
             "worker-lifecycle-reference.md": "5d808a6d078752b2c226c7809a0a2a700d31da60c88ae9550a8a55975d8ad117"
@@ -442,7 +443,8 @@
             "bootstrap.md": "76f2f19ef1d8ff8595e093f154accd1b9bf76abcbe453b9f8b08be200d9279e1",
             "command-reference.md": "981b0c09fa0cd2ca6ec5a088a58d0bd8d0d724db254d77184a917161d7a69e47",
             "context-reference.md": "356cc5e64a09dc98d52d1aa4754e7d57859f7a1c0311493c0f66ccbd367e13dd",
-            "github-reference.md": "e15b4c26d27dc464c45e76acbf70f3476a47401f2de6bb69e1bd722caa088eb8",
+            "github-cases.md": "39e57add799a00e402bc5119613fd366724d70700e40ff778dd79b8589d24ecd",
+            "github-reference.md": "3c595553e685013fc3e9e814051bbdee4a1817f25a349350ee223804de356565",
             "merge-policy-reference.md": "8edb5925d424519350c323eea5644a7b39c8c338bab0eed900f0052c84ee89be",
             "vault-reference.md": "5fea6bb957f44dc96dda084953c09bc99332ef9cbc2771d60b5c3d00b753f677",
             "worker-lifecycle-reference.md": "5d808a6d078752b2c226c7809a0a2a700d31da60c88ae9550a8a55975d8ad117"
