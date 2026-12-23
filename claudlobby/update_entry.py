@@ -16,7 +16,7 @@ import time
 
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
                          _initialization_scope, _check_initialization_intent, _pending, _plain,
-                         unconsented_candidate, unfinalized_addition)
+                         added_bot, unconsented_candidate, unfinalized_addition)
 from .installation import read_installation
 
 
@@ -273,6 +273,9 @@ def _render_candidate(store, record, package):
         else:
             from .mission_edit import reviewed_declaration
         options["declaration_edit"] = reviewed_declaration(package, record)
+    elif added_bot(record):
+        from .bot_add import approved_declaration
+        options["declaration_edit"] = approved_declaration(record)
     paths = _render_paths(store, record, package)
     try:
         rendered = render_git_configuration(paths, revision=record["target"], root=store.root, package=package, **options)

@@ -68,7 +68,8 @@ def dispatch(args):
                             message="host selection changed during permission read")
             lines = [
                 f"{row['permission_id']}\t{row['kind']}\t{row['asked_by']}\t{row['task_id']}\t{row['task_title']}"
-                f"\t{row['target']}" for row in rows]
+                f"\t{row['target']}" + ("" if row["open"] else "\tits work has ended or moved on: it can only be declined")
+                for row in rows]
             if unread:
                 lines.append("Some requests could not be read, so more may be waiting than are listed.")
             elif more:

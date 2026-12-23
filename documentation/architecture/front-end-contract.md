@@ -57,7 +57,7 @@ In the setup cases that can't be read, the test damages the computer's real file
 | --- | --- |
 | Nothing yet | `no-team-yet` and `a-team-with-no-work-yet` in `reads/*`; `a-new-computer` in `setup/state` |
 | The computer doesn't answer | `the-computer-does-not-answer` in `reads/refusals`, `actions/message` and `setup/state`; `offline` and `failed` in `runs/check` |
-| The computer answers but can't read its records | `the-records-are-slow` and `the-records-cannot-be-read` in `reads/refusals`; `the-team-list-cannot-be-read` and `the-last-start-cannot-be-read` in `setup/state`; `a-team-it-cannot-read-in-full` in `setup/requests` |
+| The computer answers but can't read its records | `the-records-are-slow` and `the-records-cannot-be-read` in `reads/refusals`; `the-team-list-cannot-be-read` and `the-last-start-cannot-be-read` in `setup/state`; `a-team-it-cannot-read-in-full` in `reads/waiting` and `setup/requests` |
 | A message nobody can account for | `unknown` and `no-answer-after-it-started` in `actions/message` |
 | A failed task | `failed` in `reads/task`; the "Publish the site" card in `reads/tasks` |
 | A bot Claude has signed out | `a-bot-signed-out-of-claude` in `reads/presence` |
@@ -65,8 +65,8 @@ In the setup cases that can't be read, the test damages the computer's real file
 | A bot whose waiting stop can't be read | `a-bot-whose-stop-cannot-be-read` in `reads/presence` |
 | A bot or a team stopped on purpose | `a-team-stopped-on-purpose` in `reads/presence` |
 | A bot or a team that isn't running and wasn't stopped | the reviewer in `a-team-at-work`, and `a-team-that-crashed`, in `reads/presence`; `a-team-that-stopped` in `setup/state` |
-| A waiting question | `question` in `reads/task`; "List the shop's opening hours" in `reads/tasks` |
-| A waiting approval | `two-wait` in `setup/requests`; `approval` in `reads/task`; the card in `runs/answer` |
+| A waiting question | `a-team-at-work` in `reads/waiting`; `question` in `reads/task`; "List the shop's opening hours" in `reads/tasks` |
+| A waiting approval | `a-team-at-work` in `reads/waiting`; `two-wait` in `setup/requests`; `approval` in `reads/task`; the card in `runs/answer` |
 
 Four rules follow from them:
 
@@ -91,6 +91,7 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 | `fleets` | nothing | none | none; `fleet list` comes nearest, from the saved configuration |
 | `channel` | `fleet`, `limit` | 120 messages; 1 to 500; no next page; the last 10 check-ins; replies followed 32 steps back, looking up 1,000 older messages at most | `message list --since TIME`, `message show`; `checkin list` |
 | `tasks` | `fleet`, `cursor` | 200 on a page, then `task_page.next_cursor`; each card's last 5 assignments; 50 issues beside the cards | `task list --state all`, 100 on a page |
+| `waiting` | `fleet` | 100, oldest first, then `more`; no next page | `task permission list` for the requests and `inbox` for the questions, one team at a time |
 | `tasks/ID` (`wi_` and 32 hex digits) | `fleet`, one team, required, up to 240 characters | 100 assignments with 100 events each, 500 events, 100 issues, 8 report messages; past 2 MiB the oldest reports go first, then `report_threads` and `reports_window` are missing; a task over 2 MiB without them is `unavailable` | `task show ID` |
 | `identities` | `fleet` | 200, last seen first, no next page | none; `plane registry` comes nearest |
 | `inventory` | `fleet` | none | `plane registry --type bot`, `project` or `library_item` |
@@ -106,6 +107,19 @@ out of range becomes the nearest one allowed. The website's road to a computer i
 Commands start with `claudlobby`. Most share the records and not the exact shape.
 
 > **Don't build on `grid`.** It carries the raw text of bots' terminals, which can hold anything, and it is meant to go. Use `presence` to say whether a bot is up.
+
+**`waiting` is the list for "what needs me".** `tasks` shows the newest 200 and says only that something waits, so an
+old request can be missing from it. A row's `kind` is `question`, or what is asked for: `merge`, `deploy`, `spend` or
+`delete`. `project` and `branch` are what the bot wrote; that the team has the project is checked when someone answers.
+`target` is what the bot asked for; its conditions and its reason are only on the card, so a row is never enough to
+approve by. A title longer than 300 characters and a question longer than 2,000 are cut and end in `…`. Who asked a
+request is proven; who raised a question is what the record says.
+A request leaves the list once it is answered, or once its task ends or goes to another bot, since nobody can
+approve it then. Say "nothing is waiting" only when `waiting` and `unread` are both empty and `more` is false: `unread`
+names the teams that could not be read in full. When `more` is true, ask team by team with `fleet`: one team's long list
+can hide another's. A team with more than 1,000 requests on record is in `unread` while one of
+the older ones was never answered, even if its task has ended. A request from a bot that has left the team is still listed,
+though it can't be approved. Showing a request does not mean that this road can answer it.
 
 **`stream` stays open.** It has 15 seconds to open and takes none of the 8 places. It starts after the
 `Last-Event-ID` header when that is digits, else after `cursor`, else from now. First comes `retry: 3000`, then an
@@ -236,10 +250,17 @@ and sends the goal, if there is one, by itself. `running` only says that this is
 what became of the goal, `team.start.live` whether any bot is up, and the message `context` whether a person can
 write. `goal_unsent`, or `unfinished` when there was no goal, means that the bots were started and nobody is
 finishing the start. Offer one more team run then, **with no `goal`**: its card sends the goal the computer kept, and
-a goal in that run is refused as `team_exists`. Only `failed` is an ending, and no run from the website goes on from
+a goal in that run is refused as `team_exists`. That works after later updates too. `goal_unsendable` means that
+the goal still waits: offer the run again when no update is running. When it keeps coming back, the last update ended
+unhealthy, the computer's owner or its link changed since the start, or the team moved to another team file; after
+those three the goal can only be written as a message. After a start with no goal is finished late, invite the person to write first: the
+lead may no longer open the conversation. Only `failed` is an ending, and no run from the website goes on from
 it: `host update continue` on the computer can. `planning` and `planned` come before the yes.
 `team.projects_change.state` goes from `changing` to `done`, `failed` or `refused`. An approval in `requests` holds
 no reason, scope or review: those are only on the card of an answer run.
+Neither `requests` nor `requests_waiting` holds an approval whose task has ended or gone to another bot: nobody can
+approve it then. `answerable: false` is left for one that can't be answered from here, such as a merge into a project the
+team doesn't have.
 
 ## Runs
 
@@ -324,6 +345,14 @@ step somebody cancelled by hand in the bot's own window counts as a step until t
 now" from the start. While an update replaces Claudlobby itself every command is refused, a stop too: nothing is
 recorded, so offer the button again.
 
+`fleet stop` does the same for a whole team, and its lead goes last. Until its team is down, the lead's
+`stopping_waits_for` is `team`: such a lead still works and takes messages, so say "stops after its team". `fleet stop
+--now` stops everybody at once. `fleet stop --cancel` takes back every stop in the team that still waits, one pressed
+for a single bot too, and answers with an `outcome` for each bot: `kept`, `begun` and `stopped` (`fleet start` brings
+these two back), `running` (it had no stop) or `refused` (a bot asked, and a person had pressed the stop). When a bot of
+a stopping team is started, kept running or added, its lead keeps running too; the answer to that start or cancel names
+it in `lead_kept`.
+
 Three records are easy to misread. `expected_by` is the due time on record, and nothing says whether somebody
 set it or the lead's setting filled it in at hand-out (24 hours unless changed); null is no due time.
 `workstream_id` is on record; a task gets one of its own unless it joined another or was moved there, so it seldom
@@ -355,13 +384,15 @@ too. `body_words`, `delivery_state` and every `line` are text to show, not value
 | a change's `kind` in `equipment` | `updated`, *`deleted`*, *`recreated`* |
 | a report's `status` | `progress`, `blocked`, `completed`, `failed` |
 | `teams`, `team.requests_waiting` in `setup/state` | a number, or null: can't tell |
+| a team's `attention`, `overdue` in `overview`, and the two in `totals` | a number; *null* when the team's task records can't be read, and `attention_reason` says so. A total is null while one team's number is |
+| an issue's `code` in `tasks`, for what can't be read | *`unresolved_task`* (one task), *`unreadable_team`* (a whole team, named in `fleet`; its tasks come as cards with a null `state`). Asked for that team alone, `tasks` refuses with `unreadable` |
 | `computer`, `helper.state` in `setup/state` | `not_started`, `started`; `asleep` (Claude is not linked, or the computer can't tell: read `provider.state`), `later` (one is saved) |
 | `presence` | `working`, `idle`, `signed_out` (Claude refused its sign-in: a person has to sign in again), `stopped` (on purpose: normal), `down` (not running, and nobody stopped it: a problem), `unknown`, *`stale`*, *`sampling`* (not looked at yet) |
 | `provider.state`, `provider.link` | `linked`, `not_linked`, `signed_out` (a sign-in is saved and Claude refused it: offer a new one), *`unknown`* (the settings file is there and can't be read: say you can't tell); `available`, `not_here` |
 | `provider.signin.phase` | `approved` (no try yet, and `state` is null), `waiting`, `ended`; there is no `signin` without a link approval |
 | a sign-in's `state` | `starting`, `waiting`, `connected`, `cancelled`, *`needs_attention`*, *`unknown`* |
 | `stopping` | null, `waiting`, `unreadable` |
-| `stopping_waits_for` | null, *`step`*, *`queued_message`*, *`background_command`*, *`compaction`*, *`unsent_message`* (a message sits in its box), *`unreadable_screen`*, *`other_command`* and *`update`* (it comes after them), *`failed_try`* (the last try to stop it did not work). Null while a stop waits means nobody has looked yet, or that it is being stopped now. |
+| `stopping_waits_for` | null, *`step`*, *`queued_message`*, *`background_command`*, *`compaction`*, *`unsent_message`* (a message sits in its box), *`unreadable_screen`*, *`other_command`* and *`update`* (it comes after them), *`failed_try`* (the last try to stop it did not work), *`team`* (a lead that stops after its team, and still takes messages). Null while a stop waits means nobody has looked yet, or that it is being stopped now. |
 | a sign-in's `reason` | null, `effect_uncertain`, *`timeout`*, *`interrupted`*, *`service_stopped`*, *`provider_failed`*, *`child_quiet_unproven`*, *`credential_already_present`*, *`environment_link`* (`.env` is a link, or one file under two names: make it a file of its own), *`environment_changed`* (it changed while the sign-in was being saved, and nothing was saved), *`environment_busy`* (another program on the computer held it until the sign-in's time was up, and nothing was saved), *`environment_format`* (it holds a line that can't be read), *`new_signin_refused`* (Claude turned the new sign-in down, and the old one stays), *`new_signin_untested`* (no answer from Claude, and the old one stays), and more for a computer that isn't as it should be: word those by `state` |
 | `team.state` in `setup/state` | `none`, `launch_unfinished` (a team is being set up, or that stopped before its end or can't be read), *`approved`* (the older guided setup only). A project change doesn't alter it. |
 | `team.state` in `setup/team` | `not_started`; `team` is null once a team is being started, or an older guided setup has a plan |

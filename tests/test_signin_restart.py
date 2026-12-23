@@ -11,7 +11,7 @@ import pytest
 
 from claudlobby import stop_record
 from tests.test_keepalive_compact import Rig
-from tests.test_work_resume import PROMPT, _refuse, _start, _start_block
+from tests.test_work_resume import REFUSED_PROMPT, _refuse, _start, _start_block
 
 LIB = Path(__file__).resolve().parent.parent / "claudlobby/_runtime_scripts"
 FRAME = (Path(__file__).parent / "fixtures/pane-states/signed-out-idle.txt").read_text(encoding="utf-8")
@@ -63,7 +63,7 @@ class SignedOut(Rig):
         self.show("idle-before-turn", text=RESUMED)
 
     def prompts(self):
-        return self.keys().count("TEXT " + PROMPT)
+        return self.keys().count("TEXT " + REFUSED_PROMPT)
 
     def stopped(self):
         """`bot stop`: its record first, then the service file goes."""
