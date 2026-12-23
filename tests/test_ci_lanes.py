@@ -854,6 +854,7 @@ def test_only_the_full_suite_lanes_run_tests_in_parallel_under_a_short_base():
         assert "--store-durations" not in run, run
     _, whole = _pytest_argvs(PYTEST)
     assert whole[whole.index("-n") + 1] == "$TEST_WORKERS", whole
+    assert "--maxschedchunk=1" in whole, whole
     assert whole[whole.index("--basetemp") + 1] == "$base", whole
     assert any('base="$(mktemp -d /tmp/pt.XXXX)"\n' in s.get("run", "") for s in _steps(PYTEST))
     assert _job(PYTEST)["env"]["TEST_WORKERS"] == "${{ github.event_name == 'push' && '4' || '0' }}"
