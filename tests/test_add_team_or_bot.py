@@ -235,7 +235,7 @@ def test_an_edit_after_the_start_stops_the_job_before_any_bot(tmp_path, monkeypa
     path = case.root / "local/web-app/fleet.yaml"
     content = path.read_bytes()
     path.write_bytes(content + b"# a note\n")
-    with pytest.raises(Exception, match="input"):
+    with pytest.raises(updater.UpdateError, match=r"fleet\.yaml changed after you started this\. No bot was stopped"):
         case.run_job()
     assert _config(case) == before
     assert all(case.native.states[f"com.claudlobby.web-app.{bot}.service"].endswith(" active")
@@ -377,3 +377,34 @@ def test_a_bot_stopped_after_the_update_looked_stays_down_and_the_update_goes_on
     assert read_stop(folder) is not None
     assert all(case.native.states[f"com.claudlobby.{fleet}.{name}.service"].endswith(" active")
                for fleet, name in _bots(case) - {("web-app", bot)})
+
+
+def test_a_bot_taken_out_by_hand_is_named_and_put_back_the_update_goes_on(tmp_path, monkeypatch):
+    case = _in_use(tmp_path, monkeypatch)
+    before, stage = _config(case), updater._application_stage
+
+    def told(store, name, **options):
+        """A refusing stage ends as its own process does: its reason on the record, its name in the error."""
+        try:
+            return stage(store, name, **options)
+        except updater.UpdateError as exc:
+            updater._keep_stage_error(store, store.load(), name, f"{exc}\n")
+            raise updater.UpdateError(f"application stage {name} refused; continue the retained operation") from exc
+    monkeypatch.setattr(updater, "_application_stage", told)
+    path = case.root / "local/web-app/fleet.yaml"
+    whole = path.read_bytes()
+    document = yaml.safe_load(whole)
+    del document["fleet"]["bots"]["reviewer"]
+    document["fleet"]["bots"]["lead"]["manages"].remove("reviewer")
+    document["fleet"]["teams"]["project"]["workers"].remove("reviewer")
+    path.write_bytes(yaml.safe_dump(document, sort_keys=False).encode())
+    said = "^The update stopped during prepare: reviewer was taken out of .*web-app/fleet.yaml. Taking a bot out " \
+           "isn't supported yet. Put it back, then run host update continue. To leave it down, use bot stop.$"
+    with pytest.raises(updater.UpdateError, match=said):
+        updater.apply_or_continue(case.installation, target=case.add_target())
+    with pytest.raises(updater.UpdateError, match=said):
+        updater.apply_or_continue(case.installation)
+    assert _config(case) == before
+    path.write_bytes(whole)
+    assert updater.apply_or_continue(case.installation)["job"] == {"dispatch": "started"}
+    assert case.run_job()["phase"] == "done" and len(_bots(case)) == 3
