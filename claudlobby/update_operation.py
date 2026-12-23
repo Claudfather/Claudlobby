@@ -272,7 +272,8 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             added = _added_fleets(existing, rendered, current, adapter.package)
             require_registered(rendered, current["identities"], package=adapter.package, added=added_bot(existing))
         preflight_registry_scan((context_from_plan(rendered, fleet, package=adapter.package)
-                                 for fleet in added), approved=approved)
+                                 for fleet in added), approved=approved,
+                                adding=None if initialize else "bot" if added_bot(existing) else "team")
         identities = None
     elif baseline is not None:
         current = None

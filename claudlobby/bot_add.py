@@ -22,7 +22,7 @@ import yaml
 
 from .active_config import context_from_plan
 from .config import load_fleet_snapshot, telegram_handle
-from .config_plan import read_rendered
+from .config_plan import LevelUnopened, read_rendered
 from .git_update import AdditionLapsed, UpdateError, _digest, _redacted, read_update, start_addition
 from .mission_edit import MissionError, _key
 from .paths import Paths
@@ -30,7 +30,7 @@ from .plane.db import connect_ro, db_file
 from .plane.identity import lookup
 from .projects_edit import _line_after, _render
 from .published_state import ChangesNotLive
-from .team_add import (TeamAddRefused, _at_rest, _not_live, _plan_changed, _ready, _restarts, _saved)
+from .team_add import (TeamAddRefused, _at_rest, _not_live, _plan_changed, _ready, _recording_on, _restarts, _saved)
 
 NAME = re.compile(r"[a-z][a-z0-9_-]*")
 #: An allow rule for every command.
@@ -210,6 +210,8 @@ def _planned_permissions(package, current, path, source, updated, team, name, *,
     try:
         builder = _render(package, current, path, source, updated)
         fleet, _ = load_fleet_snapshot(path, updated, None if projects is None else projects.encode())
+    except LevelUnopened:  # it names the file, and that is no change of the plan
+        raise
     except (ValueError, TypeError, KeyError, AttributeError, OSError, RuntimeError) as exc:
         if not live:  # the plan rendered it, so something here changed since
             raise _plan_changed() from exc
@@ -218,6 +220,7 @@ def _planned_permissions(package, current, path, source, updated, team, name, *,
     paths = Paths(root, package=package, fleet_dir=None if path.parent == root else path.parent)
     folder = Path(builder.effects["bot_paths"][f"{team}/{name}"][0])
     _unused(package, team, name, folder)
+    _recording_on(paths, fleet, "bot")
     return _permissions(folder, lambda file: builder.contents[builder.changes[str(file)].after["sha256"]],
                         fleet.bots[name], paths)
 

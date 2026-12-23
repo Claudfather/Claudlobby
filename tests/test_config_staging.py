@@ -1929,6 +1929,24 @@ def test_a_level_that_is_not_text_is_never_compared_as_one_that_sets_nothing(sta
         config_staging.changed_switches(plan, case.package)
 
 
+@pytest.mark.parametrize("level", ["host", "root", "fleet", "bot"])
+def test_a_level_that_is_not_text_stops_no_render_at_any_level(staging_case, level):
+    """A shell reads such a file, so a bot can start with it. A team's own and a bot's own are named."""
+    case = staging_case
+    team = _fleet(case.root, case.root / "local/secondary", "secondary", case.package)
+    path = {"host": Path.home() / ".env", "root": case.root / ".env", "fleet": team.fleet_dir / ".env",
+            "bot": team.bot_runtime("secondary-worker") / ".env"}[level]
+    before = _render(case, team)
+    _env(path).write_bytes(path.read_bytes() + b"\xff\n")
+    said = []
+    shutil.rmtree(case.root / "state/update-work/render")
+    after = config_staging.render_git_configuration([case.paths, team], revision=case.package.source_revision,
+                                                    log=said.append)
+    assert (after.effects, _changes(after)) == (before.effects, _changes(before))
+    named = [f"{path} is not text (line 2): its settings are not checked"]
+    assert [line for line in said if "not text" in line] == (named if level in ("fleet", "bot") else [])
+
+
 def test_levels_that_cannot_be_looked_up_are_neither_rendered_nor_compared(staging_case, monkeypatch):
     """An update stops there with every bot still up, rather than switch off what a person switched on."""
     case = staging_case

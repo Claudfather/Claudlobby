@@ -361,7 +361,7 @@ def test_a_scan_switched_off_after_the_approval_never_strands_the_first_team(tmp
     finished = read_update(case.installation)["request_id"]
     level = case.root / ".env"
     level.write_text("export PLANE_EMIT_ENABLED=0\n")
-    with pytest.raises(ActivationRefusal, match="remove that line, then run host update continue"):
+    with pytest.raises(ActivationRefusal, match="remove that line, then add the team again$"):
         _start(case)
     assert read_update(case.installation)["request_id"] == finished and not (case.root / "local/web-app").exists()
     level.unlink()

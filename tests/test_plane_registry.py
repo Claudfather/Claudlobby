@@ -1042,11 +1042,16 @@ def test_activation_scan_refusal_reads_the_winning_tier_through_the_shipped_reso
     opted_out = "PLANE_EMIT_ENABLED=0 in {} opts fleet test-fleet out of the registry scan"
     refusal = registry.activation_scan_refusal(paths, fleet)
     assert refusal.startswith(opted_out.format(root / ".env"))
-    assert refusal.endswith("that first-fleet setup needs before it starts any bot;"
+    assert refusal.endswith("that a new team or bot needs before it starts;"
                             " remove that line, then run host update continue")
+    # A refused addition is cleared, so there is nothing to continue.
+    for adding in ("team", "bot"):
+        assert registry.activation_scan_refusal(paths, fleet, adding=adding).endswith(
+            f"; remove that line, then add the {adding} again")
     monkeypatch.setenv("PLANE_EMIT_ENABLED", "0")
     assert registry.activation_scan_refusal(paths, fleet).endswith(
         "; unset it, then run host update continue")
+    assert registry.activation_scan_refusal(paths, fleet, adding="bot").endswith("; unset it, then add the bot again")
     monkeypatch.delenv("PLANE_EMIT_ENABLED")
     (fleet_dir / ".env").write_text("PLANE_EMIT_ENABLED=1\n")  # the fleet tier wins
     assert registry.activation_scan_refusal(paths, fleet) is None

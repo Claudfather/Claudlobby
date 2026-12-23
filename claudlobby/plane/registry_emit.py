@@ -22,11 +22,11 @@ declaration names its scope string.
 
 Default ON since the defaults flip (chunk N): a keyframe of what the fleet IS
 is what every metric sample joins to, and a plane whose registry lane never
-ran renders an estate of unnamed uids. First-fleet setup REQUIRES the scan
-and refuses the values that would turn it off (activation_scan_refusal says
-which and why). Only the retired generate hook, which the harness still drives,
-reads them as an opt-out; it is NON-BLOCKING (a scan failure logs and never
-breaks generate). NOTE the carrier split: ``fleet.yaml env:`` reaches composed
+ran renders an estate of unnamed uids. First-fleet setup, and adding a team or
+a bot, REQUIRE the scan and refuse the values that would turn it off
+(activation_scan_refusal says which and why). Only the retired generate hook,
+which the harness still drives, reads them as an opt-out; it is NON-BLOCKING
+(a scan failure logs and never breaks generate). NOTE the carrier split: ``fleet.yaml env:`` reaches composed
 ``bot.conf`` (runtime doors and hooks read it) but does NOT reach the scan —
 only the .env tier does, through the runtime's own tier cascade.
 
@@ -608,11 +608,15 @@ class RegistryScanError(RuntimeError):
         super().__init__(reason)
 
 
-_SCAN_NEEDED = "the registry scan that first-fleet setup needs before it starts any bot"
-_RESUME = "run host update continue"
+_SCAN_NEEDED = "the registry scan that a new team or bot needs before it starts"
 
 
-def process_scan_refusal() -> str | None:
+def _way_on(adding: str | None) -> str:
+    """What to do once the cause is gone. A refused addition is cleared, so there is nothing to continue."""
+    return f"add the {adding} again" if adding else "run host update continue"
+
+
+def process_scan_refusal(adding: str | None = None) -> str | None:
     """The half of `activation_scan_refusal` that reads only this process's environment, or None.
 
     The scan itself asks this half alone: the update is approved by then, so
@@ -621,38 +625,39 @@ def process_scan_refusal() -> str | None:
     """
     if os.environ.get("PLANE_EMIT_DISABLED") == "1":
         return (f"PLANE_EMIT_DISABLED=1 in this command's environment silences {_SCAN_NEEDED};"
-                f" unset it, then {_RESUME}")
+                f" unset it, then {_way_on(adding)}")
     if os.environ.get("PLANE_EMIT_ENABLED") == "0":
         return (f"PLANE_EMIT_ENABLED=0 in this command's environment opts out of {_SCAN_NEEDED};"
-                f" unset it, then {_RESUME}")
+                f" unset it, then {_way_on(adding)}")
     return None
 
 
-def activation_scan_refusal(paths, fleet) -> str | None:
-    """Why first-fleet setup's scan of *fleet* would refuse before its first emission, or None.
+def activation_scan_refusal(paths, fleet, *, adding: str | None = None) -> str | None:
+    """Why the scan of *fleet* that a new team or bot needs would refuse before its first emission, or None.
 
-    The setup's identity bindings join to the keyframes the scan commits, so
+    The new identity bindings join to the keyframes the scan commits, so
     there a silenced or opted-out scan is a refusal, never a skip. Each check
     reads only this process's environment or the fleet's .env tier cascade, so
     the update's prepare stage asks before it stops or starts anything, with
     the update record already written. The text is written for the operator and
     says what clears the refusal: unsetting an exported value, or removing the
-    line from the named .env file. host update continue then renders the
-    retained update again and goes on.
+    line from the named .env file. Then host update continue goes on with a
+    first-fleet setup, which stays retained. *adding* is "team" or "bot" where
+    a running computer gains one: that update is cleared, so it is added again.
     """
     from .. import env_tiers as _env_tiers
-    needs, resume = _SCAN_NEEDED, _RESUME
-    refusal = process_scan_refusal()
+    needs, way_on = _SCAN_NEEDED, _way_on(adding)
+    refusal = process_scan_refusal(adding)
     if refusal is not None:
         return refusal
     try:
         cascade = _env_tiers.resolve(paths, fleet_name=fleet.name)
     except _env_tiers.ResolverUnavailable:
         return (f"the check for {needs} cannot resolve fleet {fleet.name}'s .env tiers to read"
-                f" PLANE_EMIT_ENABLED; {resume} once they resolve")
+                f" PLANE_EMIT_ENABLED; {way_on} once they resolve")
     if _env_tiers.resolves_to(cascade, "PLANE_EMIT_ENABLED", "0"):
         return (f"PLANE_EMIT_ENABLED=0 in {cascade['PLANE_EMIT_ENABLED'].path} opts fleet"
-                f" {fleet.name} out of {needs}; remove that line, then {resume}")
+                f" {fleet.name} out of {needs}; remove that line, then {way_on}")
     return None
 
 

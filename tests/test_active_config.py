@@ -303,7 +303,8 @@ def test_registry_scan_preflights_all_fleets_before_first_emission(monkeypatch):
     observed = []
     reasons = {"alpha": "unavailable", "beta": "opted out", "gamma": "unavailable"}
 
-    def refusal(_paths, fleet):
+    def refusal(_paths, fleet, *, adding):
+        assert adding is None
         observed.append(fleet.name)
         return reasons[fleet.name]
 

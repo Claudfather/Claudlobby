@@ -268,6 +268,22 @@ def test_an_env_file_that_cannot_be_opened_is_named_and_is_no_change(tmp_path, m
     assert _state(case) == before
 
 
+def test_a_team_that_could_not_be_recorded_is_refused_and_names_the_file(tmp_path, monkeypatch):
+    """At the plan and at the start, with the way on that is true there. The review still holds afterwards."""
+    case = _in_use(tmp_path, monkeypatch)
+    content, path = _file(case), case.root / ".env"
+    review, before = plan_team(_package(case), content)["review"], _state(case)
+    path.write_text("export PLANE_EMIT_ENABLED=0\n")
+    for call in ((plan_team, _package(case), content), (start_team, _package(case), content, review)):
+        said = str(_refused("recording_off", *call))
+        assert said.startswith(f"PLANE_EMIT_ENABLED=0 in {path} opts fleet docs-site out of the registry scan")
+        assert said.endswith("; remove that line, then add the team again.")
+    path.unlink()
+    assert _state(case) == before
+    start_team(_package(case), content, review)
+    assert case.run_job()["phase"] == "done" and len(_bots(case)) == 6
+
+
 def test_only_what_waits_counts_as_not_live(tmp_path, monkeypatch):
     from claudlobby.published_state import ChangesNotLive, require_live
     case = _in_use(tmp_path, monkeypatch)

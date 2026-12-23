@@ -776,8 +776,8 @@ def test_initialize_prepares_null_previous_without_creating_schema_or_identities
     monkeypatch.setattr("pwd.getpwuid", lambda _: SimpleNamespace(pw_dir=str(home)))
     monkeypatch.setattr(operation, "_catalog", lambda *_: ("Linux", "", (units,), set(), {}))
     monkeypatch.setattr(operation, "context_from_plan", lambda *_args, **_kwargs: context)
-    def preflight(contexts, *, approved):
-        assert list(contexts) == [context] and approved is False
+    def preflight(contexts, *, approved, adding):
+        assert list(contexts) == [context] and approved is False and adding is None
         events.append("preflight")
     monkeypatch.setattr(operation, "preflight_registry_scan", preflight)
     monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_kwargs: pytest.fail("active read"))
@@ -2757,7 +2757,7 @@ def test_a_key_changed_at_any_moment_of_an_update_is_no_part_of_it(tmp_path, mon
     assert FAKE_KEY not in told.err + told.out + json.dumps(done)
 
 
-@pytest.mark.parametrize("reason", ["not text", "older checkout"])
+@pytest.mark.parametrize("reason", ["not text", "not text from the start", "older checkout"])
 def test_switches_that_cannot_be_compared_stop_no_update_and_no_status(tmp_path, monkeypatch, capsys, reason):
     """The run says why once and goes on with the render it has, and status shows the rest."""
     from claudlobby import git_update as updater
@@ -2765,6 +2765,8 @@ def test_switches_that_cannot_be_compared_stop_no_update_and_no_status(tmp_path,
     why = f"{level} is not text (line 3)"
     if reason == "not text":
         _after(case, monkeypatch, connectors=lambda: level.write_bytes(level.read_bytes() + b"\xff\n"))
+    elif reason == "not text from the start":  # a team's own, which the render's checks read too
+        level.write_bytes(level.read_bytes() + b"\xff\n")
     else:  # one from before the comparison: its entry refuses the name, as argparse does
         why = "update_entry: error: argument stage: invalid choice: 'switches'"
         monkeypatch.setattr(updater, "_STAGE_IMPORT", (
@@ -2779,7 +2781,7 @@ def test_switches_that_cannot_be_compared_stop_no_update_and_no_status(tmp_path,
     assert case.trace.count("render") == 1
     said = _said(case)
     assert said.startswith(f"The switches in the .env files could not be compared with this configuration: {why}")
-    if reason == "not text":
+    if reason != "older checkout":
         assert told.endswith(why) and said.endswith(why)  # and nothing of what the file holds
 
 
