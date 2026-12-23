@@ -231,6 +231,8 @@ def _summary(change, value: str, groups) -> list[str]:
 
 def _wanted(terminal, bots: list[str]) -> list[str]:
     """The bots a person says yes to, asked again until the answer names only bots offered."""
+    terminal.say(f"A restart stops what {_names(bots)} {_s(bots, 'is', 'are')} doing. "
+                 f"{_s(bots, 'It then goes', 'Each then goes')} on in the same conversation.")
     if len(bots) == 1:
         prompt = f"Restart {bots[0]} now? Type yes, or press Enter to leave it running: "
     else:

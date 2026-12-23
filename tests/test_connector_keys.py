@@ -772,6 +772,7 @@ def test_a_bot_that_is_not_running_is_not_offered_a_restart(crew, set_key):
     crew.down("tester")
     status, out, shown = set_key(NEW_KEY, "yes", "yes")
     assert status == 0 and crew.restarts == ["writer"] and "Restart writer now?" in shown
+    assert "A restart stops what writer is doing. It then goes on in the same conversation.\n" in shown
     assert "tester is not running, and when it starts it reads the new key" in out
     assert out.splitlines()[-1] == ("Keep the old key valid at its provider: tester is not running, so what it gets has not "
                                     "been seen.")
@@ -897,6 +898,7 @@ def test_a_stop_that_cannot_be_read_is_a_stop(crew, set_key):
 def test_an_answer_that_names_no_bot_offered_restarts_none_and_is_asked_again(crew, set_key):
     status, _out, shown = set_key(NEW_KEY, "yes", "lead", "tester writer")
     assert status == 0 and crew.restarts == ["tester", "writer"] and shown.count("Restart tester and writer now?") == 2
+    assert shown.count("A restart stops what tester and writer are doing. Each then goes on in the same conversation.") == 1
 
 
 # --- who, and what may be typed ----------------------------------------------
