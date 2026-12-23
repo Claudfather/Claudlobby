@@ -2,7 +2,7 @@
 
 A caller must independently pin the generation. Neither a snapshot nor a
 restored backup can supply that history. The trial compares merged job schedules
-before host slot placement, an external policy proof and the effort and
+before host slot placement, an external policy proof and the permission mode, effort and
 model selectors seen by each renderer. Only live render contexts supply the
 last category. A separate trial compares two whole rendered files per bot.
 A match says nothing about the remaining settings.
@@ -21,7 +21,7 @@ from .composer import LEAF_MANAGER_GATED_JOBS, _claude_flags, _resolve_timer_sch
 from .config_plan import PlanError, RenderedConfiguration, _digest, _json
 from .context import Context
 from .installation import Installation, InstallationError, checkout_revision
-from .known_values import KNOWN_EFFORTS, is_known_model
+from .known_values import KNOWN_EFFORTS, VALID_PERMISSION_MODES, is_known_model
 from .stdio_json import unique_object
 
 
@@ -39,6 +39,7 @@ class _Projection:
     policy_sha256: str | None
     models_sha256: str | None = None
     effort_sha256: str | None = None
+    permission_mode_sha256: str | None = None
 
 
 def _is_sha256(value) -> bool:
@@ -110,8 +111,11 @@ def _literal_word(word: str) -> bool:
     return isinstance(word, str) and not word.startswith("=") and shlex.quote(word) == word
 
 
-def _selector_digest(contexts: dict[str, Context], option: Literal["--model", "--effort"]) -> str | None:
+def _selector_digest(contexts: dict[str, Context],
+                     option: Literal["--model", "--effort", "--permission-mode"]) -> str | None:
     """Bind one emitted option across all bots. Never infer a provider default for an omitted flag."""
+    skip = "--dangerously-skip-permissions"
+    options = (option, skip) if option == "--permission-mode" else (option,)
     values = {}
     for fleet, context in contexts.items():
         if not context.fleet.bots:
@@ -131,12 +135,19 @@ def _selector_digest(contexts: dict[str, Context], option: Literal["--model", "-
                 for word in flag.split(" "):
                     if word == "--" or not _literal_word(word):
                         return None
-                    if word.partition("=")[0] == option:
+                    if word.partition("=")[0] in options:
                         selectors.append(flag)
+            # The bare skip flag is a separate choice, even from an explicit bypass mode.
+            if selectors == [skip]:
+                values[fleet][name] = skip
+                continue
             if len(selectors) != 1 or not selectors[0].startswith(option + " "):
                 return None
             value = selectors[0].removeprefix(option + " ")
-            if option == "--effort":
+            if option == "--permission-mode":
+                if value not in VALID_PERMISSION_MODES:
+                    return None
+            elif option == "--effort":
                 if value not in KNOWN_EFFORTS:
                     return None
             elif value == "default" or not is_known_model(value):
@@ -199,7 +210,8 @@ def _settings_projection(contexts: dict[str, Context], *, fleets: tuple[str, ...
     except (AttributeError, ValueError, TypeError):
         schedules_sha256 = None
     return _Projection(schedules_sha256, policy_sha256,
-                       _selector_digest(contexts, "--model"), _selector_digest(contexts, "--effort"))
+                       _selector_digest(contexts, "--model"), _selector_digest(contexts, "--effort"),
+                       _selector_digest(contexts, "--permission-mode"))
 
 
 def _compare_evidence(before: _Projection, after: _Projection) -> dict[str, str]:
@@ -211,7 +223,8 @@ def _compare_evidence(before: _Projection, after: _Projection) -> dict[str, str]
     return {"schedules": compare(before.schedules_sha256, after.schedules_sha256),
             "policy": compare(before.policy_sha256, after.policy_sha256),
             "models": compare(before.models_sha256, after.models_sha256),
-            "effort": compare(before.effort_sha256, after.effort_sha256)}
+            "effort": compare(before.effort_sha256, after.effort_sha256),
+            "permission_mode": compare(before.permission_mode_sha256, after.permission_mode_sha256)}
 
 
 _POLICY_FILES = {"instructions": "CLAUDE.md", "settings": ".claude/settings.local.json"}
