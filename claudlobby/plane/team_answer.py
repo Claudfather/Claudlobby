@@ -424,6 +424,24 @@ def answer(access, package, plan):
     return {"decision": decision, "notified": notice == "received"}
 
 
+def _unanswered(conn, root, host_uid, fleet_uid):
+    """One team's requests nobody has answered as (permission, asked_at, task), newest first; whether it has
+    others; and whether one may be missing because it, or its task, could not be read."""
+    from ..task_permissions import WAITING_SCAN, list_waiting_permissions
+    from ..task_queries import TaskQueryError
+    from ..task_state import TaskStateError, read_tasks
+    items, more, missed = list_waiting_permissions(conn, root=root, host_uid=host_uid, fleet_uid=fleet_uid,
+                                                   limit=WAITING_SCAN)
+    try:
+        tasks = read_tasks(conn, fleet_uid=fleet_uid, task_ids={permission.task_id for permission, _ in items})
+    except (TaskQueryError, TaskStateError):
+        return [], more, True
+    found = [(permission, asked_at, tasks.get(permission.task_id)) for permission, asked_at in items]
+    # A task has no state while it is unfinished and its history does not add up.
+    known = [item for item in found if item[2] is not None and item[2].state is not None]
+    return known, more, missed or len(known) < len(found)
+
+
 def _waiting_rows(access, package):
     """Every team's waiting requests as (asked_at, row), newest first, from each team up to one more than
     the count shows; whether a team has others; and the names of the teams not read in full, None when the
@@ -436,9 +454,8 @@ def _waiting_rows(access, package):
     records hold no request.
     """
     from ..task_operations import TaskConflictError
-    from ..task_permissions import WAITING_SCAN, _current, asks_for_open_work, list_waiting_permissions
+    from ..task_permissions import _current, asks_for_open_work
     from ..task_queries import TaskQueryError
-    from ..task_state import read_tasks
     root = access.root
     try:
         aliases, fleets = _aliases(access, package.installation)
@@ -456,22 +473,10 @@ def _waiting_rows(access, package):
             except AccessDenied:
                 ctx = None
             with _snapshot(root, host_uid) as conn:
-                items, cut, missed = list_waiting_permissions(conn, root=root, host_uid=host_uid,
-                                                              fleet_uid=fleet_uid, limit=WAITING_SCAN)
-                more = more or cut
-                snapshot = read_tasks(conn, fleet_uid=fleet_uid, task_ids={item.task_id for item, _ in items})
-                listed = 0
-                for permission, asked_at in items:
-                    task = snapshot.get(permission.task_id)
-                    if task is None or task.state is None:  # unfinished, with a history that does not add up
-                        missed = True
-                        continue
-                    if not asks_for_open_work(task, permission):
-                        continue
-                    listed += 1
-                    if listed > COUNT_CAP + 1:
-                        more = True
-                        break
+                items, cut, missed = _unanswered(conn, root, host_uid, fleet_uid)
+                waiting = [item for item in items if asks_for_open_work(item[2], item[0])]
+                more = more or cut or len(waiting) > COUNT_CAP + 1
+                for permission, asked_at, task in waiting[:COUNT_CAP + 1]:
                     answerable = ctx is not None
                     if answerable:
                         try:
@@ -501,17 +506,10 @@ def cli_rows(conn, root, fleet, bindings):
     because it could not be read. A row carries the request, its task, the target and when it was asked, and a
     merge also its project and branch. ``open`` is false once the request's work has ended or moved on: it can
     only be declined then, so those come after all the others. Reads only."""
-    from ..task_permissions import WAITING_SCAN, asks_for_open_work, list_waiting_permissions
-    from ..task_state import read_tasks
-    items, more, unread = list_waiting_permissions(conn, root=root, host_uid=bindings["host_uid"],
-                                                   fleet_uid=bindings["fleet_uid"], limit=WAITING_SCAN)
-    snapshot = read_tasks(conn, fleet_uid=bindings["fleet_uid"], task_ids={item.task_id for item, _ in items})
+    from ..task_permissions import asks_for_open_work
+    items, more, unread = _unanswered(conn, root, bindings["host_uid"], bindings["fleet_uid"])
     rows = []
-    for permission, asked_at in sorted(items, key=lambda item: item[1], reverse=True):
-        task = snapshot.get(permission.task_id)
-        if task is None or task.state is None:  # unfinished, with a history that does not add up
-            unread = True
-            continue
+    for permission, asked_at, task in sorted(items, key=lambda item: item[1], reverse=True):
         row = {"permission_id": permission.permission_id, "kind": permission.scope.action,
                "asked_by": _short(permission.requester), "task_id": task.task_id, "task_title": task.title,
                "target": permission.scope.target, "asked_at": asked_at, "open": asks_for_open_work(task, permission)}

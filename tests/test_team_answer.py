@@ -22,9 +22,11 @@ from claudlobby import git_projects as gp, task_operations as tasks, task_permis
 from claudlobby.config import BotConfig, FleetConfig, GitProject, ProjectConfig
 from claudlobby.plane import team_answer as answer_module
 from claudlobby.plane.db import db_file
+from claudlobby.plane.emit_api import emit_batch
 from claudlobby.plane.identity import resolve, resolve_party
 from claudlobby.plane.owner_access import AccessDenied
 from claudlobby.report_payload import ReportPayload
+from claudlobby.task_state import TASK_EMITTER, TASK_MOVED
 _declared_real = answer_module._declared  # before the fixture stands it in
 from tests.fixtures.current_runtime import current_runtime as cold, tmp_path  # noqa: F401
 from tests.test_project_create import git
@@ -435,6 +437,14 @@ def test_the_cli_list_marks_a_request_that_can_only_be_declined_and_puts_it_last
     assert listed() == ([(live[0], True), (live[1], True), (second.permission_id, False)], True)
     answer_module.answer(team.access, team.package, team.plan(second, "decline"))
     assert listed() == ([(live[0], True), (live[1], True), (first.permission_id, False)], False), "it can still be declined"
+    _unreadable_record(team)
+    assert answer_module.cli_rows(team.conn, team.lead.root, team.lead.context.fleet, bindings) == ([], False, True)
+
+
+def _unreadable_record(team):
+    """A record of the team "example" that no read of its tasks can make sense of."""
+    emit_batch(team.lead.root, [{"event_type": "system", "emitter": TASK_EMITTER, "fleet": "example", "payload": {
+        "event": TASK_MOVED, "subject_kind": "fleet", "subject": "example", "data": {"task_id": "not a move"}}}])
 
 
 def test_the_list_is_bounded_and_says_when_there_is_more(team):
@@ -509,7 +519,7 @@ ROOT_READS = pytest.mark.skipif(os.geteuid() == 0, reason="root reads a mode-000
 
 
 @pytest.mark.parametrize("broken", [
-    "damaged receipt", "damaged row", "task gone", "lost answer",
+    "damaged receipt", "damaged row", "task gone", "lost answer", "unreadable record",
     pytest.param("closed receipt", marks=ROOT_READS), pytest.param("closed folder", marks=ROOT_READS)])
 def test_one_team_that_cannot_be_read_is_named_and_the_others_requests_stay_listed(team, monkeypatch, broken):
     other = _second_team(team, monkeypatch)
@@ -527,6 +537,9 @@ def test_one_team_that_cannot_be_read_is_named_and_the_others_requests_stay_list
         answer_module.answer(team.access, team.package, team.plan(permission, "decline"))
         assert _both(team) == (left, 2, [])
         _receipt(team, permission, "permission_declined").unlink()
+    elif broken == "unreadable record":
+        _unreadable_record(team)
+        left = [other]
     elif broken == "task gone":
         _change(team, "DELETE FROM work_items WHERE work_item_id=?", permission.task_id)
     else:
