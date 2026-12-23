@@ -49,6 +49,23 @@ A team can also be added beside the ones already here. Keep its file outside `lo
 
 The first command only reads. It names the team, its bots and the bots already here, because every running bot on the computer finishes its step, stops and starts again; one that is stopped stays stopped. A bot with a stop that still waits (`bot stop`) comes back with the others and is then stopped by the every-minute job; the plan marks it. It prints the `REVIEW` to give back. The second is the same addition as a team start's. It refuses, and leaves every team, bot and file as it was, when the name, service prefix or folder is taken, another update is unfinished, a bot is at its usage limit, or the plan no longer holds. It also refuses when anything already on the computer isn't live yet: the committed teams are rendered again and must equal what was last published, and what they are made from must not change before the new team is prepared, so no other edit is published with it. (A bot reads its `.env` files at every start, so a changed value there takes effect when it restarts, as after any restart.) Run `host update apply` for that edit first. Only the new team's names are registered, at publication; every other team must keep the ones it has. If the job stops part way, `host update continue` finishes it. A file of another team that is edited after the start and before the first bot stops makes the job refuse with every bot still running: undo that edit, then run `host update continue`. The `claudron` program found on your shell's `PATH` is part of what is rendered, so run the command from the same kind of shell as your updates. An ordinary update still refuses a team file that nobody added.
 
+A bot can be added to a team that already runs here. Write its name and the settings it would have under `fleet.bots` in a file of its own:
+
+```yaml
+name: designer
+expertise: [project-team]
+mission: Draw each page before it is built.
+```
+
+```bash
+"$CLI" --root "$DATA" --fleet TEAM bot add --config new-bot.yaml
+"$CLI" --root "$DATA" --fleet TEAM bot add --config new-bot.yaml --start REVIEW
+```
+
+The plan shows every setting and the bots that restart. The bot takes the team's defaults for the rest and reports to the team's lead. The start is the same addition as a team's, with the same refusals and the same way on after a stop. The updater writes the bot into the team's `fleet.yaml` only when it publishes: at the end of `bots`, in the lead's `manages` when the lead has that list, and in `workers` of the one group the lead manages. Every other line stays as it is, comments included. It refuses a file it can't add to that way, such as one whose `bots` are written on one line.
+
+The plan also reads what the finished bot may do, from its rendered `bot.conf` and `.claude/settings.local.json`, with the team's defaults in it. It refuses a bot that would start without Claude Code's permission check, one allowed to run any command when its expertise doesn't allow that itself, one whose own hooks would decide on a tool's use, and one that isn't started with Claude Code. When the expertise does allow any command, the plan says so.
+
 A refusal that the candidate removes native consumers names the units it would remove. If a listed unit is a host job, it may be armed only by this computer's host policy, which leaves the candidate when `CLAUDLOBBY_HOST_SYSTEM_YAML` does not name that file ([host overrides](system-yaml-schema.md)). The stable CLI of a browser-set-up installation names its own family's `host-policy/system.yaml` when the variable is unset, as its units do; an explicit variable wins.
 
 `status` leads with `update.phase` and `update.target`. It preserves fields such as `request_id`, `config_fingerprint`, `stage_error` and `runtime_wait` at their usual paths. The `omitted` section gives sizes and counts for `consumers`, `scope`, `quiet`, `candidate_config`, `publication` and `health_errors`. For consumers it also counts each `park`, `stop`, `restore` and `checkpoint_state` value. `record_written_at` gives the last save time. `host update status --full` prints the entire retained record, including each unit’s progress and error details.

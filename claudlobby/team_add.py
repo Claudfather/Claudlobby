@@ -106,6 +106,37 @@ def _not_live(exc):
     return TeamAddRefused("unpublished_changes", str(exc), exc.names, exc.targets)
 
 
+def _at_rest(package):
+    """The committed configuration of a computer that no update holds."""
+    try:
+        record = read_update(package.installation)
+    except UpdateError as exc:
+        raise TeamAddRefused("busy", "This computer's update can't be read.") from exc
+    if unfinalized_addition(record):
+        raise TeamAddRefused("busy", "An earlier start stopped part way. "
+                             "Run host update continue to clear it, then plan again.")
+    if record is not None and (record["phase"] != "done" or record.get("health_errors")):
+        raise TeamAddRefused("busy", "This computer is busy with another update. Finish that one first.")
+    return read_current_config(package.installation.data_root, installation=package.installation,
+                               revision=package.source_revision)
+
+
+def _ready(package, current, *, live):
+    """Nothing here waits: no bot for its usage limit, and with ``live`` no edit for its own update.
+    Returns the digest of the host settings file, None for absent."""
+    held = waiting_bots(current)
+    if held:
+        raise TeamAddRefused("bot_waiting", "At a Claude usage limit: " + ", ".join(held)
+                             + ". Wait until the limit resets, then try again.", held)
+    if live:
+        try:
+            require_live(package, current)
+        except ChangesNotLive as exc:
+            raise _not_live(exc) from exc
+    settings = _read(host_override_path())
+    return None if settings is None else _digest(settings)
+
+
 def _review(package, content, *, live=True):
     """The plan and what its ``review`` binds. A start leaves ``live`` to ``start_addition``, which
     checks it under the update lock."""
@@ -113,18 +144,8 @@ def _review(package, content, *, live=True):
     from .plane.registry_emit import activation_scan_refusal
     from .validator import validate
 
-    installation = package.installation
-    root = installation.data_root
-    try:
-        record = read_update(installation)
-    except UpdateError as exc:
-        raise TeamAddRefused("busy", "This computer's update can't be read.") from exc
-    if unfinalized_addition(record):
-        raise TeamAddRefused("busy", "An earlier team start stopped part way. "
-                             "Run host update continue to clear it, then plan again.")
-    if record is not None and (record["phase"] != "done" or record.get("health_errors")):
-        raise TeamAddRefused("busy", "This computer is busy with another update. Finish that one first.")
-    current = read_current_config(root, installation=installation, revision=package.source_revision)
+    root = package.installation.data_root
+    current = _at_rest(package)
     name = _declared_name(content)
     path = _destination(root, name, current["fleets"])
     team = _parsed(path, content)
@@ -140,17 +161,7 @@ def _review(package, content, *, live=True):
         raise TeamAddRefused("team_file", "The team file is not valid: " + "; ".join(map(str, report.errors)))
     if activation_scan_refusal(paths, team) is not None:
         raise TeamAddRefused("recording_off", "Recording is switched off for this team, and a new team needs it.")
-    held = waiting_bots(current)
-    if held:
-        raise TeamAddRefused("bot_waiting", "At a Claude usage limit: " + ", ".join(held)
-                             + ". Wait until the limit resets, then add the team.", held)
-    if live:
-        try:
-            require_live(package, current)
-        except ChangesNotLive as exc:
-            raise _not_live(exc) from exc
-    settings = _read(host_override_path())
-    settings = None if settings is None else _digest(settings)
+    settings = _ready(package, current, live=live)
     plan = {"team": name, "lead": team.manager, "mission": team.mission, "path": str(path),
             "bots": [{"name": bot, "expertise": list(item.expertise), "voice": item.voice, "model": item.model}
                      for bot, item in sorted(team.bots.items())],
@@ -165,14 +176,14 @@ def _plan_changed():
     return TeamAddRefused("plan_changed", "This computer or the team file changed since the plan. Plan it again.")
 
 
-def _saved(package, bound):
-    """Whether this very team's addition stands, past the point where a refusal clears it."""
+def _saved(package, scope):
+    """Whether this very addition stands, past the point where a refusal clears it."""
     try:
         record = read_update(package.installation)
     except (UpdateError, OSError):
         return False
     return (record is not None and not unfinalized_addition(record)
-            and record.get("addition_scope") == {"manifests": {bound["path"]: bound["file"]}})
+            and record.get("addition_scope") == scope)
 
 
 def plan_team(package, content):
@@ -195,7 +206,7 @@ def start_team(package, content, review):
     except AdditionLapsed as exc:
         raise _plan_changed() from exc
     except Exception as exc:
-        if _saved(package, bound):
+        if _saved(package, {"manifests": {bound["path"]: bound["file"]}}):
             raise TeamAddRefused("start_unconfirmed", "The team is saved, but its start could not be confirmed. "
                                  "Run host update continue to go on.", [plan["team"]]) from exc
         raise

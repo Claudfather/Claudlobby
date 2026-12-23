@@ -174,7 +174,7 @@ def test_changes_that_are_not_live_come_first(tmp_path, monkeypatch):
     refusal = _refused("unpublished_changes", plan_team, _package(case), _file(case))
     assert refusal.names == ("web-app",)
     assert str(refusal) == ("The team web-app changed and isn't live yet. "
-                            "Update this computer first, then add the team.")
+                            "Update this computer first, then try again.")
 
 
 @pytest.mark.parametrize("changed", ["fleet.yaml", "projects.yaml"])
