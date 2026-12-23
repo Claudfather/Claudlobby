@@ -14,7 +14,6 @@ import sys
 import threading
 import time
 
-from .config_plan import LevelUnopened  # noqa: F401 (the updater's _STAGE_IMPORT asks for it here)
 from .git_update import (MissionConflict, UpdateError, UpdateStore, _head, _verify_inherited_lock, _candidate_revision,
                          _initialization_scope, _check_initialization_intent, _pending, _plain,
                          unconsented_candidate, unfinalized_addition)

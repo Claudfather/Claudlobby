@@ -358,11 +358,12 @@ def test_an_addition_refuses_a_pending_update_or_an_existing_team_file(tmp_path,
 def test_a_scan_switched_off_after_the_approval_never_strands_the_first_team(tmp_path, monkeypatch, at):
     """PLANE_EMIT_ENABLED=0 refuses the start before its approval, and is the next update's after it (#3401)."""
     case = _computer(tmp_path, monkeypatch)
+    finished = read_update(case.installation)["request_id"]
     level = case.root / ".env"
     level.write_text("export PLANE_EMIT_ENABLED=0\n")
     with pytest.raises(ActivationRefusal, match="remove that line, then run host update continue"):
         _start(case)
-    assert read_update(case.installation) is None and not (case.root / "local/web-app").exists()
+    assert read_update(case.installation)["request_id"] == finished and not (case.root / "local/web-app").exists()
     level.unlink()
     finalize = UpdateStore.finalize_prepare
 

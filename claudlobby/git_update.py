@@ -1254,7 +1254,7 @@ except (OSError,ValueError,RuntimeError) as exc:
     line=(str(exc).strip().splitlines() or [''])[0]
     print((line[:997]+'...' if len(line)>1000 else line) or type(exc).__name__,file=sys.stderr)
     code=8 if isinstance(exc,getattr(update_entry,'MissionConflict',())) else 6
-    code=9 if isinstance(exc,getattr(update_entry,'LevelUnopened',())) else code
+    code=9 if isinstance(exc,getattr(sys.modules.get('claudlobby.config_plan'),'LevelUnopened',())) else code
 raise SystemExit(code)
 """
 
