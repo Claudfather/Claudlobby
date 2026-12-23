@@ -146,7 +146,16 @@ class DeclarationsUnreadable(RuntimeError):
         super().__init__(f"the credentials bot {bot} declares cannot be read: {exc}")
 
 
-def declared_by_bot(name: str, bot, paths, *, projects) -> list:
+class Declared(list):
+    """What a bot declares (`declared_by_bot`). ``unread`` has each of its tools that could not be read, with why: which
+    keys such a tool reads is not known, and the rest of the bot's are."""
+
+    def __init__(self, needs=()):
+        super().__init__(needs)
+        self.unread: dict[str, str] = {}
+
+
+def declared_by_bot(name: str, bot, paths, *, projects) -> Declared:
     """The credentials one bot declares, each labelled with the surface declaring it.
 
     The one walk for this question (#2968). The hourly key check
@@ -182,15 +191,20 @@ def declared_by_bot(name: str, bot, paths, *, projects) -> list:
       checked" there when it is set.
     - `env:` of each of the bot's `tools:` (`tool.yaml`): the variables that
       tool reads when it runs, labelled `tool/<name>` (#3401). It is a list of
-      names, which says nothing about which one is a key, so each counts as
-      one unless another surface of the bot says it is not. The key check has
-      a check only for one that another surface declares too.
+      names, or one name, which says nothing about which one is a key, so each
+      counts as one unless another surface of the bot says it is not. A name no
+      key can have (`dotenv.name_refusal`) and the channel plugin's
+      `TELEGRAM_BOT_TOKEN` do not count: the bot gets those from its
+      `bot.conf`, its launch or its channel. The key check has a check only for
+      one that another surface declares too.
 
     A walk that raises refuses, with `DeclarationsUnreadable` naming the bot:
     read as declaring nothing, that bot's credentials would go unchecked with
-    no word said.
+    no word said. A tool that cannot be read is in ``unread`` instead, for each
+    reader to say so and go on with every other key.
     """
-    from .config import GITHUB_APP_ENV_VARS, shares_repo
+    from .config import GITHUB_APP_ENV_VARS, TELEGRAM_PLUGIN_TOKEN_VAR, shares_repo
+    from .dotenv import name_refusal
     from .known_values import SHELL_IDENT_RE
     from .mcp_resolve import RequiredVar, required_vars
     from .tool_resolve import load_tool_manifest
@@ -216,21 +230,24 @@ def declared_by_bot(name: str, bot, paths, *, projects) -> list:
                 and (key in kept or shares_repo(bot, project))):
             needed.append(RequiredVar(var, "fleet", None, f"preview bypass secret of project {key}",
                                       True, None, f"project/{key}"))
-    is_key = {need.name: need.secret for need in needed}
+    is_key, declared = {need.name: need.secret for need in needed}, Declared()
     for tool in getattr(bot, "tools", None) or ():
         try:
             folder = paths.find_library_dir("tools", tool.name)
             if folder is None:
                 raise ValueError(f"tool '{tool.name}' not in any library/tools/")
             read = load_tool_manifest(folder).get("env")
+            read = [] if read is None else [read] if isinstance(read, str) else read
+            if not isinstance(read, list):
+                raise ValueError(f"tool '{tool.name}': env: is not a list of names")
         except Exception as exc:  # noqa: BLE001 - as above
-            raise DeclarationsUnreadable(name, exc) from exc
+            declared.unread[tool.name] = str(exc)
+            continue
         needed += [RequiredVar(var, "fleet", None, f"read by the tool {tool.name}", is_key.get(var, True), None,
                                f"tool/{tool.name}")
-                   for var in (read if isinstance(read, list) else ())
-                   if isinstance(var, str) and SHELL_IDENT_RE.fullmatch(var)]
+                   for var in read
+                   if isinstance(var, str) and name_refusal(var) is None and var != TELEGRAM_PLUGIN_TOKEN_VAR]
     seen: set[tuple[str, str]] = set()
-    declared = []
     for req in needed:
         if (req.name, req.origin) not in seen:
             seen.add((req.name, req.origin))
@@ -288,7 +305,7 @@ def unset(res) -> str | None:
     return None if res.value else "empty"
 
 
-def declared_for_fleet(fleet, paths) -> tuple[list[Declaration], set[str]]:
+def declared_for_fleet(fleet, paths) -> tuple[Declared, set[str]]:
     """(declarations, equipped integration names), via the SHIPPED resolver.
 
     Declarations come from `declared_by_bot`, the walk the key check reads
@@ -308,8 +325,10 @@ def declared_for_fleet(fleet, paths) -> tuple[list[Declaration], set[str]]:
     A bot whose declarations cannot be read refuses the whole read
     (`DeclarationsUnreadable`, naming the bot). This door used to skip such a
     bot, so the reconcile and the doctor read it as declaring nothing while the
-    daily check refused (#2968).
+    daily check refused (#2968). A tool that cannot be read is in the list's
+    ``unread``.
     """
+    found = Declared()
     by_var: dict[tuple[str, str], Declaration] = {}
     integrations: set[str] = set()
 
@@ -319,7 +338,9 @@ def declared_for_fleet(fleet, paths) -> tuple[list[Declaration], set[str]]:
         bot = bots[bot_name]
         for name in getattr(bot, "integrations", []) or []:
             integrations.add(name)
-        for req in declared_by_bot(bot_name, bot, paths, projects=projects):
+        needs = declared_by_bot(bot_name, bot, paths, projects=projects)
+        found.unread |= getattr(needs, "unread", {})
+        for req in needs:
             # The walk labels its ORIGIN "integration/<name>", "mcp/<name>",
             # "git_credentials/<org>", "telegram/<bot>", "project/<key>" and "tool/<name>". Split on that
             # rather than testing membership in the equipped-integration set,
@@ -341,7 +362,8 @@ def declared_for_fleet(fleet, paths) -> tuple[list[Declaration], set[str]]:
 
     for decl in by_var.values():
         decl.equipped_by.sort()
-    return (sorted(by_var.values(), key=lambda d: (d.var, d.source)), integrations)
+    found += sorted(by_var.values(), key=lambda d: (d.var, d.source))
+    return found, integrations
 
 
 # ----------------------------------------------------------------------
@@ -432,6 +454,9 @@ def reconcile(
                 all_tier_vars.setdefault(var, []).append(tier_label)
 
     findings: list[Finding] = []
+    unread = getattr(declarations, "unread", {})
+    findings += [Finding(1, "UNKNOWN", f"tool {tool}", f"which keys it reads is not known: {why}")
+                 for tool, why in sorted(unread.items())]
 
     # ---- shape 1: declared, no value ---------------------------------
     seen: set[str] = set()
@@ -519,9 +544,10 @@ def reconcile(
         findings.append(
             Finding(
                 2,
-                "FAIL",
+                "UNKNOWN" if unread else "FAIL",
                 var,
-                f"value stored in {', '.join(all_tier_vars[var])}; no equipped bot declares it",
+                f"value stored in {', '.join(all_tier_vars[var])}; no equipped bot declares it"
+                + (", but a tool that could not be read may" if unread else ""),
             )
         )
 
@@ -594,9 +620,9 @@ def format_report(findings: list[Finding], scope: dict) -> str:
     unknown = sum(1 for f in findings if f.verdict == "UNKNOWN")
     ok = sum(1 for f in findings if f.verdict == "OK")
     lines.append(f"summary: ok={ok} fail={fails} unknown={unknown}")
-    if unknown:
+    if gaps := sum(1 for f in findings if f.shape == 3 and f.verdict == "UNKNOWN"):
         lines.append(
-            f"  {unknown} UNKNOWN means shape 3 was NOT checked for those integrations — "
+            f"  {gaps} UNKNOWN means shape 3 was NOT checked for those integrations — "
             "no consumer contract exists to check against. This is a gap, not a pass."
         )
     return "\n".join(lines)

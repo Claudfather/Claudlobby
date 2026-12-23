@@ -145,7 +145,8 @@ class KeyResult:
     #: host, root, fleet or bot (the ``.env`` level that supplies the value),
     #: env or secret_files (what fleet.yaml gives the bot itself),
     #: channel (a Telegram channel's own ``.env``), computer (the ``gh``
-    #: sign-in, the alert chat), or "" when none of them sets it.
+    #: sign-in, the alert chat), tool.yaml (a tool whose keys are not known,
+    #: since that cannot be read), or "" when none of them sets it.
     level: str
     result: str
     detail: str
@@ -1066,7 +1067,9 @@ def _bot_value(session: _Session, values: dict, name: str, *, exported: bool = T
     (``exported``) only if another line exports the name. What fleet.yaml gives
     is taken as it is: the composer quotes it, and no level wins over it."""
     res = values.get(name)
-    if _in_fleet_yaml(values, name) and res.value:
+    if _in_fleet_yaml(values, name):
+        if not res.value:
+            return _none(session, values, name)
         if (not_a_key := _a_path(values, name)) is not None:
             return not_a_key
         if name.endswith("_PATH") and not os.path.isabs(res.value):
@@ -1454,7 +1457,8 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
 
     Raises ``credentials.DeclarationsUnreadable`` when a bot's declarations
     cannot be read and ``env_tiers.ResolverUnavailable`` when its levels
-    cannot: either way its keys would read as needing nothing (#2968).
+    cannot: either way its keys would read as needing nothing (#2968). A tool
+    that cannot be read is one row that says so, beside the bot's other keys.
     """
     started = time.monotonic()
     # The installed gh: a bot's own tools/gh answers with the bot's login.
@@ -1512,6 +1516,9 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
             bot_targets.append(_Target(bot_id, SIGN_IN, "github", "computer", ("gh-sign-in",),
                                        run=lambda: _gh_sign_in(session),
                                        hosts=_github_hosts(session)))
+        bot_targets += [_Target(bot_id, f"tool {tool}", tool, "tool.yaml",
+                                answer=Answer("unknown", f"which keys it reads is not known: {why}"))
+                        for tool, why in getattr(declarations, "unread", {}).items()]
         targets.extend(bot_targets)
     manager_values = read[fleet.manager][1] if fleet.manager in read else {}
     # The fleet's notifications go where the manager's four levels say, whatever fleet.yaml gives its session.

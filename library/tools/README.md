@@ -45,7 +45,7 @@ template around context vars: `SNAPSHOT_DIR = "{{ data_dir }}/{{ snapshot_subdir
 
 ### `env:` declares NAMES — and belongs in git
 
-The `env:` list holds env var **names**, never values, and a `tool.yaml` carrying it is a
+`env:` holds env var **names**, a list or just one, never values, and a `tool.yaml` carrying it is a
 **tracked, shared** file. `SIMPLEFIN_ACCESS_URL` above is committed; only the value lives in the
 gitignored `.env`.
 

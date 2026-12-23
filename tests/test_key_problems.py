@@ -113,6 +113,22 @@ def test_works_ends_the_problem_once_and_the_bots_take_the_work_up_again(run):
     assert run.events()[-1] == "key_problem_opened"
 
 
+def test_a_key_that_works_for_one_bot_ends_its_problem_beside_a_use_that_has_no_check(run):
+    """A second bot has it for a tool, and nothing checks that. Its row comes first, and is no answer about the key."""
+    unchecked = row(bot="tester", result="unknown", checked=False, service="bank", detail="Not checked: no check is written")
+    refused = row(result="rejected", detail="HTTP 401: the provider refused the key")
+    (group,) = kp.group_results([unchecked, row()])
+    assert (group.state, group.result, group.service, group.detail) == ("works", "works", "linear", "HTTP 200")
+    assert kp.group_results([unchecked])[0].state == "unchecked"
+    assert kp.group_results([unchecked, row(), row(bot="writer", result="no_answer")])[0].state == "unverified"
+    run(check(unchecked, refused), at())
+    run(check(unchecked, row()), at(hours=1))
+    assert run.events() == ["key_problem_opened", "key_problem_recovered"]
+    assert [bot for bot, text in run.delivered if "[key problem ended]" in text] == ["tester", "worker"]
+    with ro(run.root) as conn:
+        assert kp.open_problems(conn, FLEET) == []
+
+
 def test_a_problem_no_bot_uses_any_more_is_closed_once_and_its_bots_are_told(run):
     """A key removed from the fleet, or moved to another level, never reads as
     open for good: its problem closes on the first run without it."""
@@ -267,8 +283,9 @@ def test_the_fix_names_the_level_the_key_is_kept_at(run, level, where):
 @pytest.mark.parametrize("level, at_fault, fix", [
     ("env", None, "set LINEAR_API_KEY under env: of worker in fleet.yaml and"),
     ("env", "LINEAR_TEAM", "correct LINEAR_TEAM under env: of worker in fleet.yaml and"),
-    ("secret_files", None, "replace the file that secret_files: of worker in fleet.yaml names for LINEAR_API_KEY, or correct "
-                           "LINEAR_API_KEY under secret_files: of worker in fleet.yaml and")])
+    ("secret_files", None, "replace the file that secret_files: of worker, or of defaults:, in fleet.yaml names for "
+                           "LINEAR_API_KEY, or correct LINEAR_API_KEY under secret_files: of worker, or of defaults:, in "
+                           "fleet.yaml and")])
 def test_the_fix_of_a_key_in_fleet_yaml_is_made_there(run, level, at_fault, fix):
     run(check(row(level=level, result="rejected", at_fault=at_fault)), at())
     text = run.sent[0][1].split("To fix: ")[1]

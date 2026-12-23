@@ -14,11 +14,14 @@ value to see what each bot runs with once more: it then saves nothing.
 
 A bot's tools count now: a key that a tool lists under `env:` in its `tool.yaml` is one the bot needs, so
 `host doctor`, `host credentials reconcile` and the hourly key check say when it is missing, and it can be
-replaced this way too.
+replaced this way too. When a `tool.yaml` cannot be read, all three name the tool and still check every other
+key, and this command refuses, since it cannot tell which bots use the key.
 
-These also count what `env:` and `secret_files:` in fleet.yaml give a bot, and the reconcile a bot's own `.env`
-and its Telegram channel's. A key that a bot gets there is no longer called missing, and the advice for it is to
-change it there. The path that `secret_files:` gives for a key is not sent to a provider as the key.
+These also count what `env:` and `secret_files:` in fleet.yaml give a bot. A key that a bot gets there is no longer
+called missing, and the advice for it is to change it there. The path that `secret_files:` gives for a key is not
+sent to a provider as the key. The reconcile says that a key is absent only when a bot that needs it gets it
+nowhere: not from fleet.yaml, its own `.env` or its Telegram channel either. Doctor and the hourly check say when
+an empty value of a bot's own hides one.
 
 The message about a key that stopped working now names this command.
 

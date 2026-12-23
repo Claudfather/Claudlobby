@@ -67,6 +67,7 @@ class Crew:
             key_checks.plan_fleet, endpoints=endpoints(provider), table=table(provider), gh=None))
         patch("claudlobby.connector_changes._sessions", lambda *_a: (tuple(self.contexts), {
             who: (session, partial(self.process.get, who)) for who, session in self.sessions.items()}))
+        patch("claudlobby.connector_changes.managed_settings_path", lambda: self.home / "managed-settings.json")
         patch("claudlobby.session_environment.read", lambda process: self.variables.get(process))
         patch("claudlobby.bot_operations.set_bot_running", self._restart)
         patch("claudlobby.key_problems._deliver", lambda _c, name, text: self.told.append((name, text)) or name)

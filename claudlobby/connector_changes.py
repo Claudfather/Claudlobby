@@ -46,9 +46,10 @@ from urllib.parse import unquote
 from . import dotenv, env_tiers, key_problems, session_environment, stop_request
 from .command_result import CommandFailure
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR, telegram_channel_rel, telegram_handle
-from .credentials import declared_and_resolved
+from .credentials import DeclarationsUnreadable, declared_and_resolved
 from .key_checks import _ALIKE, CHANNEL_TOKEN_FILE, FleetCheck, channel_token, plan_fleet
 from .operation_context import resolve_operation_scope
+from .paths import managed_settings_path
 
 SOURCE = "connector-keys"
 
@@ -57,6 +58,8 @@ NEW, OLD, OWN, ANOTHER, NONE = "new", "old", "own", "another", "none"
 UNSEEN, STOPPED = "not_known", "not_running"
 #: Where a bot's own value comes from when it is neither its ``.env`` nor its part of fleet.yaml.
 SETTINGS = "settings"
+#: The files of Claude's own that can give a connector a value. A connector has it from its start on, as its bot does.
+_CLAUDES = ("settings.json", "settings.local.json", "managed-settings.json", ".claude.json")
 #: A session that does not answer in this time was not seen. It is there for one that hangs.
 _LOOK_S = 60.0
 #: A key shorter than this, as in ``credentials.shown_ending``, can be in another text by chance.
@@ -184,7 +187,8 @@ def why_keep(name: str, fleet: str, reads, seen: dict[tuple[str, str], Seen], wr
         at = [str(at) for one, at in written if one == path]
         made = path.name in ("bot.conf", ".mcp.json")
         why.append(f"{path} has it, in {'line' if len(at) == 1 else 'lines'} {', '.join(at)}, so replace or delete it " + (
-            "first in the fleet's own files, which that one is made from" if made else "there first"))
+            "first in the fleet's own files, which that one is made from" if made else
+            "there first, and restart that bot" if path.name in _CLAUDES else "there first"))
     return [*why, *(f"{path} could not be read, and may have it" for path in unreadable)]
 
 
@@ -193,11 +197,22 @@ def _channel_file(bot) -> Path:
     return Path.home() / telegram_channel_rel(telegram_handle(bot)) / CHANNEL_TOKEN_FILE
 
 
-def _settings_files(bot, fleet, paths) -> tuple[Path, ...]:
+def _settings_files(bot, fleet, paths) -> list[Path]:
     """The Claude settings files of a bot, the one that wins last."""
     from .composer import account_settings_path
 
-    return account_settings_path(bot, fleet, paths), paths.bot_runtime(bot.bot_id) / ".claude/settings.local.json"
+    folder, managed = paths.bot_runtime(bot.bot_id) / ".claude", managed_settings_path()
+    return [account_settings_path(bot, fleet, paths), folder / "settings.json", folder / "settings.local.json",
+            *([managed] if managed else [])]
+
+
+def _account_file(bot, fleet, paths) -> Path:
+    """The ``.claude.json`` of a bot's Claude account, which has connectors of its own. It is in the home folder
+    for the account every program starts with, and else in the account's folder."""
+    from .composer import account_settings_path
+
+    folder = account_settings_path(bot, fleet, paths).parent
+    return (Path.home() if folder == Path.home() / ".claude" else folder) / ".claude.json"
 
 
 def _settings_env(path: Path) -> dict:
@@ -220,7 +235,7 @@ def start_files(contexts) -> list[Path]:
         for name, bot in fleet.bots.items():
             folder = paths.bot_runtime(name)
             found |= dict.fromkeys((folder / ".env", folder / "bot.conf", folder / ".mcp.json",
-                                    *_settings_files(bot, fleet, paths),
+                                    *_settings_files(bot, fleet, paths), _account_file(bot, fleet, paths),
                                     *(paths.fleet_config_dir / one for one in bot.secret_files.values())))
             if telegram_handle(bot) is not None:
                 found[_channel_file(bot)] = None
@@ -573,7 +588,7 @@ def _own_line(context, bot: str, name: str, found) -> tuple[str, str, str | None
     if found is not None and found.tier == "bot":
         line = "bot", str(found.path), _told(found)
     elif found is not None and found.tier in env_tiers.IN_FLEET_YAML:
-        line = found.tier, f"the {found.tier}: of {bot} in {context.paths.fleet_yaml}", found.value
+        line = found.tier, f"the {env_tiers.place(found.tier, bot, context.paths.fleet_yaml)}", found.value
     for path in _settings_files(settings, context.fleet, context.paths):
         if (given := _settings_env(path).get(name)) is not None:
             line = SETTINGS, str(path), str(given)
@@ -593,6 +608,9 @@ def begin_set(*, root: Path, fleet: str | None, name: str) -> KeyChange:
     if refusal is not None:
         raise CommandFailure("invalid_argument", refusal)
     declared = declared_and_resolved(config, paths)
+    for bot, (needs, _values) in declared.items():
+        for why in getattr(needs, "unread", {}).values():
+            raise DeclarationsUnreadable(bot, ValueError(why))
     reads: dict[str, set[str]] = {bot: {need.name for need in needs} for bot, (needs, _values) in declared.items()}
     targets = plan_fleet(paths, config, declared=declared).targets
     for target in targets:

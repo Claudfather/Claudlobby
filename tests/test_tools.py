@@ -120,6 +120,18 @@ class TestToolResolve:
         with pytest.raises(ValueError, match="missing tool.yaml"):
             load_tool_manifest(tool_dir)
 
+    @pytest.mark.parametrize("text, where", [
+        (b"type: script\nenv: [hushword\n", ", line 3, cannot be read (ParserError)"),
+        (b"type: script\nenv: !hushword x\n", ", line 2, cannot be read (ConstructorError)"),
+        (b"type: script\nenv: *hushword\n", ", line 2, cannot be read (ComposerError)"),
+        (b"type: \xffhushword\n", " cannot be read (UnicodeDecodeError)")])
+    def test_a_manifest_that_cannot_be_read_is_named_without_its_text(self, tmp_path, text, where):
+        (tmp_path / "tool.yaml").write_bytes(text)
+        with pytest.raises(ValueError) as said:
+            load_tool_manifest(tmp_path)
+        assert str(said.value) == f"tool '{tmp_path.name}': {tmp_path / 'tool.yaml'}{where}"
+        assert said.value.__suppress_context__  # so a traceback does not show it either
+
     def test_unknown_type_raises(self, tmp_path):
         tool_dir = tmp_path / "t"
         tool_dir.mkdir()

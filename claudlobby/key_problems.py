@@ -145,7 +145,8 @@ class Report:
 
 def group_results(results: tuple[KeyResult, ...] | list[KeyResult]) -> list[Group]:
     """Fold per-bot answers into one per problem identity. A key another
-    key's check tests (``part_of``) is that key's, and opens nothing."""
+    key's check tests (``part_of``) is that key's, and opens nothing. A key
+    that works for one bot works, though a second bot's use of it has no check."""
     by_problem: dict[str, list[KeyResult]] = {}
     for row in results:
         if row.part_of is None:
@@ -158,14 +159,13 @@ def group_results(results: tuple[KeyResult, ...] | list[KeyResult]) -> list[Grou
             state = "failing"
         elif unverified := [r for r in rows if r.result not in DEFINITE and r.checked]:
             worst, state = unverified[0], "unverified"
-        elif all(r.result == "works" for r in rows):
-            worst, state = rows[0], "works"
+        elif works := [r for r in rows if r.result == "works"]:
+            worst, state = works[0], "works"
         else:
-            worst = next(r for r in rows if not r.checked)
-            state = "unchecked"
+            worst, state = rows[0], "unchecked"
         first = rows[0]
         groups.append(Group(problem, first.key, first.label, first.where, first.level,
-                            first.service, state, worst.result, worst.detail, worst.at_fault,
+                            worst.service, state, worst.result, worst.detail, worst.at_fault,
                             tuple(sorted({r.bot for r in rows})),
                             tuple(sorted({r.bot for r in failing}))))
     return groups

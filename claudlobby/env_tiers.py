@@ -299,10 +299,11 @@ def with_fleet_yaml(levels: dict, bot_name: str, bot, paths: Paths) -> Cascade:
     return found
 
 
-def place(tier: str, bot_name: str) -> str:
-    """Where a value of the bot's comes from, in words, by its `Resolution.tier`."""
+def place(tier: str, bot_name: str, manifest: object = "fleet.yaml") -> str:
+    """Where a value of the bot's comes from, in words, by its `Resolution.tier`. ``manifest`` is how to call the
+    fleet's file, whose `defaults:` can give a bot its `secret_files:` and never its `env:`."""
     if tier in IN_FLEET_YAML:
-        return f"{tier}: of {bot_name} in fleet.yaml"
+        return f"{tier}: of {bot_name}{', or of defaults:,' if tier == YAML_FILE else ''} in {manifest}"
     return f"bot {bot_name}" if tier == "bot" else tier
 
 

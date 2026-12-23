@@ -263,6 +263,16 @@ def test_a_value_the_key_is_tested_with_is_tested_through_that_key(crew, set_key
     assert "tester" not in out + shown  # it does not use this one
 
 
+def test_a_key_that_works_is_said_to_work_though_a_tools_use_of_it_has_no_check(crew, set_key):
+    """The tool's bot comes first. The key still ends its problem, and the old one can go."""
+    crew.needs["lead"] = [decl(KEY, "tool/bank")]
+    _problem(crew)
+    status, out, shown = set_key(NEW_KEY, "yes", "yes")
+    assert status == 0 and re.search(r"Test +works", shown) and "Used by    lead, tester and writer" in shown
+    assert "not known to work" not in out and CAN_GO in out.splitlines()[-1]
+    assert [event for event, _data in _events(crew, "key_problem_recovered")] == ["key_problem_recovered"]
+
+
 # --- levels ------------------------------------------------------------------
 
 
@@ -374,7 +384,8 @@ def test_a_bot_that_does_not_use_the_key_has_it_too_and_is_told_but_not_offered_
 @pytest.mark.parametrize("where, value", [("env", "lin-made-up-third-key"), ("secret_files", "secrets/linear"), ("env", "")])
 def test_what_fleet_yaml_gives_a_bot_wins_over_every_env_file(crew, set_key, where, value):
     """`bot.conf` has it and is read last, so that bot keeps it, whatever is saved here or in the bot's own .env."""
-    folder, place = crew.paths.bot_runtime("tester"), f"in the {where}: of tester in {crew.paths.fleet_yaml}"
+    folder, whose = crew.paths.bot_runtime("tester"), ", or of defaults:," if where == "secret_files" else ""
+    place = f"in the {where}: of tester{whose} in {crew.paths.fleet_yaml}"
     setattr(crew.fleet.bots["tester"], where, {KEY: value})
     (folder / ".env").write_text(key_line(KEY, OLD_KEY) + "\n")
     gives = crew.paths.fleet_config_dir / value if where == "secret_files" else value
@@ -390,7 +401,7 @@ def test_what_fleet_yaml_gives_a_bot_wins_over_every_env_file(crew, set_key, whe
     assert f"{folder / '.env'} has it, in line 1," in out  # which is of no use to it, and still holds the old key
 
 
-@pytest.mark.parametrize("name", [".claude/settings.local.json", "the account's settings"])
+@pytest.mark.parametrize("name", [".claude/settings.json", ".claude/settings.local.json", "the account's settings"])
 def test_a_value_in_claudes_settings_wins_over_the_session(crew, set_key, name):
     """So nobody can say which key that bot's connectors get by its session, and it keeps the one there."""
     crew.fleet.accounts = {"default": str(crew.home / ".claude"), "testers": str(crew.home / "testers")}
@@ -404,6 +415,18 @@ def test_a_value_in_claudes_settings_wins_over_the_session(crew, set_key, name):
     assert _line(out, "tester") == ("  tester was restarted and gets the value of its own in "
                                     f"{path}, which wins over what its session has.")
     assert CAN_GO in out and "lin-made-up-third-key" not in out + shown
+
+
+def test_the_last_of_claudes_settings_files_is_the_one_that_wins(crew):
+    """In the order Claude reads them: the account's, the bot folder's two, and the computer's."""
+    folder = crew.paths.bot_runtime("tester") / ".claude"
+    folder.mkdir()
+    (crew.home / ".claude").mkdir(exist_ok=True)
+    for path in (crew.home / ".claude/settings.json", folder / "settings.json", folder / "settings.local.json",
+                 crew.home / "managed-settings.json"):
+        path.write_text(json.dumps({"env": {KEY: f"made-up, of {path}"}}))
+        assert connector_changes._own_line(crew.contexts[0], "tester", KEY, None) == (
+            connector_changes.SETTINGS, str(path), f"made-up, of {path}")
 
 
 def _telegram_writer(crew, fake) -> Path:  # noqa: F811
@@ -451,14 +474,17 @@ def test_a_telegram_token_counts_under_the_channels_name_and_cannot_be_saved_und
     assert status == 3 and "WRITER_TG" in out and "New value" not in shown and crew.level.read_text() == before
 
 
-@pytest.mark.parametrize("name", [".mcp.json", ".claude/settings.local.json", "the account's settings"])
+@pytest.mark.parametrize("name", [".mcp.json", ".claude/settings.json", ".claude/settings.local.json",
+                                  "the account's settings.json", "the account's .claude.json"])
 def test_a_connectors_own_value_is_found_in_the_file_that_gives_it(crew, set_key, name):
     """The session does not have it, so only the file can tell."""
-    path = crew.home / ".claude/settings.json" if "account" in name else crew.paths.bot_runtime("lead") / name
+    path = {"the account's settings.json": crew.home / ".claude/settings.json",
+            "the account's .claude.json": crew.home / ".claude.json"}.get(name, crew.paths.bot_runtime("lead") / name)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"env": {"SECOND": OLD_KEY}}, indent=2))
-    out = set_key(NEW_KEY, "yes", "yes")[1]
-    assert f"Keep the old key valid at its provider: {path} has it, in line 3," in out.splitlines()[-1]
+    last = set_key(NEW_KEY, "yes", "yes")[1].splitlines()[-1]
+    assert f"Keep the old key valid at its provider: {path} has it, in line 3," in last
+    assert last.endswith("so replace or delete it there first, and restart that bot.") == (name != ".mcp.json")
 
 
 def test_an_old_key_the_whole_computer_has_is_not_let_go(crew, set_key):

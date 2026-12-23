@@ -950,13 +950,69 @@ class TestAToolsKeysAreDeclared:
         assert {(need.origin, need.name): need.secret for need in needs} == {
             ("integration/acme", "ACME_TOKEN"): False, ("tool/acme", "ACME_TOKEN"): False, ("tool/acme", "ACME_KEY"): True}
 
-    @pytest.mark.parametrize("breaks", ["gone", "not yaml"])
-    def test_a_tool_that_cannot_be_read_refuses_and_names_the_bot(self, estate, breaks):
-        fleet_dir, fleet, paths = _with_tool(estate)
-        manifest = fleet_dir / "library/tools/bank/tool.yaml"
-        manifest.unlink() if breaks == "gone" else manifest.write_text("env: [unclosed\n")
-        with pytest.raises(creds.DeclarationsUnreadable, match="bot worker"):
-            creds.declared_by_bot("worker", fleet.bots["worker"], paths, projects={})
+    def test_one_name_that_is_no_list_is_a_list_of_one(self, estate):
+        _fleet_dir, fleet, paths = _with_tool(estate, env="BANK_ACCESS_KEY")
+        needs = creds.declared_by_bot("worker", fleet.bots["worker"], paths, projects={})
+        assert [need.name for need in needs] == ["ACME_TOKEN", "BANK_ACCESS_KEY"] and not needs.unread
+
+    def test_what_every_bot_is_given_is_no_key_to_set_when_a_tool_reads_it(self, estate, monkeypatch):
+        """Its `bot.conf`, its launch or its Telegram channel gives it, so nothing calls it missing."""
+        from claudlobby import connector_changes, doctor, key_checks
+        from claudlobby.command_result import CommandFailure
+
+        names = ("BOT_DIR", "FLEET_NAME", "FLEET_ROOT", "HOME", "CLAUDRON_VAULT_PATH", "TELEGRAM_BOT_TOKEN",
+                 "TELEGRAM_GROUP_CHAT_ID")
+        fleet_dir, fleet, paths = _with_tool(estate, env=f"[{', '.join(names)}, BANK_ACCESS_KEY]")
+        _write_env(fleet_dir / ".env", ACME_TOKEN="x", BANK_ACCESS_KEY="y")
+        keys = {"ACME_TOKEN", "BANK_ACCESS_KEY"}
+        read = creds.declared_and_resolved(fleet, paths)
+        assert {need.name for need in read["worker"][0]} == keys
+        assert {target.key for target in key_checks.plan_fleet(paths, fleet, gh=None, declared=read).targets} == keys
+        report = doctor.DoctorReport()
+        doctor.check_env_vars(fleet, paths, report, doctor._Declared(read))
+        assert [(rung.status, rung.detail) for rung in report.checks] == [("pass", "2 contracted vars present for 1 bot(s)")]
+        assert {row.subject: row.verdict for row in creds.reconcile(paths, fleet)[0] if row.shape < 3} == dict.fromkeys(keys, "OK")
+        monkeypatch.setattr(connector_changes, "resolve_operation_scope",
+                            lambda **_k: (SimpleNamespace(paths=paths, fleet=fleet), None))
+        for name in names:
+            with pytest.raises(CommandFailure) as refused:
+                connector_changes.begin_set(root=paths.root, fleet="t", name=name)
+            assert refused.value.error.code == ("not_found" if name == "TELEGRAM_BOT_TOKEN" else "invalid_argument")
+
+    @pytest.mark.parametrize("manifest, why", [
+        (None, "missing tool.yaml manifest"),
+        ("type: script\nenv: [hushword\n", "tool.yaml, line 3, cannot be read (ParserError)"),
+        ("type: script\nenv: {BANK_ACCESS_KEY: hushword}\n", "env: is not a list of names")])
+    def test_a_tool_that_cannot_be_read_is_named_and_every_other_key_goes_on(self, estate, monkeypatch, manifest, why):
+        """Which keys it reads is not known, so only the command that has to know who uses a key refuses."""
+        from claudlobby import connector_changes, doctor, key_checks
+
+        fleet_dir, fleet, paths = _with_tool(estate, "    idle:\n      integrations: [acme]\n      expertise: [x]\n")
+        _write_env(fleet_dir / ".env", ACME_TOKEN="x", BANK_ACCESS_KEY="y")
+        path = fleet_dir / "library/tools/bank/tool.yaml"
+        path.unlink() if manifest is None else path.write_text(manifest)
+
+        read = creds.declared_and_resolved(fleet, paths)
+        rows = key_checks.plan_fleet(paths, fleet, gh=None, declared=read).run().results
+        assert [(row.bot, row.key, row.where, row.result, row.checked) for row in rows] == [
+            ("idle", "ACME_TOKEN", "fleet", "unknown", False), ("worker", "ACME_TOKEN", "fleet", "unknown", False),
+            ("worker", "tool bank", "tool.yaml", "unknown", True)]
+        report = doctor.DoctorReport()
+        doctor.check_env_vars(fleet, paths, report, doctor._Declared(read))
+        (rung,) = report.checks
+        assert rung.status == "warn" and rung.detail.startswith("1 contracted vars present for 2 bot(s); 1 tool(s) that")
+        assert "(for worker)" in rung.detail
+        found, _scope = creds.reconcile(paths, fleet)
+        # A key that only it may read is no orphan that anybody can be told of.
+        assert {(row.shape, row.subject): row.verdict for row in found if row.shape < 3} == {
+            (1, "tool bank"): "UNKNOWN", (1, "ACME_TOKEN"): "OK", (2, "BANK_ACCESS_KEY"): "UNKNOWN"}
+        assert not creds.exits_nonzero(found)
+        monkeypatch.setattr(connector_changes, "resolve_operation_scope",
+                            lambda **_k: (SimpleNamespace(paths=paths, fleet=fleet), None))
+        with pytest.raises(creds.DeclarationsUnreadable, match="bot worker declares cannot be read: tool 'bank'") as refused:
+            connector_changes.begin_set(root=paths.root, fleet="t", name="ACME_TOKEN")
+        for text in (rows[-1].detail, rung.detail, found[0].detail, str(refused.value)):
+            assert "tool 'bank'" in text and why in text and "hushword" not in text
 
 
 class TestWhatABotGetsOutsideTheFleetsOwnLevels:
@@ -969,7 +1025,7 @@ class TestWhatABotGetsOutsideTheFleetsOwnLevels:
 
     @pytest.mark.parametrize("place, where", [
         ("its own .env", "bot worker"), ("env", "env: of worker in fleet.yaml"),
-        ("secret_files", "secret_files: of worker in fleet.yaml"), ("channel", "the channel of worker"),
+        ("secret_files", "secret_files: of worker, or of defaults:, in fleet.yaml"), ("channel", "the channel of worker"),
         ("env, empty", None), ("nowhere", None)])
     def test_a_key_is_missing_only_for_a_bot_that_gets_it_nowhere(self, estate, place, where):
         from claudlobby import doctor, key_checks
@@ -1000,8 +1056,9 @@ class TestWhatABotGetsOutsideTheFleetsOwnLevels:
         doctor.check_env_vars(fleet, paths, report, doctor._Declared(read))
         (rung,) = report.checks
         assert rung.status == ("pass" if len(gets) == 3 else "fail")
+        without = rung.detail.partition("token(s) read from")[0]
         for name in self.NAMES:
-            assert (f"{name} (" in rung.detail) == (name not in gets)
+            assert (f"{name} (" in without) == (name not in gets)
         assert ("set empty under env: of worker in fleet.yaml" in rung.detail) == (place == "env, empty")
 
         targets = key_checks.plan_fleet(paths, fleet, gh=None, declared=read).targets
@@ -1030,7 +1087,7 @@ class TestWhatABotGetsOutsideTheFleetsOwnLevels:
                  "FIVE": "$OTHER/five", "SIX": "both", "SEVEN": "${CLAUDLOBBY_ROOT}"}
         extra = "".join(f"        {name}: {json.dumps(text)}\n" for name, text in texts.items())
         _fleet_dir, fleet, paths = _refleet(
-            estate, f"      env:\n        EIGHT: 8\n{extra}      secret_files: {{SIX: keys/six, NINE: keys/nine}}\n")
+            estate, f"      env:\n        EIGHT: '8'\n{extra}      secret_files: {{SIX: keys/six, NINE: keys/nine}}\n")
         names = [*texts, "EIGHT", "NINE"]
         conf = estate[0] / "bot.conf"
         conf.write_text(compose_bot_conf(fleet.bots["worker"], fleet, paths))

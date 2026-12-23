@@ -660,8 +660,9 @@ class TestWhatFleetYamlGivesTheBot:
         assert fake.seen[-1].headers["authorization"] == "Bearer tok-from-yaml"
 
     def test_an_empty_one_leaves_the_bot_without_the_key(self, estate, fake):
-        estate.add("manager", *self.EXAMPLE, env={"TOKEN": ""},
-                   levels={"TOKEN": ("tok-123456", "fleet"), "PROJECT": ("12", "fleet")})
+        estate.add("manager", *self.EXAMPLE, env={"TOKEN": ""})
+        # A line that this check cannot read changes nothing: no level wins over fleet.yaml.
+        estate.sourced("manager", "export TOKEN='tok-123456'\nexport PROJECT=12\n[ 1 ] && TOKEN=another\n")
         answer = one(estate.check(), "TOKEN")
         assert (answer.result, answer.level, answer.detail) == (
             "missing", "env", "env: in fleet.yaml sets TOKEN empty")

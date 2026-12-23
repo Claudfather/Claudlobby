@@ -129,7 +129,8 @@ def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport,
     A channel bot's `token_env` token that no level sets counts as present
     when the channel's own `.env` holds one, since the channel and the key
     check both read it there (`key_checks.channel_token`). The line names that
-    source, never the value.
+    source, never the value. A tool that cannot be read is named and warns,
+    since what it needs is not known.
     """
     from .credentials import unset
     from .env_tiers import IN_FLEET_YAML, place
@@ -142,7 +143,10 @@ def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport,
     names: set[str] = set()
     found: dict[str, dict[str, list[str]]] = {"missing": {}, "empty": {}}
     from_channel: dict[str, list[str]] = {}
+    tools: dict[str, list[str]] = {}
     for bot_id, (declarations, values) in declared.read.items():
+        for why in getattr(declarations, "unread", {}).values():
+            tools.setdefault(why, []).append(bot_id)
         for decl in declarations:
             names.add(decl.name)
             res = values.get(decl.name)
@@ -162,12 +166,10 @@ def check_env_vars(fleet: FleetConfig, paths: Paths, report: DoctorReport,
                 where = f"under {where}" if res.tier in IN_FLEET_YAML else f"at the {where} level"
                 found[state].setdefault(f"{decl.name} ({decl.origin}, set empty {where}{unread})", []).append(bot_id)
     listed = [_listed(state, keys) for state, keys in found.items() if keys]
-    channel = [_listed("token(s) read from the channel's own .env", from_channel)] if from_channel else []
-    if listed:
-        report.add("env-vars", "fail", "; ".join(listed + channel))
-    else:
-        report.add("env-vars", "pass", "; ".join(
-            [f"{len(names)} contracted vars present for {len(declared.read)} bot(s)"] + channel))
+    besides = [_listed("tool(s) that cannot be read, so which keys they need is not known", tools)] if tools else []
+    besides += [_listed("token(s) read from the channel's own .env", from_channel)] if from_channel else []
+    report.add("env-vars", "fail" if listed else "warn" if tools else "pass", "; ".join(
+        (listed or [f"{len(names)} contracted vars present for {len(declared.read)} bot(s)"]) + besides))
 
 
 # ----------------------------------------------------------------------
