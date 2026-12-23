@@ -160,8 +160,7 @@ validation harness (`@pytest.mark.harness`) beside them, on Linux with Python 3.
 shards behind a gate; below) and on macOS;
 a pull request runs the whole macOS side only with a label, and otherwise a part of it (below);
 and `quarantine.yml` runs every test marked `@pytest.mark.quarantine(issue=<N>)`. The `pytest`
-job runs the shards' selection on Linux with Python 3.11, on main only: in shards in a
-full run, and in one process at night. The `[vault]`
+job runs the shards' selection on Linux with Python 3.11, on main only, in shards. The `[vault]`
 tests skip in the shards and in `pytest`, and run in conformance's `vault-tests`. Fix a flaky
 test when its cause is clear and small. Otherwise quarantine it: it leaves the required lanes
 (the shards, both platforms' harness, `pytest`, conformance's `vault-tests`) but still runs on every
@@ -187,11 +186,9 @@ macOS job did not finish, and when the PR adds tests that skip on macOS without 
 A PR that changes only `documentation/**`, `changelog.d/**` or a `.md` file at the top of the
 repository starts no macOS job.
 
-**What only main proves.** The whole suite and the whole harness run on macOS in main's full runs
-(below) and every night. So a change that breaks a test which neither changed nor names a changed
-file shows on main, not on the PR. The nightly opens or comments on a `nightly-macos` issue when macOS
-or `pytest` fails. Its `pytest` job is the only
-run of the whole suite in one process, so a test that fails only after another one shows up there. Cold-host validation still applies to changes to onboarding commands.
+**What only the nightly and a release run prove.** The whole suite and the whole harness run on macOS
+only there (below). So a change that breaks a macOS test which neither changed nor names a changed
+file shows up to a day after its merge, not on the PR and not in main's Linux run. Cold-host validation still applies to changes to onboarding commands.
 
 Open a PR as a draft while you iterate and mark it ready when its Linux lanes are green. Marking
 it ready repeats none of them. It starts the macOS job, unless that commit already has a green macOS
@@ -207,21 +204,44 @@ a push, picks up label changes. Re-running an older run uses its original draft 
 and can cancel a newer run in the same concurrency group. Merging or closing a PR cancels
 what is left of its runs (`stop-tests-on-close.yml`), which frees its macOS slots. GitHub starts no such
 workflow for a PR with a merge conflict, so cancel those runs by hand when you close one. When a run is
-cancelled, summary checks that had not finished read `cancelled`, not passed or failed. A full run needs three of the account's
-five slots (two shards and `harness-macos`). When macOS ran on every PR push, the median runner wait was 19 minutes across 14 runs
-(2026-11-21).
+cancelled, summary checks that had not finished read `cancelled`, not passed or failed. A release run needs three of the account's
+five macOS slots (two shards and `harness-macos`).
 
-**Main's full runs take turns.** A merge starts no full run itself. `main-tests.yml` looks at every
-merge, at the end of every full run and every three hours, and starts `test.yml` for main's newest
-commit when no full run is going and that commit has had none (`tests/main_runs.py`). So nothing is
-started only to be cancelled, and a run tests every merge since the last one. Its event is
+**Release runs: everything on one commit.** `release-tests.yml` runs Linux 3.10, Linux 3.11, macOS and both
+harnesses on one exact commit of main and writes the commit status `release tests`. Green: every part ran and passed.
+Red: the last run did not pass, or was cut off or stopped. Yellow: the first run has not ended yet. No status: never
+tested. It changes only when a run ends, so a green commit stays green while it is tested again. To start one:
+
+    gh workflow run release-tests.yml --ref main -f commit=<full 40-character id>
+
+It refuses a short id, a commit that is not one of main's own, and one from before 2026-12-23 (#3780), whose
+test helpers do not know today's parts. It starts no tests when the commit already passed or its run is going.
+After a random failure, re-run the failed jobs: the status follows. When a later run of the commit is red, a re-run of
+the older one does not make it green: start a new run.
+
+The nightly is a release run of main's newest commit. The first look (below) after 03:00 UTC starts it, once a night, also when the
+commit passed before, unless that was in the last 12 hours, and beside a release run of the same commit that is going. GitHub starts a workflow's own schedule 6 to 11 hours late, so
+the nightly does not wait for one. On a night without a merge and without the end of a run it still comes with the late
+timer, in the morning. A red nightly, or one that could not check its commit, opens or
+comments on a `nightly-macos` issue.
+
+`one-process.yml` runs the whole suite in one process every night, so a test that fails only after another one shows up
+there. It has no say in `release tests` and its own `nightly-one-process` issue. When it is cut off by its time
+limit, it ends `cancelled` and the issue says that it did not finish.
+
+**Main's Linux runs take turns.** A merge starts no run itself. `main-tests.yml` looks at every
+merge, at the end of every Linux run and every three hours, and starts `test.yml` for main's newest
+commit when no such run is going and that commit has had none (`tests/main_runs.py`). So nothing is
+started only to be cancelled, and a run tests every merge since the last one. It runs Linux 3.10, Linux 3.11 and the
+Linux harness, and nothing on macOS. Its event is
 `workflow_dispatch`: `gh run list --workflow tests --branch main --event workflow_dispatch`.
 
-Each commit on main carries the status `full tests on main`. Green: a green full run contains the
+Each commit on main carries the status `linux tests on main` (`full tests on main` until 2026-12-23, when the runs still
+had macOS). Green: a green Linux run contains the
 commit, its own or a later one, which the text then names. Red: the commit's own run did not pass;
-a later green run does not change that. Yellow: no green full run contains it yet. The
-cause of a red run is in one of the merges since the last green full run. Read this
-status, not the other checks on the commit: those pass without the full tests.
+a later green run does not change that. Yellow: no green Linux run contains it yet. The
+cause of a red run is in one of the merges since the last green one. Read this
+status, not the other checks on the commit: those pass without these tests.
 
 A failed run does not hold up the next one. A run marked `cancelled` ran into a time limit, or
 somebody stopped it, so open it. It counts as finished and red, and is not started again by itself:
@@ -234,9 +254,9 @@ by hand: `gh workflow run main-tests.yml --ref main`.
 `supported (ubuntu-latest, py3.10) shard 1` to `shard 6`, and macOS's in `MACOS_TEST_SPLITS` (two),
 `supported (macos-latest, py3.11) shard 1` and `shard 2`. A shard runs one test per core of its
 runner at a time (pytest-xdist: `-n 4` on Linux, `-n 3` on macOS, with a short `--basetemp` because
-xdist's nested worker directories push Unix socket paths past macOS's 104-byte limit). In a full
-run of main the Linux 3.11 suite runs the same way, in six jobs, `pytest shard 1` to `shard 6`, behind a gate named
-`pytest`; the nightly runs it as one shard in one process. Besides these, only a PR's macOS job passes `-n`, so local runs stay serial. pytest-split
+xdist's nested worker directories push Unix socket paths past macOS's 104-byte limit). In main's Linux runs and in release
+runs the Linux 3.11 suite runs the same way, in six jobs, `pytest shard 1` to `shard 6`, behind a gate named
+`pytest`. Besides these, only a PR's macOS job passes `-n`, so local runs stay serial. pytest-split
 hands each shard a share by the recorded times in `.test_durations`. Each shard first lists the
 whole suite it collected, in the step and environment it runs it in. The platform's gate job
 carries its check name, `supported (ubuntu-latest, py3.10)` or `supported (macos-latest,
