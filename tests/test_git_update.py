@@ -2942,8 +2942,9 @@ def _entered_record(monkeypatch, rows, birth="same"):
     ({4242: (1, 101, "python3", False)}, "other", None),         # as old as the runner, yet not it
     ({4242: (1, 101, "python3", False)}, "same", "running"),
     ({}, "same", "stopped"),
-    ({4242: (1, 40, "python3", False)}, "same", "stopped"),      # a younger process has its number
-], ids=["no-list", "unproved", "running", "gone", "reused"])
+    ({4242: (1, 40, "python3", False)}, "other", "stopped"),     # a younger process has its number
+    ({4242: (1, 40, "python3", False)}, "same", "running"),      # the clock was set back since
+], ids=["no-list", "unproved", "running", "gone", "reused", "clock-set-back"])
 def test_only_a_process_that_is_surely_gone_reads_as_a_killed_run(monkeypatch, rows, birth, expected):
     updater, record, now = _entered_record(monkeypatch, rows, birth)
     assert set(updater.job_now(None, record)) == ({expected} if expected else set())
