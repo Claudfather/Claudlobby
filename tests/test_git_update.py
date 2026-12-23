@@ -2602,7 +2602,7 @@ VERSION = "OLD"
 def held(name):
     if (HOLD/"at").read_text()==name:
         (HOLD/"held").touch()
-        while not (HOLD/"release").exists():
+        while HOLD.is_dir() and not (HOLD/"release").exists():
             time.sleep(0.02)
 def main(args):
     directory,stage,fd,parent,request,*_=args
