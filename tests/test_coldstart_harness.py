@@ -380,6 +380,25 @@ class TestPrepareOnlyEmptiesItsOwnTree:
         assert r.returncode != 0 and "did not make it" in r.stderr, r.stderr
         assert (tree / "keep").is_file()
 
+    def test_prepare_forgets_a_tree_before_it_deletes_it(self, host, tmp_path):
+        tree, trees = tmp_path / "tree", host["state"] / "trees"
+        assert self._prepare(host, tree).returncode == 0
+        assert trees.read_text() != ""
+        _stub(host, "rm", "exit 1")
+        assert self._prepare(host, tree).returncode != 0
+        assert (tree / "exported").is_file() and trees.read_text() == ""
+
+    def test_prepare_deletes_only_the_path_it_checked(self, host, tmp_path):
+        # `$(...)` drops a trailing newline, and `cd -` goes to the last directory.
+        other, work = self._filled(tmp_path / "other"), tmp_path / "work"
+        work.mkdir()
+        r = self._prepare(host, f"{other}\n")
+        assert r.returncode != 0 and "newline" in r.stderr, r.stderr
+        assert (other / "keep").is_file()
+        r = _call(host, 'cd "$1"; cd "$2"; cmd_prepare --dir -', str(other), str(work))
+        assert (other / "keep").is_file()
+        assert r.returncode == 0 and (work / "-" / "exported").is_file(), r.stderr
+
     def test_reap_leaves_what_was_put_where_the_tree_was(self, host, tmp_path):
         tree = tmp_path / "tree"
         assert self._prepare(host, tree).returncode == 0
