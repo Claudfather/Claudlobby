@@ -83,6 +83,8 @@ SIGN_IN_LABEL = "This computer's GitHub sign-in"
 #: The fleet's Telegram alert chat and its sender, checked like a key.
 ALERT_CHAT = "alert-chat"
 ALERT_CHAT_LABEL = "The fleet's Telegram alert chat"
+#: The level of the row for a tool whose file cannot be read: which keys its bot needs for it is not known.
+TOOL_FILE = "tool.yaml"
 
 TABLE = Path(__file__).with_name("key_checks.yaml")
 #: One request's ordinary network timeout. A request that outlasts it is
@@ -1516,7 +1518,7 @@ def plan_fleet(paths, fleet, *, endpoints: Endpoints = Endpoints(),
             bot_targets.append(_Target(bot_id, SIGN_IN, "github", "computer", ("gh-sign-in",),
                                        run=lambda: _gh_sign_in(session),
                                        hosts=_github_hosts(session)))
-        bot_targets += [_Target(bot_id, f"tool {tool}", tool, "tool.yaml",
+        bot_targets += [_Target(bot_id, f"tool {tool}", tool, TOOL_FILE,
                                 answer=Answer("unknown", f"which keys it reads is not known: {why}"))
                         for tool, why in getattr(declarations, "unread", {}).items()]
         targets.extend(bot_targets)

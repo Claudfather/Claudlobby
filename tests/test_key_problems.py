@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import key_problems as kp
-from claudlobby.key_checks import ALERT_CHAT, Answer, AlertRoute, FleetCheck, KeyResult
+from claudlobby.key_checks import ALERT_CHAT, TOOL_FILE, Answer, AlertRoute, FleetCheck, KeyResult
 from tests.plane_fixtures import plane_root, ro
 
 T0 = datetime(2026, 12, 1, 9, 30, tzinfo=timezone.utc)
@@ -127,6 +127,32 @@ def test_a_key_that_works_for_one_bot_ends_its_problem_beside_a_use_that_has_no_
     assert [bot for bot, text in run.delivered if "[key problem ended]" in text] == ["tester", "worker"]
     with ro(run.root) as conn:
         assert kp.open_problems(conn, FLEET) == []
+
+
+def test_a_problem_stays_open_while_a_tool_that_may_use_the_key_cannot_be_read(run):
+    """Only the tool uses it, so a run that cannot read the tool has no row for the key, and that ends nothing."""
+    tool = row(key="tool bank", level=TOOL_FILE, result="unknown", service="bank", detail="which keys it reads is not known")
+    run(check(row(level="", result="missing"), row(bot="writer", level="", result="missing")), at())
+    for hour in (1, 2):
+        run(check(tool, row(bot="writer", key="OTHER_KEY")), at(hours=hour))
+    assert run.events() == ["key_problem_opened"] and [bot for bot, _ in run.delivered] == ["worker", "writer"]
+    with ro(run.root) as conn:
+        assert [problem["key"] for problem in kp.open_problems(conn, FLEET)] == ["LINEAR_API_KEY"]
+    # The tool can be read again, and its key has a value by now, which nothing checks.
+    run(check(row(result="unknown", checked=False), row(bot="writer", key="OTHER_KEY")), at(hours=3))
+    assert run.events() == ["key_problem_opened", "key_problem_recovered"]
+
+
+def test_a_tool_that_cannot_be_read_keeps_no_problem_open_that_its_bot_has_an_answer_for(run):
+    """A bot gets a key from one place, so a row that works at another level ends the problem."""
+    tool = row(key="tool bank", level=TOOL_FILE, result="unknown", service="bank", detail="which keys it reads is not known")
+    run(check(row(level="", result="missing"), tool), at())
+    run(check(row(), tool), at(hours=1))
+    assert run.events() == ["key_problem_opened", "key_problem_recovered"]
+    # The tool of a bot that the problem does not name keeps nothing open.
+    run(check(row(bot="writer", result="rejected"), tool), at(hours=2))
+    run(check(tool), at(hours=3))
+    assert run.events()[2:] == ["key_problem_opened", "key_problem_recovered"]
 
 
 def test_a_problem_no_bot_uses_any_more_is_closed_once_and_its_bots_are_told(run):

@@ -354,7 +354,8 @@ AT_ADA = dict(bots=("ben",), own={"ada": str(ADAS_FILE)}, own_values={"ada": "ma
         f"{ADAS_FILE} has it, in lines 4, 9, so replace or delete it there first",
         f"{FLEET_FILE} has it, in line 1, so replace or delete it there first"]),
     *((dict(written=[(ADAS_FILE.with_name(name), 4)]), [
-        f"{ADAS_FILE.with_name(name)} has it, in line 4, so replace or delete it there first, and restart that bot"])
+        f"{ADAS_FILE.with_name(name)} has it, in line 4, so replace or delete it there first, and restart the bots "
+        "that start from it"])
       for name in ("settings.json", "settings.local.json", "managed-settings.json", ".claude.json", ".config.json")),
     (dict(written=[(ADAS_FILE.with_name("bot.conf"), 7)]), [
         f"{ADAS_FILE.with_name('bot.conf')} has it, in line 7, so replace or delete it first in the fleet's own files, which "

@@ -10,7 +10,8 @@ answers in the Plane and turns them into problems:
   definite answer opens or ends one (#2424): a refusal or an absence opens
   it, ``works`` ends it, and ``no_answer`` or ``unknown`` do neither. One
   that no bot uses any more, at that level, is closed with a message saying
-  so, so it never reads as open for good. Its
+  so, so it never reads as open for good. It stays open while a tool of a
+  bot it names cannot be read, since that tool may use the key. Its
   events, ``key_problem_opened``, ``key_problem_reminded`` and
   ``key_problem_recovered``, are kept for good, and the newest says whether it
   is open, since when, and how many reminders went out.
@@ -45,7 +46,7 @@ from uuid import uuid4
 
 from .config import TELEGRAM_PLUGIN_TOKEN_VAR
 from .env_tiers import IN_FLEET_YAML, YAML_FILE
-from .key_checks import ALERT_CHAT, DEFINITE, SIGN_IN, FleetCheck, KeyResult
+from .key_checks import ALERT_CHAT, DEFINITE, SIGN_IN, TOOL_FILE, FleetCheck, KeyResult
 from .plane.ids import derive_uid
 
 OPENED = "key_problem_opened"
@@ -208,10 +209,15 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str, *,
     A run that is not ``whole`` ends a problem only when it has an answer about
     that key for every bot the problem names."""
     answered = {(bot, g.key) for g in groups for bot in g.bots}
+    unread = {bot for g in groups if g.level == TOOL_FILE for bot in g.bots}
 
     def may_end(data: dict) -> bool:
         bots = data.get("bots") or ()
         return whole or bool(bots) and all((bot, data.get("key")) in answered for bot in bots)
+
+    def may_be_used(data: dict) -> bool:
+        """A tool that cannot be read may use the key, and no other row says where its bot gets that."""
+        return any(bot in (data.get("bots") or ()) and (bot, data.get("key")) not in answered for bot in unread)
 
     notices = []
     for g in groups:
@@ -245,7 +251,7 @@ def decide(groups: list[Group], record: Record, now: datetime, fleet: str, *,
                                       f"{g.detail}. No answer is no evidence the key is dead."))
     checked = {g.problem for g in groups}
     for identity, problem in sorted(record.problems.items()):
-        if problem.open and identity not in checked and may_end(problem.data):
+        if problem.open and identity not in checked and may_end(problem.data) and not may_be_used(problem.data):
             # No bot uses the key at this level any more: it was removed, or
             # moved to another level, which is a problem identity of its own.
             # Its problem ends here, or it would read as open for good.

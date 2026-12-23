@@ -475,17 +475,20 @@ def test_a_telegram_token_counts_under_the_channels_name_and_cannot_be_saved_und
 
 
 @pytest.mark.parametrize("name", [".mcp.json", ".claude/settings.json", ".claude/settings.local.json",
-                                  "the account's settings.json", "the account's .claude.json", "the account's .config.json"])
+                                  "the account's settings.json", "the account's .claude.json", "the account's .config.json",
+                                  "the home folder's .claude.json"])
 def test_a_connectors_own_value_is_found_in_the_file_that_gives_it(crew, set_key, name):
     """The session does not have it, so only the file can tell."""
     path = {"the account's settings.json": crew.home / ".claude/settings.json",
-            "the account's .claude.json": crew.home / ".claude.json",
+            "the account's .claude.json": crew.home / ".claude/.claude.json",
+            "the home folder's .claude.json": crew.home / ".claude.json",
             "the account's .config.json": crew.home / ".claude/.config.json"}.get(name, crew.paths.bot_runtime("lead") / name)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"env": {"SECOND": OLD_KEY}}, indent=2))
     last = set_key(NEW_KEY, "yes", "yes")[1].splitlines()[-1]
     assert f"Keep the old key valid at its provider: {path} has it, in line 3," in last
-    assert last.endswith("so replace or delete it there first, and restart that bot.") == (name != ".mcp.json")
+    assert last.endswith("so replace or delete it there first, and restart the bots that start from it.") == (
+        name != ".mcp.json")
 
 
 def test_an_old_key_the_whole_computer_has_is_not_let_go(crew, set_key):

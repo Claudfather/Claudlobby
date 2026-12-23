@@ -909,8 +909,11 @@ class TestWhatTheGitRoutingReadsIsDeclared:
             "the credentials bot worker declares cannot be read: a fragment that cannot be read")
 
 
-def _with_tool(estate, extra: str = "", *, name: str = "bank", env: str = "[BANK_ACCESS_KEY]"):
-    """The estate's fleet, whose bot has a tool that lists `env` in its tool.yaml."""
+def _with_tool(estate, extra: str = "", *, name: str = "bank", env: str = "[BANK_ACCESS_KEY]", secret: bool = True):
+    """The estate's fleet, whose bot has a tool that lists `env` in its tool.yaml, and a connector that says whether
+    its own value is a key: the key check takes only those that are."""
+    (estate[0] / "library/integrations/acme.md").write_text(INTEGRATION.replace(
+        "    default_tier: fleet\n", f"    default_tier: fleet\n    secret: {str(secret).lower()}\n"))
     folder = estate[1] / "library/tools" / name
     folder.mkdir(parents=True)
     (folder / "tool.yaml").write_text(f"type: script\nenv: {env}\n")
@@ -939,10 +942,7 @@ class TestAToolsKeysAreDeclared:
 
     def test_a_tool_that_reads_a_connectors_value_adds_a_need_and_no_other_meaning(self, estate):
         """It can even have the connector's name. The list says nothing about which one is a key."""
-        root = estate[0]
-        (root / "library/integrations/acme.md").write_text(INTEGRATION.replace(
-            "    default_tier: fleet\n", "    default_tier: fleet\n    secret: false\n"))
-        _fleet_dir, fleet, paths = _with_tool(estate, name="acme", env="[ACME_TOKEN, ACME_KEY]")
+        _fleet_dir, fleet, paths = _with_tool(estate, name="acme", env="[ACME_TOKEN, ACME_KEY]", secret=False)
         declared, _ = creds.declared_for_fleet(fleet, paths)
         assert {(d.var, d.kind) for d in declared} == {
             ("ACME_TOKEN", "integration"), ("ACME_TOKEN", "tool"), ("ACME_KEY", "tool")}
@@ -956,13 +956,14 @@ class TestAToolsKeysAreDeclared:
         assert [need.name for need in needs] == ["ACME_TOKEN", "BANK_ACCESS_KEY"] and not needs.unread
 
     def test_what_every_bot_is_given_is_no_key_to_set_when_a_tool_reads_it(self, estate, monkeypatch):
-        """Its `bot.conf`, its launch or its Telegram channel gives it, so nothing calls it missing."""
+        """Its `bot.conf`, its launch or its Telegram channel gives it, so nothing calls it missing. Only a bot that
+        has the channel needs that token, and the channel asks for it."""
         from claudlobby import connector_changes, doctor, key_checks
         from claudlobby.command_result import CommandFailure
 
         names = ("BOT_DIR", "FLEET_NAME", "FLEET_ROOT", "HOME", "CLAUDRON_VAULT_PATH", "TELEGRAM_BOT_TOKEN",
                  "TELEGRAM_GROUP_CHAT_ID")
-        fleet_dir, fleet, paths = _with_tool(estate, env=f"[{', '.join(names)}, BANK_ACCESS_KEY]")
+        fleet_dir, fleet, paths = _with_tool(estate, "      channels: []\n", env=f"[{', '.join(names)}, BANK_ACCESS_KEY]")
         _write_env(fleet_dir / ".env", ACME_TOKEN="x", BANK_ACCESS_KEY="y")
         keys = {"ACME_TOKEN", "BANK_ACCESS_KEY"}
         read = creds.declared_and_resolved(fleet, paths)
@@ -987,7 +988,8 @@ class TestAToolsKeysAreDeclared:
         """Which keys it reads is not known, so only the command that has to know who uses a key refuses."""
         from claudlobby import connector_changes, doctor, key_checks
 
-        fleet_dir, fleet, paths = _with_tool(estate, "    idle:\n      integrations: [acme]\n      expertise: [x]\n")
+        fleet_dir, fleet, paths = _with_tool(estate, "      channels: []\n    idle:\n      integrations: [acme]\n"
+                                                     "      expertise: [x]\n      channels: []\n")
         _write_env(fleet_dir / ".env", ACME_TOKEN="x", BANK_ACCESS_KEY="y")
         path = fleet_dir / "library/tools/bank/tool.yaml"
         path.unlink() if manifest is None else path.write_text(manifest)

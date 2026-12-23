@@ -188,7 +188,7 @@ def why_keep(name: str, fleet: str, reads, seen: dict[tuple[str, str], Seen], wr
         made = path.name in ("bot.conf", ".mcp.json")
         why.append(f"{path} has it, in {'line' if len(at) == 1 else 'lines'} {', '.join(at)}, so replace or delete it " + (
             "first in the fleet's own files, which that one is made from" if made else
-            "there first, and restart that bot" if path.name in _CLAUDES else "there first"))
+            "there first, and restart the bots that start from it" if path.name in _CLAUDES else "there first"))
     return [*why, *(f"{path} could not be read, and may have it" for path in unreadable)]
 
 
@@ -206,14 +206,15 @@ def _settings_files(bot, fleet, paths) -> list[Path]:
             *([managed] if managed else [])]
 
 
-def _account_files(bot, fleet, paths) -> tuple[Path, Path]:
-    """The two files a bot's Claude account can have connectors of its own in. ``.config.json``, the older one, is in
-    the account's folder, and so is ``.claude.json``, but for the account every program starts with, whose is in the
-    home folder."""
+def _account_files(bot, fleet, paths) -> list[Path]:
+    """The files a bot's Claude account can have connectors of its own in, by the rule of ``claude_config_json`` in
+    ``lib-common.sh``: ``.config.json``, the older one, and ``.claude.json``, both in the account's folder. For
+    ``~/.claude`` the second is in the home folder instead when the bot is given no folder, so both are looked in."""
     from .composer import account_settings_path
 
     folder = account_settings_path(bot, fleet, paths).parent
-    return folder / ".config.json", (Path.home() if folder == Path.home() / ".claude" else folder) / ".claude.json"
+    return [folder / ".config.json", folder / ".claude.json",
+            *([Path.home() / ".claude.json"] if folder == Path.home() / ".claude" else [])]
 
 
 def _settings_env(path: Path) -> dict:
