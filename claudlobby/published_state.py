@@ -22,7 +22,7 @@ class ChangesNotLive(UpdateError):
         what = ("This computer has changes that aren't live yet." if not self.names
                 else f"The team {self.names[0]} changed and isn't live yet." if len(self.names) == 1
                 else f"These teams changed and aren't live yet: {', '.join(self.names)}.")
-        super().__init__(what + " Update this computer first, then add the team.")
+        super().__init__(what + " Update this computer first, then try again.")
 
 
 class Live(NamedTuple):

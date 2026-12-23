@@ -618,7 +618,7 @@ def test_cli_list_shows_waiting_requests_the_same_as_the_workspace_list(active, 
                       "--reason", "Ready", "--request-id", str(uuid4()))["data"]
     rows = _call(capsys, root, "task", "permission", "list")["data"]["requests"]
     assert len(rows) == 1
-    assert set(rows[0]) == {"permission_id", "kind", "asked_by", "task_id", "task_title", "target", "asked_at"}
+    assert set(rows[0]) == {"permission_id", "kind", "asked_by", "task_id", "task_title", "target", "asked_at", "open"}
     assert (rows[0]["permission_id"], rows[0]["kind"], rows[0]["task_id"], rows[0]["target"]) == (
         requested["permission_id"], "deploy", tid, "the shop to production")
     assert rows[0]["asked_by"] == "manager" and rows[0]["task_title"] == "Improve signup"
@@ -637,7 +637,7 @@ def test_cli_list_text_and_empty_line(active, monkeypatch, capsys):
         monkeypatch.setenv(key, value)
     assert dispatch(args).lines == ("No requests waiting.",)
     row = {"permission_id": "perm_" + "0" * 32, "kind": "merge", "asked_by": "lead", "task_id": "wi_x",
-           "task_title": "T", "target": "shop: branch b at " + "a" * 40, "asked_at": "t", "project": "shop", "branch": "b"}
+           "task_title": "T", "target": "shop: branch b at " + "a" * 40, "asked_at": "t", "project": "shop", "branch": "b", "open": True}
     unread = "Some requests could not be read, so more may be waiting than are listed."
     monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([], False, True))
     told = dispatch(args)
@@ -647,3 +647,6 @@ def test_cli_list_text_and_empty_line(active, monkeypatch, capsys):
     monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([row], True, False))
     lines = dispatch(args).lines
     assert lines[0].split("\t")[:3] == ["perm_" + "0" * 32, "merge", "lead"] and len(lines) == 2
+    monkeypatch.setattr(team_answer, "cli_rows", lambda *a, **k: ([row, {**row, "open": False}], False, False))
+    lines = dispatch(args).lines
+    assert lines[1] == lines[0] + "\tits work has ended or moved on: it can only be declined"

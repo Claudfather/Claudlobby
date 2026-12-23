@@ -446,3 +446,11 @@ def test_one_stop_nobody_can_take_back_does_not_hold_up_the_others(team, monkeyp
     assert "not taken back for worker: " in said and "taken back for worker-b; manager was to stop" in said
     assert _outcomes(refused) == {"worker": "failed", "worker-b": "kept"} and refused["data"]["lead_kept"] == "manager"
     assert set(team.waits()) == {"worker"}
+
+
+@pytest.mark.parametrize("words", [(), ("--now",)])
+def test_an_update_that_has_not_reached_the_bots_holds_no_stop(team, words):
+    """It may prepare for long, or stay unfinished there; it accepts the stop when it gets to the bot."""
+    _update(team, phase="prepare", stop=None)
+    assert team.call("bot", "stop", "worker", *words)["data"]["state"] == "stopped"
+    assert team.stopped == ["worker"]

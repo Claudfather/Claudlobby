@@ -7,6 +7,7 @@ committed scan, then the read-only binding owner; this module never invents IDs.
 
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import replace
 from pathlib import Path
 import re
@@ -191,12 +192,18 @@ def read_registry_identity_bindings(plan: RenderedConfiguration, *, package: Pac
     return identity_bindings_from_registry(plan, rows, package=package)
 
 
-def require_registered(plan: RenderedConfiguration, identities: dict | None, *, package: PackageResources) -> None:
+def require_registered(plan: RenderedConfiguration, identities: dict | None, *, package: PackageResources,
+                       added: dict | None = None) -> None:
     """The registry still names every committed team and bot as ``identities`` does. Reads only.
+    ``added`` is the bot an addition brings (``git_update.added_bot``), which it can't name yet.
 
     An addition reads this before anything stops, so a registry that lost a name refuses it there."""
     for name, committed in (identities or {"fleets": {}})["fleets"].items():
         context = context_from_plan(plan, name, package=package)
+        if added is not None and added["fleet"] == name:
+            team = copy(context.fleet)
+            team.bots = {bot: item for bot, item in team.bots.items() if bot != added["name"]}
+            context = replace(context, fleet=team)
         try:
             bindings = _registry_bindings(context)
         except OperationContextError as exc:
