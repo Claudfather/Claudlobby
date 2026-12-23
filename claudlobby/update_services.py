@@ -609,20 +609,38 @@ def _drifted(subject, key, saved, observed, remedy):
                        f'and reads "{observed}" now. {remedy}')
 
 
+def session_gone(row, key, adapter):
+    """Whether a bot's session is gone. The proof is the one the quiet check takes after a stop: the bot's private
+    socket missing, or owned and refusing a connection, so no tmux server is listening. The session observer, which
+    also checks the bot's binding, must not read it ready. A socket that still accepts, or a read that fails, is no
+    proof."""
+    binding = row["bot_binding"]
+    if _native(adapter, row, "svc_bot_session_observe", *binding) == "ready":
+        return False
+    try:
+        assert_private_endpoint_quiet(Path(binding[2]) / f"tmux-{os.getuid()}" / binding[1], target=key)
+    except RuntimeEvidenceError:
+        return False
+    return True
+
+
+def bots_that_went_down(record, adapter):
+    """The bots this update froze running whose session is gone, and that nobody stopped. Nothing but the update's
+    own restore starts them again as they were."""
+    from .stop_record import read_stop
+    return sorted(row["declaration"]["bot"] for key, row in
+                  ((key, item["intent"]) for key, item in record["consumers"].items())
+                  if row["bot_binding"] and row.get("kind") != "added" and row["disposition"] == "running"
+                  and read_stop(Path(row["bot_binding"][0])) is None and session_gone(row, key, adapter))
+
+
 def mark_session_gone(store, key, adapter):
-    """Mark a bot this update froze running whose session is gone. Nothing can start it again while the fence is
-    up, so its stop needs no checkpoint and the restore starts it as frozen. The proof is the one the quiet check
-    takes after a stop: the bot's private socket missing, or owned and refusing a connection, so no tmux server
-    is listening. The session observer, which also checks the bot's binding, must not read it ready. A socket that
-    still accepts, or a read that fails, is no proof: the bot keeps its checkpoint and every refusal."""
+    """Mark a bot this update froze running whose session is gone (``session_gone``). Nothing can start it again
+    while the fence is up, so its stop needs no checkpoint and the restore starts it as frozen. Without the proof
+    the bot keeps its checkpoint and every refusal."""
     record, progress, row = _row(store, key)
     if not progress.get("session_gone"):
-        binding = row["bot_binding"]
-        if _native(adapter, row, "svc_bot_session_observe", *binding) == "ready":
-            return False
-        try:
-            assert_private_endpoint_quiet(Path(binding[2]) / f"tmux-{os.getuid()}" / binding[1], target=key)
-        except RuntimeEvidenceError:
+        if not session_gone(row, key, adapter):
             return False
         progress["session_gone"] = True
         store.save(record)

@@ -2687,7 +2687,7 @@ def _index_files(installation):
 #: The stages before any bot is stopped: those of the command that starts an update, and a sealed host's
 #: conversion-check. The job runs every other, a new one too. Ending `connectors`, which can run long, is in
 #: tests/test_update_connectors.py.
-_BEFORE_THE_JOB = {"authorize", "retire-render", "render", "connectors", "prepare", "conversion-check"}
+_BEFORE_THE_JOB = {"authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "check-inputs"}
 
 
 @pytest.mark.parametrize("at", ["git update-index", "svc_activation_quiet", "git merge",
