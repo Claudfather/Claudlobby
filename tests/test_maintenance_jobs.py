@@ -274,6 +274,39 @@ class TestDataSweep:
         assert not (bots / "b" / "data" / "old.bak").exists()
         _one_script_error(root, "data-sweep.sh", "could not read b/data")
 
+    def test_old_files_are_purged_when_a_list_of_them_does_not_fit_on_the_disk(
+            self, tmp_path, three_bots, *, scratch_plane_env):
+        """As on a full disk: `find` can write one block to a file. A pipe takes everything."""
+        root, bots, _ = three_bots
+        for n in range(40):
+            old = bots / "b" / "data" / f"{n:060}.bak"
+            old.write_text("stale\n")
+            os.utime(old, (0, 0))
+        bindir = tmp_path / "bin"
+        bindir.mkdir()
+        _write_exec(bindir / "find", "#!/bin/bash\ntrap '' XFSZ\nulimit -f 1\n"
+                                     f'exec {shutil.which("find")} "$@"\n')
+        r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path,
+                 {"PATH": f"{bindir}:{os.environ['PATH']}"},
+                 scratch_plane_env=scratch_plane_env, serve=True)
+        assert not list(bots.rglob("*.bak")), r.stdout + r.stderr
+        assert (bots / "b" / "data" / "notes.md").exists()
+        assert "    purged 42 ephemeral files older than 30 days\n" in r.stdout
+        assert r.returncode == 0, r.stdout + r.stderr
+        _one_script_error(root, "data-sweep.sh", None)
+
+    def test_a_log_that_cannot_be_written_does_not_end_the_sweep(
+            self, tmp_path, three_bots, *, scratch_plane_env):
+        """A folder has the log's name, so no line gets into the log, as on a full disk."""
+        root, bots, _ = three_bots
+        log = root / "state" / "logs" / "data-sweep.log"
+        log.mkdir(parents=True)
+        r = _run("data-sweep.sh", ["--purge", "f7"], root, tmp_path,
+                 scratch_plane_env=scratch_plane_env, serve=True)
+        assert not list(bots.rglob("*.bak")), r.stdout + r.stderr
+        assert r.returncode == 1, r.stdout + r.stderr
+        _one_script_error(root, "data-sweep.sh", f"could not write {log}")
+
     def test_a_failed_delete_that_leaves_no_file_behind_still_fails_the_job(
             self, tmp_path, three_bots, *, scratch_plane_env):
         root, _, _ = three_bots
