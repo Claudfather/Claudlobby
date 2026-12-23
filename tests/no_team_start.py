@@ -367,7 +367,24 @@ class Case:
             require_complete=lambda: SimpleNamespace(payload=lambda: deepcopy(payload))
         )
 
-    def stage(
+    def stage(self, store, stage, **options):
+        """One application stage and what `_application_stage` keeps of it: a refused edit's reason stays on
+        the record, and a stage that worked clears its own earlier error."""
+        try:
+            result = self._stage(store, stage, **options)
+        except updater.MissionConflict as exc:
+            record = store.load()
+            if record.get("mission_edit") and stage in {"render", "prepare"}:
+                updater._keep_stage_error(store, record, stage, str(exc))
+            raise
+        record = store.load()
+        if record is not None and (record.get("stage_error") or {}).get("stage") == stage:
+            record.pop("stage_error")
+            store.save(record)
+            return result if stage == "authorize" else record
+        return result
+
+    def _stage(
         self,
         store,
         stage,
