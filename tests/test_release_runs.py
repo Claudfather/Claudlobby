@@ -11,31 +11,32 @@ import subprocess
 import pytest
 import yaml
 
-from tests import ci_shards, main_runs, release_runs
+from tests import main_runs, release_runs
 from tests.conftest import constructed_env
 
 REPO = Path(__file__).resolve().parents[1]
 RELEASE = yaml.safe_load((REPO / ".github/workflows/release-tests.yml").read_text())
 TESTS = yaml.safe_load((REPO / ".github/workflows/test.yml").read_text())
-SHA, OTHER = "a" * 40, "b" * 40
+SHA, OTHER, OLD = "a" * 40, "b" * 40, "c" * 40
 NOW = datetime(2026, 12, 24, 12, tzinfo=timezone.utc)
 OWN = 50
+LINK = "https://github.example/o/n/actions/runs/50"
 
 
 def _status(state, created="2026-12-24T01:00:00Z"):
-    return {"state": state, "created_at": created, "target_url": "run/old"}
+    return {"state": state, "created_at": created, "target_url": "run/40"}
 
 
 class Hub:
-    def __init__(self, status=None, runs=(), main=(SHA,), parts=True):
-        self.status, self.runs, self.main, self.parts = status, list(runs), main, parts
+    def __init__(self, status=None, runs=(), main=(SHA,), ended=()):
+        self.status, self.runs, self.main, self.ended = status, list(runs), main, ended
         self.written, self.issues = [], []
 
-    def on_main(self, commit):
-        return commit in self.main
+    def history(self):
+        return [*self.main, release_runs.FIRST, OLD]
 
-    def has_these_parts(self, _commit):
-        return self.parts
+    def run(self, number):
+        return {"status": "completed" if number in self.ended else "in_progress"}
 
     def release_runs(self):
         return [self._run(OWN, SHA), *self.runs]
@@ -54,8 +55,8 @@ class Hub:
         self.issues.append(body)
 
 
-def _check(hub, commit=SHA, nightly=False):
-    return release_runs.check(hub, commit, nightly, OWN, "run/50", NOW)
+def _check(hub, commit=SHA, nightly=False, attempt=1):
+    return release_runs.check(hub, commit, nightly, OWN, attempt, "run/50", NOW)
 
 
 # --- before the tests ----------------------------------------------------------------------------
@@ -66,7 +67,7 @@ def _check(hub, commit=SHA, nightly=False):
     ("A" * 40, Hub(main=("A" * 40,)), "full 40-character"),
     (f"{SHA}\n", Hub(main=(f"{SHA}\n",)), "full 40-character"),
     (OTHER, Hub(), "not one of main's own commits"),
-    (SHA, Hub(parts=False), "before main's tests ran in today's parts"),
+    (OLD, Hub(), "before main's tests ran in today's parts"),
 ], ids=["short", "a-branch", "capitals", "a-line-end", "not-on-main", "too-old"])
 def test_a_commit_that_cannot_be_tested_is_refused_and_gets_no_status(commit, hub, said):
     with pytest.raises(release_runs.Refused, match=said):
@@ -74,8 +75,13 @@ def test_a_commit_that_cannot_be_tested_is_refused_and_gets_no_status(commit, hu
     assert hub.written == []
 
 
-def test_the_first_run_of_a_commit_is_pending_with_its_link():
-    hub = Hub()
+def test_the_first_commit_with_todays_parts_is_taken():
+    assert _check(Hub(), release_runs.FIRST) is True
+
+
+@pytest.mark.parametrize("before", [None, _status("pending")], ids=["none", "of-a-run-that-died"])
+def test_the_first_run_of_a_commit_is_pending_with_its_link(before):
+    hub = Hub(before)
     assert _check(hub) is True
     (status,) = hub.written
     assert (status[0], status[1], status[3], status[4]) == (SHA, "pending", "run/50", "release tests")
@@ -87,7 +93,6 @@ def test_the_first_run_of_a_commit_is_pending_with_its_link():
     ("success", True, "2026-12-24T00:00:00Z", True),
     ("failure", False, "2026-12-24T11:00:00Z", True),
     ("failure", True, "2026-12-24T11:00:00Z", True),
-    ("pending", False, "2026-12-24T11:00:00Z", True),  # its run died without a word
 ])
 def test_a_commit_with_a_result_keeps_it_while_it_is_tested_again(state, nightly, created, runs):
     hub = Hub(_status(state, created))
@@ -95,37 +100,67 @@ def test_a_commit_with_a_result_keeps_it_while_it_is_tested_again(state, nightly
     assert hub.written == []
 
 
-@pytest.mark.parametrize("other,runs", [
-    (Hub._run(OWN - 1, SHA), False),
-    (Hub._run(OWN - 1, SHA, "queued", kind="nightly"), False),
-    (Hub._run(OWN + 1, SHA), True),  # that one looks later and gives way
-    (Hub._run(OWN - 1, SHA, "completed"), True),
-    (Hub._run(OWN - 1, OTHER), True),
-], ids=["going", "waiting", "a-later-one", "ended", "another-commit"])
-def test_a_commit_whose_run_is_going_gets_no_second_one(other, runs):
-    hub = Hub(runs=[other])
-    assert _check(hub) is runs
+@pytest.mark.parametrize("other,nightly,attempt,runs", [
+    (Hub._run(OWN - 1, SHA), False, 1, False),
+    (Hub._run(OWN - 1, SHA, "queued", kind="nightly"), False, 1, False),
+    (Hub._run(OWN + 1, SHA), False, 1, True),  # that one looks later and gives way
+    (Hub._run(OWN + 1, SHA), False, 2, False),  # a re-run keeps its number
+    (Hub._run(OWN - 1, SHA, "completed"), False, 1, True),
+    (Hub._run(OWN - 2, SHA), False, 1, True),  # the list lags: the run itself has ended
+    (Hub._run(OWN - 1, OTHER), False, 1, True),
+    (Hub._run(OWN - 1, SHA), True, 1, True),  # its failure would open no issue
+    (Hub._run(OWN - 1, SHA, kind="nightly"), True, 1, False),
+], ids=["going", "waiting", "a-later-one", "a-later-one-at-a-re-run", "ended", "ended-by-now", "another-commit",
+        "a-nightly-beside-a-release-run", "a-nightly-beside-a-nightly"])
+def test_a_commit_whose_run_is_going_gets_no_second_one(other, nightly, attempt, runs):
+    hub = Hub(runs=[other], ended=(OWN - 2,))
+    assert _check(hub, nightly=nightly, attempt=attempt) is runs
     assert bool(hub.written) is runs
 
 
 # --- after the tests -----------------------------------------------------------------------------
 
+def _result(monkeypatch, hub, passed, how, nightly, checked="true"):
+    monkeypatch.setattr(release_runs, "Hub", lambda _repo: hub)
+    for name, value in {"GITHUB_REPOSITORY": "o/n", "GITHUB_SERVER_URL": "https://github.example", "COMMIT": SHA,
+                        "GITHUB_RUN_ID": str(OWN), "NIGHTLY": json.dumps(nightly), "CHECKED": checked,
+                        "PASSED": passed, "RESULT": how}.items():
+        monkeypatch.setenv(name, value)
+    assert release_runs.main(["result"]) == 0
+
+
 @pytest.mark.parametrize("passed,how,nightly,state,issue", [
-    (True, "success", False, "success", False),
-    (True, "success", True, "success", False),
-    (False, "failure", False, "failure", False),  # started by hand: seen on the commit only
-    (False, "failure", True, "failure", True),
-    (False, "cancelled", True, "failure", True),
-    (False, "success", True, "failure", True),  # a part was skipped, and nothing failed
-    (False, "skipped", False, "failure", False),
+    ("true", "success", False, "success", False),
+    ("true", "success", True, "success", False),
+    ("true", "cancelled", False, "failure", False),  # the output of an earlier attempt
+    ("", "failure", False, "failure", False),  # started by hand: seen on the commit only
+    ("", "failure", True, "failure", True),
+    ("", "cancelled", True, "failure", True),
+    ("", "success", True, "failure", True),  # a part was skipped, and nothing failed
+    ("", "skipped", False, "failure", False),
 ])
-def test_only_a_complete_green_run_is_green_and_only_a_red_nightly_writes_an_issue(passed, how, nightly, state, issue):
+def test_only_a_complete_green_run_is_green_and_only_a_red_nightly_writes_an_issue(
+        monkeypatch, passed, how, nightly, state, issue):
     hub = Hub(_status("success"))
-    release_runs.result(hub, SHA, nightly, passed, how, "run/50")
+    _result(monkeypatch, hub, passed, how, nightly)
     ((sha, written, text, link, context),) = hub.written
-    assert (sha, written, link, context) == (SHA, state, "run/50", "release tests")
-    assert ("cut off or stopped" in text) is (how == "cancelled") and len(text) <= 140
-    assert len(hub.issues) == issue and all(SHA in body and "run/50" in body for body in hub.issues)
+    assert (sha, written, link, context) == (SHA, state, LINK, "release tests")
+    assert len(text) <= 140  # GitHub takes no more
+    assert len(hub.issues) == issue and all(SHA in body and LINK in body for body in hub.issues)
+
+
+@pytest.mark.parametrize("state,number,green", [
+    ("failure", OWN + 10, False), ("failure", OWN, True), ("failure", OWN - 10, True), ("success", OWN + 10, True)])
+def test_a_re_run_of_an_older_run_does_not_hide_a_later_red(monkeypatch, state, number, green):
+    hub = Hub({**_status(state), "target_url": f"run/{number}"})
+    _result(monkeypatch, hub, "true", "success", False)
+    assert [status[1] for status in hub.written] == ["success"] * green
+
+
+def test_a_nightly_whose_check_failed_writes_its_issue_and_no_status(monkeypatch):
+    hub = Hub()
+    _result(monkeypatch, hub, "", "skipped", True, checked="")
+    assert hub.written == [] and len(hub.issues) == 1
 
 
 # --- what GitHub is asked --------------------------------------------------------------------------
@@ -143,24 +178,19 @@ def test_only_the_workflows_own_newest_status_counts(monkeypatch):
     assert release_runs.Hub("owner/name").release_status(SHA)["state"] == "failure"
 
 
-def test_only_mains_own_commits_with_todays_parts_are_taken(tmp_path, monkeypatch):
+def test_only_mains_own_commits_are_its_history(tmp_path, monkeypatch):
     env = constructed_env(GIT_CONFIG_GLOBAL="/dev/null", GIT_AUTHOR_NAME="CI", GIT_AUTHOR_EMAIL="ci@example.invalid",
                           GIT_COMMITTER_NAME="CI", GIT_COMMITTER_EMAIL="ci@example.invalid")
 
     def git(*args):
         return subprocess.check_output(["git", "-C", str(tmp_path), *args], env=env, text=True).strip()
 
-    git("init", "-q", "-b", "main"); git("commit", "-qm", "before the parts", "--allow-empty"); old = git("rev-parse", "HEAD")
-    (tmp_path / "tests").mkdir()
-    (tmp_path / "tests/ci_shards.py").write_text((REPO / "tests/ci_shards.py").read_text())
-    git("checkout", "-qb", "topic"); git("add", "-A"); git("commit", "-qm", "topic"); topic = git("rev-parse", "HEAD")
+    git("init", "-q", "-b", "main"); git("commit", "-qm", "old", "--allow-empty"); old = git("rev-parse", "HEAD")
+    git("checkout", "-qb", "topic"); git("commit", "-qm", "topic", "--allow-empty")
     git("checkout", "-q", "main"); git("merge", "-q", "--no-ff", "-m", "merge", "topic"); merge = git("rev-parse", "HEAD")
     git("update-ref", "refs/remotes/origin/main", "main")
     monkeypatch.chdir(tmp_path)
-    hub = release_runs.Hub("owner/name")
-    assert [hub.on_main(sha) for sha in (old, topic, merge, OTHER)] == [True, False, True, False]
-    assert [hub.has_these_parts(sha) for sha in (old, merge)] == [False, True]
-    assert "pytest" in ci_shards.SKIP_CEILINGS  # what the older helpers lack
+    assert release_runs.Hub("owner/name").history() == [merge, old]
 
 
 @pytest.mark.parametrize("open_issues,command", [([], "create"), ([{"number": 7}], "comment")])
@@ -192,12 +222,16 @@ def test_a_release_run_is_started_by_hand_or_by_mains_looks_and_tests_the_commit
     assert jobs["tests"]["uses"] == "./.github/workflows/test.yml"
     assert jobs["tests"]["with"] == {"commit": "${{ inputs.commit }}"}
     assert jobs["tests"]["if"] == "needs.check.outputs.run == 'true'"
-    assert jobs["result"]["if"] == "always() && needs.check.outputs.run == 'true'"
+    assert jobs["result"]["if"] == (
+        "always() && (needs.check.outputs.run == 'true' "
+        """|| inputs.nightly && contains(fromJSON('["failure", "cancelled"]'), needs.check.result))""")
     assert jobs["result"]["needs"] == ["check", "tests"]
     for job, command in (("check", "check"), ("result", "result")):
         assert jobs[job]["steps"][0]["with"]["ref"] == "main"  # the rules are main's, whatever is tested
         assert jobs[job]["steps"][-1]["run"] == f"python3 tests/release_runs.py {command}"
-    assert jobs["result"]["steps"][-1]["env"]["PASSED"] == "${{ needs.tests.outputs.passed }}"
+    given = jobs["result"]["steps"][-1]["env"]
+    assert [given[name] for name in ("CHECKED", "PASSED", "RESULT")] == [
+        "${{ needs.check.outputs.run }}", "${{ needs.tests.outputs.passed }}", "${{ needs.tests.result }}"]
 
 
 def test_the_tested_code_gets_no_right_to_write():

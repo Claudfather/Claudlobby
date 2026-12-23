@@ -5,7 +5,8 @@
 The commit status "release tests":
 
 - green: every part of a complete run passed, macOS included;
-- red: the last complete run did not pass, or was cut off or stopped;
+- red: the last run did not pass, or was cut off or stopped. Only that run or a later one
+  makes it green again: a re-run of an older one repeats only some of its parts;
 - yellow: the commit's first run has not ended yet.
 
 It changes only when a run has ended, so a commit that passed stays green while it is
@@ -19,7 +20,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -28,6 +28,7 @@ from tests.main_runs import GitHub  # noqa: E402
 CONTEXT = "release tests"
 WRITER = "github-actions[bot]"  # the workflow's own token
 FRESH = timedelta(hours=12)
+FIRST = "de2903e1d15d5f24c893805e2d9123abd0c8815a"  # main has today's parts since this merge (#3780)
 NIGHTLY_LABEL = "nightly-macos"
 
 
@@ -35,20 +36,31 @@ class Refused(Exception):
     """This commit cannot be tested."""
 
 
-def decide(hub, commit, nightly, own_id, now):
+def _going(hub, commit, nightly, own_id, attempt):
+    """The runs of this commit that this one gives way to. A nightly gives way to a nightly
+    only: another run's failure would not be written on the nightly's issue."""
+    for run in hub.release_runs():
+        kind, _, tested = run["display_title"].partition(" tests of ")
+        if tested != commit or run["id"] == own_id or run["status"] == "completed" or nightly and kind != "nightly":
+            continue
+        # A later run looks after this one and gives way itself, unless this is a re-run,
+        # which keeps its old number. The list can show a run as going when it has ended.
+        if (run["id"] < own_id or attempt > 1) and hub.run(run["id"])["status"] != "completed":
+            yield run
+
+
+def decide(hub, commit, nightly, own_id, attempt, now):
     """(whether to run the tests, why)."""
     if not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise Refused("Give the full 40-character id of the commit, in small letters.")
-    if not hub.on_main(commit):
+    history = hub.history()
+    if commit not in history:
         raise Refused(f"{commit} is not one of main's own commits.")
-    if not hub.has_these_parts(commit):
+    if history.index(commit) > history.index(FIRST):
         raise Refused(f"{commit} is from before main's tests ran in today's parts (#3780, 2026-12-23), so this run "
                       "cannot test it.")
-    # A later run of the same commit looks after this one and sees it going.
-    going = [run for run in hub.release_runs() if run["display_title"].endswith(f" {commit}")
-             and run["status"] != "completed" and run["id"] < own_id]
-    if going:
-        return False, f"A run of this commit is going: {going[0]['html_url']}"
+    for run in _going(hub, commit, nightly, own_id, attempt):
+        return False, f"A run of this commit is going: {run['html_url']}"
     status = hub.release_status(commit)
     if status and status["state"] == "success":
         passed = datetime.fromisoformat(status["created_at"].replace("Z", "+00:00"))
@@ -57,20 +69,27 @@ def decide(hub, commit, nightly, own_id, now):
     return True, f"Testing {commit}."
 
 
-def check(hub, commit, nightly, own_id, link, now):
-    run, why = decide(hub, commit, nightly, own_id, now)
+def check(hub, commit, nightly, own_id, attempt, link, now):
+    run, why = decide(hub, commit, nightly, own_id, attempt, now)
     print(why)
-    if run and hub.release_status(commit) is None:
+    # A pending one can be left from a run that died, with that run's link.
+    if run and (hub.release_status(commit) or {"state": "pending"})["state"] == "pending":
         hub.set_status(commit, "pending", "Its first release run has not ended yet.", link, CONTEXT)
     return run
 
 
-def result(hub, commit, nightly, passed, how, link):
-    if passed:
-        hub.set_status(commit, "success", "Every test passed on Linux and macOS.", link, CONTEXT)
+def result(hub, commit, nightly, checked, passed, own_id, link):
+    """`checked` is False when the check itself failed: nothing was tested, so the commit's
+    status stays, and only a nightly comes here, for its issue."""
+    if checked and passed:
+        old = hub.release_status(commit)
+        if old and old["state"] == "failure" and int(old["target_url"].rsplit("/", 1)[1]) > own_id:
+            print(f"A later run did not pass, so the commit stays red. Start a new run. {old['target_url']}")
+        else:
+            hub.set_status(commit, "success", "Every test passed on Linux and macOS.", link, CONTEXT)
         return
-    text = "The release run was cut off or stopped." if how == "cancelled" else "The release run did not pass."
-    hub.set_status(commit, "failure", text, link, CONTEXT)
+    if checked:
+        hub.set_status(commit, "failure", "The release run did not pass, or did not finish.", link, CONTEXT)
     if nightly:
         hub.report(f"The nightly run of main at {commit} did not pass: {link}\n\nFix main, or quarantine a flaky test "
                    "under its own issue (documentation/test-suite.md). A job marked `cancelled` ran into its time limit "
@@ -78,14 +97,9 @@ def result(hub, commit, nightly, passed, how, link):
 
 
 class Hub(GitHub):
-    def on_main(self, commit):
-        """Main's own commits only: a commit that a merge brought in was never main."""
-        return commit in self._run(["git", "rev-list", "--first-parent", "origin/main"]).split()
-
-    def has_these_parts(self, commit):
-        """Whether its tests/ci_shards.py knows every part that test.yml has today."""
-        shown = subprocess.run(["git", "show", f"{commit}:tests/ci_shards.py"], stdout=subprocess.PIPE, text=True)
-        return '\n    "pytest":' in shown.stdout
+    def history(self):
+        """Main's own commits, newest first: a commit that a merge brought in was never main."""
+        return self._run(["git", "rev-list", "--first-parent", "origin/main"]).split()
 
     def release_status(self, commit):
         """The newest one, or None."""
@@ -108,11 +122,15 @@ def main(argv):
     env = os.environ
     hub, commit, nightly = Hub(env["GITHUB_REPOSITORY"]), env["COMMIT"], env["NIGHTLY"] == "true"
     link = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
+    own_id = int(env["GITHUB_RUN_ID"])
     if argv == ["result"]:
-        result(hub, commit, nightly, env["PASSED"] == "true", env["RESULT"], link)
+        # Both: GitHub keeps outputs from one attempt to the next.
+        passed = env["PASSED"] == "true" and env["RESULT"] == "success"
+        result(hub, commit, nightly, env["CHECKED"] == "true", passed, own_id, link)
         return 0
     try:
-        run = check(hub, commit, nightly, int(env["GITHUB_RUN_ID"]), link, datetime.now(timezone.utc))
+        run = check(hub, commit, nightly, own_id, int(env["GITHUB_RUN_ATTEMPT"]), link,
+                    datetime.now(timezone.utc))
     except Refused as error:
         print(f"::error::{error}")
         return 1

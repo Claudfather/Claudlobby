@@ -694,7 +694,7 @@ jobs:
   # The one answer of a release run. A skipped job does not fail a workflow, so the parts are
   # counted here: the caller reads this job's output and not the workflow's result.
   complete:
-    name: Every part of the release run passed
+    name: Release run's result # skipped elsewhere, so the name must not say that something passed
     needs: [pytest, supported-ubuntu, supported-macos, harness, harness-macos]
     if: ${{ !cancelled() && inputs.commit }}
     runs-on: ubuntu-latest

@@ -66,10 +66,13 @@ jobs:
       commit: ${{ inputs.commit }}
 
   # Also after a failure, a time limit and a stop. A re-run of failed jobs runs it again.
+  # A nightly whose check failed comes here for its issue: no other starts that night.
   result:
     name: Write the result on the commit
     needs: [check, tests]
-    if: always() && needs.check.outputs.run == 'true'
+    if: >-
+      always() && (needs.check.outputs.run == 'true'
+      || inputs.nightly && contains(fromJSON('["failure", "cancelled"]'), needs.check.result))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -84,6 +87,7 @@ jobs:
           COMMIT: ${{ inputs.commit }}
           NIGHTLY: ${{ inputs.nightly }}
           GH_TOKEN: ${{ github.token }}
+          CHECKED: ${{ needs.check.outputs.run }}
           PASSED: ${{ needs.tests.outputs.passed }}
           RESULT: ${{ needs.tests.result }}
         run: python3 tests/release_runs.py result

@@ -209,19 +209,21 @@ five macOS slots (two shards and `harness-macos`).
 
 **Release runs: everything on one commit.** `release-tests.yml` runs Linux 3.10, Linux 3.11, macOS and both
 harnesses on one exact commit of main and writes the commit status `release tests`. Green: every part ran and passed.
-Red: the last complete run did not pass, or was cut off or stopped. Yellow: the first run has not ended yet. No status: never
+Red: the last run did not pass, or was cut off or stopped. Yellow: the first run has not ended yet. No status: never
 tested. It changes only when a run ends, so a green commit stays green while it is tested again. To start one:
 
     gh workflow run release-tests.yml --ref main -f commit=<full 40-character id>
 
 It refuses a short id, a commit that is not one of main's own, and one from before 2026-12-23 (#3780), whose
 test helpers do not know today's parts. It starts no tests when the commit already passed or its run is going.
-After a random failure, re-run the failed jobs: the status follows.
+After a random failure, re-run the failed jobs: the status follows. When a later run of the commit is red, a re-run of
+the older one does not make it green: start a new run.
 
 The nightly is a release run of main's newest commit. The first look (below) after 03:00 UTC starts it, once a night, also when the
-commit passed before, unless that was in the last 12 hours. GitHub starts a workflow's own schedule 6 to 11 hours late, so
+commit passed before, unless that was in the last 12 hours, and beside a release run of the same commit that is going. GitHub starts a workflow's own schedule 6 to 11 hours late, so
 the nightly does not wait for one. On a night without a merge and without the end of a run it still comes with the late
-timer, in the morning. A red nightly opens or comments on a `nightly-macos` issue.
+timer, in the morning. A red nightly, or one that could not check its commit, opens or
+comments on a `nightly-macos` issue.
 
 `one-process.yml` runs the whole suite in one process every night, so a test that fails only after another one shows up
 there. It has no say in `release tests` and its own `nightly-one-process` issue. When it is cut off by its time
