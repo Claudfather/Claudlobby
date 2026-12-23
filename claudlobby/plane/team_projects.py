@@ -146,7 +146,9 @@ def _copies(access, package, fleet, name, path, roots, *, deadline):
 def _in_use(access, package, fleet, name, *, deadline):
     """The title of open work in project *name* on *fleet*, else None: an open task in it, a workstream
     in it that is open and holds a task (an empty one never counts), or a request waiting on a merge
-    into it. Waiting requests are read as the workspace's request list reads them. ``unreadable`` when
+    into it whose task has not ended. An ended task never opens again, so nobody can ever approve its
+    request. One whose task only moved on still counts: a request made before anybody had the task can be
+    approved again when the task is handed back. Declining it clears it. ``unreadable`` when
     the team's tasks or requests cannot all be read before *deadline*: never a "no" on work it could not
     see."""
     from ..git_projects import parse_merge_target
@@ -186,7 +188,9 @@ def _in_use(access, package, fleet, name, *, deadline):
                 _left(deadline)
                 parsed = parse_merge_target(permission.scope.target) if permission.scope.action == "merge" else None
                 if parsed is not None and parsed[0] == name:
-                    return show_task(conn, permission.task_id, fleet_uid=fleet_uid).title
+                    task = show_task(conn, permission.task_id, fleet_uid=fleet_uid)
+                    if task.terminal_event is None:
+                        return task.title
             if more or unread:
                 raise AccessDenied("unreadable")
     except AccessDenied:

@@ -23,7 +23,7 @@ from .activation_identity import (read_registry_identity_bindings, identity_bind
 from .config_install import prepare_publication, apply_publication, verify_authored_publication
 from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
-from .git_update import (MissionConflict, UpdateError, _git, _head, _sync, record_progress_wait,
+from .git_update import (MissionConflict, UpdateError, _git, _head, _sync, added_bot, record_progress_wait,
                          assert_conversion_retired, record_coverage, unconsented_candidate, undivided)
 from .installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
@@ -210,8 +210,18 @@ def _prepare_initial_unit_directory(directory, manager, directories):
         raise UpdateError("initial native directory could not be safely prepared") from exc
 
 
-def _added_fleets(record, rendered, current):
-    """The teams this record's addition brings: exactly its approved files, and none that is committed."""
+def _added_fleets(record, rendered, current, package):
+    """The teams whose names this record's addition registers: the new ones, exactly its approved files and
+    none that is committed, or the committed team that gains exactly the approved bot."""
+    bot = added_bot(record)
+    if bot is not None:
+        team = (context_from_plan(rendered, bot["fleet"], package=package).fleet
+                if bot["fleet"] in rendered.fleets else None)
+        before = (current["identities"] or {"fleets": {}})["fleets"].get(bot["fleet"], {"bots": {}})["bots"]
+        if (team is None or set(rendered.fleets) != set(current["fleets"]) or bot["name"] in before
+                or set(team.bots) != {*before, bot["name"]}):
+            raise UpdateError("an addition brings only its own new bot to its team")
+        return [bot["fleet"]]
     manifests = record["addition_scope"]["manifests"]
     added = {name for name, path in rendered.effects["fleet_manifests"].items() if path in manifests}
     if len(added) != len(manifests) or added & set(current["fleets"]) or (
@@ -255,8 +265,8 @@ def prepare_operation(store, rendered, adapter, install_directory, interpreter, 
             current, added = None, rendered.fleets
         else:
             current = read_current_config(store.root, installation=store.installation)
-            added = _added_fleets(existing, rendered, current)
-            require_registered(rendered, current["identities"], package=adapter.package)
+            added = _added_fleets(existing, rendered, current, adapter.package)
+            require_registered(rendered, current["identities"], package=adapter.package, added=added_bot(existing))
         preflight_registry_scan(context_from_plan(rendered, fleet, package=adapter.package)
                                 for fleet in added)
         identities = None
@@ -658,7 +668,7 @@ def _initialize_identities(store, rendered, *, current=None):
             if current is None:
                 rows = scan_registry(rendered, package=package)
             else:
-                scan_registry(rendered, package=package, fleets=_added_fleets(record, rendered, current))
+                scan_registry(rendered, package=package, fleets=_added_fleets(record, rendered, current, package))
     except RegistryScanError as exc:
         record = store.load()
         record["initialization"]["registry"]["summary"] = exc.summary
@@ -670,8 +680,12 @@ def _initialize_identities(store, rendered, *, current=None):
         identities = read_registry_identity_bindings(rendered, package=package)
     if current is not None and current["identities"] is not None:
         kept = {name: item for name, item in identities["fleets"].items() if name in current["fleets"]}
+        if bot := added_bot(record):
+            team = kept[bot["fleet"]]
+            kept[bot["fleet"]] = {**team, "bots": {name: uid for name, uid in team["bots"].items()
+                                                   if name != bot["name"]}}
         if {**identities, "fleets": kept} != current["identities"]:
-            raise UpdateError("registering the new team changed another team's identities")
+            raise UpdateError("registering the new names changed identities this computer already had")
     candidate = snapshot_from_plan(rendered, store.installation, record["target"], identities=identities,
                                    supervision=record["candidate_config"]["supervision"])
     # Identity capture alone may refine the prepared snapshot after schema creation.
@@ -774,21 +788,22 @@ def publish_operation(store):
         _initialize_identities(store, rendered)
         record = store.load()
     elif record.get("addition_scope") is not None:
-        # This computer's database exists: only the new team's identities are scanned.
+        # This computer's database exists: only the new names are registered.
         record.setdefault("initialization", {})
         store.save(record)
         current = None
         if record["initialization"].get("registry", {}).get("state") != "complete":
             current = read_current_config(store.root, installation=store.installation)
             if current["fingerprint"] != record["previous_config"]:
-                raise UpdateError("effective configuration changed before the new team was registered")
+                raise UpdateError("effective configuration changed before the new names were registered")
         _initialize_identities(store, rendered, current=current)
         record = store.load()
     interpreter = Path(record["host_interpreter"])
     restore_private_modes(store.installation)
     install_launcher(store.installation, interpreter=interpreter)
     install_updater(store.installation, interpreter=interpreter)
-    verify = (lambda: verify_authored_publication(rendered, store)) if record.get("mission_edit") else None
+    edited = record.get("mission_edit") or added_bot(record)
+    verify = (lambda: verify_authored_publication(rendered, store)) if edited else None
     publish_current_config(record["candidate_config"], installation=store.installation,
                            expected_previous=record["previous_config"], before_replace=verify)
     record = store.load()

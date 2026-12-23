@@ -255,18 +255,19 @@ def test_a_zero_width_joiner_keeps_an_emoji_sequence_whole(started):
     assert channel.scopes[0]["goal"] == goal
 
 
-def test_the_card_s_lines_rest_on_the_template_s_own_mission(started, monkeypatch):
+def test_the_card_s_lines_rest_on_the_library_and_never_on_the_goal(started, monkeypatch):
     """A goal that says what a line rests on never makes that line hold: can and asks_first read the
-    template's own mission, not the one that carries the goal."""
+    bots' own rules, not the mission that carries the goal."""
     from claudlobby.plane import team_words
     monkeypatch.setattr(team_words, "CAN", (*team_words.CAN,
         ("Follows the zebra rule.", (("mission", "follow the zebra rule"),)),
-        ("Uses version control.", (("mission", "commit each change separately"),))))
+        ("Follows the told zebra rule.", (("told", "follow the zebra rule"),)),
+        ("Uses version control.", (("told", "commit each change separately"),))))
     channel = Channel(decline=True)
     with pytest.raises(StdioRefused, match="^declined$"):
         _run(started, {"goal": "Always follow the zebra rule"}, channel)
     can = channel.scopes[0]["team"]["can"]
-    assert "Uses version control." in can and "Follows the zebra rule." not in can
+    assert "Uses version control." in can and not any("zebra" in line for line in can)
 
 
 def test_a_team_launching_or_added_refuses_before_any_plan(started):
@@ -432,7 +433,7 @@ def _no_goal_ids(computer, channel, result):
 
 
 def test_the_team_run_with_no_goal_starts_a_team_on_one_card_and_sends_nothing(started):
-    """The same start_team card with goal null; the team file keeps the template's mission and the lead's
+    """The same start_team card with goal null; the team file has no mission and the lead's
     first prompt asks the person what to work on; the finish registers the person and sends nothing,
     and the start reads running, never goal_unsent."""
     from claudlobby.commands.setup import OPENING_RULE, TEAM_KICKOFF
@@ -445,7 +446,7 @@ def test_the_team_run_with_no_goal_starts_a_team_on_one_card_and_sends_nothing(s
     assert set(scope) == CARD and scope["goal"] is None
     assert computer.team() == {"state": "launching", "request_id": result["request_id"]}
     team_file = yaml.safe_load((computer.root / "local/web-app/fleet.yaml").read_text())["fleet"]
-    assert not team_file["mission"].startswith("Approved goal:")
+    assert "mission" not in team_file
     lead = team_file["bots"]["lead"]
     assert lead["startup_prompt"].endswith(" " + TEAM_KICKOFF)
     assert OPENING_RULE in lead["tool_permissions"]["allow"]

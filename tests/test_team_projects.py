@@ -21,7 +21,7 @@ from uuid import uuid4
 import pytest
 import yaml
 
-from claudlobby import git_projects as gp, projects_edit, task_operations as tasks
+from claudlobby import git_projects as gp, projects_edit, task_operations as tasks, task_permissions as permissions
 from claudlobby.commands import host_owner_setup as guide
 from claudlobby.commands.owner_setup_consent import StdioGuideConsent
 from claudlobby.commands.owner_stdio import StdioRefused
@@ -29,7 +29,10 @@ from claudlobby.config import GitProject
 from claudlobby.git_update import read_update
 from claudlobby.plane import team_answer, team_projects, team_start
 from claudlobby.plane.owner_access import AccessDenied
+from claudlobby.report_payload import ReportPayload
+from claudlobby.task_queries import show_task
 from tests.test_project_create import git
+from tests.test_task_operations import _manager_route
 from tests.test_team_answer import Team, _merge_request, estate, tmp_path  # noqa: F401
 
 
@@ -695,9 +698,30 @@ def test_open_work_in_the_project_keeps_it(team):
     tasks.withdraw(team.lead, str(uuid4()), held.task_id, reason="Not now")
     assert in_use() is None
     # A request waiting on a merge into the project: its task needs no project of its own.
-    _task, _commit, _permission = _merge_request(team)
+    task, _commit, _permission = _merge_request(team)
     assert in_use() == "Add the shop page"
     assert team_projects._in_use(team.access, team.package, "example", "notes", deadline=_soon()) is None
+    # Nobody can approve it once its task has ended, and an ended task never opens again.
+    tasks.withdraw(team.lead, str(uuid4()), task.task_id, reason="Not now")
+    assert in_use() is None
+
+
+def test_a_merge_asked_before_anybody_had_the_task_keeps_the_project_while_the_task_is_open(team):
+    """Nobody can approve it while a bot has the task. Handed back, it can be approved again."""
+    task = tasks.admit(team.lead, str(uuid4()), title="Asked early")
+    asked = permissions.request_permission(team.lead, str(uuid4()), task.task_id, reason="Ready",
+                                           scope=gp.merge_scope("shop", "task/early", "c" * 40)).permission
+
+    def reads():
+        now = show_task(team.conn, task.task_id, fleet_uid=team.lead.fleet_uid)
+        return (permissions.asks_for_open_work(now, asked),
+                team_projects._in_use(team.access, team.package, "example", "shop", deadline=_soon()))
+    assert reads() == (True, "Asked early")
+    given = tasks.assign(team.lead, str(uuid4()), task.task_id, bot_id="engineer")
+    assert reads() == (False, "Asked early")
+    tasks.return_assignment(team.engineer, str(uuid4()), given.assignment_id, ReportPayload("blocked", reason="Not mine"),
+                            route=_manager_route(team.engineer))
+    assert reads() == (True, "Asked early")
 
 
 def test_open_work_that_cannot_be_read_refuses(team, monkeypatch):
