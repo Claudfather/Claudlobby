@@ -691,13 +691,14 @@ parse_env_file() {
         case "$line" in
             export[[:space:]]*) line="${line#export}"; line="${line#"${line%%[![:space:]]*}"}" ;;
         esac
+        # Both checks read bytes, whatever the locale.
         # Only accept KEY=VALUE where KEY is a valid shell identifier
-        if ! printf '%s' "$line" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*='; then
+        if ! printf '%s' "$line" | LC_ALL=C grep -qE '^[A-Za-z_][A-Za-z0-9_]*='; then
             printf 'parse_env_file: %s:%s: invalid assignment\n' "$1" "$2" >&2
             continue
         fi
         # Reject lines with command substitution, backticks, pipes, semicolons
-        if printf '%s' "$line" | grep -qE '(\$\(|`|\||\;)'; then
+        if printf '%s' "$line" | LC_ALL=C grep -qE '(\$\(|`|\||\;)'; then
             printf 'parse_env_file: %s:%s: disallowed shell syntax\n' "$1" "$2" >&2
             continue
         fi
@@ -1396,10 +1397,13 @@ bot_token_missing() {
         # shellcheck disable=SC2030  # subshell-local by design: never touch the calling env
         TELEGRAM_STATE_DIR=""
         load_bot_conf "$bot_dir" >/dev/null 2>&1 || exit 1
+        # The bot session reads bot.conf after every .env, so what it sets here stands.
+        # A TELEGRAM_STATE_DIR in a .env is where alerts are sent from.
+        [ -z "$TELEGRAM_BOT_TOKEN" ] || exit 1
+        channel="$TELEGRAM_STATE_DIR"
+        [ -n "$channel" ] || exit 1 # the plugin then reads a folder of its own choice
         # shellcheck disable=SC2030  # subshell-local by design: never touch the calling env
         BOT_DIR="$bot_dir"
-        channel="$(source_env_tiered >/dev/null 2>&1 || true; printf '%s' "$TELEGRAM_STATE_DIR")"
-        [ -n "$channel" ] || exit 1 # the plugin then reads a folder of its own choice
         while IFS= read -r row; do
             [ "${row##*$'\t'}" != unresolved ] || continue # this tier does not apply
             path="${row#*$'\t'}"

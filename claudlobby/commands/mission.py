@@ -20,13 +20,15 @@ def dispatch(args):
             value = mission_edit.mission_status(package, args.fleet, args.request_id)
         elif args.action == "read":
             value = mission_edit.read_mission(package, args.fleet, args.target)
+        elif args.action == "history":
+            value = mission_edit.mission_history(package, args.fleet, args.target)
         elif args.action == "preview":
             value = mission_edit.preview_mission(package, args.fleet, args.mission,
-                                                 target=write_target)
+                                                 earlier=args.earlier, target=write_target)
         else:
             require_operator_context(package.installation.data_root)
             value = mission_edit.recompose_mission(package, args.fleet, args.mission, args.request_id, args.review,
-                                                  target=write_target)
+                                                  earlier=args.earlier, target=write_target)
     except mission_edit.MissionError as exc:
         raise CommandFailure("conflict", str(exc)) from exc
     except (OSError, ValueError, RuntimeError, YAMLError) as exc:

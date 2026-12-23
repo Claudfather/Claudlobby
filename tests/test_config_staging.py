@@ -1393,6 +1393,24 @@ def test_short_mission_renders_among_literal_probe_characters(staging_case, miss
     assert preview_mission(case.package, "primary", mission, target="team")["instruction_restart"]
 
 
+@pytest.mark.parametrize("extra,target,said", [
+    ("fleet:\n  mission: Old words\n  mission_file: charter.md\n", "team", "mission file"),
+    ("  defaults:\n    mission: Old words\n", "bot:primary-worker", "defaults"),
+])
+def test_going_back_to_no_mission_is_refused_where_the_team_needs_one(staging_case, monkeypatch, extra, target, said):
+    from claudlobby import mission_texts
+    from claudlobby.mission_edit import MissionError, preview_mission
+
+    case = staging_case
+    _write(case.paths.fleet_config_dir / "charter.md", "# Charter\n")
+    path = case.paths.fleet_yaml
+    path.write_text(path.read_text().replace(extra.splitlines(True)[0], extra, 1))
+    _publish_mission_snapshot(case)
+    monkeypatch.setattr(mission_texts, "texts", lambda *_: [{"id": "none", "mission": ""}])
+    with pytest.raises(MissionError, match=said):
+        preview_mission(case.package, "primary", earlier="none", target=target)
+
+
 @pytest.mark.parametrize("literal", ["Shared words. ", "", None])
 def test_team_mission_requires_every_template_to_render_the_edit(staging_case, literal):
     from claudlobby.mission_edit import MissionError, preview_mission
