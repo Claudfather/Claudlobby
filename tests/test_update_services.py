@@ -676,6 +676,37 @@ def test_new_darwin_schedule_loads_without_kickstart(tmp_path, monkeypatch):
     assert not any(name == "svc_activation_start" for name, _ in native.calls)
 
 
+@pytest.mark.parametrize("manager, state", [("Linux", "not-found not-found inactive"),
+                                            ("Darwin", "unchanged unloaded inactive")])
+@pytest.mark.parametrize("disposition", ["running", "stopped"])
+@pytest.mark.parametrize("recorded", [True, False])
+def test_the_stop_accepts_a_bot_only_when_a_recorded_stop_took_its_unit_away(tmp_path, monkeypatch, manager, state,
+                                                                             recorded, disposition):
+    """`bot stop` came after the update noted the bot, running or with only its session down, and before its turn."""
+    from claudlobby.stop_record import write_stop
+    row = intent(tmp_path)
+    row.update(manager=manager, bot_binding=[str(tmp_path), "example", str(tmp_path / "tmux")], disposition=disposition,
+               saved_native="enabled loaded active", restore_native="enabled loaded active")
+    key, store, native = row["target"], Store(tmp_path, row), Native()
+    monkeypatch.setattr(services, "_darwin", lambda *_: None)
+    monkeypatch.setattr(services, "assert_quiescent", lambda *_, **__: SimpleNamespace(details={}))
+    (tmp_path / "data").mkdir()
+    if recorded:
+        write_stop(tmp_path, by="operator", reason=None, request_id="one")
+    Path(services._file(row)).unlink()
+    native.state = state
+    if not recorded:
+        with pytest.raises((UpdateError, OSError, RuntimeError)):
+            services.quiesce_consumer(store, key, native)
+        assert "stop" not in store.record["consumers"][key]
+        return
+    services.quiesce_consumer(store, key, native)
+    now = store.record["consumers"][key]
+    assert (now["stop"], now["stop_asked"], now["session_gone"]) == ("done", True, True) and "park" not in now
+    assert services.restore_consumer(store, key, native, {"data_root": str(tmp_path)})["restore"] == "done"
+    assert not Path(services._file(row)).exists() and native.state == state
+
+
 @pytest.mark.parametrize("cut_off", [False, True])
 @pytest.mark.parametrize("manager", ["Linux", "Darwin"])
 def test_a_bot_that_was_asked_to_stop_is_published_and_left_down(tmp_path, monkeypatch, manager, cut_off):
