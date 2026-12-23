@@ -70,6 +70,25 @@ def test_the_command_shows_every_setting_then_starts_that_plan(tmp_path, monkeyp
     assert case.run_job()["phase"] == "done" and len(_bots(case)) == 4
 
 
+def test_bot_create_sends_a_running_team_to_bot_add(tmp_path, monkeypatch):
+    """Written into the team's file instead, the bot would make every later update refuse."""
+    from claudlobby import context
+    from claudlobby.commands.scaffolding import cmd_new_bot
+    from claudlobby.paths import Paths
+    case = _in_use(tmp_path, monkeypatch)
+    before = _state(case)
+    paths = Paths(case.root, package=case.package(case.target), fleet_dir=case.root / "local/web-app")
+    monkeypatch.setattr(context, "resolve_paths", lambda **_: paths)
+    for dry_run in (False, True):
+        args = SimpleNamespace(seed=False, json=False, interactive=False, voice=None, voice_text=None,
+                               name="designer", expertise="local-project", dry_run=dry_run, yes=True,
+                               fleet="web-app", root=str(case.root))
+        with pytest.raises(CommandFailure, match="The team web-app already runs on this computer") as caught:
+            cmd_new_bot(args)
+        assert "--fleet web-app bot add --config FILE" in caught.value.error.hint
+    assert _state(case) == before
+
+
 def test_the_plan_names_a_stopped_bot_as_one_that_stays_so(tmp_path, monkeypatch):
     from claudlobby import team_add
     case = _in_use(tmp_path, monkeypatch)

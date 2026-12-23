@@ -5,8 +5,8 @@ asked to approve and a ``review`` that binds it. ``start_team`` plans again, com
 the same bytes to ``git_update.start_addition``, which owns the record, the file and the updater's job.
 
 Refusals carry one fixed ``code`` (``TeamAddRefused``): ``team_file``, ``name_taken``, ``prefix_taken``,
-``folder_taken``, ``unpublished_changes``, ``recording_off``, ``busy``, ``bot_waiting`` and
-``plan_changed``: nothing was changed. ``start_unconfirmed`` is the one that is not a refusal: the team
+``folder_taken``, ``unpublished_changes``, ``recording_off``, ``busy``, ``bot_waiting``, ``bot_signed_out``
+and ``plan_changed``: nothing was changed. ``start_unconfirmed`` is the one that is not a refusal: the team
 is saved, and ``host update continue`` goes on with it.
 """
 from __future__ import annotations
@@ -20,6 +20,7 @@ import time
 import yaml
 
 from .active_config import read_current_config
+from .claude_signin import signed_out
 from .config import host_override_path, load_fleet_snapshot
 from .config_plan import PlanError
 from .git_update import AdditionLapsed, UpdateError, _digest, read_update, start_addition, unfinalized_addition
@@ -84,6 +85,14 @@ def waiting_bots(snapshot, *, now=None):
     return sorted(held)
 
 
+def signed_out_bots(snapshot):
+    """The bots Claude refuses the sign-in of, as far as their last turn shows. A restart brings such a bot
+    back as unable to work as before, and the new ones beside it often use the same sign-in. A bot
+    somebody stopped keeps its last record for as long as it is down, so it doesn't count."""
+    return sorted(name for name, folder in _bot_units(snapshot).items()
+                  if signed_out(folder) is not None and read_stop(folder) is None)
+
+
 def _restarts(snapshot):
     """What the updater does to each bot here. ``restart``: the bots it stops and starts. ``stopping``: the bots
     asked to stop after their step, a lead that waits for its team included; it leaves each of them down
@@ -131,12 +140,17 @@ def _at_rest(package):
 
 
 def _ready(package, current, *, live):
-    """Nothing here waits: no bot for its usage limit, and with ``live`` no edit for its own update.
+    """Nothing here waits: no bot for its usage limit or a sign-in, and with ``live`` no edit for its own update.
     Returns the digest of the host settings file, None for absent."""
     held = waiting_bots(current)
     if held:
         raise TeamAddRefused("bot_waiting", "At a Claude usage limit: " + ", ".join(held)
                              + ". Wait until the limit resets, then try again.", held)
+    refused = signed_out_bots(current)
+    if refused:
+        raise TeamAddRefused("bot_signed_out", "Signed out of Claude: " + ", ".join(refused)
+                             + ". Sign in again and restart " + ("it" if len(refused) == 1 else "them")
+                             + ", then try again.", refused)
     if live:
         try:
             require_live(package, current)

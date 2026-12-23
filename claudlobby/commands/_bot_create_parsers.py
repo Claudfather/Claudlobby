@@ -6,7 +6,7 @@ import argparse
 def register_bot_create(children, dispatch):
     pn = children.add_parser(
         "create",
-        help="Interactive bot creation (or flag-driven for scripts/skills)",
+        help="Write a bot into the file of a team that has not started yet (a running team: bot add)",
     )
     pn.add_argument("--name", help="Bot name (lowercase, e.g. 'eng-1')")
     pn.add_argument("--expertise", help="Comma-separated expertise areas (required)")

@@ -378,6 +378,26 @@ def test_a_bot_at_its_limit_is_named_before_anything_stops(tmp_path, monkeypatch
     assert plan_team(_package(case), _file(case))["restart"] == FIRST
 
 
+def test_a_signed_out_bot_is_named_before_anything_stops(tmp_path, monkeypatch):
+    case = _in_use(tmp_path, monkeypatch)
+    folder = next(Path(unit["working_directory"]) for unit in _config(case)["units"]
+                  if unit["scope"] == "bot" and unit["bot"] == "engineer")
+    record = folder / "data/.signed-out"
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("1\n1")
+    before = _state(case)
+    refusal = _refused("bot_signed_out", plan_team, _package(case), _file(case))
+    assert refusal.names == ("web-app/engineer",)
+    assert str(refusal) == "Signed out of Claude: web-app/engineer. Sign in again and restart it, then try again."
+    assert _state(case) == before
+    # A bot somebody stopped keeps its record while it is down, and holds nothing up.
+    with monkeypatch.context() as patch:
+        patch.setattr(team_add, "read_stop", lambda bot_dir: {"by": "operator"} if bot_dir == folder else None)
+        assert plan_team(_package(case), _file(case))["team"] == "docs-site"
+    record.unlink()
+    assert plan_team(_package(case), _file(case))["restart"] == FIRST
+
+
 def test_the_plan_tells_running_stopping_and_stopped_bots_apart(tmp_path, monkeypatch):
     from claudlobby import stop_request
     from claudlobby.paths import tmux_socket_for_bot
