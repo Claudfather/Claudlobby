@@ -18,7 +18,7 @@ def register_bot_create(children, dispatch):
     )
     pn.add_argument("--mission", help="One-paragraph charter")
     pn.add_argument("--model", help="opus / sonnet / haiku")
-    pn.add_argument("--effort", help="max / default")
+    pn.add_argument("--effort", help="low / medium / high / xhigh / max")
     pn.add_argument("--account", help="Account key from fleet.accounts (e.g. work)")
     pn.add_argument("--mcp", help="Comma-separated MCP fragments")
     pn.add_argument("--skills", help="Comma-separated skills")
