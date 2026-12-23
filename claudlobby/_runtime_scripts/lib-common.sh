@@ -3997,7 +3997,9 @@ _pane_with_send_lock() {
             fi
             if [ "$rc" -eq 75 ]; then
                 IFS= read -r holder <&9 || true
-                _pane_send_lock_refused "$what" "$socket" "$session" "$wait" "$holder"
+                # A look types nothing (supervisor.sh, svc_stop_look): no send was missed.
+                [ "$what" = look ] ||
+                    _pane_send_lock_refused "$what" "$socket" "$session" "$wait" "$holder"
                 exit 75
             fi
             why="the lock helper failed (rc $rc)"
@@ -4068,6 +4070,20 @@ pane_send_verified() {
         _pane_send_verified_locked "$socket" "$session" "$text" || return $?
 }
 
+# stop_is_waiting <socket>
+# Is a stop on record for the bot on this socket (claudlobby/stop_request.py)? The
+# file is named by the service label, which is also the socket's name.
+stop_is_waiting() {
+    [ -n "${1:-}" ] && [ -e "${CLAUDLOBBY_ROOT:-.}/state/stop-requests/$1.json" ]
+}
+
+# bot_is_stopping <bot_dir>: the same, for a caller that holds the bot's folder.
+bot_is_stopping() {
+    local socket
+    socket=$(tmux_socket_for_bot "$1" 2>/dev/null) || return 1
+    stop_is_waiting "$socket"
+}
+
 # _pane_send_verified_locked <socket> <session> <text>
 # The send itself, run by pane_send_verified with the recipient's send lock
 # held. Never call it directly: without the lock it is the #2036 interleave.
@@ -4078,6 +4094,18 @@ _pane_send_verified_locked() {
     # a substring of the payload but NOT of its first N characters — so truncating
     # here would silently reintroduce half the bug.
     local probe="$text"
+
+    # A bot that is stopping takes nothing new: it would start another step, and the
+    # stop would never come. Asked under this lock, which the stop's own look takes
+    # after it is on record, so no send slips in behind that look. PANE_SEND_ACCEPTED=1
+    # is for a message the bot was already owed (message_transport.send).
+    if [ "${PANE_SEND_ACCEPTED:-}" != 1 ] && stop_is_waiting "$socket"; then
+        emit_fleet_event send_miss dispatch \
+            "$(printf '{"session":"%s","reason":"recipient-stopping"}' \
+                "$(json_escape "$session")")"
+        printf 'pane_send: recipient-stopping; no payload or Enter was sent\n' >&2
+        return 4
+    fi
 
     # Wait for a box to send into (#860). A pre-draw send is lost outright: the
     # keystrokes reach a TUI that does not exist yet. Best-effort — a pane that

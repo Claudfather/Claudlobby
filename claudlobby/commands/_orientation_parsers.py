@@ -1,13 +1,13 @@
 """Dependency-light registration for read-only context and equipment views."""
 
+from argparse import SUPPRESS
 from importlib import import_module
 
 from . import lazy
 from ..command_result import execute
 
 
-# Accepted before a plain stop learns to let a step finish; until then the two do the same.
-_STOP_NOW = "Stop at once, even in the middle of a step (a plain stop does the same today)"
+_STOP_NOW = "Stop at once, even in the middle of a step"
 
 
 def _dispatch(args):
@@ -167,7 +167,8 @@ def register_orientation_subparsers(sub, *, list_only=None):
                     route.add_argument("--workers", action="store_true",
                                        help="Operate workers serially, leaving the manager running")
                 if action == "stop":
-                    route.add_argument("--now", action="store_true", help=_STOP_NOW)
+                    route.add_argument("--now", action="store_true",
+                                       help=_STOP_NOW + " (a plain fleet stop does the same today)")
                 route.set_defaults(func=_fleet_runtime_dispatch, public_command=f"fleet.{action}")
             from ._message_write_parsers import register_report_write_subparsers
             register_report_write_subparsers(children)
@@ -273,7 +274,13 @@ def register_orientation_subparsers(sub, *, list_only=None):
                 elif verb == "stop":
                     route.add_argument("--reason", metavar="TEXT",
                                        help="Why it is stopped, recorded with the stop (#2243)")
-                    route.add_argument("--now", action="store_true", help=_STOP_NOW)
+                    how = route.add_mutually_exclusive_group()
+                    how.add_argument("--now", action="store_true",
+                                     help=_STOP_NOW + "; without it the bot finishes its step first")
+                    how.add_argument("--cancel", action="store_true",
+                                     help="Take back a stop that is still waiting for the step to end")
+                    # The every-minute job's (keepalive-all.sh): carry out the stop on record.
+                    how.add_argument("--carry-out", action="store_true", help=SUPPRESS)
                 elif verb == "handoff":
                     route.add_argument("--check", action="store_true",
                                        help="Send nothing; read whether the last requested handoff "
