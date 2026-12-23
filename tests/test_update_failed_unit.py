@@ -11,9 +11,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from claudlobby import git_update as updater, planned_restart, update_operation as operation
+from claudlobby import git_update as updater, planned_restart
+from claudlobby import update_operation as operation, update_services as services
+from claudlobby.installation import bots_not_put_back
 from claudlobby.supervision_runtime import RuntimeEvidenceError
 from claudlobby.update_services import NoTelegramToken, service_is_back
+from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
+from tests.test_add_team_or_bot import _in_use, _second
+from tests.test_update_addition import _start
 from tests.test_update_operation import Store
 
 REQUEST = "0b6c1d52-3f0e-4c51-9d7e-2f8f4f1f7a10"
@@ -83,11 +88,15 @@ FILES = {"restore": "files"}
     ([unit("com.example.acme.keepalive.service", team="acme", scheduled=True, **FILES),
       unit("com.example.acme.keepalive.timer", team="acme", **FILES)],
      ["The watchdog (keepalive) of team acme is off: its service could not be put back."]),
-    ([unit("com.example.birch.creds-check.timer", team="birch", restore="pending")],
+    ([unit("com.example.birch.creds-check.timer", team="birch", restore="pending", service_back=False)],
      ["The timed job creds-check of team birch is off: its timer was not loaded again."]),
+    # The service manager gave no answer, so nothing is claimed of it.
+    ([bot("ada", service_back=None), unit("a.service", restore="pending", service_back=None)],
+     ["ada (team acme) could not start: it did not report ready after its start.",
+      "The service a of this computer could not start: the reason is in claudlobby host update status --full."]),
     ([unit("com.example.acme.fleet-pulse", team="acme", manager="Darwin", scheduled=True, **READY)],
      ["The health check (fleet-pulse) of team acme is off: its timer does not run."]),
-    ([unit("com.example.acme.nightly-keepalive.timer", team="acme", restore="pending")],  # a job of the team's own
+    ([unit("com.example.acme.nightly-keepalive.timer", team="acme", restore="pending", service_back=False)],  # a job of the team's own
      ["The timed job nightly-keepalive of team acme is off: its timer was not loaded again."]),
     # Bots first, whatever their names.
     ([unit("a.service", **READY), bot("zoe")],
@@ -177,7 +186,7 @@ def test_the_restore_keeps_what_the_sentence_is_made_from(monkeypatch, failure, 
 @pytest.mark.parametrize("restore, state, back", [
     ("pending", "enabled loaded failed", True), ("pending", "enabled loaded activating", True),
     ("pending", "masked-runtime masked inactive", False), ("pending", "not-found not-found inactive", False),
-    ("pending", None, False), ("files", "enabled loaded inactive", False), (None, "enabled loaded inactive", False)])
+    ("pending", None, None), ("files", "enabled loaded inactive", False), (None, "enabled loaded inactive", False)])
 def test_a_service_is_back_once_the_service_manager_has_it_loaded(monkeypatch, restore, state, back):
     from claudlobby import update_services
 
@@ -213,3 +222,218 @@ def test_the_restore_gives_each_lead_the_sentence_of_its_team(monkeypatch):
     operation._resume_restarted(Store(record), record, None)
     assert "ada (team acme) could not start" in told["acme"] and "and is back" not in told["acme"]
     assert told["birch"] == "Your team restarted for an update and is back. Carry on with your work."
+
+
+# What runs while something is down.
+
+ADA, BEA = "com.example.acme.ada.service", "com.example.birch.bea.service"
+
+
+def _timers():
+    """The timed job of each team, as Linux and as a Mac keep it."""
+    job = {"declaration": {"source": "/data/job.timer", "fleet": "birch", "service": "job.service"}}
+    return [unit("job.timer", team="birch", intent=job),
+            unit("com.example.birch.job", team="birch", manager="Darwin", scheduled=True)]
+
+
+@pytest.mark.parametrize("key, timer", _timers(), ids=["Linux", "Mac"])
+def test_a_schedule_starts_once_this_pass_tried_every_service(key, timer):
+    """Tried is enough, done or failed. A failure an earlier pass left on the record is no try of this one."""
+    rows = [bot("ada"), bot("bea", "birch", restore="done"), unit("job.service", team="birch", scheduled=True)]
+    record = finished(rows[0], back=rows[1:])
+    record["consumers"][key] = timer
+    services._assert_after_services(record, timer["intent"], {ADA})
+    for tried in (frozenset(), {BEA}):
+        with pytest.raises(updater.UpdateError, match="restore services before schedules"):
+            services._assert_after_services(record, timer["intent"], tried)
+
+
+def test_a_linux_timer_waits_for_the_service_that_it_starts_and_no_other_does():
+    record = finished(unit("job.service", team="birch", scheduled=True, **FILES))
+    (key, own), (_, mac) = _timers()
+    other = {**own["intent"], "declaration": {**own["intent"]["declaration"], "service": "other.service"}}
+    with pytest.raises(updater.UpdateError, match="the service this timer starts is not back: job.service"):
+        services._assert_after_services(record, own["intent"], {"job.service"})
+    for row in (other, mac["intent"]):
+        services._assert_after_services(record, row, {"job.service"})
+
+
+def test_only_a_bot_whose_service_is_not_back_is_left_alone():
+    record = finished(bot("ada", restore="files"), bot("bea", service_back=False), bot("cleo"),
+                      bot("dora", restore="done", intent={"preserved_mask": True}), unit(RECORDER, **FILES),
+                      bot("finn", service_back=None),
+                      back=[bot("eve")])
+    assert bots_not_put_back(record) == {"/data/ada", "/data/bea"}
+    assert bots_not_put_back({**record, "phase": "restore"}) == {"/data/ada", "/data/bea"}
+    # Before the restore the update's own fence speaks. A record that cannot be read this way holds nobody.
+    for unread in (None, {}, [], {**record, "phase": "quiesce"}, {**record, "consumers": None},
+                   {**record, "consumers": {"a": {"intent": None}}}, {**record, "consumers": {"a": {}}}):
+        assert bots_not_put_back(unread) == frozenset()
+
+
+# The daily reminder.
+
+DAY = 24 * 3600
+ENDED = 1_800_000_000
+
+
+@pytest.fixture
+def reminded(tmp_path, monkeypatch):
+    """An unfinished update, a clock to turn, and an alert door that notes what it posts, and when."""
+    (tmp_path / "state").mkdir()
+    case = SimpleNamespace(installation=SimpleNamespace(data_root=tmp_path, native=tmp_path), posted=[], now=ENDED,
+                           record=finished(bot("ada")), answers="carrier_accepted")
+
+    def send(store, door, text):
+        if case.answers == "carrier_accepted":
+            case.posted.append((case.now, text))
+        return case.answers, "scan:bot:worker"
+    monkeypatch.setattr(updater, "read_update", lambda installation: case.record)
+    monkeypatch.setattr(updater, "_send_notice", send)
+    monkeypatch.setattr(updater, "_epoch", lambda: case.now)
+
+    def pulses(until):
+        """Two teams' pulses, five minutes apart each."""
+        while case.now < until:
+            case.now += 300
+            for _team in ("acme", "birch"):
+                updater.remind_unfinished(case.installation)
+    case.pulses = pulses
+    return case
+
+
+def test_a_bot_that_stays_down_is_told_once_a_day_until_continue_brings_it_back(reminded):
+    reminded.pulses(ENDED + DAY - 300)
+    assert reminded.posted == [], "the update's own alert went out at its end"
+    reminded.pulses(ENDED + 3 * DAY + 600)
+    assert [at - ENDED for at, _ in reminded.posted] == [DAY, 2 * DAY, 3 * DAY]
+    for _, text in reminded.posted:
+        assert text.startswith("FLEET ALERT: Daily reminder of an unfinished update. "
+                               "ada (team acme) could not start: it did not report ready after its start.")
+        assert text.count("FLEET ALERT") == 1 and SECRET not in text
+    # A `continue` that fails again sends an alert of its own, and the day counts from that one.
+    again = reminded.now
+    reminded.record = finished(bot("ada"), job_outcome={"attempt": 2, "at": again, "result": "finished"})
+    reminded.pulses(again + DAY)
+    assert [at - again for at, _ in reminded.posted[3:]] == [DAY]
+    reminded.record = finished(back=[bot("ada")])
+    reminded.pulses(again + 4 * DAY)
+    assert len(reminded.posted) == 4
+
+
+def test_two_pulses_in_one_minute_send_one_reminder(reminded, monkeypatch):
+    reminded.now += DAY
+    send, others = updater._send_notice, []
+
+    def slow(*args):
+        if not others:  # the other team's pulse comes while this one is still sending
+            others.append(updater.remind_unfinished(reminded.installation))
+        return send(*args)
+    monkeypatch.setattr(updater, "_send_notice", slow)
+    assert updater.remind_unfinished(reminded.installation) is True
+    assert others == [False] and len(reminded.posted) == 1
+
+
+@pytest.mark.parametrize("answer", ["failed", "unconfigured"])
+def test_a_reminder_that_did_not_go_out_is_tried_again(reminded, answer):
+    reminded.now, reminded.answers = ENDED + DAY, answer
+    assert updater.remind_unfinished(reminded.installation) is False
+    assert (reminded.installation.data_root / "state/update-reminder.json").read_text() == ""
+    reminded.answers, reminded.now = "carrier_accepted", reminded.now + 300
+    assert updater.remind_unfinished(reminded.installation) is True and len(reminded.posted) == 1
+
+
+def test_a_clock_set_back_costs_one_reminder_and_never_silences_them(reminded):
+    reminded.pulses(ENDED + DAY)
+    reminded.now = ENDED - 30 * DAY
+    reminded.pulses(reminded.now + 2 * DAY)
+    assert len(reminded.posted) == 1 + 2  # at once, and then a day after that one
+
+
+@pytest.mark.parametrize("left", ["job", "service", "stopped"])
+def test_whatever_leaves_an_update_unfinished_is_reminded_of(reminded, left):
+    reminded.record, said = {
+        "job": (finished(unit("claudlobby-disk-monitor.timer", restore="pending")), "job disk-monitor of this computer"),
+        "service": (finished(unit(RECORDER, **FILES)), "The recorder (plane-daemon)"),
+        "stopped": ({**finished(), "phase": "git", "stage_error": {"stage": "git", "detail": "the merge refused"}},
+                    "the merge refused")}[left]
+    reminded.now += DAY
+    assert updater.remind_unfinished(reminded.installation) and said in reminded.posted[0][1]
+
+
+@pytest.mark.parametrize("quiet", ["at work", "never sent off", "finished", "no update"])
+def test_no_reminder_of_an_update_that_nobody_was_told_of(reminded, quiet):
+    reminded.now += 5 * DAY
+    if quiet == "at work":
+        reminded.record["job_dispatch"] = {"state": "pending", "attempt": 2}
+        del reminded.record["job_outcome"]
+    elif quiet == "never sent off":
+        reminded.record = {**finished(), "phase": "quiesce", "job_dispatch": None, "job_outcome": None}
+    else:
+        reminded.record = finished() if quiet == "finished" else None
+    assert updater.remind_unfinished(reminded.installation) is False and reminded.posted == []
+
+
+def test_a_run_that_was_killed_is_reminded_of_from_its_last_sign(reminded, monkeypatch):
+    del reminded.record["job_outcome"]
+    reminded.record["runner_progress"] = {"entered": {"at": ENDED - 60, "monotonic": 1}, "stage_started": {
+        "at": ENDED, "monotonic": 61}}
+    monkeypatch.setattr(updater, "job_now", lambda installation, record: {"stopped": updater._ended_silently(record)})
+    reminded.pulses(ENDED + DAY)
+    assert [at - ENDED for at, _ in reminded.posted] == [DAY]
+
+
+# One whole update, on a computer with two teams.
+
+LEAD, LAST = "com.claudlobby.web-app.lead.service", "com.claudlobby.web-app.reviewer.service"
+
+
+def test_a_bot_that_cannot_start_keeps_no_schedule_off_and_continue_tries_it_alone(tmp_path, monkeypatch):
+    """The first run is cut off before it came to the last bot, the second ends with web-app/lead down, whose token is
+    missing, and the third, once it is there, brings that one back."""
+    case = _in_use(tmp_path, monkeypatch)
+    _start(case, _second(case))
+    assert case.run_job()["health_errors"] == {}
+    running = {key: state for key, state in case.native.states.items() if state.endswith(" active")}
+    timers = {key for key in running if key.endswith(".timer")}
+    assert {f"com.claudlobby.{team}.{job}.timer" for team in ("web-app", "docs-site")
+            for job in ("keepalive", "fleet-pulse")} < timers
+    token, tried, restore, call = [], [], operation.restore_consumer, case.native.call
+
+    class Cut(BaseException):
+        pass
+
+    def cut(store, key, *args):
+        if key == LAST:
+            raise Cut()
+        tried.append(key)
+        return restore(store, key, *args)
+
+    def answers(function, *args, **options):
+        result = call(function, *args, **options)
+        if function == "svc_activation_bot_ready" and "/web-app/runtime/bots/lead" in " ".join(args) and not token:
+            result.stdout = "no-token"
+        return result
+    monkeypatch.setattr(case.native, "call", answers)
+    monkeypatch.setattr(operation, "restore_consumer", cut)
+    with pytest.raises(Cut):
+        case.update(case.add_target())
+    assert LEAD in tried and not [key for key in timers if case.native.states[key].endswith(" active")]
+
+    monkeypatch.setattr(operation, "restore_consumer", restore)
+    updater.apply_or_continue(case.installation)
+    done = case.run_job()
+    assert done["phase"] == "done" and set(done["health_errors"]) == {LEAD}
+    assert {key: case.native.states[key] for key in running} == running, "each timed job of both teams is back"
+    assert updater.unhealthy_words(done) == (
+        f"lead (team web-app) could not start: no Telegram bot token is set. {ALL_BACK} {RETRY}")
+    assert bots_not_put_back(done) == frozenset(), "its service is back, so it is watched as ever"
+
+    case.native.calls.clear()
+    token.append("there")
+    updater.apply_or_continue(case.installation)
+    done = case.run_job()
+    assert (done["phase"], done["health_errors"], updater.unhealthy_words(done)) == ("done", {}, "")
+    # It looked at that bot alone, whose own start still stood: nothing was started again.
+    assert not [args for function, args in case.native.calls
+                if function in ("svc_activation_resume", "svc_activation_start") and set(running) & set(args)]

@@ -87,6 +87,12 @@ When the last run ended early, `status` adds `stopped`. Its `message` says in wo
 
 A finished update can have left something down: a bot, a service or a timed job. Every report of it then opens with the same sentences, which name each one, its team, why, and what goes on with it: `ada (team acme) could not start: it did not report ready after its start.` `status` puts `stopped` with these sentences before `update`, `--progress` and `--watch` begin with them, and so do the updater's last line, the alert and the Plane event. A timed job that could not be put back is named as one that is off. The reason comes from a fixed set, made from how far the record shows the restore got. The error's own text stays in `status --full` and in `update.health_errors`, because it can hold a path or a value. The lead of a team with a bot that is not back is told so by the same sentence, and is told nothing more once the bot returns.
 
+What failed keeps nothing else down. The restore brings the recorder back first, then the owner service, the other services, the bots, and last the timed jobs. The timed jobs start once this pass has tried every service, whether each came back or not, so one bot that cannot start leaves every team its watchdog, checks and alerts. A pass that was cut off before it came to a service starts no timed job; the next `host update continue` does. On Linux a timer also waits for the service it starts.
+
+Meanwhile a bot whose service is not back, with its unit missing, masked or not loaded, is left alone by the watchdog and the fleet pulse: nothing they do could help it, and the pulse's advice to start it would be wrong. Both read the update record through one rule (`bots_not_put_back` in `installation.py`), and a record that cannot be read leaves out no bot. A bot whose service is back, though its start failed, is watched as ever, so the system or the watchdog may bring it up before anybody continues. The reports still name it then, until `host update continue` looks at it again: that starts nothing that already runs. `bot start` alone does not put a bot back in the watchdog's care; `host update continue` does.
+
+As long as an update is unfinished, the pulses remind of it once a day: the alert's own sentences, to the people whom the alert went to. The first reminder comes a day after the last run ended, so a `continue` that fails again counts from its own alert. The teams' pulses share one mark, `state/update-reminder.json`. It is written only when the reminder has gone out, and its lock lets one pulse send at a time. The reminders stop once nothing is left unfinished.
+
 While the job runs, `status`, `--progress` and `--watch` say what it runs now and since when (`running`), for example `git status` or the quiesce stage. `--full` prints the record alone, without these words.
 
 Compact `update.health_errors` carries the complete error map if its JSON fits in 1 KiB. If only the names fit, each failed unit maps to `null`. Larger sets appear as the failed unit count. Missing health evidence at DONE or a malformed health field appears as `"unknown"`. Previously published browser readers can display the complete names or refuse the count or unknown value. A new browser reader requests a bounded projection with aggregate progress, clocks, dispatch outcome and the failed unit names for the original request. It falls back to earlier read-only status commands only when the updater rejects the option as unsupported.
@@ -141,7 +147,7 @@ because some schedules have no work signal. `record_written_at` is separate from
 `last_progress_at`, `since_unit_s` and `stage_inactive_s`. Missing timings
 are null. `omitted` counts private health errors when available.
 
-After a healthy update, CLI progress can include `schedules.jobs`. For each
+After a healthy update, CLI progress can include `schedules.jobs`. A timed job leaves its result once the restore has ended and its own schedule is back, whatever else is still down, and a run before the last `continue` counts. For each
 supported job, `expected` counts enrolled fleets. `verified` counts complete
 results in the latest recorded checks since restore. For example,
 `keepalive 1/2` means one of two fleets has verified checks. Inspect the

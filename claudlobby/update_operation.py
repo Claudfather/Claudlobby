@@ -887,12 +887,12 @@ def _asked_to_stop(store, key, package):
     store.save(record)
 
 
-def _restore_one(store, key, adapter, current, progress):
+def _restore_one(store, key, adapter, current, progress, tried=frozenset()):
     try:
         # A bot this update left paused stays a health error until it runs
         # again or its stop is recorded, so every pass reads it again (#2699).
         if progress.get("restore") != "done" or progress["intent"].get("preserved_mask"):
-            restore_consumer(store, key, adapter, current)
+            restore_consumer(store, key, adapter, current, tried)
         now, proof = store.load()["consumers"][key], progress.get("checkpoint")
         # Of a bot left down this update resumed no session; one started since may have a new one.
         resumed = not now.get("stop_asked") or (
@@ -925,13 +925,15 @@ def restore_operation(store, adapter):
         row = record["consumers"][key]["intent"]
         return (4 if _schedule(row) else 3 if row["bot_binding"] else 0 if _recorder(row)
                 else 1 if _owner(row) else 2, key)
+    tried = set()  # by this pass, done or failed: what the schedules wait for
     for key in sorted(record["consumers"], key=order):
         progress = store.load()["consumers"][key]
         if progress.get("restore") == "done" and not progress.get("restore_error"):
             continue
         with undivided():
             _asked_to_stop(store, key, getattr(adapter, "package", None))
-            _restore_one(store, key, adapter, current, progress)
+            _restore_one(store, key, adapter, current, progress, tried)
+        tried.add(key)
     record = store.load()
     record["health_errors"] = {key: item["restore_error"] for key, item in record["consumers"].items()
                                if "restore_error" in item}

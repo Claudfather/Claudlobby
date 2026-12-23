@@ -1493,13 +1493,16 @@ def job_now(installation, record):
     return {"running": {"message": message + ".", "can_end": safe}}
 
 
-def _ended_silently(record):
-    """`stopped` for a run whose process ended without saving an outcome: it was killed, or the computer went down."""
+def _run_points(record):
+    """Every moment the record holds of its last run."""
     facts = record["runner_progress"]
     points = [facts[name] for name in ("entered", "stage_started", "advanced", "unit") if name in facts]
-    if facts.get("wait"):
-        points.append(facts["wait"]["started"])
-    ended = (f"at or after {_utc(max(point['at'] for point in points))}, without giving a reason: "
+    return points + [facts["wait"]["started"]] if facts.get("wait") else points
+
+
+def _ended_silently(record):
+    """`stopped` for a run whose process ended without saving an outcome: it was killed, or the computer went down."""
+    ended = (f"at or after {_utc(max(point['at'] for point in _run_points(record)))}, without giving a reason: "
              "its process ended before it could save one.")
     return {"message": unhealthy_words(record, also=f"The last run stopped too, {ended}")
                        or f"The update stopped during {record['phase']}, {ended}" + _bring_back(record),
@@ -3578,20 +3581,16 @@ def _is_timer(key, intent):
     return key.endswith(".timer") or intent.get("manager") == "Darwin" and bool(intent.get("scheduled"))
 
 
-def _waits_for_services(key, item):
-    """A schedule no pass has touched yet, because a service of the update is not back."""
-    return _is_timer(key, item.get("intent") or {}) and item.get("restore") is None
-
-
 def _down_unit(key, item):
     """One unit the restore could not bring back: (kind, team, what it does not do, the unit's word, why), its name."""
     intent = item.get("intent") or {}
     declaration, state = intent.get("declaration") or {}, item.get("restore")
     timer, team, bot = _is_timer(key, intent), declaration.get("fleet"), intent.get("bot_binding")
-    why = ("unknown" if not intent or state == "done" and not bot
+    back = item.get("service_back")  # None: not known
+    why = ("unknown" if not intent or not bot and (state == "done" or state == "pending" and back is None)
            else "paused" if intent.get("preserved_mask") else "session" if state == "done"
            else "token" if item.get("no_token") else "files" if state != "pending"
-           else "load" if not item.get("service_back") else "ready" if bot else "run")
+           else "load" if back is False else "ready" if bot else "run")
     unit = "timer" if timer else "service"
     if bot:
         does = ("paused" if why == "paused" else "back" if why == "session" else
@@ -3611,10 +3610,7 @@ def failed_words(record, *, team=None):
     timed jobs. With `team`, that team's bots alone."""
     consumers, groups, named = record.get("consumers") or {}, {}, set()
     for key in sorted(record.get("health_errors") or {}):
-        item = consumers.get(key) or {}
-        if _waits_for_services(key, item):
-            continue
-        group, name = _down_unit(key, item)
+        group, name = _down_unit(key, consumers.get(key) or {})
         # On Linux a timed job is a service and its timer: both can fail, and it is one job.
         if (group[:2], name) not in named and (team is None or group[:2] == ("bot", team)):
             named.add((group[:2], name))
@@ -3640,10 +3636,9 @@ def unhealthy_words(record, *, also="", command=_CONTINUE):
     """What every report of a finished update that left something down opens with, and "" when nothing is down."""
     if record is None or record["phase"] != "done" or not record.get("health_errors"):
         return ""
-    rows = [(key, (record.get("consumers") or {}).get(key) or {}) for key in record["health_errors"]]
-    rest = ("Until then the timed checks and alerts of every team are off, the watchdog too."
-            if any(_waits_for_services(*row) for row in rows) else "Everything else is back, with "
-            f"{'the other' if any(_down_unit(*row)[0][0] == 'job' for row in rows) else 'its'} checks and alerts.")
+    consumers = record.get("consumers") or {}
+    job = any(_down_unit(key, consumers.get(key) or {})[0][0] == "job" for key in record["health_errors"])
+    rest = f"Everything else is back, with {'the other' if job else 'its'} checks and alerts."
     return " ".join(filter(None, (*failed_words(record), rest, also, f"Put that right, then run: {command}")))
 
 
@@ -3957,6 +3952,58 @@ def _notify_unfinished(store, failure):
             store.save({**record, "schedule_pause_notice": notice})
         except Exception as exc:
             print(f"claudlobby update: schedule pause notice was not recorded: {type(exc).__name__}", file=sys.stderr)
+
+
+_REMIND_EVERY = 24 * 3600  # how often a person hears of it, and nothing else: no job starts or stops by it
+
+
+def _last_run_ended(installation, record):
+    """When the last run of this update ended, by its own outcome or, of a killed one, its last sign. None while a run
+    is at work, or when no run was ever sent off: nothing was told then, so there is nothing to remind of."""
+    if record.get("job_dispatch") is None:
+        return None
+    if outcome := record.get("job_outcome"):
+        return outcome["at"]
+    if "stopped" not in job_now(installation, record):
+        return None
+    return max(point["at"] for point in _run_points(record))
+
+
+def remind_unfinished(installation):
+    """Tell the people whom the update's own alert went to, once a day, that it is still unfinished (#2737).
+
+    Every team's pulse calls this, and they share one mark for the update. Its lock is held while the reminder is
+    sent, so that two pulses in one minute send one, and the mark is written only once the carrier has taken it.
+    True when a reminder went out.
+    """
+    store = UpdateStore(installation)
+    record = store.load()
+    if not _pending(record) or not _continues(record) or (ended := _last_run_ended(installation, record)) is None:
+        return False
+    descriptor = os.open(store.state / "update-reminder.json", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, "r+") as mark:
+        try:
+            fcntl.flock(mark, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False  # another team's pulse is sending it
+        run = [record["request_id"], ended]
+        try:
+            kept = json.load(mark)
+            told = kept["at"] if kept["run"] == run else ended  # a later run sent an alert of its own
+        except (KeyError, TypeError, ValueError):
+            told = ended
+        if type(told) is int and 0 <= _epoch() - told < _REMIND_EVERY:
+            return False
+
+        def compose(record):
+            text = _unfinished_text(store.root, record, None)
+            return text and text.replace("FLEET ALERT: ", "FLEET ALERT: Daily reminder of an unfinished update. ", 1)
+        if not _notify(store, "this update is still unfinished", compose):
+            return False
+        mark.seek(0)
+        mark.truncate()
+        json.dump({"run": run, "at": _epoch()}, mark)
+    return True
 
 
 def _record_outcome(store, *, returned, entered, proven, failure):
@@ -4695,12 +4742,13 @@ def _job_result(path, record, row, expected, now, job):
     header, *members, end, newline = lines.decode().split("\n")
     request, attempt, entry, fingerprint, source, at, monotonic = json.loads(header)
     facts = record["runner_progress"]
+    # A run between two entries counts: it was written only once its own schedule was back (#2737).
+    run, last = (attempt, entry), (facts["attempt"], facts["entry_seq"])
     if (end != "done" or newline or not members or request != record["request_id"]
-            or type(attempt) is not int or type(entry) is not int
-            or (attempt, entry) != (facts["attempt"], facts["entry_seq"])
+            or type(attempt) is not int or type(entry) is not int or run > last
             or fingerprint != record["candidate_config"]["fingerprint"] or source != row["source"]):
         return None
-    _elapsed(dict(at=at, monotonic=monotonic), now, facts["stage_started"])
+    _elapsed(dict(at=at, monotonic=monotonic), now, *([facts["stage_started"]] if run == last else []))
     if not at <= int(info.st_mtime) <= now["at"]:
         return None
     if len(members) != len(expected) or {name.removeprefix("+") for name in members} != expected:

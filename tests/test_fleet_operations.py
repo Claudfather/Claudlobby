@@ -162,10 +162,11 @@ def test_pulse_uses_selected_native_once_and_reports_tick_not_health(tmp_path, m
     (native / "fleet-pulse.sh").parent.mkdir()
     (native / "fleet-pulse.sh").touch()
     release = SimpleNamespace(native_path=native, cli_path=tmp_path / "bin/claudlobby",
-                              release_id="selected-release")
+                              release_id="selected-release",
+                              installation=Installation(tmp_path.parent / "managed", tmp_path))
     destination = SimpleNamespace(fleet=SimpleNamespace(name="example", manager="manager",
                                                         fleet_pulse=FleetPulseConfig(timeout_s=450)),
-                                  paths=SimpleNamespace(root=tmp_path, lib=native,
+                                  paths=SimpleNamespace(root=tmp_path, lib=native, runtime_bots=tmp_path / "bots",
                                                         package=SimpleNamespace(installation=Installation(tmp_path.parent/"managed",tmp_path), runtime_native=native)))
 
     @contextmanager
@@ -181,9 +182,11 @@ def test_pulse_uses_selected_native_once_and_reports_tick_not_health(tmp_path, m
 
     def run(command, env, **kwargs):
         called.append((command, env["CLAUDLOBBY_PRIVATE_PULSE_RUNTIME"], kwargs))
+        assert env["CLAUDLOBBY_UPDATE_HELD_BOTS"] == ""  # not the one below
         return "worker DOWN\n", "watchdog dark\n", 0
 
     monkeypatch.setattr(fleet_pulse, "_sweep", run)
+    monkeypatch.setenv("CLAUDLOBBY_UPDATE_HELD_BOTS", "worker")
     result = fleet_pulse.pulse_fleet(root=tmp_path, fleet="example")
     # fleet.yaml's cap and the summary path reach the sweep (#2059)
     assert called == [([str(native / "fleet-pulse.sh"), "example"], "1",
@@ -198,6 +201,30 @@ def test_pulse_uses_selected_native_once_and_reports_tick_not_health(tmp_path, m
     with pytest.raises(fleet_pulse.FleetPulseError, match="manager"):
         fleet_pulse.pulse_fleet(root=tmp_path, fleet="example")
     assert len(called) == 1
+
+
+@pytest.mark.parametrize("record, held", [("one bot down", "ada"), ("unreadable", ""), (None, "")])
+def test_the_sweep_leaves_out_its_own_bots_that_an_update_did_not_put_back(tmp_path, monkeypatch, capsys, record, held):
+    """#2737. The names go to the sweep each time, so nothing an older environment holds leaves a bot unwatched, and
+    neither an unreadable record nor a reminder that breaks costs the sweep."""
+    from claudlobby import git_update
+
+    def read(_installation):
+        if record == "unreadable":
+            raise git_update.UpdateError("current update record cannot be read")
+        return record and {"phase": "done", "consumers": {
+            name: {"intent": {"bot_binding": [str(tmp_path / team / name), name, "/tmp"]}, "restore": restore}
+            for team, name, restore in (("acme", "ada", "files"), ("acme", "bea", "done"), ("birch", "cleo", "files"))}}
+
+    def remind(_installation):
+        raise OSError("the disk is full")
+    monkeypatch.setattr(git_update, "read_update", read)
+    monkeypatch.setattr(git_update, "remind_unfinished", remind)
+    assert fleet_pulse._not_put_back(None, tmp_path / "acme") == held
+    fleet_pulse._remind(None)
+    said = capsys.readouterr().err
+    assert ("no bot is left out: UpdateError" in said) is (record == "unreadable")
+    assert "the reminder of an unfinished update was not looked at: OSError" in said
 
 
 def test_pulse_preserves_native_warning_and_summary(capfd, tmp_path):

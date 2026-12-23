@@ -5634,7 +5634,8 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
             if not timer:
                 jobs[name] = row
             consumers[key] = {"intent": dict(target=key, manager=manager, installed=[{}], scheduled=not timer,
-                declaration=dict(source=source, fleet="studio"), bot_binding=None, restore_native="enabled loaded active")}
+                declaration=dict(source=source, fleet="studio", service=service), bot_binding=None,
+                restore_native="enabled loaded active")}
             if added and name == "keepalive":
                 intent = consumers[key]["intent"]
                 del intent["restore_native"]
@@ -5671,13 +5672,23 @@ def test_progress_observes_only_complete_work_of_the_restored_publication(tmp_pa
         return path
 
     assert native._job_observation(installation, jobs["keepalive"], snapshot, dict(record, phase="restore")) is None
-    # Health repair stays in done while its schedules are still being restored.
-    repair = dict(record, health_errors={"schedule": "not restored"})
+    # Health repair stays in done. A job whose own schedule is not back leaves no result, and every other does (#2737).
+    schedule = "keepalive.timer" if manager == "Linux" else "gui/123/keepalive"
+    repair = deepcopy(dict(record, health_errors={schedule: "not restored"}))
+    repair["consumers"][schedule]["restore_error"] = "not restored"
     assert native._job_observation(installation, jobs["keepalive"], snapshot, repair) is None
+    os.close(native._job_observation(installation, jobs["fleet-pulse"], snapshot, repair))
+    native.recovery_file(root, jobs["fleet-pulse"]).unlink()
     assert all(item == dict(expected=1, verified=0, empty=0) for item in counts().values())
     observe("keepalive", b"lead\ndone\n")
     assert {job: item["verified"] for job, item in counts().items()} == {
         "keepalive": 1, "fleet-pulse": 0, "session-export": 0}
+    # A daily job that ran before `continue` need not run again: an earlier entry's result counts, a later one's not.
+    for (attempt, entry), verified in {(2, 2): 1, (1, 9): 1, (2, 4): 0, (3, 1): 0}.items():
+        facts = {**record["runner_progress"], "attempt": attempt, "entry_seq": entry}
+        observe("keepalive", b"lead\ndone\n", runner_progress=facts, health_errors={"other.service": "down"})
+        assert counts()["keepalive"]["verified"] == verified, (attempt, entry)
+    observe("keepalive", b"lead\ndone\n")
     # A failed lookup cannot establish that a stopped bot has no unit.
     (root / "units").touch()
     assert counts()["keepalive"]["verified"] == 0

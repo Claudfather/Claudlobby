@@ -370,7 +370,8 @@ class NoTelegramToken(UpdateError):
 def service_is_back(adapter, progress):
     """Does the service manager have this unit again, unmasked and loaded, though its restore failed (#2737)?
 
-    From then on the system starts a bot by itself, whatever became of the update's own start.
+    From then on the system starts a bot by itself, whatever became of the update's own start. None when the service
+    manager gives no answer: then nothing is claimed, and the watchdog leaves nobody alone.
     """
     row = progress["intent"]
     if progress.get("restore") != "pending":  # never asked of the service manager
@@ -380,7 +381,7 @@ def service_is_back(adapter, progress):
         observed = _native(adapter, row, "svc_inventory_state", row["destination"] if added else _file(row),
                            row["target"])
     except RuntimeEvidenceError:
-        return False
+        return None
     return observed.split()[1] == ("loaded" if added else row["restore_native"].split()[1])
 
 
@@ -794,7 +795,24 @@ def quiesce_consumer(store, key, adapter):
 STARTED_SINCE = "started again since"
 
 
-def restore_consumer(store, key, adapter, current_snapshot):
+def _assert_after_services(record, row, tried):
+    """A schedule starts once this pass has tried every service, whether each came back or not (#2737).
+
+    One bot that cannot start would otherwise keep every team's watchdog, checks and alerts off. A pass that was cut
+    off before a service was tried still starts none. On Linux a timer also waits for the service that it starts.
+    """
+    for key, other in record["consumers"].items():
+        if other.get("restore") == "done" or key.endswith(".timer") or (
+                other["intent"]["manager"] == "Darwin" and other["intent"]["scheduled"]):
+            continue
+        if key not in tried:
+            raise UpdateError("restore services before schedules")
+        if row["target"].endswith(".timer") and key == row["declaration"].get("service"):
+            raise UpdateError(f"the service this timer starts is not back: {key}")
+
+
+def restore_consumer(store, key, adapter, current_snapshot, tried=frozenset()):
+    """Put one unit back as the update found it. `tried`: the units this pass has come to before it."""
     record, progress, row = _row(store, key)
     asked, retry = progress.get("stop_asked"), progress.get("restore") in ("files", "pending")
     # Until the unit is back on Linux, a missing file means that this update parked it.
@@ -819,7 +837,7 @@ def restore_consumer(store, key, adapter, current_snapshot):
     if asked:  # restored as a bot that was stopped before (update_operation.py)
         row = {**row, "disposition": "stopped"}
     if row.get("kind") == "added":
-        return _restore_added(store, record, progress, row, adapter, current_snapshot)
+        return _restore_added(store, record, progress, row, adapter, current_snapshot, tried)
     if row.get("preserved_mask"):
         if progress.get("restore") != "done":
             _preserved_mask_quiet(row, adapter)
@@ -841,11 +859,7 @@ def restore_consumer(store, key, adapter, current_snapshot):
         store.save(record)
         return progress
     if key.endswith(".timer") or row["manager"] == "Darwin" and row["scheduled"]:
-        for other_key, other in record["consumers"].items():
-            intent = other["intent"]
-            if not (other_key.endswith(".timer") or intent["manager"] == "Darwin" and intent["scheduled"]):
-                if other.get("restore") != "done":
-                    raise UpdateError("restore services before schedules")
+        _assert_after_services(record, row, tried)
     declarations = current_git_declarations(current_snapshot, row["manager"])
     declaration = next((item for item in declarations if str(item.source) == row["declaration"]["source"]), None)
     if (declaration is None or str(declaration.working_directory) != row["declaration"]["working_directory"]
@@ -1207,7 +1221,7 @@ def _freeze_added(snapshot, adapter, directory, declaration, item, content, pair
     return row
 
 
-def _restore_added(store, record, progress, row, adapter, snapshot):
+def _restore_added(store, record, progress, row, adapter, snapshot, tried=frozenset()):
     source, installed = Path(row["declaration"]["source"]), Path(row["destination"])
     candidates = current_git_declarations(snapshot, row["manager"])
     declaration = next((item for item in candidates if item.source == source), None)
@@ -1224,9 +1238,7 @@ def _restore_added(store, record, progress, row, adapter, snapshot):
         store.save(record)
         return progress
     if row["target"].endswith(".timer") or row["manager"] == "Darwin" and row["scheduled"]:
-        if any(other.get("restore") != "done" for key, other in record["consumers"].items()
-               if key != row["target"] and not (key.endswith(".timer") or other["intent"]["manager"] == "Darwin" and other["intent"]["scheduled"])):
-            raise UpdateError("restore services before new schedules")
+        _assert_after_services(record, row, tried)
     if progress.get("restore") is None:
         observe_added_absence(row, adapter)
         progress["restore"] = "files"
