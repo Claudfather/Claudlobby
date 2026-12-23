@@ -155,6 +155,24 @@ def test_a_run_cut_to_one_key_ends_a_problem_only_for_all_its_bots(run):
     assert run.events() == ["key_problem_opened", "key_problem_recovered"]
 
 
+def test_a_whole_run_that_began_before_a_key_was_tested_alone_takes_the_newer_answer(run):
+    """It read the old value of a key that was replaced while it asked: what it says of that one is over."""
+    def longer(*rows):
+        return FleetCheck(tuple(rows), None, len(rows), 600)
+
+    run(check(row(result="rejected"), row(bot="writer", result="rejected")), at())
+    run(check(row(), row(bot="writer"), whole=False), at(hours=1))
+    run(longer(row(result="rejected"), row(bot="writer", result="rejected"),
+               row(bot="tester", key="RAILWAY_TOKEN", service="railway", result="rejected")), at(hours=1.1))
+    assert run.events() == ["key_problem_opened", "key_problem_recovered", "key_problem_opened"]
+    assert "RAILWAY_TOKEN" in run.sent[-1][1]  # the rest of that run counts as before
+    found = {(r.bot, r.key): r.result for r in kp.last_run(run.root, FLEET).results}
+    assert found["worker", "LINEAR_API_KEY"] == found["writer", "LINEAR_API_KEY"] == "works"
+    # One that began after it is the newer one.
+    run(longer(row(result="rejected"), row(bot="writer")), at(hours=2))
+    assert run.events()[-1] == "key_problem_opened" and "LINEAR_API_KEY" in run.sent[-1][1]
+
+
 def test_a_key_saved_where_none_was_ends_the_problem_that_it_was_missing(run):
     """Missing at every level is a problem of its own (``KEY@``), which the saved key ends."""
     run(check(row(level="", result="missing"), row(bot="writer", level="", result="missing")), at())
@@ -385,6 +403,9 @@ class TestThePlaneCannotBeUsed:
         assert "LINEAR_API_KEY (fleet): HTTP 401" in text and "disk I/O error" in text
         assert result.notices == () and result.record_unusable
         assert run.delivered == []
+        # One that asked about one key alone cannot say which keys fail: its caller tells the person who asked.
+        result = run(check(row(result="rejected"), whole=False), at(hours=1), read=unreadable)
+        assert result.record_unusable and len(run.sent) == 1
 
     def test_a_record_that_cannot_be_written_says_so_and_opens_nothing(self, run):
         def refuses(root, raws, require_commit=False):

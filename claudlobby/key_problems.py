@@ -28,12 +28,15 @@ answers in the Plane and turns them into problems:
   run would send it again.
 - **A run cut to one key** (``FleetCheck.whole`` is False, as when one is
   saved) opens and ends problems only for the bots and keys it has answers
-  for. Every other problem stays as it is, for the next whole run.
+  for. Every other problem stays as it is, for the next whole run. A whole run
+  that began before it read that key as it was then, so it takes the newer
+  answer.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from contextlib import suppress
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
@@ -397,34 +400,26 @@ class LastRun:
     results: tuple[KeyResult, ...]
 
 
-#: The newest whole run's samples for the fleet's bots, through the samples'
-#: subject index (every sample of one run carries the run's time), then those
-#: of the runs cut to one key since, which take the place of its answers. A
-#: value that is no JSON is left to ``last_run``, which skips it.
-_LAST_RUN_SQL = (
+#: The samples of a fleet's bots, through the samples' subject index. A value
+#: that is no JSON is left to ``_answers``, which skips it.
+_SAMPLES_OF = (
     "WITH s AS (SELECT m.ingest_seq, m.occurred_at, m.value, i.alias,"
     " CASE WHEN json_valid(m.value) THEN json_extract(m.value, '$.partial') END AS partial FROM identity_registry i"
     " JOIN metric_samples m ON m.subject_uid = i.uid AND m.metric = 'env.key_state'"
-    " WHERE i.kind = 'bot_instance' AND i.parent_uid = ? AND m.fleet_uid = ?),"
-    " run AS (SELECT ingest_seq, occurred_at FROM s"
+    " WHERE i.kind = 'bot_instance' AND i.parent_uid = ? AND m.fleet_uid = ?)")
+#: The newest whole run's (every sample of one run carries the run's time),
+#: then those of the runs cut to one key since, which take the place of its
+#: answers.
+_LAST_RUN_SQL = _SAMPLES_OF + (
+    ", run AS (SELECT ingest_seq, occurred_at FROM s"
     " WHERE partial IS NULL ORDER BY ingest_seq DESC LIMIT 1)"
     " SELECT s.alias, s.occurred_at, s.value FROM s, run WHERE s.occurred_at = run.occurred_at"
     " OR (s.ingest_seq > run.ingest_seq AND s.partial IS NOT NULL)"
     " ORDER BY s.ingest_seq")
 
 
-def last_run(root, fleet: str) -> LastRun | None:
-    """What the newest key check recorded for ``fleet``, by hand or hourly: one
-    ``KeyResult`` per bot and key, or None when no check has recorded one. A key
-    tested alone since, as when it is saved, has that newer answer. Raises
-    ``RecordUnusable`` when the Plane cannot answer, or none of the newest
-    run's samples can be read, never reading either as no run or an empty one.
-    ``host doctor`` reads it, so it shows the job's own answers."""
-    def read(conn):
-        uid = _fleet_uid(conn, fleet)
-        return conn.execute(_LAST_RUN_SQL, (uid, uid)).fetchall() if uid else []
-
-    rows = _read_plane(root, read)
+def _answers(fleet: str, rows) -> dict[tuple[str, str], KeyResult]:
+    """The newest answer per bot and key in ``rows`` of (alias, time, value)."""
     results: dict[tuple[str, str], KeyResult] = {}
     prefix = f"bot:{fleet}/"
     for alias, _at, value in rows:
@@ -442,6 +437,33 @@ def last_run(root, fleet: str) -> LastRun | None:
             bot, key, str(data.get("service") or ""), level, result,
             str(data.get("detail") or ""), at_fault if isinstance(at_fault, str) else None,
             checked, part_of if isinstance(part_of, str) else None)
+    return results
+
+
+def _with_newer(root, fleet: str, check: FleetCheck, now: datetime) -> FleetCheck:
+    """``check`` with the answer of any key tested alone since it began, as when one is saved meanwhile."""
+    def read(conn):
+        uid, began = _fleet_uid(conn, fleet), (now - timedelta(seconds=check.seconds)).isoformat()
+        return conn.execute(_SAMPLES_OF + " SELECT alias, occurred_at, value FROM s WHERE partial IS NOT NULL"
+                            " AND julianday(occurred_at) > julianday(?) ORDER BY ingest_seq", (uid, uid, began)).fetchall()
+
+    newer = _answers(fleet, _read_plane(root, read))
+    return replace(check, results=tuple(newer.get((row.bot, row.key), row) for row in check.results))
+
+
+def last_run(root, fleet: str) -> LastRun | None:
+    """What the newest key check recorded for ``fleet``, by hand or hourly: one
+    ``KeyResult`` per bot and key, or None when no check has recorded one. A key
+    tested alone since, as when it is saved, has that newer answer. Raises
+    ``RecordUnusable`` when the Plane cannot answer, or none of the newest
+    run's samples can be read, never reading either as no run or an empty one.
+    ``host doctor`` reads it, so it shows the job's own answers."""
+    def read(conn):
+        uid = _fleet_uid(conn, fleet)
+        return conn.execute(_LAST_RUN_SQL, (uid, uid)).fetchall() if uid else []
+
+    rows = _read_plane(root, read)
+    results = _answers(fleet, rows)
     if not rows:
         return None
     if not results:
@@ -507,6 +529,9 @@ def report(context, check: FleetCheck, *, now: datetime | None = None,
         from .plane.emit_api import emit_batch as emit
     notify = notify or _notify
     deliver = deliver or _deliver
+    if check.whole:
+        with suppress(RecordUnusable):  # told below
+            check = _with_newer(root, fleet, check, now)
     groups = group_results(check.results)
     unrecorded = None
     try:
