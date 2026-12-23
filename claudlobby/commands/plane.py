@@ -31,7 +31,7 @@ RC_SPOOLED = 6
 
 def _guarded(label: str, fn) -> int:
     """THE exception-to-exit mapping (one copy). DowngradeError is caught for
-    every door. Ordinary readers/writers require explicit migration first;
+    every door. Ordinary readers/writers require the current schema;
     they never create or advance the schema while answering a diagnostic."""
     try:
         return fn()
@@ -413,7 +413,8 @@ def cmd_plane_doctor(args) -> int:
         try:
             failing = run()
         except PendingMigrationError:
-            refuse("migration_required", "plane doctor: explicit Plane migration is required")
+            refuse("migration_required", ("plane doctor: Plane storage is missing or older than this release; "
+                                          "no command migrates an existing database"))
         except DowngradeError:
             refuse("downgrade", "plane doctor: Plane storage is newer than this release")
         except sqlite3.Error:

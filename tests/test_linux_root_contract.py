@@ -901,7 +901,9 @@ UNRESOLVED = {
     # openssl, found on a fixed search path, and gh, as check_fleet is handed it
     "claudlobby/key_checks.py": 2,
     "claudlobby/mcp_packages.py": 1,
-    "claudlobby/plane/owner_ingress.py": 1, "claudlobby/plane/provider_signin.py": 1,
+    "claudlobby/plane/owner_ingress.py": 1,
+    # Claude's own staged program: the sign-in, and the one question that tries the new one
+    "claudlobby/plane/provider_signin.py": 2,
     "claudlobby/plane/sampler.py": 1, "claudlobby/repo_pull_operations.py": 1,
     "claudlobby/setup_observations.py": 1,
     "claudlobby/validator.py": 1,  # a declared tool's name, looked up on this computer and never run

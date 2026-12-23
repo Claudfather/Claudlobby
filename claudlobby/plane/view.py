@@ -71,6 +71,7 @@ else:
     _IMPORT_ERROR = None
 
 from ..stop_record import deliberate_stop
+from ..turn_marks import turn_marks
 from ..source_state import (
     SOURCE_ABSENT,
     SOURCE_OK,
@@ -1635,8 +1636,9 @@ def _live_panes(sampler) -> tuple[list, bool]:
 
 def _bot_records(root: Path, live: list, bot_dirs: dict | None = None) -> dict:
     """What each bot's own folder says beyond its heartbeat, by alias, as
-    `derive_presence` takes it: a Claude sign-in that was refused, and for a pane the
-    live poll found dead the stop door's record, which tells stopped from crashed."""
+    `derive_presence` takes it: a Claude sign-in that was refused, its turn marks,
+    and for a pane the live poll found dead the stop door's record, which tells stopped
+    from crashed."""
     if bot_dirs is None:
         bot_dirs = {(fleet, bot): path for fleet, bot, path in discover_bot_dirs(root)}
     out = {f"bot:{fleet}/{bot}": record for (fleet, bot), path in bot_dirs.items()
@@ -1652,7 +1654,8 @@ def _bot_records(root: Path, live: list, bot_dirs: dict | None = None) -> dict:
             stop = deliberate_stop(bot_dir, label)
             if stop is not None:
                 found[f"bot:{pane['fleet']}/{pane['bot']}"] = stop
-    return {"stops": found, "signed_out": out}
+    marks = {f"bot:{fleet}/{bot}": turn_marks(path) for (fleet, bot), path in bot_dirs.items()}
+    return {"stops": found, "signed_out": out, "marks": marks}
 
 
 def _heartbeat_rows(conn: sqlite3.Connection) -> list[dict]:
@@ -2284,6 +2287,9 @@ def create_app(
             # twin-named bots (gauntlet round 2, probed).
             snap = {**snap, "panes": [p for p in snap["panes"]
                                       if p["focused"]]}
+        # `no_turn` is for `step` in the presence read, which weighs it with the bot's marks
+        snap = {**snap, "panes": [{key: value for key, value in p.items() if key != "no_turn"}
+                                  for p in snap["panes"]]}
         return JSONResponse({
             "state": SOURCE_OK,
             "provenance": {"source": "tmux capture-pane", "pid": os.getpid(),

@@ -8,7 +8,8 @@ from claudlobby.plane.ids import ensure_host_uid
 from claudlobby.plane.owner_access import AccessDenied, OwnerAccess, PrincipalRef
 from claudlobby.plane.owner_browser import create_owner_browser_app
 from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
-from tests.connected_session import raw_http
+from tests.connected_session import answered_unread, raw_http
+from tests.deadline_clock import bounded, move_clock, status
 from tests.package_fixtures import source_package
 
 
@@ -156,6 +157,14 @@ def test_pairing_requires_verified_native_human_principal(fresh, identity):
     assert retained(access)["challenges"] == 0
 
 
+def test_pairing_refuses_a_stranger_before_reading_what_they_send(fresh):
+    _, access, selected, _ = fresh
+    app = app_for(fresh)
+    selected[0] = AccessDenied("synthetic_refusal")
+    assert answered_unread(app, PATH, RAW) == 403
+    assert retained(access)["challenges"] == 0
+
+
 def test_pairing_refuses_active_owner_at_mount_and_after_mount(fresh):
     _, access, _, _ = fresh
     app = app_for(fresh)
@@ -212,6 +221,7 @@ def test_pairing_rechecks_source_and_principal_before_disclosing_challenge(fresh
 
 def test_pairing_timeout_retains_and_drains_started_challenge_without_grant(fresh, monkeypatch):
     import threading
+    from claudlobby.plane import owner_pairing_http as module
     _, access, _, _ = fresh
     app = app_for(fresh)
     handler = app.pairing_bootstrap
@@ -221,24 +231,34 @@ def test_pairing_timeout_retains_and_drains_started_challenge_without_grant(fres
     def held(principal):
         challenge = original(principal)
         entered.set()
-        assert release.wait(5)
+        assert release.wait(30)
         return challenge
 
     monkeypatch.setattr(handler.access, "begin_pairing", held)
-    monkeypatch.setattr(handler, "response_seconds", lambda scope: 0.05)
 
     async def scenario():
+        advance, paused = move_clock(monkeypatch, module)
         request = asyncio.create_task(raw_http(app, PATH, headers=RAW))
+
+        def state():
+            return (f"request={status(request)}, entered={entered.is_set()}, "
+                    f"workers={len(handler._workers)}, operations={len(handler._operations)}")
+
         try:
-            assert await asyncio.to_thread(entered.wait, 2)
-            messages = await asyncio.wait_for(request, 2)
+            assert await asyncio.to_thread(entered.wait, 10), "waited 10 s for the pairing to begin: " + state()
+            # The deadline starts before the caller is checked, so a 50 ms one could
+            # pass before the pairing began. It passes here, while the pairing is held.
+            advance(module.RESPONSE_SECONDS)
+            with paused():
+                messages = await bounded(request, "the response (loop clock held)", state)
             assert next(x for x in messages if x["type"] == "http.response.start")["status"] == 503
             stopping = asyncio.create_task(handler.shutdown())
             await asyncio.sleep(0.02)
-            assert not stopping.done()
+            assert not stopping.done(), state()
             release.set()
-            await asyncio.wait_for(stopping, 2)
-            assert not handler._workers
+            with paused():
+                await bounded(stopping, "shutdown (loop clock held)", state)
+            assert not handler._workers, state()
         finally:
             release.set()
             await asyncio.gather(request, return_exceptions=True)

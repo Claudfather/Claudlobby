@@ -11,7 +11,7 @@ import pytest
 from claudlobby.__main__ import main
 from claudlobby.commands import host_owner
 from claudlobby.plane.ids import ensure_host_uid
-from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess, PrincipalRef
+from claudlobby.plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess, PrincipalRef, _digest
 from claudlobby.plane.workspace_assertion import WorkspaceAttestation
 from tests.connected_session import ISSUER, ORIGIN, OWNER
 from tests.test_host_owner import terminal
@@ -201,14 +201,21 @@ def test_staged_preview_race_and_transaction_failure_roll_back(local):
     assert workspace.inspect(p.nonce) == p
 
 
-def test_bounded_challenges_and_expiry_clean_up(local):
-    _, workspace, _, clock = local
-    for _ in range(32):
-        workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
-    with pytest.raises(AccessDenied, match="too_many_workspace_requests"):
-        workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
+def test_a_new_ask_replaces_the_oldest_one_and_expired_ones_go(local):
+    access, workspace, _, clock = local
+    awaiting_yes = proposed(local)
+    asks = []
+    for _ in range(33):
+        clock[0] += 1
+        asks.append(workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN).nonce)
+    def kept():
+        with sqlite3.connect(access.path) as conn:
+            return {row[0] for row in conn.execute("SELECT digest FROM workspace_challenges")}
+    assert kept() == {_digest(nonce) for nonce in (awaiting_yes.nonce, *asks[2:])}
+    assert workspace.inspect(awaiting_yes.nonce) == awaiting_yes
     clock[0] += 300
-    workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
+    last = workspace.begin(OWNER, issuer=ISSUER, operational_origin=ORIGIN)
+    assert kept() == {_digest(last.nonce)}
 
 
 def test_partial_schema_never_repaired_and_the_pairing_unchanged(local):

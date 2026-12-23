@@ -166,8 +166,9 @@ class OwnerWorkspace:
             now = self.access._now()
             conn.execute("DELETE FROM workspace_challenges WHERE expires_at<=? OR created_at>? OR owner_revision<>?",
                          (now, now, owner.revision))
-            if conn.execute("SELECT count(*) FROM workspace_challenges").fetchone()[0] >= MAX_PENDING:
-                raise AccessDenied("too_many_workspace_requests")
+            # A new ask replaces the oldest one still waiting; one that waits for the local yes goes last.
+            conn.execute("DELETE FROM workspace_challenges WHERE digest IN (SELECT digest FROM workspace_challenges "
+                         "ORDER BY proposal IS NULL,created_at DESC,rowid DESC LIMIT -1 OFFSET ?)", (MAX_PENDING - 1,))
             nonce = secrets.token_urlsafe(32)
             conn.execute("INSERT INTO workspace_challenges VALUES(?,?,?,?,?,?,?,?,?,NULL)",
                          (_digest(nonce), owner.revision, principal.namespace, principal.subject,

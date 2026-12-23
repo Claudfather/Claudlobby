@@ -181,7 +181,8 @@ the CLI, needs owner recovery.
 carrier. Status replies carry `"retryable": true` only when the attempt ended
 `needs_attention` with reason `timeout`, or `cancelled` with reason
 `effect_uncertain` (an explicit cancel, or the drain of a lost or idle
-conversation), its record says no code reached the CLI
+conversation) or `service_stopped` (the process running a link sign-in was told
+to stop, as when its tab closes), its record says no code reached the CLI
 (the host commits that before it types a code; a row from before that column
 existed never qualifies), fewer than ten attempts exist for the approval, and no
 worker of it is alive in the answering process. A worker writes its terminal row
@@ -302,7 +303,8 @@ in this order and each only if an earlier run has not: `prepare_directories`,
 `initialize_owner`, `pair_owner`, `initialize_link_storage` (one card for both
 storages a workspace link needs) and `bind_workspace`. Then it drains its own
 listener and asks `start_workspace`, which dispatches the start with no team.
-It never asks a Claude card or a team card. Its state frames are the existing
+With no intent it never asks a Claude, team, answer or project card, and the
+link, team, answer and project intents are refused `not_here` over SSH. Its state frames are the existing
 `pairing_ready` and `workspace_ready`, then one `type: "result"` frame:
 
 | Result | Fields beyond the common four | Meaning |
@@ -343,10 +345,10 @@ today: the receipt's shape, the binding, the system Python and the installed
 source exactly at the requested revision. `setup`, `status` and `api` keep
 their request keys and their own admission; one more key refuses them.
 
-**Intent-first.** A team or answer run may be the first guide a page sends to
-a started computer, with no status read and no plain computer run before it.
+**Intent-first.** A team, answer or project run may be the first guide a page
+sends to a started computer, with no status read and no plain computer run before it.
 Its admission line and `start` frame carry `binding_sha256: null` and
-`update_record: null`, together with `start_team` or `answer`; a null binding
+`update_record: null`, together with `start_team`, `answer` or `project`; a null binding
 with the link intent, with no intent, with a named record or in any other mode
 is `invalid_request`. `expected_uid` and `source_revision` stay required: the
 page takes the account id from its read-only check and the revision from its
@@ -473,7 +475,7 @@ client reads: `request_id`, `kind` (`update`, `start`, `first_team` or
 
 | Field | Values | Read from the record |
 |---|---|---|
-| `stage` | an updater stage (`authorize`, `retire-render`, `render`, `prepare`, `conversion-check`, `quiesce`, `quiet`, `publish`, `restore`), `other`, or `null` | `stage_error.stage`; `null` when there is no stage error |
+| `stage` | an updater stage (`authorize`, `retire-render`, `render`, `connectors`, `prepare`, `conversion-check`, `quiesce`, `quiet`, `publish`, `restore`), `other`, or `null` | `stage_error.stage`; `null` when there is no stage error |
 | `units` | `{"done": n, "total": n}` or `null` | `consumers`: during `quiesce` the units whose `stop` is done, during `restore` those whose `restore` is done; a unit with a `restore_error` is not done. `null` in any other phase or with no units |
 | `runner` | `none`, `pending`, `entered` or `finished` | `job_dispatch.state` |
 | `pending_seconds`, `entered_seconds` | whole seconds, or `null` | the computer's clock less `job_clock.pending_at` / `job_clock.entered_at` |
@@ -502,6 +504,10 @@ included, `refused` when it was refused before entering). A process refused
 before it has shown it is the job, and a record with no dispatch, get no
 outcome; so `outcome` is `null` whenever there is no dispatch. The notice that
 the update did not finish is sent even when that save fails.
+The same write keeps why the run ended early, as `stage_error`, when no stage
+has: its `stage` is then the phase the job was in, so `git`, `environment`,
+`migrate` and `commit` read here as `other`. SIGTERM ends a run that way too,
+and only a hard stop leaves it with no outcome.
 
 The receipt is checked against its own
 revision, never against one a client sent; the installed revision is whatever
@@ -554,7 +560,7 @@ phase that writes additions must use that key, or an undispatched addition
 would read as an ordinary update and could be continued or applied. Its value
 is `{"manifests": {<absolute fleet.yaml path>: <sha256 of the approved bytes>}}`;
 the script reads only whether the key is present. An addition that stopped
-before it was finalized is never dispatched: until the next `update` (or team
+before its preparation finished is never dispatched: until the next `update` (or team
 start) clears it, `update-continue` refuses it like any undispatched team
 preparation.
 "Dispatched" means the record has `job_dispatch`.

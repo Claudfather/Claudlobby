@@ -70,6 +70,8 @@ claudlobby --json bot restart WORKER
 claudlobby --json bot restart WORKER --fresh
 claudlobby --json bot stop WORKER
 claudlobby --json bot stop WORKER --reason "parked until the review lands"
+claudlobby --json bot stop WORKER --now
+claudlobby --json bot stop WORKER --now --reason "parked until the review lands"
 ```
 
 `start` is idempotent when the selected bot's session is already ready; use
@@ -77,6 +79,10 @@ claudlobby --json bot stop WORKER --reason "parked until the review lands"
 same conversation and ends with a fresh bridge/session readiness check.
 `stop` de-enrolls supervision and stops the session, so keepalive cannot revive
 it; a later `start` is explicit re-enrollment.
+
+`--now` says that the bot must stop at once, even in the middle of a step. A
+plain `stop` does the same today. Type `--now` after the bot's name, as above:
+the manager's permissions do not cover it in front of the name.
 
 `stop` also records the stop, with an optional `--reason`, so fleet-pulse raises
 no alert for the bot and shows it as stopped; `start` removes that record.
@@ -116,7 +122,9 @@ state as they are. To take a bot out of service, use `bot stop` with a
 
 The manager can operate its workers serially with one standalone call:
 `claudlobby --json fleet start --workers`,
-`claudlobby --json fleet stop --workers`, or
+`claudlobby --json fleet stop --workers` (or
+`claudlobby --json fleet stop --workers --now`, with `--now` last; a plain stop
+does the same today), or
 `claudlobby --json fleet restart --workers`. A generated manager must keep
 `--workers` so the sweep cannot stop its own caller midway; whole-fleet sweeps
 belong to an operator outside the fleet. A partial sweep reports completed bots

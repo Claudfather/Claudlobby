@@ -3,7 +3,7 @@
 # downloaded: the pinned copies `host cache warm` installs under state/mcp/, and
 # the npx (~/.npm/_npx) or uvx (uv cache + installed uv tools) cache for each
 # server that starts through one of those instead. The filename says npx only; it
-# is referenced by reload-fleet, reconcile-fleet, doctor.py, test modules and a
+# is referenced by reconcile-fleet, doctor.py, test modules and a
 # composed skill, so the rename is deliberately deferred (#1577).
 #
 # These downloads are load-bearing infrastructure. Without them MCP server
@@ -66,8 +66,7 @@ fi
 # `<runtime><TAB><spec><TAB><bare name>` for a package that starts through the
 # npx or uvx cache.
 # Unreachable is NOT empty: discarding this failure would read as nothing
-# missing. Exit 2 says so (source_state.py rule); reload-fleet warms on any
-# nonzero, which is the safe direction.
+# missing. Exit 2 says so (source_state.py rule).
 if ! ROWS=$(python3 "$LIB_DIR/connector-launch.py" --cache-check ${COMPOSED[@]+"${COMPOSED[@]}"} 2>&1); then
     echo "check-npx-cache: cannot ask $LIB_DIR/connector-launch.py what the MCP servers start from" >&2
     printf '%s\n' "$ROWS" >&2

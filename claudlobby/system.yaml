@@ -243,7 +243,7 @@ host:
       enroll: false
       unit: service
       script: "$CLAUDLOBBY_CLI"
-      origin: null
+      origin: null            # null: this computer's own name on Tailscale
       tailscale: null
       tailscale_socket: null
       socket: null
@@ -508,6 +508,17 @@ defaults:
     reload-fleet:
       script: "$CLAUDLOBBY_NATIVE_DIR/reload-fleet.sh"
       schedule: "*-*-* 03:30:00"
+      slot: true
+      type: oneshot
+    # Download what the fleet's connectors start from and this computer lacks:
+    # the pinned copies, and npx's and uvx's caches for a server with none
+    # (#3399). A managed update installs its copies itself, so this catches
+    # what an update could not get. It holds no lock of the reload's or the
+    # installation's, so a download that never ends stops only this job;
+    # fleet-pulse reports one a day later.
+    connector-copies:
+      script: "$CLAUDLOBBY_CLI --root $CLAUDLOBBY_ROOT _connector-copies-tick"
+      schedule: "*-*-* 03:45:00"
       slot: true
       type: oneshot
     # Composed-but-dormant: bouncing workers onto the staged binary is
