@@ -198,12 +198,17 @@ def _end(process, until=None):
 def _run_local(command, *, env, text=False, whole=False):
     """Run one local command to its end, with no time limit (#3529).
 
+    It wakes every second. Linux can hand a SIGTERM to another thread of this process, such as the one that looks for
+    long commands. Python then runs the handler in this thread, but only once it wakes.
     When the run is ended, its command is ended first, by SIGTERM, which lets Git remove its lock files. A `whole`
     command is only waited for: no later run can repair it half done.
     """
     with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=text) as process:
         try:
-            output, errors = process.communicate()
+            while True:
+                with suppress(subprocess.TimeoutExpired):
+                    output, errors = process.communicate(timeout=1)
+                    break
         except BaseException:
             if whole:
                 process.communicate()
@@ -240,7 +245,8 @@ _INDEX_COPY = "index.claudlobby-"
 _GIT_WHOLE = {"merge", "worktree"}
 
 
-def _git_tool(installation, *, deadline=None, index=None):
+def _git_command(installation):
+    """How Git is started for this installation's checkout: the command's first words, and its environment."""
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     policy = _installation_policy()
     try:
@@ -251,7 +257,12 @@ def _git_tool(installation, *, deadline=None, index=None):
     if profile is not None:
         env = policy._managed_environment(profile)
         command = [str(profile.git), *policy._managed_git_flags()]
-    command.extend(["-C", str(installation.source)])
+    return [*command, "-C", str(installation.source)], env
+
+
+def _git_tool(installation, *, deadline=None, index=None):
+    policy = _installation_policy()
+    command, env = _git_command(installation)
     if index is not None:
         env = {**env, "GIT_INDEX_FILE": str(index)}
 
@@ -279,9 +290,16 @@ def _git(installation, *args, check=True, index=None):
 
 
 def _head(installation):
-    try:
+    _, env = _git_command(installation)
+
+    def run(command):
         # No time limit: these read local files, and a slow computer is not a broken checkout (#3529).
-        return installation.preflight(limit=None)
+        result = _run_local(command, env=env, text=True)
+        result.check_returncode()  # its error keeps what Git wrote
+        return result
+
+    try:
+        return installation.preflight(_run_git=run)
     except ValueError as exc:
         raise UpdateError(str(exc)) from exc
 

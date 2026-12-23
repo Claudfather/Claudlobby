@@ -2478,8 +2478,11 @@ def test_the_updaters_local_commands_run_to_their_end(update, monkeypatch):
     seen = _limits(monkeypatch)
     updater._head(installation)
     updater._git(installation, "rev-parse", "HEAD")
-    updater.run_dependency_command([sys.executable, "-c", ""])
-    assert len(seen) == 6 and not any(limit for _, limit in seen)
+    assert updater.run_dependency_command(
+        [sys.executable, "-c", "import time; print(1, flush=True); time.sleep(2.5); print(2)"]) == b"1\n2\n"
+    # Each wait of a second is one more look, never a limit: the last command outlived two.
+    assert len(seen) >= 8 and {limit for _, limit in seen} == {1}
+    assert len({id(command) for command, _ in seen}) == 6
     assert all(tuple(command[1:len(_GIT_FLAGS) + 1]) == _GIT_FLAGS for command, _ in seen[:5])
     assert "core.fsmonitor=false" in _GIT_FLAGS and tuple(_managed_git_flags()[:len(_GIT_FLAGS)]) == _GIT_FLAGS
 
@@ -2779,6 +2782,45 @@ def test_a_leftover_index_lock_is_told_before_any_bot_stops(update, monkeypatch,
     assert "If `pgrep -x git` prints nothing, no Git is at work: remove the file, then run claudlobby host update continue" in message
     assert ("The team is stopped" in message) is down
     assert _index_files(installation) == ["index", "index.lock"]
+
+
+@pytest.mark.parametrize("of", ["any-command", "the-look-at-the-checkout"])
+def test_a_signal_that_another_thread_takes_still_ends_the_held_command(update, tmp_path, monkeypatch, of):
+    """Linux can give a SIGTERM to any thread of the updater. Here the main thread blocks it, so another one always
+    takes it, and nothing interrupts the main thread's wait."""
+    import signal
+    import threading
+    from claudlobby import git_update as updater
+    installation, _, _, _ = update
+    started, slept, tools = tmp_path / "started", tmp_path / "slept", tmp_path / "tools"
+    tools.mkdir()
+    (tools / "git").write_text(  # it would inherit the block
+        f"#!{sys.executable}\nimport pathlib, signal, time\n"
+        "signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})\n"
+        f"pathlib.Path({str(started)!r}).touch()\ntime.sleep(20)\npathlib.Path({str(slept)!r}).touch()\n")
+    (tools / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+
+    def person():
+        until = time.monotonic() + 15
+        while not started.exists() and time.monotonic() < until:
+            time.sleep(0.05)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    sender = threading.Thread(target=person)
+    with pytest.raises(SystemExit) as ended, updater._ending_with_a_reason():
+        sender.start()
+        blocked = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        try:
+            if of == "any-command":
+                updater._run_local(["git"], env=dict(os.environ))
+            else:
+                updater._head(installation)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, blocked)
+            sender.join()
+    assert ended.value.code == 143 and started.exists()
+    assert not slept.exists(), "the held command ended by itself, not by the signal"
 
 
 @pytest.mark.parametrize("held, stopped", [("git", False), ("git", True), ("native read", True)],
