@@ -656,6 +656,34 @@ def test_candidate_initial_and_added_bindings_allow_but_removal_refuses():
         services.validate_candidate_consumers(candidate, {**candidate, "units": []}, "Linux")
 
 
+def test_a_bot_taken_out_of_its_teams_file_is_named_with_the_way_back():
+    def unit(name, fleet=None, bot=None):
+        return {"platform": "Linux", "source": f"/generated/{name}.service", "working_directory": "/root",
+                "scope": "bot" if bot else "host", "fleet": fleet, "bot": bot}
+
+    def snapshot(*units, fleets=("web-app", "docs-site")):
+        return {"installation": "/install", "data_root": "/root", "units": list(units),
+                "fleets": {name: {"manifest": f"/root/local/{name}/fleet.yaml"} for name in fleets}}
+    lead, scout, briefing, job = (unit("a", "web-app", "lead"), unit("b", "web-app", "scout"),
+                                  unit("briefing-scout", "web-app"), unit("nightly"))
+    writer = unit("d", "docs-site", "writer")
+    old = snapshot(lead, scout, briefing, writer, job)
+
+    def refusal(*units, **kinds):
+        with pytest.raises(UpdateError) as caught:
+            services.validate_candidate_consumers(old, snapshot(*units, **kinds), "Linux")
+        return str(caught.value)
+    assert refusal(lead, writer, job) == (
+        "scout was taken out of /root/local/web-app/fleet.yaml. Taking a bot out isn't supported yet. "
+        "Put it back, then run host update continue. To leave it down, use bot stop.")
+    assert refusal(lead, job).startswith("writer was taken out of /root/local/docs-site/fleet.yaml. "
+                                         "scout was taken out of /root/local/web-app/fleet.yaml. ")
+    # Anything else keeps the units' names: a host job, a timer of a bot that stays, a whole team.
+    for kept in ((lead, scout, briefing, writer), (lead, scout, writer, job)):
+        assert "candidate removes native consumers" in refusal(*kept)
+    assert "candidate removes native consumers" in refusal(lead, scout, briefing, job, fleets=("web-app",))
+
+
 def test_new_darwin_schedule_loads_without_kickstart(tmp_path, monkeypatch):
     import plistlib
     row, native = added_intent(tmp_path, monkeypatch)

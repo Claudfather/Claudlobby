@@ -2880,10 +2880,15 @@ def _apply_or_continue(installation, *, target=None, initialization=None, prepar
                                              prepare_only=prepare_only, expected_request_id=expected_request_id,
                                              from_prepared_remote=from_prepared_remote, convert_sealed=convert_sealed)
         except UpdateError as exc:
-            detail = _refusal_detail(store, exc) if unprepared else ""
-            if detail:
+            detail = _refusal_detail(store, exc)
+            if not detail:
+                raise
+            if unprepared:
                 raise UpdateError(f"The team could not be prepared, and nothing has started: {detail}") from exc
-            raise
+            error, told = store.load()["stage_error"], "host update continue" in detail
+            raise UpdateError(f"The update stopped during {error['stage']}: {detail}" + (
+                "" if told else (" " if detail.endswith(".") else ". ")
+                + "Once that is put right, run host update continue.")) from exc
         if unprepared:
             record.pop("prepared_untold", None)
             record.pop("stage_error", None)  # of a stage that ended badly after it had prepared the team

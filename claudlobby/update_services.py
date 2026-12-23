@@ -42,6 +42,25 @@ def bind_native_parking(rows, request_id, *, frozen_scope=None):
             and row.get("installed") else row for row in rows]
 
 
+def _bots_taken_out(old_snapshot, candidate_snapshot, candidate, gone):
+    """The refusal when a bot is gone whose team is still here; empty for anything else. ``gone`` is each
+    removed unit's committed (team, bot). The bot's own timers leave with it, and name no bot. A unit that is
+    gone for another reason is told once the bot is back."""
+    kept = {row[2:4] for row in candidate.values()}
+    bots = sorted((fleet, bot) for fleet, bot in set(gone.values()) - kept
+                  if bot is not None and fleet in candidate_snapshot.get("fleets", {}))
+    if not bots:
+        return ""
+    files = {}
+    for fleet, bot in bots:
+        files.setdefault(old_snapshot["fleets"][fleet]["manifest"], []).append(bot)
+    one = len(bots) == 1
+    told = " ".join(f"{', '.join(names)} {'was' if len(names) == 1 else 'were'} taken out of {path}."
+                    for path, names in files.items())
+    return (f"{told} Taking a bot out isn't supported yet. Put {'it' if one else 'them'} back, then run host update "
+            f"continue. To leave {'it' if one else 'one'} down, use bot stop.")
+
+
 def validate_candidate_consumers(old_snapshot, candidate_snapshot, manager, *, baseline=None):
     """Reject unsupported roster or placement changes before maintenance."""
     if manager not in {"Linux", "Darwin"}:
@@ -68,8 +87,11 @@ def validate_candidate_consumers(old_snapshot, candidate_snapshot, manager, *, b
             raise UpdateError("sealed conversion must preserve native enrollment policy")
     if baseline is not None and (baseline.manager != manager or set(old) != set(candidate)):
         raise UpdateError('sealed conversion must preserve the exact native consumer roster')
-    removed = sorted(Path(source).name for source in set(old) - set(candidate))
+    gone = {source: old[source][2:4] for source in set(old) - set(candidate)}
+    removed = sorted(Path(source).name for source in gone)
     if removed:
+        if baseline is None and (by_hand := _bots_taken_out(old_snapshot, candidate_snapshot, candidate, gone)):
+            raise UpdateError(by_hand)
         from .config import HOST_OVERRIDE_ENV
         named = ", ".join(removed[:10]) + (f" and {len(removed) - 10} more" if len(removed) > 10 else "")
         # The units by name, and one likely cause for a host job: a job armed only
