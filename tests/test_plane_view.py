@@ -1014,11 +1014,30 @@ def test_one_teams_unreadable_record_hides_only_its_own_tasks(tmp_path):
     emit_batch(tmp_path, [unreadable("example")])
     assert cards()[other]["title"] == "Pick a plan"
     assert (cards()[mine]["state"], cards()[mine]["resolved"], cards()[mine]["attention"]) == (None, False, True)
-    assert client.get("/api/overview").json()["state"] == "ok"
+    assert [(issue["code"], issue.get("fleet")) for issue in client.get("/api/tasks").json()["data"]["issues"]] == [
+        ("unreadable_team", "example"), ("unresolved_task", None)]
+    strip = client.get("/api/overview").json()["data"]
+    row, beside = ({fleet["alias"]: fleet for fleet in strip["fleets"]}[name] for name in ("example", "another"))
+    assert (row["attention"], row["overdue"], row["attention_truncated"]) == (None, None, True)
+    assert "cannot be read" in row["attention_reason"]
+    assert (type(beside["attention"]), beside["attention_reason"]) == (int, None)
+    assert (strip["totals"]["attention"], strip["totals"]["overdue"]) == (None, None), "a part is not the whole"
     assert client.get("/api/tasks?fleet=example").json()["state"] == "unreadable"
     assert client.get("/api/tasks?fleet=another").json()["state"] == "ok"
     emit_batch(tmp_path, [unreadable("another")])
     assert client.get("/api/tasks").json()["state"] == "unreadable", "with no team left to show it is no longer a list"
+
+
+def test_an_unreadable_team_with_no_task_on_the_page_is_still_named(tmp_path):
+    initialize_plane(tmp_path)
+    emit_batch(tmp_path, [
+        {"event_type": "system", "emitter": "claudlobby.tasks.v1", "fleet": "example", "payload": {
+            "event": "task_moved", "subject_kind": "fleet", "subject": "example", "data": {"task_id": "not a move"}}},
+        {"event_type": "system", "emitter": "t", "fleet": "another", "payload": {
+            "event": "started", "subject_kind": "fleet", "subject": "another", "data": {}}}])
+    data = TestClient(create_app(tmp_path, package=source_package())).get("/api/tasks").json()["data"]
+    assert data["tasks"] == [] and data["issue_count"] == 1
+    assert (data["issues"][0]["code"], data["issues"][0]["fleet"]) == ("unreadable_team", "example")
 
 
 def test_spool_count_excludes_quarantine_and_sidecars(tmp_path):
