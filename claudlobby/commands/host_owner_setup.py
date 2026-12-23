@@ -1742,7 +1742,7 @@ def _team_run(paths, store, package, state, team, *, consent, ssh):
     Without a goal (``{}``) the computer's own state decides, so each press gets the card of what it
     will do: on ``goal_unsent`` or ``unfinished`` the finish of a team that runs (``_finish_team``); otherwise the same
     refusals and the same ``start_team`` card for a team with no goal (its ``goal`` null), whose team
-    file keeps the template's mission and whose lead asks the person what to work on. That start sends
+    file has no mission and whose lead asks the person what to work on. That start sends
     nothing on the person's behalf."""
     from .owner_stdio import StdioRefused
     from ..plane import team_start
