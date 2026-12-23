@@ -102,6 +102,15 @@ def test_pairing_flag_never_enters_managed_service_command(tmp_path):
     assert "https://plane.example.test" not in command
 
 
+def test_managed_service_command_leaves_an_unset_origin_to_the_server(tmp_path):
+    import sys
+    from claudlobby.plane.owner_service import service_command
+    assert service_command(tmp_path, tmp_path / "claudlobby", {"origin": None, "tailscale": sys.executable}) == [
+        str(tmp_path / "claudlobby"), "--root", str(tmp_path), "host", "owner", "serve", "--tailscale", sys.executable]
+    with pytest.raises(ValueError, match="canonical external HTTPS origin"):
+        service_command(tmp_path, tmp_path / "claudlobby", {"origin": "http://host.example.test", "tailscale": sys.executable})
+
+
 def test_status_reports_pairing_then_revocation_without_secret(owner, capsys):
     challenge = owner.begin_pairing(PRINCIPAL)
     grant = owner.confirm_pairing(challenge.token, expected_principal=PRINCIPAL)

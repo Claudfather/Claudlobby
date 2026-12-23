@@ -146,6 +146,66 @@
         "use_full_guide",
         "other"
       ]
+    },
+    "said-no-to-a-replacement": {
+      "about": "The start asked with `link_claude: \"replace\"`, and a sign-in is saved, so the card says `replaces: true`. Nothing changed.",
+      "world": "link",
+      "request": {
+        "link_claude": "replace"
+      },
+      "cards": [
+        {
+          "action": "link_provider",
+          "scope": {
+            "provider_signin": {
+              "binary": "/home/claudlobby/.local/share/claudlobby-browser/provider-bin/claude",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+              "version": "2.1.325",
+              "home": "/home/claudlobby",
+              "account_directory": "/home/claudlobby/.local/share/claudlobby-browser/provider-profile",
+              "environment": "/home/claudlobby/.local/share/claudlobby-browser/data/.env"
+            },
+            "source_revision": "0000000000000000000000000000000000000001",
+            "unused_seconds": 900,
+            "seconds": 1500,
+            "replaces": true
+          }
+        }
+      ],
+      "refused": {
+        "code": "declined",
+        "data": {}
+      }
+    },
+    "said-yes-to-a-replacement": {
+      "about": "Go on with setup/replacement, using `generation`. The saved sign-in is still there, and still used.",
+      "world": "link",
+      "request": {
+        "link_claude": "replace"
+      },
+      "cards": [
+        {
+          "action": "link_provider",
+          "scope": {
+            "provider_signin": {
+              "binary": "/home/claudlobby/.local/share/claudlobby-browser/provider-bin/claude",
+              "sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+              "version": "2.1.325",
+              "home": "/home/claudlobby",
+              "account_directory": "/home/claudlobby/.local/share/claudlobby-browser/provider-profile",
+              "environment": "/home/claudlobby/.local/share/claudlobby-browser/data/.env"
+            },
+            "source_revision": "0000000000000000000000000000000000000001",
+            "unused_seconds": 900,
+            "seconds": 1500,
+            "replaces": true
+          }
+        }
+      ],
+      "answer": {
+        "state": "link_ready",
+        "generation": "00000000-0000-4000-8000-000000000002"
+      }
     }
   }
 }
