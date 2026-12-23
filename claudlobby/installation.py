@@ -1193,7 +1193,8 @@ def bots_not_put_back(update):
 
     Their unit is missing, masked or not loaded until a `host update continue` puts it back. A start of theirs can
     only fail, so the watchdog and the pulse leave them alone. One whose service is back is not among them, whether or
-    not its start worked. A record that cannot be read this way holds no bot: an alert too many, never one too few.
+    not its start worked, nor one of which that is not known, nor one that the update found paused, which is watched as
+    before it. A record that cannot be read this way holds no bot: an alert too many, never one too few.
     """
     try:
         if not update or update["phase"] not in {"restore", "done"}:

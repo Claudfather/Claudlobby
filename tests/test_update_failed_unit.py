@@ -5,8 +5,11 @@ The rules are read from records made by hand. The last tests run whole updates o
 
 from __future__ import annotations
 
+import errno
 import json
 from pathlib import Path
+import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -18,10 +21,14 @@ from claudlobby.supervision_runtime import RuntimeEvidenceError
 from claudlobby.update_services import NoTelegramToken, service_is_back
 from tests.prepared_computer import saved_copies_unchanged  # noqa: F401
 from tests.test_add_team_or_bot import _in_use, _second
+from tests.test_git_update import _limit_starts_at
 from tests.test_update_addition import _start
 from tests.test_update_operation import Store
 
 REQUEST = "0b6c1d52-3f0e-4c51-9d7e-2f8f4f1f7a10"
+#: The run at work, and the mark of an earlier one.
+RUN, BEFORE = [REQUEST, 2, 2], [REQUEST, 1, 1]
+AT_WORK = dict(zip(("request_id", "attempt", "entry_seq"), RUN))
 SECRET = "/home/someone/.env says TOKEN=8888888:AAAAAAAAAAAAAAAAAAAA"
 READY = {"restore": "pending", "service_back": True}
 RETRY = "Put that right, then run: claudlobby host update continue"
@@ -90,9 +97,9 @@ FILES = {"restore": "files"}
      ["The watchdog (keepalive) of team acme is off: its service could not be put back."]),
     ([unit("com.example.birch.creds-check.timer", team="birch", restore="pending", service_back=False)],
      ["The timed job creds-check of team birch is off: its timer was not loaded again."]),
-    # The service manager gave no answer, so nothing is claimed of it.
+    # Nobody can tell whether its service is back, so nothing is claimed of it.
     ([bot("ada", service_back=None), unit("a.service", restore="pending", service_back=None)],
-     ["ada (team acme) could not start: it did not report ready after its start.",
+     ["ada (team acme) could not start: the reason is in claudlobby host update status --full.",
       "The service a of this computer could not start: the reason is in claudlobby host update status --full."]),
     ([unit("com.example.acme.fleet-pulse", team="acme", manager="Darwin", scheduled=True, **READY)],
      ["The health check (fleet-pulse) of team acme is off: its timer does not run."]),
@@ -147,12 +154,21 @@ def test_every_report_opens_with_the_same_sentence(monkeypatch, tmp_path):
         assert SECRET not in text and "TOKEN" not in text
 
 
-def test_a_last_run_that_was_cut_off_is_told_after_what_is_down(tmp_path):
-    outcome = {"attempt": 2, "at": 1_800_000_000, "result": "refused"}
-    record = finished(bot("ada"), job_outcome=outcome, stage_error={"stage": "restore", "detail": "the lock was held"})
-    for text in (updater.stopped_view(record)["message"], updater._unfinished_text(tmp_path, record, None)):
-        down, last = text.index("ada (team acme) could not start"), text.index("The last run stopped too")
-        assert down < last < text.index("the lock was held") < text.index("Put that right")
+@pytest.mark.parametrize("stage, said", [
+    ("restore", "The last run stopped too, during restore at 2027-01-15T08:00:00Z: the reason is in claudlobby host "
+                "update status --full."),
+    # The check of the operator comes before a new run, so the time on the record is an earlier run's.
+    ("authorize", "The last run stopped too, during authorize: the reason is in claudlobby host update status --full."),
+    (None, "The last run stopped too, during restore at 2027-01-15T08:00:00Z. It kept no reason.")])
+def test_a_last_run_that_was_cut_off_is_told_after_what_is_down_and_never_quoted(tmp_path, stage, said):
+    outcome = {"attempt": 2, "at": 1_800_000_000, "result": "unfinished"}
+    record = finished(bot("ada"), job_outcome=outcome, **({"stage_error": {"stage": stage, "detail": SECRET}} if stage else {}))
+    failure = updater.UpdateError(f"application stage {stage} refused: {SECRET}")
+    for text in (updater.stopped_view(record)["message"], updater._unfinished_text(tmp_path, record, None),
+                 updater._unfinished_text(tmp_path, record, failure)):
+        assert text.removeprefix("FLEET ALERT: ").startswith(
+            f"ada (team acme) could not start: it did not report ready after its start. {ALL_BACK} {said} {RETRY}")
+        assert SECRET not in text and "TOKEN" not in text
 
 
 def test_nothing_is_said_to_be_down_while_a_run_is_at_work():
@@ -186,13 +202,16 @@ def test_the_restore_keeps_what_the_sentence_is_made_from(monkeypatch, failure, 
 @pytest.mark.parametrize("restore, state, back", [
     ("pending", "enabled loaded failed", True), ("pending", "enabled loaded activating", True),
     ("pending", "masked-runtime masked inactive", False), ("pending", "not-found not-found inactive", False),
-    ("pending", None, None), ("files", "enabled loaded inactive", False), (None, "enabled loaded inactive", False)])
+    # It is asked while another error is being saved: whatever goes wrong here, nobody can tell, and the restore goes on.
+    ("pending", RuntimeEvidenceError("svc_inventory_state", "unit", "bad-setting"), None),
+    ("pending", OSError("no more processes"), None), ("pending", "", None),
+    ("files", "enabled loaded inactive", False), (None, "enabled loaded inactive", False)])
 def test_a_service_is_back_once_the_service_manager_has_it_loaded(monkeypatch, restore, state, back):
     from claudlobby import update_services
 
     def answer(*_args, **_kwargs):
-        if state is None:
-            raise RuntimeEvidenceError("svc_inventory_state", "unit", "no answer")
+        if isinstance(state, Exception):
+            raise state
         return state
     monkeypatch.setattr(update_services, "_native", answer)
     assert service_is_back(None, bot("ada", restore=restore)[1]) is back
@@ -237,25 +256,147 @@ def _timers():
 
 
 @pytest.mark.parametrize("key, timer", _timers(), ids=["Linux", "Mac"])
-def test_a_schedule_starts_once_this_pass_tried_every_service(key, timer):
-    """Tried is enough, done or failed. A failure an earlier pass left on the record is no try of this one."""
-    rows = [bot("ada"), bot("bea", "birch", restore="done"), unit("job.service", team="birch", scheduled=True)]
-    record = finished(rows[0], back=rows[1:])
+def test_a_schedule_starts_once_this_run_tried_every_service(key, timer):
+    """Tried is enough, done or failed. A failure that an earlier run left on the record is no try of this one."""
+    rows = [bot("ada", tried=RUN), bot("bea", "birch", restore="done"), unit("job.service", team="birch", scheduled=True)]
+    record = finished(rows[0], back=rows[1:], runner_progress=AT_WORK)
     record["consumers"][key] = timer
-    services._assert_after_services(record, timer["intent"], {ADA})
-    for tried in (frozenset(), {BEA}):
+    services._assert_after_services(record, timer["intent"])
+    ada = record["consumers"][ADA]
+    for tried in ({"tried": BEFORE}, {}):
+        ada.pop("tried")
+        ada.update(tried)
         with pytest.raises(updater.UpdateError, match="restore services before schedules"):
-            services._assert_after_services(record, timer["intent"], tried)
+            services._assert_after_services(record, timer["intent"])
+    # The record of an older coordinator names no run, and its schedules wait for no more than that.
+    del record["runner_progress"]
+    with pytest.raises(updater.UpdateError, match="restore services before schedules"):
+        services._assert_after_services(record, timer["intent"])
+    ada["tried"] = updater.this_run(record)
+    services._assert_after_services(record, timer["intent"])
 
 
 def test_a_linux_timer_waits_for_the_service_that_it_starts_and_no_other_does():
-    record = finished(unit("job.service", team="birch", scheduled=True, **FILES))
+    record = finished(unit("job.service", team="birch", scheduled=True, tried=RUN, **FILES), runner_progress=AT_WORK)
     (key, own), (_, mac) = _timers()
     other = {**own["intent"], "declaration": {**own["intent"]["declaration"], "service": "other.service"}}
     with pytest.raises(updater.UpdateError, match="the service this timer starts is not back: job.service"):
-        services._assert_after_services(record, own["intent"], {"job.service"})
+        services._assert_after_services(record, own["intent"])
     for row in (other, mac["intent"]):
-        services._assert_after_services(record, row, {"job.service"})
+        services._assert_after_services(record, row)
+
+
+def test_a_unit_counts_once_a_run_for_the_stages_watch_and_never_as_done():
+    """What keeps a restore going: a unit that this run is through with, back or not (`_units_through`)."""
+    record = finished(bot("ada"), bot("bea", tried=BEFORE), back=[bot("cleo")], runner_progress=AT_WORK)
+    ada = record["consumers"][ADA]
+
+    def counts():
+        return updater._units_through(record, "restore"), updater._unit_progress(record, "restore")["done"]
+    assert counts() == (1, 1)  # cleo. What an earlier run tried is nothing that this one did.
+    for _again in range(3):
+        ada["tried"] = updater.this_run(record)
+        assert counts() == (2, 1)
+    ada.pop("restore_error")
+    ada["restore"] = "done"
+    assert counts() == (2, 2)
+    assert updater._units_through(record, "quiesce") == 0
+
+
+#: The restore stage in a process of its own. The bots never report ready, and take their time over it.
+RESTORE = """
+import json, os, sys, time
+from pathlib import Path
+from claudlobby import update_operation as operation, update_services as services
+path, hangs = Path(sys.argv[1]), sys.argv[3:]
+
+class Store:
+    root, installation = path.parent, None
+    def _assert_locked(self): pass
+    def load(self): return json.loads(path.read_text())
+    def save(self, record):
+        path.with_suffix(".new").write_text(json.dumps(record))
+        os.replace(path.with_suffix(".new"), path)
+
+def restore(store, key, *_):
+    record = store.load()
+    row = record["consumers"][key]
+    if row["intent"]["bot_binding"]:
+        time.sleep(90 if key in hangs else 0.7)
+        raise services.UpdateError("it did not report ready")
+    services._assert_after_services(record, row["intent"])
+    row["restore"] = "done"
+    store.save(record)
+operation.restore_consumer = restore
+operation.service_is_back = lambda *_: True
+operation.read_current_config = lambda *_args, **_options: {}
+operation._resume_restarted = lambda *_: None
+Path(sys.argv[2]).touch()
+operation.restore_operation(Store(), None)
+"""
+FOUR = [f"com.example.acme.{name}.service" for name in ("ada", "bea", "cleo", "dora")]
+JOBS = ["com.example.acme.keepalive.timer", "com.example.birch.fleet-pulse.timer"]
+
+
+@pytest.fixture
+def watched(tmp_path, monkeypatch):
+    """Run the restore of a record under a watch that is shorter than the four bots take together."""
+    path, began = tmp_path / "update.json", tmp_path / "began"
+    monkeypatch.setattr(updater, "_STAGE_POLL", 0.05)
+    monkeypatch.setattr(updater, "_STAGE_TIMEOUT", 2.2)
+    _limit_starts_at(monkeypatch, began)
+
+    def run(row, *hangs):
+        rows = [bot(name, **row) for name in ("ada", "bea", "cleo", "dora")]
+        rows += [unit(key, team=key.split(".")[2]) for key in JOBS]
+        path.write_text(json.dumps({"phase": "restore", "config_committed": True, "candidate_config": {}, "target": "a" * 40,
+                                    "request_id": REQUEST, "consumers": dict(rows), "runner_progress": AT_WORK}))
+        store = SimpleNamespace(load=lambda: json.loads(path.read_text()))
+        try:
+            ended = updater._run_stage(store, "restore", [sys.executable, "-c", RESTORE, str(path), str(began), *hangs],
+                                       cwd=Path(__file__).parents[1])
+            assert ended.returncode == 0, ended.stderr
+        except subprocess.TimeoutExpired:
+            ended = None
+        return ended, store.load()
+    return run
+
+
+@pytest.mark.parametrize("row", [{"restore": None}, {"restore_error": "not ready", "tried": BEFORE}],
+                         ids=["the first run", "continue"])
+def test_bots_that_never_report_ready_end_no_restore_and_every_timed_job_is_on(watched, row):
+    ended, record = watched(row)
+    assert ended, "each bot's own wait is over in time, so the restore goes on to its end"
+    assert record["phase"] == "done" and sorted(record["health_errors"]) == FOUR
+    assert [record["consumers"][key]["restore"] for key in JOBS] == ["done", "done"]
+    assert updater._unit_progress(record, "restore") == {"done": 2, "total": 6}
+
+
+def test_a_restore_that_hangs_in_one_bot_is_ended(watched):
+    ended, record = watched({"restore": None}, FOUR[1])
+    assert ended is None and record["phase"] == "restore"
+    assert [key for key, row in record["consumers"].items() if row.get("tried") == RUN] == FOUR[:1]
+
+
+def test_a_continue_that_is_cut_off_leaves_a_true_list_of_what_is_down(monkeypatch):
+    """The names come from the list and the reasons from the rows, so both are saved at once."""
+    class Cut(BaseException):
+        pass
+
+    def restore(store, key, *_):
+        if key == ADA:
+            raise Cut()
+        record = store.load()
+        record["consumers"][key]["restore"] = "done"
+        store.save(record)
+    recorder = unit(RECORDER, intent={"phase": "ingest"}, **FILES)
+    store = Store(finished(bot("ada"), recorder, config_committed=True, candidate_config={}, runner_progress=AT_WORK))
+    monkeypatch.setattr(operation, "restore_consumer", restore)
+    monkeypatch.setattr(operation, "read_current_config", lambda *_args, **_options: {})
+    with pytest.raises(Cut):
+        operation.restore_operation(store, None)
+    assert set(store.record["health_errors"]) == {ADA}
+    assert updater.failed_words(store.record) == ["ada (team acme) could not start: it did not report ready after its start."]
 
 
 def test_only_a_bot_whose_service_is_not_back_is_left_alone():
@@ -338,9 +479,25 @@ def test_two_pulses_in_one_minute_send_one_reminder(reminded, monkeypatch):
 def test_a_reminder_that_did_not_go_out_is_tried_again(reminded, answer):
     reminded.now, reminded.answers = ENDED + DAY, answer
     assert updater.remind_unfinished(reminded.installation) is False
-    assert (reminded.installation.data_root / "state/update-reminder.json").read_text() == ""
+    mark = json.loads((reminded.installation.data_root / "state/update-reminder.json").read_text())
+    assert mark["at"] == ENDED, "it never says that one was sent which was not"
     reminded.answers, reminded.now = "carrier_accepted", reminded.now + 300
     assert updater.remind_unfinished(reminded.installation) is True and len(reminded.posted) == 1
+
+
+def test_a_full_disk_sends_no_reminder_at_every_pulse(reminded, monkeypatch, capsys):
+    """One whose mark cannot be written would go out again five minutes later."""
+    reminded.now = ENDED + DAY
+
+    def full(*_args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    with monkeypatch.context() as patch:
+        patch.setattr(updater.os, "pwrite", full)
+        assert not any(updater.remind_unfinished(reminded.installation) for _pulse in range(3))
+    assert reminded.posted == []
+    assert "no reminder was sent, because its mark cannot be written: OSError" in capsys.readouterr().err
+    reminded.pulses(reminded.now + 600)
+    assert len(reminded.posted) == 1
 
 
 def test_a_clock_set_back_costs_one_reminder_and_never_silences_them(reminded):
@@ -390,7 +547,7 @@ LEAD, LAST = "com.claudlobby.web-app.lead.service", "com.claudlobby.web-app.revi
 
 def test_a_bot_that_cannot_start_keeps_no_schedule_off_and_continue_tries_it_alone(tmp_path, monkeypatch):
     """The first run is cut off before it came to the last bot, the second ends with web-app/lead down, whose token is
-    missing, and the third, once it is there, brings that one back."""
+    missing. The third, once it is there, brings that one back, and is cut off right after that."""
     case = _in_use(tmp_path, monkeypatch)
     _start(case, _second(case))
     assert case.run_job()["health_errors"] == {}
@@ -431,9 +588,25 @@ def test_a_bot_that_cannot_start_keeps_no_schedule_off_and_continue_tries_it_alo
 
     case.native.calls.clear()
     token.append("there")
+    restore_one = operation._restore_one
+
+    def last(*args):
+        restore_one(*args)
+        raise Cut()
+    monkeypatch.setattr(operation, "_restore_one", last)
     updater.apply_or_continue(case.installation)
-    done = case.run_job()
-    assert (done["phase"], done["health_errors"], updater.unhealthy_words(done)) == ("done", {}, "")
+    with pytest.raises(Cut):
+        case.run_job()
     # It looked at that bot alone, whose own start still stood: nothing was started again.
     assert not [args for function, args in case.native.calls
                 if function in ("svc_activation_resume", "svc_activation_start") and set(running) & set(args)]
+    # Nothing is left to put back, so the update is finished, and nobody is told that it stopped.
+    done = updater.read_update(case.installation)
+    assert (done["phase"], done["health_errors"], updater.unhealthy_words(done)) == ("done", {}, "")
+    assert updater.healthy_done(done) and "stopped" not in updater.status_view(done)
+    assert updater.apply_or_continue(case.installation)["dispatch"] == "nothing_pending"
+    # Its temporary checkout goes as after any run that ended before its clean-up: first thing in the next update.
+    assert Path(done["candidate_source"]).exists()
+    with updater.UpdateStore(case.installation) as store:
+        assert updater.cleanup_candidate(store)["candidate_cleaned"]
+    assert not Path(done["candidate_source"]).exists()

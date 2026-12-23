@@ -224,7 +224,7 @@ def test_the_sweep_leaves_out_its_own_bots_that_an_update_did_not_put_back(tmp_p
     fleet_pulse._remind(None)
     said = capsys.readouterr().err
     assert ("no bot is left out: UpdateError" in said) is (record == "unreadable")
-    assert "the reminder of an unfinished update was not looked at: OSError" in said
+    assert "the daily reminder of an unfinished update failed: OSError" in said
 
 
 def test_pulse_preserves_native_warning_and_summary(capfd, tmp_path):

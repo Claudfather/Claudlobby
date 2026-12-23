@@ -25,7 +25,7 @@ from .config_plan import ConfigInputChanged, read_rendered
 from .config_units import UnitDriftError
 from .git_update import (MissionConflict, UpdateError, _git, _head, _sync, added_bot, changed_words, failed_words,
                          record_progress_wait, assert_conversion_retired, record_coverage, replaced_record,
-                         unconsented_candidate, undivided)
+                         this_run, unconsented_candidate, undivided)
 from .installation import install_launcher, install_updater
 from .plane.db import db_file, connect_ro
 from .runtime_versions import SQL_SCHEMA_VERSION
@@ -887,16 +887,32 @@ def _asked_to_stop(store, key, package):
     store.save(record)
 
 
-def _restore_one(store, key, adapter, current, progress, tried=frozenset()):
+def _restore_errors(record):
+    return {key: item["restore_error"] for key, item in record["consumers"].items() if "restore_error" in item}
+
+
+def _save_tried(store, record, key):
+    """Save what became of one unit, and that this run has tried it, which the stage's watch and the schedules go by.
+
+    In an update that is done, the list of what is down is saved with it. A `continue` that is cut off then leaves a
+    list that is true, and one that is cut off after it brought the last unit back leaves a finished update (#2737).
+    """
+    record["consumers"][key]["tried"] = this_run(record)
+    if record.get("phase") == "done":
+        record["health_errors"] = _restore_errors(record)
+    store.save(record)
+
+
+def _restore_one(store, key, adapter, current, progress):
     try:
         # A bot this update left paused stays a health error until it runs
         # again or its stop is recorded, so every pass reads it again (#2699).
         if progress.get("restore") != "done" or progress["intent"].get("preserved_mask"):
-            restore_consumer(store, key, adapter, current, tried)
+            restore_consumer(store, key, adapter, current)
         now, proof = store.load()["consumers"][key], progress.get("checkpoint")
         # Of a bot left down this update resumed no session; one started since may have a new one.
-        resumed = not now.get("stop_asked") or (
-            proof is not None and proof.get("kind") != "native-session-v1" and now.get("outcome") != STARTED_SINCE)
+        resumed = now.get("outcome") != STARTED_SINCE and (not now.get("stop_asked") or (
+            proof is not None and proof.get("kind") != "native-session-v1"))
         if proof is not None and resumed:
             from .bot_operations import retire_planned_checkpoint
             retire_planned_checkpoint(Path(progress["intent"]["bot_binding"][0]), proof)
@@ -905,12 +921,12 @@ def _restore_one(store, key, adapter, current, progress, tried=frozenset()):
         # What a person is told is made from these two, and never from the error's text (git_update.failed_words).
         latest["consumers"][key].update(restore_error=str(exc), no_token=isinstance(exc, NoTelegramToken),
                                         service_back=service_is_back(adapter, latest["consumers"][key]))
-        store.save(latest)
+        _save_tried(store, latest, key)
     else:
         latest = store.load()
         for said in ("restore_error", "no_token", "service_back"):
             latest["consumers"][key].pop(said, None)
-        store.save(latest)
+        _save_tried(store, latest, key)
 
 
 def restore_operation(store, adapter):
@@ -925,18 +941,15 @@ def restore_operation(store, adapter):
         row = record["consumers"][key]["intent"]
         return (4 if _schedule(row) else 3 if row["bot_binding"] else 0 if _recorder(row)
                 else 1 if _owner(row) else 2, key)
-    tried = set()  # by this pass, done or failed: what the schedules wait for
     for key in sorted(record["consumers"], key=order):
         progress = store.load()["consumers"][key]
         if progress.get("restore") == "done" and not progress.get("restore_error"):
             continue
         with undivided():
             _asked_to_stop(store, key, getattr(adapter, "package", None))
-            _restore_one(store, key, adapter, current, progress, tried)
-        tried.add(key)
+            _restore_one(store, key, adapter, current, progress)
     record = store.load()
-    record["health_errors"] = {key: item["restore_error"] for key, item in record["consumers"].items()
-                               if "restore_error" in item}
+    record["health_errors"] = _restore_errors(record)
     if not record.get("restarted_notified"):
         # Once per update, before "done", so a crash here repeats only this step.
         _resume_restarted(store, record, getattr(adapter, "package", None))

@@ -10,10 +10,10 @@ Each pin drives the REAL sweep (the repo's claudlobby/_runtime_scripts/, one stu
 captures its page) against a throwaway plane through the real doors.
 """
 from __future__ import annotations
-import json
 
 import re
 
+import json
 import os
 import shutil
 import subprocess

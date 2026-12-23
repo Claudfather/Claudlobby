@@ -214,8 +214,7 @@ def _remind(installation) -> None:
     try:
         remind_unfinished(installation)
     except Exception as exc:
-        print(f"fleet-pulse: the reminder of an unfinished update was not looked at: {type(exc).__name__}",
-              file=sys.stderr)
+        print(f"fleet-pulse: the daily reminder of an unfinished update failed: {type(exc).__name__}", file=sys.stderr)
 
 
 def pulse_fleet(*, root: Path, fleet: str | None) -> FleetPulseResult:

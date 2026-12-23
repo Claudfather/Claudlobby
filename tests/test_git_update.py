@@ -1830,22 +1830,17 @@ def test_a_quiesce_that_keeps_stopping_units_runs_past_the_stage_limit(update, m
         assert "stage_error" not in store.load()
 
 
-def test_a_restore_failing_every_unit_is_stopped_at_the_limit(update, monkeypatch, tmp_path):
-    """#2734: a unit with a restore error has not finished, and saving is not progress.
-
-    Its three failures end by 0.9 s, and 1.0 s after them it would reach `reached`:
-    past a 1.5 s limit counted from its start, but 0.5 s before the limit a stage
-    that counted those failures as finished would set from the last of them.
-    """
+def test_a_restore_failing_one_unit_again_and_again_is_stopped_at_the_limit(update, monkeypatch, tmp_path):
+    """#2737: a unit that failed counts once a run, so neither its next failure nor a save is progress (#2734)."""
     from claudlobby import git_update as updater
     reached = tmp_path / "reached-the-end"
-    restore = _lines('for unit in sorted(record["consumers"]):',
-                     "    time.sleep(0.3)",
-                     '    record["consumers"][unit].update(restore="done", restore_error="unit failed")',
+    restore = _lines("from .git_update import this_run",
+                     'unit = sorted(record["consumers"])[0]',
+                     "for _again in range(60):",
+                     '    record["consumers"][unit].update(restore="pending", restore_error="unit failed", tried=this_run(record))',
                      "    store.save(record)",
-                     "time.sleep(1.0)",
-                     f"pathlib.Path({str(reached)!r}).touch()",
-                     HANG)
+                     "    time.sleep(0.2)",
+                     f"pathlib.Path({str(reached)!r}).touch()")
     installation, _ = _notice_job(update, monkeypatch, restore, units=UNITS)
     monkeypatch.setattr(updater, "_STAGE_TIMEOUT", 1.5)
     with pytest.raises(UpdateError, match="^application stage restore interrupted; continue the same operation$"):
@@ -5834,6 +5829,23 @@ def test_progress_reconciliation_advances_on_an_actual_repair_without_rewinding_
     assert "health errors" not in updater._progress_text(frame)
     assert frame["units"]["done"] == 3 and frame["since_unit_s"] == 15
     assert updater._browser_status_v2(record, frame)["progress"]["unhealthy_units"] is None
+
+
+def test_progress_counts_a_failed_unit_as_work_and_not_as_done(monkeypatch):
+    """#2737: the stage's watch goes on past it, so the record's clock must too, or the frame calls the run stuck."""
+    from claudlobby import git_update as updater
+    record = _progress_record()
+    record.update(phase="restore", git_complete=True, config_committed=True)
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 100, "monotonic": 10})
+    updater._begin_progress(record, entering=True)
+    before = deepcopy(record)
+    done = _frame(record)["units"]
+    monkeypatch.setattr(updater, "_point", lambda: {"at": 130, "monotonic": 40})
+    record["consumers"]["lead.service"].update(restore="pending", restore_error="PRIVATE", tried=updater.this_run(record))
+    updater._save_progress(before, record, updater._entry_identity(before))
+    frame = _frame(record)
+    assert frame["units"] == done and frame["since_unit_s"] == frame["stage_inactive_s"] == 15
+    assert "Last unit done or given up 15s ago." in updater._progress_text(frame)
 
 
 @pytest.mark.parametrize("defect", ["stage_after_outcome", "unit_after_outcome", "wrong_advance",
