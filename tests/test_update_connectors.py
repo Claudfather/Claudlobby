@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import pytest
 
 from claudlobby import git_update as updater
+from claudlobby.config_plan import read_rendered
 from claudlobby.git_update import UpdateError, UpdateStore, read_update
 from tests.no_team_start import Case, nobody_reads
 from tests.test_update_addition import _start
@@ -44,8 +45,15 @@ update_entry.__file__ = sys.argv[1] + "/claudlobby/update_entry.py"
 update_entry.sys = SimpleNamespace(executable=sys.argv[2] + "/env/bin/python", stderr=sys.stderr)
 resources.get_resources = lambda *, installation, checkout, limit: replace(
     source_package(), installation=installation, artifact_id="", source_revision=read_update(installation)["target"])
-raise SystemExit(update_entry.main(sys.argv[2:]))
-"""
+""" + updater._STAGE_IMPORT[updater._STAGE_IMPORT.index("try:\n"):]
+_RUNS = "    code=update_entry.main(sys.argv[2:])\n"
+
+
+def _stage(before="", after=""):
+    """STAGE with code of a test's own right before its work, or right after it."""
+    assert STAGE.count("try:\n" + _RUNS) == 1
+    return STAGE.replace("try:\n" + _RUNS, f"{before}try:\n{_RUNS}" + (f"    {after}\n" if after else ""))
+
 
 NPM = """#!/bin/bash
 # npm install --prefix DIR ... SPEC
@@ -59,7 +67,7 @@ case "$spec" in
             echo "npm error //registry.example/:_authToken=made-up-1 //registry.example/:_password=made-up-2" >&2; exit 1 ;;
     stuck@*) [ -e "@BASE@/stuck" ] || { sleep 300 & echo "$$ $! $PPID" > "@BASE@/stuck"; wait; } ;;
     slow@*) sleep 1 ;;
-    moves@*) echo "SEEN=1" > "@ROOT@/.env" ;;
+    moves@*) mkdir -p "@HOME@/.claude" && echo "{}" > "@HOME@/.claude/settings.json" ;;
 esac
 mkdir -p "$3/node_modules/${spec%@*}"
 printf '{"bin": "index.js"}' > "$3/node_modules/${spec%@*}/package.json"
@@ -81,7 +89,7 @@ class Computer:
         self.root, self.base = self.case.root, tmp_path / "npm"
         self.base.mkdir()
         self.npm = self.case.installation.cli.parent / "npm"
-        self.npm.write_text(NPM.replace("@BASE@", str(self.base)).replace("@ROOT@", str(self.root)))
+        self.npm.write_text(NPM.replace("@BASE@", str(self.base)).replace("@HOME@", str(home)))
         self.npm.chmod(0o755)
         monkeypatch.setenv("PATH", f"{self.npm.parent}:{os.environ['PATH']}")  # never the real npm
         monkeypatch.setattr(updater, "_application_stage", self.stage)
@@ -312,11 +320,11 @@ def test_a_browser_set_up_mac_s_stage_finds_npm_on_the_daily_job_s_path(tmp_path
             return computer.stage(store, name, **options)
 
     monkeypatch.setattr(updater, "_application_stage", stage)
-    monkeypatch.setattr(updater, "_STAGE_IMPORT", STAGE.replace("raise SystemExit(", (
+    monkeypatch.setattr(updater, "_STAGE_IMPORT", _stage(before=(
         "import os, platform\nfrom claudlobby import installation\n"
         f"assert os.environ['PATH'] == {managed['PATH']!r}\n"
         "platform.system = lambda: 'Darwin'\n"
-        f"installation.managed_browser_environment = lambda _installation: {managed!r}\nraise SystemExit(")))
+        f"installation.managed_browser_environment = lambda _installation: {managed!r}\n")))
     assert computer.update()["connectors"] == {_label("later"): "installed"}
     assert (computer.base / "path").read_text().strip() == expected
 
@@ -328,8 +336,7 @@ def test_a_stage_that_did_its_work_and_lost_its_reply_reads_as_done(tmp_path, mo
     computer.declare("alpha", ["good", "later"], "2.0.0")
     (computer.root / "local/alpha/fleet.yaml").write_bytes(computer.fleet("alpha", ["good", "later"]))
     lost = {"hangs": "import time; time.sleep(300)", "crashes": "import os; os._exit(9)"}[ending]
-    monkeypatch.setattr(updater, "_STAGE_IMPORT", STAGE.replace(
-        "raise SystemExit(update_entry.main(sys.argv[2:]))", f"update_entry.main(sys.argv[2:]); {lost}"))
+    monkeypatch.setattr(updater, "_STAGE_IMPORT", _stage(after=lost))
     monkeypatch.setattr(updater, "_STAGE_TIMEOUT", 4)
     record = computer.update()
     assert record["connectors"] == {_label("good", "2.0.0"): "installed", _label("later", "2.0.0"): "installed"}
@@ -360,11 +367,9 @@ def killed(store, record):
         os.kill(os.getpid(), 9)
 UpdateStore.save = killed
 """}[when]
-    return STAGE.replace("raise SystemExit(", "import os\nfrom claudlobby import mcp_direct\n"
-                         "flag = read_installation(Path(sys.argv[2])).data_root / 'killed'\n" + patch
-                         + "raise SystemExit(").replace(
-        "from claudlobby.git_update import read_update",
-        "from claudlobby.git_update import read_update\nfrom claudlobby.installation import read_installation")
+    return _stage(before="import os\nfrom claudlobby import mcp_direct\n"
+                         "from claudlobby.installation import read_installation\n"
+                         "flag = read_installation(Path(sys.argv[2])).data_root / 'killed'\n" + patch)
 
 
 def test_a_copy_that_landed_just_before_its_stage_died_is_not_called_missing(tmp_path, monkeypatch):
@@ -402,13 +407,17 @@ def test_finished_copies_count_as_progress(tmp_path, monkeypatch):
 
 
 def test_an_input_that_changes_during_a_download_is_rendered_again(tmp_path, monkeypatch):
-    """A download can outlast a file the render read; prepare refuses a render whose inputs changed."""
+    """A download can outlast a file the render read, here the bot's account settings; prepare refuses a render
+    whose inputs changed."""
     computer = Computer(tmp_path, monkeypatch, alpha=["good"])
     computer.declare("alpha", ["moves"])
     (computer.root / "local/alpha/fleet.yaml").write_bytes(computer.fleet("alpha", ["moves"]))
+    settings = Path.home() / ".claude/settings.json"
+    assert not settings.exists()
     record = computer.update()
-    assert (computer.root / ".env").read_text() == "SEEN=1\n"
+    assert settings.read_text() == "{}\n"
     assert record["phase"] == "quiesce" and record["connectors"] == {_label("moves"): "installed"}
+    assert str(settings) in read_rendered(computer.root, record["config_fingerprint"]).inputs
 
 
 def test_a_target_without_the_stage_updates_and_says_so(tmp_path, monkeypatch):
