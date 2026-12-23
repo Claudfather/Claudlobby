@@ -83,6 +83,7 @@ def register_mission(commands):
     mission = commands.add_parser("mission", help="Review and change a team or member mission")
     actions = mission.add_subparsers(dest="action", required=True)
     for action, help_text in (("read", "Read the current authored mission"),
+                              ("history", "Read the current mission and the earlier ones this computer kept"),
                               ("preview", "Preview a new mission and restart scope"),
                               ("recompose", "Apply the reviewed mission"),
                               ("status", "Read the original operation")):
@@ -94,7 +95,9 @@ def register_mission(commands):
             target.add_argument("--bot", dest="target", type="bot:{}".format, metavar="NAME",
                                 help="Select a team member by name")
         if action in ("preview", "recompose"):
-            route.add_argument("--mission", required=True)
+            text = route.add_mutually_exclusive_group(required=True)
+            text.add_argument("--mission")
+            text.add_argument("--earlier", metavar="ID", help="Go back to a mission config mission history lists")
         if action in ("recompose", "status"):
             route.add_argument("--request-id", required=True)
         if action == "recompose":

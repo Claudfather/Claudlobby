@@ -78,7 +78,7 @@ def test_a_fresh_start_of_a_bot_that_is_down_starts_a_new_session(
     native, target = worker.native, worker.native.target
     bot_dir = worker.root / "runtime/bots/worker"
     if left == "stopped":
-        assert worker.call("bot", "stop", "worker")["data"]["state"] == "stopped"
+        assert worker.call("bot", "stop", "worker", "--now")["data"]["state"] == "stopped"
     elif left == "relaunching":
         # The unit is mid-start (start-bot.sh is running), so no session is ready.
         native.session = "unknown"
@@ -119,7 +119,7 @@ def test_a_fresh_start_of_a_relaunching_launchd_job_stops_it_then_starts_fresh(
     if between == "waiting to relaunch":
         refused = worker.call("bot", "start", "worker", expected=4)
         assert refused["error"]["code"] == "conflict"
-        assert "activating; use bot stop, then bot start" in refused["error"]["message"]
+        assert "activating; use bot stop worker --now, then bot start worker" in refused["error"]["message"]
     else:
         refused = worker.call("bot", "start", "worker", expected=6)
         assert refused["error"]["code"] == "unavailable"
@@ -189,7 +189,7 @@ def test_a_fresh_start_whose_stop_is_refused_says_why_and_names_the_way_out(
     assert (error["code"], error["retryable"]) == ("unavailable", False)
     assert error["message"] == ("bot start --fresh could not first stop the job that has no ready "
                                 "session: svc_bot_disenroll_exact refused before a native effect (rc 3)")
-    assert "bot stop worker, then bot start worker --fresh" in error["hint"]
+    assert "bot stop worker --now, then bot start worker --fresh" in error["hint"]
     assert "use bot restart" not in error["hint"]
     assert body["data"]["native_outcome"] == "unattempted"
     assert native.actions == []
@@ -220,7 +220,7 @@ def test_bot_stop_boots_out_a_launchd_job_waiting_to_relaunch(cold, monkeypatch,
     worker = _worker_cli(cold, monkeypatch, capsys)
     _launchd(worker, monkeypatch, "waiting to relaunch")
     native = worker.native
-    stopped = worker.call("bot", "stop", "worker")["data"]
+    stopped = worker.call("bot", "stop", "worker", "--now")["data"]
     assert stopped["state"] == "stopped" and stopped["changed"] is True
     assert native.actions == ["stop"]
     assert worker.host.states[native.target] == "not-found not-found inactive"

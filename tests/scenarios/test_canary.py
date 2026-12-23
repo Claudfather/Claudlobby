@@ -456,7 +456,7 @@ def test_unreadable_manager_after_idle_is_not_a_stalled_turn(fleet):
 
 def stop_start_before_tick(fleet, before, bot, peer, since):
     # A planned restart requires an idle pane. Use an explicit stop here.
-    assert fleet("bot", "stop", bot)["state"] == "stopped"
+    assert fleet("bot", "stop", bot, "--now")["state"] == "stopped"
     stopped = roster(fleet)
     assert not stopped[bot]["enrolled"] and stopped[bot]["session"] == "absent"
     assert stopped[peer]["session"] == "ready"
@@ -599,7 +599,7 @@ def test_environment_tiers_survive_worker_stop_and_start(fleet):
     assert finding["shape"] == 1 and finding["verdict"] == "OK"
     assert "host tier" in finding["detail"]
 
-    assert fleet("bot", "stop", "worker")["state"] == "stopped"
+    assert fleet("bot", "stop", "worker", "--now")["state"] == "stopped"
     assert fleet.exercise("servers")["servers"] == {"manager": before["manager"], "worker": None}
     assert fleet("bot", "start", "worker")["state"] == "running"
     after = fleet.exercise("servers")["servers"]
@@ -625,7 +625,7 @@ def test_stopped_worker_stays_down_through_pulse(fleet):
     # Bracket the whole-second stop record with the two simulated epochs.
     reminder = 3 * 24 * 3600
     early = int(time.time()) + reminder - 1
-    stop = fleet("bot", "stop", "worker", "--reason", "offline maintenance")
+    stop = fleet("bot", "stop", "worker", "--now", "--reason", "offline maintenance")
     assert stop["state"] == "stopped" and stop["recording"] == "committed"
     due = int(time.time()) + reminder
     record, = bot_events(fleet, "worker", "bot_stopped")
@@ -674,7 +674,7 @@ def test_stale_stop_cannot_hide_a_later_unit_loss(fleet):
     """#2243. Observe stop cleanup through the next public loss verdict."""
     before = manager_receipts_after_control(fleet)
     with fleet.registered_units() as home:
-        stop = fleet("bot", "stop", "worker")
+        stop = fleet("bot", "stop", "worker", "--now")
         assert stop["state"] == "stopped" and stop["recording"] == "committed"
         assert fleet.exercise("servers")["servers"]["worker"] is None
         # The registered files still exist in this view. The native service
@@ -1292,7 +1292,7 @@ def test_forecast_reads_the_installed_offline_fleet_without_disruption(fleet):
     assert before["manager"] and before["worker"]
     forecast(stopped=False)
     assert fleet.exercise("servers")["servers"] == before
-    assert fleet("bot", "stop", "worker")["state"] == "stopped"
+    assert fleet("bot", "stop", "worker", "--now")["state"] == "stopped"
     with manifest.open("a") as f:
         f.write("\n# pending author edit\n")
     forecast(stopped=True)
@@ -1300,7 +1300,7 @@ def test_forecast_reads_the_installed_offline_fleet_without_disruption(fleet):
 
 
 def test_explicit_stop_survives_watchdog_tick(fleet):
-    assert fleet("bot", "stop", "worker")["state"] == "stopped"
+    assert fleet("bot", "stop", "worker", "--now")["state"] == "stopped"
     time.sleep(60)  # allow one full production interval before the due sweep
     fleet.exercise("tick")
     assert_watchdog_samples(fleet, 1, 0)
