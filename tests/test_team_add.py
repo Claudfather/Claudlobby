@@ -378,16 +378,26 @@ def test_a_bot_at_its_limit_is_named_before_anything_stops(tmp_path, monkeypatch
     assert plan_team(_package(case), _file(case))["restart"] == FIRST
 
 
-def test_a_bot_somebody_stopped_is_not_among_those_that_restart(tmp_path, monkeypatch):
+def test_the_plan_tells_running_stopping_and_stopped_bots_apart(tmp_path, monkeypatch):
+    from claudlobby import stop_request
+    from claudlobby.paths import tmux_socket_for_bot
     case = _in_use(tmp_path, monkeypatch)
-    folder = next(Path(unit["working_directory"]) for unit in _config(case)["units"]
-                  if unit["scope"] == "bot" and unit["bot"] == "engineer")
-    review = plan_team(_package(case), _file(case))["review"]
-    monkeypatch.setattr(team_add, "read_stop", lambda bot_dir: {"by": "operator"} if bot_dir == folder else None)
+    folders = {unit["bot"]: Path(unit["working_directory"]) for unit in _config(case)["units"]
+               if unit["scope"] == "bot"}
+    before = _command(case, tmp_path, monkeypatch)
+    assert (before.data["restart"], before.data["stopping"], before.data["stopped"]) == (FIRST, [], [])
+    assert not any("stays stopped" in line for line in before.lines)
+    monkeypatch.setattr(team_add, "read_stop",
+                        lambda bot_dir: {"by": "operator"} if bot_dir == folders["engineer"] else None)
+    stop_request.ask(case.root, tmux_socket_for_bot(folders["reviewer"]), request_id="one", fleet="web-app",
+                     bot="reviewer", mode=stop_request.AFTER_STEP, by="operator")
     plan = _command(case, tmp_path, monkeypatch)
-    assert plan.data["restart"] == ["web-app/lead", "web-app/reviewer"]
-    assert "  web-app/engineer" not in plan.lines and "A bot that is stopped now stays stopped." in plan.lines
-    assert plan.data["review"] == review  # a stop after the plan doesn't undo it
+    assert plan.data["restart"] == ["web-app/lead", "web-app/reviewer"]  # as a screen reads it
+    assert (plan.data["stopping"], plan.data["stopped"]) == (["web-app/reviewer"], ["web-app/engineer"])
+    named = [line for line in plan.lines if "web-app/" in line]  # and as a person does
+    assert named == ["  web-app/lead", "  web-app/reviewer (asked to stop: it stops again once it is back)",
+                     "Stopped now, and stays stopped: web-app/engineer"]
+    assert plan.data["review"] == before.data["review"]  # a stop after the plan doesn't undo it
 
 
 def test_a_bot_that_is_stopping_is_named_and_stays_stopping(tmp_path, monkeypatch):

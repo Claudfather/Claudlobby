@@ -30,8 +30,7 @@ from .plane.db import connect_ro, db_file
 from .plane.identity import lookup
 from .projects_edit import _line_after, _render
 from .published_state import ChangesNotLive
-from .team_add import (TeamAddRefused, _at_rest, _bot_units, _not_live, _plan_changed, _ready, _restarting, _saved,
-                       _stopping)
+from .team_add import (TeamAddRefused, _at_rest, _bot_units, _not_live, _plan_changed, _ready, _restarts, _saved)
 
 NAME = re.compile(r"[a-z][a-z0-9_-]*")
 #: An allow rule for every command.
@@ -252,8 +251,7 @@ def _review(package, team, content, *, live=True):
     scope = {"manifest": str(path), "source": _digest(source), "proposed": _digest(updated),
              "fleet": team, "name": name, "entry": _yaml(entry)}
     plan = {"team": team, "lead": fleet["manager"], "bot": name, "entry": entry, "mode": may["mode"],
-            "every_command": may["every_command"], "restart": _restarting(current),
-            "stopping": _stopping(current)}
+            "every_command": may["every_command"], **_restarts(current)}
     bound = {"bot": scope, "config": current["fingerprint"], "revision": package.source_revision,
              "settings": settings, "restart": sorted(_bot_units(current)), "may": may}
     return {**plan, "review": _digest(json.dumps(bound, sort_keys=True).encode())}, bound
