@@ -174,12 +174,13 @@ def _fix(group: Group, fleet: str) -> str:
         return "run `gh auth login` on this computer"
     if group.key == ALERT_CHAT:
         return "add the sending bot to the alert chat, or correct the chat in fleet.yaml"
-    what = f"correct {group.at_fault}" if group.at_fault else f"set {group.key}"
-    if group.level in ("bot", "channel") or (group.at_fault or group.key) == TELEGRAM_PLUGIN_TOKEN_VAR:
+    key = group.at_fault or group.key
+    # A Telegram token with a name of its own is read before the channel folder's, so the command fixes that too.
+    if group.level == "bot" or key == TELEGRAM_PLUGIN_TOKEN_VAR:
+        what = f"correct {key}" if group.at_fault else f"set {key}"
         return (f"{what} in the {group.where if group.level else 'channel'} .env, then run "
                 f"`claudlobby --fleet {fleet} host credentials check`")
-    return (f"run `claudlobby --fleet {fleet} connector keys set {group.at_fault or group.key}`, "
-            "which asks for the value, tests it and saves it")
+    return f"run `claudlobby --fleet {fleet} connector keys set {key}`, which asks for the value, tests it and saves it"
 
 
 def _names(bots: tuple[str, ...]) -> str:

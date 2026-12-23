@@ -234,6 +234,17 @@ def test_another_value_at_fault_opens_a_problem_naming_it(run):
     assert event == "key_problem_opened" and "connector keys set POSTHOG_PROJECT_ID`" in text
 
 
+def test_the_fix_of_a_telegram_token_names_the_place_it_is_read_from(run):
+    run(check(row(key="WRITER_TG", service="telegram", level="channel", result="rejected"),
+              row(bot="tester", key="TELEGRAM_BOT_TOKEN", service="telegram", level="", result="missing"),
+              row(bot="lead", key="LEAD_TG", service="telegram", level="bot", result="rejected")), at())
+    said = {text.split(" (")[0].rsplit(" ", 1)[-1]: text.split("To fix: ")[1] for _event, text in run.sent}
+    # The channel's folder is read for TELEGRAM_BOT_TOKEN alone, and after a token with a name of its own.
+    assert "connector keys set WRITER_TG`" in said["WRITER_TG"]
+    assert "set TELEGRAM_BOT_TOKEN in the channel .env" in said["TELEGRAM_BOT_TOKEN"]
+    assert "set LEAD_TG in the bot lead .env" in said["LEAD_TG"]
+
+
 def test_every_answer_is_a_sample_with_names_and_never_a_value(run):
     run(check(row(result="rejected"), row(bot="writer", result="works")), at())
     import json
