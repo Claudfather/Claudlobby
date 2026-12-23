@@ -252,6 +252,42 @@ def test_pending_requests_surface_in_board_detail_and_team_counts(estate):
     assert not read()["attention"]
 
 
+def test_a_request_nobody_can_approve_any_more_asks_for_no_attention(estate):
+    from fastapi.testclient import TestClient
+    from claudlobby.plane.view import create_app
+    from tests.package_fixtures import source_package
+
+    ctx, conn, worker, human, moved = _setup(estate)
+    early = tasks.admit(ctx, str(uuid4()), title="Asked for before anybody had it")
+    ended = tasks.assign(ctx, str(uuid4()), tasks.admit(ctx, str(uuid4()), title="Ends unanswered").task_id,
+                         bot_id="worker")
+    client = TestClient(create_app(ctx.root, package=source_package()))
+    waits = ["permission_pending"]
+
+    def reasons(task):
+        board = client.get("/api/tasks?fleet=example").json()["data"]
+        card = next(row for row in board["tasks"] if row["task_id"] == task.task_id)
+        detail = client.get("/api/tasks/" + task.task_id + "?fleet=example").json()["data"]["task"]
+        overview = client.get("/api/overview").json()["data"]
+        team = next(row for row in overview["fleets"] if row["alias"] == "example")
+        assert team["attention"] == board["attention_count"] == sum(row["attention"] for row in board["tasks"])
+        assert card["attention_reason"] == detail["attention_reason"]
+        assert card["permission_pending"] == detail["permission_pending"] == len(card["attention_reason"])
+        assert not detail["permission_incomplete"]
+        return card["attention_reason"]
+
+    _request(worker, moved), _request(ctx, early), _request(worker, ended)
+    assert reasons(moved) == reasons(early) == reasons(ended) == waits
+    tasks.reassign(ctx, str(uuid4()), moved.task_id, bot_id="other", reason="Another pair of hands")
+    assert reasons(moved) == [] and reasons(early) == waits
+    given = tasks.assign(ctx, str(uuid4()), early.task_id, bot_id="worker")
+    assert reasons(early) == []
+    _request(worker, given)
+    assert reasons(early) == waits
+    tasks.withdraw(ctx, str(uuid4()), ended.task_id, reason="Not needed any more")
+    assert reasons(ended) == []
+
+
 def test_permission_discovery_does_not_invent_decisions_or_hide_unknowns(estate, monkeypatch):
     from fastapi.testclient import TestClient
     from claudlobby.plane.view import create_app

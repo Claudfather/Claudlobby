@@ -1005,11 +1005,14 @@ def _detail_attention(conn, snapshot, task):
 
 
 def _permission_attention(conn, root, task):
-    """Discovery only: decisions and authority remain in the permission owner."""
+    """Discovery only: decisions and authority remain in the permission owner. A request nobody can approve
+    any more waits for nobody. An ended task never opens again, so nothing on it can."""
+    if task.terminal_event is not None:
+        return 0, False
     try:
         items, truncated = list_task_permissions(conn, task.task_id, root=root,
             host_uid=task.host_uid, fleet_uid=task.fleet_uid)
-        pending = sum(item["state"] == "pending" for item in items)
+        pending = sum(item["state"] == "pending" and item["open"] for item in items)
         incomplete = truncated or any(item["state"] == "unavailable" for item in items)
     except (TaskQueryError, TaskStateError):
         pending, incomplete = 0, True

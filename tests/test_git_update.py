@@ -3692,7 +3692,9 @@ def test_failure_before_retirement_never_records_a_successor(update, rollover, m
 
     with monkeypatch.context() as patch:
         patch.setattr(updater, "_run_stage", interrupt)
-        with pytest.raises(UpdateError, match=f"stage {stage} interrupted"):
+        said = ("stage authorize interrupted before an update operation was recorded" if stage == "authorize"
+                else f"^The update stopped during {stage}: interrupted: .* Run host update continue to go on.$")
+        with pytest.raises(UpdateError, match=said):
             updater.apply_or_continue(installation, target=target)
     retained = read_update(installation)
     if stage == "authorize":
