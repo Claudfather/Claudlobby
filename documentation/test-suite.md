@@ -207,7 +207,7 @@ started only to be cancelled, and a run tests every merge since the last one. It
 Each commit on main carries the status `full tests on main`. Green: a green full run contains the
 commit, its own or a later one, which the text then names. Red: the commit's own run did not pass;
 a later green run does not change that. Yellow: no green full run contains it yet. The
-cause of a red run is in one of the merges since the previous full run. Read this
+cause of a red run is in one of the merges since the last green full run. Read this
 status, not the other checks on the commit: those pass without the full tests.
 
 A failed run does not hold up the next one. A run marked `cancelled` ran into a time limit, or
