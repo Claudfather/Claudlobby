@@ -1168,6 +1168,7 @@ _STAGE_UNITS = {"quiesce": "stop", "restore": "restore"}
 _STAGES = {"authorize", "retire-render", "render", "connectors", "prepare", "conversion-check", "quiesce", "quiet",
            "publish", "restore"}
 _MISSION_CONFLICT_EXIT = 8
+_LEVEL_UNOPENED_EXIT = 9  # config_plan.LevelUnopened: a `.env` file that no bot could start with
 
 
 def _interruption(exc, stage):
@@ -1210,6 +1211,7 @@ except (OSError,ValueError,RuntimeError) as exc:
     line=(str(exc).strip().splitlines() or [''])[0]
     print((line[:997]+'...' if len(line)>1000 else line) or type(exc).__name__,file=sys.stderr)
     code=8 if isinstance(exc,getattr(update_entry,'MissionConflict',())) else 6
+    code=9 if isinstance(exc,getattr(update_entry,'LevelUnopened',())) else code
 raise SystemExit(code)
 """
 
@@ -1682,7 +1684,10 @@ def _application_stage(store, stage, *, source=None, python=None, runtime_fd=Non
             _keep_stage_error(store, record, stage, result.stderr[-2000:])
             if result.returncode == _MISSION_CONFLICT_EXIT and record.get("mission_edit") and stage in {"render", "prepare"}:
                 raise MissionConflict("The host configuration changed. Review the local edits before previewing again.")
-            raise UpdateError(f"application stage {stage} refused; continue the retained operation") from (
+            refused = "; continue the retained operation"
+            if result.returncode == _LEVEL_UNOPENED_EXIT:
+                refused = ": " + _then_continue(record, _last_line(result.stderr))
+            raise UpdateError(f"application stage {stage} refused{refused}") from (
                 subprocess.CalledProcessError(result.returncode, [str(python)], stderr=result.stderr[-2000:]))
         lines = result.stderr.strip().splitlines()
         detail = " ".join(lines[-1].split()) if lines else "no application error detail"
@@ -1779,14 +1784,33 @@ def _unread(exc):
     if isinstance(exc, subprocess.TimeoutExpired):
         return f"no answer within {exc.timeout:g} s"
     said = exc.stderr if isinstance(exc, subprocess.CalledProcessError) else str(exc)
-    return _redacted((said or "").strip().rpartition("\n")[2])[:300] or type(exc).__name__
+    return _last_line(said) or type(exc).__name__
+
+
+def _last_line(said):
+    return _redacted((said or "").strip().rpartition("\n")[2])[:_ERROR_LIMIT]
+
+
+def _unopened(exc):
+    """Whether the comparison found a `.env` file that cannot be opened, so that no bot could start with it."""
+    return isinstance(exc, subprocess.CalledProcessError) and exc.returncode == _LEVEL_UNOPENED_EXIT
+
+
+def _then_continue(record, why):
+    """`why`, which ends with what to mend, and the command that goes on after it, where `status` has one too."""
+    going_on = _pending(record) and not (team_preparation(record) and record.get("job_dispatch") is None)
+    return why + (", then: claudlobby host update continue" if going_on else ".")
 
 
 def _switch_moved(store, *, source, python):
-    """Whether a switch changed since the candidate was rendered. One that cannot be compared stops nothing."""
+    """Whether to render again: a switch changed since the candidate was rendered, or a `.env` file cannot be
+    opened, which the render then refuses with every bot still up. Any other failure to compare stops nothing."""
     try:
         moved = _changed_switches(store.installation, store.load()["candidate_render"], source=source, python=python)
     except _READ_ERRORS as exc:
+        if _unopened(exc):
+            _say(f"update: {_unread(exc)}. Rendering again")
+            return True
         _say(f"update: the switches in the .env files could not be compared with this render, so the update goes on "
              f"with it as it is: {_unread(exc)}")
         return False
@@ -4541,12 +4565,14 @@ def _switches_now(installation, record, view):
             or record["phase"] != "done" and record.get("job_dispatch") and "stopped" not in view):
         return {}
     source, python = installation.source, installation.environment / "bin/python"
-    if (candidate := Path(record.get("candidate_source") or source)).is_dir():
+    # Until the update moves the checkout, the candidate's is the one that rendered this.
+    if record.get("git_complete") is not True and (candidate := Path(record.get("candidate_source") or source)).is_dir():
         source, python = candidate, Path(record.get("candidate_python") or python)
     try:
         moved = _changed_switches(installation, record["config_fingerprint"], source=source, python=python, timeout=30)
     except _READ_ERRORS as exc:
-        said = f"The switches in the .env files could not be compared with this configuration: {_unread(exc)}"
+        said = (_then_continue(record, _unread(exc)) if _unopened(exc) else
+                f"The switches in the .env files could not be compared with this configuration: {_unread(exc)}")
     else:
         said = "; ".join(moved) + (". This configuration keeps what it was approved with. The next update uses the "
                                    "change.") if moved else None

@@ -36,6 +36,14 @@ class ConfigInputChanged(PlanError):
     """An observed input or publication destination differs from its frozen state."""
 
 
+class LevelUnopened(PlanError):
+    """A `.env` file that a bot reads as it starts is there and cannot be opened."""
+
+    def __init__(self, path, why):
+        super().__init__(f"{path} cannot be opened ({why}), and a bot that reads it cannot start until it can: "
+                         "make it readable again")
+
+
 def _json(value) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 

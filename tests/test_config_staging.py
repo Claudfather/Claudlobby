@@ -17,7 +17,8 @@ import shutil
 import pytest
 
 from claudlobby import composer, config, config_staging, context, env_tiers, releases, switches
-from claudlobby.config_plan import ConfigInputChanged, ConfigPlanBuilder, PlanError, path_state, read_rendered
+from claudlobby.config_plan import (ConfigInputChanged, ConfigPlanBuilder, LevelUnopened, PlanError, path_state,
+                                    read_rendered)
 from claudlobby.active_config import _fingerprint, snapshot_from_plan
 from claudlobby.config_evidence import _compare_staged_policy
 from claudlobby.installation import Installation
@@ -1736,6 +1737,29 @@ def _carried(plan, trees, confs=()):
     return found
 
 
+def _switches_asked_for(monkeypatch):
+    """{renderer: every flag it asks its cascade for}, of a bot's files, a team's timers and the computer's."""
+    asked, at_work, resolves_to = {}, [], env_tiers.resolves_to
+
+    def watched(name, render):
+        def rendering(*args, **kwargs):
+            at_work.append(asked.setdefault(name, set()))
+            try:
+                return render(*args, **kwargs)
+            finally:
+                at_work.pop()
+        return rendering
+
+    def asks(cascade, flag, value):
+        if at_work:
+            at_work[-1].add(flag)
+        return resolves_to(cascade, flag, value)
+    monkeypatch.setattr(env_tiers, "resolves_to", asks)
+    for name in ("render_bot_files", "compose_fleet_timers", "compose_host_timers"):
+        monkeypatch.setattr(composer, name, watched(name, getattr(composer, name)))
+    return asked
+
+
 def test_a_plan_lists_no_env_file_and_nothing_of_one_but_its_switches(staging_case):
     """Every level holds a key; none of the files, names, values or digests is in anything the render keeps."""
     case = staging_case
@@ -1758,9 +1782,11 @@ def test_a_plan_lists_no_env_file_and_nothing_of_one_but_its_switches(staging_ca
 
 
 @pytest.mark.parametrize("value", ["0", "1"])
-def test_the_recorded_switches_are_the_ones_the_units_and_bot_files_carry(staging_case, value):
-    """Every switch the registry knows is set at every level. What the output carries is what is recorded."""
+def test_the_recorded_switches_are_the_ones_the_units_and_bot_files_carry(staging_case, monkeypatch, value):
+    """Every switch the registry knows is set at every level. What the output carries is what is recorded, and
+    no renderer asks for one that its scope of the table lacks: it would never be handed that one."""
     case = staging_case
+    asked = _switches_asked_for(monkeypatch)
     other = {"0": "1", "1": "0"}[value]
     team = _fleet(case.root, case.root / "local/secondary", "secondary", case.package)
     _env(case.root / ".env", *(f"{name}={value}" for name in switches.env_names()))
@@ -1777,6 +1803,9 @@ def test_the_recorded_switches_are_the_ones_the_units_and_bot_files_carry(stagin
             del expected["PLANE_EMIT_ENABLED"]  # read by the first team's registry scan; no unit is told a 0
         assert _carried(plan, [paths.runtime_fleet / "timers"],
                         [paths.bot_runtime(f"{name}-{bot}") / "bot.conf" for bot in ("manager", "worker")]) == expected
+    for renderer, scope in (("render_bot_files", "fleet"), ("compose_fleet_timers", "fleet"),
+                            ("compose_host_timers", "host")):
+        assert asked[renderer] and asked[renderer] <= set(composer.ENV_SWITCHES[scope]), renderer
 
 
 def test_each_scope_is_resolved_once_for_all_that_renders_from_it(staging_case, monkeypatch):
@@ -1872,8 +1901,9 @@ def test_the_computers_switches_are_compared_through_the_team_they_were_rendered
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root opens any file")
 @pytest.mark.parametrize("level", ["host", "root", "fleet", "bot"])
-def test_a_level_that_cannot_be_opened_stops_the_render_and_names_the_file(staging_case, level):
-    """And only the render: the comparison says it could not read, which its callers go on from."""
+def test_a_level_that_cannot_be_opened_is_named_by_the_render_and_the_comparison(staging_case, level):
+    """No bot could start with it. Both say so of every file a start reads, so a render that is made again
+    because of one always stops at it, and before the comparison says that another is not text."""
     case = staging_case
     team = _fleet(case.root, case.root / "local/secondary", "secondary", case.package)
     path = {"host": Path.home() / ".env", "root": case.root / ".env", "fleet": team.fleet_dir / ".env",
@@ -1881,14 +1911,13 @@ def test_a_level_that_cannot_be_opened_stops_the_render_and_names_the_file(stagi
     _env(path)
     plan = _render(case, team)
     path.chmod(0)
-    with pytest.raises((OSError, PlanError), match=re.escape(str(path))) as refused:
+    said = (f"{path} cannot be opened (Permission denied), and a bot that reads it cannot start until it can: "
+            "make it readable again")
+    with pytest.raises(LevelUnopened, match=f"^{re.escape(said)}$"):
         _render(case, team, again=True)
-    assert FAKE_KEY not in str(refused.value)
-    if level == "bot":
-        assert config_staging.changed_switches(plan, case.package) == []  # no switch is read from it
-    else:
-        with pytest.raises(OSError, match=re.escape(str(path))):
-            config_staging.changed_switches(plan, case.package)
+    (Path.home() if level == "root" else case.root).joinpath(".env").write_bytes(b"\xff\n")
+    with pytest.raises(LevelUnopened, match=f"^{re.escape(said)}$"):
+        config_staging.changed_switches(plan, case.package)
 
 
 def test_a_level_that_is_not_text_is_never_compared_as_one_that_sets_nothing(staging_case):
@@ -1896,24 +1925,21 @@ def test_a_level_that_is_not_text_is_never_compared_as_one_that_sets_nothing(sta
     level = _env(case.root / ".env", "PLANE_PRUNE_ENABLED=1")
     plan = _render(case)
     level.write_bytes(level.read_bytes() + b"\xff\n")
-    with pytest.raises(UnicodeDecodeError, match="in line 3 of"):
+    with pytest.raises(UnicodeDecodeError, match=f"^{re.escape(str(level))} is not text \\(line 3\\)$"):
         config_staging.changed_switches(plan, case.package)
 
 
-def test_levels_that_cannot_be_looked_up_render_the_shipped_defaults_and_are_never_compared(staging_case, monkeypatch,
-                                                                                           caplog):
-    """The render goes on, as at every compose. Once they can be looked up, what they say reads as a change."""
+def test_levels_that_cannot_be_looked_up_are_neither_rendered_nor_compared(staging_case, monkeypatch):
+    """An update stops there with every bot still up, rather than switch off what a person switched on."""
     case = staging_case
     _env(case.root / ".env", "PLANE_PRUNE_ENABLED=1")
+    plan = _render(case)
 
     def unavailable(*_args, **_kwargs):
         raise env_tiers.ResolverUnavailable("no resolver")
-    with monkeypatch.context() as patch:
-        patch.setattr(env_tiers, "read_tiers", unavailable)
-        plan = _render(case)
-        with pytest.raises(env_tiers.ResolverUnavailable):
-            config_staging.changed_switches(plan, case.package)
-    assert plan.effects["switches"] == {"host": {}, "fleets": {"primary": {}}}
-    assert "the .env levels could not be looked up (no resolver)" in caplog.text
-    assert [(row["switch"], row["was"], row["now"]) for row in config_staging.changed_switches(plan, case.package)] == [
-        ("PLANE_PRUNE_ENABLED", None, "1")]
+    monkeypatch.setattr(env_tiers, "read_tiers", unavailable)
+    with pytest.raises(env_tiers.ResolverUnavailable, match="no resolver"):
+        config_staging.changed_switches(plan, case.package)
+    with pytest.raises(env_tiers.ResolverUnavailable, match="no resolver"):
+        _render(case, again=True)
+    assert not list((case.root / "state/update-work").rglob("render.json"))

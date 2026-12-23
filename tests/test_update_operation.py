@@ -16,6 +16,7 @@ from claudlobby import bot_operations, env_tiers
 from claudlobby.git_update import UpdateError
 from claudlobby.supervision_runtime import RuntimeEvidenceError
 from tests.test_config_staging import FAKE_KEY, _env, _write
+from tests.test_update_connectors import STAGE, _real_stage
 
 
 class Store:
@@ -2580,7 +2581,6 @@ _REAL_LEVELS = env_tiers.read_tiers
 
 def _reads_the_levels(monkeypatch):
     from claudlobby import git_update as updater
-    from tests.test_update_connectors import STAGE
     changed = updater._changed_switches
 
     def compared(installation, fingerprint, *, source, python, timeout=None):
@@ -2726,21 +2726,192 @@ def test_a_key_changed_at_any_moment_of_an_update_is_no_part_of_it(tmp_path, mon
     assert FAKE_KEY not in told.err + told.out + json.dumps(done)
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root opens any file")
-def test_levels_that_cannot_be_read_stop_no_update_and_no_status(tmp_path, monkeypatch, capsys):
-    """The run says it once and goes on with the render it has, and status shows the rest."""
+@pytest.mark.parametrize("reason", ["not text", "older checkout"])
+def test_switches_that_cannot_be_compared_stop_no_update_and_no_status(tmp_path, monkeypatch, capsys, reason):
+    """The run says why once and goes on with the render it has, and status shows the rest."""
+    from claudlobby import git_update as updater
     case, level = _switched_team(tmp_path, monkeypatch, "SESSION_EXPORT_ENABLED=1")
-    _after(case, monkeypatch, connectors=lambda: level.chmod(0))
+    why = f"{level} is not text (line 3)"
+    if reason == "not text":
+        _after(case, monkeypatch, connectors=lambda: level.write_bytes(level.read_bytes() + b"\xff\n"))
+    else:  # one from before the comparison: its entry refuses the name, as argparse does
+        why = "update_entry: error: argument stage: invalid choice: 'switches'"
+        monkeypatch.setattr(updater, "_STAGE_IMPORT", (
+            "import argparse, sys\nparser = argparse.ArgumentParser(prog='update_entry')\n"
+            "parser.add_argument('installation'); parser.add_argument('stage', choices=['render', 'prepare'])\n"
+            "parser.parse_args(sys.argv[2:4])\n"))
     capsys.readouterr()
     assert case.update(case.add_target())["phase"] == "done"
-    why = f"[Errno 13] Permission denied: '{level}'"
     [told] = [line for line in capsys.readouterr().err.splitlines() if "could not be compared" in line]
     assert told.startswith("update: the switches in the .env files could not be compared with this render, so the "
-                           "update goes on with it as it is: ") and told.endswith(why)
+                           f"update goes on with it as it is: {why}")
     assert case.trace.count("render") == 1
     said = _said(case)
-    assert said.startswith("The switches in the .env files could not be compared with this configuration: ")
-    assert said.endswith(why)
+    assert said.startswith(f"The switches in the .env files could not be compared with this configuration: {why}")
+    if reason == "not text":
+        assert told.endswith(why) and said.endswith(why)  # and nothing of what the file holds
+
+
+def _command(case, monkeypatch, capsys, *argv):
+    """`claudlobby host update <argv>` as its entry runs it: (exit code, what it printed to a person)."""
+    from claudlobby import git_update as updater
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        patch.setattr(updater, "__file__", str(case.installation.bin / "claudlobby-update"))
+        code = updater._entry(["--root", str(case.root), "host", "update", *argv])
+    return code, capsys.readouterr().err
+
+
+def _unopened(level):
+    return (f"{level} cannot be opened (Permission denied), and a bot that reads it cannot start until it can: "
+            "make it readable again")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens any file")
+@pytest.mark.parametrize("whose", ["team", "bot"])
+def test_a_level_that_cannot_be_opened_stops_an_update_while_every_bot_runs(tmp_path, monkeypatch, capsys, whose):
+    """The bots it would stop could not start again. `apply`, `continue` and `status` each name the file and what
+    to do, and `continue` goes on with the same update once that is done."""
+    from claudlobby import git_update as updater
+    case, level = _switched_team(tmp_path, monkeypatch)
+    if whose == "bot":
+        level = _env(case.root / "local/web-app/runtime/bots/engineer/.env")
+    closes, before = [level], dict(case.native.states)
+    assert sum(state.endswith(" active") for state in before.values()) > 2
+
+    def stage(store, name, **options):
+        if name == "render" and not os.access(level, os.R_OK):  # as on a computer: in a process of its own
+            case.trace.append(name)
+            return _real_stage(store, name, source=options["source"], python=Path(sys.executable))
+        result = case.stage(store, name, **options)
+        if name == "connectors" and closes:
+            closes.pop().chmod(0)  # after the first render, before the comparison
+        return result
+    monkeypatch.setattr(updater, "_application_stage", stage)
+    later, _ = _recorded_source(case, tmp_path)
+    for command, renders in ((("apply", later), 2), (("continue",), 1)):
+        case.trace.clear()
+        code, told = _command(case, monkeypatch, capsys, *command)
+        assert (code, case.trace.count("render")) == (6, renders)
+        assert told.endswith(f"claudlobby update: application stage render refused: {_unopened(level)}, then: "
+                             "claudlobby host update continue\n")
+        assert told.count(f"update: {_unopened(level)}. Rendering again\n") == renders - 1
+        record = updater.read_update(case.installation)
+        assert (record["phase"], record["finalized"], record.get("job_dispatch")) == ("prepare", False, None)
+        assert "quiesce" not in case.trace and case.native.states == before
+        view = updater._status(case.installation, "status")
+        assert view["stopped"] == {
+            "message": f"The update stopped during render: {_unopened(level)}".replace(str(case.root), "<data root>"),
+            "next": "claudlobby host update continue"}
+    level.chmod(0o600)
+    assert _command(case, monkeypatch, capsys, "continue") == (0, "")
+    done = case.run_job()
+    assert (done["phase"], done["health_errors"], done["request_id"]) == ("done", {}, record["request_id"])
+    assert _said(case) is None
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens any file")
+def test_a_level_that_opens_again_before_the_second_render_lets_the_update_go_on(tmp_path, monkeypatch, capsys):
+    case, level = _switched_team(tmp_path, monkeypatch, "SESSION_EXPORT_ENABLED=1")
+    _after(case, monkeypatch, connectors=lambda: level.chmod(0), retire_render=lambda: level.chmod(0o600))
+    later, _ = _recorded_source(case, tmp_path)
+    code, told = _command(case, monkeypatch, capsys, "apply", later)
+    assert (code, case.trace.count("render"), told) == (0, 2, f"update: {_unopened(level)}. Rendering again\n")
+    done = case.run_job()
+    assert (done["phase"], done["health_errors"]) == ("done", {}) and _said(case) is None
+
+
+def _starts_as_a_computer_does(case, monkeypatch, level):
+    """The unit manager of a computer whose bots read `level`: start-bot.sh exits 1 while it cannot open it, and
+    the manager starts it again and again, as each bot's own unit says. Returns the bots' units."""
+    bots = {next(folder.glob("*.service")).name: folder
+            for folder in (case.root / "local/web-app/runtime/bots").iterdir()}
+    for unit, folder in bots.items():
+        assert "\nRestart=on-failure\n" in (folder / unit).read_text()
+    asked, call = set(), case.native.call
+
+    def answers(function, *args, **options):
+        unit = next((unit for unit, folder in bots.items() if unit in args or str(folder) in args), None)
+        if unit is None:
+            return call(function, *args, **options)
+        if function in {"svc_activation_resume", "svc_activation_start"}:
+            asked.add(unit)
+        if not os.access(level, os.R_OK):
+            if function in {"svc_activation_resume", "svc_activation_start", "svc_activation_bot_ready"}:
+                if case.native.states[unit].startswith("masked"):
+                    case.native.states[unit] = "enabled loaded inactive"
+                return SimpleNamespace(returncode=1, stdout="", stderr="start-bot.sh exited 1")
+        elif unit in asked:
+            case.native.states[unit] = "enabled loaded active"
+        return call(function, *args, **options)
+    monkeypatch.setattr(case.native, "call", answers)
+    return sorted(bots)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root opens any file")
+@pytest.mark.parametrize("ended", ["done", "restore"])
+def test_a_bot_that_an_unopened_level_keeps_down_starts_with_the_command_status_names(tmp_path, monkeypatch, capsys,
+                                                                                    ended):
+    """After its approval an update never refuses for such a file. It ends with the team down, or a run stops in
+    `restore` before it came to any bot; either way `status` names the file and what brings the team back."""
+    from claudlobby import git_update as updater
+    case, level = _switched_team(tmp_path, monkeypatch)
+    bots, cut = _starts_as_a_computer_does(case, monkeypatch, level), [ended == "restore"]
+
+    def stage(store, name, **options):
+        if name == "restore" and cut[0]:
+            cut[0] = False
+            store.save({**store.load(), "stage_error": {"stage": name, "detail": "the run was cut"}})
+            raise UpdateError("the run was cut")
+        result = case.stage(store, name, **options)
+        if name == "publish":
+            level.chmod(0)
+        return result
+    monkeypatch.setattr(updater, "_application_stage", stage)
+
+    def up():
+        return [unit for unit in bots if case.native.states[unit].endswith(" active")]
+    assert up() == bots
+    if ended == "restore":
+        with pytest.raises(UpdateError, match="the run was cut"):
+            case.update(case.add_target())
+    else:
+        done = case.update(case.add_target())
+        assert done["phase"] == "done" and set(bots) <= set(done["health_errors"])
+    assert up() == [] and case.trace.count("render") == 1
+    assert _said(case) == f"{_unopened(level)}, then: claudlobby host update continue"
+    if ended == "done":  # not while the file is still shut
+        assert _command(case, monkeypatch, capsys, "continue")[0] == 0
+        assert set(bots) <= set(case.run_job()["health_errors"]) and up() == []
+    named = _said(case).rpartition("then: claudlobby host update ")[2]
+    level.chmod(0o600)
+    assert _command(case, monkeypatch, capsys, *named.split())[0] == 0
+    done = case.run_job()
+    assert (done["phase"], done["health_errors"], up()) == ("done", {}, bots)
+    assert all(item["restore"] == "done" for item in done["consumers"].values()) and _said(case) is None
+    # A finished update has nothing to continue: the file alone is what is left to mend.
+    level.chmod(0)
+    assert _said(case) == f"{_unopened(level)}."
+
+
+def test_status_asks_the_candidate_s_checkout_only_until_the_update_moves_the_installed_one(tmp_path, monkeypatch):
+    """A folder that a clean-up left behind, in part, never answers for a finished update."""
+    from claudlobby import git_update as updater
+    case, _level = _switched_team(tmp_path, monkeypatch)
+    asked = []
+    monkeypatch.setattr(updater, "_changed_switches",
+                        lambda *_args, source, python, timeout=None: asked.append((source, python)) or [])
+    record = updater.apply_or_continue(case.installation, target=case.add_target())["update"]
+    asked.clear()  # the run's own comparison
+    candidate = Path(record["candidate_source"]), Path(record["candidate_python"])
+    installed = case.installation.source, case.installation.environment / "bin/python"
+    with updater.UpdateStore(case.installation) as store:
+        store.save({**store.load(), "stage_error": {"stage": "quiesce", "detail": "the run was cut"}})
+    assert _said(case) is None and asked.pop() == candidate and record["git_complete"] is False
+    done = case.run_job()
+    assert done["phase"] == "done" and done["git_complete"] is True
+    candidate[0].mkdir(parents=True, exist_ok=True)
+    assert _said(case) is None and asked == [installed]
 
 
 def test_only_a_plain_status_of_an_approved_update_that_nobody_runs_asks_the_levels(tmp_path, monkeypatch):
