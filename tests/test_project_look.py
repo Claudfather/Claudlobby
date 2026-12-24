@@ -156,7 +156,7 @@ def test_no_program_the_folder_names_is_run(repo, tmp_path):
     ("~/../other", "outside_home"), ("~/.ssh", "settings"), ("~/.ssh/nothing-here", "settings"),
     ("~/code/../.config/x", "settings"), ("~/Library/Mobile Documents/x", "settings"), ("~/lIBRARY", "settings"),
     ("~/code/.hidden", "settings"), ("~/lobby/teams", "settings"), ("~/outer", "settings"),
-    ("~/none", "not_found"), ("~/file.txt", "not_found"), ("~/a\nb", "not_found"), ("~/a\u202eb", "not_found"), ("~root", "not_found"),
+    ("~/none", "not_found"), ("~/file.txt", "not_found"), ("~/a\nb", "not_found"), ("~/a\u202eb", "not_found"), ("~/a\u2028b", "not_found"), ("~root", "not_found"),
 ])
 def test_places_no_folder_is_given_from(home, folder, reason):
     (home / "file.txt").write_text("x")
@@ -358,7 +358,7 @@ def test_the_persons_own_line_ending_setting_counts(repo, home):
     _commit(repo)
     _files(repo, {"win.txt": "one\r\n"})
     assert _refused(repo)["reason"] == "changed"
-    _files(home, {".gitconfig": "[core]\n\tautocrlf = input\n"})
+    _files(home, {".gitconfig": "[include]\n\tpath = more\n", "more": "[core]\n\tautocrlf = input\n"})
     assert pf.look(str(repo))["files"] == 3
 
 
@@ -387,6 +387,49 @@ def test_what_git_passes_over_in_a_plain_folder_is_named(plain):
     (plain / "old").mkdir()
     (plain / "old/.git").write_text("gitdir: /etc\n")
     assert (_refused(plain)["reason"], _refused(plain)["names"]) == ("inner_git", ["old"])
+
+
+def test_what_git_passes_over_in_a_git_folder_is_named_too(repo):
+    os.mkfifo(repo / "pipe")
+    (repo / "nothing").mkdir()
+    _files(repo, {"src/.git/notes": "x", "new/a.txt": "a"})
+    assert _behind(pf.look(str(repo))) == {"pipe": "special", "nothing/": "empty", "src/.git": "inner",
+                                           "new/": "not_in_git"}
+    os.mkfifo(repo / "new/.gitignore")
+    assert _refused(repo)["reason"] == "git_unsupported"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads everything")
+def test_a_part_that_stays_behind_anyway_may_be_unreadable(plain):
+    _files(plain, {".gitignore": "database\n"})
+    (plain / "database").mkdir()
+    (plain / "database").chmod(0)
+    try:
+        assert _behind(pf.look(str(plain))) == {"database/": "ignored"}
+    finally:
+        (plain / "database").chmod(0o700)
+
+
+def test_a_line_break_in_a_real_name_never_borrows_another_folders_history(home, repo):
+    odd = home / "shop\ny"
+    (odd / ".git/objects").mkdir(parents=True)
+    (home / "link").symlink_to(odd)
+    assert _refused(home / "link")["reason"] == "git_unsupported"
+
+
+def test_a_helper_nobody_waits_for_ends_with_its_git(plain, tmp_path):
+    slow = tmp_path / "bin"
+    slow.mkdir()
+    (slow / "git").write_text(f"#!/bin/sh\necho $$ > '{tmp_path}/pid'\nexec sleep 30\n")
+    (slow / "git").chmod(0o755)
+    helper = subprocess.Popen([sys.executable, "-I", scan.__file__], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                              start_new_session=True, env={**os.environ, "PATH": f"{slow}:{os.environ['PATH']}"})
+    (tmp_path / "scratch").mkdir()
+    helper.communicate(json.dumps({"path": str(plain), "home": str(plain.parent), "private": [], "taken": [],
+                                   "history": True, "scratch": str(tmp_path / "scratch"), "seconds": 2}).encode(), timeout=20)
+    time.sleep(0.2)
+    with pytest.raises(ProcessLookupError):
+        os.kill(int((tmp_path / "pid").read_text()), 0)
 
 
 def test_a_git_project_inside(repo, home):
@@ -424,9 +467,11 @@ def test_links_that_stay_inside(plain):
 def test_links_to_what_stays_behind_are_named(plain):
     _files(plain, {".env": "KEY=1", ".gitignore": "out\n"})
     (plain / "out").symlink_to("/etc")
-    for name, target in (("key", ".env"), ("hosts", "out/hosts"), ("gone", "nothing"), ("round", "round")):
+    links = {"key": ".env", "hosts": "out/hosts", "gone": "nothing", "round": "round", "back": "out/../index.html",
+             "over": "none/../index.html", "file": "index.html/../src"}
+    for name, target in links.items():
         (plain / name).symlink_to(target)
-    assert pf.look(str(plain))["broken_links"] == ["gone", "hosts", "key", "round"]
+    assert pf.look(str(plain))["broken_links"] == sorted(links)
 
 
 def test_limits(plain, monkeypatch, home):
@@ -469,15 +514,19 @@ def test_names_are_shown_safely_and_at_most_three(plain):
 
 
 def test_key_names():
-    for name in (".env", ".ENV.local", "prod.env", "a/id_ed25519", "credentials.json", ".aws/config", "x.p12",
-                 "serviceAccountKey.json", "shop-firebase-adminsdk-x1.json", "id_ed25519_github", "AuthKey_X.p8", ".dev.vars",
-                 ".env_prod", ".env~", ".env ", "x\ny.env"):
+    for name in (".env", ".ENV.local", "prod.env", "a/id_ed25519", "credentials.json", ".aws/config", ".aws/", "x.p12",
+                 "serviceAccountKey.json", "shop-firebase-adminsdk-x1.json", "id_ed25519_github", "id_rsa.old", "AuthKey_X.p8",
+                 ".dev.vars", ".env_prod", ".env~", ".env ", "x\ny.env", ".ssh/known_hosts"):
         assert scan.key_kind(name) == "key", name
-    for name in (".env.example", "ca.pem", "terraform.tfstate.backup", ".npmrc", "secrets.yml", ".envrc"):
+    for name in (".env.example", ".env.production.example", ".env.local.sample", "example.env", "config/sample.env",
+                 ".env.schema", ".env.test", "ca.pem", "terraform.tfstate.backup", ".npmrc", "secrets.yml", ".envrc",
+                 "docs/service-accounts.json", ".aws/task-definition.json"):
         assert scan.key_kind(name) == "maybe", name
-    assert (scan.key_part("a/.aws/config"), scan.key_part(".env")) == ("a/.aws", ".env")
-    for name in ("environment.ts", "env.js", "id_rsa.pub", "id_ed25519_github.pub", "keys.py", "src/credentials.py"):
+    for name in ("environment.ts", "env.js", "id_rsa.pub", "id_ed25519_github.pub", "id_rsa_test.go", "keys.py",
+                 "src/credentials.py", "src/credentials/index.ts"):
         assert scan.key_kind(name) is None, name
+    assert (scan.key_part("a/.ssh/config"), scan.key_part("a/.aws/config"), scan.key_part(".env")) == (
+        "a/.ssh", "a/.aws/config", ".env")
 
 
 # --- A computer that doesn't let us in ------------------------------------------------------------

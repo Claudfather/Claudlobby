@@ -101,7 +101,7 @@ def look(folder: str, *, history: bool = True, bots: int = 1, taken=(), private=
     home = os.path.realpath(given_home)  # it may be a link itself
     path = home + folder[1:] if folder == "~" or folder.startswith("~/") else folder
     # Characters that can't be seen could disguise the command a refusal shows. Joined emoji need two of them.
-    hidden = any(unicodedata.category(char) in ("Cc", "Cf", "Cs") and char not in "\u200c\u200d" for char in path)
+    hidden = any(unicodedata.category(char) in ("Cc", "Cf", "Cs", "Zl", "Zp") and char not in "\u200c\u200d" for char in path)
     if not path.startswith("/") or hidden or len(path) > 4096:
         raise FolderRefused("not_found")
     path = os.path.normpath(path)

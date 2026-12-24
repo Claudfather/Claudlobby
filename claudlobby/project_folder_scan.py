@@ -26,13 +26,19 @@ MAX_FILES, MAX_BYTES, MAX_FILE_BYTES = 20_000, 500_000_000, 100_000_000
 LISTED, REFUSED_NAMES = 50, 3
 #: Left behind from a folder without git, whatever its `.gitignore` says. `dist` and `build` can be real work there.
 CACHES = ("node_modules", ".venv", "__pycache__", ".pytest_cache", ".DS_Store")
-#: How a file or folder that surely holds keys is named, and one that may. Compared in lower case, without spaces around.
-_KEYS = re.compile(r"\.env|\.env[._~-](?!(example|sample|template|dist|test|defaults)$).*|.+\.env|\.dev\.vars"
-                   r"|id_(rsa|dsa|ecdsa|ed25519)(?!.*\.pub$).*|credentials(\.json)?|\.netrc|_netrc|\.pgpass|\.pypirc"
-                   r"|\.git-credentials|\.htpasswd|service[-_]?account.*\.json|.*firebase-adminsdk.*\.json"
-                   r"|client_secret.*\.json|authkey_.*\.p8|.+\.(p12|pfx|jks|keystore|ppk)|\.ssh|\.gnupg|\.aws|\.kube", re.DOTALL)
-_MAYBE = re.compile(r"\.env.+|.+\.(pem|key|p8|tfvars|tfstate|tfstate\.backup)|\.npmrc"
+#: Folders that hold keys, whatever is in them.
+_KEY_FOLDERS = (".ssh", ".gnupg", ".kube", ".env")
+#: How a file that surely holds keys is named, and one that may. Compared in lower case, without spaces around.
+_KEYS = re.compile(r"(?!.*\.(pub|go|py|js|ts|rb|rs|java|c|h|cpp|cs|php|swift|kt|sh|md|html)$)"
+                   r"id_(rsa|dsa|ecdsa|ed25519)([._-].*)?"
+                   r"|credentials(\.json)?|\.netrc|_netrc|\.pgpass|\.pypirc|\.git-credentials|\.htpasswd|\.dev\.vars"
+                   r"|service[-_]?account.*key.*\.json|.*firebase-adminsdk.*\.json|client_secret.*\.json|authkey_.*\.p8"
+                   r"|.+\.(p12|pfx|jks|keystore|ppk)", re.DOTALL)
+_MAYBE = re.compile(r"service[-_]?account.*\.json|.+\.(pem|key|p8|tfvars|tfstate|tfstate\.backup)|\.npmrc"
                     r"|secrets?\.(json|ya?ml|toml|ini|env)", re.DOTALL)
+_ENV = re.compile(r"\.env|\.env[._~-].*|.+\.env", re.DOTALL)
+#: Words in an `.env` file's name that say it only shows what belongs in one.
+_SHOWS = {"example", "sample", "template", "dist", "defaults", "test", "schema"}
 _BUSY = ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply")
 _CORE = {"autocrlf": ("true", "false", "input"), "eol": ("lf", "crlf", "native"), "filemode": ("true", "false"),
          "ignorecase": ("true", "false"), "precomposeunicode": ("true", "false"), "symlinks": ("true", "false")}
@@ -79,18 +85,25 @@ def place(path: str, home: str, private) -> str | None:
 
 
 def key_kind(path: str) -> str | None:
-    """Whether a name on *path* says that it holds keys: "key", "maybe" or None."""
+    """Whether the names on *path* say that it holds keys: "key", "maybe" or None."""
     parts = [part.strip() for part in path.lower().rstrip("/").split("/")]
-    if any(_KEYS.fullmatch(part) for part in parts):
+    last = parts[-1]
+    if any(part in _KEY_FOLDERS for part in parts):
         return "key"
-    return "maybe" if _MAYBE.fullmatch(parts[-1]) else None
+    if ".aws" in parts:
+        return "key" if last in (".aws", "credentials", "config") else "maybe"
+    if _ENV.fullmatch(last):
+        return "maybe" if _SHOWS.intersection(re.split(r"[._~-]", last)) else "key"
+    if _KEYS.fullmatch(last):
+        return "key"
+    return "maybe" if _MAYBE.fullmatch(last) or last.startswith(".env") else None
 
 
 def key_part(path: str) -> str:
-    """The shortest part of *path* that is a key file or folder."""
+    """The folder of keys that *path* is in, or *path* itself."""
     parts = path.split("/")
-    for end in range(1, len(parts) + 1):
-        if key_kind("/".join(parts[:end])) == "key":
+    for end, part in enumerate(parts, 1):
+        if part.strip().lower() in _KEY_FOLDERS:
             return "/".join(parts[:end])
     return path
 
@@ -158,9 +171,9 @@ class Git:
     def run(self, *args) -> bytes:
         return self._done(args, self.env, self.root)
 
-    def settings(self, path: str) -> dict[str, str]:
-        """What a git settings file says, read as text: its includes are not followed."""
-        rows = self._done(["config", "--file", path, "--no-includes", "-z", "--list"], self.plain, "/")
+    def settings(self, path: str, includes: str = "--no-includes") -> dict[str, str]:
+        """What a git settings file says, read as text. Never follow the includes of a folder's own file."""
+        rows = self._done(["config", "--file", path, includes, "-z", "--list"], self.plain, "/")
         pairs = (row.partition("\n") for row in os.fsdecode(rows).split("\0") if row)
         return {key.lower(): value.lower() if equals else "true" for key, equals, value in pairs}
 
@@ -287,7 +300,7 @@ def _borrow(git: Git, git_dir: str, home: str) -> int:
     for path in (f"{home}/.gitconfig", f"{home}/.config/git/config"):
         if os.path.isfile(path):
             try:
-                own = git.settings(path)
+                own = git.settings(path, "--includes")
             except Refused:
                 continue
             for key in ("core.autocrlf", "core.eol"):
@@ -336,20 +349,21 @@ def _links(root: str, names) -> list[str]:
     Worked out from the links' own text, so that following one never reads anything outside the folder.
     """
     links = {folded(name): os.readlink(f"{root}/{name}") for name in names if os.path.islink(f"{root}/{name}")}
-    there = {""}
-    for name in names:
-        parts = folded(name).split("/")
-        there.update("/".join(parts[:end]) for end in range(1, len(parts) + 1))
+    files, folders = {folded(name) for name in names}, {""}
+    for name in files:
+        parts = name.split("/")
+        folders.update("/".join(parts[:end]) for end in range(1, len(parts)))
     outside, nowhere = [], []
     for name in names:
         if folded(name) not in links:
             continue
-        at, left, hops = [], folded(name).split("/"), 0
+        at, left, hops, lost = [], folded(name).split("/"), 0, False
         while left and hops <= 40:
             part = left.pop(0)
             if part == "..":
                 if not at:
                     break
+                lost = lost or "/".join(at) not in folders  # nothing leads back from what isn't there
                 at.pop()
             elif part not in ("", "."):
                 at.append(part)
@@ -361,7 +375,7 @@ def _links(root: str, names) -> list[str]:
                     left = folded(target).split("/") + left
         else:
             if at[:1] != [".git"]:
-                if hops > 40 or "/".join(at) not in there:
+                if lost or hops > 40 or "/".join(at) not in files | folders:
                     nowhere.append(name)
                 continue
         outside.append(name)
@@ -414,11 +428,6 @@ def _saved(git: Git, root: str, commit: str) -> dict[str, str]:
             changed.append(name)
     if changed:
         raise Refused("changed", changed)
-    for folder in ("", *(f"{folder}/" for folder in known)):
-        for name in (".gitignore", ".gitattributes"):
-            path = f"{root}/{folder}{name}"
-            if os.path.lexists(path) and not stat.S_ISREG(mode := os.lstat(path).st_mode) and not stat.S_ISLNK(mode):
-                raise Refused("git_unsupported")  # git would wait for a pipe
     return saved
 
 
@@ -438,6 +447,50 @@ def _staged(git: Git, git_dir: str, saved: dict[str, str]) -> None:
         raise Refused("changed", changed)
 
 
+def _walk(root: str) -> dict[str, str]:
+    """Everything in *root* that is no folder with something in it, and what it is. Before git reads anything there."""
+    found, waiting = {}, [""]
+    while waiting:
+        folder = waiting.pop()
+        try:
+            entries = list(os.scandir(f"{root}/{folder}"))
+        except PermissionError as error:
+            found[folder] = open_reason(error)
+            continue
+        if folder and not entries:
+            found[folder] = "empty"
+        for entry in entries:
+            name = folder + entry.name
+            if folded(entry.name) == ".git":
+                if folder:
+                    found[name] = "inner"
+            elif entry.is_dir(follow_symlinks=False):
+                if entry.name not in CACHES:
+                    waiting.append(f"{name}/")
+            elif entry.is_file(follow_symlinks=False) or entry.is_symlink():
+                found[name] = "skipped"
+                if entry.name in (".gitignore", ".gitattributes") and _away(entry.stat(follow_symlinks=False)):
+                    raise Refused("not_here", [name])
+            else:
+                found[name] = "special"
+                if entry.name in (".gitignore", ".gitattributes"):
+                    raise Refused("git_unsupported")  # git would wait for it
+    return found
+
+
+def _untold(there: dict[str, str], told) -> dict[str, str]:
+    """What is *there* and that git said nothing about: empty folders, pipes, what is left of another git project."""
+    told = {folded(name.rstrip("/")) for name in told}
+    left = {}
+    for name, why in there.items():
+        parts = folded(name.rstrip("/")).split("/")
+        if not any("/".join(parts[:end]) in told for end in range(1, len(parts) + 1)):
+            if why in ("blocked", "unreadable"):
+                raise Refused(why)
+            left[name] = why
+    return left
+
+
 def _git_folder(git: Git, root: str, home: str, history: bool) -> dict:
     git_dir = f"{root}/.git"
     if not stat.S_ISDIR(os.lstat(git_dir).st_mode):
@@ -445,6 +498,7 @@ def _git_folder(git: Git, root: str, home: str, history: bool) -> dict:
     if any(os.path.lexists(f"{git_dir}/{name}") for name in _BUSY):
         raise Refused("busy")
     past = _borrow(git, git_dir, home)
+    there = _walk(root)
     branch, commit = _tip(git_dir)
     with open(f"{git.dir}/HEAD", "w", encoding="ascii") as file:
         file.write(commit + "\n")
@@ -466,6 +520,7 @@ def _git_folder(git: Git, root: str, home: str, history: bool) -> dict:
     if changed:
         raise Refused("changed", changed)
 
+    behind.extend(_untold(there, [*saved, *(name for name, _ in behind)]).items())
     kept, keys, maybe = _split(saved)
     if history:
         earlier = {name.lstrip("\n") for name in git.names(
@@ -483,6 +538,7 @@ def _plain_folder(git: Git, root: str) -> dict:
     if all(os.path.lexists(f"{root}/{name}") for name in ("HEAD", "objects", "refs")):
         raise Refused("git_unsupported")
     git.start()
+    there = _walk(root)
     # Excluded on the command line, which no `!node_modules` of the folder's own `.gitignore` can take back.
     skip = [f"--exclude={name}" for name in CACHES]
     kept, keys, maybe = _split(_counted(git.names("ls-files", "-z", "--others", "--exclude-standard", *skip)))
@@ -492,24 +548,10 @@ def _plain_folder(git: Git, root: str) -> dict:
     for name in git.names("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory", *skip):
         base = name.rstrip("/").split("/")[-1]
         behind.setdefault(name, "key" if key_kind(name) == "key" else "cache" if base in CACHES else "ignored")
-    # git passes over empty folders, pipes and what is left of another git project, and says nothing.
-    told = {folded(name.rstrip("/")) for name in (*kept, *behind)}
-    waiting, inner = [""], []
-    while waiting:
-        folder = waiting.pop()
-        entries = list(os.scandir(f"{root}/{folder}"))
-        if folder and not entries:
-            behind[folder] = "empty"
-        for entry in entries:
-            if folded(entry.name) == ".git":
-                inner.append(folder.rstrip("/") or entry.name)
-            elif folded(folder + entry.name) not in told:
-                if entry.is_dir(follow_symlinks=False):
-                    waiting.append(f"{folder}{entry.name}/")
-                else:
-                    behind[folder + entry.name] = "special"
-    if inner:
+    left = _untold(there, (*kept, *behind))
+    if inner := [name.rpartition("/")[0] for name, why in left.items() if why == "inner"]:
         raise Refused("inner_git", inner)
+    behind.update(left)
     if not kept:
         raise Refused("empty")
     _same_names(kept)
@@ -520,6 +562,8 @@ def _plain_folder(git: Git, root: str) -> dict:
 def scan(asked: dict, opened) -> dict:
     """Look at ``asked["path"]``; *opened* is called once the computer let us in."""
     home, root = asked["home"], os.path.realpath(asked["path"])
+    if any(ord(char) < 32 for char in root):
+        raise Refused("git_unsupported")  # git's own files hold one path on a line
     if place(root, home, asked["private"]):  # asked once more, now that links are followed
         raise Refused("leads_away")
     try:
@@ -557,7 +601,9 @@ def main() -> None:
 
     try:
         asked = json.load(sys.stdin)
-        signal.alarm(asked["seconds"])  # whoever asked may be gone
+        # Whoever asked may be gone, and git with nobody to stop it. This process leads a group of its own.
+        signal.signal(signal.SIGALRM, lambda *_: os.killpg(0, signal.SIGKILL))
+        signal.alarm(asked["seconds"])
         say({"found": scan(asked, lambda: say({"opened": True}))})
     except Refused as refused:
         say({"refused": refused.answer})
