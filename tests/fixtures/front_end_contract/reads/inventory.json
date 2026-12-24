@@ -50,6 +50,8 @@
             {
               "alias": "bot:web-app/engineer",
               "short": "engineer",
+              "display_name": "Zoë",
+              "made_from": "cast.ivo",
               "model": "opus",
               "account": "default",
               "mission": "Write the code.",
@@ -78,6 +80,8 @@
             {
               "alias": "bot:web-app/lead",
               "short": "lead",
+              "display_name": null,
+              "made_from": null,
               "model": "opus",
               "account": "default",
               "mission": "Plan the work and check it.",
@@ -109,6 +113,8 @@
             {
               "alias": "bot:web-app/reviewer",
               "short": "reviewer",
+              "display_name": null,
+              "made_from": null,
               "model": "sonnet",
               "account": "default",
               "mission": "Check every change.",

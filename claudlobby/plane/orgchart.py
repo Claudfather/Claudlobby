@@ -91,7 +91,8 @@ def org_tree(conn, fleet: str | None = None) -> dict | None:
     for b in orphaned:
         cycles.append(b)
         tree.append(node(b, frozenset({b})))
-    return {"fleet": ent["entity_alias"], "manager": p.get("manager"),
+    return {"fleet": ent["entity_alias"], "display_name": p.get("display_name"),
+            "manager": p.get("manager"),
             "groups": p.get("groups") or [], "roots": tree,
             "bots": len(roster | edged), "cycles": sorted(set(cycles)),
             "malformed_edges": malformed, "malformed_bots": sorted(set(malformed_bots)),

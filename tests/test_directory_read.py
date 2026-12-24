@@ -14,6 +14,7 @@ import pytest
 from claudlobby import directory_observations as directory, stop_record
 from claudlobby.__main__ import main as cli
 from claudlobby.active_config import load_active_context
+from claudlobby.config import BotConfig
 from claudlobby.paths import Paths
 from claudlobby.plane.db import db_file
 from claudlobby.supervision_inventory import Adapter, InventoryError
@@ -377,7 +378,7 @@ def test_latest_activity_is_scoped_by_fleet_and_does_not_prove_a_session(tmp_pat
     _land_heartbeats(tmp_path, "beta", "LEAD", ["IDLE"])
     selected = SimpleNamespace(contexts=tuple(SimpleNamespace(
         paths=Paths(root=tmp_path, package=None, fleet_dir=tmp_path / "local" / fleet),
-        fleet=SimpleNamespace(name=fleet, manager="lead", bots={"lead": SimpleNamespace(name="Lead")}))
+        fleet=SimpleNamespace(name=fleet, manager="lead", bots={"lead": BotConfig("lead", "Lead", [])}))
         for fleet in ("alpha", "beta")), check=Mock())
     monkeypatch.setattr(directory, "_sessions", lambda *a: {
         ("alpha", "lead"): Mock(result=lambda: ("unknown", False)),
