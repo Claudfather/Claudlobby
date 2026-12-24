@@ -251,7 +251,7 @@ def _bot(context, bot_id, *, capabilities=False):
     # placeholder as evidence that no plugins are configured or installed.
     equipment = {key: value for key, value in projection["equipment"].items() if key != "plugins"}
     directory = paths.bot_runtime(bot_id)
-    result = {"bot_id": bot_id, "name": bot.name, "display_name": bot.display_name,
+    result = {"bot_id": bot_id, "name": bot.name, "display_name": bot.display_name, "made_from": bot.made_from,
               "alias": projection["alias"],
               "role": "manager" if bot_id == context.fleet.manager else "worker",
               "manager": context.fleet.manager,
