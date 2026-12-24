@@ -169,7 +169,7 @@ test when its cause is clear and small. Otherwise quarantine it: it leaves the r
 (the shards, both platforms' harness, `pytest`, conformance's `vault-tests`) but still runs on every
 PR and push to main, in a check nothing should require. Collection refuses a quarantine that
 names no tracking issue. Never `--deselect` or `-k` a test out of a workflow: a node id that
-stops matching deselects nothing and says so nowhere. The suite still runs everything locally,
+stops matching deselects nothing and says so nowhere. `tests/macos_choice.py` does so for one test, whose name a test checks. The suite still runs everything locally,
 and `pytest -m "not quarantine and not harness"` mirrors the required lanes. A quarantined test
 that shows up in your before/after name diff is a known flake, so rerun it on both arms before
 attributing it.
@@ -188,10 +188,11 @@ says why:
 When `choose` fails, everything runs.
 
 **What a pull request proves on a Mac.** A ready PR gets one macOS job (`macos-changes.yml`,
-`tests/macos_choice.py`) of about ten minutes at most: six by the recorded times, which are Linux's. In this order,
+`tests/macos_choice.py`) of about ten minutes at most: six by the recorded times, which are Linux's except for the first step. In this order,
 the shortest first within each step, until they are full:
 
-1. the tests that only a Mac can run (`MAC_ONLY`);
+1. the tests that only a Mac can run (`MAC_ONLY`, which holds their times on a Mac). The one that turns a team's job on and
+   off takes almost five minutes, so it runs only when the PR changes a file it uses. The log names that file, or says that the test was left out;
 2. the test files the PR changes; of one that does not fit, the tests whose own code changed;
 3. the test files that belong to a changed file by name: for `config.py`, `test_config.py` and then `test_config_*.py`;
 4. the test files that use a changed file: they import it or give its file name. Only for a file in
@@ -299,7 +300,7 @@ py3.11)`, and passes only when every shard passed, every shard listed the same s
 JUnit reports hold each listed test exactly once, and the platform skipped no more tests,
 counted across all its shards, than its ceiling in `tests/ci_shards.py` (`SKIP_CEILINGS`). A
 change that adds a skip on a platform raises its ceiling in the same change and says why. A new test
-that only a Mac can run also goes into `MAC_ONLY` in `tests/macos_choice.py`. A test
+that only a Mac can run also goes into `MAC_ONLY` in `tests/macos_choice.py`, with its seconds there. A test
 id must not change between runs: a parametrize value that embeds something random (a fresh
 uuid, the time) needs explicit `ids=`, or the shards' listings disagree. To run what one shard
 ran, with the `dev` extra installed: `PYTHONHASHSEED=0 pytest -m "not quarantine and not
@@ -312,11 +313,11 @@ the tests by count: `.test_durations` holds none of them. The macOS harness is s
 
 **Refreshing `.test_durations`.** A test missing from it gets the average time, so stale times
 make the shards uneven but never skip a test. The file's times come from the Linux shards'
-JUnit reports, last on 2026-12-23. xdist cannot store times, and tests that are quick on Linux but slow on macOS
+JUnit reports: on 2026-12-24 from the nightly's, and from main's next run for the tests added after it. xdist cannot store times, and tests that are quick on Linux but slow on macOS
 can end up in one macOS shard, so compare both platforms' shards after a refresh. A PR's macOS job also keeps
-its six minutes by these times: the staler they are, the longer it runs. Judge drift over several green runs, not one:
+its six minutes by these times: the staler they are, the longer it runs, and so it does after a run on quick machines. Judge drift over several green runs, not one:
 runner speed alone moves a shard a long way (with the same tests, one macOS shard took 10
 minutes in one run and 16 in the next). When the macOS shards stay more than about a quarter
-apart run after run, take the `test-durations` artifact of a green `tests` run (the
-newest on main, say) and commit it at the repository root: `rm .test_durations`, since `gh run download`
+apart run after run, take the `test-durations` artifact of a green nightly (a
+run on quick machines alone records times that are too short for the macOS job) and commit it at the repository root: `rm .test_durations`, since `gh run download`
 will not overwrite it, then `gh run download <run-id> -n test-durations`.

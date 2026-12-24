@@ -43,6 +43,7 @@ claudlobby library list  # available building blocks
 claudlobby bot create --interactive  # author a bot for a team that has not started yet; this does not start it
 claudlobby --fleet <TEAM> bot add --config <FILE>  # plan a bot for a running team; --start REVIEW starts it
 claudlobby fleet add --config <FILE>  # plan another team on this computer; --start REVIEW starts it
+claudlobby project look <FOLDER>  # whether a team could work on a folder you have, and what would stay behind; reads only
 
 # Disposable runtime validation (see validating-bot-changes.md)
 claudlobby --json canary up  # allocates its own root and starts two offline agents
