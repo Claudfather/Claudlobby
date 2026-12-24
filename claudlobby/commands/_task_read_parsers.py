@@ -16,11 +16,17 @@ def _route(children, verb, command, help, description=None):
 def register_task_read_subparsers(sub, task_children):
     listing = _route(task_children, "list", "task.list", "List canonical tasks in the active fleet",
                      description="List canonical tasks in the active fleet: each task's state and "
-                                 "assignments, and each recorded event of the page once (data.events).")
+                                 "assignments, and each recorded event of the page once (data.events). "
+                                 "With --since, the tasks that ended since that moment, newest first, "
+                                 "each with the words it was ended with.")
     listing.add_argument("--state", default="open", choices=(
         "open", "queued", "assigned", "active", "blocked", "completed", "failed", "cancelled", "all"))
     listing.add_argument("--bot", metavar="BOT", help="Only assignments for this active bot")
-    listing.add_argument("--limit", type=int, default=100, metavar="N", help="Page size, 1 to 1000")
+    listing.add_argument("--since", metavar="TIME",
+                         help="With --state completed, failed or cancelled: ended at or after this time, "
+                              "which needs its zone (2026-12-23T00:00:00+01:00)")
+    listing.add_argument("--limit", type=int, metavar="N",
+                         help="Page size, 1 to 1000 (default 100); with --since 1 to 50 (default 50)")
     listing.add_argument("--cursor", metavar="TOKEN", help="Continue the same scope and filters")
     showing = _route(task_children, "show", "task.show", "Show one canonical task ID",
                      description="Show one canonical task ID: its state, each of its assignments and "
