@@ -31,6 +31,7 @@ from claudlobby.installation import _runtime_lock
 from claudlobby.paths import Paths
 from claudlobby.plane.owner_access import OwnerAccess
 from claudlobby.plane.owner_source import start_state
+from tests.connected_session import CHANGES, approve_signin, change_connection
 from tests.no_team_start import Case, _commit
 from tests.test_plane_owner_start import OWNER, _paired
 from tests.test_plane_owner_workspace import ISSUER, ORIGIN, proposed
@@ -672,7 +673,7 @@ def test_computer_run_after_link_still_ready(tmp_path, monkeypatch):
     scope = {"binary": str(tmp_path / "provider/claude"), "sha256": digest, "version": "2.1.325",
              "home": str(tmp_path / "home"), "account_directory": str(tmp_path / "home/.claude"),
              "environment": str(computer.case.root / ".env")}
-    approval = provider_signin.LinkStore(computer.access).write(scope)
+    approval = approve_signin(provider_signin.LinkStore(computer.access), scope)
     with computer.access._connection() as conn:
         assert provider_signin.LinkStore._read(conn) == approval
     assert OwnerSetup(computer.access).retained_state().state == "absent"
@@ -976,6 +977,33 @@ def test_link_approval_written_only_after_yes(tmp_path, monkeypatch):
     assert seen == [("link_provider", [])], "nothing was written while the card was open"
     assert link.writes == [[("card", "link_provider")]], "written once, after the yes"
     assert len(_link_rows(computer.access)) == 1 and result.data["state"] == "link_ready"
+
+
+@pytest.mark.parametrize("change", CHANGES)
+@pytest.mark.parametrize("card", ["install_provider", "link_provider"])
+def test_a_connection_that_changes_while_a_signin_card_is_open_stores_no_approval(tmp_path, monkeypatch, card, change):
+    link = LinkComputer(tmp_path, monkeypatch, installed=card == "link_provider")
+    computer = link.computer
+    approve = Channel.approve
+
+    def shown(self, action, scope, **kwargs):
+        if action == card:
+            change_connection(computer.access, change)
+        return approve(self, action, scope, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Channel, "approve", shown)
+        with pytest.raises(StdioRefused, match="^setup_denied$" if card == "link_provider" else "^installed_setup_denied$"):
+            link.run()
+    assert computer.channel.cards == ["install_provider", "link_provider"][card == "link_provider":]
+    assert _link_rows(computer.access) == []
+
+
+def test_a_computer_whose_connection_ended_shows_no_signin_card(tmp_path, monkeypatch):
+    link = LinkComputer(tmp_path, monkeypatch, installed=False)
+    change_connection(link.computer.access, "ended")
+    with pytest.raises(StdioRefused, match="^setup_denied$"):
+        link.run()
+    assert link.computer.channel.cards == [] and link.writes == [] and _link_rows(link.computer.access) == []
 
 
 def test_link_admitted_after_update(tmp_path, monkeypatch):

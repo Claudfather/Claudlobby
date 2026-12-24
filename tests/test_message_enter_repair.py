@@ -86,13 +86,13 @@ class _Box:
                                   "unconfirmed", 8, "timeout", None)
 
 
-def _held(monkeypatch, box, *, rc=0):
+def _held(monkeypatch, box, *, rc=0, reason=None):
     """The send is submitted (rc 0) or withheld (rc 3, #1236); the box decides the rest."""
     real = message_operations.send_message
     def wrapped(*args, **kwargs):
         def transport(*_, **native):
             status = "submitted" if rc == 0 else "unknown"
-            return TransportOutcome(status, "sha256:" + "a" * 64, 99, rc)
+            return TransportOutcome(status, "sha256:" + "a" * 64, 99, rc, reason)
         return real(*args, transport=transport,
                     notify=lambda *a, **k: RecordingAlertOutcome(
                         ChannelOutcome("submitted", True), ChannelOutcome("unconfigured", True)),
@@ -185,6 +185,63 @@ def test_a_withheld_enter_rc3_is_repaired_once_the_box_holds_it(active, monkeypa
     _held(monkeypatch, box, rc=3)
     out = _send(capsys, root, expected=0)
     assert box.enters == 1 and out["data"]["delivery"] == "received"
+
+
+WITHHELD = "the box never showed the end of the text"
+
+
+after_a_withheld_enter = pytest.mark.parametrize(("box", "said"), [
+    ({"verdict": "chips"}, f"was typed, but the send did not submit it: {WITHHELD}"),
+    ({"needs": 99}, "was typed, and Enter was pressed on a second look"),
+], ids=["no-repair", "repair-pressed"])
+
+
+@after_a_withheld_enter
+def test_a_withheld_enter_is_not_answered_as_submitted(active, monkeypatch, capsys, box, said):
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    _held(monkeypatch, _Box(**box), rc=3, reason=WITHHELD)
+    out = _send(capsys, root, expected=5)
+    assert out["data"]["transport_reason"] == WITHHELD
+    assert out["error"]["message"].endswith(f". message {said}; final receiver proof is incomplete")
+
+
+def test_a_receipt_read_that_fails_after_the_repairs_enter_blames_only_the_send(active, monkeypatch, capsys):
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    box = _Box(needs=99)
+    _held(monkeypatch, box, rc=3, reason=WITHHELD)
+    def receipt(ctx, message_id, **kwargs):
+        if box.enters:
+            raise sqlite3.OperationalError("database is locked")
+        return box.receipt(ctx, message_id, **kwargs)
+    monkeypatch.setattr(message_queries, "receipt", receipt)
+    out = _send(capsys, root, expected=5)
+    assert box.enters == 1
+    assert out["error"]["message"].endswith(
+        f". message was typed, but the send did not submit it: {WITHHELD}; final receipt proof is unavailable")
+
+
+@after_a_withheld_enter
+def test_an_assignment_whose_enter_was_withheld_is_not_answered_as_submitted(active, monkeypatch, capsys, tmp_path, box, said):  # noqa: F811
+    root, host = active
+    _generated(monkeypatch, root, host.installation)
+    ctx, task, assigned = _assigned(root)
+    body = tmp_path / "assignment.txt"
+    body.write_text("Private assignment delivery", encoding="utf-8")
+    box = _Box(**box)
+    real = assignment_delivery.deliver
+    def injected(*args, **kwargs):
+        return real(*args, transport=lambda *_, **__: TransportOutcome(
+            "unknown", "sha256:" + "a" * 64, 99, 3, WITHHELD), **kwargs)
+    monkeypatch.setattr(assignment_delivery, "deliver", injected)
+    monkeypatch.setattr(message_transport, "press_held_enter", box.press, raising=False)
+    monkeypatch.setattr(message_transport, "read_box", box.read_box, raising=False)
+    monkeypatch.setattr(message_queries, "receipt", box.receipt)
+    out = _delivery_call(capsys, root, assigned.assignment_id, "--file", str(body),
+                         "--request-id", str(uuid4()), expected=5)
+    assert out["data"]["reason"] == WITHHELD
+    assert out["error"]["message"].endswith(f". assignment {said}; final receiver proof is incomplete")
 
 
 def test_an_assignment_delivery_held_in_the_box_is_repaired(active, monkeypatch, capsys, tmp_path):  # noqa: F811
@@ -323,6 +380,7 @@ OTHER = _frame("[Claudlobby ordinary message] Message: msg_" + "d" * 32 + " body
 LIVE_BUSY = _frame(f"[Claudlobby ordinary message] Message: {MSG} body", f"⟦plane:{MSG}⟧",
                    above=("✻ Transmogrifying…",))
 CHIP3 = _frame("[Pasted text #3 +2 lines]")
+CHIP3_WRAPPED = _frame("[Pasted", "text #3 +1 line]")
 EMPTY = _frame("")
 
 # A box taller than the pane (#3041): a "↑ N more" border stands in place of its first
@@ -450,9 +508,10 @@ def test_the_native_look_waits_for_the_recipients_send_lock():
         assert log.read_bytes() == b"\r"
 
 
-def test_the_native_look_names_the_chip_it_presses():
+@pytest.mark.parametrize("frame", [CHIP3, CHIP3_WRAPPED], ids=["one-row", "broken-over-two-rows"])
+def test_the_native_look_names_the_chip_it_presses(frame):
     """vera's (a): the match names the chip's own number, the one a second look must see."""
-    with _stub_pane(CHIP3) as (destination, log, package):
+    with _stub_pane(frame) as (destination, log, package):
         outcome = message_transport.press_held_enter(package, destination(), message_id=MSG,
                                                      before="empty", timeout=10)
         time.sleep(0.5)

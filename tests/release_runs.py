@@ -1,6 +1,6 @@
 """Release runs: every test on one exact commit of main, and the nightly, which is one too.
 
-`.github/workflows/release-tests.yml` runs `check` before the tests and `result` after them.
+`.github/workflows/release-tests.yml` runs `check` before the tests, and `result` and `tested` after them.
 
 The commit status "release tests":
 
@@ -11,6 +11,10 @@ The commit status "release tests":
 
 It changes only when a run has ended, so a commit that passed stays green while it is
 tested again. A commit without this status was never tested.
+
+The branch `tested` holds one file, `version`: the id of main's newest commit that is green, or
+nothing when none is. A computer reads it with git to find the newest version it may move to.
+The branch has a history of its own, one commit for each change, and no other file.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ CONTEXT = "release tests"
 WRITER = "github-actions[bot]"  # the workflow's own token
 FRESH = timedelta(hours=12)
 FIRST = "de2903e1d15d5f24c893805e2d9123abd0c8815a"  # main has today's parts since this merge (#3780)
+BRANCH, FILE = "tested", "version"
 NIGHTLY_LABEL = "nightly-macos"
 
 
@@ -96,6 +101,14 @@ def result(hub, commit, nightly, checked, passed, own_id, link):
                    "or was stopped, which is no failed test.")
 
 
+def newest_green(hub):
+    """Main's newest commit that is green, or "". Only one with a release run can be. GitHub lists the newest 100
+    runs, so the one that is named already is looked at too."""
+    tested = {hub.named()[1].strip(), *(run["display_title"].partition(" tests of ")[2] for run in hub.release_runs())}
+    return next((commit for commit in hub.history() if commit in tested
+                 and (hub.release_status(commit) or {}).get("state") == "success"), "")
+
+
 class Hub(GitHub):
     def history(self):
         """Main's own commits, newest first: a commit that a merge brought in was never main."""
@@ -106,6 +119,30 @@ class Hub(GitHub):
         written = self._api(f"repos/{self.repo}/commits/{commit}/statuses?per_page=100")
         return next((status for status in written if status["context"] == CONTEXT
                      and (status["creator"] or {}).get("login") == WRITER), None)
+
+    def named(self):
+        """The branch's commit and what its file says; both empty when there is no branch."""
+        old = self._run(["git", "for-each-ref", "--format=%(objectname)", f"refs/remotes/origin/{BRANCH}"]).strip()
+        return old, self._run(["git", "show", f"{old}:{FILE}"]) if old else ""
+
+    def name_tested(self, commit):
+        """Write `commit` on the branch, unless it stands there. The push is no forced one."""
+        if commit and not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise ValueError(f"not a full commit id: {commit!r}")
+        old, said = self.named()
+        content = f"{commit}\n" if commit else ""
+        if old and said == content:
+            print(f"`{BRANCH}` stays at {commit or 'no version'}.")
+            return
+        blob = self._run(["git", "hash-object", "-w", "--stdin"], input=content).strip()
+        tree = self._run(["git", "mktree"], input=f"100644 blob {blob}\t{FILE}\n").strip()
+        text = f"{commit} passed every test" if commit else "No version of main is known to have passed every test"
+        author = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER") for what, value in (
+            ("NAME", WRITER), ("EMAIL", f"{WRITER}@users.noreply.github.com"))}
+        new = self._run(["git", "commit-tree", tree, *(["-p", old] if old else []), "-m", text],
+                        env={**os.environ, **author}).strip()
+        self._run(["git", "push", "origin", f"{new}:refs/heads/{BRANCH}"])
+        print(f"`{BRANCH}`: {text}.")
 
     def report(self, body):
         self._run(["gh", "label", "create", NIGHTLY_LABEL, "--force", "--color", "B60205",
@@ -120,6 +157,10 @@ class Hub(GitHub):
 
 def main(argv):
     env = os.environ
+    if argv == ["tested"]:
+        hub = Hub(env["GITHUB_REPOSITORY"])
+        hub.name_tested(newest_green(hub))
+        return 0
     hub, commit, nightly = Hub(env["GITHUB_REPOSITORY"]), env["COMMIT"], env["NIGHTLY"] == "true"
     link = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
     own_id = int(env["GITHUB_RUN_ID"])
