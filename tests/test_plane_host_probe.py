@@ -259,8 +259,8 @@ def test_empty_hostname_never_poisons_the_whole_batch(tmp_path, *, scratch_plane
 
 def test_the_wal_size_is_recorded_once_a_plane_exists(tmp_path, *, scratch_plane_env):
     """#1905: the probe records the plane's WAL size, one stat, so a reader
-    holding a snapshot shows up as a number rather than nowhere. A missing WAL
-    beside an initialized plane reports 0; once a writer keeps the WAL on disk
+    holding a snapshot shows up as a number rather than nowhere. A missing or
+    empty WAL beside an initialized plane reports 0; once a writer keeps the WAL on disk
     the sample is its size at the probe's instant."""
     root, env = _rig(tmp_path, scratch_plane_env=scratch_plane_env)
     assert _run_committed(root, env, scratch_plane_env).returncode == 0
