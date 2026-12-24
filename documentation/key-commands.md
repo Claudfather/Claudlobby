@@ -81,7 +81,7 @@ claudlobby host spec  # the host's facts with their sources, and what its OS can
 claudlobby host credentials reconcile  # declared vs stored vs equipped credentials
 claudlobby --fleet F connector keys list [--bot BOT]  # where each key comes from, its last test and the running bots without it
 claudlobby --fleet F connector keys test [NAME]  # test the saved keys now, or one of them, and record the answers
-claudlobby --fleet F connector keys set NAME [--bot BOT]  # ask for a key at your terminal, test it, save it for the team or one bot and offer the restarts
+claudlobby --fleet F connector keys set NAME... [--bot BOT]  # ask for keys at your terminal, test them, save them for the team or one bot and offer the restarts; for one key also --stdin or --file PATH
 claudlobby --fleet F connector keys remove NAME [--bot BOT]  # say what the bots get instead of a key, remove it on your yes and offer the restarts
 claudlobby config validate --runtime  # self-containment audit (--strict, --bot)
 claudlobby host supervision reap-orphans --dry-run  # stale supervision units; --apply removes
@@ -121,11 +121,26 @@ claudlobby --fleet F migration workstream-backfill [--apply --request-id UUID]  
 
 ## A team's keys
 
-`connector keys set` and `connector keys remove` change one key at one level: the team's, in the team's `.env`, or with
+`connector keys set` and `connector keys remove` change keys at one level: the team's, in the team's `.env`, or with
 `--bot BOT` that bot's own, in the `.env` of its folder. They ask at a person's terminal and are refused to a bot. Both say
 what would happen, change the file only on your `yes`, and then look at the key each running bot really has. They offer
 to restart the bots that still have the old one, and restart only those you name.
 
+- **Where the value comes from.** `set` asks for it, and does not show it as you type or paste it. For one key it can also
+  take it from somewhere: `--stdin` from a command, such as your password manager's, whose output you pipe in, and
+  `--file PATH` from a file. The questions are still asked at your terminal. One line break at the end is left out, since
+  most commands and editors put one there, and nothing else is changed: a value with any other line break, or with a space
+  at its start or end, is refused. After a save from a file, that file still has the key, and the command says so. Never
+  type a value into the command itself: your shell would keep it, and the command refuses it without repeating it.
+- **Keys that are files.** A key whose name ends in `_PATH` has the whole path of a file as its value. Type that path;
+  `--file` is refused for such a name.
+- **Several keys at once.** `set` takes several names, such as a client's ID and its secret. It asks for each value, tests
+  them as the bots would have them together, says for each what a yes does, and asks once. All of them are saved in one step,
+  or none, and each bot is offered one restart. A name that you give no value for, with Enter, stays as it is. The end says for
+  each name what came of it, also when the save fails.
+- **Values that a key needs.** When a key cannot be tested without another value and its bots have none, `set` asks for that
+  one too. Some providers list what a key reaches, as PostHog does its projects. When that settles values that the bots have
+  nowhere, `set` takes the only one, or asks you to choose, and the question before the save has them too.
 - **For one bot.** A bot's own value wins over the team's, this installation's and this computer's. `set` says which of
   them it will hide, for that bot alone. `remove --bot BOT` gives the bot the nearest of them back.
 - **What a removal does.** Before the question, `remove` says what each bot needs the key for, which level and file it goes
@@ -170,11 +185,19 @@ to restart the bots that still have the old one, and restart only those you name
   file gave a connector before that file was changed, until its bot restarts. If the key is in use in such a place, replace it
   there before you delete it.
 
-With `--json`, both have `keep_the_old_one`: the reasons to keep the old key, an empty list when it was not found, or null
-when no other key was there. `not_looked_in` names what could not be looked in. `remove` also has `level`, `bot`, `file` and
-`removed` in `data`, and in `instead[]` for each `bot` the `level` it gets a value from (null when that cannot be told), whether
-that is `set` (null when it cannot be told, with the `problem`), and the key it has `in_its_place`. No field has any part of a
-value.
+With `--json`, both put these in `data`, also when you change nothing or the save fails. No field has any part of a value.
+
+| Field | What it has |
+| --- | --- |
+| `level`, `bot`, `file` | `fleet` or `bot`, the bot's name or null, and the `.env` |
+| `left_out[]` | The names that `set` was given no value for |
+| `keys[].key`; `saved`, or for `remove` `removed` | The key's name, and whether this command changed it |
+| `keys[].already_saved` | Only of `set`: whether the file had this value already, so that nothing was written |
+| `keys[].instead[]` | Only of `remove`: for each `bot` the `level` it gets a value from (null when that cannot be told), whether that is `set` (null when it cannot be told, with the `problem`), and the key it has `in_its_place` |
+| `keys[].test[]`, `untested` | What the provider answered for this key and for each one tested with it, or why it could not be tested |
+| `keys[].bots[]` | How each bot that uses the key stands at the end: what it `reads` when it starts, what it `runs_with`, whether it `may_use_the_old_one`, whether it is `stopping` and was `restarted`, and the `problem` its restart reported |
+| `keys[].keep_the_old_one` | The reasons to keep the old key, an empty list when it was not found, or null when there was no other key or it was not looked for |
+| `keys[].not_looked_in`, `gaps` | What could not be looked in, and what was not recorded or not sent |
 
 `connector keys list` reads only: it asks no provider and changes nothing. It has one block per key and place, by name.
 Two bots for which it differs have a block each. It says:

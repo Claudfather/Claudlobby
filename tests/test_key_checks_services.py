@@ -446,8 +446,10 @@ class TestPostHog:
         order = (self.PROJECTS, self.REFUSED) if region == "US" else (self.REFUSED, self.PROJECTS)
         found = self.ask(service, fake, *order)
         assert found.result == "works" and f"the {region} region" in found.detail
-        assert found.choices == ({"id": 7, "name": "Example", "region": region},
-                                 {"id": 8, "name": "Other", "region": region})
+        host = {"US": "mcp.posthog.com", "EU": "mcp-eu.posthog.com"}[region]
+        assert found.choices == tuple(
+            {"id": at, "name": name, "region": region, "settles": {"POSTHOG_PROJECT_ID": str(at), "POSTHOG_HOST": host}}
+            for at, name in ((7, "Example"), (8, "Other")))
 
     def test_a_key_both_regions_refuse_is_rejected(self, service, fake):  # noqa: F811
         assert self.ask(service, fake, self.REFUSED, self.REFUSED).result == "rejected"
@@ -460,7 +462,8 @@ class TestPostHog:
     def test_a_self_hosted_posthog_is_asked_at_its_own_address_alone(self, service, fake):  # noqa: F811
         fake.on("GET", "/posthog.example.com/api/projects/", body=self.PROJECTS[1])
         found = one(service(self.CASE, POSTHOG_BASE_URL=f"{fake.base}/posthog.example.com/"), "POSTHOG_API_KEY")
-        assert found.result == "works" and found.choices[0] == {"id": 7, "name": "Example"}
+        assert found.result == "works" and found.choices[0] == {
+            "id": 7, "name": "Example", "settles": {"POSTHOG_PROJECT_ID": "7"}}  # its own address says where it is
         assert [s.path for s in fake.seen] == ["/posthog.example.com/api/projects/"]
         fake.on("GET", "/posthog.example.com/api/projects/", status=401, body=self.REFUSED[1])
         assert one(service(self.CASE, POSTHOG_BASE_URL=f"{fake.base}/posthog.example.com"),
@@ -481,7 +484,7 @@ class TestPostHog:
         fake.on("GET", "/us.posthog.com/api/projects/", status=403, body={"detail": "Something else."})
         found = one(service(self.CASE, POSTHOG_PROJECT_ID="7"), "POSTHOG_API_KEY")
         assert found.result == "works", found.detail
-        assert found.choices == ({"id": 7, "name": "Example", "region": "US"},)
+        assert [(choice["id"], choice["settles"]["POSTHOG_HOST"]) for choice in found.choices] == [(7, "mcp.posthog.com")]
         assert [s.path for s in fake.seen] == ["/us.posthog.com/api/projects/7/"]
 
     def test_a_project_the_key_cannot_find_names_its_variable(self, service, fake):  # noqa: F811

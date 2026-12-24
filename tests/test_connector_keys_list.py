@@ -1276,9 +1276,10 @@ def test_setting_one_key_of_a_pair_asks_about_that_one_alone(crew, at):  # noqa:
     from claudlobby.connector_changes import begin_set
 
     name = _pair(crew)[at]
-    change = begin_set(root=crew.root, fleet=FLEET, name=name)
-    change.test("/home/example/none.pem")
-    assert [(row.bot, row.key) for row in change.check.results] == [("writer", name)]
+    changes = begin_set(root=crew.root, fleet=FLEET, names=[name])
+    changes.keys[0].take("/home/example/none.pem")
+    changes.test()
+    assert [(row.bot, row.key) for row in changes.keys[0].check.results] == [("writer", name)]
 
 
 def _doctor(crew) -> tuple[str, str]:  # noqa: F811
