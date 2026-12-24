@@ -20,7 +20,7 @@ from . import UpdateError
 from .installation import _sync_directory, read_installation, unit_systemd_command
 from .supervisor import UnitState
 from .supervision_inventory import (
-    _catalog, _properties, _darwin_print, _darwin_binding, _darwin_disabled,
+    _catalog, _properties, _darwin_print, _darwin_binding,
 )
 
 
@@ -105,7 +105,7 @@ def _definition(installation, adapter, install_directory, *, native_target=None,
     if not job.installed.exists() and job.installed.name in loaded:
         raise UpdateError("loaded updater name has no owned installed definition")
     if manager == "Darwin":
-        disabled = _darwin_disabled(adapter.read("svc_inventory_disabled", job.target.rsplit("/", 1)[0]))
+        disabled = adapter.disabled(job.target.rsplit("/", 1)[0])
         if disabled.get(job.installed.stem) == "disabled":
             raise UpdateError("updater job has an explicit disabled native override")
     for directory in set(directories):
@@ -217,7 +217,7 @@ def _observe(job, installation, adapter, *, observed_properties=None, after_laun
                 return settled
             raise UpdateError("updater native state regressed after launch")
     else:
-        disabled = _darwin_disabled(adapter.read("svc_inventory_disabled", job.target.rsplit("/", 1)[0]))
+        disabled = adapter.disabled(job.target.rsplit("/", 1)[0])
         props = observed_properties if observed_properties is not None else (
             _darwin_print(adapter.read("svc_inventory_properties", job.target), job.target) if state.load == "loaded" else {})
         bound = _darwin_binding(job.installed.name, job.content, str(job.installed),

@@ -66,7 +66,7 @@ class Adapter:
     """
 
     _FUNCTIONS = frozenset({
-        "svc_inventory_properties", "svc_inventory_disabled", "svc_bot_unit_owned_by",
+        "svc_inventory_properties", "svc_bot_unit_owned_by",
         "svc_inventory_launchd_batch",
         "svc_activation_snapshot", "svc_activation_assert_external", "svc_activation_assert_external_each",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
@@ -230,6 +230,9 @@ class Adapter:
             return self._supervisor("catalog", raw=True).catalog(names).record()
         except SupervisorRefused as exc:
             raise SupervisorRefused(f"svc_inventory_catalog failed (3): {exc}") from exc
+
+    def disabled(self, domain: str) -> dict[str, str]:
+        return self._supervisor("launchd disabled overrides").disabled(domain)
 
     def failed_units(self):
         return self._supervisor("failed-unit observation").failed_units()

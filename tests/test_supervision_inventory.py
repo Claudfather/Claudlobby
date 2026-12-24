@@ -67,9 +67,9 @@ def test_the_parking_recheck_binds_a_waiting_job_only_for_an_explicit_restore(tm
     installed = obs.add("com.fixture.worker.plist", scope="bot")
     content = installed.read_bytes()
     source = plistlib.loads(content)
-    reads = {"svc_inventory_disabled": obs.disabled,
-             "svc_inventory_properties": _spawn_scheduled("gui/501/com.fixture.worker", source, installed)}
+    reads = {"svc_inventory_properties": _spawn_scheduled("gui/501/com.fixture.worker", source, installed)}
     native = type("Native", (), {"read": lambda self, function, *args: reads[function],
+                                  "disabled": lambda *_: _darwin_disabled(obs.disabled),
                                   "unit_state": lambda *_: UnitState("unchanged", "loaded", "inactive")})()
     binding = dict(source=content, installed_path=str(installed), working_directory=source["WorkingDirectory"],
                    environment=source["EnvironmentVariables"],
@@ -430,18 +430,22 @@ def _launchd_batch(command, reader, **kwargs):
 class RecordedAdapter(Adapter):
     """Feed the in-memory enrollment observations through their existing call log."""
 
-    def __init__(self, package, *, runner, **options):
-        super().__init__(package, runner=runner, **options)
+    def _observation(self, function, *args):
+        result = self._invoke(["fixture", "read", "", "", str(self.package.native), function, *args], 30)
+        if result.returncode:
+            raise InventoryError(f"{function} failed ({result.returncode}): {result.stderr.strip()}")
+        return result.stdout
 
     def catalog(self, *names):
-        return self._invoke(["fixture", "read", "", "", str(self.package.native),
-                             "svc_inventory_catalog", *names], 30).stdout
+        return self._observation("svc_inventory_catalog", *names)
+
+    def disabled(self, domain):
+        return _darwin_disabled(self._observation("svc_inventory_disabled", domain))
 
 
 class Observations:
     def adapter(self, runner=None, **options):
         return RecordedAdapter(self.package, runner=runner or self.runner, **options)
-
 
     def __init__(self, tmp_path):
         self.root = tmp_path / "data"
@@ -1223,7 +1227,9 @@ systemctl() {
         adapter.read("svc_inventory_properties", r"desktop-foo\x2gbar.service")
 
 
-def test_selected_adapter_queries_only_same_uid_launchd_domains(tmp_path):
+def test_selected_adapter_queries_only_same_uid_launchd_domains(tmp_path, monkeypatch):
+    from claudlobby.standalone.supervisor_launchd import Launchd
+    monkeypatch.setattr("claudlobby.standalone.supervisor.select", Launchd)
     trace = tmp_path / "native-reads"
     captured = (FIXTURES / "launchctl-print-26.1-active.txt").read_text()
     disabled = (FIXTURES / "launchctl-disabled-26.1.txt").read_text()
@@ -1235,24 +1241,29 @@ launchctl() {{
         manageruid) printf '501\\n' ;;
         managername) printf 'Aqua\\n' ;;
         print) printf '%s' "$OBSERVED_PRINT" ;;
-        print-disabled) printf '%s' "$OBSERVED_DISABLED" ;;
         *) return 99 ;;
     esac
 }}
 '''
 
     def recording(command, **kwargs):
+        if command[0] == "launchctl":
+            with trace.open("a") as stream:
+                print(*command[1:], file=stream)
+            output = {"manageruid": "501", "managername": "Aqua", "print-disabled": disabled}
+            return subprocess.CompletedProcess(command, 0, output[command[1]], "")
         command[2] = prologue + command[2]
-        kwargs["env"].update(OBSERVED_PRINT=captured, OBSERVED_DISABLED=disabled)
+        kwargs["env"].update(OBSERVED_PRINT=captured)
         return subprocess.run(command, **kwargs)
 
     adapter = Adapter(source_package(), runner=recording)
     assert adapter.read("svc_inventory_properties", "gui/501/com.fixture.observed") == captured
-    assert adapter.read("svc_inventory_disabled", "gui/501") == disabled
+    assert adapter.disabled("gui/501") == _darwin_disabled(disabled)
     assert adapter.read("svc_inventory_properties", "user/501/com.fixture.observed") == captured
     assert adapter.call("svc_inventory_properties", "user/502/com.fixture.observed").returncode == 3
-    assert adapter.read("svc_inventory_disabled", "user/501") == disabled
-    assert adapter.call("svc_inventory_disabled", "user/502").returncode == 3
+    assert adapter.disabled("user/501") == _darwin_disabled(disabled)
+    with pytest.raises(InventoryError):
+        adapter.disabled("user/502")
     # Read-only cross-domain support must not loosen the mutation proof.
     job = tmp_path / "com.claudlobby.update.0123456789abcdef.plist"
     job.write_text("fixture")

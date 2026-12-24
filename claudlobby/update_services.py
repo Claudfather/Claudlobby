@@ -1342,7 +1342,6 @@ def observe_added_absence(row, adapter):
 
 def _freeze_added(snapshot, adapter, directory, declaration, item, content, paired):
     from .stop_record import read_stop
-    from .supervision_inventory import _darwin_disabled
     import plistlib
 
     source = declaration.source
@@ -1378,7 +1377,7 @@ def _freeze_added(snapshot, adapter, directory, declaration, item, content, pair
         if row["disposition"] == "uninstalled":
             row["enroll"] = False
     if manager == "Darwin":
-        row["enabled"] = _darwin_disabled(adapter.read("svc_inventory_disabled", domain)).get(source.stem) != "disabled"
+        row["enabled"] = adapter.disabled(domain).get(source.stem) != "disabled"
     else:
         wanted = _wanted_by(content, source, paired)
         row["enablement"] = _enablement({"installed": row["destination"], "original": False}, wanted, {})

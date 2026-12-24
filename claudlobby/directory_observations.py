@@ -72,6 +72,7 @@ class _InventoryStart:
         self.package = adapter.package
         self.call = adapter.call
         self._read = adapter.read
+        self.disabled = adapter.disabled
         self._catalog = adapter.catalog
         self._initial = initial
         self._filters = filters

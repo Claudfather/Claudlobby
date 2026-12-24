@@ -8,7 +8,7 @@ import tempfile
 
 import pytest
 
-from claudlobby.standalone.supervision_inventory import Adapter
+from claudlobby.standalone.supervision_inventory import Adapter, _darwin_disabled
 from claudlobby.standalone.supervisor import SupervisorRefused, UnitObservation
 
 FIXTURE = Path(__file__).parent / "fixtures/fake_supervisor"
@@ -127,7 +127,6 @@ def test_unit_state(tmp_path, monkeypatch, case):
     assert json.loads((tmp_path / "state.json").read_text()) == state
 
 
-CATALOG_RECORD = FIXTURE / "catalog.json"
 PATHS = {"show": "/units /other\n", "list-unit-files": "a.service enabled\nb.timer static\n",
          "list-units": "a.service loaded active\nc.service loaded failed\n"}
 CATALOG_CASES = {
@@ -143,22 +142,35 @@ CATALOG_CASES = {
 }
 
 
-@pytest.mark.parametrize("case", CATALOG_CASES)
-def test_catalog(tmp_path, monkeypatch, case):
-    manager, state, filters = CATALOG_CASES[case]
-    expected = json.loads(CATALOG_RECORD.read_text())[case]
-    assert record_shell(tmp_path, manager, state, "svc_inventory_catalog", *filters) == expected
+OVERRIDES = {**GUI, "print-disabled": '\tdisabled services = {\n\t\t"worker" => disabled\n\t\t"other" => enabled\n\t}\n'}
+DISABLED_CASES = {
+    "gui": ("Darwin", OVERRIDES, ("gui/501",)),
+    "same-user": ("Darwin", OVERRIDES, ("user/501",)),
+    "background": ("Darwin", {**OVERRIDES, "managername": "Background"}, ("user/501",)),
+    "other-user": ("Darwin", OVERRIDES, ("user/502",)),
+    "unavailable": ("Darwin", {**OVERRIDES, "fail": "print-disabled"}, ("gui/501",)),
+    "linux": ("Linux", {}, ("user/501",)),
+}
+INVENTORY = {"catalog": CATALOG_CASES, "disabled": DISABLED_CASES}
+
+
+@pytest.mark.parametrize("verb,case", [(verb, case) for verb, cases in INVENTORY.items() for case in cases])
+def test_inventory(tmp_path, monkeypatch, verb, case):
+    manager, state, args = INVENTORY[verb][case]
+    expected = json.loads((FIXTURE / f"{verb}.json").read_text())[case]
+    assert record_shell(tmp_path, manager, state, f"svc_inventory_{verb}", *args) == expected
     setup_manager(tmp_path, state)
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("HOME", "/fixture")
     monkeypatch.setattr(sys, "platform", manager.lower())
     adapter = Adapter(package=tmp_path)
-    if expected["status"] == 3:
+    read = getattr(adapter, verb)
+    if expected["status"]:
         with pytest.raises(SupervisorRefused):
-            adapter.catalog(*filters)
+            read(*args)
     else:
-        assert expected["status"] == 0
-        assert adapter.catalog(*filters) == expected["stdout"]
+        output = expected["stdout"]
+        assert read(*args) == (_darwin_disabled(output) if verb == "disabled" else output)
     assert trace(tmp_path) == expected["argv"]
     assert json.loads((tmp_path / "state.json").read_text()) == state
 
@@ -170,6 +182,7 @@ if __name__ == "__main__":
         states = {case: record_shell(Path(directory), manager, state, "svc_inventory_state", *unit)
                   for case, (manager, state, unit) in STATE_CASES.items()}
         STATE_RECORD.write_text(json.dumps(states, indent=2) + "\n")
-        catalogs = {case: record_shell(Path(directory), manager, state, "svc_inventory_catalog", *filters)
-                    for case, (manager, state, filters) in CATALOG_CASES.items()}
-        CATALOG_RECORD.write_text(json.dumps(catalogs, indent=2) + "\n")
+        for verb, cases in INVENTORY.items():
+            records = {case: record_shell(Path(directory), manager, state, f"svc_inventory_{verb}", *args)
+                       for case, (manager, state, args) in cases.items()}
+            (FIXTURE / f"{verb}.json").write_text(json.dumps(records, indent=2) + "\n")

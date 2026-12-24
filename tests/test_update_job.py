@@ -27,6 +27,10 @@ class Native:
     def catalog(self):
         return self.read("svc_inventory_catalog")
 
+    def disabled(self, domain):
+        from claudlobby.standalone.supervision_inventory import _darwin_disabled
+        return _darwin_disabled(self.read("svc_inventory_disabled", domain))
+
     def unit_state(self, file, target):
         return UnitState("static", "loaded", self.active)
 

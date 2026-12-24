@@ -1,0 +1,113 @@
+{
+  "gui": {
+    "status": 0,
+    "stdout": "\tdisabled services = {\n\t\t\"worker\" => disabled\n\t\t\"other\" => enabled\n\t}\n",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "print-disabled",
+        "gui/501"
+      ]
+    ]
+  },
+  "same-user": {
+    "status": 0,
+    "stdout": "\tdisabled services = {\n\t\t\"worker\" => disabled\n\t\t\"other\" => enabled\n\t}\n",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "print-disabled",
+        "user/501"
+      ]
+    ]
+  },
+  "background": {
+    "status": 0,
+    "stdout": "\tdisabled services = {\n\t\t\"worker\" => disabled\n\t\t\"other\" => enabled\n\t}\n",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "print-disabled",
+        "user/501"
+      ]
+    ]
+  },
+  "other-user": {
+    "status": 3,
+    "stdout": "",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ]
+    ]
+  },
+  "unavailable": {
+    "status": 1,
+    "stdout": "",
+    "argv": [
+      [
+        "launchctl",
+        "manageruid"
+      ],
+      [
+        "launchctl",
+        "managername"
+      ],
+      [
+        "launchctl",
+        "print-disabled",
+        "gui/501"
+      ]
+    ]
+  },
+  "linux": {
+    "status": 3,
+    "stdout": "",
+    "argv": []
+  }
+}

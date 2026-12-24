@@ -15,6 +15,9 @@ class Systemd:
     def __init__(self, read: Read):
         self.read = read
 
+    def disabled(self, domain: str) -> dict[str, str]:
+        raise SupervisorRefused("disabled overrides require a launchd domain")
+
     def catalog(self, names: tuple[str, ...]) -> Catalog:
         # UnitPath belongs to the running manager, not to the caller's XDG environment.
         paths = self.read(["systemctl", "--user", "show", "--property=UnitPath", "--value"]).rstrip("\n")

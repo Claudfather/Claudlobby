@@ -3,7 +3,7 @@
 import os
 import re
 
-from .supervision_inventory import InventoryError, _launchd_header, _launchd_row
+from .supervision_inventory import InventoryError, _darwin_disabled, _launchd_header, _launchd_row
 from .supervisor import Catalog, FailedUnits, Read, SupervisorRefused, UnitObservation, UnitRef, UnitState
 
 
@@ -24,6 +24,25 @@ class Launchd:
         if manager == "Background":
             return f"user/{uid}"
         raise SupervisorRefused("unknown launchd manager")
+
+    def _require_read_domain(self, domain: str) -> None:
+        # Only inventory can inspect the same user's Background jobs from Aqua.
+        try:
+            if domain == self._domain():
+                return
+        except SupervisorRefused:
+            pass
+        manager, uid = self._domain().split("/")
+        if manager != "gui" or domain != f"user/{uid}":
+            raise SupervisorRefused("launchd domain differs from target")
+
+    def disabled(self, domain: str) -> dict[str, str]:
+        self._require_read_domain(domain)
+        text = self.read(["launchctl", "print-disabled", domain])
+        try:
+            return _darwin_disabled(text)
+        except InventoryError as exc:
+            raise SupervisorRefused(str(exc)) from exc
 
     def catalog(self, names: tuple[str, ...]) -> Catalog:
         # The service filters are for systemd. launchctl lists the whole selected domain.

@@ -618,7 +618,7 @@ def validate_darwin_unit(adapter, target: str, *, source: bytes, installed_path:
     state = adapter.unit_state(installed_path, target)
     if state.file_state != "unchanged" or state.load not in ("loaded", "unloaded") or state.active not in ("active", "inactive"):
         raise InventoryError("unknown launchd activation state")
-    disabled = _darwin_disabled(adapter.read("svc_inventory_disabled", target.rsplit("/", 1)[0]))
+    disabled = adapter.disabled(target.rsplit("/", 1)[0])
     props = _darwin_print(adapter.read("svc_inventory_properties", target), target) if state.load == "loaded" else {}
     props = _darwin_binding(target.rsplit("/", 1)[1] + ".plist", source, installed_path,
                             working_directory, environment, props, state.load == "loaded", disabled)
@@ -895,7 +895,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
                 issues.append(f"{name}: cannot observe effective definition: {exc}")
     else:
-        disabled = _darwin_disabled(adapter.read("svc_inventory_disabled", domain))
+        disabled = adapter.disabled(domain)
         missing_foreign = set()
 
         def observe_darwin(name):
@@ -1195,7 +1195,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                     or {name: state for name, state in next_loaded.items() if name in only_names} != loaded):
                 raise CatalogChanged("selected installed/loaded catalog changed during inventory")
         if manager == "Darwin":
-            next_disabled = _darwin_disabled(adapter.read("svc_inventory_disabled", domain))
+            next_disabled = adapter.disabled(domain)
             if only_names is not None:
                 labels = {name.removesuffix(".plist") for name in only_names}
                 next_disabled = {name: state for name, state in next_disabled.items() if name in labels}
