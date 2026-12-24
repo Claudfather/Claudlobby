@@ -84,6 +84,11 @@ class KeyRemoval(KeyChange):
     def reads_from(self, bot: str) -> str:
         return "no_key" if self.then[bot].set is False else self.then[bot].level or UNSEEN
 
+    def without(self, bot: str) -> str:
+        """That it runs with no value, in words. What its Telegram channel reads in its own folder is in no session."""
+        reads = bot in self.then and self.then[bot].level == CHANNEL and self.then[bot].set
+        return super().without(bot) + (f", so its Telegram channel reads the {self.what} in its own folder" if reads else "")
+
     def late(self, bot: str) -> bool:
         if bot not in self.then:
             return super().late(bot)
@@ -158,8 +163,7 @@ def begin_remove(*, root: Path, fleet: str | None, name: str, bot: str | None = 
             change.old |= {one for one in alike.groups() if one}
         elif value:
             change.unclear = level.path, _bare(value)
-    # What a channel reads in its own folder is in no session.
-    change.value = next((one.value for one in then.values() if one.value and one.level != CHANNEL), "")
+    change.value = next((one.value for one in then.values() if one.value), "")
     return change
 
 

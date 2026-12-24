@@ -81,7 +81,7 @@ def _summary(change, groups) -> list[str]:
     lines = ["", *_several("Needed by", _needed_by(change)), f"  Removes    {change.name}, {what}{more}",
              f"  From       {in_words(change.level, change.bot or '')}: {change.path}", *_several("Instead", _instead(change))]
     if change.gets_another:  # with nothing there is nothing to test
-        lines += _answers(change, [group for group in groups if (group.key, group.result) != (change.name, "missing")])
+        lines += _answers(change, groups)
     running, stopping, stopped = _to_restart(change)
     keeps = [bot for bot in running if change.saw(bot).has == OLD]
     if keeps:

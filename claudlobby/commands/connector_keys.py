@@ -276,7 +276,7 @@ def _stands(change, bot: str) -> str:
     line = f"  {bot} {'was restarted and ' if change.is_back(bot) else ''}" + {
         NEW: f"runs with {change.new_one}", OLD: f"runs with the old {what}",
         OWN: f"gets {gets}, which wins over what its session has" if change.source.get(bot) == SETTINGS else f"runs with {gets}",
-        ANOTHER: f"runs with another {what}", NONE: f"runs without {change.name}",
+        ANOTHER: f"runs with another {what}", NONE: change.without(bot),
         STOPPED: f"is not running, and when it starts it reads {gets}",
         UNSEEN: "could not be looked at, so what it runs with is not known"}[has]
     again = f": {change.restart_command(bot)}"

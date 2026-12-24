@@ -412,6 +412,10 @@ class KeyChange:
         """What ``bot``, one of ``bots``, gets when it starts, in words."""
         return self.new_one
 
+    def without(self, bot: str) -> str:
+        """That ``bot`` runs with no value for the name, in words."""
+        return f"runs without {self.name}"
+
     def reads_from(self, bot: str) -> str:
         """Where it gets that from: a level, or "no_key"."""
         return self.level

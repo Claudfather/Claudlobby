@@ -136,6 +136,16 @@ def test_nothing_to_remove_changes_and_asks_nothing(crew, remove, fake, text, sa
     assert _untouched(crew) and fake.seen == []
 
 
+def test_a_line_that_is_no_plain_value_is_shown_without_an_ending(crew, remove):  # noqa: F811
+    """What a shell makes of it is not known, so neither is which key can be deleted."""
+    crew.level.write_text(f"{KEY}={OLD_KEY}\n{KEY}=$THE_OTHER_ONE\n")
+    for name in ("tester", "writer"):
+        crew.unseen(name)
+    out, shown = remove("yes", "")[1:]
+    assert f"  Removes    {KEY}, set, and 1 more for it above that\n" in shown and "_ONE" not in out + shown
+    assert crew.level.read_bytes() == b"" and f"what it was cannot be told from {crew.level}" in out and CAN_GO not in out
+
+
 def test_a_bot_with_no_line_of_its_own_is_told_what_it_has(crew, remove):  # noqa: F811
     crew.fleet.bots["tester"].env[KEY] = "lin-made-up-third-key"
     out = remove(words=WRITERS)[1]
@@ -237,12 +247,23 @@ def test_a_telegram_bot_falls_back_to_its_channels_folder(crew, remove, fake, fo
         path.unlink()
     crew.level.write_text("WRITER_TG=made-up-own-token\n")
     crew.started("writer")
-    out, shown = remove("yes", "", words=("WRITER_TG",))[1:]
+    out, shown = remove("yes", "yes", words=("WRITER_TG",))[1:]
     assert "  Instead    writer gets " + (
         f"the key of the Telegram channel of writer: {path}\n  Test       works: " if folder_has_one else
         "nothing, so Telegram stops working for it\n") in shown
-    assert "- writer runs with it, as TELEGRAM_BOT_TOKEN and WRITER_TG" in out or (
-        "writer runs with it, as TELEGRAM_BOT_TOKEN and WRITER_TG" in out.splitlines()[-1])
+    assert _line(out, "writer") == "  writer was restarted and runs without WRITER_TG" + (
+        ", so its Telegram channel reads the key in its own folder." if folder_has_one else ".")
+    assert CAN_GO in out
+
+
+def test_the_same_token_in_the_channels_folder_is_not_let_go(crew, remove, fake):  # noqa: F811
+    path = _telegram_writer(crew, fake)
+    crew.level.write_text("WRITER_TG=made-up-old-token\n")
+    crew.started("writer")
+    out, shown = remove("yes", words=("WRITER_TG",))[1:]
+    assert "Restart" not in shown and "  writer runs with the key of the Telegram channel of writer.\n" in out
+    assert out.splitlines()[-1] == "Keep the old key valid at its provider: the one that applies instead looks like the same key."
+    assert path.read_text() == "TELEGRAM_BOT_TOKEN=made-up-old-token\n"
 
 
 def test_a_place_that_cannot_be_read_is_not_called_nothing(crew, own, remove):  # noqa: F811
@@ -268,6 +289,10 @@ def test_a_key_that_nothing_declares_any_more_can_go(crew, remove, fake):  # noq
     assert "  Needed by  not known: no bot of crew declares it, but something else may read it\n" in shown
     assert f"  Instead    the key of this computer: {crew.home / '.env'}\n" in shown and "Restart" not in shown
     assert CAN_GO in out and "lead still has it too, until its next start, though nothing it declares uses it." in out
+    # An account's number is no key, so nothing is said of deleting it.
+    crew.level.write_text("RETIRED_ACCOUNT_ID=made-up-account-0042\n")
+    out = remove("yes", words=("RETIRED_ACCOUNT_ID",))[1]
+    assert out == f"RETIRED_ACCOUNT_ID is removed for {FLEET}, from {crew.level}.\n"
 
 
 @pytest.mark.parametrize("words", [("AKIA0MADEUPKEY00",), (KEY, NEW_KEY), (f"{KEY}={NEW_KEY}",), (NEW_KEY,)])
@@ -387,7 +412,8 @@ def test_a_bot_that_paused_for_a_refused_key_is_not_told_to_go_on_without_one(cr
     _problem(crew, bots=("writer",))
     crew.level.write_text(BEFORE)
     remove("yes", "", words=WRITERS)
-    assert [text for name, text in crew.told if name == "writer" and "Take up the work" in text]
+    told = [text for name, text in crew.told if name == "writer" and "Take up the work" in text]
+    assert len(told) == 1 and told[0].endswith("before another one was removed, it gets this one when it next starts.")
 
 
 # --- who may do it, and what leaves the terminal ------------------------------
