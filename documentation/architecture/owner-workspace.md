@@ -93,7 +93,8 @@ another account or workspace. `OwnerAccess.replacement()` swaps the whole connec
 one transaction of the owner database: the old pairing, link, sessions, waiting
 requests, action grants and unanswered team plans end, and the new pairing and link
 stand, or nothing changes. A stored approval of a setup or of a Claude sign-in names the
-exact link it was given under, so it stops standing with it. No command uses it yet.
+exact link it was given under, so it stops standing with it. `host owner connect` and
+`host owner disconnect` use it ([below](#connecting-from-the-computers-own-terminal)).
 
 1. `connection()` reads what is stored, for a person to see before it ends.
 2. `open(person, issuer=..., operational_origin=..., expected=...)` lets exactly one
@@ -119,6 +120,55 @@ refused. One that was handed over already completes, as after any revocation.
 
 A kill or a power loss during a write to this database leaves the state from before it
 or from after it, never a mix. The next read undoes a half-written part first.
+
+## Connecting from the computer's own terminal
+
+On a Linux computer that already runs teams, one command connects it to the person's
+own account on the website:
+
+```
+claudlobby host owner connect
+claudlobby host owner disconnect
+```
+
+`connect` needs two things first: the owner service with the website's two addresses in
+this computer's settings (`host.jobs.plane-owner`,
+[persistent serving](observable-plane.md#private-socket-owner-server-and-source-binding)), and
+Tailscale signed in to a person's account, with web certificates turned on. It never
+writes the settings file and never stops or restarts a bot.
+
+1. It looks at everything and changes nothing. Whatever stands in the way is named with
+   what to do: an update that didn't finish, a second Tailscale, another use of port 443,
+   a public address (Funnel), a service file that isn't ours, records of another computer.
+2. It lists what a yes changes, only the lines that apply, and asks. No is the default.
+3. It asks for this computer's password with `sudo`, every time, and gives the rights back
+   after the last step. Until then nothing has changed.
+4. It ends another person's connection, if there is one. Then it makes the owner storage,
+   marks the records as this computer's own (as `bind-source` does) and waits until the
+   owner service answers. As root it runs only the system's own programs: it writes the
+   [owner relay](#serve-target-the-owner-relay)'s two unit files, enables its socket, points
+   Tailscale Serve's port 443 at it and lets the account's programs run without a login.
+5. It asks its own address for the public line of `/owner`, through Tailscale's port and
+   with the certificate checked. That proves relay, Serve entry, certificate and service.
+   It doesn't prove Tailscale's access rules, or that another device finds the way.
+6. It takes the eight digits that the person's own page shows, says which website asks and
+   since when, and asks once more. That yes makes the account this computer's only
+   connection in [one write](#replacing-a-connection-in-one-write), for reading only.
+
+The connection of the same person stays as it was until the second yes. Every end reads the
+computer again and says what is true then: whether a website can read it, and which files
+and address are there. Every step looks before it acts, so the command can run again after
+any end; for a connection that the website can't reach any more, for example
+after the computer got another name, that repairs the address and asks for no digits.
+Every question ends by itself, because an update waits for a command that still runs.
+
+`disconnect` ends the connection first, without a password and also while an update is
+unfinished. Then it takes away the Serve entry, the relay's two files and its socket, also
+what a stopped run left half made. Teams and their history stay, and so do programs that run
+without a login; it names the command that turns that off. Tailscale can only take off the
+entry of the computer's present name; an older one is named and leads nowhere.
+
+An account that can't use `sudo` can't connect this way. macOS can't yet.
 
 ## Optional HTTP bootstrap precursor
 

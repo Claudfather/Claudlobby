@@ -903,6 +903,9 @@ UNRESOLVED = {
     # openssl, found on a fixed search path, and gh, as check_fleet is handed it
     "claudlobby/key_checks.py": 2,
     "claudlobby/mcp_packages.py": 1,
+    # the root steps of `host owner connect`, through sudo and timeout, and its looks: systemctl, install, rm and
+    # loginctl, which systemd and coreutils bring, and tailscale, which the command refuses to start without
+    "claudlobby/owner_address.py": 2,
     "claudlobby/plane/owner_ingress.py": 1,
     # Claude's own staged program: the sign-in, and the one question that tries the new one
     "claudlobby/plane/provider_signin.py": 2,

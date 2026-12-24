@@ -13,10 +13,16 @@ from ..plain_words import visible
 _STATES = {"waiting": "It waits for an answer.", "answered": "Answered by {by}.", "withdrawn": "Taken back by {by}.",
            "task_ended": "The task has ended.", "passed": "The task moved on, so it no longer waits."}
 _TOLD = {True: "Your answer is saved, and {bot} has it.",
-         False: "Your answer is saved, but {bot} did not get it. Start {bot}, then run the same command again.",
+         False: "Your answer is saved. {bot} does not have it yet. It goes out once {bot} is running and its input box is empty.",
          "held": "Your answer is saved. {bot} is restarting for an update and gets it when it is back.",
          "unknown": "Your answer is saved. Nothing confirms yet that {bot} got it.",
-         "cannot_send": "Your answer is saved, but it can't be sent to {bot} any more. Send the team a message instead."}
+         "cannot_send": "Your answer is saved, but it can't be sent to {bot} any more. Send the team a message instead.",
+         "task_ended": "Your answer is saved. The task has ended, so it is not sent to {bot}."}
+#: Nothing but this command can send the answer: the team's records keep no words, or no note could be written.
+_ONLY_HERE = "Your answer is saved, but {bot} did not get it. Start {bot}, then run the same command again."
+_LOGGED = {True: "received", False: "not sent, tried again", "held": "held for an update's restart",
+           "unknown": "sent, not confirmed", "cannot_send": "can't be sent any more",
+           "task_ended": "not sent, its task has ended", "unread": "not looked at now, tried again"}
 _NOT_CONFIRMED = "You did not type ANSWER, so nothing was recorded."
 
 
@@ -56,10 +62,36 @@ def _words(args):
         raise CommandFailure(exc.code, "The file can't be read, is empty, or is too long for an answer.") from exc
 
 
+def tick(args) -> int:
+    """The every-minute job's step for one team (keepalive-all.sh): send the answers that wait for their bot."""
+    from ..command_result import execute
+    return execute("task.question.send", lambda: _send_waiting(args), json_output=False)
+
+
+def _send_waiting(args):
+    from ..activation_identity import read_current_identity_bindings
+    from ..application_questions import send_waiting_answers
+    from ..operation_context import OperationContextError, resolve_operation_scope
+    from ..runtime_admission import RuntimeIdentity, bound_runtime_release, mutation_admission
+
+    try:
+        selected, _origin = resolve_operation_scope(root=args.root, fleet=args.tick_fleet)
+        root, package = selected.paths.root, selected.paths.package
+        expected = bound_runtime_release(package, generated=True)
+        with mutation_admission(root, identity=RuntimeIdentity.current(), expected_release=expected):
+            sent = send_waiting_answers(selected, read_current_identity_bindings(root, selected.fleet.name,
+                                                                                 package=package))
+    except (ActivationError, OperationContextError) as exc:
+        raise CommandFailure("conflict", str(exc)) from exc
+    return CommandOutput({"answers": [{"question_id": item, "bot": bot, "notified": told} for item, bot, told in sent]},
+                         lines=tuple(f"answers: {item} to {bot}: {_LOGGED[told]}" for item, bot, told in sent)
+                         or ("answers: none went out",))
+
+
 def dispatch(args):
     from ..activation_identity import read_current_identity_bindings
     from ..active_config import runtime_read_stamp
-    from ..application_questions import answer_and_tell, answer_reached, recipient
+    from ..application_questions import answer_and_tell, answer_reached, bot_for
     from ..config_plan import PlanError
     from ..operation_context import (OperationContextError, resolve_operation_scope,
                                      resolve_task_mutation_context)
@@ -142,12 +174,12 @@ def dispatch(args):
                 notified, line = None, "The question is taken back."
             else:
                 keep = keeps_words(ctx)
-                if not keep and question.state == "waiting" and not _runs(selected, bot := recipient(ctx, question)):
+                if not keep and question.state == "waiting" and not _runs(selected, bot := bot_for(ctx, question)):
                     raise CommandFailure("conflict", f"Start the team first. This team's records keep no words, so "
                                          f"an answer can't wait for {bot}. Nothing was recorded.")
-                result, bot, notified = answer_and_tell(ctx, package, args.request_id, args.question_id,
-                                                        text=text, keep_words=keep)
-                line = _TOLD[notified].format(bot=bot)
+                result, bot, notified, later = answer_and_tell(ctx, package, args.request_id, question,
+                                                               text=text, keep_words=keep)
+                line = (_ONLY_HERE if notified is False and not later else _TOLD[notified]).format(bot=bot)
             return CommandOutput({**_data(result.question), "notified": notified,
                                   "request_id": args.request_id, "replayed": result.replayed,
                                   "recording": "committed", **runtime_provenance(release)},
