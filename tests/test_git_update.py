@@ -2832,7 +2832,7 @@ def _held_systemd(installation, directory, monkeypatch, *, pause):
 set -eu
 [ "$2" = show ] && [ "$4" = bot.service ] || exit 3
 if {str(pause).lower()}; then
-    : > "{directory}/held"
+    echo "$$" > "{directory}/held"
     while [ -d "{directory}" ] && [ ! -e "{release}" ]; do sleep 0.05; done
 fi
 echo 'Id=bot.service
@@ -3149,8 +3149,14 @@ def test_a_held_command_is_told_once_and_ending_it_lets_the_update_go_on_later(
                 time.sleep(0.1)
             time.sleep(1)  # later looks tell nothing more
             started = _started(os.getpid())
-            # The held command: a child of the job, with something started under it.
-            ran.extend(pid for pid, parent in started.items() if parent == os.getpid() and pid in started.values())
+            if held == "native read":
+                # systemctl is now a direct child. Between polls it has no sleep child.
+                pid = int((tmp_path / "held").read_text())
+                if started.get(pid) == os.getpid():
+                    ran.append(pid)
+            else:
+                # The held Git command has a filter running under it.
+                ran.extend(pid for pid, parent in started.items() if parent == os.getpid() and pid in started.values())
         finally:
             if not ran or signal.getsignal(signal.SIGTERM) in (signal.SIG_DFL, signal.SIG_IGN, None):
                 release.touch()  # no handler: a signal would end the test run itself

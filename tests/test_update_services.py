@@ -2088,7 +2088,7 @@ def test_an_update_reads_again_while_another_programs_job_cannot_be_asked(tmp_pa
     monkeypatch.setattr(services, "collect_enrollment", lambda *_a, **_k: SimpleNamespace(require_complete=complete))
     baseline = SimpleNamespace(root=tmp_path, declarations=(), release=None, placements=(), manager="Darwin",
                                domain="gui/501", install_directory=tmp_path)
-    adapter = SimpleNamespace(read=lambda *_: "")
+    adapter = SimpleNamespace(catalog=lambda: "catalog")
 
     def freeze():
         return (services.freeze_service_intent(None, adapter, tmp_path, baseline=baseline) if before_conversion

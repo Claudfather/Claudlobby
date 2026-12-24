@@ -346,8 +346,7 @@ def test_a_job_that_is_listed_but_gone_when_asked_is_read_again(tmp_path, monkey
     def read():
         whole.append(1)
         lists.clear()
-        return collect_enrollment(obs.root, tuple(obs.declarations), package=obs.package,
-                                  runner=runner).require_complete()
+        return collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(runner)).require_complete()
     if misses is None:
         with pytest.raises(UnobservableLoadedJobs, match="com.fixture.helper.plist: .*unobservable"):
             read_observed(read)

@@ -412,6 +412,7 @@ def test_update_adopts_running_session_but_leaves_stopped_bot_and_optional_hando
 @pytest.mark.parametrize("interrupt_second_entry", [False, True])
 def test_publication_commits_config_before_restore(tmp_path, monkeypatch, interrupt_second_entry):
     import sys
+    from claudlobby import git_update
     from claudlobby.standalone import installation as locations
 
     data = record()
@@ -431,7 +432,7 @@ def test_publication_commits_config_before_restore(tmp_path, monkeypatch, interr
     expected_launcher = (f"#!{interpreter}\n".encode()
                          + Path(locations.__file__).read_bytes())
     expected_updater = (f"#!{interpreter}\n".encode()
-                        + Path(locations.__file__).with_name("git_update.py").read_bytes())
+                        + Path(git_update.__file__).read_bytes())
     monkeypatch.setattr(operation, "_schema", lambda *_: 14)
     monkeypatch.setattr(operation, "_head", lambda *_: "target")
     monkeypatch.setattr(operation, "read_rendered", lambda *_: "render")

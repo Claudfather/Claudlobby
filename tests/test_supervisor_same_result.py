@@ -240,6 +240,7 @@ def test_stopped_service_counts_its_subtree(tmp_path, monkeypatch):
 
 
 def test_quiet_keeps_original_cgroup_when_systemd_collects_the_unit(tmp_path, monkeypatch):
+    from types import SimpleNamespace
     from claudlobby.standalone import supervisor_systemd
     from claudlobby.standalone.supervisor import Quiet
     monkeypatch.setattr(supervisor_systemd, "_CGROUP_ROOT", tmp_path)
@@ -256,8 +257,11 @@ def test_quiet_keeps_original_cgroup_when_systemd_collects_the_unit(tmp_path, mo
     def drain(_seconds):
         (tmp_path / "state.json").write_text(json.dumps({"show": INACTIVE}))
         procs.write_text("")
-    monkeypatch.setattr(supervisor_systemd.time, "sleep", drain)
+    # Only the supervisor's settle wait drains the group. Popen.wait may also sleep.
+    clock = SimpleNamespace(monotonic=supervisor_systemd.time.monotonic, sleep=drain)
+    monkeypatch.setattr(supervisor_systemd, "time", clock)
     assert read(*SERVICE, "", 1) == Quiet.EMPTY
+    assert procs.read_text() == ""
     procs.write_text("124\n")
     with pytest.raises(SupervisorRefused, match="remaining"):
         read(*SERVICE, "/worker", 0)

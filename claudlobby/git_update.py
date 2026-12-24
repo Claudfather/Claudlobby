@@ -2181,11 +2181,11 @@ def _independent_quiet(store):
         _, inventory, _, module = _load_support(
             record, directory, package, support.get("standalone", record.get("job_support", {})))
 
-        def run(command, *, env, text, **kwargs):
+        def read_native(command, *, env, text, **kwargs):
             # #3529: the consumers are down. Wait for each read to finish.
             return _run_local(command, env=env, text=text)
 
-        adapter = inventory.Adapter(types.SimpleNamespace(native=directory), runner=run, read_timeout=None)
+        adapter = inventory.Adapter(types.SimpleNamespace(native=directory), runner=read_native, read_timeout=None)
     for key, progress in consumers.items():
         row = progress["intent"]
         binding = row["bot_binding"]

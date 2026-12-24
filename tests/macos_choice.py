@@ -80,11 +80,13 @@ MAC_ONLY = {
 }
 
 # SWITCH_TEST takes minutes, so it runs only for a change to a file it uses. It starts SWITCH_SCRIPT,
-# which calls the service manager through SWITCH_SHELL. SWITCH_JOB runs it on a Mac. UNUSED holds modules
+# which uses the supervisor adapter. Its platform backend loads lazily, so include the Mac one explicitly.
+# Keep the shell dependencies through parity. SWITCH_JOB runs it on a Mac. UNUSED holds modules
 # that are no reason to: the first lists every command, and the script loads it for its error type
 # alone, whose loss Linux shows too. With the second, composer.py writes the owner's service, and the
 # script writes a timer.
 SWITCH_SCRIPT = "harness/job-switch-canary.py"
+SWITCH_LAUNCHD = "claudlobby/standalone/supervisor_launchd.py"
 SWITCH_SHELL = "claudlobby/_runtime_scripts/supervisor.sh"
 SWITCH_JOB = ".github/workflows/macos-changes.yml"
 UNUSED = {"claudlobby/command_result.py", "claudlobby/plane/owner_service.py"}
@@ -286,7 +288,7 @@ def switch_test_uses():
     imports, what those import anywhere, all that these load with them, and the shell scripts."""
     direct = _imports(SWITCH_SCRIPT, inside=True)
     second = set().union(*(_imports(path, inside=True) for path in direct))
-    modules = _reached(direct | second, lambda path: _imports(path, inside=False))
+    modules = _reached(direct | second | {SWITCH_LAUNCHD}, lambda path: _imports(path, inside=False))
     return {SWITCH_TEST.split("::")[0], SWITCH_JOB, SWITCH_SCRIPT, *modules, *_reached({SWITCH_SHELL}, _scripts_named)} - UNUSED
 
 

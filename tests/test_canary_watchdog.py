@@ -272,6 +272,8 @@ def test_sweep_timeout_drains_the_group_and_releases_the_lease(fixture, monkeypa
 
 @pytest.mark.parametrize("bots", [canary.BOTS, ("manager",)])
 def test_linux_registration_is_private_exact_and_idempotent(fixture, monkeypatch, bots):
+    from claudlobby.standalone.supervisor import ActivationResult
+
     monkeypatch.setenv("HOME", str(fixture.base / "home"))
     native = canary.Native("Linux", "", fixture.base, (fixture.base,))
     files = list(native.files(fixture))
@@ -281,7 +283,12 @@ def test_linux_registration_is_private_exact_and_idempotent(fixture, monkeypatch
     monkeypatch.setattr(daemon, "probe_daemon_info", lambda _: {
         "cli": str(fixture.install.cli), "root": str(fixture.install.data_root)})
     monkeypatch.setattr(canary.Canary, "command", lambda *_: {"state": "running"})
-    started = canary._start(fixture, SimpleNamespace(read=lambda *_: None), native, bots=bots)
+    def enroll(source, file, target):
+        assert (file, target) == files[-1][1:3]
+        assert source == fixture.install.data_root / "runtime/_host/timers" / file.name
+        return ActivationResult(True, 0)
+
+    started = canary._start(fixture, SimpleNamespace(bot_enroll=enroll), native, bots=bots)
     assert tuple(started) == bots
     expected = {path for bot, path, _, _ in files if bot}
     assert {entry.readlink() for entry in directory.iterdir()} == expected
