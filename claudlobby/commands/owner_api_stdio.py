@@ -80,12 +80,24 @@ _SECRET = re.compile(r'[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]')
 _UUID = re.compile(r'[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}')
 
 
+def _names_target(kind, target):
+    if kind == 'message':
+        return set(target) == {'recipient', 'task_id'} and target['task_id'] is None
+    return (set(target) == {'recipient', 'task_id', 'question_id'}
+            and re.fullmatch('wi_[a-f0-9]{32}', str(target['task_id'])) is not None
+            and re.fullmatch('ev_[a-f0-9]{32}', str(target['question_id'])) is not None)
+
+
 def operation_request(operation, payload, token, last_event_id):
     """Compile only the existing finite operation schema into an internal route."""
     if not isinstance(operation, str) or type(payload) is not dict:
         raise ValueError('invalid owner operation')
-    if (operation not in _FIELDS or set(payload) - set(_FIELDS[operation])
-            or not operation.startswith('read-') and set(payload) != set(_FIELDS[operation])
+    if operation == 'action-context' and payload.get('kind') == 'answer':
+        fields = {'room', 'kind'}
+    else:
+        fields = set(_FIELDS.get(operation, ()))
+    if (operation not in _FIELDS or set(payload) - fields
+            or not operation.startswith('read-') and set(payload) != fields
             or operation == 'read-task' and 'task_id' not in payload):
         raise ValueError('invalid owner operation')
     if (operation in _PUBLIC and token is not None or operation not in _PUBLIC
@@ -129,14 +141,14 @@ def operation_request(operation, payload, token, last_event_id):
         if operation == 'action-context':
             if not isinstance(payload['room'], str) or not 1 <= len(payload['room']) <= 240:
                 raise ValueError('invalid room')
-        elif (payload['kind'] != 'message' or _UUID.fullmatch(str(payload['request_id'])) is None
+        elif (payload['kind'] not in ('message', 'answer') or _UUID.fullmatch(str(payload['request_id'])) is None
                 or type(payload['scope']) is not dict or set(payload['scope']) != {'workspace', 'host', 'fleet', 'viewer'}
-                or type(payload['target']) is not dict or set(payload['target']) != {'recipient', 'task_id'}
-                or payload['target']['task_id'] is not None
+                or type(payload['target']) is not dict or not _names_target(payload['kind'], payload['target'])
                 or any(not isinstance(x, str) or not 1 <= len(x) <= 240
                        for x in [*payload['scope'].values(), payload['target']['recipient'], payload['submitted_at']])
                 or operation == 'action-send' and (not isinstance(payload['body'], str)
-                    or not payload['body'].strip() or not 1 <= len(payload['body']) <= 2000)):
+                    or payload['kind'] == 'message'  # an answer's words are refused by its handler, which says why
+                    and (not payload['body'].strip() or not 1 <= len(payload['body']) <= 2000))):
             raise ValueError('invalid ordinary action')
     headers = [] if token is None else [(b'authorization', b'Bearer ' + token.encode('ascii'))]
     if last_event_id is not None:

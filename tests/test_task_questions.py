@@ -298,7 +298,7 @@ class Desk:
         self.outcome, self.runs = "submitted", True
         monkeypatch.setattr(message_operations, "read_recipient_box", lambda *a, **k: None)
         monkeypatch.setattr(application_messages, "_RECEIPT_WAIT_S", 0)
-        monkeypatch.setattr(task_questions, "_runs", lambda selected, bot: self.runs)
+        monkeypatch.setattr(application_questions, "runs", lambda context, bot: self.runs)
         original = message_operations.send_message
 
         def transport(package, destination, *, message_id, body):
@@ -730,6 +730,7 @@ def test_an_answer_is_no_approval(desk, tmp_path):
 
 
 def test_a_private_teams_answer_is_kept_nowhere_and_never_waits(desk):
+    from claudlobby.__main__ import main
     marker = "quinces and pears"
     folder = desk.root / "state/plane"
     (folder / "capture.json").write_text(json.dumps({"*": "metadata"}))
@@ -737,7 +738,13 @@ def test_a_private_teams_answer_is_kept_nowhere_and_never_waits(desk):
     refused = desk.answer(marker, expected=4)["error"]
     assert refused["message"].startswith("Start the team first.") and desk.events() == [] and desk.sent == []
     assert _noted(desk) == {}
+    row, = desk.call("fleet", "inbox")["data"]["attention"]["recorded_escalations"]
+    assert row["cannot_answer"] == "start_team_first"
+    assert main(["--root", str(desk.root), "--fleet", "example", "fleet", "inbox"]) == 0
+    assert "to answer it, start the team first" in desk.capsys.readouterr().out
     desk.runs = True
+    row, = desk.call("fleet", "inbox")["data"]["attention"]["recorded_escalations"]
+    assert row["cannot_answer"] is None
     request_id = str(uuid4())
     data = desk.answer(marker, request_id)["data"]
     assert desk.answer(marker, request_id)["data"]["replayed"]
