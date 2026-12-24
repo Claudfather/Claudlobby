@@ -122,11 +122,8 @@ bot_tmux() {
         result = subprocess.run(["/bin/bash", "-c", '. "$1"; svc_activation_stop_private_server "$2" worker.socket "$3" "$4"',
                                  "stop", str(native), str(tmp_path / "bot"), str(tmp_path), mode],
                                 env=env, capture_output=True, text=True, timeout=5)
-        if listener is not None and mode == "retired" and message in ("no server running on", "missing endpoint"):
-            # Drain the shell probe. A full one-slot queue on macOS returns
-            # ECONNREFUSED to the second client even while the server listens.
-            listener.settimeout(1)
-            listener.accept()[0].close()
+        # Leave the shell probe queued. On macOS a second stream connect
+        # now sees ECONNREFUSED even though the listener is still live.
         if mode != "retired-purge":  # purge belongs to the shell-only teardown tool
             from claudlobby.standalone.supervisor import Read
             from claudlobby.standalone.supervisor_lifecycle import PrivateServer

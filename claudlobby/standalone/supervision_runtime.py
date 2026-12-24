@@ -16,6 +16,7 @@ import re
 import socket
 import stat
 import subprocess
+import sys
 from time import monotonic
 from typing import TYPE_CHECKING
 
@@ -109,6 +110,20 @@ def assert_private_endpoint_quiet(socket_path: Path, *, target: str,
             try:
                 probe.connect(str(socket_path))
             except ConnectionRefusedError:
+                if sys.platform == "darwin":
+                    # A full macOS accept queue also returns ECONNREFUSED.
+                    # A datagram connect bypasses that queue. A bound stream
+                    # returns EPROTOTYPE, a stale socket refuses both probes.
+                    try:
+                        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as check:
+                            check.setblocking(False)
+                            check.connect(str(socket_path))
+                    except ConnectionRefusedError:
+                        pass
+                    except OSError as exc:
+                        raise RuntimeEvidenceError("quiescence", target, "socket may still be bound") from exc
+                    else:
+                        raise RuntimeEvidenceError("quiescence", target, "unexpected live datagram socket")
                 socket_state = "refused"
             except OSError as exc:
                 raise RuntimeEvidenceError("quiescence", target, "socket observation unavailable") from exc
