@@ -56,6 +56,7 @@ def test_several_keys_are_tested_saved_and_restarted_for_as_one(pair, set_key, f
         return edit(*args, **kwargs)
 
     monkeypatch.setattr(dotenv, "edit", counted)
+    samples = _samples(pair)
     status, out, shown = set_key(NEW_TOKEN, "2", NEW_KEY, "yes", "writer", words=(*PAIR, KEY))
     assert status == 0 and len(writes) == 1 and shown.count("Type yes, or press Enter to change nothing") == 1
     assert pair.level.read_text() == (f"export TOKEN='{NEW_TOKEN}'\nexport PROJECT='2'\n" + BEFORE.replace(OLD_KEY, NEW_KEY))
@@ -83,6 +84,7 @@ Saved.
 """
     assert pair.restarts == ["writer"]
     assert [data["key"] for _event, data in _events(pair, "key_changed")] == [*PAIR, KEY]
+    assert _samples(pair) == samples + 3  # each answer once: of the token with its number for one bot, and of the key for two
     # First what came of each one, and then how each one's bots stand.
     first, *each = out.split("\n\n")
     assert first == "\n".join(f"{name} is saved for crew, in {pair.level}." for name in (*PAIR, KEY))
@@ -187,10 +189,12 @@ def test_a_name_that_was_typed_twice_or_after_the_bot_is_one_name(pair, set_key)
     assert read(pair.paths.bot_runtime("writer") / ".env") == {"TOKEN": NEW_TOKEN, "PROJECT": "2"}
 
 
-def test_one_name_that_could_not_be_saved_refuses_them_all_before_a_key_is_typed(pair, set_key):
-    pair.level.write_text(f"TOKEN=$(cat x)\n{BEFORE}")
+@pytest.mark.parametrize("text, line", [
+    (f"TOKEN=$(cat x)\n{BEFORE}", 1), (f"{BEFORE}OTHER='not closed\n", 1 + BEFORE.count("\n"))])  # where a new line would go
+def test_one_name_that_could_not_be_saved_refuses_them_all_before_a_key_is_typed(pair, set_key, text, line):
+    pair.level.write_text(text)
     status, out, shown = set_key(words=(KEY, "TOKEN"))
-    assert status == 4 and "line 1" in out and "New value" not in shown
+    assert status == 4 and f"line {line} of {pair.level} " in out and "New value" not in shown and pair.level.read_text() == text
 
 
 # --- from standard input or a file -----------------------------------------------

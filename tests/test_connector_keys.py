@@ -33,6 +33,7 @@ from claudlobby import connector_changes, key_problems
 from claudlobby.commands import connector_keys
 from claudlobby.commands.operator_context import require_operator_context
 from claudlobby.config import FleetPulseConfig
+from claudlobby.connector_changes import KEY_TYPED
 from claudlobby.dotenv import key_line, read
 from claudlobby.key_checks import FleetCheck, KeyResult
 from claudlobby.plane.registries import SYSTEM_EVENT_SEVERITY
@@ -1373,15 +1374,18 @@ def test_an_answer_that_names_no_bot_offered_restarts_none_and_is_asked_again(cr
 # --- who, and what may be typed ----------------------------------------------
 
 
-@pytest.mark.parametrize("words", [(KEY, NEW_KEY), (f"{KEY}={NEW_KEY}",), (NEW_KEY,), ("AKIA0MADEUPKEY00",), (KEY, "--" + NEW_KEY)])
+@pytest.mark.parametrize("words, says", [
+    ((KEY, NEW_KEY), KEY_TYPED), ((f"{KEY}={NEW_KEY}",), f"it asks for each value, which then stays out of this shell's history and "
+                                  f"the computer's process list. {KEY_TYPED}"),
+    ((NEW_KEY,), KEY_TYPED), (("AKIA0MADEUPKEY00",), "no bot of crew reads a key by that name"), ((KEY, "--" + NEW_KEY), "")])
 @pytest.mark.parametrize("as_json", [False, True])
-def test_a_value_on_the_command_line_is_refused_and_not_repeated(crew, set_key, words, as_json, capsys):
+def test_a_value_on_the_command_line_is_refused_and_not_repeated(crew, set_key, words, says, as_json, capsys):
     try:
         status, out, shown = set_key(words=words, as_json=as_json)
     except SystemExit as usage:  # argparse's own refusal of an option
         captured = capsys.readouterr()
         status, out, shown = usage.code, captured.out + captured.err, ""
-    assert status in (2, 3) and "New value" not in shown and crew.level.read_text() == BEFORE
+    assert status in (2, 3) and says in out and "New value" not in shown and crew.level.read_text() == BEFORE
     assert not any(word.removeprefix(KEY).strip("=-") in out + shown for word in words if word != KEY)
 
 

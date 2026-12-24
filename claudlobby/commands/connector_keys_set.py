@@ -20,7 +20,7 @@ from .connector_keys import (_also, _answers, _data, _names, _s, _several, _to_r
 def ask_and_save(args) -> CommandOutput:
     from ..connector_changes import KEY_TYPED, begin_set
 
-    names, read = list(dict.fromkeys([*args.names, *args.extra])), _reader(args)
+    names, read = [*args.names, *args.extra], _reader(args)
     why = ("it asks for each value, which then stays out of this shell's history and the computer's process list. "
            f"{KEY_TYPED}")
     if any(one.startswith("-") or "=" in one for one in names):

@@ -1279,7 +1279,7 @@ def read_for(*, root: Path, fleet: str | None, names: list[str], bot: str | None
     context, _origin = resolve_operation_scope(root=root, fleet=fleet)
     paths, config = context.paths, context.fleet
     for refusal in filter(None, map(dotenv.name_refusal, names)):
-        raise CommandFailure("invalid_argument", refusal, hint=KEY_TYPED if len(names) > 1 else None)
+        raise CommandFailure("invalid_argument", refusal, hint=KEY_TYPED)
     refuse_another_teams_bot(config, bot)
     declared = declared_and_resolved(config, paths)
     for one, (needs, _values) in declared.items():
