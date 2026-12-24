@@ -638,7 +638,7 @@ is installed or the lock cannot be read.
 With `ingress_node_key` the answer also has `ingress_in_way`: what the root
 card would refuse to replace when `ingress` is `differs`.
 
-- `older_address`: this account's own route, only under another name of this computer.
+- `older_address`: this account's own route under another name of this computer, alone or beside today's.
 - `another_account`: the route of a Claudlobby in another account.
 - `another_program`: anything else on port 443, or a Tailscale Serve that somebody runs
   by hand, on any port.
