@@ -192,18 +192,20 @@ def test_ten_questions_wait_side_by_side_oldest_first_and_the_next_is_refused(as
     assert shown()[2] == [*words[1:], "Question 11?"]
 
 
-def test_the_tasks_page_keeps_a_waiting_question_among_the_newest(asked, monkeypatch):
+def test_the_tasks_page_keeps_every_waiting_question(asked, monkeypatch):
     from claudlobby.plane import question_reads
-    monkeypatch.setattr(question_reads, "SHOWN", 2)
-    first = asked.id
-    for number in range(3):
+    monkeypatch.setattr(question_reads, "SHOWN", 3)
+    ids = [asked.id]
+    for number in range(2, 7):
         tasks.escalate(asked.worker, str(uuid4()), asked.task.task_id, question=f"Question {number}?")
-        asked.id = list_task_escalations(asked.conn, fleet_uid=asked.lead.fleet_uid).items[-1].event_id
+        ids.append(list_task_escalations(asked.conn, fleet_uid=asked.lead.fleet_uid).items[-1].event_id)
+    for asked.id in (ids[1], ids[2], ids[4], ids[5]):
         asked.withdraw(asked.worker)
-    found = question_reads.task_questions(asked.conn, asked.task.task_id, root=asked.lead.root, fleet="example",
-                                          host_uid=asked.lead.host_uid, fleet_uid=asked.lead.fleet_uid, waiting=[first])
+    found = question_reads.task_questions(
+        asked.conn, asked.task.task_id, root=asked.lead.root, fleet="example", host_uid=asked.lead.host_uid,
+        fleet_uid=asked.lead.fleet_uid, waiting=[ids[0], ids[3]])
     assert [(row["question_id"], row["state"]) for row in found["questions"]] == [
-        (first, "waiting"), (asked.id, "withdrawn")] and found["questions_window"]["truncated"]
+        (ids[0], "waiting"), (ids[3], "waiting"), (ids[5], "withdrawn")] and found["questions_window"]["truncated"]
 
 
 @pytest.mark.parametrize("event", ["question_answered", "question_withdrawn"])

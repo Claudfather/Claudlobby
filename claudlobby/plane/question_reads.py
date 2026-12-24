@@ -110,8 +110,9 @@ def task_questions(conn, task_id, *, root, host_uid, fleet, fleet_uid, waiting=(
     """The newest questions of one task, oldest first, each with its state and its answer. Those that wait for a
     person (``waiting``, oldest first) are always among them."""
     ids = [row[0] for row in conn.execute(_TASK_SQL, dict(task=task_id, fleet=fleet_uid, limit=SHOWN + 1))]
-    older = [item for item in reversed(waiting) if item not in ids[:SHOWN]]
-    shown = ids[:SHOWN - len(older)] + older
+    others = [item for item in ids if item not in waiting][:max(0, SHOWN - len(waiting))]
+    shown = [item for item in ids if item in waiting or item in others]
+    shown += [item for item in reversed(waiting) if item not in ids]
     team, rows, unread = _Team(conn, root, fleet, fleet_uid), [], False
     for question in read_questions(conn, shown, root=root, host_uid=host_uid, fleet_uid=fleet_uid).values():
         if isinstance(question, TaskQueryError):

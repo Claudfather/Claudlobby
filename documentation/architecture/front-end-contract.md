@@ -139,7 +139,7 @@ answered, its `answer`. `channel` has `answers` for one team, newest first, each
 second read; asked for the whole computer, it leaves the field out. An `answer` says who gave it, when, on which road
 (`via`) and how far it got: `bot`, `notified`, `waits_for` and `later`, as under [Answering a question](#answering-a-question).
 - `text` is null with `withheld: true` when the team keeps no words.
-- `questions_window` and `answers_window` go with them. `truncated` means there are older ones. `unread` means that one of
+- `questions_window` and `answers_window` go with them. `truncated` means that some are left out. `unread` means that one of
   them can't be read, so an empty list does not prove that there is none.
 - The message that carries an answer to its bot is in `threads` as well, and begins with "Answer to question" and the
   `question_id`. Show the answer or the message, not both.
