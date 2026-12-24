@@ -5,7 +5,8 @@ private address (``owner_address``), takes the eight digits that the person's ow
 that account this computer's only connection, in one write (``owner_replacement``). Every step looks before it acts, so
 the command can be run again after any end. No bot is stopped or restarted, and the settings file is never written.
 
-The computer's password is asked for every time, also when nothing needs root: a person has it, a program doesn't.
+The computer's password is asked for before every new connection, also when nothing needs root: a person has it, a program
+doesn't. Which teams the connected person may also write to is a question of its own, without the password.
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ from ..command_result import CommandFailure, CommandOutput
 from ..owner_address import AddressRefused, Relay, plain
 from ..plane.owner_access import AccessDenied, AccessUnavailable, OwnerAccess, PrincipalRef
 from ..plane.owner_replacement import Connection
+from . import host_owner_writes as writes
 from .owner_terminal_consent import drop_typed_ahead
 
 ANSWER_SECONDS = 300  # an update waits for every command that still runs, so no question stays open for long
@@ -243,7 +245,7 @@ def _line(terminal, question: str, seconds: float) -> str:
     try:
         answer = terminal.readline(-1)
     except UnicodeDecodeError:
-        return ""
+        return "\N{REPLACEMENT CHARACTER}"  # a wrong answer, not an empty one
     if not answer:
         raise EOFError
     return answer.strip()
@@ -319,6 +321,9 @@ def _why(ended: BaseException) -> str:
     return "Stopped."
 
 
+_ENDS = (AddressRefused, _Declined, AccessDenied, AccessUnavailable, KeyboardInterrupt, EOFError, OSError)
+
+
 @contextmanager
 def _plainly(true_now):
     """Every end without the last yes says why, and then what is true: ``true_now`` reads it from the computer again."""
@@ -326,7 +331,7 @@ def _plainly(true_now):
     try:
         with interrupted():
             yield
-    except (AddressRefused, _Declined, AccessDenied, AccessUnavailable, KeyboardInterrupt, EOFError, OSError) as exc:
+    except _ENDS as exc:
         raise CommandFailure("conflict", " ".join(part for part in (_why(exc), true_now()) if part)) from exc
 
 
@@ -362,8 +367,14 @@ def connect(store: OwnerAccess, terminal) -> CommandOutput:
         seen = _look(store)
         _show(terminal, seen)
         if seen.linked and seen.in_order:
-            if not _yes(terminal, "Connect it to another website account or workspace instead? It ends this connection."):
-                return _connected(seen, "Nothing was changed.")
+            begun = True  # a yes to a team is stored at once
+            said = _may_write(store, seen, seen.connection, terminal)
+            if not said and not _yes(terminal, "Connect it to another website account or workspace instead? "
+                                               "It ends this connection."):
+                said = ("Nothing was changed.",)
+            if said:
+                writes.stands(store, seen.connection)
+                return _connected(seen, *said)
         elif not _yes(terminal, "Go ahead?"):
             raise _Declined
         with owner_address.administrator(terminal.write) as as_root:
@@ -376,8 +387,11 @@ def connect(store: OwnerAccess, terminal) -> CommandOutput:
             moved = ["The website still knows the address from before: remove this computer there and add it again."]
             return _connected(seen, f"This computer is connected again. Its address is {seen.address}",
                               *(moved if seen.shared_as and not seen.shared else ()))
-        _take_digits(seen, store, connection, terminal)
-    lines = ["Connected. Go back to the website: your teams are there."]
+        connection = _take_digits(seen, store, connection, terminal)
+    lines = [*_writing(store, seen, connection, terminal),
+             "Go back to the website: your teams are there." if seen.teams else "Go back to the website."]
+    with _plainly(true_now):
+        writes.stands(store, connection)
     if seen.others:
         lines.append("What the other person could do on this computer itself stays: a login of their own here, and the Claude "
                      "account that your bots use.")
@@ -415,7 +429,7 @@ _REFUSED = {
 }
 
 
-def _take_digits(seen, store, connection, terminal):
+def _take_digits(seen, store, connection, terminal) -> Connection:
     """Let this person ask for a link, and make the request that they pick and approve the only connection."""
     replacement = store.replacement()
     opened = replacement.open(seen.person, issuer=seen.issuer, operational_origin=seen.page, expected=connection)
@@ -428,8 +442,7 @@ def _take_digits(seen, store, connection, terminal):
             if not _yes(terminal, "Connect?", min(_left(opened), ANSWER_SECONDS)):
                 raise _Declined
             try:
-                replacement.replace(opened, expected_proposal=proposal)
-                return
+                return replacement.replace(opened, expected_proposal=proposal)
             except AccessDenied as exc:
                 if exc.code != "workspace_request_expired":
                     raise
@@ -470,6 +483,107 @@ def _show_request(terminal, seen, proposal):
                    "With a yes, that account can read everything in your teams: conversations, tasks,\n"
                    f"instructions ({_teams(seen)}). This yes doesn't let it write to them.\n"
                    + ("The connection there is now ends.\n" if seen.connection.works and not seen.others else ""))
+
+
+# --- Writing to the teams -----------------------------------------------------------------------------------------------
+
+def _writing(store, seen, connection, terminal) -> tuple[str, ...]:
+    """The question right after a new connection, which stands whatever is answered here."""
+    from .host_owner_setup import interrupted
+    why = "" if seen.teams else "This computer has no teams yet. "
+    try:
+        terminal.write("\nConnected.\n")
+        with interrupted():
+            wrote = _may_write(store, seen, connection, terminal)
+        if wrote:
+            return wrote
+    except _ENDS as exc:
+        why = _why(exc) + " "
+    return (f"{why}The website can only read for now. Run `claudlobby host owner connect` again if you want to write to "
+            "your teams from there.",)
+
+
+def _may_write(store, seen, connection, terminal) -> tuple[str, ...]:
+    """Ask which teams this person may also write to, and under which name. Gives what is stored after a yes, and nothing
+    after a no or without a question."""
+    held = writes.names(store, connection, seen.teams)
+    used = set(filter(None, held.values()))
+    if used:
+        terminal.write(_written(held) + "\n")
+    name = used.pop() if len(used) == 1 else None
+    if name is not None and not _usable(store, name):
+        name = None
+    missing = [team for team in seen.teams if held[team] is None]
+    chosen = _which_teams(terminal, missing, name) if missing else []
+    if not chosen:
+        return ()
+    name = name or _which_name(store, terminal)
+    why = ()
+    for team in chosen:
+        try:
+            writes.allow(store, connection, team, name)
+        except _ENDS as exc:
+            why = (f"{plain(team)}: {_why(exc)} Run `claudlobby host owner connect` again to go on.",)
+            break
+    try:
+        return (_written(writes.names(store, connection, seen.teams)), *why)
+    except _ENDS as exc:
+        return (f"{_why(exc)} `claudlobby host owner status` shows what this person may write to.", *why)
+
+
+def _written(held) -> str:
+    under = {}
+    for team, name in held.items():
+        if name:
+            under.setdefault(name, []).append(team)
+    if not under:
+        return "The website can only read."
+    return plain("From the website you can write to " + "; ".join(f"{', '.join(teams)} as {name}"
+                                                                  for name, teams in under.items())) + "."
+
+
+def _which_teams(terminal, missing, name) -> list[str]:
+    """``name`` is what the bots call this person already, or None when that is still to be asked."""
+    terminal.write("\nYou can also write to your teams from the website. Your bots take what is\n"
+                   "written there as your own words, and as your yes when they ask you something in a\n"
+                   "message, for example whether to send a mail. Writing there never answers a request\n"
+                   f"that waits for your approval, such as a merge.\n\n  Teams  {plain(', '.join(missing))}\n\n")
+    question = f"Allow it for all of these{f', as {name}' if name else ''}? [y/N, or the names of some] "
+    said = ""
+    for _ in range(TRIES):
+        words = _line(terminal, said + question, ANSWER_SECONDS).replace(",", " ").split()
+        if not words or [word.lower() for word in words] in (["n"], ["no"]):
+            return []
+        if [word.lower() for word in words] in (["y"], ["yes"]):
+            return missing
+        if set(words) <= set(missing):
+            return [team for team in missing if team in words]
+        said = "Type y, n, or names from that list. "
+    raise AddressRefused(f"That was {TRIES} times.")
+
+
+def _usable(store, name) -> bool:
+    return not writes.refused(name) and writes.known(store, name) != "other"
+
+
+def _which_name(store, terminal) -> str:
+    """The name that the bots see. It isn't a bot's, and another person's only after a yes."""
+    usual = _account() if _usable(store, _account()) else ""
+    said = ""
+    for _ in range(TRIES):
+        name = _line(terminal, f"{said}Your name, as your bots see it{f' [{usual}]' if usual else ''}: ",
+                     ANSWER_SECONDS).lower() or usual
+        if writes.refused(name):
+            said = "2 to 40 letters, digits and single hyphens, and not a role such as lead. "
+            continue
+        whose = writes.known(store, name)
+        if whose == "other":
+            said = f"A bot here has the name {name}. "
+        elif whose is None or _yes(terminal, f"Your bots already know a person called {name}. Is that you?"):
+            return name
+        else:
+            said = ""
+    raise AddressRefused(f"That was {TRIES} times.")
 
 
 # --- disconnect ---------------------------------------------------------------------------------------------------------
