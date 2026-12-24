@@ -309,18 +309,11 @@ def test_slow_stopped_unit_preserves_ready_peer(published, monkeypatch):
 
 
 def test_missing_owner_reader_keeps_recorded_activity(published, monkeypatch):
-    import importlib
+    from claudlobby.standalone.unit_owner import Ownership
 
     root, selected, _ = published
     _land_heartbeats(root, "example", "manager", ["IDLE"])
-    original = importlib.import_module
-
-    def unavailable(name, package=None):
-        if name.endswith("bot-unit-owner"):
-            raise ModuleNotFoundError(name)
-        return original(name, package)
-
-    monkeypatch.setattr(importlib, "import_module", unavailable)
+    monkeypatch.setattr(Adapter, "unit_owner", lambda *a, **kw: Ownership.UNKNOWN)
     result = directory.observe_bots(selected)
     assert result["coverage"]["unknown"] == 2
     assert result["items"][0]["activity"] == "idle"

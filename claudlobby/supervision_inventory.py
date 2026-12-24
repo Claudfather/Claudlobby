@@ -30,6 +30,7 @@ import subprocess
 import time
 
 from .standalone.resources import PackageResources
+from .standalone.unit_owner import Ownership
 
 from .standalone.supervision_inventory import (
     Adapter, runtime_mask, CatalogChanged, InventoryError, _LAUNCHD_WORKERS, _LISTED, _NAME, _SUFFIXES,
@@ -761,17 +762,8 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                     if name in only_names}
 
     def owned(path, directory, saved=None):
-        if max_unit_bytes is not None and saved is not None:
-            # Directory reads already have bounded bytes. Run the same native
-            # parser on those bytes without reopening a path in a new process.
-            from importlib import import_module
-
-            try:
-                reader = import_module("._runtime_scripts.bot-unit-owner", __package__)
-            except ImportError as exc:
-                raise InventoryError("native unit ownership reader unavailable") from exc
-            return reader.owner_status(Path(saved.path), saved.content, str(directory)) == 0
-        return adapter.call("svc_bot_unit_owned_by", path, directory).returncode == 0
+        data = saved.content if max_unit_bytes is not None and saved is not None else None
+        return adapter.unit_owner(path, directory, data=data) is Ownership.OWNED
 
     catalog = adapter.catalog()
     forecast = only_names is None and getattr(adapter, "batch_launchd", False)
@@ -1011,7 +1003,7 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                         # reviewed owner; unknown parsing remains a refusal.
                         if not isinstance(source["directory"], str) or not Path(source["directory"]).is_absolute():
                             raise InventoryError("installed ownership is unknown")
-                        if adapter.call("svc_bot_unit_owned_by", saved.path, source["directory"]).returncode != 0:
+                        if adapter.unit_owner(saved.path, source["directory"]) is not Ownership.OWNED:
                             raise InventoryError("installed ownership is unknown")
                         directory = Path(source["directory"]).resolve()
                         related |= directory in owners or directory.is_relative_to(data_root)
@@ -1026,10 +1018,10 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
                             or fragment == saved.path and runtime_mask(saved.path, name)):
                         issues.append(f"{name}: masked installed ownership is unknown")
                     continue
-                results = [adapter.call("svc_bot_unit_owned_by", saved.path, owner).returncode for owner in owners]
-                if 0 in results:
+                results = [adapter.unit_owner(saved.path, owner) for owner in owners]
+                if Ownership.OWNED in results:
                     related = True
-                elif any(code not in (1, 2) for code in results):
+                elif any(code not in (Ownership.FOREIGN, Ownership.NO_DIRECTORY) for code in results):
                     issues.append(f"{name}: installed ownership is unknown")
         if (bootstrap_empty and manager == "Linux" and installed.get(name)
                 and props.get("LoadState") == "loaded" and

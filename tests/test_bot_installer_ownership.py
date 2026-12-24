@@ -51,6 +51,8 @@ class Installer:
             source = REPO / "claudlobby/_runtime_scripts" / name
             if source.exists():  # The red arm has no ownership reader yet.
                 shutil.copyfile(source, self.lib / name)
+        (self.lib.parent / "standalone").mkdir()
+        shutil.copyfile(REPO / "claudlobby/standalone/unit_owner.py", self.lib.parent / "standalone/unit_owner.py")
         self.script = self.lib / (
             "install-bot.sh" if flavor == "plist" else "install-bot-systemd.sh"
         )

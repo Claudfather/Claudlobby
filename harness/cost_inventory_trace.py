@@ -33,6 +33,7 @@ _PHASES = {
     ("claudlobby.supervision_inventory", "plain_session"): "plain_session",
     ("claudlobby._runtime_scripts.bot-unit-owner", "owner_status"): "owner_in_process",
     ("_claudlobby_bot_unit_owner", "owner_status"): "owner_in_process",
+    ("claudlobby.standalone.unit_owner", "owner_status"): "owner_in_process",
     ("claudlobby.commands.directory_read", "render"): "render",
     ("claudlobby.command_result", "emit"): "emit",
     ("claudlobby.stdio_json", "wire"): "encode",

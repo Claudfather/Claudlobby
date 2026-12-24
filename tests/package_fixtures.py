@@ -41,6 +41,12 @@ def git_package(root: Path) -> PackageResources:
 class RecordedQuiet:
     """Reuse the service fixtures' recorded responses and call logs."""
 
+    def unit_owner(self, file, directory, *, data=None):
+        from claudlobby.standalone.unit_owner import Ownership, owner_status
+        if data is not None:
+            return owner_status(Path(file), data, str(directory))
+        return Ownership(self.call("svc_bot_unit_owned_by", file, directory).returncode)
+
     def activation_snapshot(self, file, target):
         from claudlobby.standalone.supervisor import SupervisorRefused, UnitState
         result = self.call("svc_activation_snapshot", file, target)

@@ -1,7 +1,6 @@
 """Enrollment evidence on private files and recorded manager observations only."""
 
 from dataclasses import replace
-import importlib.util
 import json
 from pathlib import Path
 import plistlib
@@ -241,13 +240,14 @@ def test_foreign_launchd_jobs_use_bounded_identity_and_ignore_pid_churn(tmp_path
             return subprocess.CompletedProcess(command, 0, text, "")
         return obs.runner(command, **kwargs)
 
-    result = collect_enrollment(obs.root, tuple(obs.declarations), adapter=obs.adapter(runner)).require_complete()
+    from unittest.mock import Mock
+    adapter = obs.adapter(runner)
+    adapter.unit_owner = Mock(wraps=adapter.unit_owner)
+    result = collect_enrollment(obs.root, tuple(obs.declarations), adapter=adapter).require_complete()
     assert str(foreign) in result.foreign
     assert str(external) in result.foreign
-    assert not any(function == "svc_bot_unit_owned_by" and args[0] == str(foreign)
-                   for function, args in obs.calls)
-    assert sum(function == "svc_bot_unit_owned_by" and args[0] == str(external)
-               for function, args in obs.calls) == 1
+    reads = [Path(call.args[0]) for call in adapter.unit_owner.call_args_list]
+    assert foreign not in reads and reads.count(external) == 1
     assert catalog_reads == 2
     assert any(function == "svc_inventory_properties" and args[0] == "user/501/com.fixture.xpc"
                for function, args in obs.calls)
@@ -382,16 +382,16 @@ def test_selected_adapter_ownership_uses_its_interpreter_not_path_python(tmp_pat
     monkeypatch.setenv("PATH", f"{fake_bin}:/usr/bin:/bin")
     adapter = Adapter(source_package())
 
-    assert adapter.call("svc_bot_unit_owned_by", unit, bot).returncode == 0
+    assert adapter.unit_owner(unit, bot) == 0
     other = tmp_path / "other"
     other.mkdir()
-    assert adapter.call("svc_bot_unit_owned_by", unit, other).returncode == 1
+    assert adapter.unit_owner(unit, other) == 1
     assert not invoked.exists()
 
     with monkeypatch.context() as patch:
         patch.setattr(sys, "executable", str(tmp_path / "missing-selected-python"))
-        result = adapter.call("svc_bot_unit_owned_by", unit, bot)
-    assert result.returncode == 3
+        result = adapter.unit_owner(unit, bot)
+    assert result == 3
     assert not invoked.exists()
 
 
@@ -500,9 +500,6 @@ class Observations:
             "CLAUDLOBBY_CLI": str(tmp_path / "release/bin/claudlobby"),
             "CLAUDLOBBY_ARTIFACT_ID": "old-artifact",
         }
-        spec = importlib.util.spec_from_file_location("inventory_owner", self.package.native / "bot-unit-owner.py")
-        self.owner = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.owner)
 
     def add(self, name, scope="host", *, working=None, declared=True, service=None):
         working = working or (self.root / "runtime/alpha/bots/worker" if scope == "bot" else self.root)
@@ -557,7 +554,7 @@ class Observations:
             return _launchd_batch(command, self.runner, **kwargs)
         self.calls.append((function, args))
         assert function in {"svc_inventory_catalog", "svc_inventory_properties", "svc_inventory_disabled",
-                            "svc_bot_unit_owned_by", "svc_activation_quiet"}
+                            "svc_activation_quiet"}
         if function == "svc_activation_quiet":
             rc, output = self.quiet[args[1]]
         elif function == "svc_inventory_catalog":
@@ -573,8 +570,6 @@ class Observations:
         elif function == "svc_inventory_disabled":
             assert args == ["gui/501"]
             output, rc = self.disabled, 0
-        else:
-            output, rc = "", self.owner.main(*args)  # actual shared predicate; no cloned parser
         return subprocess.CompletedProcess(command, rc, output, "")
 
     def collect(self):
@@ -1447,7 +1442,7 @@ def test_native_ignore_missing_working_directory_never_uses_callers_cwd(tmp_path
     obs.add("owned.service")  # Keep declared root/native anchors nonempty.
     foreign = obs.add("gpg-agent.service", declared=False)
     foreign.write_text("[Service]\nExecStart=/usr/bin/gpg-agent\n")
-    assert obs.owner.main(str(foreign), str(obs.root)) == 2
+    assert obs.adapter().unit_owner(foreign, obs.root) == 2
     native = "!/home/example" if directory == "foreign" else "!" + str(obs.root) if directory == "owned" else "relative/path"
     obs.properties[foreign.name].update(WorkingDirectory=native, Environment="",
                                         ExecStart="{ path=/usr/bin/gpg-agent ; argv[]=/usr/bin/gpg-agent ; }")

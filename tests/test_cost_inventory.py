@@ -327,7 +327,7 @@ def test_trace_separates_in_process_ownership_from_forwarded_native_calls(tmp_pa
     previous = sys.gettrace()
     try:
         sys.settrace(timings.trace)
-        assert adapter.call("svc_bot_unit_owned_by", unit, tmp_path).returncode == 0
+        assert adapter.unit_owner(unit, tmp_path) == 0
         assert adapter.caller_statuses("42", [(unit, unit.name)]) == (3,)
     finally:
         sys.settrace(previous)

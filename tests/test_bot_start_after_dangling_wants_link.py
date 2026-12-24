@@ -7,7 +7,6 @@ the fake native adapter of ``tests/test_bot_operations.py`` with the real invent
 read that bot start makes before and after it enrolls the unit.
 """
 
-import importlib.util
 import shlex
 import subprocess
 
@@ -32,15 +31,13 @@ def test_bot_start_installs_a_unit_listed_only_through_a_dangling_wants_link(col
     link.symlink_to(unit)
     unit.unlink()  # The file is gone and its link stays, as on the host in #2700.
     host.states[name] = "not-found not-found inactive"  # still listed: the catalogue's loaded row
-    loader = importlib.util.spec_from_file_location("unit_owner", host.package.native / "bot-unit-owner.py")
-    owner = importlib.util.module_from_spec(loader)
-    loader.loader.exec_module(owner)
+    from claudlobby.standalone.unit_owner import read_owner
     serve = native.call
 
     def call(function, *args, timeout=30):
         if function == "svc_bot_unit_owned_by":
             native.calls.append(function)
-            return subprocess.CompletedProcess([function], owner.main(*map(str, args)), "", "")
+            return subprocess.CompletedProcess([function], read_owner(*map(str, args)), "", "")
         if function != "svc_inventory_properties":
             return serve(function, *args, timeout=timeout)
         native.calls.append(function)

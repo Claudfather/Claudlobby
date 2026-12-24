@@ -17,6 +17,7 @@ import time
 from xml.parsers.expat import ExpatError
 
 from .resources import PackageResources, get_resources
+from .unit_owner import Ownership, owner_status, read_owner
 
 
 class InventoryError(ValueError):
@@ -60,13 +61,12 @@ class Adapter:
     """One selected-native invocation owner, also usable by activation controls.
 
     ``call`` returns CompletedProcess so callers retain the adapter's 0/1/3
-    ownership and caller-membership meanings. Inventory never sources lib-common
+    effect and refusal meanings. Inventory never sources lib-common
     or bot.conf; cold bot readiness calls source their existing helper owner.
     Every call explicitly overrides an inherited native adapter directory.
     """
 
     _FUNCTIONS = frozenset({
-        "svc_bot_unit_owned_by",
         "svc_activation_pause", "svc_activation_resume", "svc_activation_reload",
         "svc_activation_clear_runtime_mask",
         "svc_activation_start",
@@ -219,6 +219,14 @@ class Adapter:
         from .supervisor import select
         return select(self._reader(operation, **options))
 
+    def unit_owner(self, file: str | Path, directory: str | Path, *, data: bytes | None = None) -> Ownership:
+        """Read the installed unit or use the inventory's already bounded bytes."""
+        if data is not None:
+            return owner_status(Path(file), data, str(directory))
+        if not sys.executable or not os.access(sys.executable, os.X_OK):
+            return Ownership.UNKNOWN
+        return read_owner(str(file), str(directory))
+
     def caller_status(self, file, target, caller):
         from .supervisor import UnitRef
         return self._supervisor("caller ancestry", timeout=30).callers(caller, (UnitRef(str(file), target),))[0]
@@ -303,9 +311,6 @@ class OnePassAdapter:
       ``prefetch_launchd`` supplies each macOS print status and both streams once, under the
       same deadline as individual reads, and ``caller_statuses`` asks the ancestry questions
       over one fresh job list. Movement of any job then refuses the read (``CatalogChanged``).
-    - ``svc_bot_unit_owned_by`` runs the selected release's own ``bot-unit-owner.py`` in
-      this process: the same reader the shell function runs in a child, on the same
-      paths, with the same 0/1/2/3 statuses.
 
     Nothing is kept beyond the read: a new read makes a new adapter.
     """
@@ -318,7 +323,6 @@ class OnePassAdapter:
         self._launchd = {}
         self._launchd_domain = None
         self._opening_jobs = {}
-        self._owner = None
 
     def __getattr__(self, name):
         return getattr(self._adapter, name)
@@ -341,36 +345,6 @@ class OnePassAdapter:
             if names[0] in self._launchd:
                 return self._launchd.pop(names[0])
         return self._adapter.properties(*names, timeout=timeout)
-
-    def call(self, function, *args, **kwargs):
-        if function == "svc_bot_unit_owned_by" and not kwargs and len(args) == 2 and all(str(arg) for arg in args):
-            main = self._owner_reader()
-            if main is not None:
-                unit, directory = (str(arg) for arg in args)
-                status = main(unit, directory)
-                if status in (0, 1, 2):
-                    return subprocess.CompletedProcess((function, unit, directory), status, "", "")
-                return subprocess.CompletedProcess(
-                    (function, unit, directory), 3, "",
-                    f"unit ownership unknown; preserving {unit} (reader unavailable or unsupported unit)\n")
-        return self._adapter.call(function, *args, **kwargs)
-
-    def _owner_reader(self):
-        """The selected release's ``bot-unit-owner.py`` ``main``, or None to ask the shell function."""
-        if self._owner is None:
-            self._owner = False
-            native = self.package.native
-            reader = native / "bot-unit-owner.py"
-            if native.is_absolute() and (native / "supervisor.sh").is_file():
-                try:
-                    # Compiled from its bytes, as `python3 bot-unit-owner.py` runs it: no
-                    # import, so no bytecode is written beside the release's script.
-                    namespace = {"__name__": "_claudlobby_bot_unit_owner", "__file__": str(reader)}
-                    exec(compile(reader.read_bytes(), str(reader), "exec"), namespace)
-                    self._owner = namespace["main"]
-                except Exception:
-                    self._owner = False
-        return self._owner or None
 
     def caller_statuses(self, caller, pairs, *, timeout=30):
         """One fresh native list for all predicates, independent of the property scan."""

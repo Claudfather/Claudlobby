@@ -70,6 +70,7 @@ class _InventoryStart:
         self.call = adapter.call
         self.read = adapter.read
         self._query = adapter.properties
+        self.unit_owner = adapter.unit_owner
         self.disabled = adapter.disabled
         self.observe_quiet = adapter.observe_quiet
         self.stopped_members = adapter.stopped_members

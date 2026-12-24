@@ -266,7 +266,7 @@ def test_forecast_rejects_duplicate_header_in_the_closing_catalog(tmp_path, monk
 def test_one_pass_inventory_asks_one_property_read_and_runs_no_owner_process(tmp_path):
     obs = _fixture(tmp_path, "complete", bots=8)
     _inventory(obs, one_pass=False)
-    assert obs.spawns.count("svc_bot_unit_owned_by") > 8 and obs.spawns.count("svc_inventory_properties") > 8
+    assert "svc_bot_unit_owned_by" not in obs.spawns and obs.spawns.count("svc_inventory_properties") > 8
     _inventory(obs, one_pass=True)
     assert obs.spawns == ["svc_inventory_properties", "svc_inventory_catalog"]
 
@@ -311,7 +311,7 @@ def test_one_pass_owner_reader_is_the_release_reader_with_the_shell_statuses(tmp
     unit = tmp_path / "worker.service"
     owner = tmp_path / "bot"
     owner.mkdir()
-    shell = Adapter(source_package())
+    shell = ShellCallers(source_package())
     one_pass = shell.one_pass("")
     contents = {"owned": f"[Service]\nWorkingDirectory={owner}\n", "other": "[Service]\nWorkingDirectory=/elsewhere\n",
                 "none": "[Service]\nExecStart=/bin/true\n", "ambiguous": "[Service]\n[Service]\n", "missing": None}
@@ -320,9 +320,9 @@ def test_one_pass_owner_reader_is_the_release_reader_with_the_shell_statuses(tmp
         if content is not None:
             unit.write_text(content)
         native = shell.call("svc_bot_unit_owned_by", unit, owner)
-        local = one_pass.call("svc_bot_unit_owned_by", unit, owner)
-        assert (local.returncode, local.stderr) == (native.returncode, native.stderr), label
-        assert local.returncode == {"owned": 0, "other": 1, "none": 2}.get(label, 3)
+        local = one_pass.unit_owner(unit, owner)
+        assert local == native.returncode, label
+        assert local == {"owned": 0, "other": 1, "none": 2}.get(label, 3)
 
 
 # The shell layer: svc_activation_assert_external_each against svc_activation_assert_external, through the real
@@ -371,7 +371,7 @@ if __name__ == "__main__":
 
 class ShellCallers(Adapter):
     """Keep the original shell available only as a parity oracle."""
-    _FUNCTIONS = Adapter._FUNCTIONS | {"svc_activation_assert_external", "svc_activation_assert_external_each"}
+    _FUNCTIONS = Adapter._FUNCTIONS | {"svc_bot_unit_owned_by", "svc_activation_assert_external", "svc_activation_assert_external_each"}
 
 
 def _show(target, fragment, *, load="loaded", active="active", sub="running", state="enabled",
@@ -773,6 +773,6 @@ def test_a_gate_read_starts_a_fixed_number_of_native_processes_whatever_the_unit
     assert spawns[1, True] == spawns[12, True] == [
         "svc_inventory_catalog", "svc_inventory_properties", "svc_inventory_catalog",
         "svc_activation_assert_external_each"]
-    # Unit by unit: a property read, owner reads and an ancestry question for each unit.
+    # Unit by unit, each property and ancestry question still needs a separate read.
     for bots in (1, 12):
-        assert len(spawns[bots, False]) > 3 * (bots + 3)
+        assert len(spawns[bots, False]) > 2 * (bots + 3)
