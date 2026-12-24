@@ -91,7 +91,7 @@ def test_only_a_person_answers_and_only_the_asker_or_the_lead_takes_it_back(esta
         with pytest.raises(tasks.TaskConflictError, match="only a person"):
             asked.answer(ctx=bot)
     assert asked.read().asker == asked.worker.caller, "the name it gave says nothing about who asked"
-    assert application_questions.recipient(asked.human, asked.read()) == "worker"
+    assert application_questions.bot_for(asked.human, asked.read()) == "worker"
     for caller in (other, asked.human):
         with pytest.raises(tasks.TaskConflictError, match="take a question back"):
             asked.withdraw(caller)
@@ -185,7 +185,7 @@ def test_a_question_belongs_to_its_team_and_its_computer(asked):
 
 def test_when_the_asker_has_left_the_answer_goes_to_the_lead(asked):
     bots = {name: actor for name, actor in asked.human.bots.items() if name != "worker"}
-    assert application_questions.recipient(replace(asked.human, bots=bots), asked.read()) == "manager"
+    assert application_questions.bot_for(replace(asked.human, bots=bots), asked.read()) == "manager"
 
 
 def test_a_damaged_record_is_named_and_a_lost_one_waits_again(asked):
@@ -420,6 +420,224 @@ def test_what_the_command_says_follows_the_messages_own_record(desk):
     assert told() is True
 
 
+def _box(desk, state):
+    from claudlobby import message_transport
+    desk.patch.setattr(message_transport, "place_for_a_message", lambda *args, **kwargs: state)
+
+
+def _sweep(desk):
+    """The every-minute job's step, in the job's own environment."""
+    from claudlobby.__main__ import main
+    with desk.patch.context() as patch:
+        patch.setenv("FLEET_NAME", "example")
+        assert main(["--root", str(desk.root), "_answers-tick", "example"]) == 0
+    return desk.capsys.readouterr().out
+
+
+NONE = "answers: none went out\n"
+
+
+def _noted(desk):
+    return {path.name: path.read_text() for path in (desk.root / "state/answers-to-send").rglob("ev*")}
+
+
+def _on_their_way(desk):
+    return [(row["question_id"], row["bot"], row["notified"])
+            for row in desk.call("fleet", "inbox")["data"]["attention"]["answers_on_their_way"]]
+
+
+def test_an_answer_to_a_stopped_bot_is_seen_and_goes_once_when_the_bot_is_there(desk):
+    from claudlobby.__main__ import main
+    desk.outcome = "failed"
+    assert main(["--root", str(desk.root), "--fleet", "example", "task", "question", "answer", desk.id, "--text",
+                 "Yes, until noon.", "--request-id", str(uuid4())]) == 0
+    assert "manager does not have it yet. It goes out once manager is running and its input box is empty." in desk.capsys.readouterr().out
+    assert _noted(desk) == {desk.id: "manager\n"} and _on_their_way(desk) == [(desk.id, "manager", False)]
+    desk.outcome = "submitted"
+    for state, words in (("unknown", "once manager is running"), ("held", "text is waiting in manager's input box"),
+                         ("menu", "a menu or a question on its screen"), ("none", "shows no input box")):
+        _box(desk, state)
+        assert main(["--root", str(desk.root), "--fleet", "example", "fleet", "inbox"]) == 0
+        assert words in desk.capsys.readouterr().out
+        assert _sweep(desk) == NONE and len(desk.sent) == 1 and _noted(desk)
+    _box(desk, "empty")
+    with desk.patch.context() as patch:
+        patch.setattr("claudlobby.claude_signin.signed_out", lambda bot_dir: {"since": "then"})
+        assert _sweep(desk) == NONE and len(desk.sent) == 1
+        row, = desk.call("fleet", "inbox")["data"]["attention"]["answers_on_their_way"]
+        assert (row["notified"], row["waits_for"]) == (False, "sign_in")
+        patch.setattr("claudlobby.claude_signin.signed_out", lambda bot_dir: {}["gone"])
+        row, = desk.call("fleet", "inbox")["data"]["attention"]["answers_on_their_way"]
+        assert row["waits_for"] == "bot", "a fault in the hint leaves the inbox standing"
+    assert f"answers: {desk.id} to manager: sent" in _sweep(desk)
+    assert len(desk.sent) == 2 and desk.sent[0] == desk.sent[1]
+    assert _noted(desk) == {} and _on_their_way(desk) == []
+    assert _sweep(desk) == NONE and len(desk.sent) == 2
+
+
+def test_a_crash_between_the_record_and_the_message_loses_nothing(desk):
+    _box(desk, "empty")
+    with desk.patch.context() as patch:
+        def crash(*args, **kwargs):
+            raise KeyboardInterrupt
+        patch.setattr(application_questions, "_tell", crash)
+        with pytest.raises(KeyboardInterrupt):
+            desk.answer()
+    assert len(desk.events()) == 1 and desk.sent == [] and _on_their_way(desk) == [(desk.id, "manager", False)]
+    _sweep(desk)
+    assert len(desk.sent) == 1 and '{"answer": "Yes, until noon."}' in desk.sent[0]
+
+
+def test_an_answer_whose_task_has_ended_is_not_sent(desk):
+    desk.outcome = "failed"
+    desk.answer()
+    desk.bot("task", "withdraw", desk.task_id, "--reason", "Not needed", "--request-id", str(uuid4()))
+    desk.outcome = "submitted"
+    _box(desk, "empty")
+    assert _on_their_way(desk) == [] and _sweep(desk) == NONE and len(desk.sent) == 1 and _noted(desk) == {}
+
+
+def test_a_note_alone_sends_nothing_and_a_refused_answer_leaves_the_first_ones_note(desk):
+    from claudlobby import answers_to_send
+    _box(desk, "empty")
+    lost = "ev_" + "0" * 32
+    for question_id in (desk.id, lost):
+        answers_to_send.note(desk.root, "example", question_id, "manager")
+    assert _sweep(desk) == NONE and desk.sent == [] and list(_noted(desk)) == [desk.id]
+    desk.outcome = "failed"
+    desk.answer()
+    desk.answer("No.", expected=4)
+    assert _noted(desk) == {desk.id: "manager\n"}
+
+
+def test_a_refusal_after_the_record_leaves_the_answers_note(desk):
+    """A second person refused late, and a fault behind the record, look the same: the answer is there, then an error."""
+    original = questions.answer_question
+
+    def refused(*args, **kwargs):
+        original(*args, **kwargs)
+        raise tasks.TaskConflictError("the record moved")
+    desk.outcome = "failed"
+    with desk.patch.context() as patch:
+        patch.setattr(questions, "answer_question", refused)
+        desk.answer(expected=4)
+    assert _on_their_way(desk) == [(desk.id, "manager", False)]
+    desk.outcome = "submitted"
+    _box(desk, "empty")
+    assert "sent" in _sweep(desk) and len(desk.sent) == 1
+
+
+def test_a_record_that_cannot_be_read_now_keeps_the_note(desk):
+    desk.outcome = "failed"
+    desk.answer()
+    _box(desk, "empty")
+    with desk.patch.context() as patch:
+        def unreadable(*args):
+            raise OSError
+        patch.setattr(application_questions, "answer_reached", unreadable)
+        assert "tried again" in _sweep(desk)
+    assert _noted(desk) and len(desk.sent) == 1
+    desk.outcome = "submitted"
+    assert "sent" in _sweep(desk) and len(desk.sent) == 2
+
+
+def test_the_same_command_sends_nothing_once_the_task_has_ended(desk):
+    from claudlobby.__main__ import main
+    desk.outcome, request_id = "failed", str(uuid4())
+    desk.answer(request_id=request_id)
+    desk.bot("task", "withdraw", desk.task_id, "--reason", "Not needed", "--request-id", str(uuid4()))
+    desk.outcome = "submitted"
+    assert main(["--root", str(desk.root), "--fleet", "example", "task", "question", "answer", desk.id, "--text",
+                 "Yes, until noon.", "--request-id", request_id]) == 0
+    assert "The task has ended, so it is not sent to manager." in desk.capsys.readouterr().out
+    assert len(desk.sent) == 1 and _noted(desk) == {}
+
+
+def test_without_a_note_the_person_is_told_to_send_it_again(desk):
+    from claudlobby.__main__ import main
+    desk.outcome = "failed"
+    (desk.root / "state/answers-to-send").write_text("in the way")
+    assert main(["--root", str(desk.root), "--fleet", "example", "task", "question", "answer", desk.id, "--text",
+                 "Yes, until noon.", "--request-id", str(uuid4())]) == 0
+    assert "Start manager, then run the same command again." in desk.capsys.readouterr().out
+
+
+def test_an_answer_for_a_bot_that_left_stays_in_the_inbox_and_goes_nowhere(desk):
+    desk.outcome = "failed"
+    desk.answer()
+    _box(desk, "empty")
+    desk.outcome = "submitted"
+    desk.patch.setattr(application_questions, "recipient", lambda *args: "worker")
+    assert _on_their_way(desk) == [(desk.id, "manager", "cannot_send")]
+    assert "can't be sent any more" in _sweep(desk) and _noted(desk) == {desk.id: "-\n"}
+    assert _sweep(desk) == NONE and len(desk.sent) == 1
+    assert _on_their_way(desk) == [(desk.id, "manager", "cannot_send")]
+
+
+def test_a_note_is_written_whole_and_only_in_its_own_folder(tmp_path):
+    from claudlobby import answers_to_send
+    (tmp_path / "state").mkdir()
+    outside, question_id = tmp_path / "outside", "ev_" + "0" * 32
+    outside.write_text("kept")
+    assert answers_to_send.note(tmp_path, "example", question_id, "manager")
+    path = tmp_path / "state/answers-to-send/example" / question_id
+    path.unlink()
+    path.symlink_to(outside)
+    assert answers_to_send.note(tmp_path, "example", question_id, "manager")
+    assert outside.read_text() == "kept" and path.read_text() == "manager\n" and not path.is_symlink()
+    assert answers_to_send.waiting(tmp_path, "example") == ((question_id, "manager"),)
+    assert answers_to_send.note(tmp_path, "example", question_id, "worker", new=True)
+    os.mkfifo(path.with_name("ev_" + "1" * 32))
+    assert answers_to_send.waiting(tmp_path, "example") == ((question_id, "manager"),)
+    assert len(list(path.parent.iterdir())) == 2
+
+
+def test_an_answer_that_may_have_arrived_is_not_noted(desk):
+    desk.answer()
+    _box(desk, "empty")
+    assert _noted(desk) == {} and _sweep(desk) == NONE and len(desk.sent) == 1
+
+
+def test_the_minute_job_starts_the_step_only_for_a_running_bot_of_its_team(tmp_path):
+    import shutil
+    import subprocess
+    from pathlib import Path
+    from claudlobby import answers_to_send
+    from tests.conftest import constructed_env
+    native = tmp_path / "native"
+    native.mkdir()
+    real = Path(__file__).resolve().parents[1] / "claudlobby/_runtime_scripts"
+    shutil.copy(real / "keepalive-all.sh", native)
+    (native / "keepalive.sh").write_text("#!/bin/bash\nexit 0\n")
+    (native / "keepalive.sh").chmod(0o755)
+    (native / "lib-common.sh").write_text(
+        f'. "{real}/lib-common.sh"\nclaudlobby_cli() {{ printf "%s\\n" "$*" >> "$CALLS"; }}\n'
+        'bot_tmux() { [ "$*" = "com.example.$RUNS has-session -t =$RUNS" ]; }\n')
+    for bot in ("worker", "other"):
+        folder = tmp_path / "local/example/runtime/bots" / bot
+        folder.mkdir(parents=True)
+        (folder / "bot.conf").write_text(f"BOT_SERVICE=com.example.{bot}\n")
+    calls = tmp_path / "calls"
+
+    def sweep(runs):
+        calls.write_text("")
+        done = subprocess.run(["/bin/bash", str(native / "keepalive-all.sh"), "example"], timeout=30, text=True,
+                              env=constructed_env(CLAUDLOBBY_ROOT=tmp_path, HOME=tmp_path, CALLS=calls, RUNS=runs),
+                              capture_output=True)
+        assert done.returncode == 0, done.stderr
+        return calls.read_text()
+    (tmp_path / "state").mkdir()
+    step = f"--root {tmp_path} _answers-tick example\n"
+    answers_to_send.note(tmp_path, "another", "ev_1", "worker")
+    assert sweep("worker") == ""
+    for number, bot in enumerate(("worker", "other")):
+        answers_to_send.note(tmp_path, "example", f"ev_{number}", bot)
+    assert (sweep("nobody"), sweep("other"), sweep("worker")) == ("", step, step), "one start sends them all"
+    for number, name in enumerate(("gone", answers_to_send.STUCK, "", "$(touch hit)"), 3):
+        answers_to_send.note(tmp_path, "example", f"ev_{number}", name)
+    assert sweep("nobody") == "" and sweep("worker") == step
+
+
 def test_an_answer_that_can_never_be_sent_says_so(desk):
     desk.outcome, request_id = "failed", str(uuid4())
     desk.answer(request_id=request_id)
@@ -454,7 +672,7 @@ def test_a_first_answer_needs_no_proof_about_earlier_ones_and_a_later_try_says_t
 def test_the_bot_named_is_the_one_the_message_went_to(desk, monkeypatch):
     desk.outcome, request_id = "failed", str(uuid4())
     desk.answer(request_id=request_id)
-    monkeypatch.setattr(application_questions, "recipient", lambda ctx, question: "worker")
+    monkeypatch.setattr(application_questions, "bot_for", lambda ctx, question: "worker")
     from claudlobby.__main__ import main
     assert main(["--root", str(desk.root), "--fleet", "example", "task", "question", "answer", desk.id, "--text",
                  "Yes, until noon.", "--request-id", request_id]) == 0
@@ -518,6 +736,7 @@ def test_a_private_teams_answer_is_kept_nowhere_and_never_waits(desk):
     desk.runs = False
     refused = desk.answer(marker, expected=4)["error"]
     assert refused["message"].startswith("Start the team first.") and desk.events() == [] and desk.sent == []
+    assert _noted(desk) == {}
     desk.runs = True
     request_id = str(uuid4())
     data = desk.answer(marker, request_id)["data"]

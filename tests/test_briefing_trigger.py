@@ -42,6 +42,8 @@ tmux_socket_for_bot() { printf '%s' "fakesock"; }
 check_tmux_session() { return "${STUB_SESSION_RC:-0}"; }
 # $BUSY_ONCE: busy at the first check, which deletes it, and idle after.
 bot_is_busy() { rm "${BUSY_ONCE:-}" 2>/dev/null && return 0; return "${STUB_BUSY_RC:-1}"; }
+# $SLEEPS_CAPTURE: the retry loop's sleeps are written down instead of slept.
+if [ -n "${SLEEPS_CAPTURE:-}" ]; then sleep() { printf '%s\\n' "$1" >> "$SLEEPS_CAPTURE"; }; fi
 emit_fleet_event() { printf '%s\\n' "$1" >> "$EVENTS_CAPTURE"; }
 emit_fleet_notice() { printf '%s\\t%s\\t%s\\n' "$1" "$2" "$3" >> "$NOTICES_CAPTURE"; }
 # chunk P fold: briefing-trigger.sh now sources these three from lib-common —
@@ -179,6 +181,27 @@ def test_a_slot_deferred_through_the_whole_window_is_noticed_once(tmp_path, env,
     assert _dispatched(tmp_path) == ""  # never sent into a busy or absent pane
     assert _events(tmp_path) == ["briefing_deferred", "briefing_failed"]
     _assert_one_missed_notice(tmp_path, reason)
+
+
+@pytest.mark.parametrize(
+    "window, poll, tries",
+    [("0120", "30", 4), ("090", "30", 3), ("600", "0120", 5), ("600", "090", 6)],
+)
+def test_a_leading_zero_in_the_retry_times_is_read_in_base_10(tmp_path, window, poll, tries):
+    sleeps = tmp_path / "sleeps"
+    rc, _out, err = _run(
+        tmp_path,
+        env_extra={
+            "STUB_BUSY_RC": "0",
+            "SLEEPS_CAPTURE": str(sleeps),
+            "BRIEFING_RETRY_WINDOW_S": window,
+            "BRIEFING_RETRY_POLL_S": poll,
+        },
+    )
+    assert rc == 0, err
+    assert _dispatched(tmp_path) == ""  # not sent into the busy pane
+    assert _events(tmp_path) == ["briefing_deferred", "briefing_failed"]
+    assert sleeps.read_text().split() == [str(int(poll))] * tries
 
 
 def test_a_failed_dispatch_is_noticed_once(tmp_path):
