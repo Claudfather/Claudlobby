@@ -31,6 +31,7 @@ from claudlobby.plane.owner_setup import OwnerSetup, SetupEngine
 from claudlobby.plane.owner_source import start_state
 from claudlobby.plane.provider_signin import _names
 from claudlobby.plane.starter_team import first_team_source, starter_team
+from tests.connected_session import CHANGES, change_connection, connect, pair
 from tests.test_owner_computer_run import HOST, Computer, lasting_service
 from tests.test_plane_owner_setup import ALIAS, FakeCard
 from tests.settle_clock import moving_catalog_gate
@@ -412,6 +413,69 @@ def test_a_plan_that_changed_refuses_preview_lapsed(tmp_path, monkeypatch):
     with pytest.raises(AccessDenied, match="preview_lapsed"):
         computer.start(plan)
     assert read_update(computer.case.installation)["phase"] == "done" and computer.rows() == []
+
+
+@pytest.mark.parametrize("change", CHANGES)
+@pytest.mark.parametrize("when", ["before the yes", "after the start's checks", "while the project is made"])
+def test_a_team_card_shown_before_the_connection_changed_is_asked_again(tmp_path, monkeypatch, change, when):
+    computer = Started(tmp_path, monkeypatch)
+    finished = read_update(computer.case.installation)["request_id"]
+    plan = computer.plan()
+    if when == "before the yes":
+        change_connection(computer.access, change)
+    else:
+        name = "_inputs" if when == "after the start's checks" else "_make_project"
+        step = getattr(team_start, name)
+
+        def changed_meanwhile(*args):
+            monkeypatch.setattr(team_start, name, step)
+            change_connection(computer.access, change)
+            return step(*args)
+        monkeypatch.setattr(team_start, name, changed_meanwhile)
+    with pytest.raises(AccessDenied, match="setup_denied" if change == "ended" else "preview_lapsed"):
+        computer.start(plan)
+    record = read_update(computer.case.installation)
+    assert (record["request_id"], record["phase"], record.get("addition_scope")) == (finished, "done", None)
+    assert [row[1] for row in computer.rows()] == (["cleared"] if when == "while the project is made" else [])
+    assert computer.state() == "started" and computer.waiters == []
+    assert not (computer.root / "local/web-app/fleet.yaml").exists()
+    if change != "ended":
+        assert computer.start()["request_id"] == computer.rows()[-1][0]  # a fresh card starts the team
+
+
+def test_a_kept_plan_that_names_no_connection_lapses(tmp_path, monkeypatch):
+    """A card from before an update: its plan was stored without one, so the person gets a fresh card."""
+    computer = Started(tmp_path, monkeypatch)
+    plan = computer.plan()
+    with sqlite3.connect(computer.access.path) as conn:
+        kept = json.loads(conn.execute("SELECT payload FROM team_plans").fetchone()[0])
+        del kept["owner_revision"], kept["binding_snapshot"]
+        conn.execute("UPDATE team_plans SET payload=?", (json.dumps(kept),))
+    with pytest.raises(AccessDenied, match="preview_lapsed"):
+        computer.start(plan)
+    assert computer.rows() == []
+
+
+def test_a_started_team_answers_to_its_person_after_they_connect_again(tmp_path, monkeypatch):
+    """A finished start as the computer stores it: its name stays the person's own, and nobody else's."""
+    from claudlobby.plane.team_answer import _aliases
+    computer = Started(tmp_path, monkeypatch)
+    ids = computer.start()
+    computer.case.run_job()
+    assert computer.finish(ids, unattended=True)["messages"]["state"] == "allowed"
+    fleet = first_team_source()["fleet"]
+
+    def names():
+        return _aliases(computer.access, computer.case.installation)
+    assert names() == ({fleet: ALIAS}, {fleet})
+    change_connection(computer.access, "the same person")
+    assert names() == ({fleet: ALIAS}, {fleet})
+    change_connection(computer.access, "another person")
+    assert names() == ({}, {fleet})
+    change_connection(computer.access, "ended")
+    assert names() == ({}, {fleet})
+    connect(computer.access, pair(computer.access))
+    assert names() == ({fleet: ALIAS}, {fleet})
 
 
 def _interrupt(*_args, **_kwargs):

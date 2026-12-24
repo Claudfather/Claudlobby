@@ -396,8 +396,10 @@ class OnePassAdapter:
       Each block whose ``Id`` is its unit answers that unit's next property read, once;
       any other unit, or a batch that fails or does not answer one block per unit, is
       read alone, as before.
-    - On the forecast path, ``prefetch_launchd`` supplies each macOS print
-      status and both streams once, under the same deadline as individual reads.
+    - With ``batch_launchd`` (the operator gate on a Mac, and the update forecast),
+      ``prefetch_launchd`` supplies each macOS print status and both streams once, under the
+      same deadline as individual reads, and ``_launchd_callers`` asks the ancestry questions
+      over one fresh job list. Movement of any job then refuses the read (``CatalogChanged``).
     - ``svc_bot_unit_owned_by`` runs the selected release's own ``bot-unit-owner.py`` in
       this process: the same reader the shell function runs in a child, on the same
       paths, with the same 0/1/2/3 statuses.
@@ -478,7 +480,8 @@ class OnePassAdapter:
                     raise InventoryError("invalid launchd owner PID")
                 live.append(pid)
         if jobs.keys() != self._opening_jobs.keys():
-            raise CatalogChanged("loaded launchd jobs changed before caller check")
+            raise CatalogChanged("loaded launchd jobs changed before caller check: "
+                                 + _launchd_change(self._opening_jobs, jobs))
         # As in _svc_activation_external_check, a missing label still needs
         # positive proof that another loaded job owns the caller chain.
         pids = " ".join(live)
@@ -489,7 +492,7 @@ class OnePassAdapter:
                     or not str(file).startswith("/") or str(file).rsplit("/", 1)[1] != label + ".plist"):
                 raise InventoryError("unproved launchd caller binding")
             if jobs.get(label) != self._opening_jobs.get(label):
-                raise CatalogChanged("declared launchd caller PID or status changed")
+                raise CatalogChanged(f"declared launchd caller PID or status changed: {label}")
             pid = jobs[label][0] if label in jobs else "-"
             args.extend(("launchd", pid + ": " + pids))
         result = self._adapter._invoke(args, timeout)
@@ -801,12 +804,15 @@ def _catalog(text, *, launchd_jobs=None, declared=None):
     """Optionally retain PID and exit status alongside the public activity view."""
     manager, domain, directories, names, loaded = "", "", [], set(), {}
     launchd_rows = False
-    for line in text.splitlines():
+    for line, ended in zip(text.splitlines(), text.splitlines(keepends=True)):
         fields = line.split("\t")
         if not launchd_rows and _launchd_header(line):
             launchd_rows = True
             continue
         if launchd_rows:
+            # As in supervisor.sh, only a newline ends a row and only a space or tab ends a field.
+            if re.search(r"[^\S \t\n]", ended):
+                raise InventoryError("unknown launchctl list row")
             row = _launchd_row(line)
             key, value = "loaded", row[2] + ".plist"
             if launchd_jobs is not None and (declared is None or value in declared):
@@ -852,6 +858,24 @@ def _consumer_rows(text):
     return [row for row in rows if row[0] not in _LISTED or _linux_consumer(row[-1])]
 
 
+def _some_names(names, pattern):
+    """``names`` for a refusal: sorted, at most ``_CHANGE_NAMES`` of them, and the rest counted."""
+    shown = [name for name in sorted(names) if pattern.fullmatch(name)][:_CHANGE_NAMES]
+    more = len(names) - len(shown)
+    return ", ".join(shown + ([f"{more} more"] if more else []))
+
+
+def _launchd_change(old, new):
+    """Which jobs differ between two launchctl lists, each a dict by label: those that appeared and
+    went, or else those whose process or exit status changed."""
+    moved = [(word, names) for word, names in (("appeared", new.keys() - old.keys()),
+                                               ("went", old.keys() - new.keys())) if names]
+    if not moved:
+        moved = [("changed", {name for name in new if new[name] != old[name]})]
+    return "; ".join(f"{word} " + _some_names({name.removesuffix(".plist") for name in names}, _NAME)
+                     for word, names in moved)
+
+
 def _catalog_change(old, new):
     """What differs between two reads of a Linux catalog (``_consumer_rows``), for a refusal: the
     unit names that appeared and went, by kind, at most ``_CHANGE_NAMES`` each and the rest counted,
@@ -859,11 +883,9 @@ def _catalog_change(old, new):
     parts = []
     for word, rows in (("appeared", set(new) - set(old)), ("went", set(old) - set(new))):
         for kind in _LISTED:
-            names = sorted(row[-1] for row in rows if row[0] == kind)
-            shown = [name for name in names if _SYSTEMD_NAME.fullmatch(name)][:_CHANGE_NAMES]
+            names = [row[-1] for row in rows if row[0] == kind]
             if names:
-                more = len(names) - len(shown)
-                parts.append(f"{word} {kind} " + ", ".join(shown + ([f"{more} more"] if more else [])))
+                parts.append(f"{word} {kind} " + _some_names(names, _SYSTEMD_NAME))
     if [row for row in old if row[0] not in _LISTED] != [row for row in new if row[0] not in _LISTED]:
         parts.append("search paths changed")
     return "; ".join(parts) or "the same units, listed in another order"
@@ -1518,10 +1540,14 @@ def collect_enrollment(data_root: Path, declarations: tuple[UnitDeclaration, ...
             return _catalog(updated)
         jobs = {}
         observed = _catalog(updated, launchd_jobs=jobs, declared=expected)
-        if observed[:3] != (manager, domain, directories) or observed[4].keys() != loaded.keys():
-            raise CatalogChanged("loaded launchd jobs changed during inventory")
+        if observed[:3] != (manager, domain, directories):
+            raise CatalogChanged("launchd domain or search paths changed during inventory")
+        if observed[4].keys() != loaded.keys():
+            raise CatalogChanged("loaded launchd jobs changed during inventory: "
+                                 + _launchd_change(loaded, observed[4]))
         if jobs != opening_jobs:
-            raise CatalogChanged("declared launchd PID or status changed during inventory")
+            raise CatalogChanged("declared launchd PID or status changed during inventory: "
+                                 + _launchd_change(opening_jobs, jobs))
         return observed
 
     def independent_updater(name, *, native_target=None, observed_properties=None):

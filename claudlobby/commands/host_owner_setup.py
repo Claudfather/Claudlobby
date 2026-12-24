@@ -1626,10 +1626,12 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace
     ``not_started``, ``already_linked``, then the sign-in lease probed from this process, whose memory
     proves nothing (``signin_live``, ``signin_unconfirmed``), ``busy`` (maintenance, or an update in
     the way), ``credential_present`` (an empty sign-in line in ``.env``) and ``environment_format``
-    (a ``.env`` the sign-in cannot read). Then the started computer's own operator gate; the
+    (a ``.env`` the sign-in cannot read). Then the started computer's own operator gate; ``setup_denied``
+    without an active owner and workspace link; the
     ``install_provider`` card only when Claude is missing (its own refusals, ``provider_install_*``);
     the sign-in scope (its own refusal, after the install card when there was one); and the
-    ``link_provider`` card, whose scope is details only; the writer's checks come after its yes.
+    ``link_provider`` card, whose scope is details only; the writer's checks come after its yes, also
+    that the owner and the link are still the ones from before the first card.
     A yes writes the approval (``LinkStore.write``, which checks again inside its transaction) and
     answers ``link_ready`` with its generation. A no or no answer writes nothing: ``declined`` or
     ``expired``. Every ending after this run installed Claude that writes no approval (a no, no
@@ -1692,6 +1694,11 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace
     except OSError:
         raise StdioRefused("environment_format") from None
     require_operator_context(root)  # the started computer's own gate, never a fresh computer's
+    links = LinkStore(store)
+    try:
+        under = links.standing()  # from before the first card, so every yes was given under it
+    except AccessDenied as exc:
+        raise StdioRefused(exc.code) from None
     attempted = getattr(profile, "_provider_attempted", False) is True
     profile.prepare_provider(consent, paths)
     installed = not attempted and getattr(profile, "_provider_attempted", False) is True  # this run installed Claude
@@ -1705,7 +1712,7 @@ def _link_claude(paths, store, package, state, *, consent, profile, ssh, replace
         consent.check_cancel()
         try:
             check_scope(scope, root)  # the approved card names what is written
-            approval = LinkStore(store).write(scope, **replaces)
+            approval = links.write(scope, under=under, **replaces)
         except AccessDenied as exc:
             raise StdioRefused(exc.code) from None
     except BaseException as exc:

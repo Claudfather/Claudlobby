@@ -90,9 +90,10 @@ def _snapshot(root, host_uid):
 
 
 def _aliases(access, installation):
-    """The committed teams that were started from the workspace and finished, with the name each was
-    started under (the start's recorded ``messages`` alias, state ``allowed``), and every committed team:
-    none where no configuration was committed yet, None where it cannot be read. Newest start wins."""
+    """The committed teams that this computer's owner started from the workspace and that finished, with
+    the name each was started under (the start's recorded ``messages`` alias, state ``allowed``), and every
+    committed team: none where no configuration was committed yet, None where it cannot be read. Newest
+    start wins. The name is the person's: it stays when they pair or link this computer again."""
     from ..active_config import config_absent
     from .provider_signin import _names
     from .team_start import _committed, _starts
@@ -102,9 +103,13 @@ def _aliases(access, installation):
     if not os.path.lexists(access.path):
         return {}, fleets
     with access._connection() as conn:
+        own = access._own_revisions(conn)
         starts = _starts(conn) if "team_starts" in _names(conn) else []
     aliases = {}
     for start in starts:
+        revision = start["payload"].get("owner_revision")
+        if type(revision) is not int or revision not in own:
+            continue
         messages = start["payload"].get("messages")
         fleet = start["payload"].get("fleet")
         if (fleet in fleets and fleet not in aliases and isinstance(messages, dict)
@@ -317,17 +322,8 @@ def _card(situation, expires_at):
 
 def _owner(access):
     """The owner's revision and the workspace binding's snapshot a card is made under."""
-    from .owner_connected import OwnerConnected
     with access._connection() as conn:
-        owner = access._grant(conn)
-        if owner is None or not owner.active:
-            raise AccessDenied("setup_denied")
-        workspace = access.workspace()
-        workspace._schema(conn)
-        binding = workspace._binding(conn)
-        if workspace._state(binding, owner) != "active":
-            raise AccessDenied("setup_denied")
-        return owner.revision, OwnerConnected._snapshot(binding)
+        return access.connected().standing(conn)
 
 
 class AnswerCard:

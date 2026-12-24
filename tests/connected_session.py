@@ -139,3 +139,23 @@ def raw_action(app, action, token, body):
     host = ("Host", HOST.removeprefix("https://"))
     return raw_http(app, ACTIONS + action, chunks=[{"type": "http.request", "body": body, "more_body": False}],
         headers=[(name.lower().encode(), value.encode()) for name, value in (host, *session_headers(token).items())])
+
+
+#: How a computer's connection changes while a card is open, for ``change_connection``.
+CHANGES = ("another person", "the same person", "ended")
+
+
+def change_connection(access: OwnerAccess, change: str) -> Connected | None:
+    """End the connection, then pair and link this computer again, for whom ``change`` says."""
+    owner = access.current_grant()
+    access.workspace().revoke(expected_binding=access.workspace().status()[1], expected_owner=owner)
+    access.revoke_owner(expected_revision=owner.revision)
+    if change == "ended":
+        return None
+    person = owner.principal if change == "the same person" else PrincipalRef(OWNER.namespace, "1002")
+    return connect(access, pair(access, person))
+
+
+def approve_signin(links, scope, **kwargs):
+    """The yes to a Claude sign-in card, under the connection that stands."""
+    return links.write(scope, under=links.standing(), **kwargs)

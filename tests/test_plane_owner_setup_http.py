@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from claudlobby.plane.owner_browser import create_owner_browser_app
 from claudlobby.plane.owner_workspace_http import WorkspaceBootstrapConfig
+from tests.connected_session import approve_signin
 from tests.test_plane_owner_workspace import OWNER, ISSUER, ORIGIN, USER, WORKSPACE
 from tests.test_plane_workspace_assertion import profile
 from tests.test_plane_owner_setup import setup_authority, binding, synthetic_signin
@@ -676,7 +677,7 @@ def test_link_refusal_order_door(link_signin,profile,monkeypatch,row):
         wrap('H7',engine.store,'authorize')
         wrap('H8',engine.signin.link,'authorize')
         def replaced(reader,generation,attempt_id):  # the engine call answers, then a new yes replaces the approval
-            LinkStore(link_signin.access).write(link_signin.scope)
+            approve_signin(LinkStore(link_signin.access), link_signin.scope)
             return {'state':'answered'}
         wrap('H9',engine,'signin_status',replaced if row=='H10' else None)
         token={'H3':'A'*43}.get(row,bearer)
