@@ -23,6 +23,7 @@ from claudlobby.dotenv import set_key
 from claudlobby.plane import provider_signin
 from claudlobby.plane.owner_access import AccessDenied
 from claudlobby.plane.provider_signin import LinkStore, SigninRefused, environment_ready, store_token
+from tests.connected_session import approve_signin
 from tests.test_owner_computer_run import Channel, LinkComputer, _link_rows
 from tests.test_owner_stdio import (  # noqa: F401  (fixtures)
     _dispatch_computer, fixed_profile, pipes, read_frame, start, wire)
@@ -193,7 +194,7 @@ tty.setraw(0)
     monkeypatch.setattr(provider_signin, "SUPPORTED", {digest: "2.1.325"})
     link.scope = provider_signin.approved_scope(link.program, link.access.root, link.scope["account_directory"])
     link.env.write_text("export ROUTE=private\n" + SAVED)
-    link.approval = link.engine.signin.link.write(link.scope, replaces=True)
+    link.approval = approve_signin(link.engine.signin.link, link.scope, replaces=True)
     link.answer, link.seen = says.write_text, lambda: json.loads(seen.read_text())
     link.answer('{"type":"result","is_error":false,"result":"OK"}')
     return link
@@ -394,7 +395,7 @@ def test_a_second_replacement_is_refused_while_one_runs(replacing):
     with pytest.raises(AccessDenied, match="signin_original_attempt_required"):
         _begin(replacing, replacing.approval.generation)  # another tab, under the same yes
     with pytest.raises(AccessDenied, match="signin_live"):
-        replacing.engine.signin.link.write(replacing.scope, replaces=True)  # another run
+        approve_signin(replacing.engine.signin.link, replacing.scope, replaces=True)  # another run
 
 
 def test_the_saved_sign_in_stays_until_the_new_one_has_worked(replacing, monkeypatch):
@@ -427,7 +428,7 @@ def test_the_saved_sign_in_stays_until_the_new_one_has_worked(replacing, monkeyp
 def test_the_record_says_replaces_only_when_it_does(link_signin):
     link = link_signin
     assert "replaces" not in json.loads(_link_row(link.access))
-    approval = link.engine.signin.link.write(link.scope, replaces=True)
+    approval = approve_signin(link.engine.signin.link, link.scope, replaces=True)
     row = json.loads(_link_row(link.access))
     assert row["replaces"] is True and approval.replaces is True
     for value in (False, None, 1, "true"):

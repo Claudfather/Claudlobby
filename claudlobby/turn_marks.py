@@ -1,4 +1,5 @@
-"""Whether a bot is in the middle of a step, from the marks its own hooks leave and its screen.
+"""Whether a bot is in the middle of a step, and whether its last one ended on an error, from the
+marks its own hooks leave and its screen.
 
 turn-marker.sh and bot-vitals.sh keep the marks in ``<bot_dir>/data``: ``.turn-open`` is there
 while a turn runs; ``.turn-input``, ``.last-tool-call`` and ``.turn-ended`` say by their time
@@ -27,6 +28,11 @@ _COLOUR = re.compile(r"\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)
 _TURN = re.compile(r"[Ee]sc to int|^[^\S\n]*(?:[^\x00-\x7f]|\*) +\S.*…(?: \(|\s*$)", re.M)
 _PROMPT = re.compile(r"\s*[❯>](?:\s+(.*))?$")
 _HINT = re.compile(r'Try ".*"$|(?:Resend your|Send a) message to try again$')
+#: The errors that have alerts of their own: a usage limit, and a sign-in Claude refused.
+_TOLD_ELSEWHERE = ("rate_limit", "authentication_failed")
+#: How long after its end a failed turn is news: a manager at its own usage limit takes no line
+#: for hours. Later the plane's row says it.
+_NEWS_S = 24 * 3600
 
 
 def turn_marks(bot_dir: Path) -> tuple[str, float]:
@@ -49,6 +55,24 @@ def turn_marks(bot_dir: Path) -> tuple[str, float]:
     except OSError:
         return CANT_TELL, 0
     return (NONE, ended) if ended is not None and ended >= max(later, default=0) else (CANT_TELL, 0)
+
+
+def last_turn(bot_dir: Path, now: float) -> tuple[float, str] | None:
+    """``(<epoch it ended>, <error>)`` for a bot whose newest turn ended on an error with nothing
+    after it, the error "" when it ended normally. None when neither is there to say: a turn runs
+    or may run, the error has an alert of its own, it is no news any more, or ``.turn-ended`` holds
+    no line of turn-marker.sh's: ``Stop``, or ``StopFailure <error>``."""
+    said, ended = turn_marks(bot_dir)
+    if said != NONE:
+        return None
+    try:
+        event, _, error = (Path(bot_dir) / "data/.turn-ended").read_text().strip().partition(" ")
+    except (OSError, ValueError):
+        return None
+    if event == "Stop":
+        return ended, ""
+    ours = event == "StopFailure" and error and error not in _TOLD_ELSEWHERE
+    return (ended, error) if ours and now - ended <= _NEWS_S else None
 
 
 def shows_no_turn(screen: str) -> bool:

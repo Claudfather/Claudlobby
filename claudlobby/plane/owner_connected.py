@@ -93,11 +93,14 @@ class OwnerConnected:
                 self.workspace._initialize(conn, expected_owner=expected_owner)
             self.workspace._schema(conn)
             self.workspace._owner(conn, expected_owner.principal)
-            names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if not names & {"connected_metadata", "connected_challenges", "connected_sessions"}:
-                for statement in _SCHEMA:
-                    conn.execute(statement)
-            self._schema(conn)  # partial/unsupported schema refuses, never repairs
+            self._prepare(conn)
+
+    def _prepare(self, conn):
+        names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not names & {"connected_metadata", "connected_challenges", "connected_sessions"}:
+            for statement in _SCHEMA:
+                conn.execute(statement)
+        self._schema(conn)  # partial/unsupported schema refuses, never repairs
 
     def _context(self, conn, principal):
         self._schema(conn)
@@ -119,6 +122,18 @@ class OwnerConnected:
         return (row["owner_revision"] == owner.revision and row["binding_revision"] == binding.revision
                 and row["binding_generation"] == binding.generation
                 and row["binding_snapshot"] == OwnerConnected._snapshot(binding))
+
+    def standing(self, conn):
+        """The owner's revision and the link's snapshot that stand now, in the caller's transaction;
+        ``setup_denied`` without both. A card counts only while they are the ones it was made under."""
+        owner = self.access._grant(conn)
+        if owner is None or not owner.active:
+            raise AccessDenied("setup_denied")
+        self.workspace._schema(conn)
+        binding = self.workspace._binding(conn)
+        if self.workspace._state(binding, owner) != "active":
+            raise AccessDenied("setup_denied")
+        return owner.revision, self._snapshot(binding)
 
     @staticmethod
     def _snapshot(binding):

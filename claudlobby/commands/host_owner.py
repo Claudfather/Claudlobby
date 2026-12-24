@@ -571,7 +571,6 @@ _LINK_CODE_TRIES = 3
 _LINK_CODE_REFUSED = {
     "invalid_credential": "That isn't eight digits.",
     "workspace_request_expired": "No waiting request has that code, or its time ran out.",
-    "workspace_proposal_missing": "The website hasn't finished sending that request.",
     "workspace_code_shared": "Two waiting requests have that code, so neither was used.",
 }
 

@@ -198,6 +198,10 @@ SYSTEM_EVENT_SEVERITY: dict[str, str] = {
     # (data.menu, data.outcome).
     "usage_limit_hit": "notice",
     "keepalive_limit_resume": "notice",
+    # #3126: the same hook recording a turn that ended on any other error but a refused
+    # sign-in (data.error, Claude Code's own name for it). The record alone: fleet-pulse
+    # tells the manager while the bot sits idle after it (_check_failed_turn).
+    "turn_failed": "notice",
     # A turn a restart cut off, or one Claude refused for its sign-in (start-bot.sh
     # found data/.turn-open or data/.signed-out at a resumed start): keepalive's one recovery prompt once the bot is idle, submitted
     # (work_resume_prompt, the record the fleet digest times the next report

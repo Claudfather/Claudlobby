@@ -648,14 +648,14 @@ def test_the_end_of_a_linux_run_looks_for_the_next_one():
 
 def test_no_job_with_a_right_to_start_runs_or_write_statuses_serves_a_pull_request():
     """Only these jobs in the workflows of main's runs hold either right. `tests` passes one on
-    to `next` (test_release_runs.py)."""
+    to `next`, and `tested` only reads (test_release_runs.py)."""
     workflows = ("test.yml", "main-tests.yml", "release-tests.yml")
     holders = {
         (name, job) for name in workflows for job, spec in _workflow(name)["jobs"].items()
         if {"actions", "statuses"} & set(spec.get("permissions", {}))
     }
     assert holders == {("test.yml", "next"), ("main-tests.yml", "look"),
-                       *(("release-tests.yml", job) for job in ("check", "tests", "result"))}
+                       *(("release-tests.yml", job) for job in ("check", "tests", "result", "tested"))}
     assert [_workflow(name)["permissions"] for name in workflows] == [{"contents": "read"}, {}, {}]
     assert all("pull_request" not in _workflow(name)[True] for name in workflows[1:])
 

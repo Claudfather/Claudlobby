@@ -12,6 +12,7 @@ import json
 import math
 import re
 import secrets
+from uuid import uuid4
 
 from .owner_access import (AccessDenied, AccessUnavailable, MAX_PENDING,
                            OwnerAccess, OwnerGrant, PrincipalRef, _digest)
@@ -35,12 +36,22 @@ _SCHEMA = (
 )
 
 
-def link_code(digest: str) -> str:
+def link_code(digest: str, statement: str) -> str:
     """The eight digits that name one waiting request to a person: the website shows them, this computer's terminal
-    asks for them. Both work them out from the request's SHA-256 digest, the only part of it stored here. They choose
-    a request; they approve nothing, and the website's copy of this function must give the same digits."""
-    named = hashlib.sha256(("claudlobby workspace link code v1\n" + digest).encode("ascii")).digest()
+    asks for them. Both work them out from the request's SHA-256 digest, the only part of it stored here, and the id
+    (``jti``) of the website's signed statement for it, so a request has them once it is signed for. They choose a
+    request; they approve nothing, and the website's copy of this function must give the same digits."""
+    named = hashlib.sha256(f"claudlobby workspace link code v2\n{digest}\n{statement}".encode("ascii")).digest()
     return f"{int.from_bytes(named[:8], 'big') % 10**8:08d}"
+
+
+def native_owner(principal: PrincipalRef) -> PrincipalRef:
+    """``principal`` itself, when it is a Tailscale account's own numeric id."""
+    if (principal.namespace != _NATIVE or not principal.subject.isascii()
+            or not principal.subject.isdecimal() or int(principal.subject) <= 0
+            or str(int(principal.subject)) != principal.subject):
+        raise AccessDenied("workspace_native_owner_required")
+    return principal
 
 
 @dataclass(frozen=True)
@@ -96,11 +107,25 @@ class OwnerWorkspace:
 
     def _owner(self, conn, principal):
         owner = self.access._owner(conn, principal)
-        if (principal.namespace != _NATIVE or not principal.subject.isascii()
-                or not principal.subject.isdecimal() or int(principal.subject) <= 0
-                or str(int(principal.subject)) != principal.subject):
-            raise AccessDenied("workspace_native_owner_required")
+        native_owner(principal)
         return owner
+
+    def _asker(self, conn, principal):
+        """Whose link ``principal`` may ask for, and whether it would replace the connection that stands.
+        While a local command holds a replacement open, that is its next owner, not active yet, and nobody else."""
+        from .owner_replacement import open_replacement  # it builds on this module
+        opened = open_replacement(self.access, conn)
+        if opened is None:
+            return self._owner(conn, principal), None
+        if principal != opened.owner.principal:
+            raise AccessDenied("workspace_replacement_open")
+        return opened.owner, opened
+
+    def admit_asker(self, principal):
+        """Refuses anyone who may not ask for a link now. Reads only."""
+        with self.access._connection() as conn:
+            self._schema(conn)
+            self._asker(conn, principal)
 
     def initialize(self, *, expected_owner):
         with self.access._connection(write=True) as conn:
@@ -110,6 +135,9 @@ class OwnerWorkspace:
         """Explicit preparation in the caller's canonical authority transaction."""
         self.access._expected_owner(conn, expected_owner)
         self._owner(conn, expected_owner.principal)
+        self._prepare(conn)
+
+    def _prepare(self, conn):
         tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         names = {"workspace_metadata", "workspace_challenges", "workspace_bindings"}
         if not tables & names:
@@ -148,10 +176,12 @@ class OwnerWorkspace:
         """Local retained metadata only; a stale owner never becomes active again."""
         with self.access._connection() as conn:
             self._schema(conn)
-            binding = self._binding(conn)
-            owner = self.access._grant(conn)
-            state = self._state(binding, owner)
-            return state, binding
+            return self._previous(conn)
+
+    def _previous(self, conn):
+        """The link stored now and how it stands under the current pairing."""
+        binding = self._binding(conn)
+        return self._state(binding, self.access._grant(conn)), binding
 
     def _active_binding(self, conn, principal):
         """Current native owner and effective binding in the caller's transaction."""
@@ -172,10 +202,15 @@ class OwnerWorkspace:
             raise AccessDenied("invalid_workspace_configuration")
         with self.access._connection(write=True) as conn:
             self._schema(conn)
-            owner = self._owner(conn, principal)
+            owner, opened = self._asker(conn, principal)
             binding = self._binding(conn)
-            if binding is not None and binding.active:
-                raise AccessDenied("workspace_already_bound")
+            if opened is None:
+                from .owner_replacement import REPLACEMENT, clear
+                if binding is not None and binding.active:
+                    raise AccessDenied("workspace_already_bound")
+                clear(conn, (REPLACEMENT,))  # one that ran out stays closed, also if the clock goes back
+            elif (issuer, operational_origin) != (opened.issuer, opened.operational_origin):
+                raise AccessDenied("workspace_replacement_open")
             now = self.access._now()
             conn.execute("DELETE FROM workspace_challenges WHERE expires_at<=? OR created_at>? OR owner_revision<>?",
                          (now, now, owner.revision))
@@ -201,11 +236,11 @@ class OwnerWorkspace:
         if row is None or not row["created_at"] <= now < row["expires_at"]:
             raise AccessDenied("workspace_request_expired")
         stored_principal = PrincipalRef(row["namespace"], row["subject"])
-        owner = self._owner(conn, stored_principal if principal is None else principal)
+        owner, opened = self._asker(conn, stored_principal if principal is None else principal)
         binding = self._binding(conn)
         if (stored_principal != owner.principal or row["owner_revision"] != owner.revision
                 or row["binding_revision"] != (binding.revision if binding else 0)
-                or binding is not None and binding.active):
+                or opened is None and binding is not None and binding.active):
             raise AccessDenied("workspace_binding_changed")
         if not _origin(row["issuer"], False) or not _origin(row["operational_origin"], False):
             raise AccessUnavailable()
@@ -252,10 +287,9 @@ class OwnerWorkspace:
                 raise AccessDenied("workspace_proposal_changed")
             conn.execute("UPDATE workspace_challenges SET proposal=?,expires_at=? WHERE digest=?",
                          (proposal, min(row["expires_at"], attestation.expires_at), digest))
-            binding = self._binding(conn)
             return WorkspaceProposal(attestation.nonce, digest, owner, attestation,
                                      min(row["expires_at"], attestation.expires_at),
-                                     row["created_at"], self._state(binding, owner), binding)
+                                     row["created_at"], *self._previous(conn))
 
     def admit_challenge(self, expected_challenge: WorkspaceChallenge, principal: PrincipalRef):
         """Readonly exact issued-state closing admission with fresh native identity."""
@@ -292,59 +326,69 @@ class OwnerWorkspace:
                 or not self._signed_for(row, value, self.access._now())
                 or row["expires_at"] > value.expires_at):
             raise AccessUnavailable()
-        binding = self._binding(conn)
         return WorkspaceProposal(nonce, digest, owner, value, row["expires_at"], row["created_at"],
-                                 self._state(binding, owner), binding)
+                                 *self._previous(conn))
 
     def inspect(self, nonce):
         with self.access._connection() as conn:
             return self._proposal(conn, _digest(nonce), nonce=nonce)
 
     def inspect_code(self, code):
-        """The one waiting request with these eight digits. Two with the same digits are both refused."""
+        """The one waiting request with these eight digits. Two with the same digits are both refused, and one that
+        isn't signed for has none."""
         if not isinstance(code, str) or not _LINK_CODE.fullmatch(code):
             raise AccessDenied("invalid_credential")
         with self.access._connection() as conn:
             self._schema(conn)
-            named = [row["digest"] for row in conn.execute("SELECT digest FROM workspace_challenges")
-                     if link_code(row["digest"]) == code]
+            try:
+                named = [row["digest"] for row in conn.execute(
+                             "SELECT digest,proposal FROM workspace_challenges WHERE proposal IS NOT NULL")
+                         if link_code(row["digest"], json.loads(row["proposal"])["jti"]) == code]
+            except (KeyError, TypeError, ValueError):
+                raise AccessUnavailable() from None
             if len(named) != 1:
                 raise AccessDenied("workspace_code_shared" if named else "workspace_request_expired")
             return self._proposal(conn, named[0])
 
     def link_state(self, principal: PrincipalRef, *, issuer, operational_origin, subject, workspace_id):
         """Whether the current owner's link is for exactly this website, page, account and workspace: `linked`; or for
-        another, which a new one can't join: `other_link`; or none: `not_linked`. Reads only, and names no other."""
+        another, which a new one can't join: `other_link`; or none: `not_linked`. The next owner of an open replacement
+        asks about the link to come, so it is `not_linked` until then. Reads only, and names no other."""
         with self.access._connection() as conn:
             self._schema(conn)
-            owner = self._owner(conn, principal)
+            owner, opened = self._asker(conn, principal)
             binding = self._binding(conn)
-            if binding is None or not binding.active:
+            if opened is not None or binding is None or not binding.active:
                 return "not_linked", owner.host_uid
             same = (binding.issuer, binding.operational_origin, binding.subject, binding.workspace_id) == (
                 issuer, operational_origin, subject, workspace_id)
             return ("linked" if same and self._state(binding, owner) == "active" else "other_link"), owner.host_uid
 
     def confirm(self, *, expected_proposal: WorkspaceProposal):
-        from uuid import uuid4
         if not isinstance(expected_proposal, WorkspaceProposal):
             raise AccessDenied("workspace_proposal_changed")
         with self.access._connection(write=True) as conn:
             proposal = self._proposal(conn, expected_proposal.digest, nonce=expected_proposal.nonce)
             if proposal != expected_proposal:
                 raise AccessDenied("workspace_proposal_changed")
-            previous = proposal.previous_binding
-            a = proposal.attestation
-            revision = previous.revision + 1 if previous else 1
-            generation = str(uuid4())
-            now = self.access._now()
-            if not max(proposal.created_at, a.issued_at - LEEWAY_SECONDS) <= now < proposal.expires_at:
-                raise AccessDenied("workspace_request_expired")
-            conn.execute("INSERT INTO workspace_bindings VALUES(?,?,?,?,?,?,?,1,?)",
-                         (revision, proposal.owner.revision, generation, a.issuer, a.subject,
-                          a.workspace_id, a.operational_origin, now))
-            conn.execute("DELETE FROM workspace_challenges")
-            return self._binding(conn)
+            if not proposal.owner.active:  # Only ``OwnerReplacement.replace`` starts a connection for a next owner.
+                raise AccessDenied("workspace_replacement_open")
+            return self._bind(conn, proposal)
+
+    def _bind(self, conn, proposal):
+        """Store the link of a proposal that this same transaction found unchanged, and drop what waits."""
+        previous = proposal.previous_binding
+        a = proposal.attestation
+        revision = previous.revision + 1 if previous else 1
+        generation = str(uuid4())
+        now = self.access._now()
+        if not max(proposal.created_at, a.issued_at - LEEWAY_SECONDS) <= now < proposal.expires_at:
+            raise AccessDenied("workspace_request_expired")
+        conn.execute("INSERT INTO workspace_bindings VALUES(?,?,?,?,?,?,?,1,?)",
+                     (revision, proposal.owner.revision, generation, a.issuer, a.subject,
+                      a.workspace_id, a.operational_origin, now))
+        conn.execute("DELETE FROM workspace_challenges")
+        return self._binding(conn)
 
     def revoke(self, *, expected_binding: WorkspaceBinding, expected_owner: OwnerGrant):
         with self.access._connection(write=True) as conn:
@@ -355,8 +399,11 @@ class OwnerWorkspace:
                 raise AccessDenied("workspace_binding_changed")
             self.access._expected_owner(conn, expected_owner)
             self._owner(conn, expected_owner.principal)
-            conn.execute("INSERT INTO workspace_bindings VALUES(?,?,?,?,?,?,?,0,?)",
-                         (binding.revision + 1, binding.owner.revision, binding.generation, binding.issuer,
-                          binding.subject, binding.workspace_id, binding.operational_origin, self.access._now()))
+            self._unbind(conn, binding)
             conn.execute("DELETE FROM workspace_challenges")
             return self._binding(conn)
+
+    def _unbind(self, conn, binding):
+        conn.execute("INSERT INTO workspace_bindings VALUES(?,?,?,?,?,?,?,0,?)",
+                     (binding.revision + 1, binding.owner.revision, binding.generation, binding.issuer,
+                      binding.subject, binding.workspace_id, binding.operational_origin, self.access._now()))
