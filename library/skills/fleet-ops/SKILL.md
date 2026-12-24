@@ -342,9 +342,9 @@ nothing while the manager's pane is busy or unreadable, checked again just
 before its first keystroke, so only a turn that starts while the text is being
 typed can still receive it. When the manager's compaction refused the notice,
 rerun it once that is over, usually within a few minutes: it then goes in like a
-first send. A plain rerun repeats no attempt; `transport_reason` and `request
-show` carry the transport's reason. The `--by` field records provenance; it does
-not grant another actor's authority.
+first send. A plain rerun repeats no attempt; `transport_reason`
+and `request show` carry the transport's reason. The `--by` field records
+provenance; it does not grant another actor's authority.
 
 When there is no assignment to report against, submit an explicitly unlinked
 report to your own fleet manager. It sends a report message and does not
